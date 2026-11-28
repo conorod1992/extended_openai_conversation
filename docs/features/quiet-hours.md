@@ -10,7 +10,7 @@ Think of the configured volume as a **starting volume limit**, not a ceiling tha
 
 When Extended OpenAI changes a speaker, it remembers the earlier volume. If you or an automation changes the volume afterwards, Quiet Hours respects that independent change for the rest of that quiet period instead of continually lowering it again. When Quiet Hours ends, the earlier volume is restored only if the speaker has not been independently changed.
 
-If Home Assistant starts or restarts while the current time is already inside the saved Quiet Hours period, the integration catches up and applies the active settings.
+After Home Assistant starts, Quiet Hours catches up with an active period once an Extended OpenAI entry loads successfully. If no entry loads, for example because provider authentication fails, Extended OpenAI can still attempt to restore previously changed controls. The schedule stays inactive until an entry loads.
 
 The daily schedule follows Home Assistant’s configured timezone. Changing that timezone in Home Assistant immediately rechecks the current period and resets its start/end timers. Existing control ownership and manual adjustments still govern application and restoration.
 

@@ -1,6 +1,6 @@
 # Request debugging
 
-Open **Extended OpenAI → Usage & Maintenance → Request debugging** when you need to see what was actually sent to the AI provider for a recent request.
+Open **Extended OpenAI → Usage & Maintenance → Request debugging** to inspect a recent turn handled by Extended OpenAI, including any requests it sent to the AI provider.
 
 This is mainly a troubleshooting tool. Captured requests can contain private Home Assistant context or conversation content, so treat them as sensitive diagnostic data.
 
@@ -12,7 +12,7 @@ Under **Assistant → Prompt & context**, **Preview effective request** shows th
 
 Because it is only a preview, it cannot include details that exist only during a real conversation, such as the actual user message, previous conversation/tool-call history, memories chosen for that request, credentials, or provider-only framing.
 
-**Request debugging** records a real request. Use it when you need to understand why an actual provider call behaved unexpectedly.
+**Request debugging** captures actual turns. A turn handled locally by Extended OpenAI can include its input and result with zero provider calls. When a turn does call the provider, the capture helps explain what was sent and how the provider responded.
 
 ## What to check
 
@@ -31,6 +31,6 @@ For token and request totals rather than request contents, use [Usage statistics
 
 Only administrators can enable or inspect captures. Capture is off by default and records future runs for the selected agent. The default capture limit is **10 runs**; choose **5**, **10**, **25**, or **50** under **Capture limit**. This is a maximum. Large captures can cause older captures to be removed sooner to stay within the memory limit.
 
-Captures are held in memory. Restarting Home Assistant clears them, turns capture off and resets the limit to 10. Turning capture off stops new captures; use **Clear captures** to remove existing ones. The **Usage data retention** settings apply to content-free Usage records, not these captures.
+Captures are held in memory. Restarting Home Assistant clears them, turns capture off and resets the limit to 10. Turning capture off prevents new turns from starting a capture. A turn already being captured can still appear when it finishes, even after you clear the list. To remove all captures for the selected assistant, turn capture off, wait for active turns to finish, then select **Clear captures**. The **Usage data retention** settings apply to content-free Usage records, not these captures.
 
 The management view pages through provider requests and bounds large fields. Copying a visible page or the first page does not export every provider request or guarantee an untruncated provider payload. Review copied material before sharing: private text can appear inside prompts, tool arguments, results, or retrieved context even when connection credentials are excluded from request settings.
