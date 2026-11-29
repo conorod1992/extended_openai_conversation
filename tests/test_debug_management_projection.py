@@ -286,7 +286,10 @@ def test_debug_run_summary_cannot_return_an_unbounded_error_object() -> None:
         MANAGEMENT_DEBUG_SUMMARY_VALUE_CHARACTERS
     )
     assert summary["error_meta"]["truncated"] is True
-    assert len(json.dumps(summary["error"])) < MANAGEMENT_DEBUG_SUMMARY_VALUE_CHARACTERS + 500
+    assert (
+        len(json.dumps(summary["error"]))
+        < MANAGEMENT_DEBUG_SUMMARY_VALUE_CHARACTERS + 500
+    )
     assert summary["provider_request_count"] == 7
     assert summary["continuity_mode"] == "device"
 
@@ -306,14 +309,14 @@ def test_projection_depth_container_and_budget_limits_fail_closed() -> None:
     budget = projection._ProjectionBudget(100_000)
     projected_many = projection._project_value(many, budget)
     assert projected_many["__management_truncated__"] is True
-    assert len([key for key in projected_many if key != "__management_truncated__"]) == (
-        projection._MAX_CONTAINER_ITEMS
-    )
+    assert len(
+        [key for key in projected_many if key != "__management_truncated__"]
+    ) == (projection._MAX_CONTAINER_ITEMS)
     assert budget.truncated is True
 
     budget = projection._ProjectionBudget(4)
     projected_small = projection._project_value({"abcdef": "value"}, budget)
-    assert projected_small == {"__management_truncated__": True}
+    assert projected_small is None
     assert budget.remaining == 0
     assert budget.truncated is True
 
@@ -321,7 +324,7 @@ def test_projection_depth_container_and_budget_limits_fail_closed() -> None:
 def test_bounded_value_and_text_share_page_budget_and_handle_non_json_values() -> None:
     page = projection._ProjectionBudget(5)
     text, meta = projection._bounded_text("abcdefgh", 100, page)
-    assert text == "abcde\n<management debug text truncated>"
+    assert text is None
     assert meta["truncated"] is True
     assert page.remaining == 0
     assert page.truncated is True
@@ -331,13 +334,11 @@ def test_bounded_value_and_text_share_page_budget_and_handle_non_json_values() -
             return "custom-value"
 
     page = projection._ProjectionBudget(6)
-    value, value_meta = projection._bounded_value(
-        {"custom": Custom()}, 100, page
-    )
+    value, value_meta = projection._bounded_value({"custom": Custom()}, 100, page)
     assert value_meta["truncated"] is True
     assert page.remaining == 0
     assert page.truncated is True
-    assert "__management_truncated__" in value or "custom" in value
+    assert value is None
 
 
 def test_debug_trace_page_clamps_provider_window_and_missing_id() -> None:
@@ -355,9 +356,7 @@ def test_debug_trace_page_clamps_provider_window_and_missing_id() -> None:
     provider = page["management_projection"]["provider_requests"]
     assert provider["offset"] == 0
     assert provider["limit"] == projection.MANAGEMENT_DEBUG_PROVIDER_PAGE_MAX
-    assert provider["returned"] == min(
-        7, projection.MANAGEMENT_DEBUG_PROVIDER_PAGE_MAX
-    )
+    assert provider["returned"] == min(7, projection.MANAGEMENT_DEBUG_PROVIDER_PAGE_MAX)
 
 
 def test_debug_summary_saturates_counts_before_home_assistant_serialization():

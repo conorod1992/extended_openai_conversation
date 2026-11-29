@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
 from itertools import islice
 import time
 from typing import Any
@@ -360,13 +359,9 @@ def trace_diagnostics(trace: Any, data: dict[str, Any]) -> dict[str, Any]:
                 **rich_prompt,
             }
 
-        model_requests = [
-            item
-            for item in data.get("provider_requests", [])
-            if isinstance(item, dict) and item.get("api_surface") in _MODEL_API_SURFACES
-        ]
-        first_model = model_requests[0] if model_requests else {}
-        first_metrics = first_model.get("metrics", {})
+        model_requests = _model_requests(trace)
+        first_model = model_requests[0] if model_requests else None
+        first_metrics = first_model.metrics if first_model is not None else {}
         input_breakdown = first_metrics.get("input_breakdown", {})
         input_kinds = (
             input_breakdown.get("by_kind", {})
@@ -395,8 +390,8 @@ def trace_diagnostics(trace: Any, data: dict[str, Any]) -> dict[str, Any]:
                 trace.provider_counts.get(surface, 0) for surface in _MODEL_API_SURFACES
             ),
             "embedding_request_count": trace.provider_counts.get("embeddings", 0),
-            "preparation": deepcopy(preparation),
-            "function_tool_calls": deepcopy(tool_calls),
+            "preparation": preparation,
+            "function_tool_calls": tool_calls,
             "slowest_phases": _slowest_phases(data.get("phases_ms", {})),
             "first_model_request_breakdown_partial": bool(
                 first_metrics.get("payload_breakdown_partial")
@@ -458,7 +453,13 @@ def record_prompt_render(effective: Any, started: float) -> None:
     trace = _debug_trace()
     if trace is not None:
         with _capture(trace):
-            trace.memory[_INTERNAL_PROMPT_METRICS] = prompt_metrics(effective)
+            work = len(effective.text) * 4 + len(effective.sections) * 128
+            if len(effective.sections) <= 512 and trace._analysis.take(work):
+                trace.memory[_INTERNAL_PROMPT_METRICS] = prompt_metrics(effective)
+            else:
+                trace.memory[_INTERNAL_PROMPT_METRICS] = {
+                    "section_analysis_unavailable": True
+                }
             _record_preparation(
                 trace, "prompt_render_core", int((time.monotonic() - started) * 1000)
             )

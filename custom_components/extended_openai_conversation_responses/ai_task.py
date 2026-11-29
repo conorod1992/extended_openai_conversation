@@ -425,7 +425,7 @@ class ExtendedOpenAITaskEntity(
                 result = await ExtendedOpenAITaskEntity._async_generate_task_data(
                     self, task, chat_log
                 )
-                if trace is not None and not trace._invalidated:
+                if trace is not None and not getattr(trace, "_invalidated", False):
                     trace.result = result
                 return result
 

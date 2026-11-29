@@ -47,6 +47,8 @@ function ensureDebugPanel() {
 
 function sessionLabel(run) {
   const mode = run.continuity_mode;
+  if (run.continuity_history_source === "home_assistant") return "Reused HA history";
+  if (run.continuity_history_source === "none" && run.admitted_conversation_id && run.incoming_conversation_id === run.admitted_conversation_id) return "No history reused";
   if (run.continuity_resumed === true) {
     if (mode === "device") return "Restored by device";
     if (mode === "user") return "Restored by user";

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
+import math
 from typing import Any
 
 from .management_result_limits import (
@@ -14,7 +16,7 @@ from .management_result_limits import (
     MANAGEMENT_DEBUG_VALUE_CHARACTERS,
     page_metadata,
 )
-from .request_diagnostics import provider_diagnostics, trace_diagnostics
+from .request_diagnostics import provider_diagnostics
 
 _TRUNCATED_TEXT = "<management debug value truncated>"
 _MAX_CONTAINER_ITEMS = 256
@@ -36,6 +38,32 @@ class _ProjectionBudget:
         return False
 
 
+def _encoded_cost(value: str) -> int:
+    return len(json.dumps(value, ensure_ascii=True))
+
+
+def _project_text(value: str, budget: _ProjectionBudget, mark: str) -> str | None:
+    allowance = budget.remaining
+    if allowance < 2:
+        budget.consume(2)
+        return None
+    prefix = value[: max(0, allowance - 2)]
+    if len(prefix) == len(value) and _encoded_cost(prefix) <= allowance:
+        budget.consume(_encoded_cost(prefix))
+        return prefix
+    budget.truncated = True
+    if _encoded_cost(mark) > allowance:
+        budget.remaining = 0
+        return None
+    prefix = prefix[: allowance - _encoded_cost(mark)]
+    if _encoded_cost(prefix + mark) > allowance:
+        # Any retained Unicode character consumes at most two escaped surrogates.
+        prefix = prefix[: (allowance - _encoded_cost(mark)) // 12]
+    projected = prefix + mark
+    budget.consume(_encoded_cost(projected))
+    return projected
+
+
 def _bounded_text(
     value: Any,
     limit: int,
@@ -43,67 +71,73 @@ def _bounded_text(
 ) -> tuple[str | None, dict[str, Any]]:
     if value is None:
         return None, {"truncated": False, "limit_characters": limit}
-    text = str(value)
     allowance = min(limit, page_budget.remaining if page_budget is not None else limit)
-    kept = min(len(text), max(0, allowance))
-    if page_budget is not None:
-        page_budget.remaining = max(0, page_budget.remaining - kept)
-    truncated = kept < len(text)
-    if truncated and page_budget is not None and allowance < limit:
-        page_budget.truncated = True
-    if not truncated:
-        return text, {"truncated": False, "limit_characters": limit}
-    return (
-        text[:kept] + "\n<management debug text truncated>",
-        {
-            "truncated": True,
-            "limit_characters": limit,
-            "original_characters": len(text),
-        },
+    budget = _ProjectionBudget(allowance)
+    result = (
+        _project_text(value, budget, "\n<management debug text truncated>")
+        if isinstance(value, str)
+        else None
     )
+    if page_budget is not None:
+        page_budget.consume(allowance - budget.remaining)
+        page_budget.truncated |= budget.truncated and allowance < limit
+    return result, {
+        "truncated": budget.truncated or result is None,
+        "limit_characters": limit,
+        **(
+            {"original_characters": len(value)}
+            if budget.truncated and isinstance(value, str)
+            else {}
+        ),
+    }
 
 
 def _project_value(value: Any, budget: _ProjectionBudget, depth: int = 0) -> Any:
-    """Preserve JSON-like structure while respecting one character budget."""
+    """Charge JSON structure, delimiters and escaped text before projecting them."""
+    if not budget.consume(8):
+        return None
     if depth > _MAX_DEPTH:
         budget.truncated = True
-        return "<management debug depth limit reached>"
-    if value is None or isinstance(value, bool | int | float):
-        budget.consume(len(str(value)))
+        return _project_text("<management debug depth limit reached>", budget, "")
+    if value is None or type(value) is bool:
         return value
+    if (type(value) is int and -(1 << 63) <= value < (1 << 64)) or (
+        type(value) is float and math.isfinite(value)
+    ):
+        return value if budget.consume(len(str(value))) else None
     if isinstance(value, str):
-        allowance = min(len(value), budget.remaining)
-        if allowance < len(value):
-            budget.truncated = True
-            text = value[:allowance]
-            budget.remaining = 0
-            return text + _TRUNCATED_TEXT
-        budget.remaining -= allowance
-        return value
+        return _project_text(value, budget, _TRUNCATED_TEXT)
     if isinstance(value, dict):
-        dict_result: dict[str, Any] = {}
-        for index, (raw_key, item) in enumerate(value.items()):
-            if index >= _MAX_CONTAINER_ITEMS or budget.remaining <= 0:
-                budget.truncated = True
+        # Prepay for delimiters and the marker if any entries must be omitted.
+        if not budget.consume(40):
+            return None
+        result: dict[str, Any] = {}
+        for index, (key, item) in enumerate(value.items()):
+            if index >= _MAX_CONTAINER_ITEMS or budget.remaining < 12:
                 break
-            key = str(raw_key)
-            if not budget.consume(len(key)):
+            if not isinstance(key, str) or len(key) > budget.remaining:
                 break
-            dict_result[key] = _project_value(item, budget, depth + 1)
-        if len(dict_result) < len(value):
-            dict_result["__management_truncated__"] = True
-        return dict_result
+            if not budget.consume(_encoded_cost(key) + 4):
+                break
+            result[key] = _project_value(item, budget, depth + 1)
+        if len(result) < len(value):
+            result["__management_truncated__"] = True
+            budget.truncated = True
+        return result
     if isinstance(value, (list, tuple)):
-        list_result: list[Any] = []
+        if not budget.consume(40):
+            return None
+        result_list = []
         for index, item in enumerate(value):
-            if index >= _MAX_CONTAINER_ITEMS or budget.remaining <= 0:
-                budget.truncated = True
+            if index >= _MAX_CONTAINER_ITEMS or budget.remaining < 12:
                 break
-            list_result.append(_project_value(item, budget, depth + 1))
-        if len(list_result) < len(value):
-            list_result.append(_TRUNCATED_TEXT)
-        return list_result
-    return _project_value(str(value), budget, depth + 1)
+            result_list.append(_project_value(item, budget, depth + 1))
+        if len(result_list) < len(value):
+            result_list.append(_TRUNCATED_TEXT)
+            budget.truncated = True
+        return result_list
+    budget.truncated = True
+    return _project_text("<invalid retained value>", budget, "")
 
 
 def _bounded_value(
@@ -126,7 +160,7 @@ def _bounded_value(
 
 
 def _summary(trace: Any) -> dict[str, Any]:
-    data = trace.summary()
+    data: dict[str, Any] = trace.summary()
     data["error"], data["error_meta"] = _bounded_value(
         trace.error, MANAGEMENT_DEBUG_SUMMARY_VALUE_CHARACTERS
     )
@@ -135,7 +169,19 @@ def _summary(trace: Any) -> dict[str, Any]:
 
 def debug_run_summaries(manager: Any) -> list[dict[str, Any]]:
     """Return bounded summary rows without serializing complete run errors."""
-    return [_summary(trace) for trace in reversed(manager._runs)]
+    results = []
+    for trace in reversed(manager._runs):
+        try:
+            results.append(_summary(trace))
+        except Exception:
+            results.append(
+                {
+                    "debug_id": trace.debug_id,
+                    "diagnostics_error": "run_summary_unreadable",
+                    "capture_incomplete": True,
+                }
+            )
+    return results
 
 
 def _provider_request(request: Any, page_budget: _ProjectionBudget) -> dict[str, Any]:
@@ -204,53 +250,9 @@ def _provider_request(request: Any, page_budget: _ProjectionBudget) -> dict[str,
 
 
 def _derived_diagnostics(trace: Any) -> dict[str, Any]:
-    """Reuse derived calculations on bounded metadata, never complete captures."""
-    first_model = next(
-        (
-            request
-            for request in trace.provider_requests
-            if request.api_surface in {"responses", "chat.completions"}
-        ),
-        None,
-    )
-    source: dict[str, Any] = {"memory": {}, "provider_requests": []}
-    source_truncated = False
-
-    def metadata(value: Any) -> Any:
-        nonlocal source_truncated
-        projected, meta = _bounded_value(
-            value, MANAGEMENT_DEBUG_SUMMARY_VALUE_CHARACTERS
-        )
-        source_truncated |= meta["truncated"]
-        return projected
-
-    for key in (
-        "_payload_preparation",
-        "_payload_tool_calls",
-        "_payload_prompt_metrics",
-    ):
-        if key in trace.memory:
-            source["memory"][key] = metadata(trace.memory[key])
-    source["phases_ms"] = metadata(trace.phases_ms)
-    source["prompt_metrics"] = metadata(trace.prompt_metrics)
-    if first_model is not None:
-        source["provider_requests"] = [
-            {
-                "api_surface": first_model.api_surface,
-                "metrics": metadata(first_model.metrics),
-            }
-        ]
-    data = trace_diagnostics(trace, source)
+    """Rank contributors against retained metadata before preview truncation."""
+    data = trace.as_dict(include_providers=False)
     derived = data.get("payload_latency_diagnostics", {})
-    derived["metadata_truncated"] = source_truncated
-    # Counts describe the whole run even on subsequent provider pages.
-    derived["model_request_count"] = sum(
-        request.api_surface in {"responses", "chat.completions"}
-        for request in trace.provider_requests
-    )
-    derived["embedding_request_count"] = sum(
-        request.api_surface == "embeddings" for request in trace.provider_requests
-    )
     summary = trace.summary()
     derived["provider_reported_model_cache_ratio"] = summary.get(
         "provider_reported_model_cache_ratio"
@@ -263,21 +265,76 @@ def _derived_diagnostics(trace: Any) -> dict[str, Any]:
     }
 
 
+def _provider_page(
+    requests: list[Any], budget: _ProjectionBudget
+) -> list[dict[str, Any]]:
+    results = []
+    for request in requests:
+        try:
+            results.append(_provider_request(request, budget))
+        except Exception:
+            results.append(
+                {
+                    "diagnostics_error": "provider_capture_unreadable",
+                    "request_meta": {},
+                    "response_events_meta": {},
+                    "error_meta": {},
+                    "metrics_meta": {},
+                }
+            )
+    return results
+
+
 def debug_trace_page(
     manager: Any,
     debug_id: str,
     *,
     provider_offset: int = 0,
     provider_limit: int = MANAGEMENT_DEBUG_PROVIDER_PAGE_DEFAULT,
+    providers_only: bool = False,
 ) -> dict[str, Any] | None:
     """Project one debug run with a hard aggregate budget and paged provider traces."""
-    trace = next((item for item in manager._runs if item.debug_id == debug_id), None)
+    trace = manager.get_capture(debug_id)
     if trace is None:
         return None
-    safe_offset = max(0, int(provider_offset))
+    safe_offset = max(0, min(int(provider_offset), len(trace.provider_requests)))
     safe_limit = max(1, min(int(provider_limit), MANAGEMENT_DEBUG_PROVIDER_PAGE_MAX))
     provider_page = trace.provider_requests[safe_offset : safe_offset + safe_limit]
+    # Envelope, fixed metadata, and projection markers are charged separately
+    # from the variable subtrees. The charge also leaves room for the WS wrapper.
     page_budget = _ProjectionBudget(MANAGEMENT_DEBUG_PAGE_CHARACTERS)
+    page_budget.consume(8_192 + 2_048 * len(provider_page))
+    if providers_only:
+        providers = _provider_page(provider_page, page_budget)
+        return {
+            "debug_id": trace.debug_id,
+            "capture_incomplete": trace.is_capture_incomplete,
+            "provider_requests": providers,
+            "management_projection": {
+                "provider_requests": page_metadata(
+                    offset=safe_offset,
+                    limit=safe_limit,
+                    returned=len(providers),
+                    has_more=len(trace.provider_requests)
+                    > safe_offset + len(providers),
+                    total=len(trace.provider_requests),
+                ),
+                "presentation_truncated": page_budget.truncated
+                or any(
+                    request[field].get("truncated")
+                    for request in providers
+                    for field in (
+                        "request_meta",
+                        "response_events_meta",
+                        "error_meta",
+                        "metrics_meta",
+                    )
+                ),
+                "diagnostics_incomplete": any(
+                    request.get("diagnostics_error") for request in providers
+                ),
+            },
+        }
 
     derived = _derived_diagnostics(trace)
     # Reserve a bounded slice for summaries before large opt-in payloads.
@@ -311,7 +368,7 @@ def debug_trace_page(
             value, MANAGEMENT_DEBUG_VALUE_CHARACTERS, page_budget
         )
 
-    providers = [_provider_request(request, page_budget) for request in provider_page]
+    providers = _provider_page(provider_page, page_budget)
 
     for name, value in (
         (

@@ -90,7 +90,9 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # bytes. Cancellation acknowledgement and History focus recovery add 323 JS
 # bytes, 270 in the entry. Keep the existing CSS ceiling and 36 bytes or less
 # of headroom in the measured JS budgets.
-CEILINGS = {"javascript": 923_635, "css": 65_000, "management_entry": 121_285}
+# Retained-field inspection and download add 3,156 bytes to the lazy frontend
+# bundle. The independent management-entry and CSS ceilings remain fixed.
+CEILINGS = {"javascript": 926_720, "css": 65_000, "management_entry": 121_285}
 
 
 def measure(dist: Path) -> dict[str, int]:

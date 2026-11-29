@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
+from datetime import timedelta
 from typing import Any
+from urllib.parse import quote
 
+from aiohttp import web
 import voluptuous as vol
 
 from homeassistant.components import websocket_api
+from homeassistant.components.http import HomeAssistantView
+from homeassistant.components.http.auth import async_sign_path
+from homeassistant.components.http.const import KEY_HASS_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN
 from .debug import get_debug_manager
+from .debug_inspection import export_chunks, inspect_capture
 from .debug_management_projection import debug_run_summaries, debug_trace_page
 from .frontend_assets import async_register_frontend_assets
 from .ha_schema import websocket_command as ha_websocket_command
@@ -22,6 +30,9 @@ from .management_result_limits import (
 
 DEBUG_WS_COMMAND = f"{DOMAIN}/request_debug"
 _DEBUG_UI_SETUP = f"{DOMAIN}.request_debug_ui_setup"
+_DOWNLOAD_ROOT = f"/api/{DOMAIN}/request_debug"
+_DOWNLOADS = f"{DOMAIN}.active_debug_downloads"
+_DOWNLOAD_LIMIT = 2
 
 
 def _agents(hass: HomeAssistant) -> list[dict[str, str]]:
@@ -54,6 +65,61 @@ def _manager(hass: HomeAssistant, msg: dict[str, Any]):
     return get_debug_manager(hass, entry_id, subentry_id)
 
 
+class DebugDownloadView(HomeAssistantView):
+    """Stream an authenticated export from the current volatile capture."""
+
+    url = f"{_DOWNLOAD_ROOT}/{{entry_id}}/{{subentry_id}}/{{debug_id}}"
+    name = f"api:{DOMAIN}:request_debug"
+    requires_auth = True
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self._hass = hass
+
+    async def get(
+        self, request: web.Request, entry_id: str, subentry_id: str, debug_id: str
+    ) -> web.StreamResponse:
+        user = request.get(KEY_HASS_USER)
+        if user is None or not user.is_admin:
+            raise web.HTTPForbidden()
+        try:
+            manager = _manager(
+                self._hass, {"entry_id": entry_id, "subentry_id": subentry_id}
+            )
+        except HomeAssistantError:
+            raise web.HTTPNotFound() from None
+        trace = manager.get_capture(debug_id)
+        if trace is None:
+            raise web.HTTPNotFound()
+        active = self._hass.data.get(_DOWNLOADS, 0)
+        if active >= _DOWNLOAD_LIMIT:
+            raise web.HTTPTooManyRequests()
+        self._hass.data[_DOWNLOADS] = active + 1
+        try:
+            response = web.StreamResponse(
+                headers={
+                    "Content-Type": "application/json",
+                    "Content-Disposition": f'attachment; filename="request-debug-{trace.debug_id}.json"',
+                    "Cache-Control": "no-store",
+                    "Referrer-Policy": "no-referrer",
+                    "X-Content-Type-Options": "nosniff",
+                }
+            )
+            async with asyncio.timeout(45):
+                await response.prepare(request)
+                for chunk in export_chunks(trace):
+                    if not user.is_admin or manager.get_capture(debug_id) is not trace:
+                        # Clearing and eviction revoke a private download in progress.
+                        raise ConnectionResetError(
+                            "Debug capture is no longer retained"
+                        )
+                    await response.write(chunk)
+                    await asyncio.sleep(0)
+                await response.write_eof()
+            return response
+        finally:
+            self._hass.data[_DOWNLOADS] -= 1
+
+
 @ha_websocket_command(
     {
         vol.Required("type"): DEBUG_WS_COMMAND,
@@ -66,6 +132,13 @@ def _manager(hass: HomeAssistant, msg: dict[str, Any]):
         vol.Optional("provider_offset"): int,
         vol.Optional("provider_limit"): int,
         vol.Optional("confirm"): bool,
+        vol.Optional("scope"): vol.In(("combined", "providers")),
+        vol.Optional("path"): vol.All(
+            vol.Length(max=32), [vol.All(int, vol.Range(min=0))]
+        ),
+        vol.Optional("offset"): vol.All(int, vol.Range(min=0)),
+        vol.Optional("provider_index"): vol.All(int, vol.Range(min=0)),
+        vol.Optional("key"): bool,
     }
 )
 @websocket_api.async_response
@@ -114,12 +187,46 @@ async def websocket_request_debug(
                             MANAGEMENT_DEBUG_PROVIDER_PAGE_MAX,
                         ),
                     ),
+                    providers_only=msg.get("scope") == "providers",
                 )
                 if trace is None:
                     raise HomeAssistantError("Debug run not found")
                 # Do not duplicate the projected trace as a second serialized
                 # copy. The frontend serializes exactly the visible bounded page.
                 result = {"trace": trace}
+            elif action in ("inspect", "download"):
+                debug_id = msg.get("debug_id")
+                trace = (
+                    manager.get_capture(debug_id) if isinstance(debug_id, str) else None
+                )
+                if trace is None:
+                    raise HomeAssistantError("Debug run not found")
+                if action == "inspect":
+                    result = inspect_capture(
+                        trace,
+                        msg.get("path", []),
+                        msg.get("offset", 0),
+                        provider_index=msg.get("provider_index"),
+                        key=msg.get("key", False),
+                    )
+                else:
+                    refresh_token_id = getattr(connection, "refresh_token_id", None)
+                    if not refresh_token_id:
+                        raise HomeAssistantError(
+                            "An authenticated Home Assistant session is required"
+                        )
+                    parts = (trace.entry_id, trace.subentry_id, trace.debug_id)
+                    path = f"{_DOWNLOAD_ROOT}/" + "/".join(
+                        quote(part, safe="") for part in parts
+                    )
+                    result = {
+                        "path": async_sign_path(
+                            hass,
+                            path,
+                            timedelta(seconds=45),
+                            refresh_token_id=refresh_token_id,
+                        )
+                    }
             elif action == "clear":
                 if msg.get("confirm") is not True:
                     raise HomeAssistantError("Explicit confirmation is required")
@@ -140,10 +247,14 @@ async def async_setup_debug_ui(hass: HomeAssistant) -> None:
 
     static_key = f"{setup_key}.static_paths"
     websocket_key = f"{setup_key}.websocket"
+    download_key = f"{setup_key}.download"
 
     if not hass.data.get(websocket_key):
         websocket_api.async_register_command(hass, websocket_request_debug)
         hass.data[websocket_key] = True
+    if not hass.data.get(download_key):
+        hass.http.register_view(DebugDownloadView(hass))
+        hass.data[download_key] = True
     if not hass.data.get(static_key):
         await async_register_frontend_assets(hass)
         hass.data[static_key] = True

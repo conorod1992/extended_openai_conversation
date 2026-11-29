@@ -17,3 +17,45 @@ test("Request debugging capture policy persists across a fresh panel", async ({p
   await expect(debug.locator("#limit")).toHaveValue("25");
   await expectHarnessClean(page, errors);
 });
+
+test("Request debugging browses retained fields and downloads the full capture", async ({page}) => {
+  const errors = trackPageErrors(page);
+  const downloadPath = "/api/extended_openai_conversation_responses/request_debug/entry/agent/capture";
+  await page.context().route("**" + downloadPath, route => route.fulfill({
+    contentType: "application/json",
+    headers: {"Content-Disposition": 'attachment; filename="request-debug-capture.json"'},
+    body: '{"run":{}}',
+  }));
+  await page.goto(fixtureUrl("usage-maintenance/request-debug"));
+  const debug = page.locator("extended-openai-debug-panel");
+  await expect(debug.locator("#enabled")).toBeEnabled();
+  await debug.evaluate((panel, path) => {
+    const original = panel._hass.callWS.bind(panel._hass);
+    panel._hass.callWS = async message => {
+      if (!message.type.endsWith("/request_debug")) return original(message);
+      if (message.action === "runs") {
+        return {enabled:true, count:1, limit:10, runs:[{debug_id:"capture", successful:true}]};
+      }
+      if (message.action === "get") return {trace:{debug_id:"capture", provider_requests:[{}]}};
+      if (message.action === "inspect") {
+        if (!message.path.length) return {entries:[{index:0, name:"payload", kind:"text"}]};
+        return message.offset
+          ? {text:"<private payload>", previous_offset:0}
+          : {text:"First part", next_offset:4096};
+      }
+      if (message.action === "download") return {path};
+      return original(message);
+    };
+  }, downloadPath);
+  await debug.locator("#refresh").click();
+  await debug.getByRole("button", {name:"View", exact:true}).click();
+  await debug.getByRole("button", {name:"Browse request"}).click();
+  await debug.getByRole("button", {name:"payload", exact:true}).click();
+  await expect(debug.locator("#debug-inspect")).toContainText("First part");
+  await debug.getByRole("button", {name:"Next part"}).click();
+  await expect(debug.locator("#debug-inspect")).toContainText("<private payload>");
+  const downloaded = page.waitForEvent("download");
+  await debug.getByRole("button", {name:"Download retained capture"}).click();
+  expect((await downloaded).suggestedFilename()).toBe("request-debug-capture.json");
+  await expectHarnessClean(page, errors);
+});

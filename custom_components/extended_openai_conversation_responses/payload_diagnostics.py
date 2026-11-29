@@ -58,11 +58,16 @@ def prompt_metrics(prompt: EffectivePrompt) -> dict[str, Any]:
         if section.volatility != "stable":
             break
         leading_stable.append(section)
-    stable_prefix = ""
+    stable_prefix_length = 0
     if leading_stable:
-        stable_prefix = leading_stable[0].text
+        first = leading_stable[0].text
+        stable_prefix_length = len(first)
+        trimmed_length = len(first.rstrip())
         for section in leading_stable[1:]:
-            stable_prefix = f"{stable_prefix.rstrip()}\n{section.text}"
+            stable_prefix_length = trimmed_length + 1 + len(section.text)
+            section_length = len(section.text.rstrip())
+            if section_length:
+                trimmed_length += 1 + section_length
 
     largest = sorted(sections, key=lambda item: item["characters"], reverse=True)
     return {
@@ -73,7 +78,7 @@ def prompt_metrics(prompt: EffectivePrompt) -> dict[str, Any]:
         "section_characters_by_volatility": dict(by_volatility),
         "integration_stable_prefix": {
             "section_count": len(leading_stable),
-            **_sized(len(stable_prefix)),
+            **_sized(stable_prefix_length),
             "first_non_stable_section": (
                 prompt.sections[len(leading_stable)].key
                 if len(leading_stable) < len(prompt.sections)

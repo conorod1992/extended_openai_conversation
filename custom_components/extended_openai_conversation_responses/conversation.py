@@ -1002,7 +1002,9 @@ class ExtendedOpenAIAgentEntity(
                                 return self._agent_not_ready_result(user_input)
                             finally:
                                 _ACTIVE_REQUEST_CONFIG_DATA.reset(config_token)
-                        if trace is not None and not trace._invalidated:
+                        if trace is not None and not getattr(
+                            trace, "_invalidated", False
+                        ):
                             record_debug_answer(result)
                             trace.result = result
                         return result
@@ -1404,20 +1406,24 @@ class ExtendedOpenAIAgentEntity(
                                 source_device_id,
                                 successful=False,
                             )
-                        if evaluation is not None:
-                            record_debug_phase(
-                                "request_rule_matched",
-                                {
-                                    "id": evaluation.match.rule["id"],
-                                    "name": evaluation.match.rule["name"],
-                                    "action_type": evaluation.match.rule.get(
-                                        "action_type"
-                                    ),
-                                    "slots": evaluation.match.slots,
-                                    "consumed_locally": evaluation.consume,
-                                    "successful": evaluation.successful,
-                                },
-                            )
+                        if (
+                            evaluation is not None
+                            and (debug_trace := current_debug_trace()) is not None
+                        ):
+                            with debug_capture(debug_trace):
+                                debug_trace.record_phase(
+                                    "request_rule_matched",
+                                    {
+                                        "id": evaluation.match.rule["id"],
+                                        "name": evaluation.match.rule["name"],
+                                        "action_type": evaluation.match.rule.get(
+                                            "action_type"
+                                        ),
+                                        "slots": evaluation.match.slots,
+                                        "consumed_locally": evaluation.consume,
+                                        "successful": evaluation.successful,
+                                    },
+                                )
                         metadata = _ACTIVE_INVOCATION.get().metadata
                         if metadata is not None and evaluation is not None:
                             metadata["matched_rule"] = {

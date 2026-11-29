@@ -353,7 +353,8 @@ export const GUIDE_TOPICS = [
     summary: "Inspect a recent turn and any calls it made to the AI provider.",
     body: [
       {type: "p", text: "Capture is off by default and available to admins. Local turns can show input and results with zero provider calls. Set Capture limit to 5, 10, 25 or 50 runs (default 10). Large captures can evict older ones. Restart clears captures and resets both controls. Usage retention is separate."},
-      {type: "note", title: "Treat captured requests as private", text: "Captures can include private data. Review before sharing. Copy controls copy one page at a time. To clear everything, turn capture off, wait for active turns to finish, then select Clear captures."},
+      {type: "p", text: "Refresh to see active captures and their current phase. Clear captures removes retained runs and stops recording active runs for this assistant. The assistant requests continue."},
+      {type: "note", title: "Treat captured requests as private", text: "Browse retained fields or download the full retained capture. Copy controls copy one page at a time. Captures and downloads can include private data. Review before sharing."},
     ],
     action: {label: "Open request debugging", page: "usage-maintenance", section: "request-debug"},
     terms: "request debugging inspect provider request prompt context tools parameters troubleshooting what was sent diagnostics",

@@ -59,18 +59,10 @@ await debug._loadAgents();
 assert.deepEqual(debugCalls.map((call)=>[call.action,call.subentry_id]), [["agents",undefined],["runs","agent-a"]]);
 assert.match(debug.shadowRoot.innerHTML, /Previous requests/);
 assert.match(debug.shadowRoot.innerHTML, /Copy visible page/);
-assert.match(debug.shadowRoot.innerHTML, /<label hidden>Conversation agent/);
+assert.doesNotMatch(debug.shadowRoot.innerHTML, /<select id="agent"/);
+assert.match(debug.shadowRoot.innerHTML, /Download retained capture/);
 await debug._getRun("debug-1",5);
-assert.deepEqual(debugCalls.at(-1), {type:"extended_openai_conversation_responses/request_debug",action:"get",entry_id:"entry-a",subentry_id:"agent-a",debug_id:"debug-1",provider_offset:5,provider_limit:1});
-
-// Standalone mode keeps the unpaged request and its original visible controls.
-const standalone = new Debug();
-standalone._hass = debug._hass;
-standalone._render();
-assert.doesNotMatch(standalone.shadowRoot.innerHTML, /id="debug-provider-next"/);
-assert.match(standalone.shadowRoot.innerHTML, /Copy entire debug log/);
-await standalone._getRun("standalone");
-assert.equal(Object.hasOwn(debugCalls.at(-1), "provider_offset"), false);
+assert.deepEqual(debugCalls.at(-1), {type:"extended_openai_conversation_responses/request_debug",action:"get",entry_id:"entry-a",subentry_id:"agent-a",debug_id:"debug-1",provider_offset:5,provider_limit:1,scope:"providers"});
 
 const panel = new Panel();
 panel._page = "usage-maintenance";

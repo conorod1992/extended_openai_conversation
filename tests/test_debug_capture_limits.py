@@ -18,6 +18,7 @@ from custom_components.extended_openai_conversation_responses.request_diagnostic
     _effective_prompt_sections,
     record_tool_execution,
 )
+from homeassistant.core import Context
 
 
 def _begin(manager, agent="assistant", **kwargs):
@@ -28,6 +29,24 @@ def _begin(manager, agent="assistant", **kwargs):
         incoming_conversation_id=None,
         **kwargs,
     )
+
+
+def test_home_assistant_context_capture_uses_bounded_identity_fields():
+    manager = debug.DebugManager()
+    context = Context(id="context", user_id="user", parent_id="parent")
+    trace = manager.begin(
+        entry_id="connection",
+        subentry_id="assistant",
+        user_input={"text": "hello", "context": context},
+        incoming_conversation_id=None,
+    )
+    manager.finish(trace, successful=True)
+    assert not trace.is_capture_incomplete
+    assert trace.user_input["context"] == {
+        "id": "context",
+        "parent_id": "parent",
+        "user_id": "user",
+    }
 
 
 def test_shared_active_admission_clear_and_global_eviction(monkeypatch):

@@ -14,7 +14,7 @@ Because it is only a preview, it cannot include details that exist only during a
 
 **Request debugging** captures actual turns. A turn handled locally by Extended OpenAI can include its input and result with zero provider calls. When a turn does call the provider, the capture helps explain what was sent and how the provider responded.
 
-An incomplete capture means some diagnostic data could not be collected. The capture can still show a successful turn and provider-reported token totals from Usage accounting. Usage run IDs are assigned after Home Assistant admits the conversation and the assistant sets up the turn. A capture can include preparation time or an early failure before a Usage run exists.
+An incomplete capture means the recorder could not retain some diagnostic data. The turn can still succeed. Token totals use the settled provider counts used by Usage, including provider calls whose detailed capture was omitted. The view distinguishes reported zero, partial usage and unavailable usage. A capture can show preparation time or an early failure before a Usage run ID exists.
 
 ## What to check
 
@@ -25,7 +25,10 @@ When diagnosing a request, look at:
 - the selected model/API mode and request parameters
 - conversation and tool-call history relevant to the request
 - whether memory, Knowledge or archive retrieval added context
-- any provider error or malformed response shown with the request/run
+- which decisions were made, including Request Rules, tool validation, recovery and speech preparation
+- whether tool handlers returned, and which effects the integration confirmed, rejected, scheduled or could not confirm
+
+Refresh the page to see active captures, elapsed time and the current execution phase. **Reply ready** measures when the final speech text was prepared. Raw provider text can include early output that Assist does not use as the final answer. Provider timing fields distinguish diagnostic preparation, dispatch, response arrival or stream opening, consumption and validation.
 
 For token and request totals rather than request contents, use [Usage statistics](usage-statistics.md). For provider connectivity and general agent health checks, use **Usage & Maintenance → Diagnostics**.
 
@@ -33,10 +36,10 @@ For token and request totals rather than request contents, use [Usage statistics
 
 Only administrators can enable or inspect captures. Capture is off by default and records future runs for the selected agent. The default capture limit is **10 runs**; choose **5**, **10**, **25**, or **50** under **Capture limit**. This is a maximum. Large captures can cause older captures to be removed sooner to stay within the memory limit.
 
-Captures are held in memory. Restarting Home Assistant clears them, turns capture off and resets the limit to 10. Turning capture off prevents new turns from starting a capture. A turn already being captured can still appear when it finishes, even after you clear the list. To remove all captures for the selected assistant, turn capture off, wait for active turns to finish, then select **Clear captures**. The **Usage data retention** settings apply to content-free Usage records, not these captures.
+Captures are held in memory. Restarting Home Assistant clears them, turns capture off and resets the limit to 10. Turning capture off prevents new captures. **Clear captures** removes retained runs and stops recording active captures for the selected assistant. The underlying assistant requests continue. New requests can start captures when capture is still enabled. Integration-wide limits also cap concurrent and retained captures across assistants. The **Usage data retention** settings apply to content-free Usage records.
 
-The management view pages through provider requests and bounds large fields. Copying a visible page or the first page does not export every provider request or guarantee an untruncated provider payload. Review copied material before sharing: private text can appear inside prompts, tool arguments, results, or retrieved context even when connection credentials are excluded from request settings.
+Use **Browse run** or **Browse request** to read retained fields and provider events a page at a time. Use **Download retained capture** to save all retained data in a single JSON file with schema, integration, Home Assistant and SDK versions. Home Assistant streams the download from memory. **Copy visible page** copies the current preview or inspection page. Review files and copied material before sharing because prompts, arguments, results and retrieved context can contain private text.
 
-The run outcome describes the request itself. A separate capture indicator reports lost data or unavailable measurements. In the JSON, `capture_fields` describes capture attempts for user input, the system prompt, retrieved memories, and the final result. An absent entry for one of those fields means no capture was attempted. `truncated` marks capture loss and `redacted` marks deliberate credential removal. Provider request and response metadata similarly identify capture loss and redaction. Management field limits and provider pagination have separate metadata.
+The run outcome describes the assistant request. The JSON reports capture loss, deliberate credential redaction, intentionally omitted embedding vectors, and unavailable measurements separately. **Presentation truncated** refers to the visible preview. The download includes the material that survived capture limits and redaction.
 
 Provider payload character counts and digests describe credential-redacted JSON. A missing measurement means the recorder could not measure that value within its limits. Token estimates use characters divided by four. Input and tool breakdowns based on partial payloads are marked partial. Usage from the provider remains separate.

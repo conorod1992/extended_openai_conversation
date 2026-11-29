@@ -23,11 +23,13 @@ import re
 from sys import getsizeof
 import time
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import quote, quote_plus
 from uuid import uuid4
 
 from openai import BaseModel as OpenAIModel, OpenAIError
 
 from homeassistant.const import CONF_API_KEY
+from homeassistant.core import Context
 from homeassistant.helpers.intent import IntentResponse
 from homeassistant.helpers.template import Template
 from homeassistant.util import dt as dt_util
@@ -78,6 +80,9 @@ _MAX_TIMELINE_ENTRIES = 96
 _DEBUG_MANAGERS = f"{DOMAIN}.request_debug_managers"
 _DEBUG_POOL = f"{DOMAIN}.request_debug_pool"
 _UNAVAILABLE = object()
+_HTTP_CREDENTIAL_FIELDS = frozenset(
+    {"headers", "extra_headers", "extra_query", "cookies"}
+)
 _PROVIDER_CORRELATION = re.compile(
     r"(?:req[_-]|resp_|chatcmpl[-_]|request[_-])[\w-]{6,100}", re.ASCII
 )
@@ -133,6 +138,7 @@ _PROVIDER_SETTINGS = (
     "store",
     "truncation",
     "prompt_cache_retention",
+    "prompt_cache_options",
     "stop",
     "dimensions",
     "encoding_format",
@@ -237,6 +243,10 @@ def _jsonable(
         return child(value.template)
     if isinstance(value, IntentResponse):
         return child(value.as_dict())
+    if isinstance(value, Context):
+        return child(
+            {"id": value.id, "parent_id": value.parent_id, "user_id": value.user_id}
+        )
     sdk_model = isinstance(value, OpenAIModel)
     if isinstance(value, Mapping) or sdk_model:
         items = (
@@ -265,8 +275,7 @@ def _jsonable(
                 not in {"properties", "$defs", "definitions", "patternProperties"}
                 and is_debug_credential_key(
                     raw_key,
-                    http=_parent
-                    in {"headers", "extra_headers", "extra_query", "cookies"},
+                    http=_parent in _HTTP_CREDENTIAL_FIELDS,
                 )
                 # A schema can declare a property named "password" or
                 # "authorization" in dependentRequired and properties.
@@ -286,6 +295,16 @@ def _jsonable(
                 result[key] = child(item, raw_key.casefold())
         return result
     if isinstance(value, (list, tuple, set, frozenset, deque)):
+        if (
+            _parent in _HTTP_CREDENTIAL_FIELDS
+            and isinstance(value, (list, tuple))
+            and len(value) == 2
+            and isinstance(value[0], str)
+            and len(value[0]) <= 256
+            and is_debug_credential_key(value[0], http=True)
+        ):
+            budget.redacted = True
+            return [child(value[0]), DEBUG_REDACTED_CREDENTIAL]
         result_list: list[Any] = []
         for item in value:
             if budget.remaining < 128:
@@ -616,7 +635,7 @@ class DebugProviderRequest:
         kind = _event_value(event, "type")
         terminal = (
             _event_value(event, "response")
-            if kind in ("response.completed", "response.incomplete")
+            if kind in ("response.completed", "response.incomplete", "response.failed")
             else event
             if completed
             else None
@@ -631,7 +650,9 @@ class DebugProviderRequest:
                 self.first_text_ms = now_ms
             if action and self.first_action_ms is None:
                 self.first_action_ms = now_ms
-        if terminal is not None or kind in ("response.failed", "error"):
+        if self.terminal_event is None and (
+            terminal is not None or kind in ("response.failed", "error")
+        ):
             status = _event_value(terminal, "status")
             self.terminal_event = {
                 "type": kind
@@ -648,15 +669,19 @@ class DebugProviderRequest:
                 else None,
                 "at_ms": now_ms,
             }
-            if self._terminal_signal_scanned:
+            credentials = self._budget.credentials if self._budget is not None else ()
+            for source in (
+                terminal,
+                _event_value(terminal, "error"),
+                event if kind == "error" else None,
+            ):
                 self.provider_correlation.update(
-                    _debug_provider_metadata(
-                        terminal,
-                        self._budget.credentials if self._budget is not None else (),
-                    )
+                    _debug_provider_metadata(source, credentials)
                 )
-        elif self._event_signal_scans < _MAX_EVENT_SIGNAL_SCANS and (
-            self.first_text_ms is None or self.first_action_ms is None
+        elif (
+            terminal is None
+            and self._event_signal_scans < _MAX_EVENT_SIGNAL_SCANS
+            and (self.first_text_ms is None or self.first_action_ms is None)
         ):
             self._event_signal_scans += 1
             if self.first_text_ms is None and _event_has_text(event):
@@ -859,6 +884,7 @@ class DebugTrace:
             if budget.truncated or budget.redacted:
                 event["details_truncated"] = budget.truncated
                 event["details_redacted"] = budget.redacted
+                self.capture_incomplete |= budget.truncated
         self.timeline.append(event)
 
     def settle_omitted_usage(
@@ -984,7 +1010,8 @@ class DebugTrace:
                 tool_hash
             ) = None
         captured_chars = len(encoded)
-        metrics = {
+        tool_count = len(tools) if isinstance(tools, list) else 0
+        metrics: dict[str, Any] = {
             "request_characters": request_chars,
             "request_sha256": request_hash,
             "captured_request_characters": captured_chars,
@@ -997,47 +1024,46 @@ class DebugTrace:
             "payload_breakdown_partial": True,
             "input_characters": input_chars,
             "input_sha256": input_hash,
-            "tool_count": len(tools) if isinstance(tools, list) else 0,
+            "tool_count": tool_count,
             "tool_characters": tool_chars,
             "tools_sha256": tool_hash,
         }
         settings = {}
         settings_truncated = False
         settings_redacted = False
+        extra_settings = kwargs.get("extra_body")
         for key in _PROVIDER_SETTINGS:
-            if key not in kwargs:
+            if isinstance(extra_settings, dict) and key in extra_settings:
+                value = extra_settings[key]
+            elif key in kwargs:
+                value = kwargs[key]
+            else:
                 continue
             settings_budget = _CaptureBudget(
                 _MAX_SETTINGS_BYTES // len(_PROVIDER_SETTINGS),
                 credentials=self._budget.credentials,
             )
-            settings[key] = _jsonable(kwargs[key], budget=settings_budget)
+            settings[key] = _jsonable(value, budget=settings_budget)
             settings_truncated |= settings_budget.truncated
             settings_redacted |= settings_budget.redacted
         tool_availability = _CaptureBudget(
             _MAX_SETTINGS_BYTES, credentials=self._budget.credentials
         )
-        tool_names = _jsonable(
-            [
-                (
-                    tool.get("function")
-                    if isinstance(tool.get("function"), dict)
-                    else tool
-                ).get("name", tool.get("type"))
-                for tool in islice(tools, 128)
-                if isinstance(tool, dict)
-            ]
-            if isinstance(tools, list)
-            else [],
-            budget=tool_availability,
-        )
+        names = []
+        if isinstance(tools, list):
+            for tool in islice(tools, 128):
+                if isinstance(tool, dict):
+                    function = tool.get("function")
+                    spec = function if isinstance(function, dict) else tool
+                    names.append(spec.get("name", tool.get("type")))
+        tool_names = _jsonable(names, budget=tool_availability)
         metrics.update(
             effective_settings=settings,
             effective_settings_truncated=settings_truncated,
             effective_settings_redacted=settings_redacted,
             available_tools=tool_names,
             available_tools_truncated=(
-                tool_availability.truncated or metrics["tool_count"] > len(tool_names)
+                tool_availability.truncated or tool_count > len(tool_names)
             ),
             available_tools_redacted=tool_availability.redacted,
         )
@@ -1068,10 +1094,11 @@ class DebugTrace:
         return (
             self.capture_incomplete
             or self.provider_requests_omitted > 0
+            or self.timeline_omitted > 0
             or any(request.is_capture_incomplete for request in self.provider_requests)
         )
 
-    def as_dict(self) -> dict[str, Any]:
+    def as_dict(self, *, include_providers: bool = True) -> dict[str, Any]:
         try:
             data = {
                 "debug_id": self.debug_id,
@@ -1091,9 +1118,6 @@ class DebugTrace:
                 "system_prompt": self.system_prompt,
                 "prompt_metrics": self.prompt_metrics,
                 "memory": self.memory,
-                "provider_requests": [
-                    item.as_dict() for item in self.provider_requests
-                ],
                 "result": self.result,
                 "notes": list(self.notes),
                 "capture_incomplete": self.is_capture_incomplete,
@@ -1107,6 +1131,10 @@ class DebugTrace:
                 "first_answer_source": self.first_answer_source,
                 **self.usage_summary(),
             }
+            if include_providers:
+                data["provider_requests"] = [
+                    item.as_dict() for item in self.provider_requests
+                ]
             return trace_diagnostics(self, data)
         except Exception:
             return {
@@ -1162,12 +1190,14 @@ class DebugTrace:
             "duration_ms": self.duration_ms,
             "successful": self.successful,
             "error_type": self.error_type,
-            "error": _jsonable(self.error),
+            "error": self.error,
             "usage_run_id": self.usage_run_id,
             "incoming_conversation_id": self.incoming_conversation_id,
             "resolved_conversation_id": self.continuity.get("resolved_conversation_id"),
             "continuity_resumed": self.continuity.get("resumed"),
             "continuity_mode": self.continuity.get("mode"),
+            "continuity_history_source": self.continuity.get("history_source"),
+            "admitted_conversation_id": self.continuity.get("admitted_conversation_id"),
             "restored_history_items": int(
                 self.continuity.get("restored_history_items") or 0
             ),
@@ -1251,10 +1281,21 @@ class DebugManager:
         if len(self._pool.active) >= DEBUG_MAX_ACTIVE_RUNS:
             self._omit("integration_active_limit")
             return None
-        budget = _CaptureBudget(
-            DEBUG_MAX_RUN_BYTES,
-            credentials=(credential[:256],) if credential else (),
+        secret = credential[:128] if credential else ""
+        credentials = (
+            tuple(
+                dict.fromkeys(
+                    (
+                        secret,
+                        quote(secret, safe="", errors="surrogatepass"),
+                        quote_plus(secret, errors="surrogatepass"),
+                    )
+                )
+            )
+            if secret
+            else ()
         )
+        budget = _CaptureBudget(DEBUG_MAX_RUN_BYTES, credentials=credentials)
         trace = DebugTrace(
             debug_id=uuid4().hex,
             entry_id=entry_id,
@@ -1377,8 +1418,14 @@ class DebugManager:
         return [trace.summary() for trace in reversed(self._runs)]
 
     def get(self, debug_id: str) -> dict[str, Any] | None:
-        trace = next((item for item in self._runs if item.debug_id == debug_id), None)
+        trace = self.get_capture(debug_id)
         return trace.as_dict() if trace is not None else None
+
+    def get_capture(self, debug_id: str) -> DebugTrace | None:
+        retained = self._pool.retained.get(debug_id)
+        if retained is not None and retained[0] is self:
+            return retained[1]
+        return None
 
     def status(self) -> dict[str, Any]:
         return {
@@ -1601,8 +1648,9 @@ class _DebugAsyncStream:
         except BaseException as err:
             self._owner._finish(False, err)
             raise
-        with debug_capture(self._request):
-            self._request.add_event(event)
+        if not self._request._invalidated:
+            with debug_capture(self._request):
+                self._request.add_event(event)
         return event
 
     async def __aenter__(self) -> Any:
@@ -1778,7 +1826,10 @@ def debug_stream_for_usage_recovery(
 ) -> tuple[Any, DebugProviderRequest | None]:
     """Let the accounting owner read under its deadline without serializing events."""
     if isinstance(stream, _DebugAsyncStream):
-        return stream._delegate, stream._request
+        return (
+            stream._delegate,
+            None if stream._request._invalidated else stream._request,
+        )
     return stream, None
 
 

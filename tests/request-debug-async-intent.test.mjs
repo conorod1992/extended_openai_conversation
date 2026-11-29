@@ -120,10 +120,11 @@ test("Debug Copy survives a routine same-user HA payload replacement", async () 
   host._toast = text => toasts.push(text);
   const pending = host._copyRun("private-run");
   host.hass = {...host._hass, user:{id:"original"}, states:{updated:true}};
-  held.resolve({copy_text:"original user's requested trace"});
+  const trace = {debug_id:"private-run", result:"original user's requested trace"};
+  held.resolve({trace});
   await pending;
-  assert.deepEqual(copied, ["original user's requested trace"]);
-  assert.deepEqual(toasts, ["Entire debug log copied"]);
+  assert.deepEqual(copied.map(JSON.parse), [trace]);
+  assert.deepEqual(toasts, ["First debug page copied"]);
 });
 
 test("Debug distinguishes capture loss, presentation limits, and unavailable diagnostics", async () => {

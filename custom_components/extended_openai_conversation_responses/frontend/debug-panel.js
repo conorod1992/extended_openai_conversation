@@ -80,7 +80,7 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
       const result = await this._call("agents");
       if (token !== this._agentLoadToken || revision !== this._revision) return;
       this._agents = result.agents || [];
-      const saved = (this.hasAttribute("embedded") && this._managementAgentId)
+      const saved = this._managementAgentId
         || readOptionalStorage("extended-openai-debug-agent");
       const agent = this._agents.find(item => item.subentry_id === saved) || this._agents[0];
       if (agent) await this._selectAgent(agent.subentry_id);
@@ -205,10 +205,9 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
   async _getRun(debugId, providerOffset = 0) {
     return await this._call("get", {
       debug_id: debugId,
-      ...(this.hasAttribute("embedded") ? {
-        provider_offset: Math.max(0, Number(providerOffset) || 0),
-        provider_limit: DEBUG_PROVIDER_PAGE_LIMIT,
-      } : {}),
+      provider_offset: Math.max(0, Number(providerOffset) || 0),
+      provider_limit: DEBUG_PROVIDER_PAGE_LIMIT,
+      ...(providerOffset > 0 ? {scope: "providers"} : {}),
     });
   }
 
@@ -220,6 +219,12 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
     const previous = this.shadowRoot.querySelector("#debug-provider-previous");
     const next = this.shadowRoot.querySelector("#debug-provider-next");
     const status = this.shadowRoot.querySelector("#debug-provider-status");
+    const inspector = this.shadowRoot.querySelector("#debug-inspect");
+    if (inspector) {
+      inspector.hidden = true;
+      inspector.textContent = "";
+    }
+    body.hidden = false;
     const agent = this._agent;
     const revision = this._revision;
     const token = (this._eocDebugRunLoadToken || 0) + 1;
@@ -231,13 +236,14 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
     copy.dataset.text = "";
     if (previous) previous.disabled = true;
     if (next) next.disabled = true;
+    this._inspectionControls(false);
     if (!dialog.open) dialog.showModal();
     try {
       const result = await this._getRun(debugId, providerOffset);
       if (this._eocDebugRunLoadToken !== token || !dialog.open || agent !== this._agent || revision !== this._revision) return;
       const trace = result.trace || {};
       const meta = providerPageMeta(trace);
-      const text = this.hasAttribute("embedded") ? debugPageText(trace) : result.copy_text;
+      const text = debugPageText(trace);
       this._eocDebugProviderOffset = Math.max(0, Number(meta.offset) || 0);
       this._eocDebugProviderMeta = meta;
       title.textContent = `Debug run ${debugId.slice(0, 8)}`;
@@ -261,11 +267,95 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
         next.disabled = !meta.has_more;
         next.dataset.offset = String(meta.next_offset ?? (this._eocDebugProviderOffset + (Number(meta.returned) || 0)));
       }
+      this._inspectionControls(true, Boolean(meta.returned));
     } catch (err) {
       if (this._eocDebugRunLoadToken !== token || !dialog.open || agent !== this._agent || revision !== this._revision) return;
       title.textContent = "Unable to load debug run";
       body.textContent = err.message || String(err);
       if (status) status.textContent = "";
+    }
+  }
+
+  _inspectionControls(ready, provider = false) {
+    for (const [id, enabled] of [["browse-run", ready], ["browse-provider", ready && provider], ["download", ready]]) {
+      const button = this.shadowRoot.querySelector("#debug-" + id);
+      if (button) button.disabled = !enabled;
+    }
+  }
+
+  async _inspect(providerIndex, path = [], offset = 0, key = false) {
+    const root = this.shadowRoot;
+    const dialog = root.querySelector("#debug-dialog");
+    const target = root.querySelector("#debug-inspect");
+    const copy = root.querySelector("#copy-debug-log");
+    const revision = this._revision, debugId = this._eocDebugId;
+    const token = ++this._eocDebugRunLoadToken;
+    const current = () => token === this._eocDebugRunLoadToken && revision === this._revision && dialog.open;
+    root.querySelector("#debug-json").hidden = true;
+    target.hidden = false;
+    target.textContent = "Loading retained field…";
+    copy.disabled = true;
+    copy.dataset.text = "";
+    try {
+      const page = await this._call("inspect", {
+        debug_id: debugId, path, offset, key,
+        ...(providerIndex === undefined ? {} : {provider_index: providerIndex}),
+      });
+      if (!current()) return;
+      const entries = (page.entries || []).map(item => {
+        const index = this._e(item.index);
+        return '<li><button data-value="' + index + '">' + this._e(item.name) +
+          (item.key_truncated ? "…" : "") + "</button> " + this._e(item.kind) +
+          (item.key_truncated ? ' <button data-key="' + index + '">Read full key</button>' : "") + "</li>";
+      }).join("");
+      target.innerHTML = '<button data-inspect="preview">Back to preview</button> ' +
+        (path.length ? '<button data-inspect="up">Parent field</button> ' : "") +
+        (page.previous_offset != null ? '<button data-inspect="previous">Previous part</button> ' : "") +
+        (page.next_offset != null ? '<button data-inspect="next">Next part</button>' : "") +
+        (page.entries ? "<ul>" + entries + "</ul>" : "<pre>" +
+          this._e(page.text ?? JSON.stringify(page.value)) + "</pre>");
+      target.querySelector('[data-inspect="preview"]').onclick = () => this._viewRun(debugId, this._eocDebugProviderOffset);
+      target.querySelector('[data-inspect="up"]')?.addEventListener("click", () => this._inspect(providerIndex, path.slice(0, -1)));
+      for (const direction of ["previous", "next"]) {
+        target.querySelector('[data-inspect="' + direction + '"]')?.addEventListener("click",
+          () => this._inspect(providerIndex, path, page[direction + "_offset"], key));
+      }
+      target.querySelectorAll("[data-value], [data-key]").forEach(button => button.addEventListener("click", () =>
+        this._inspect(providerIndex, [...path, Number(button.dataset.value ?? button.dataset.key)], 0, button.dataset.key !== undefined)));
+      copy.dataset.text = debugPageText(page);
+      copy.disabled = false;
+    } catch (err) {
+      if (current()) {
+        target.textContent = err.message || String(err);
+        const back = document.createElement("button");
+        back.textContent = "Back to preview";
+        back.onclick = () => this._viewRun(debugId, this._eocDebugProviderOffset);
+        target.append(back);
+      }
+    }
+  }
+
+  async _download(button) {
+    const revision = this._revision, debugId = this._eocDebugId;
+    const current = () => revision === this._revision && debugId === this._eocDebugId && button.isConnected;
+    button.disabled = true;
+    try {
+      const result = await this._call("download", {debug_id: debugId});
+      if (!current() || !this.shadowRoot.querySelector("#debug-dialog").open) return;
+      const url = new URL(result.path, location.origin);
+      if (url.origin !== location.origin || !url.pathname.startsWith("/api/" + WS_TYPE + "/")) {
+        throw new Error("The download link is invalid");
+      }
+      const link = document.createElement("a");
+      link.href = url.href;
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.referrerPolicy = "no-referrer";
+      link.click();
+    } catch (err) {
+      if (current()) this.shadowRoot.querySelector("#debug-provider-status").textContent = err.message || String(err);
+    } finally {
+      if (current()) button.disabled = false;
     }
   }
 
@@ -275,9 +365,8 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
     try {
       const result = await this._getRun(debugId, 0);
       if (!current()) return;
-      const embedded = this.hasAttribute("embedded");
-      await this._copyText(embedded ? debugPageText(result.trace) : result.copy_text);
-      if (current()) this._toast(embedded ? "First debug page copied" : "Entire debug log copied");
+      await this._copyText(debugPageText(result.trace));
+      if (current()) this._toast("First debug page copied");
     } catch (err) {
       if (current()) this._toast(`Unable to copy debug log: ${err.message || String(err)}`, true);
     }
@@ -318,17 +407,6 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
     return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms >= 10000 ? 1 : 2)} s`;
   }
 
-  _continuityLabel(run) {
-    if (this.hasAttribute("embedded")) return sessionLabel(run);
-    if (run.continuity_resumed === true) return "Restored";
-    if (run.incoming_conversation_id
-      && run.resolved_conversation_id
-      && run.incoming_conversation_id === run.resolved_conversation_id) {
-      return "Continuing";
-    }
-    return run.resolved_conversation_id ? "New" : "—";
-  }
-
   _toast(message, error = false) {
     const toast = this.shadowRoot.querySelector("#toast");
     if (!toast) return;
@@ -340,23 +418,22 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
 
   _styles() {
     return `<style>
-      :host{--eoc-success-text:light-dark(color-mix(in srgb,var(--primary-text-color) 32%,var(--success-color,#0f9d58)),color-mix(in srgb,var(--primary-text-color) 14%,var(--success-color,#0f9d58)));--eoc-error-text:light-dark(color-mix(in srgb,var(--primary-text-color) 14%,var(--error-color,#db4437)),color-mix(in srgb,var(--primary-text-color) 24%,var(--error-color,#db4437)));--eoc-accent-text:light-dark(color-mix(in srgb,var(--primary-text-color) 31%,var(--primary-color)),color-mix(in srgb,var(--primary-text-color) 12%,var(--primary-color)));--eoc-action-background:light-dark(color-mix(in srgb,var(--primary-text-color) 20%,var(--primary-color)),var(--primary-color));--eoc-error-background:color-mix(in srgb,var(--error-color,#db4437) 97%,#000);display:block;color:var(--primary-text-color);background:var(--primary-background-color);min-height:100vh;box-sizing:border-box}
-      :host([embedded]){min-height:0;background:transparent}
-      :host([embedded]) main{max-width:none;padding:0;min-height:0}
+      :host{--eoc-success-text:light-dark(color-mix(in srgb,var(--primary-text-color) 32%,var(--success-color,#0f9d58)),color-mix(in srgb,var(--primary-text-color) 14%,var(--success-color,#0f9d58)));--eoc-error-text:light-dark(color-mix(in srgb,var(--primary-text-color) 14%,var(--error-color,#db4437)),color-mix(in srgb,var(--primary-text-color) 24%,var(--error-color,#db4437)));--eoc-accent-text:light-dark(color-mix(in srgb,var(--primary-text-color) 31%,var(--primary-color)),color-mix(in srgb,var(--primary-text-color) 12%,var(--primary-color)));--eoc-action-background:light-dark(color-mix(in srgb,var(--primary-text-color) 20%,var(--primary-color)),var(--primary-color));--eoc-error-background:color-mix(in srgb,var(--error-color,#db4437) 97%,#000);display:block;color:var(--primary-text-color);box-sizing:border-box}
+      #debug-inspect{padding:16px}#debug-inspect li{margin:4px 0;overflow-wrap:anywhere}
       [hidden]{display:none!important}
       #debug-provider-status{margin-right:auto}
-      *{box-sizing:border-box}main{max-width:1450px;margin:0 auto;padding:24px;display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
+      *{box-sizing:border-box}main{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
       h1,h2,p{margin:0}.heading{display:flex;justify-content:space-between;gap:20px;align-items:end}.heading p{margin-top:6px;color:var(--secondary-text-color);line-height:1.5}.page-intro{display:grid;gap:7px;max-width:780px}.page-intro h1{font-size:24px;font-weight:600;line-height:1.25}.page-intro p{color:var(--secondary-text-color);line-height:1.5}.debug-intro{display:flex;align-items:end;justify-content:space-between;gap:20px}
       .card-heading{display:flex;align-items:start;justify-content:space-between;gap:24px;margin:0 0 20px}.card-heading h2{margin:0;font-size:19px;font-weight:600;line-height:1.3}.card-heading p{margin:6px 0 0;color:var(--secondary-text-color);line-height:1.5}.card-heading + .table-wrap{margin-top:0}.card{background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:12px;padding:24px}.warning{border-left:4px solid var(--warning-color,#ff9800)}
-      .warning p{margin-top:7px;line-height:1.55}.controls{display:grid;grid-template-columns:minmax(220px,1fr) auto auto auto;gap:14px;align-items:end}
+      .warning p{margin-top:7px;line-height:1.55}.controls{display:grid;grid-template-columns:minmax(150px,1fr) auto auto;gap:14px;align-items:end}
       label{display:grid;gap:7px;font-size:13px;color:var(--secondary-text-color)}select,button{font:inherit;min-height:42px;border-radius:8px;border:1px solid var(--divider-color);background:var(--card-background-color);color:var(--primary-text-color);padding:8px 12px}
       button{cursor:pointer;color:var(--eoc-accent-text);font-weight:600}button.primary{background:var(--eoc-action-background);color:var(--card-background-color);border-color:var(--primary-color)}button.secondary{background:transparent;color:var(--eoc-accent-text);border-color:var(--primary-color)}button.danger{background:var(--eoc-error-background);color:#fff;border-color:var(--error-color,#db4437)}button:disabled{opacity:.55;cursor:default}
       .switch-row{display:flex;align-items:center;gap:10px;min-height:42px}.switch-control{position:relative;display:block;width:44px;height:26px;flex:0 0 44px}.switch-control input{position:absolute;inset:0;z-index:2;width:44px;height:26px;margin:0;opacity:0;cursor:pointer}.switch-track{display:block;position:relative;width:44px;height:26px;border-radius:14px;background:var(--disabled-text-color,#9e9e9e)}.switch-track:after{content:"";position:absolute;left:3px;top:50%;width:20px;height:20px;transform:translateY(-50%);border-radius:50%;background:var(--card-background-color);box-shadow:0 1px 3px rgba(0,0,0,.35)}.switch-control input:checked+.switch-track{background:var(--primary-color)}.switch-control input:checked+.switch-track:after{transform:translate(18px,-50%)}.switch-control input:focus-visible+.switch-track{outline:2px solid var(--primary-color);outline-offset:2px}.switch-control input:disabled+.switch-track{opacity:.45}.status{font-size:13px;color:var(--secondary-text-color);margin-top:12px}
       .table-wrap{overflow:auto;margin-top:14px}table{width:100%;border-collapse:collapse;min-width:1050px}th,td{text-align:left;padding:11px 10px;border-bottom:1px solid var(--divider-color);vertical-align:middle}th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--secondary-text-color)}td{font-size:14px}.mono{font-family:var(--code-font-family,monospace);font-size:12px}.actions{display:flex;gap:7px;white-space:nowrap}.actions button{min-height:34px;padding:5px 9px;font-size:13px}
       .empty{padding:30px;text-align:center;color:var(--secondary-text-color)}.error-box{padding:13px;border-radius:8px;background:color-mix(in srgb,var(--error-color) 12%,transparent);color:var(--eoc-error-text)}
-      dialog{width:min(1200px,94vw);height:min(850px,90vh);border:1px solid var(--divider-color);border-radius:12px;background:var(--card-background-color);color:var(--primary-text-color);padding:0}dialog::backdrop{background:rgba(0,0,0,.45)}.confirm-dialog{width:min(520px,calc(100vw - 28px));height:auto}.dialog-head,.dialog-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:15px 18px;border-bottom:1px solid var(--divider-color)}.dialog-foot{flex-wrap:wrap;border-top:1px solid var(--divider-color);border-bottom:0;justify-content:flex-end}.dialog-body{height:calc(100% - 130px);overflow:auto;padding:0}.confirm-dialog .dialog-body{height:auto;padding:18px}pre{margin:0;padding:18px;white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--code-font-family,monospace);font-size:12px;line-height:1.5}
+      dialog{width:min(1200px,94vw);height:min(850px,90vh);border:1px solid var(--divider-color);border-radius:12px;background:var(--card-background-color);color:var(--primary-text-color);padding:0}dialog[open]:not(.confirm-dialog){display:grid;grid-template-rows:auto minmax(0,1fr) auto}dialog::backdrop{background:rgba(0,0,0,.45)}.confirm-dialog{width:min(520px,calc(100vw - 28px));height:auto}.dialog-head,.dialog-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px;border-bottom:1px solid var(--divider-color)}.dialog-foot{flex-wrap:wrap;border-top:1px solid var(--divider-color);border-bottom:0;justify-content:flex-end}.dialog-body{min-height:0;overflow:auto}.confirm-dialog .dialog-body{height:auto;padding:18px}pre{margin:0;padding:18px;white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--code-font-family,monospace);font-size:12px;line-height:1.5}
       .toast{position:fixed;right:24px;bottom:24px;z-index:10000;background:var(--primary-text-color);color:var(--primary-background-color);padding:11px 15px;border-radius:8px;opacity:0;pointer-events:none;transform:translateY(8px);transition:.15s}.toast.visible{opacity:1;transform:none}.toast.error{background:var(--error-color);color:white}
-      @media(max-width:800px){main{padding:14px}.heading{display:grid}.controls{grid-template-columns:1fr 1fr}.controls label:first-child{grid-column:1/-1}}
+      @media(max-width:800px){.heading{display:grid}.controls{grid-template-columns:1fr 1fr}.controls label:first-child{grid-column:1/-1}}
       @media(max-width:600px){.controls{grid-template-columns:1fr}.switch-row{justify-content:space-between}.controls button{justify-self:start}}
     </style>`;
   }
@@ -364,24 +441,24 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
   _render() {
     if (!this.shadowRoot) return;
     this._cancelClear?.();
-    const embedded = this.hasAttribute("embedded");
     const status = this._status || {};
     const known = typeof status.enabled === "boolean";
     const unavailable = !this._agent || !known;
     const statusText = !known ? (this._loading ? "Loading capture status…" : "Capture status unavailable. Refresh to retry.")
       : `${this._loading ? "Refreshing; last known state: " : this._error ? "Last known state (refresh failed): " : ""}${status.enabled ? `Capturing requests · ${this._number(status.count)} of ${this._number(status.limit)} slots used.` : "Capture is off. Normal usage history remains content-free."}`;
-    const agentOptions = this._agents.map((agent) => `<option value="${this._e(agent.subentry_id)}" ${agent.subentry_id === this._agent?.subentry_id ? "selected" : ""}>${this._e(agent.title)}</option>`).join("");
+    const active = status.active_runs || [];
+    const runUsage = (run, key) => run.usage_status === "unavailable" ? "—" : this._number(run[key]);
     const rows = this._runs.map((run) => `<tr>
       <td>${this._e(this._formatDate(run.completed_at || run.started_at))}</td>
       <td>${this._e(this._duration(run.duration_ms))}</td>
-      <td>${this._number(run.input_tokens)}</td>
-      <td>${this._number(run.cached_input_tokens)}</td>
+      <td>${runUsage(run, "input_tokens")}</td>
+      <td>${runUsage(run, "cached_input_tokens")}</td>
       <td>${this._number(run.provider_request_count)}</td>
-      <td>${run.first_text_ms == null ? "—" : this._e(this._duration(run.first_text_ms))}</td>
+      <td>${run.first_answer_ms == null ? "—" : this._e(this._duration(run.first_answer_ms))}</td>
       <td class="mono" title="${this._e(run.resolved_conversation_id || "")}">${this._e((run.resolved_conversation_id || "—").slice(0,22))}${(run.resolved_conversation_id || "").length > 22 ? "…" : ""}</td>
-      <td>${this._e(this._continuityLabel(run))}</td>
-      <td>${run.successful === false ? this._e(run.error_type || "Failed") : run.successful === true ? "Success" : "Unknown"}${run.capture_incomplete ? " · Capture incomplete" : ""}${run.diagnostics_error ? " · Summary diagnostics unavailable" : ""}</td>
-      <td><div class="actions"><button class="secondary" data-view="${this._e(run.debug_id)}">View</button><button class="secondary" data-copy="${this._e(run.debug_id)}">${embedded ? "Copy first page" : "Copy entire log"}</button></div></td>
+      <td>${this._e(sessionLabel(run))}</td>
+      <td>${run.successful === false ? this._e(run.error_type || "Failed") : run.successful === true ? "Success" : "Unknown"}${run.usage_status === "partial" ? " · Partial usage" : ""}${run.capture_incomplete ? " · Capture incomplete" : ""}${run.diagnostics_error ? " · Summary diagnostics unavailable" : ""}</td>
+      <td><div class="actions"><button class="secondary" data-view="${this._e(run.debug_id)}">View</button><button class="secondary" data-copy="${this._e(run.debug_id)}">Copy first page</button></div></td>
     </tr>`).join("");
 
     this.shadowRoot.innerHTML = `${this._styles()}<main>
@@ -389,18 +466,19 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
       <section class="card warning"><strong>Debug captures can contain private data</strong><p>Enable only while troubleshooting. Captures clear on restart.</p><details><summary>What is captured?</summary><p>Prompts, memories, provider events and tool results.</p></details></section>
       ${this._error ? `<div class="error-box" role="alert">${this._e(this._error)}</div>` : ""}
       <section class="card"><div class="controls">
-        <label ${embedded ? "hidden" : ""}>Conversation agent<select id="agent" ${this._loading ? "disabled" : ""}>${agentOptions}</select></label>
         <label>Capture limit<select id="limit" ${unavailable ? "disabled" : ""}>${known ? "" : '<option value="">Unknown</option>'}${(status.allowed_limits || [5,10,25,50]).map((value) => `<option value="${value}" ${Number(status.limit) === Number(value) ? "selected" : ""}>${value} runs</option>`).join("")}</select></label>
         <label class="switch-row"><span id="capture-label">Request debugging</span><span class="switch-control"><input id="enabled" type="checkbox" role="switch" aria-labelledby="capture-label" ${status.enabled ? "checked" : ""} ${unavailable ? "disabled" : ""}><span class="switch-track" aria-hidden="true"></span></span><span>${!known ? "Unknown" : status.enabled ? "Enabled" : "Disabled"}</span></label>
-        <button id="clear" class="danger" ${unavailable || !status.count ? "disabled" : ""}>Clear captures</button>
-      </div><p class="status">${this._e(statusText)}</p></section>
-      <section class="card"><div class="card-heading"><div><h2>Recent debug runs</h2><p>Review captures for secrets before copying or sharing.</p><details><summary>How to read debug runs</summary><p>Timings are local. First text is measured from provider dispatch. ${embedded ? "Session handling describes how this run resolved conversation history. Prompt-cache hits can be shared across separate sessions and do not imply shared conversation history." : "Continuity shows whether the request started a new conversation, continued the incoming Home Assistant conversation, or restored integration-managed continuity."}</p></details></div></div><div class="table-wrap" tabindex="0"><table><thead><tr><th>Completed</th><th>Run</th><th>Input</th><th>Cached</th><th>Requests</th><th>First text</th><th>Conversation ID</th><th>${embedded ? "Session handling" : "Continuity"}</th><th>Result</th><th>Debug log</th></tr></thead><tbody>${rows}</tbody></table>${rows ? "" : `<div class="empty">${!known ? this._e(statusText) : this._error ? "Recent captures could not be refreshed." : status.enabled ? "No debug runs captured yet." : "Enable request debugging to capture future runs."}</div>`}</div></section>
+        <button id="clear" class="danger" ${unavailable || !(status.count || active.length) ? "disabled" : ""}>Clear captures</button>
+      </div><p class="status">${this._e(statusText)}</p>
+      ${active.length ? `<p class="status">Active captures · ${active.map(run => this._e(`${run.phase.replaceAll("_", " ")} (${this._duration(run.elapsed_ms)})`)).join(" · ")}</p>` : ""}
+      ${status.resources ? `<details><summary>Capture resources</summary><pre>${this._e(debugPageText(status.resources))}</pre></details>` : ""}
+      </section>
+      <section class="card"><div class="card-heading"><div><h2>Recent debug runs</h2><p>Review captures for secrets before copying or sharing.</p><details><summary>How to read debug runs</summary><p>Reply ready measures when final speech was prepared. Provider timings start at dispatch. Session handling describes history reuse. Prompt-cache hits can be shared across separate sessions and do not imply shared conversation history.</p></details></div></div><div class="table-wrap" tabindex="0"><table><thead><tr><th>Completed</th><th>Run</th><th>Input</th><th>Cached</th><th>Requests</th><th>Reply ready</th><th>Conversation ID</th><th>Session handling</th><th>Result</th><th>Debug log</th></tr></thead><tbody>${rows}</tbody></table>${rows ? "" : `<div class="empty">${!known ? this._e(statusText) : this._error ? "Recent captures could not be refreshed." : status.enabled ? "No debug runs captured yet." : "Enable request debugging to capture future runs."}</div>`}</div></section>
     </main>
-    <dialog id="debug-dialog" aria-labelledby="debug-dialog-title"><div class="dialog-head"><h2 id="debug-dialog-title">Debug run</h2><button id="close-debug" class="secondary" aria-label="Close">Close</button></div><div class="dialog-body"><pre id="debug-json"></pre></div><div class="dialog-foot">${embedded ? `<span id="debug-provider-status" class="status"></span><button id="debug-provider-previous" class="secondary" disabled>Previous requests</button><button id="debug-provider-next" class="secondary" disabled>Next requests</button>` : ""}<span class="status">Review for secrets before sharing.</span><button id="copy-debug-log" class="primary" disabled>${embedded ? "Copy visible page" : "Copy entire debug log"}</button></div></dialog>
-    <dialog id="debug-confirm-dialog" class="confirm-dialog" aria-labelledby="debug-confirm-title"><div class="dialog-head"><h2 id="debug-confirm-title">Clear debug captures?</h2></div><div class="dialog-body"><p>This removes all captured debug runs for the selected assistant. This cannot be undone.</p></div><div class="dialog-foot"><button id="debug-confirm-cancel" class="secondary">Cancel</button><button id="debug-confirm-accept" class="danger">Clear captures</button></div></dialog>
+    <dialog id="debug-dialog" aria-labelledby="debug-dialog-title"><div class="dialog-head"><h2 id="debug-dialog-title">Debug run</h2><button id="close-debug" class="secondary" aria-label="Close">Close</button></div><div class="dialog-body"><pre id="debug-json"></pre><div id="debug-inspect" hidden></div></div><div class="dialog-foot"><span id="debug-provider-status" class="status"></span><button id="debug-provider-previous" class="secondary" disabled>Previous requests</button><button id="debug-provider-next" class="secondary" disabled>Next requests</button><button id="debug-browse-run" class="secondary" disabled>Browse run</button><button id="debug-browse-provider" class="secondary" disabled>Browse request</button><button id="debug-download" class="secondary" disabled>Download retained capture</button><span class="status">Review for secrets before sharing.</span><button id="copy-debug-log" class="primary" disabled>Copy visible page</button></div></dialog>
+    <dialog id="debug-confirm-dialog" class="confirm-dialog" aria-labelledby="debug-confirm-title"><div class="dialog-head"><h2 id="debug-confirm-title">Clear debug captures?</h2></div><div class="dialog-body"><p>This removes retained captures and stops recording active captures for this assistant. Assistant requests continue.</p></div><div class="dialog-foot"><button id="debug-confirm-cancel" class="secondary">Cancel</button><button id="debug-confirm-accept" class="danger">Clear captures</button></div></dialog>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>`;
 
-    this.shadowRoot.querySelector("#agent")?.addEventListener("change", (event) => this._selectAgent(event.target.value));
     this.shadowRoot.querySelector("#enabled")?.addEventListener("change", (event) => this._configure({enabled:event.target.checked}));
     this.shadowRoot.querySelector("#limit")?.addEventListener("change", (event) => this._configure({limit:Number(event.target.value)}));
     this.shadowRoot.querySelector("#clear")?.addEventListener("click", () => this._clear());
@@ -408,6 +486,9 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
     this.shadowRoot.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => this._viewRun(button.dataset.view)));
     this.shadowRoot.querySelectorAll("[data-copy]").forEach((button) => button.addEventListener("click", () => this._copyRun(button.dataset.copy)));
     this.shadowRoot.querySelector("#close-debug")?.addEventListener("click", () => this.shadowRoot.querySelector("#debug-dialog")?.close());
+    this.shadowRoot.querySelector("#debug-browse-run")?.addEventListener("click", () => this._inspect());
+    this.shadowRoot.querySelector("#debug-browse-provider")?.addEventListener("click", () => this._inspect(this._eocDebugProviderOffset));
+    this.shadowRoot.querySelector("#debug-download")?.addEventListener("click", event => this._download(event.currentTarget));
     for (const direction of ["previous", "next"]) {
       const button = this.shadowRoot.querySelector(`#debug-provider-${direction}`);
       button?.addEventListener("click", () => {
@@ -415,7 +496,7 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
       });
     }
     this.shadowRoot.querySelector("#copy-debug-log")?.addEventListener("click", async (event) => {
-      try { await this._copyText(event.currentTarget.dataset.text || ""); this._toast(embedded ? "Visible debug page copied" : "Entire debug log copied"); }
+      try { await this._copyText(event.currentTarget.dataset.text || ""); this._toast("Visible debug page copied"); }
       catch (err) { this._toast(`Unable to copy debug log: ${err.message || String(err)}`, true); }
     });
   }

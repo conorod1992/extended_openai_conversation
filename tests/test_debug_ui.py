@@ -262,8 +262,10 @@ async def test_websocket_get_bounds_provider_page_and_reports_missing_trace(
         *,
         provider_offset: int,
         provider_limit: int,
+        providers_only: bool,
     ) -> dict[str, Any] | None:
         assert current is manager
+        assert providers_only is False
         calls.append((debug_id, provider_offset, provider_limit))
         if debug_id == "missing":
             return None
@@ -381,10 +383,13 @@ async def test_setup_debug_ui_registers_assets_and_command_once(
         "async_register_command",
         lambda hass, command: command_calls.append(command),
     )
-    hass = SimpleNamespace(data={})
+    views: list[object] = []
+    hass = SimpleNamespace(data={}, http=SimpleNamespace(register_view=views.append))
 
     await debug_ui.async_setup_debug_ui(cast(Any, hass))
     await debug_ui.async_setup_debug_ui(cast(Any, hass))
 
     assert asset_calls == 1
     assert command_calls == [debug_ui.websocket_request_debug]
+    assert len(views) == 1
+    assert isinstance(views[0], debug_ui.DebugDownloadView)
