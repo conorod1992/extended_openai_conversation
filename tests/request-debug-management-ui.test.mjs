@@ -44,7 +44,7 @@ assert.match(debugPanel, /Copy first page/);
 assert.match(debugPanel, /id="debug-confirm-dialog"/);
 assert.match(debugPanel, /id="debug-confirm-accept" class="danger"/);
 assert.doesNotMatch(debugPanel, /\bconfirm\(/);
-assert.match(debugPanel, /bounded\/truncated management view/);
+assert.match(debugPanel, /presentation_truncated/);
 assert.doesNotMatch(integration, /Entire debug log copied/);
 assert.doesNotMatch(backend, /async_register_panel/);
 assert.match(backend, /async_register_frontend_assets/);

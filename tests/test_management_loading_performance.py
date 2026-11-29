@@ -2246,7 +2246,7 @@ async def test_owned_command_routes_directly_to_loading_and_save(
     hass, management_message, management_agent, monkeypatch
 ):
     agents = AsyncMock(return_value={"path": "agents"})
-    overview = AsyncMock(return_value={"path": "overview"})
+    overview = AsyncMock(return_value={"agent": {"title": "Assistant"}, "path": "overview"})
     save = AsyncMock(return_value={"path": "save"})
     monkeypatch.setattr(loading, "async_agent_catalog", agents)
     monkeypatch.setattr(loading, "async_overview_summary", overview)
@@ -2256,7 +2256,7 @@ async def test_owned_command_routes_directly_to_loading_and_save(
     ) == {"path": "agents"}
     assert await management_ui.async_management_command(
         hass, "user", False, management_message("overview", "summary")
-    ) == {"path": "overview"}
+    ) == {"agent": {"title": "Assistant"}}
     assert await management_ui.async_management_command(
         hass, "user", True, management_message("configuration", "save")
     ) == {"path": "save"}

@@ -164,6 +164,7 @@ def _summary(trace: Any) -> dict[str, Any]:
             "continuity_resumed": trace.continuity.get("resumed"),
             "continuity_mode": trace.continuity.get("mode"),
             "provider_request_count": len(trace.provider_requests),
+            "provider_requests_omitted": trace.provider_requests_omitted,
             "first_text_ms": first_text_latency(trace.provider_requests),
             "capture_incomplete": trace.is_capture_incomplete,
             **usage,
@@ -177,6 +178,10 @@ def debug_run_summaries(manager: Any) -> list[dict[str, Any]]:
 
 
 def _provider_request(request: Any, page_budget: _ProjectionBudget) -> dict[str, Any]:
+    diagnostics = provider_diagnostics(request, {"metrics": request.metrics})
+    diagnostics["metrics"], metrics_meta = _bounded_value(
+        diagnostics["metrics"], MANAGEMENT_DEBUG_VALUE_CHARACTERS, page_budget
+    )
     request_value, request_meta = _bounded_value(
         request.request, MANAGEMENT_DEBUG_VALUE_CHARACTERS, page_budget
     )
@@ -186,45 +191,46 @@ def _provider_request(request: Any, page_budget: _ProjectionBudget) -> dict[str,
     error_value, error_meta = _bounded_value(
         request.error, MANAGEMENT_DEBUG_VALUE_CHARACTERS, page_budget
     )
-    return provider_diagnostics(
-        request,
-        {
-            "request_id": request.request_id,
-            "api_surface": request.api_surface,
-            "purpose": request.purpose,
-            "started_at": request.started_at,
-            "started_offset_ms": request.started_offset_ms,
-            "request": request_value,
-            "request_meta": {
-                **request_meta,
-                "capture_truncated": bool(
-                    request.metrics.get("request_capture_truncated")
-                ),
-                "captured_characters": request.metrics.get(
-                    "captured_request_characters",
-                    request.metrics.get("request_characters"),
-                ),
-            },
-            "metrics": dict(request.metrics),
-            "stream_open_ms": request.stream_open_ms,
-            "first_event_ms": request.first_event_ms,
-            "first_text_ms": request.first_text_ms,
-            "first_action_ms": request.first_action_ms,
-            "duration_ms": request.duration_ms,
-            "successful": request.successful,
-            "error_type": request.error_type,
-            "capture_incomplete": request.capture_incomplete,
-            "error": error_value,
-            "error_meta": error_meta,
-            "usage": dict(request.usage),
-            "response_events": response_value,
-            "response_events_meta": {
-                **response_meta,
-                "capture_truncated": bool(request.response_events_truncated),
-                "captured_characters": max(0, int(request._event_bytes)),
-            },
+    return {
+        **diagnostics,
+        "request_id": request.request_id,
+        "api_surface": request.api_surface,
+        "purpose": request.purpose,
+        "started_at": request.started_at,
+        "started_offset_ms": request.started_offset_ms,
+        "request": request_value,
+        "request_meta": {
+            **request_meta,
+            "captured": request.metrics.get("request_captured", True),
+            "capture_truncated": bool(request.metrics.get("request_capture_truncated")),
+            "redacted": bool(request.metrics.get("request_capture_redacted")),
+            "captured_characters": request.metrics.get(
+                "captured_request_characters",
+                request.metrics.get("request_characters"),
+            ),
         },
-    )
+        "metrics_meta": metrics_meta,
+        "stream_open_ms": request.stream_open_ms,
+        "first_event_ms": request.first_event_ms,
+        "first_text_ms": request.first_text_ms,
+        "first_action_ms": request.first_action_ms,
+        "duration_ms": request.duration_ms,
+        "successful": request.successful,
+        "error_type": request.error_type,
+        "capture_incomplete": request.is_capture_incomplete,
+        "error": error_value,
+        "error_meta": error_meta,
+        "usage": dict(request.usage),
+        "response_events": response_value,
+        "response_events_meta": {
+            **response_meta,
+            "captured": bool(request.response_events),
+            "capture_truncated": bool(request.response_events_truncated),
+            "redacted": request.response_events_redacted,
+            "captured_characters": request._event_characters,
+            "captured_bytes": request._event_bytes,
+        },
+    }
 
 
 def _derived_diagnostics(trace: Any) -> dict[str, Any]:
@@ -275,9 +281,12 @@ def _derived_diagnostics(trace: Any) -> dict[str, Any]:
     derived["embedding_request_count"] = sum(
         request.api_surface == "embeddings" for request in trace.provider_requests
     )
-    derived["provider_reported_model_cache_ratio"] = summary_diagnostics(trace, {}).get(
+    summary = summary_diagnostics(trace, {})
+    derived["provider_reported_model_cache_ratio"] = summary.get(
         "provider_reported_model_cache_ratio"
     )
+    if summary.get("diagnostics_error"):
+        derived.setdefault("diagnostics_error", summary["diagnostics_error"])
     return {
         "payload_latency_diagnostics": derived,
         "prompt_metrics": data.get("prompt_metrics", {}),
@@ -310,6 +319,8 @@ def debug_trace_page(
         )
     if derived["payload_latency_diagnostics"].get("metadata_truncated"):
         diagnostic_meta["payload_latency_diagnostics"]["truncated"] = True
+    if error := derived["payload_latency_diagnostics"].get("diagnostics_error"):
+        diagnostic_meta["payload_latency_diagnostics"]["diagnostics_error"] = error
 
     system_prompt, system_prompt_meta = _bounded_text(
         trace.system_prompt, MANAGEMENT_DEBUG_TEXT_CHARACTERS, page_budget
@@ -355,12 +366,24 @@ def debug_trace_page(
         total=len(trace.provider_requests),
     )
     field_truncated = any(meta.get("truncated") for meta in field_meta.values())
-    provider_truncated = any(
-        request["request_meta"].get("truncated")
-        or request["request_meta"].get("capture_truncated")
-        or request["response_events_meta"].get("truncated")
+    presentation_truncated = (
+        page_budget.truncated
+        or system_prompt_meta["truncated"]
+        or field_truncated
+        or any(
+            request[field].get("truncated")
+            for request in providers
+            for field in (
+                "request_meta",
+                "response_events_meta",
+                "error_meta",
+                "metrics_meta",
+            )
+        )
+    )
+    provider_capture_truncated = any(
+        request["request_meta"].get("capture_truncated")
         or request["response_events_meta"].get("capture_truncated")
-        or request["error_meta"].get("truncated")
         for request in providers
     )
     trace_result = {
@@ -373,6 +396,8 @@ def debug_trace_page(
         "successful": trace.successful,
         "error_type": trace.error_type,
         "capture_incomplete": trace.is_capture_incomplete,
+        "capture_fields": trace.capture_fields.copy(),
+        "provider_requests_omitted": trace.provider_requests_omitted,
         "usage_run_id": trace.usage_run_id,
         "incoming_conversation_id": trace.incoming_conversation_id,
         "system_prompt": system_prompt,
@@ -387,11 +412,14 @@ def debug_trace_page(
             "system_prompt": system_prompt_meta,
             "fields": field_meta,
             "provider_requests": provider_meta,
+            "presentation_truncated": presentation_truncated,
+            "diagnostics_incomplete": bool(
+                diagnostic_meta["payload_latency_diagnostics"].get("diagnostics_error")
+                or any(request.get("diagnostics_error") for request in providers)
+            ),
             "truncated": bool(
-                page_budget.truncated
-                or system_prompt_meta.get("truncated")
-                or field_truncated
-                or provider_truncated
+                presentation_truncated
+                or provider_capture_truncated
                 or provider_meta["has_more"]
             ),
         },

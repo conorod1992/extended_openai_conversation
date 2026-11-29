@@ -48,12 +48,12 @@ def _record_preparation(
         bucket["last_count"] = count
 
 
-def _result_characters(result: Any) -> int:
+def _result_characters(result: Any) -> int | None:
     tool_result = tool_result_data(result)
     if not isinstance(tool_result, dict):
-        return 0
+        return None
     value = tool_result.get("result")
-    return len(value) if isinstance(value, str) else 0
+    return len(value) if isinstance(value, str) else None
 
 
 def _slowest_phases(phases: dict[str, Any], limit: int = 10) -> list[dict[str, Any]]:
@@ -102,6 +102,12 @@ def record_tool_execution(
             )
         calls = trace.memory.setdefault(_INTERNAL_TOOL_CALLS, [])
         if len(calls) >= 256:
+            trace.capture_incomplete = True
+            trace.capture_fields["function_tool_calls"] = {
+                "captured": True,
+                "truncated": True,
+                "redacted": False,
+            }
             return
         if successful and result_characters is None:
             result_characters = _result_characters(result)
@@ -127,17 +133,29 @@ def record_provider_metrics(
 ) -> None:
     with _capture(request):
         safe_kwargs = request.request.get("kwargs", {})
+        if not isinstance(safe_kwargs, dict):
+            safe_kwargs = {}
         input_value = safe_kwargs.get("input", safe_kwargs.get("messages"))
         tools = safe_kwargs.get("tools")
         request.metrics.update(provider_payload_metrics(input_value, tools))
-        request.metrics["payload_breakdown_partial"] = bool(
-            request.metrics.get("request_capture_truncated")
+        request.metrics["payload_breakdown_redacted"] = bool(
+            request.metrics.get("request_capture_redacted")
         )
         request.metrics["request_index"] = len(trace.provider_requests)
         characters = request.metrics.get("request_characters")
         request.metrics["approx_request_tokens"] = (
             approximate_tokens(characters) if isinstance(characters, int) else None
         )
+        for size_key, estimate_key in (
+            ("input_characters", "approx_input_tokens"),
+            ("tool_characters", "approx_tool_tokens"),
+        ):
+            size = request.metrics.get(size_key)
+            request.metrics[estimate_key] = (
+                approximate_tokens(size) if isinstance(size, int) else None
+            )
+        if provider_kwargs.get("tools") is None:
+            request.metrics["approx_tool_tokens"] = 0
         is_model = api_surface in _MODEL_API_SURFACES
         request.metrics["model_request"] = is_model
         purpose = request.purpose
@@ -161,7 +179,7 @@ def record_provider_metrics(
                 trace.memory.get(_INTERNAL_PROMPT_METRICS, {}).get("sections", [])
             )
         request.metrics["explicit_prompt_cache"]["request_cache_key_present"] = bool(
-            safe_kwargs.get("prompt_cache_key")
+            provider_kwargs.get("prompt_cache_key")
         )
         previous = next(
             (
@@ -183,6 +201,9 @@ def record_provider_metrics(
         request.metrics["model_request_index"] = (
             len(_model_requests(trace)) if is_model else None
         )
+        request.metrics["payload_breakdown_partial"] = bool(
+            request.metrics.get("request_capture_truncated")
+        )
 
 
 def provider_diagnostics(request: Any, data: dict[str, Any]) -> dict[str, Any]:
@@ -191,8 +212,7 @@ def provider_diagnostics(request: Any, data: dict[str, Any]) -> dict[str, Any]:
         metrics["cache_usage"] = cache_usage_metrics(request.usage)
         data["metrics"] = metrics
     except Exception:
-        request.capture_incomplete = True
-        data["capture_incomplete"] = True
+        data["diagnostics_error"] = "provider_diagnostics_failed"
     return data
 
 
@@ -263,8 +283,6 @@ def trace_diagnostics(trace: Any, data: dict[str, Any]) -> dict[str, Any]:
             ),
         }
     except Exception:
-        trace.capture_incomplete = True
-        data["capture_incomplete"] = True
         data["payload_latency_diagnostics"] = {
             "diagnostics_error": "payload_diagnostics_failed"
         }
@@ -301,8 +319,7 @@ def summary_diagnostics(trace: Any, data: dict[str, Any]) -> dict[str, Any]:
         slowest = _slowest_phases(trace.phases_ms, limit=1)
         data["slowest_phase"] = slowest[0] if slowest else None
     except Exception:
-        trace.capture_incomplete = True
-        data["capture_incomplete"] = True
+        data["diagnostics_error"] = "summary_diagnostics_failed"
     return data
 
 

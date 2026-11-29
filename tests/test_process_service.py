@@ -277,8 +277,11 @@ async def test_process_action_translates_only_unexpected_agent_errors(
             await handler(call)
         assert raised.value is error
     else:
-        with pytest.raises(HomeAssistantError, match=r"could not process.*exploded"):
+        with pytest.raises(HomeAssistantError, match=r"could not process.*Check the Home Assistant logs") as raised:
             await handler(call)
+        assert "provider exploded" not in str(raised.value)
+        assert raised.value.__cause__ is None
+        assert raised.value.__context__ is None
 
 
 @pytest.mark.parametrize("speech", ["plain text", {"plain": "plain text"}])

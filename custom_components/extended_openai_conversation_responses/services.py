@@ -63,6 +63,7 @@ from .helpers import get_api_mode, get_authenticated_client, is_native_openai_co
 from .live_subentry_updates import update_live_subentry
 from .memory import async_get_memory, memory_as_dict, memory_user_id
 from .model_capabilities import model_capability_snapshot
+from .operational_errors import log_handled_failure
 from .provider_errors import (
     ensure_successful_responses_result,
     log_provider_failure,
@@ -431,11 +432,12 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             log_provider_failure(_LOGGER, "Image query provider request failed", err)
             if entry is not None:
                 request_reauthentication(hass, entry, err)
-            raise HomeAssistantError(
+            provider_failure = HomeAssistantError(
                 f"Error generating image: {provider_user_message(err)}"
-            ) from err
-
-        return response_dict
+            )
+        else:
+            return response_dict
+        raise provider_failure from None
 
     async def change_config(call: ServiceCall) -> None:
         """Change configuration."""
@@ -483,6 +485,7 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
         if provider == "azure":
             new_data[CONF_API_PROVIDER] = provider
 
+        validation_error = None
         try:
             await get_authenticated_client(
                 hass=hass,
@@ -497,9 +500,11 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             log_provider_failure(
                 _LOGGER, "Provider configuration validation failed", err
             )
-            raise HomeAssistantError(
+            validation_error = HomeAssistantError(
                 f"Provider configuration validation failed: {provider_user_message(err)}"
-            ) from err
+            )
+        if validation_error is not None:
+            raise validation_error from None
 
         from .request_rules import async_get_request_rules
 
@@ -745,14 +750,19 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             language=call.data.get("language", hass.config.language),
             agent_id=agent_id,
         )
+        process_error = None
         try:
             result, metadata = await agent.async_process_direct(user_input)
         except Exception as err:
             if isinstance(err, HomeAssistantError):
                 raise
-            raise HomeAssistantError(
-                f"Extended OpenAI could not process the request: {err}"
-            ) from err
+            log_handled_failure(_LOGGER, "Extended OpenAI process service failed", err)
+            process_error = HomeAssistantError(
+                "Extended OpenAI could not process the request. Check the Home Assistant logs."
+            )
+        if process_error is not None:
+            raise process_error from None
+
         speech = getattr(result.response, "speech", {}) or {}
         response_text = ""
         if isinstance(speech, Mapping):

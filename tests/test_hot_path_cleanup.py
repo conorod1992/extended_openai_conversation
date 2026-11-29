@@ -257,9 +257,9 @@ def _debug_request() -> debug.DebugProviderRequest:
     )
 
 
-def test_debug_add_event_stops_after_already_truncated() -> None:
+def test_debug_add_event_stops_retaining_after_capture_is_exhausted() -> None:
     request = _debug_request()
-    request.response_events_truncated = True
+    request._stop_event_capture()
     request.response_events = [{"existing": True}]
 
     request.add_event({"type": "response.output_text.delta", "delta": "hello"})

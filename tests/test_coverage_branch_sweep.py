@@ -869,7 +869,7 @@ def test_summary_diagnostics_is_best_effort_when_trace_is_malformed() -> None:
     data = {"kept": True}
 
     assert request_diagnostics.summary_diagnostics(BrokenTrace(), data) is data
-    assert data == {"kept": True, "capture_incomplete": True}
+    assert data == {"kept": True, "diagnostics_error": "summary_diagnostics_failed"}
 
 
 def test_record_tool_assembly_records_function_group_runtime(monkeypatch) -> None:

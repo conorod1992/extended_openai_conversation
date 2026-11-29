@@ -958,7 +958,8 @@ async def test_provider_failure_script_respects_continue_on_error(
         ) as raised:
             await script.async_run(context=Context())
         assert "Optional summary rate limited" not in str(raised.value)
-        assert isinstance(raised.value.__cause__, RateLimitError)
+        assert raised.value.__cause__ is None
+        assert raised.value.__context__ is None
     await hass.async_block_till_done()
     assert len(followups) == int(continue_on_error)
     _assert_paths(wire, mode, 1)

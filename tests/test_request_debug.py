@@ -483,9 +483,11 @@ def test_stream_terminal_recovers_metadata_after_debug_capture_is_full(monkeypat
         request={},
         metrics={},
         _started_monotonic=10.0,
-        response_events_truncated=True,
     )
     monkeypatch.setattr(debug.time, "monotonic", lambda: 10.125)
+    monkeypatch.setattr(debug, "DEBUG_MAX_EVENT_BYTES", 1)
+    request.add_event({"type": "uninteresting"})
+    assert request.response_events_truncated
 
     def reject_serialization(*_args, **_kwargs):
         pytest.fail("Payload retention should stop when the capture is full")

@@ -979,6 +979,7 @@ async def test_debug_capture_limit_does_not_intercept_uncaptured_provider_calls(
             assert attempt.request is None
             attempt.finish()
         assert len(trace.provider_requests) == 1
+        assert trace.provider_requests_omitted == 2
         assert trace.provider_requests[0].successful is True
         assert trace.capture_incomplete
         assert (

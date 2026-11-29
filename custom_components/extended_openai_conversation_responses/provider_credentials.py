@@ -241,6 +241,7 @@ async def async_replace_api_key(
         candidate.get(CONF_SKIP_AUTHENTICATION, DEFAULT_SKIP_AUTHENTICATION)
     )
 
+    validation_error = None
     try:
         await get_authenticated_client(
             hass=hass,
@@ -258,16 +259,18 @@ async def async_replace_api_key(
             err,
             level=logging.DEBUG,
         )
-        raise _validation_error(err) from err
+        validation_error = _validation_error(err)
     except Exception as err:
         log_handled_failure(
             logging.getLogger(__name__),
             f"API-key validation failed entry={entry.entry_id}; existing credential retained",
             err,
         )
-        raise HomeAssistantError(
+        validation_error = HomeAssistantError(
             "The new API key could not be validated. The existing API key was not changed."
-        ) from err
+        )
+    if validation_error is not None:
+        raise validation_error from None
 
     if dict(entry.data) != original_data:
         raise HomeAssistantError(

@@ -5,12 +5,17 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from pytest_homeassistant_custom_component.common import MockUser
 
-from custom_components.extended_openai_conversation_responses import backup
+from custom_components.extended_openai_conversation_responses import (
+    backup,
+    management_loading_performance as overview,
+)
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from tests_real_ha.test_management_backend_acceptance import (
     CLIENT_ID,
     _admin_client,
@@ -110,6 +115,91 @@ async def test_reviewed_admin_sections_reject_non_admin_at_real_websocket(
             client, entry=entry, section=section, action=action
         )
         assert allowed["success"] is True, (section, action, allowed)
+
+
+async def test_overview_and_catalog_public_projections_at_real_websocket(
+    hass: HomeAssistant, hass_ws_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = _entry("Public assistant status")
+    await _setup_entry(hass, entry)
+    admin = await _admin_client(hass, hass_ws_client)
+    restricted = MockUser(id="management-public-projection-user", is_owner=False)
+    restricted.add_to_hass(hass)
+    token = await hass.auth.async_create_refresh_token(restricted, CLIENT_ID)
+    user = await hass_ws_client(hass, hass.auth.async_create_access_token(token))
+
+    marker = "SYNTHETIC_ADMIN_ONLY_FIELD"
+    health = {
+        "enabled_count": 1,
+        "usable_count": 1,
+        "invalid_count": 1,
+        "total_count": 2,
+        "isolatable": True,
+        "validation_error": f"Invalid authored configuration: {marker}",
+        "invalid_names": [marker],
+        "future_diagnostics": {"credential": marker},
+    }
+    monkeypatch.setattr(overview, "peek_function_tool_health", lambda _options: health)
+    monkeypatch.setattr(
+        overview, "management_function_tool_health", lambda _options: health
+    )
+    snapshot = overview._agent_snapshot
+
+    def snapshot_with_future_fields(*args, **kwargs):
+        result = snapshot(*args, **kwargs)
+        result["future_diagnostics"] = marker
+        result["feature_status"]["memory"]["future_diagnostics"] = {"secret": marker}
+        result["guest_mode"]["future_diagnostics"] = marker
+        return result
+
+    monkeypatch.setattr(overview, "_agent_snapshot", snapshot_with_future_fields)
+
+    for action, payload in (
+        ("agents", {}),
+        ("primary", {}),
+        ("summary", {}),
+        ("detail", {"kind": "setup_health"}),
+    ):
+        for client, is_admin in ((admin, True), (user, False)):
+            reply = await _management_response(
+                client, entry=entry, section="overview", action=action, **payload
+            )
+            assert reply["success"], reply
+            result = reply["result"]
+            assert (marker in json.dumps(result)) is is_admin
+            agent = result["agents"][0] if action == "agents" else result["agent"]
+            assert agent["function_count"] == 1
+            assert agent["configuration_issue"]["repairable"] is True
+            if action != "detail":
+                assert agent["title"] == "Public assistant status Conversation"
+                assert agent["temporary_memory"] == "off"
+                assert agent["feature_status"]["memory"]["enabled"] is True
+                assert "state" in agent["guest_mode"]
+            if action != "agents":
+                facts = result["setup_health"]
+                assert facts["can_manage"] is is_admin
+                assert facts["function_tools"]["invalid_count"] == 1
+                assert ("invalid_names" in facts["function_tools"]) is is_admin
+            if action in {"primary", "summary"}:
+                assert "archive_retention_days" in result["conversations"]
+                assert ("voice_device_mappings" in result["conversations"]) is is_admin
+
+    monkeypatch.setattr(
+        overview, "async_get_memory", AsyncMock(side_effect=HomeAssistantError(marker))
+    )
+    reply = await _management_response(
+        user, entry=entry, section="overview", action="detail", kind="memory"
+    )
+    assert reply["success"] is False
+    assert (
+        reply["error"]["message"] == "Overview status is unavailable. Try again later."
+    )
+    reply = await _management_response(
+        user, entry=entry, section="overview", action="summary"
+    )
+    assert reply["success"] is True
+    assert marker not in json.dumps(reply["result"])
+    assert any(issue["key"] == "memories" for issue in reply["result"]["load_errors"])
 
 
 @pytest.mark.asyncio

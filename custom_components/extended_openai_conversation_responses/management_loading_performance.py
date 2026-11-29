@@ -54,7 +54,11 @@ from .management_function_repair import (
     repair_state_for_projection,
 )
 from .management_history_queries import usage_summary
-from .management_projections import async_scope_catalog_projection, settings_snapshot
+from .management_projections import (
+    async_scope_catalog_projection,
+    overview_agent_projection,
+    settings_snapshot,
+)
 from .management_setup_health import (
     add_setup_health,
     build_setup_health_facts,
@@ -299,7 +303,7 @@ async def async_agent_catalog(
                     "function_count": None,
                     "feature_status": {},
                 }
-            agents.append(snapshot)
+            agents.append(overview_agent_projection(snapshot, is_admin=is_admin))
             snapshot_timings.append(timing)
     timings: dict[str, Any] = {
         "total_ms": _ms(started),

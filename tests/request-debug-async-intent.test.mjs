@@ -125,3 +125,31 @@ test("Debug Copy survives a routine same-user HA payload replacement", async () 
   assert.deepEqual(copied, ["original user's requested trace"]);
   assert.deepEqual(toasts, ["Entire debug log copied"]);
 });
+
+test("Debug distinguishes capture loss, presentation limits, and unavailable diagnostics", async () => {
+  const host = panel();
+  host.hasAttribute = name => name === "embedded";
+  const dialog = {open: true};
+  const status = {};
+  const nodes = {
+    "#debug-dialog": dialog,
+    "#debug-dialog-title": {},
+    "#debug-json": {},
+    "#copy-debug-log": {dataset: {}},
+    "#debug-provider-status": status,
+  };
+  host.shadowRoot.querySelector = selector => nodes[selector];
+  const trace = {
+    capture_incomplete: true,
+    management_projection: {truncated: true, presentation_truncated: false},
+  };
+  host._getRun = async () => ({trace});
+  await host._viewRun("run-id");
+  assert.equal(status.textContent, "No provider requests · Capture incomplete");
+
+  trace.capture_incomplete = false;
+  trace.management_projection.presentation_truncated = true;
+  trace.management_projection.diagnostics_incomplete = true;
+  await host._viewRun("run-id");
+  assert.equal(status.textContent, "No provider requests · Management view truncated · Some diagnostics unavailable");
+});

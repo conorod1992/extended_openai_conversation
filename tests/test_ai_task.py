@@ -277,7 +277,8 @@ async def test_generate_provider_error_records_failure_and_reauthentication(
             cast(Any, chat_log),
         )
 
-    assert raised.value.__cause__ is error
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
     assert calls == [("reauth", error), ("record", error), ("log", error)]
 
 

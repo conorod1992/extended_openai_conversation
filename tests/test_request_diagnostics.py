@@ -278,9 +278,9 @@ def test_helper_aggregation_filters_and_orders_values() -> None:
         request_diagnostics._result_characters(
             SimpleNamespace(tool_result={"result": 123})
         )
-        == 0
+        is None
     )
-    assert request_diagnostics._result_characters(SimpleNamespace()) == 0
+    assert request_diagnostics._result_characters(SimpleNamespace()) is None
     assert request_diagnostics._slowest_phases(
         {"slow": 20.9, "fast": 2, "ignored": "not-a-number"}, limit=1
     ) == [{"name": "slow", "duration_ms": 20}]
@@ -518,7 +518,9 @@ def test_provider_serialization_cache_metric_failure_is_transparent(
 
     assert result["api_surface"] == "responses"
     assert "cache_usage" not in result.get("metrics", {})
-    assert result["capture_incomplete"] is True
+    assert result["capture_incomplete"] is False
+    assert result["diagnostics_error"] == "provider_diagnostics_failed"
+    assert not trace.is_capture_incomplete
 
 
 def test_summary_metric_failure_keeps_original_summary(monkeypatch) -> None:

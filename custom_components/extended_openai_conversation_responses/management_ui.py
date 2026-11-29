@@ -192,7 +192,7 @@ from .management_permissions import (
     async_quiet_hours_command,
     require_management_permission,
 )
-from .management_projections import settings_snapshot
+from .management_projections import overview_projection, settings_snapshot
 from .management_request_preview import (
     async_preview_effective_request as _async_preview_effective_request,
     entry_and_agent,
@@ -206,6 +206,7 @@ from .mutation_outcomes import (
     mutation_failure,
 )
 from .operation_settlement import async_settle_owned_operation
+from .operational_errors import log_handled_failure
 from .regex_execution import async_process_speech_text
 from .request import (
     async_capacity_ha_snapshot as _async_capacity_ha_snapshot,
@@ -1558,7 +1559,6 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
     _require_admin(is_admin)
     if action in {"skills_catalogue", "skills_reload"}:
         from .management_configuration_guidance import configuration_skill_loader_status
-        from .operational_errors import log_handled_failure
         from .skills import SkillManager
 
         try:
@@ -3395,26 +3395,45 @@ async def async_overview_command(request: _ManagementRequest) -> dict[str, Any]:
     )
 
     action = request.message["action"]
-    if action == "summary":
-        return await async_overview_summary(
-            request.hass, request.entry, request.subentry, is_admin=request.is_admin
-        )
-    if action == "primary":
-        return await async_overview_primary(
-            request.hass, request.entry, request.subentry, is_admin=request.is_admin
-        )
+    if action not in {"summary", "primary", "detail"}:
+        return _unknown_management_action(request)
+    kind = ""
     if action == "detail":
-        kind = request.message.get("kind")
-        if not isinstance(kind, str):
+        detail_kind = request.message.get("kind")
+        if not isinstance(detail_kind, str):
             raise HomeAssistantError("kind is required")
-        return await async_overview_detail(
-            request.hass,
-            request.entry,
-            request.subentry,
-            is_admin=request.is_admin,
-            kind=kind,
+        kind = detail_kind
+        if kind not in {"usage", "memory", "knowledge", "guest_mode", "setup_health"}:
+            raise ValueError(
+                "kind must be usage, memory, knowledge, guest_mode, or setup_health"
+            )
+    try:
+        if action == "summary":
+            result = await async_overview_summary(
+                request.hass, request.entry, request.subentry, is_admin=request.is_admin
+            )
+        elif action == "primary":
+            result = await async_overview_primary(
+                request.hass, request.entry, request.subentry, is_admin=request.is_admin
+            )
+        else:
+            result = await async_overview_detail(
+                request.hass,
+                request.entry,
+                request.subentry,
+                is_admin=request.is_admin,
+                kind=kind,
+            )
+        return overview_projection(result, is_admin=request.is_admin)
+    except (HomeAssistantError, RuntimeError, ValueError, OSError) as err:
+        if request.is_admin:
+            raise
+        log_handled_failure(
+            _LOGGER, f"Overview status unavailable ({kind or action})", err
         )
-    return _unknown_management_action(request)
+    raise HomeAssistantError(
+        "Overview status is unavailable. Try again later."
+    ) from None
 
 
 async def async_function_repair_command(request: _ManagementRequest) -> dict[str, Any]:
@@ -3489,7 +3508,17 @@ async def async_management_command(
     try:
         message = decode_management_function_request(message)
     except yaml.YAMLError as err:
-        raise HomeAssistantError("Invalid typed YAML in Management request") from err
+        log_handled_failure(
+            _LOGGER,
+            "Invalid typed YAML in Management request",
+            err,
+            level=logging.DEBUG,
+        )
+        invalid_yaml = True
+    else:
+        invalid_yaml = False
+    if invalid_yaml:
+        raise HomeAssistantError("Invalid typed YAML in Management request") from None
     if message.get("section") == "scheduled_actions":
         _require_admin(is_admin)
     action = message.get("action")

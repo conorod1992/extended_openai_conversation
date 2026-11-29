@@ -445,6 +445,7 @@ class ExtendedOpenAITaskEntity(
         existing_content = tuple(chat_log.content)
         existing_content_ids = {id(content) for content in existing_content}
         continuation_accepted = False
+        provider_failure = None
         try:
             if chat_log.llm_api is not None:
                 caller_instance = chat_log.llm_api
@@ -493,12 +494,14 @@ class ExtendedOpenAITaskEntity(
                 f"OpenAI AI Task request failed entity={self.entity_id}. Review the Home Assistant automation trace",
                 err,
             )
-            raise HomeAssistantError(
+            provider_failure = HomeAssistantError(
                 f"AI Task provider request failed: {provider_user_message(err)}"
-            ) from err
+            )
         finally:
             if not continuation_accepted:
                 remember_unacknowledged_calls(self, chat_log, existing_content_ids)
+        if provider_failure is not None:
+            raise provider_failure from None
 
         # The provider accepted the tool results. Output parsing below cannot
         # turn this completed continuation back into ambiguous execution history.

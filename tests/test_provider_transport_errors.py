@@ -117,7 +117,8 @@ async def test_setup_treats_normalized_timeout_as_retryable(hass, monkeypatch) -
     ):
         await async_setup_entry(hass, entry)
 
-    assert caught.value.__cause__ is error
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
 
 
 async def test_config_flow_reports_normalized_timeout_as_cannot_connect() -> None:

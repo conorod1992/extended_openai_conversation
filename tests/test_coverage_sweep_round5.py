@@ -555,7 +555,9 @@ async def test_runtime_configuration_second_fast_path_after_refresh(monkeypatch)
 def test_debug_memory_retrieval_records_active_trace(monkeypatch) -> None:
     from custom_components.extended_openai_conversation_responses import debug
 
-    trace = SimpleNamespace(phases_ms={}, memory={})
+    trace = debug.DebugManager().begin(
+        entry_id="entry", subentry_id="assistant", user_input={}, incoming_conversation_id=None
+    )
     monkeypatch.setattr(debug, "current_debug_trace", Mock(return_value=trace))
 
     debug.record_memory_retrieval("temporary", 0.0, [{"id": 1}, {"id": 2}])

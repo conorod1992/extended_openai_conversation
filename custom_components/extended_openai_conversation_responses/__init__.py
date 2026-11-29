@@ -325,14 +325,21 @@ async def async_setup_entry(
     await async_reconcile_with_retry(hass, entry)
     # The integration-wide recovery pass runs on cold setup. A reload must
     # settle its own shared transaction before clients or entities initialize.
+    recovery_error = None
     try:
         await async_recover_pending_provider_restore(hass, entry)
     except Exception as err:
-        raise ConfigEntryNotReady(
+        log_handled_failure(_LOGGER, "Shared provider restore recovery is pending", err)
+        recovery_error = ConfigEntryNotReady(
             "Shared provider restore recovery is pending"
-        ) from err
+        )
+    if recovery_error is not None:
+        raise recovery_error from None
 
     authentication_snapshot = provider_authentication_snapshot(entry)
+    setup_error: (
+        ConfigEntryAuthFailed | ConfigEntryError | ConfigEntryNotReady | None
+    ) = None
     try:
         client = await get_authenticated_client(
             hass=hass,
@@ -345,10 +352,10 @@ async def async_setup_entry(
             ),
             api_provider=entry.data.get(CONF_API_PROVIDER),
         )
-    except AuthenticationError as err:
-        raise ConfigEntryAuthFailed("API credentials are invalid or expired") from err
+    except AuthenticationError:
+        setup_error = ConfigEntryAuthFailed("API credentials are invalid or expired")
     except ProviderEndpointError as err:
-        raise ConfigEntryError(str(err)) from err
+        setup_error = ConfigEntryError(str(err))
     except OpenAIError as err:
         from .provider_errors import log_provider_failure, provider_log_remediation
 
@@ -357,7 +364,9 @@ async def async_setup_entry(
             f"Provider setup failed entry={getattr(entry, 'entry_id', 'unknown')}",
             err,
         )
-        raise ConfigEntryNotReady(provider_log_remediation(err)) from err
+        setup_error = ConfigEntryNotReady(provider_log_remediation(err))
+    if setup_error is not None:
+        raise setup_error from None
 
     hass.data.setdefault(KNOWN_AGENTS, {}).setdefault(entry.entry_id, set()).update(
         entry.subentries

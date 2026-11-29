@@ -274,8 +274,10 @@ async def test_ai_task_real_sdk_body_failure_uses_ha_error_and_hooks(
             await entity._async_generate_data(
                 SimpleNamespace(name="plain", structure=None), _chat_log(hass)
             )
-        assert isinstance(caught.value.__cause__, OpenAIError)
-        record.assert_called_once_with(caught.value.__cause__)
+        assert caught.value.__cause__ is None
+        assert caught.value.__context__ is None
+        record.assert_called_once()
+        assert isinstance(record.call_args.args[0], OpenAIError)
         log.assert_called_once()
         assert body.closed
         assert len(wire.requests) == 1

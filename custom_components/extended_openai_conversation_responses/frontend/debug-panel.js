@@ -245,7 +245,13 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
       copy.dataset.text = text;
       copy.disabled = false;
       if (status) {
-        status.textContent = `${providerPageLabel(trace)}${trace.management_projection?.truncated ? " · bounded/truncated management view" : ""}`;
+        const projection = trace.management_projection;
+        status.textContent = [
+          providerPageLabel(trace),
+          trace.capture_incomplete && "Capture incomplete",
+          (projection?.presentation_truncated ?? projection?.truncated) && "Management view truncated",
+          projection?.diagnostics_incomplete && "Some diagnostics unavailable",
+        ].filter(Boolean).join(" · ");
       }
       if (previous) {
         previous.disabled = this._eocDebugProviderOffset === 0;
@@ -374,13 +380,13 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
       <td>${run.first_text_ms == null ? "—" : this._e(this._duration(run.first_text_ms))}</td>
       <td class="mono" title="${this._e(run.resolved_conversation_id || "")}">${this._e((run.resolved_conversation_id || "—").slice(0,22))}${(run.resolved_conversation_id || "").length > 22 ? "…" : ""}</td>
       <td>${this._e(this._continuityLabel(run))}</td>
-      <td>${run.successful === false ? this._e(run.error_type || "Failed") : "Success"}</td>
+      <td>${run.successful === false ? this._e(run.error_type || "Failed") : run.successful === true ? "Success" : "Unknown"}${run.capture_incomplete ? " · Capture incomplete" : ""}${run.diagnostics_error ? " · Summary diagnostics unavailable" : ""}</td>
       <td><div class="actions"><button class="secondary" data-view="${this._e(run.debug_id)}">View</button><button class="secondary" data-copy="${this._e(run.debug_id)}">${embedded ? "Copy first page" : "Copy entire log"}</button></div></td>
     </tr>`).join("");
 
     this.shadowRoot.innerHTML = `${this._styles()}<main>
-      <div class="debug-intro"><section class="page-intro"><h1>Request debugging</h1><p>Inspect exactly what Extended OpenAI assembled and how long each provider request took.</p></section><button id="refresh" class="secondary" ${this._loading ? "disabled" : ""}>Refresh</button></div>
-      <section class="card warning"><strong>Debug captures can contain private data</strong><p>Captures may include prompts, conversations, entity states and private saved data. Enable only while troubleshooting.</p><details><summary>What is captured?</summary><p>Complete recent request material includes retrieved memories, tool schemas, provider events and tool results carried into later requests. Captures are bounded, held in memory and disappear when Home Assistant restarts.</p></details></section>
+      <div class="debug-intro"><section class="page-intro"><h1>Request debugging</h1><p>Inspect retained request data and provider timings.</p></section><button id="refresh" class="secondary" ${this._loading ? "disabled" : ""}>Refresh</button></div>
+      <section class="card warning"><strong>Debug captures can contain private data</strong><p>Captures may include prompts, conversations, entity states and private saved data. Enable only while troubleshooting.</p><details><summary>What is captured?</summary><p>Recent captures can include retrieved memories, tool schemas, provider events and tool results carried into later requests. Captures are bounded, held in memory and disappear when Home Assistant restarts.</p></details></section>
       ${this._error ? `<div class="error-box" role="alert">${this._e(this._error)}</div>` : ""}
       <section class="card"><div class="controls">
         <label ${embedded ? "hidden" : ""}>Conversation agent<select id="agent" ${this._loading ? "disabled" : ""}>${agentOptions}</select></label>
