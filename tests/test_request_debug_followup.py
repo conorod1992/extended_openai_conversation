@@ -208,6 +208,21 @@ async def test_interleaved_fragments_are_removed_only_from_private_capture(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("secret", ["output", "type"])
+async def test_fragment_redaction_survives_sanitized_response_event_type(secret):
+    trace = _begin(debug.DebugManager(), credential=secret)
+    originals = [
+        {"type": "response.output_text.delta", "delta": text}
+        for text in (secret[:2], secret[2:])
+    ]
+    assert await _stream(originals, trace, "responses") == originals
+    (request,) = trace.provider_requests
+    assert request.response_events[0].get("type") != originals[0]["type"]
+    assert all(event["delta"] == "*" for event in request.response_events)
+    assert request.response_events_redacted
+
+
+@pytest.mark.asyncio
 async def test_fragment_tracking_pressure_and_faults_fail_closed(monkeypatch):
     manager = debug.DebugManager()
     secret = "long-secret-prefix-and-suffix"

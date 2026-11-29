@@ -19,11 +19,13 @@ def _index(value: Any, fallback: int = 0) -> int:
 
 def _delta_fields(event: dict[str, Any]) -> Iterator[tuple[tuple, dict, str]]:
     """Locate wire string fields in a recorder-owned event snapshot."""
-    kind = event.get("type")
-    if isinstance(kind, str) and len(kind) <= 96 and kind.endswith(".delta"):
+    if isinstance(event.get("delta"), str):
+        # The ordinary sanitizer can remove a type containing the configured
+        # credential. A retained string delta still needs split redaction.
+        kind = event.get("type")
         yield (
             (
-                kind,
+                kind if isinstance(kind, str) and len(kind) <= 96 else None,
                 _index(event.get("output_index")),
                 _index(event.get("content_index", event.get("summary_index"))),
             ),
