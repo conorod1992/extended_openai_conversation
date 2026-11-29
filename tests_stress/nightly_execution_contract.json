@@ -1266,6 +1266,8 @@
     "tests_real_ha/test_action_failure_safety.py::test_assist_reports_lost_effect_acknowledgements[memory-responses]",
     "tests_real_ha/test_action_failure_safety.py::test_assist_reports_lost_effect_acknowledgements[schedule-chat_completions]",
     "tests_real_ha/test_action_failure_safety.py::test_assist_reports_lost_effect_acknowledgements[schedule-responses]",
+    "tests_real_ha/test_action_failure_safety.py::test_assist_reports_lost_effect_acknowledgements[schedule_uncertain-chat_completions]",
+    "tests_real_ha/test_action_failure_safety.py::test_assist_reports_lost_effect_acknowledgements[schedule_uncertain-responses]",
     "tests_real_ha/test_action_failure_safety.py::test_assist_reports_lost_effect_acknowledgements[service-chat_completions]",
     "tests_real_ha/test_action_failure_safety.py::test_assist_reports_lost_effect_acknowledgements[service-responses]",
     "tests_real_ha/test_action_failure_safety.py::test_direct_bash_execution_failure_keeps_legacy_error_response[launch]",

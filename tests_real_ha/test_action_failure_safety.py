@@ -321,7 +321,9 @@ async def _authenticated_say(hass, agent, text, *, is_admin=False):
 
 @pytest.mark.usefixtures("real_store_io")
 @pytest.mark.parametrize("api_mode", ["chat_completions", "responses"])
-@pytest.mark.parametrize("effect", ["service", "memory", "schedule"])
+@pytest.mark.parametrize(
+    "effect", ["service", "memory", "schedule", "schedule_uncertain"]
+)
 async def test_assist_reports_lost_effect_acknowledgements(
     hass, monkeypatch, api_mode, effect
 ):
@@ -361,6 +363,7 @@ async def test_assist_reports_lost_effect_acknowledgements(
         "Acknowledgement owner", group_ids=[GROUP_ID_ADMIN]
     )
     scheduler = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    scheduled = effect in {"schedule", "schedule_uncertain"}
     tool_name = "ack_probe"
     arguments = {"domain": "light", "service": "toggle", "entity_id": "light.ack_probe"}
     if effect == "memory":
@@ -371,16 +374,20 @@ async def test_assist_reports_lost_effect_acknowledgements(
             "source": "explicit",
             "intent": "user_request",
         }
-    elif effect == "schedule":
+    elif scheduled:
         arguments["delay"] = {"seconds": 900}
 
-    if effect in {"memory", "schedule"}:
+    writes = 0
+    if scheduled or effect == "memory":
         store = agent._memory._storage if effect == "memory" else scheduler._store
         save = store.async_save
 
         async def commit_then_lose_ack(data):
+            nonlocal writes
+            writes += 1
             await save(data)
-            raise OSError("Private Store acknowledgement failed")
+            if effect != "schedule" or writes == 1:
+                raise OSError("Private Store acknowledgement failed")
 
         monkeypatch.setattr(store, "async_save", commit_then_lose_ack)
 
@@ -400,6 +407,13 @@ async def test_assist_reports_lost_effect_acknowledgements(
             language="en",
         )
         wire.assert_complete(len(replies))
+        if scheduled:
+            assert writes == 2
+            stored = await scheduler._store.async_load()
+            assert len(stored["calls"]) == 1
+            assert [
+                record.as_dict() for record in scheduler._records.values()
+            ] == stored["calls"]
         if effect == "schedule":
             assert _speech(result) == "Scheduled the action"
             body = wire.requests[1]["body"]
@@ -416,16 +430,11 @@ async def test_assist_reports_lost_effect_acknowledgements(
                     for item in body["messages"]
                     if item.get("tool_call_id") == "effect-ack"
                 )
-            stored = await scheduler._store.async_load()
-            assert len(stored["calls"]) == 1
             assert json.loads(result_payload) == {
                 "result": "Scheduled",
                 "action_id": stored["calls"][0]["call_id"],
                 "scheduled_at": stored["calls"][0]["due_at"],
             }
-            assert [
-                record.as_dict() for record in scheduler._records.values()
-            ] == stored["calls"]
         else:
             assert "may have taken effect" in _speech(result, successful=False)
 
