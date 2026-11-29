@@ -31,6 +31,7 @@ from .const import (
     CONF_BASE_URL,
     CONF_CHAT_MODEL,
     CONF_FUNCTION_GROUPS,
+    CONF_REASONING_EFFORT,
     CONF_SKILLS,
     CONF_WEB_SEARCH,
     DEFAULT_API_MODE,
@@ -218,6 +219,11 @@ async def async_test_agent(
     is_conversation = (
         getattr(subentry, "subentry_type", "conversation") == "conversation"
     )
+    selected_skills = subentry.data.get(CONF_SKILLS)
+    skills_valid = selected_skills is None or (
+        isinstance(selected_skills, (list, tuple))
+        and all(isinstance(skill, str) for skill in selected_skills)
+    )
     function_tools_required = False
     budget = None
     try:
@@ -227,15 +233,24 @@ async def async_test_agent(
         )
     except HomeAssistantError as err:
         checks.append(_check("Function call budget", "Failed", str(err)))
+    configured_effort = subentry.data.get(CONF_REASONING_EFFORT)
+    effort_valid = configured_effort is None or isinstance(configured_effort, str)
+    if not effort_valid:
+        checks.append(
+            _check(
+                "Saved request settings", "Failed", "Reasoning effort must be a string"
+            )
+        )
+    can_validate_route = mode_valid and budget is not None and effort_valid
     try:
-        if mode_valid and budget is not None:
+        if can_validate_route:
             build_provider_request_snapshot(
                 subentry.data,
                 entry.data,
                 tools_required=function_tools_required,
                 client=client,
             )
-    except HomeAssistantError as err:
+    except (HomeAssistantError, TypeError, ValueError) as err:
         checks.append(
             TestCheck(
                 "Saved request settings",
@@ -247,7 +262,7 @@ async def async_test_agent(
             )
         )
     else:
-        if mode_valid and budget is not None:
+        if can_validate_route:
             checks.append(
                 _check(
                     "Saved request settings",
@@ -258,16 +273,13 @@ async def async_test_agent(
     metadata: Mapping[str, Any] = {}
     api_mode = None
     try:
-        if mode_valid and budget is not None:
+        if can_validate_route:
             metadata = request_model_capabilities(
                 subentry.data, entry.data, client=client
             )
             with model_capability_snapshot(model, metadata):
                 effort = (
-                    (
-                        subentry.data.get("reasoning_effort")
-                        or recommended_reasoning_effort(model)
-                    )
+                    (configured_effort or recommended_reasoning_effort(model))
                     if metadata["reasoning"]["supported"]
                     else None
                 )
@@ -321,7 +333,7 @@ async def async_test_agent(
             group_error = err
             checks.append(_check("Function Groups", "Failed", str(err)))
         else:
-            if api_mode is not None:
+            if api_mode is not None and skills_valid:
                 try:
                     validate_runtime_readiness(
                         subentry.data,
@@ -334,7 +346,7 @@ async def async_test_agent(
                         ),
                         validated_catalogue=(configured_tools, groups),
                     )
-                except HomeAssistantError as err:
+                except (HomeAssistantError, TypeError, ValueError) as err:
                     checks.append(
                         _check("Function Tool availability", "Failed", str(err))
                     )
@@ -360,7 +372,9 @@ async def async_test_agent(
         guest_status = guest_mode.status()
         guest_policy = resolve_guest_policy(
             hass,
-            subentry.data,
+            saved_function_options
+            if saved_function_options is not None
+            else subentry.data,
             guest_mode,
             configured_tools,
         )
@@ -397,11 +411,7 @@ async def async_test_agent(
         )
     )
 
-    selected_skills = subentry.data.get(CONF_SKILLS)
-    if selected_skills is not None and (
-        not isinstance(selected_skills, (list, tuple))
-        or any(not isinstance(skill, str) for skill in selected_skills)
-    ):
+    if not skills_valid:
         checks.append(
             _check("Skills", "Failed", "Saved Skills must be a list of names")
         )
@@ -492,7 +502,7 @@ async def async_test_agent(
                 model,
                 "web_search",
                 api_mode,
-                effort=subentry.data.get("reasoning_effort")
+                effort=configured_effort
                 or metadata.get("recommended_profile", {}).get("reasoning_effort"),
             )
             and is_native_openai_connection(entry.data, client=client)
@@ -539,7 +549,6 @@ async def async_test_agent(
         with model_capability_snapshot(model, metadata):
             effort = None
             if metadata["reasoning"]["supported"]:
-                configured_effort = subentry.data.get("reasoning_effort")
                 if configured_effort is None:
                     configured_effort = recommended_reasoning_effort(model)
                 effort = validate_reasoning_effort(model, configured_effort, api_mode)

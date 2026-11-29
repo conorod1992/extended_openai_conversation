@@ -802,18 +802,19 @@ class ConversationArchive:
             seen_turn_ids: set[str] = set()
             sessions = data.get("sessions")
             repair_required |= loaded is not None and not isinstance(sessions, list)
-            conflicting_session_ids: set[str] = set()
-            for raw in sessions if isinstance(sessions, list) else []:
+            session_records = sessions if isinstance(sessions, list) else []
+            conflicting_session_ids = _conflicting_session_ids(session_records)
+            if conflicting_session_ids:
+                repair_required = True
+                _LOGGER.warning(
+                    "Quarantining ambiguous conversation archive session IDs"
+                )
+            for raw in session_records:
                 try:
                     session = _validated_session(raw)
-                    if previous := staged_sessions.get(session.session_id):
-                        if (
-                            previous.agent_subentry_id != session.agent_subentry_id
-                            or previous.scope_id != session.scope_id
-                            or previous.scope_type != session.scope_type
-                            or previous.retention_state != session.retention_state
-                        ):
-                            conflicting_session_ids.add(session.session_id)
+                    if session.session_id in conflicting_session_ids:
+                        continue
+                    if session.session_id in staged_sessions:
                         raise ValueError("duplicate session identifier")
                 except TypeError, ValueError:
                     repair_required = True
@@ -824,8 +825,6 @@ class ConversationArchive:
                     session = replace(session, title="")
                     private_titles = True
                 staged_sessions[session.session_id] = session
-            for session_id in conflicting_session_ids:
-                del staged_sessions[session_id]
             active = data.get("active")
             staged_active = {
                 key: value
@@ -2824,6 +2823,36 @@ def _clean_text(value: str) -> str:
     if len(value) > MAX_TEXT_LENGTH:
         value = value[:MAX_TEXT_LENGTH]
     return value
+
+
+def _conflicting_session_ids(records: Iterable[Any]) -> set[str]:
+    """Find ownership and privacy conflicts even when other fields are damaged."""
+    evidence: dict[str, dict[str, str]] = {}
+    conflicts: set[str] = set()
+    for raw in records:
+        if (
+            not isinstance(raw, dict)
+            or not isinstance(session_id := raw.get("session_id"), str)
+            or not 0 < len(session_id) <= 128
+            or session_id in conflicts
+        ):
+            continue
+        previous = evidence.setdefault(session_id, {})
+        for field in ("agent_subentry_id", "scope_id", "scope_type", "retention_state"):
+            value = raw.get(field)
+            if not isinstance(value, str):
+                continue
+            if field == "retention_state" and value not in {
+                "retained",
+                "private",
+                "unretained",
+                "unretained_private",
+            }:
+                continue
+            if previous.setdefault(field, value) != value:
+                conflicts.add(session_id)
+                break
+    return conflicts
 
 
 def _validated_session(raw: Any, *, allow_unretained: bool = False) -> ArchiveSession:

@@ -844,6 +844,67 @@ async def test_diagnostics_report_malformed_config_and_unavailable_routing(monke
     assert "Model access" not in checks
 
 
+@pytest.mark.parametrize(
+    ("options", "failed_check", "probe_runs"),
+    [
+        ({"api_mode": []}, "API mode", False),
+        ({"max_function_calls_per_conversation": {}}, "Function call budget", False),
+        ({"skills": 42}, "Skills", True),
+        ({"reasoning_effort": []}, "Saved request settings", False),
+    ],
+)
+async def test_individually_malformed_settings_leave_other_checks_available(
+    monkeypatch, options, failed_check, probe_runs
+):
+    monkeypatch.setattr(agent_test, "get_loaded_guest_mode", lambda *_: None)
+    # The real Chat Completions readiness check would consult this manager.
+    monkeypatch.setattr(
+        agent_test.SkillManager,
+        "get_loaded_instance",
+        lambda: SimpleNamespace(get_all_skills=lambda: [SimpleNamespace(name="manual")]),
+    )
+
+    result, client, _ = await _run(options)
+
+    checks = _coverage_checks(result)
+    assert checks[failed_check].status == "Failed"
+    for check in ("Authentication", "Request Rules", "Guest Mode", "Exposed entities"):
+        assert checks[check].status == "Passed"
+    assert ("Model access" in checks) is probe_runs
+    assert client.chat.completions.create.await_count == int(probe_runs)
+
+
+async def test_tolerant_diagnostic_guest_count_uses_saved_group_membership(monkeypatch):
+    from custom_components.extended_openai_conversation_responses.management_function_quarantine import (
+        _tolerant_agent_test,
+    )
+
+    def history_tool(name):
+        return {
+            "spec": {"name": name, "description": "Read history", "parameters": {"type": "object", "properties": {}}},
+            "function": {"type": "native", "name": "get_history"},
+            "guest_allowed": True,
+        }
+
+    hass, entry, subentry, _, usage = _objects({
+        "functions": [history_tool("blocked_history"), history_tool("available_history")],
+        "function_groups": [{"id": "malformed ID", "functions": ["blocked_history"]}],
+    })
+    monkeypatch.setattr(agent_test, "async_get_usage", AsyncMock(return_value=usage))
+    monkeypatch.setattr(agent_test, "get_exposed_entities", lambda *_: [])
+    monkeypatch.setattr(
+        agent_test, "get_loaded_guest_mode",
+        lambda *_: SimpleNamespace(status=lambda: {"state": "active"}, is_active=lambda: True),
+    )
+
+    result = await _tolerant_agent_test(hass, entry, subentry)
+
+    guest = _coverage_checks(result)["Guest Mode"]
+    assert guest.status == "Passed"
+    assert guest.message == "Active; 0 visible entities; 1 custom tools"
+    assert subentry.data["function_groups"][0]["functions"] == ["blocked_history"]
+
+
 @pytest.mark.asyncio
 async def test_agent_test_reports_configuration_validation_error(
     monkeypatch: pytest.MonkeyPatch,

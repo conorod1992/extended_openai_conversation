@@ -2016,6 +2016,42 @@ async def test_archive_quarantines_conflicting_session_id_without_purging(confli
     assert (storage.metadata, storage.partitions) == saved
 
 
+@pytest.mark.parametrize("reverse_order", [False, True])
+@pytest.mark.parametrize("conflict", ["privacy", "ownership"])
+async def test_archive_quarantines_conflicting_identity_in_malformed_duplicate(
+    reverse_order, conflict
+):
+    storage = CoverageArchiveStorage()
+    first = asdict(_session(retention_state="retained" if conflict == "privacy" else "private"))
+    if conflict == "privacy":
+        broken = {**first, "retention_state": "private", "started_at": "malformed"}
+    else:
+        broken = {**first, "scope_id": "user:bob", "title": 42}
+    records = [broken, first] if reverse_order else [first, broken]
+    storage.metadata = {
+        "sessions": [*records, asdict(_session("healthy"))],
+        "active": {"browser": "session-1"},
+        "partitions": ["2026-09"],
+    }
+    storage.partitions["2026-09"] = {
+        "turns": [asdict(_turn()), asdict(_turn(turn_id="healthy-turn", session_id="healthy"))],
+    }
+    saved = deepcopy((storage.metadata, storage.partitions))
+
+    archive = await _coverage_archive(storage)
+
+    assert archive.needs_storage_repair
+    assert archive.active_session("browser") is None
+    assert archive.stats()["session_count"] == 1
+    assert archive.stats()["turn_count"] == 1
+    for scope in ("user:alice", "user:bob"):
+        with pytest.raises(ValueError, match="session not found"):
+            await archive.async_get(scope, "session-1")
+    assert (storage.metadata, storage.partitions) == saved
+    assert storage.metadata_writes == []
+    assert storage.partition_writes == []
+
+
 async def test_archive_existing_metadata_requires_sessions_collection():
     storage = CoverageArchiveStorage()
     assert not (await _coverage_archive(storage)).needs_storage_repair
