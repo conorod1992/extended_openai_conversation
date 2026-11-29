@@ -46,6 +46,7 @@ from .const import (
     DEFAULT_USAGE_RUN_RETENTION_DAYS,
     DOMAIN,
 )
+from .debug import record_current_run_failure
 from .mutation_outcomes import MutationFailure, mark_mutation_failure
 from .operation_settlement import async_settle_owned_operation
 from .operational_errors import log_handled_failure
@@ -752,6 +753,7 @@ class UsageManager:
         if run := self._current_run.get():
             run.successful = False
             run.error_type = error_type[:128]
+            record_current_run_failure(run.error_type)
 
     @_settle_accounting
     async def async_record_request(

@@ -168,6 +168,22 @@ def test_embedding_capture_records_dimensions_without_vector_storage():
     assert manager.status()["resources"]["retained_bytes"] < 20_000
 
 
+def test_capture_removes_signed_home_assistant_link_and_header_pairs():
+    trace = _begin(debug.DebugManager())
+    request = trace.start_provider_request(
+        "responses",
+        (),
+        {
+            "input": "Download /api/image/serve/image?authSig=private-signed-value",
+            "extra_headers": [("Authorization", "private-explicit-header-value")],
+        },
+    )
+    captured = request.request["kwargs"]
+    assert captured["input"] == "<redacted credential>"
+    assert captured["extra_headers"] == [["Authorization", "<redacted credential>"]]
+    assert request.metrics["request_capture_redacted"] is True
+
+
 async def test_omitted_attempts_preserve_settled_usage_and_explicit_zero(monkeypatch):
     monkeypatch.setattr(debug, "DEBUG_MAX_PROVIDER_REQUESTS", 1)
     replies = iter(

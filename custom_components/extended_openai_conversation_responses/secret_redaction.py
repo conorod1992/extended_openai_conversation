@@ -27,7 +27,7 @@ _DEBUG_AUTH_VALUE = re.compile(
 _DEBUG_CREDENTIAL_ASSIGNMENT = re.compile(
     r"""(?i)\b(?:proxy[-_ ]?authorization|authorization|set-cookie|cookie|"""
     r"""(?:x[-_])?api[-_ ]?key|ocp-apim-subscription-key|x-auth-key|"""
-    r"""access[-_ ]?token|refresh[-_ ]?token|client[-_ ]?secret|password)"""
+    r"""access[-_ ]?token|refresh[-_ ]?token|client[-_ ]?secret|authsig|password)"""
     r"""["']?\s*[:=]\s*(?=["']?\S)"""
 )
 _DEBUG_ASSIGNMENT_HINTS = (
@@ -36,6 +36,7 @@ _DEBUG_ASSIGNMENT_HINTS = (
     "api",
     "subscription",
     "auth-key",
+    "authsig",
     "access",
     "refresh",
     "client",
@@ -45,7 +46,17 @@ _DEBUG_ASSIGNMENT_HINTS = (
 _urlsplit_uncached = getattr(urlsplit, "__wrapped__", urlsplit)
 DEBUG_REDACTED_CREDENTIAL = "<redacted credential>"
 _HTTP_CREDENTIAL_NAMES = frozenset(
-    {"key", "sig", "signature", "credential", "x-amz-signature", "x-amz-credential"}
+    {
+        "key",
+        "sig",
+        "signature",
+        "credential",
+        "authsig",
+        "x-amz-signature",
+        "x-amz-credential",
+        "x-goog-signature",
+        "x-goog-credential",
+    }
 )
 _JINJA_DELIMITERS = ("{{", "{%", "{#")
 _DROP = object()

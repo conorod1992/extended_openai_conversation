@@ -93,8 +93,8 @@ class DumpCountingEvent:
         }
 
 
-def test_debug_stream_event_is_converted_once() -> None:
-    """Debug instrumentation should not repeatedly model-dump one stream event."""
+def test_debug_stream_event_uses_bounded_snapshot() -> None:
+    """Debug instrumentation reads event fields without eagerly model-dumping them."""
     event = DumpCountingEvent()
     request = debug.DebugProviderRequest(
         request_id="request",
@@ -108,7 +108,7 @@ def test_debug_stream_event_is_converted_once() -> None:
 
     request.add_event(event)
 
-    assert event.calls == 1
+    assert event.calls == 0
     assert request.first_text_ms is not None
     assert request.usage["total_tokens"] == 4
     assert request.response_events[0]["delta"] == "hello"
@@ -299,7 +299,7 @@ def test_debug_event_records_first_action_latency_once(
         _started_monotonic=time.monotonic() - 0.05,
     )
 
-    request.add_event({"type": "response.function_call.arguments.delta", "delta": "{}"})
+    request.add_event({"type": "response.function_call_arguments.delta", "delta": "{}"})
     first_action_ms = request.first_action_ms
     request.add_event({"type": "response.web_search_call.completed"})
 
@@ -307,5 +307,5 @@ def test_debug_event_records_first_action_latency_once(
     assert request.first_action_ms == first_action_ms
     assert len(request.response_events) == 2
     assert (
-        request.response_events[0]["type"] == "response.function_call.arguments.delta"
+        request.response_events[0]["type"] == "response.function_call_arguments.delta"
     )

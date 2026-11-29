@@ -131,11 +131,13 @@ def test_debug_projection_marks_truncated_diagnostic_metadata():
     trace.memory["_payload_preparation"] = {"oversized": "x" * 100000}
     manager.finish(trace, successful=True)
     page = projection.debug_trace_page(manager, trace.debug_id)
-    assert page["payload_latency_diagnostics"]["metadata_truncated"]
     assert page["management_projection"]["fields"]["payload_latency_diagnostics"][
         "truncated"
     ]
-    assert len(str(page["payload_latency_diagnostics"])) < 10000
+    assert (
+        len(str(page["payload_latency_diagnostics"]))
+        <= projection.MANAGEMENT_DEBUG_VALUE_CHARACTERS
+    )
     assert trace.memory["_payload_preparation"]["oversized"] == "x" * 100000
 
 

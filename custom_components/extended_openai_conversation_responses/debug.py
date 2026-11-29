@@ -1098,7 +1098,7 @@ class DebugTrace:
             or any(request.is_capture_incomplete for request in self.provider_requests)
         )
 
-    def as_dict(self, *, include_providers: bool = True) -> dict[str, Any]:
+    def run_dict(self) -> dict[str, Any]:
         try:
             data = {
                 "debug_id": self.debug_id,
@@ -1131,10 +1131,6 @@ class DebugTrace:
                 "first_answer_source": self.first_answer_source,
                 **self.usage_summary(),
             }
-            if include_providers:
-                data["provider_requests"] = [
-                    item.as_dict() for item in self.provider_requests
-                ]
             return trace_diagnostics(self, data)
         except Exception:
             return {
@@ -1142,6 +1138,17 @@ class DebugTrace:
                 "diagnostics_error": "trace_serialization_failed",
                 "capture_incomplete": True,
             }
+
+    def as_dict(self) -> dict[str, Any]:
+        data = self.run_dict()
+        providers = []
+        for request in self.provider_requests:
+            try:
+                providers.append(request.as_dict())
+            except Exception:
+                providers.append({"diagnostics_error": "provider_capture_unreadable"})
+        data["provider_requests"] = providers
+        return data
 
     def usage_summary(self) -> dict[str, Any]:
         usage = {
@@ -1648,7 +1655,7 @@ class _DebugAsyncStream:
         except BaseException as err:
             self._owner._finish(False, err)
             raise
-        if not self._request._invalidated:
+        if getattr(self._request, "_invalidated", False) is not True:
             with debug_capture(self._request):
                 self._request.add_event(event)
         return event
@@ -1699,13 +1706,14 @@ class _DebugAsyncStream:
         self._finished = True
         with debug_capture(self._request):
             if (
-                not self._request._invalidated
-                and self._request.response_consumed_ms is None
+                getattr(self._request, "_invalidated", False) is not True
+                and getattr(self._request, "response_consumed_ms", False) is None
             ):
                 self._request.response_consumed_ms = int(
                     (time.monotonic() - self._request._started_monotonic) * 1000
                 )
-            if not successful or not self._validated_by_caller:
+        if not successful or not self._validated_by_caller:
+            with debug_capture(self._request):
                 self._request.finish(successful=successful, error=error)
 
     def __getattr__(self, name: str) -> Any:
@@ -1932,9 +1940,10 @@ def request_debug_trace(
                         error=error,
                     )
                 # A recorder failure can occur before the manager releases the slot.
-                manager._active.pop(trace.debug_id, None)
-                manager._pool.active.pop(trace.debug_id, None)
-                trace._budget.credentials = ()
+                with debug_capture(trace):
+                    manager._active.pop(trace.debug_id, None)
+                    manager._pool.active.pop(trace.debug_id, None)
+                    trace._budget.credentials = ()
 
 
 def record_memory_retrieval(kind: str, started: float, records: list[Any]) -> None:
@@ -1965,7 +1974,11 @@ def model_path_timing(entity: Any) -> Iterator[None]:
     try:
         yield
     finally:
-        if trace is not None and started is not None and not trace._invalidated:
+        if (
+            trace is not None
+            and started is not None
+            and not getattr(trace, "_invalidated", False)
+        ):
             with debug_capture(trace):
                 trace.phases_ms["model_path_total"] = int(
                     (time.monotonic() - started) * 1000

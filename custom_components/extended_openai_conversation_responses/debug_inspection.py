@@ -59,7 +59,7 @@ def inspect_capture(
     if len(path) > _MAX_PATH or offset < 0 or (key and not path):
         raise ValueError("Invalid retained field location")
     if provider_index is None:
-        value: Any = trace.as_dict(include_providers=False)
+        value: Any = trace.run_dict()
     elif 0 <= provider_index < len(trace.provider_requests):
         value = _provider_value(trace, provider_index)
     else:
@@ -170,7 +170,7 @@ def _export_fragments(
     yield '{"metadata":'
     yield from _json_fragments(metadata)
     yield ',"run":'
-    yield from _json_fragments(trace.as_dict(include_providers=False))
+    yield from _json_fragments(trace.run_dict())
     yield ',"provider_requests":['
     for index in range(len(trace.provider_requests)):
         if index:

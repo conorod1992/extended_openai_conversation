@@ -74,12 +74,7 @@ def test_provider_capture_and_tool_results_keep_serializable_data():
     orjson.dumps(debug._jsonable(value))
     usage = {"input_tokens_details": {"cached_tokens": 2, "\ud800": 9}}
     assert extract_usage(usage).details == {"input_cached_tokens": 2}
-    assert (
-        debug._extract_usage(SimpleNamespace(usage={"total_tokens": 2**80}))[
-            "total_tokens"
-        ]
-        == 0
-    )
+    assert debug._extract_usage(SimpleNamespace(usage={"total_tokens": 2**80})) is None
 
 
 async def test_deleted_knowledge_creation_receipt_survives_reload():

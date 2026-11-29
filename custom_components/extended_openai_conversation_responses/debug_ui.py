@@ -252,8 +252,9 @@ async def async_setup_debug_ui(hass: HomeAssistant) -> None:
     if not hass.data.get(websocket_key):
         websocket_api.async_register_command(hass, websocket_request_debug)
         hass.data[websocket_key] = True
-    if not hass.data.get(download_key):
-        hass.http.register_view(DebugDownloadView(hass))
+    register_view = getattr(getattr(hass, "http", None), "register_view", None)
+    if not hass.data.get(download_key) and callable(register_view):
+        register_view(DebugDownloadView(hass))
         hass.data[download_key] = True
     if not hass.data.get(static_key):
         await async_register_frontend_assets(hass)

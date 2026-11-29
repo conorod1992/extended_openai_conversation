@@ -251,7 +251,7 @@ def _provider_request(request: Any, page_budget: _ProjectionBudget) -> dict[str,
 
 def _derived_diagnostics(trace: Any) -> dict[str, Any]:
     """Rank contributors against retained metadata before preview truncation."""
-    data = trace.as_dict(include_providers=False)
+    data = trace.run_dict()
     derived = data.get("payload_latency_diagnostics", {})
     summary = trace.summary()
     derived["provider_reported_model_cache_ratio"] = summary.get(
@@ -344,8 +344,6 @@ def debug_trace_page(
         diagnostic_values[name], diagnostic_meta[name] = _bounded_value(
             value, MANAGEMENT_DEBUG_VALUE_CHARACTERS, page_budget
         )
-    if derived["payload_latency_diagnostics"].get("metadata_truncated"):
-        diagnostic_meta["payload_latency_diagnostics"]["truncated"] = True
     if error := derived["payload_latency_diagnostics"].get("diagnostics_error"):
         diagnostic_meta["payload_latency_diagnostics"]["diagnostics_error"] = error
 

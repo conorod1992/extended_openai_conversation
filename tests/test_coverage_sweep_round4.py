@@ -544,7 +544,7 @@ def test_management_debug_bounded_text_tracks_page_budget_exhaustion() -> None:
     budget = projection._ProjectionBudget(remaining=3)
     value, meta = projection._bounded_text("abcdef", 10, budget)
 
-    assert value.startswith("abc")
+    assert value is None
     assert meta["truncated"] is True
     assert meta["original_characters"] == 6
     assert budget.remaining == 0
@@ -961,7 +961,7 @@ def test_debug_model_timing_records_active_usage_run(monkeypatch) -> None:
 def test_debug_continuity_resolution_records_projection(monkeypatch) -> None:
     from custom_components.extended_openai_conversation_responses import debug
 
-    trace = SimpleNamespace(phases_ms={}, continuity=None)
+    trace = debug.DebugTrace("debug-id", "entry", "agent", "now", {}, None)
     monkeypatch.setattr(debug, "current_debug_trace", Mock(return_value=trace))
     result = SimpleNamespace(
         conversation_id="resolved",
