@@ -1,9 +1,23 @@
 """Resource, lifecycle, and privacy invariants for opt-in debug captures."""
 
 import json
+import time
 from types import SimpleNamespace
 
+import pytest
+
 from custom_components.extended_openai_conversation_responses import debug
+from custom_components.extended_openai_conversation_responses.context_usage_hardening import (
+    RequestTokenMeasurements,
+    _capture_provider_usage,
+)
+from custom_components.extended_openai_conversation_responses.debug_management_projection import (
+    debug_run_summaries,
+)
+from custom_components.extended_openai_conversation_responses.request_diagnostics import (
+    _effective_prompt_sections,
+    record_tool_execution,
+)
 
 
 def _begin(manager, agent="assistant", **kwargs):
@@ -133,3 +147,110 @@ def test_embedding_capture_records_dimensions_without_vector_storage():
     assert not request.is_capture_incomplete
     assert manager.status()["resources"]["omissions"]["embedding_vectors"] == 1
     assert manager.status()["resources"]["retained_bytes"] < 20_000
+
+
+async def test_omitted_attempts_preserve_settled_usage_and_explicit_zero(monkeypatch):
+    monkeypatch.setattr(debug, "DEBUG_MAX_PROVIDER_REQUESTS", 1)
+    replies = iter(
+        (
+            {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+            {"input_tokens": 12, "output_tokens": 3},
+            {"output_tokens": 4},
+            None,
+        )
+    )
+
+    async def create():
+        return {"usage": next(replies)}
+
+    endpoint = debug._DebugEndpointProxy(SimpleNamespace(create=create), "responses")
+    manager = debug.DebugManager()
+    trace = _begin(manager)
+    with debug._ACTIVE_DEBUG_TRACE.set(trace):
+        for _ in range(4):
+            attempt = debug.DebugProviderAttempt(purpose="conversation")
+            reply = await attempt.create(endpoint)
+            measurements = RequestTokenMeasurements()
+            _capture_provider_usage(measurements, reply["usage"])
+            attempt.finish(measurements=measurements)
+    manager.finish(trace, successful=True)
+
+    [request] = trace.provider_requests
+    assert request.usage_status == "reported" and request.usage["total_tokens"] == 0
+    [summary] = debug_run_summaries(manager)
+    assert summary["provider_request_count"] == summary["model_request_count"] == 4
+    assert summary["provider_requests_omitted"] == 3
+    assert summary["usage_status"] == "partial"
+    assert summary["usage_requests_reported"] == 2
+    assert (
+        summary["usage_requests_partial"] == summary["usage_requests_unavailable"] == 1
+    )
+    assert (
+        summary["input_tokens"],
+        summary["output_tokens"],
+        summary["total_tokens"],
+    ) == (12, 7, 19)
+
+
+def test_active_timeline_and_auxiliary_text_are_independent_of_reply():
+    manager = debug.DebugManager()
+    trace = _begin(manager)
+    with debug._ACTIVE_DEBUG_TRACE.set(trace):
+        debug.record_debug_phase("memory_retrieval")
+        assert manager.status()["active_runs"][0]["phase"] == "memory_retrieval"
+        auxiliary = trace.start_provider_request(
+            "responses", (), {}, purpose="context_summary"
+        )
+        auxiliary.add_event({"type": "response.output_text.delta", "delta": "summary"})
+        main = trace.start_provider_request("responses", (), {}, purpose="conversation")
+        main.add_event(
+            {"type": "response.output_text.delta", "delta": {"malformed": True}}
+        )
+        assert trace.summary()["first_text_ms"] is None
+        assert trace.first_answer_ms is None
+    manager.finish(trace, successful=False, error=ValueError())
+    assert manager.status()["active_runs"] == []
+    assert trace.timeline[-1]["phase"] == "completed"
+
+
+@pytest.mark.parametrize("effect", ["completed", "partial", "uncertain", "rejected"])
+def test_function_diagnostics_reuse_receipt_outcome(effect):
+    trace = _begin(debug.DebugManager(), credential="private-key-for-tool")
+    record_tool_execution(
+        trace,
+        {"spec": {"name": "call_home"}},
+        SimpleNamespace(id="call_123", tool_args={"secret": "private-key-for-tool"}),
+        time.monotonic(),
+        True,
+        None,
+        execution=SimpleNamespace(outcome=effect, receipts=[object()]),
+    )
+    [item] = trace.memory["_payload_tool_calls"]
+    assert item["call_id"] == "call_123"
+    assert item["handler_returned"] is True
+    assert item["effect_outcome"] == effect
+    assert item["arguments_redacted"]
+    assert "private-key-for-tool" not in str(item)
+
+
+def test_effective_prompt_contributors_include_ha_and_other_system_text():
+    sections, partial = _effective_prompt_sections(
+        {
+            "input": [
+                {"role": "system", "content": "base\nmore"},
+                {"role": "system", "content": "Conversation summary:\nold"},
+                {"role": "developer", "content": "small"},
+            ]
+        },
+        [{"key": "base", "characters": 3}],
+        (4, 4),
+    )
+    assert not partial
+    sizes = {item["key"]: item["characters"] for item in sections}
+    assert sizes == {
+        "base": 3,
+        "ha_tool_instructions": 4,
+        "conversation_summary": len("Conversation summary:\nold"),
+        "other_system_messages": 5,
+        "unattributed_system_text": 2,
+    }

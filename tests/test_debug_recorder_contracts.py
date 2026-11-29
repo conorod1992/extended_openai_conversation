@@ -31,14 +31,18 @@ def _begin(manager: DebugManager, index: int = 0):
         (["private-value"], ["<debug capture budget exhausted>"]),
     ],
 )
-def test_debug_snapshot_stays_bounded_after_allocating_its_top_level_container(value, expected):
+def test_debug_snapshot_stays_bounded_after_allocating_its_top_level_container(
+    value, expected
+):
     assert debug._jsonable(value, budget=debug._CaptureBudget(128)) == expected
 
 
 @pytest.mark.parametrize(
     "payload", [{"nested": {"large": "0123456789" * 16}}, [["0123456789" * 16]]]
 )
-def test_debug_fingerprints_are_omitted_instead_of_claiming_partial_hashes(monkeypatch, payload):
+def test_debug_fingerprints_are_omitted_instead_of_claiming_partial_hashes(
+    monkeypatch, payload
+):
     monkeypatch.setattr(debug, "_MAX_METRIC_CHARACTERS", 80)
     assert debug._original_payload_metrics(payload) == (None, None)
 
@@ -342,7 +346,9 @@ def test_sdk_event_capture_does_not_materialize_an_unbounded_model_dump(monkeypa
     monkeypatch.setattr(Event, "model_dump", reject_unbounded_dump)
     request = _request()
     request.add_event(Event(type="response.output_text.delta", delta="reply"))
-    assert request.response_events == [{"type": "response.output_text.delta", "delta": "reply"}]
+    assert request.response_events == [
+        {"type": "response.output_text.delta", "delta": "reply"}
+    ]
     assert request.first_text_ms is not None
 
 
@@ -353,7 +359,9 @@ def test_sdk_event_capture_does_not_materialize_an_unbounded_model_dump(monkeypa
         ("chat_completions", {"choices": [{"delta": {"refusal": "Cannot help"}}]}),
     ],
 )
-def test_refusal_delta_records_first_text_before_completion(surface, event, monkeypatch):
+def test_refusal_delta_records_first_text_before_completion(
+    surface, event, monkeypatch
+):
     request = debug.DebugProviderRequest(
         request_id="refusal",
         api_surface=surface,
@@ -641,7 +649,8 @@ async def test_endpoint_proxy_is_transparent_without_trace_and_records_calls_wit
     assert len(trace.provider_requests) == 1
     request = trace.provider_requests[0]
     assert request.successful is True
-    assert request.stream_open_ms is not None
+    assert request.stream_open_ms is None
+    assert request.response_received_ms is not None
     assert request.usage["input_tokens"] == 1
 
     failed_trace = _trace()
@@ -917,7 +926,10 @@ async def test_debug_stream_context_returns_delegate_metadata_unchanged():
         raise ValueError("delegate suppresses the caller error")
     assert request.successful is False
     assert request.error_type == "ValueError"
-    assert request.error == {"code": "provider_error", "message": "Provider request failed"}
+    assert request.error == {
+        "code": "provider_error",
+        "message": "Provider request failed",
+    }
 
 
 class _ResidualEndpoint:
@@ -941,10 +953,16 @@ async def test_endpoint_proxy_leaves_stream_untouched_without_active_trace() -> 
     [
         {"type": "response.output_text.done", "text": "answer"},
         {"type": "response.refusal.done", "refusal": "answer"},
-        {"type": "response.content_part.done", "part": {"type": "output_text", "text": "answer"}},
+        {
+            "type": "response.content_part.done",
+            "part": {"type": "output_text", "text": "answer"},
+        },
         {
             "type": "response.output_item.done",
-            "item": {"type": "message", "content": [{"type": "refusal", "refusal": "answer"}]},
+            "item": {
+                "type": "message",
+                "content": [{"type": "refusal", "refusal": "answer"}],
+            },
         },
     ],
 )

@@ -8,6 +8,7 @@ from contextlib import nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import replace
 from datetime import datetime
+from itertools import islice
 import logging
 from pathlib import Path
 import time
@@ -146,6 +147,8 @@ from .debug import (
     model_path_timing,
     record_continuity_admission,
     record_current_run_failure,
+    record_debug_answer,
+    record_debug_phase,
     record_memory_retrieval,
     record_system_prompt,
 )
@@ -974,6 +977,7 @@ class ExtendedOpenAIAgentEntity(
                                 self.subentry.data
                             )
                             try:
+                                record_debug_phase("identity_resolution")
                                 async with voice_identity_scope(self, user_input):
                                     await async_reconcile_runtime_configuration(self)
                                     reconciled_token = _ACTIVE_RUNTIME_RECONCILED.set(
@@ -994,10 +998,12 @@ class ExtendedOpenAIAgentEntity(
                                             reconciled_token
                                         )
                             except AgentRegistrationRetired:
+                                record_current_run_failure("AgentNotReady")
                                 return self._agent_not_ready_result(user_input)
                             finally:
                                 _ACTIVE_REQUEST_CONFIG_DATA.reset(config_token)
-                        if trace is not None:
+                        if trace is not None and not trace._invalidated:
+                            record_debug_answer(result)
                             trace.result = result
                         return result
 
@@ -1015,6 +1021,9 @@ class ExtendedOpenAIAgentEntity(
             llm_context = user_input.as_llm_context(DOMAIN)
             llm_context_token = _ACTIVE_LLM_CONTEXT.set(llm_context)
             request_policy = self._resolve_live_guest_policy()
+            record_debug_phase(
+                "guest_policy", {"guest_active": request_policy.guest_active}
+            )
             guest_access = self._guest_continuity_access(request_policy)
             guest_policy_token = _ACTIVE_GUEST_POLICY.set(request_policy)
             guest_access_token = _ACTIVE_GUEST_CONTINUITY_ACCESS.set(guest_access)
@@ -1046,6 +1055,7 @@ class ExtendedOpenAIAgentEntity(
                     canonical_voice_device_id(user_input, hass=self.hass)
                     or scope.device_id
                 )
+                record_debug_phase("continuity_resolution")
                 resolution = await self._continuity.async_resolve(
                     continuity_mode,
                     scope,
@@ -1295,7 +1305,15 @@ class ExtendedOpenAIAgentEntity(
                     )
                     lifecycle_token = begin_conversation_lifecycle()
                     restored_history_items = 0
-                    admitted_history = len(chat_log.content) > 2
+                    admitted_history = False
+                    if (debug_trace := current_debug_trace()) is not None:
+                        with debug_capture(debug_trace):
+                            admitted_history = len(chat_log.content) > 2 and any(
+                                item.role != "system"
+                                for item in islice(
+                                    chat_log.content, 1, len(chat_log.content) - 1
+                                )
+                            )
                     if resolution.history and len(chat_log.content) <= 2:
                         # Core history can expire before the integration's session.
                         current_user = chat_log.content[-1]
@@ -1305,8 +1323,14 @@ class ExtendedOpenAIAgentEntity(
                         restored_history_items = len(resolution.history)
                     record_continuity_admission(
                         chat_log.conversation_id,
-                        resumed=(chat_log.conversation_id == resolution.conversation_id)
-                        and (admitted_history or bool(restored_history_items)),
+                        resumed=admitted_history or bool(restored_history_items),
+                        history_source=(
+                            "restored"
+                            if restored_history_items
+                            else "home_assistant"
+                            if admitted_history
+                            else "none"
+                        ),
                         restored_history_items=restored_history_items,
                     )
                     async with (
@@ -1323,6 +1347,7 @@ class ExtendedOpenAIAgentEntity(
                         ):
                             with debug_capture(trace):
                                 trace.usage_run_id = run.run_id
+                        record_debug_phase("request_rules")
                         try:
                             if self._request_rules_load_pending or (
                                 isinstance(self._request_rules, RequestRules)
@@ -1378,6 +1403,20 @@ class ExtendedOpenAIAgentEntity(
                                 resolution.claim_token,
                                 source_device_id,
                                 successful=False,
+                            )
+                        if evaluation is not None:
+                            record_debug_phase(
+                                "request_rule_matched",
+                                {
+                                    "id": evaluation.match.rule["id"],
+                                    "name": evaluation.match.rule["name"],
+                                    "action_type": evaluation.match.rule.get(
+                                        "action_type"
+                                    ),
+                                    "slots": evaluation.match.slots,
+                                    "consumed_locally": evaluation.consume,
+                                    "successful": evaluation.successful,
+                                },
                             )
                         metadata = _ACTIVE_INVOCATION.get().metadata
                         if metadata is not None and evaluation is not None:
@@ -1555,6 +1594,7 @@ class ExtendedOpenAIAgentEntity(
         guest_active: bool,
     ) -> ConversationResult:
         """Dispatch within the caller's run; a local failure never retries via AI."""
+        record_debug_phase("local_routing")
         recognized_delayed = False
 
         def require_delay() -> None:
@@ -1680,6 +1720,7 @@ class ExtendedOpenAIAgentEntity(
                     deferred_speech=deferred_speech,
                 )
             if deferred_speech:
+                record_debug_phase("speech_processing")
                 result.response.async_set_speech(
                     await async_process_speech_text(
                         self.hass,
@@ -1687,6 +1728,7 @@ class ExtendedOpenAIAgentEntity(
                         assistant=getattr(self, "entity_id", None),
                     )
                 )
+            record_debug_answer(result)
             return result
         except (OpenAIError, HomeAssistantError, httpx.RequestError) as err:
             return _conversation_error_result(self, user_input, chat_log, err)
@@ -1705,6 +1747,7 @@ class ExtendedOpenAIAgentEntity(
         # Get exposed entities for function tools
         exposed_entities = self._get_exposed_entities()
 
+        record_debug_phase("memory_retrieval")
         retrieved_memories = await self._async_retrieve_memories(
             llm_context,
             user_input.text,
@@ -1723,6 +1766,7 @@ class ExtendedOpenAIAgentEntity(
         )
 
         # Build custom prompt with exposed entities
+        record_debug_phase("prompt_preparation")
         system_prompt = self._build_system_prompt(
             exposed_entities,
             llm_context,
@@ -1824,6 +1868,7 @@ class ExtendedOpenAIAgentEntity(
         # Build response from chat log
         intent_response = intent.IntentResponse(language=user_input.language)
 
+        record_debug_phase("speech_processing")
         original_text = final_assistant_text(chat_log.content)
         if needs_async_speech_cleanup(original_text, self.subentry.data):
             deferred_speech.append((original_text, self.subentry.data))
@@ -2054,6 +2099,7 @@ class ExtendedOpenAIAgentEntity(
             # A local action has already executed: speech cleanup must not
             # turn that committed action into a reported failure or a retry.
             try:
+                record_debug_phase("speech_processing")
                 speech_config = self.subentry.data
                 if needs_async_speech_cleanup(response, speech_config):
                     spoken = await async_process_speech_text(
@@ -2337,7 +2383,11 @@ class ExtendedOpenAIAgentEntity(
             if usage_manager is not None
             else None
         )
-        measurements = RequestTokenMeasurements() if usage_manager is not None else None
+        measurements = (
+            RequestTokenMeasurements()
+            if usage_manager is not None or current_debug_trace() is not None
+            else None
+        )
         request_error: BaseException | None = None
         debug_attempt = DebugProviderAttempt(purpose="memory_embedding")
         started = time.monotonic()
@@ -2376,7 +2426,7 @@ class ExtendedOpenAIAgentEntity(
         finally:
             duration_ms = int((time.monotonic() - started) * 1000)
             request_usage = measurements.reported if measurements is not None else None
-            debug_attempt.finish(request_error, usage=request_usage)
+            debug_attempt.finish(request_error, measurements=measurements)
             if usage_manager is not None:
                 with (
                     suppress(Exception)
@@ -2788,7 +2838,10 @@ class ExtendedOpenAIAgentEntity(
         successful = False
         content: Any = None
         result_characters = None
+        execution = None
+        original_result = None
         try:
+            record_debug_phase("function_tool_execution")
             from .execution_outcomes import execution_attempt
 
             # A provider response may arrive after HA exposure changes. Native
@@ -2803,11 +2856,12 @@ class ExtendedOpenAIAgentEntity(
                 selected_skill_scope(
                     getattr(getattr(self, "subentry", None), "data", {})
                 ),
-                execution_attempt(self, tool_input, function_tool),
+                execution_attempt(self, tool_input, function_tool) as execution,
             ):
                 content = await self._async_dispatch_function_tool(
                     function_tool, tool_input, llm_context, exposed_entities
                 )
+            original_result = content
             from .model_tool_results import (
                 local_results_requested,
                 project_tool_result_with_size,
@@ -2828,8 +2882,9 @@ class ExtendedOpenAIAgentEntity(
                         tool_input,
                         started,
                         successful,
-                        content,
+                        original_result,
                         result_characters=result_characters,
+                        execution=execution,
                     )
 
     def _assert_no_aba_configuration(self) -> None:

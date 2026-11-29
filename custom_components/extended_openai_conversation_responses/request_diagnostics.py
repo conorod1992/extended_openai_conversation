@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from itertools import islice
 import time
 from typing import Any
 
 from .function_groups import get_function_group_runtime
-from .ha_tool_result_compat import tool_result_data, tool_result_has_execution_error
+from .ha_tool_result_compat import (
+    ScheduledExecution,
+    tool_result_data,
+    tool_result_has_execution_error,
+)
 from .payload_diagnostics import (
     approximate_tokens,
     cache_usage_metrics,
@@ -82,11 +87,16 @@ def record_tool_execution(
     result: Any,
     *,
     result_characters: int | None = None,
+    execution: Any = None,
+    reason: str | None = None,
 ) -> None:
     """Record a completed or interrupted tool attempt without affecting execution."""
-    if trace is None:
+    if trace is None or trace._invalidated:
         return
     with _capture(trace):
+        from .debug import _CaptureBudget, _jsonable
+
+        duration_ms = int((time.monotonic() - started) * 1000)
         spec = function_tool.get("spec", {}) if isinstance(function_tool, dict) else {}
         implementation = (
             function_tool.get("function", {}) if isinstance(function_tool, dict) else {}
@@ -100,6 +110,10 @@ def record_tool_execution(
                 if isinstance(value, dict) and value.get("status") == "denied"
                 else "failed"
             )
+        if reason == "skipped":
+            outcome = "skipped"
+        elif reason == "recovery_requested":
+            outcome = "recovery_requested"
         calls = trace.memory.setdefault(_INTERNAL_TOOL_CALLS, [])
         if len(calls) >= 256:
             trace.capture_incomplete = True
@@ -111,25 +125,72 @@ def record_tool_execution(
             return
         if successful and result_characters is None:
             result_characters = _result_characters(result)
+        budget = _CaptureBudget(2_048, credentials=trace._budget.credentials)
+        identity = _jsonable(
+            {
+                "call_id": getattr(tool_input, "id", None),
+                "name": spec.get("name") or getattr(tool_input, "tool_name", "unknown"),
+                "implementation_type": implementation.get("type") or "unknown",
+            },
+            budget=budget,
+        )
+        details = {}
+        for key, detail in (
+            ("arguments", getattr(tool_input, "tool_args", None)),
+            ("result", payload),
+        ):
+            limit = min(trace._budget.remaining, 8_192)
+            content_budget = _CaptureBudget(
+                limit, credentials=trace._budget.credentials
+            )
+            try:
+                details[key] = _jsonable(detail, budget=content_budget)
+            finally:
+                trace._budget.take(limit - content_budget.remaining)
+            details[f"{key}_truncated"] = content_budget.truncated
+            details[f"{key}_redacted"] = content_budget.redacted
+            trace.capture_incomplete |= content_budget.truncated
+        effect = (
+            "scheduled"
+            if isinstance(payload, ScheduledExecution)
+            else execution.outcome
+            if execution is not None and execution.receipts
+            else None
+        )
         calls.append(
             {
-                "name": str(
-                    spec.get("name") or getattr(tool_input, "tool_name", "unknown")
-                )[:256],
-                "implementation_type": str(implementation.get("type") or "unknown")[
-                    :128
-                ],
-                "duration_ms": int((time.monotonic() - started) * 1000),
+                **identity,
+                "duration_ms": duration_ms,
                 "handler_returned": successful,
                 "outcome": outcome,
+                "reason": reason,
+                "effect_outcome": effect,
+                "effect_receipt_count": len(execution.receipts)
+                if execution is not None
+                else 0,
                 "successful": successful and outcome not in {"failed", "denied"},
                 "result_characters": result_characters if successful else 0,
+                **details,
             }
         )
 
 
+def record_tool_decision(tool_input: Any, reason: str) -> None:
+    """Correlate an existing pre-dispatch decision without executing the call."""
+    trace = _debug_trace()
+    if trace is not None:
+        record_tool_execution(
+            trace, {}, tool_input, time.monotonic(), False, None, reason=reason
+        )
+
+
 def record_provider_metrics(
-    trace: Any, request: Any, api_surface: str, provider_kwargs: dict[str, Any]
+    trace: Any,
+    request: Any,
+    api_surface: str,
+    provider_kwargs: dict[str, Any],
+    *,
+    prompt_lengths: tuple[int, int] | None = None,
 ) -> None:
     with _capture(request):
         safe_kwargs = request.request.get("kwargs", {})
@@ -175,9 +236,15 @@ def record_provider_metrics(
                     }
                 ]
         elif is_model and purpose in {None, "conversation"}:
-            request.metrics["prompt_sections"] = deepcopy(
-                trace.memory.get(_INTERNAL_PROMPT_METRICS, {}).get("sections", [])
+            sections = trace.memory.get(_INTERNAL_PROMPT_METRICS, {}).get(
+                "sections", []
             )
+            if prompt_lengths is not None:
+                sections, partial = _effective_prompt_sections(
+                    provider_kwargs, sections, prompt_lengths
+                )
+                request.metrics["prompt_attribution_partial"] = partial
+            request.metrics["prompt_sections"] = sections
         request.metrics["explicit_prompt_cache"]["request_cache_key_present"] = bool(
             provider_kwargs.get("prompt_cache_key")
         )
@@ -204,6 +271,70 @@ def record_provider_metrics(
         request.metrics["payload_breakdown_partial"] = bool(
             request.metrics.get("request_capture_truncated")
         )
+
+
+def _effective_prompt_sections(
+    kwargs: dict[str, Any], rendered: list[dict[str, Any]], lengths: tuple[int, int]
+) -> tuple[list[dict[str, Any]], bool]:
+    """Attribute effective system text without another traversal of large strings."""
+    items = kwargs.get("input", kwargs.get("messages"))
+    if not isinstance(items, list):
+        return [], True
+    sections: list[dict[str, Any]] = []
+    primary, ha_tools = lengths
+    known_primary = primary + ha_tools + bool(primary and ha_tools)
+    partial = len(items) > 512
+
+    def add(key: str, label: str, chars: int) -> None:
+        if chars > 0:
+            sections.append(
+                {
+                    "key": key,
+                    "label": label,
+                    "volatility": "dynamic",
+                    "characters": chars,
+                    "approx_tokens": approximate_tokens(chars),
+                }
+            )
+
+    summary = other = unattributed = 0
+    for index, item in enumerate(islice(items, 512)):
+        if not isinstance(item, dict) or item.get("role") not in (
+            "system",
+            "developer",
+        ):
+            continue
+        content = item.get("content")
+        if not isinstance(content, str):
+            # Some routes use explicit cache blocks for the primary prompt.
+            if not isinstance(content, list) or len(content) > 64:
+                partial = True
+                continue
+            size = sum(
+                len(text)
+                for block in content
+                if isinstance(block, dict)
+                and isinstance(text := block.get("text"), str)
+            )
+        else:
+            size = len(content)
+        if index == 0 and known_primary and size == known_primary:
+            represented = sum(entry.get("characters", 0) for entry in rendered)
+            if 0 < represented <= primary:
+                sections.extend(rendered)
+                unattributed += primary - represented
+            else:
+                add("integration_prompt", "Integration prompt", primary)
+            add("ha_tool_instructions", "HA LLM Tool instructions", ha_tools)
+            unattributed += bool(primary and ha_tools)
+        elif isinstance(content, str) and content.startswith("Conversation summary:\n"):
+            summary += size
+        else:
+            other += size
+    add("conversation_summary", "Conversation summaries", summary)
+    add("other_system_messages", "Other system and developer messages", other)
+    add("unattributed_system_text", "Unattributed system text", unattributed)
+    return sections, partial
 
 
 def provider_diagnostics(request: Any, data: dict[str, Any]) -> dict[str, Any]:
@@ -260,12 +391,10 @@ def trace_diagnostics(trace: Any, data: dict[str, Any]) -> dict[str, Any]:
                 "Approximate token counts use characters / 4 and are not provider "
                 "billing tokens. Cache ratios use provider-reported token counts only."
             ),
-            "model_request_count": len(model_requests),
-            "embedding_request_count": sum(
-                1
-                for item in data.get("provider_requests", [])
-                if isinstance(item, dict) and item.get("api_surface") == "embeddings"
+            "model_request_count": sum(
+                trace.provider_counts.get(surface, 0) for surface in _MODEL_API_SURFACES
             ),
+            "embedding_request_count": trace.provider_counts.get("embeddings", 0),
             "preparation": deepcopy(preparation),
             "function_tool_calls": deepcopy(tool_calls),
             "slowest_phases": _slowest_phases(data.get("phases_ms", {})),
@@ -293,7 +422,9 @@ def summary_diagnostics(trace: Any, data: dict[str, Any]) -> dict[str, Any]:
     try:
         model_requests = _model_requests(trace)
         first_model = model_requests[0] if model_requests else None
-        data["model_request_count"] = len(model_requests)
+        data["model_request_count"] = sum(
+            trace.provider_counts.get(surface, 0) for surface in _MODEL_API_SURFACES
+        )
         data["first_model_request_characters"] = (
             first_model.metrics.get("request_characters")
             if first_model is not None
@@ -369,6 +500,8 @@ def first_text_latency(requests: Any) -> int | None:
             request.first_text_ms
             for request in requests
             if request.first_text_ms is not None
+            and getattr(request, "api_surface", "responses") in _MODEL_API_SURFACES
+            and getattr(request, "purpose", None) in (None, "conversation")
         ),
         None,
     )

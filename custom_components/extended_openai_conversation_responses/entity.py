@@ -92,7 +92,7 @@ from .context_usage_hardening import (
     normalized_chat_stream,
     normalized_responses_stream,
 )
-from .debug import DebugProviderAttempt
+from .debug import DebugProviderAttempt, current_debug_trace, record_debug_phase
 from .delayed_tools import (
     _DELAYED_EXECUTION_MARKER,
     DATA_DELAYED_TOOL_MANAGER,
@@ -1620,7 +1620,12 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 provider_stream: AsyncStream[Any] | None = None
                 transformed_stream: AsyncGenerator[Any] | None = None
                 streaming = api_kwargs.get("stream", True)
-                debug_attempt = DebugProviderAttempt(purpose=request_purpose)
+                debug_attempt = DebugProviderAttempt(
+                    purpose=request_purpose,
+                    prompt_lengths=(len(round_prompt), len(ha_prompt or ""))
+                    if current_debug_trace() is not None
+                    else None,
+                )
                 missing_answer: HomeAssistantError | None = None
                 if before_provider_request is not None:
                     before_provider_request()
@@ -1693,6 +1698,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                         pending_tool_calls.extend(content.tool_calls)
                         finally:
                             chat_log.delta_listener = listener
+                        debug_attempt.consumed()
                         if api_mode == API_MODE_RESPONSES and not pending_tool_calls:
                             new_output = [
                                 item
@@ -1731,7 +1737,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             )
                 except BaseException as err:
                     duration_ms = int((time.monotonic() - request_started) * 1000)
-                    debug_attempt.finish(err, usage=request_usage.reported)
+                    debug_attempt.finish(err, measurements=request_usage)
                     stage = "initial" if n_requests == 0 else "after_tool"
                     current_run = getattr(usage_manager, "current_run", None)
                     usage_run = current_run() if callable(current_run) else None
@@ -1798,7 +1804,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     raise
                 else:
                     duration_ms = int((time.monotonic() - request_started) * 1000)
-                    debug_attempt.finish(missing_answer, usage=request_usage.reported)
+                    debug_attempt.finish(missing_answer, measurements=request_usage)
                     clear_provider_authentication_rejection(
                         self.hass, self.entry, client_auth or authentication
                     )
@@ -2005,6 +2011,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                 self.hass, chat_log
                             )
                     if is_final:
+                        record_debug_phase("conditional_finalizer_accepted")
                         continuation_decision = decision
                         if draft_content_ids:
                             _discard_conditional_drafts(
@@ -2013,6 +2020,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                 preserve_native=api_mode == API_MODE_RESPONSES,
                             )
 
+                if pending_tool_calls:
+                    record_debug_phase("function_tool_exchange")
                 await async_execute_tool_exchange(
                     self,
                     chat_log,
@@ -2063,6 +2072,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         )
                         finalization_retry_attempted = True
                         force_finalizer_only = True
+                        record_debug_phase("conditional_finalizer_retry")
                         _LOGGER.warning(
                             "Conditional response omitted %s; retrying once with only "
                             "the finalizer available",
@@ -3445,7 +3455,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         finally:
             if request_started is not None:
                 duration_ms = int((time.monotonic() - request_started) * 1000)
-                debug_attempt.finish(request_error, usage=measurements.reported)
+                debug_attempt.finish(request_error, measurements=measurements)
                 if binding.usage is not None:
                     with (
                         suppress(Exception)

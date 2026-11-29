@@ -116,7 +116,9 @@ def execution_operation(kind: str, prepared: Any) -> Iterator[EffectOperation]:
 
 
 @contextmanager
-def execution_attempt(entity: Any, call: Any, tool: dict[str, Any]) -> Iterator[None]:
+def execution_attempt(
+    entity: Any, call: Any, tool: dict[str, Any]
+) -> Iterator[ExecutionAttempt]:
     current = _ATTEMPT.get()
     if (
         current is not None
@@ -125,14 +127,14 @@ def execution_attempt(entity: Any, call: Any, tool: dict[str, Any]) -> Iterator[
         and current.call is call
     ):
         # Conversation and shared entity seams may wrap the same invocation.
-        yield
+        yield current
         return
     attempt = ExecutionAttempt(entity, call, tool)
     token = _ATTEMPT.set(attempt)
     path_token = _CHILD_PATH.set(())
     operation_token = _OPERATION.set(None)
     try:
-        yield
+        yield attempt
     finally:
         attempt.active = False
         _retain_execution_attempt(entity, call, attempt)

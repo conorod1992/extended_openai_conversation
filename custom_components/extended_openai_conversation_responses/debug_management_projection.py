@@ -14,13 +14,7 @@ from .management_result_limits import (
     MANAGEMENT_DEBUG_VALUE_CHARACTERS,
     page_metadata,
 )
-from .request_diagnostics import (
-    first_text_latency,
-    provider_diagnostics,
-    summary_diagnostics,
-    trace_diagnostics,
-)
-from .usage import add_usage_counts
+from .request_diagnostics import provider_diagnostics, trace_diagnostics
 
 _TRUNCATED_TEXT = "<management debug value truncated>"
 _MAX_CONTAINER_ITEMS = 256
@@ -132,44 +126,11 @@ def _bounded_value(
 
 
 def _summary(trace: Any) -> dict[str, Any]:
-    usage = {
-        "input_tokens": 0,
-        "output_tokens": 0,
-        "total_tokens": 0,
-        "cached_input_tokens": 0,
-        "reasoning_tokens": 0,
-    }
-    for request in trace.provider_requests:
-        for key in usage:
-            usage[key] = add_usage_counts(usage[key], int(request.usage.get(key, 0)))
-    error, error_meta = _bounded_value(
+    data = trace.summary()
+    data["error"], data["error_meta"] = _bounded_value(
         trace.error, MANAGEMENT_DEBUG_SUMMARY_VALUE_CHARACTERS
     )
-    return summary_diagnostics(
-        trace,
-        {
-            "debug_id": trace.debug_id,
-            "started_at": trace.started_at,
-            "completed_at": trace.completed_at,
-            "duration_ms": trace.duration_ms,
-            "successful": trace.successful,
-            "error_type": trace.error_type,
-            "error": error,
-            "error_meta": error_meta,
-            "usage_run_id": trace.usage_run_id,
-            "incoming_conversation_id": trace.incoming_conversation_id,
-            "resolved_conversation_id": trace.continuity.get(
-                "resolved_conversation_id"
-            ),
-            "continuity_resumed": trace.continuity.get("resumed"),
-            "continuity_mode": trace.continuity.get("mode"),
-            "provider_request_count": len(trace.provider_requests),
-            "provider_requests_omitted": trace.provider_requests_omitted,
-            "first_text_ms": first_text_latency(trace.provider_requests),
-            "capture_incomplete": trace.is_capture_incomplete,
-            **usage,
-        },
-    )
+    return data
 
 
 def debug_run_summaries(manager: Any) -> list[dict[str, Any]]:
@@ -211,6 +172,15 @@ def _provider_request(request: Any, page_budget: _ProjectionBudget) -> dict[str,
         },
         "metrics_meta": metrics_meta,
         "stream_open_ms": request.stream_open_ms,
+        "dispatch_offset_ms": request.dispatch_offset_ms,
+        "diagnostic_preparation_ms": request.diagnostic_preparation_ms,
+        "response_received_ms": request.response_received_ms,
+        "response_consumed_ms": request.response_consumed_ms,
+        "response_validated_ms": request.response_validated_ms,
+        "usage_status": request.usage_status,
+        "terminal_event": request.terminal_event,
+        "provider_correlation": request.provider_correlation,
+        "embedding_vectors_omitted": request.embedding_vectors_omitted,
         "first_event_ms": request.first_event_ms,
         "first_text_ms": request.first_text_ms,
         "first_action_ms": request.first_action_ms,
@@ -281,7 +251,7 @@ def _derived_diagnostics(trace: Any) -> dict[str, Any]:
     derived["embedding_request_count"] = sum(
         request.api_surface == "embeddings" for request in trace.provider_requests
     )
-    summary = summary_diagnostics(trace, {})
+    summary = trace.summary()
     derived["provider_reported_model_cache_ratio"] = summary.get(
         "provider_reported_model_cache_ratio"
     )
@@ -335,6 +305,7 @@ def debug_trace_page(
         ("user_input", trace.user_input),
         ("continuity", trace.continuity),
         ("phases_ms", trace.phases_ms),
+        ("timeline", trace.timeline),
     ):
         field_values[name], field_meta[name] = _bounded_value(
             value, MANAGEMENT_DEBUG_VALUE_CHARACTERS, page_budget
@@ -398,6 +369,12 @@ def debug_trace_page(
         "capture_incomplete": trace.is_capture_incomplete,
         "capture_fields": trace.capture_fields.copy(),
         "provider_requests_omitted": trace.provider_requests_omitted,
+        "provider_request_count": len(trace.provider_requests)
+        + trace.provider_requests_omitted,
+        "timeline_omitted": trace.timeline_omitted,
+        "first_answer_ms": trace.first_answer_ms,
+        "first_answer_source": trace.first_answer_source,
+        **trace.usage_summary(),
         "usage_run_id": trace.usage_run_id,
         "incoming_conversation_id": trace.incoming_conversation_id,
         "system_prompt": system_prompt,

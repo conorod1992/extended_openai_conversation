@@ -19,6 +19,7 @@ from inspect import isawaitable
 from itertools import chain, islice
 import json
 import math
+import re
 from sys import getsizeof
 import time
 from typing import TYPE_CHECKING, Any, cast
@@ -73,9 +74,27 @@ _MAX_SETTINGS_BYTES = 24_000
 _MAX_TERMINAL_BYTES = 24_000
 _MAX_CONTEXT_BYTES = 8_000
 _MAX_EVENT_SIGNAL_SCANS = 256
+_MAX_TIMELINE_ENTRIES = 96
 _DEBUG_MANAGERS = f"{DOMAIN}.request_debug_managers"
 _DEBUG_POOL = f"{DOMAIN}.request_debug_pool"
 _UNAVAILABLE = object()
+_PROVIDER_CORRELATION = re.compile(
+    r"(?:req[_-]|resp_|chatcmpl[-_]|request[_-])[\w-]{6,100}", re.ASCII
+)
+_DEBUG_PROVIDER_CODES = frozenset(
+    {
+        "context_length_exceeded",
+        "insufficient_quota",
+        "invalid_api_key",
+        "invalid_request_error",
+        "model_not_found",
+        "rate_limit_exceeded",
+        "server_error",
+        "unsupported_parameter",
+        "unsupported_value",
+        "invalid_json_schema",
+    }
+)
 
 _ACTIVE_DEBUG_TRACE: ContextVar[DebugTrace | None] = ContextVar(
     "extended_openai_request_debug_trace", default=None
@@ -360,6 +379,46 @@ def _debug_usage(usage: RequestUsage) -> dict[str, int]:
     }
 
 
+def _usage_status(
+    headlines: int, usage: dict[str, int], *, embedding: bool = False
+) -> str:
+    required = 5 if embedding else 3
+    if (headlines & required) == required:
+        return "reported"
+    return "partial" if headlines or any(usage.values()) else "unavailable"
+
+
+def _debug_provider_metadata(
+    value: Any, credentials: tuple[str, ...]
+) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for source, destination in (
+        ("request_id", "request_id"),
+        ("_request_id", "request_id"),
+        ("id", "response_id"),
+    ):
+        item = _event_value(value, source)
+        if (
+            isinstance(item, str)
+            and len(item) <= 110
+            and _PROVIDER_CORRELATION.fullmatch(item)
+            and redact_debug_text(item, credentials) == item
+        ):
+            result[destination] = item
+    for source, destination, allowed in (
+        ("code", "code", _DEBUG_PROVIDER_CODES),
+        ("param", "parameter", _PROVIDER_SETTINGS),
+    ):
+        item = _event_value(value, source)
+        if (
+            isinstance(item, str)
+            and item in allowed
+            and redact_debug_text(item, credentials) == item
+        ):
+            result[destination] = item
+    return result
+
+
 def _extract_usage(
     event: Any,
     target: RequestTokenMeasurements | None = None,
@@ -380,25 +439,30 @@ def _extract_usage(
     if target is None:
         target = RequestTokenMeasurements()
     _capture_provider_usage(target, usage)
-    return _debug_usage(target.reported)
+    snapshot = _debug_usage(target.reported)
+    return snapshot if target.reported_headlines or any(snapshot.values()) else None
 
 
 def _event_sequence(value: Any, limit: int = MAX_OUTPUT_ITEMS) -> Iterator[Any]:
     return islice(value, limit) if isinstance(value, (list, tuple)) else iter(())
 
 
+def _has_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
 def _event_has_text(event: Any) -> bool:
     """Detect chat or Responses text without copying provider payloads."""
     event_type = _event_value(event, "type")
-    if event_type in {
+    if event_type in (
         "response.output_text.delta",
         "response.refusal.delta",
-    } and _event_value(event, "delta"):
+    ) and _has_text(_event_value(event, "delta")):
         return True
     if event_type == "response.output_text.done":
-        return bool(_event_value(event, "text"))
+        return _has_text(_event_value(event, "text"))
     if event_type == "response.refusal.done":
-        return bool(_event_value(event, "refusal"))
+        return _has_text(_event_value(event, "refusal"))
     if event_type == "response.content_part.done":
         return _responses_part_has_text(_event_value(event, "part"))
     if event_type == "response.output_item.done":
@@ -408,8 +472,8 @@ def _event_has_text(event: Any) -> bool:
             for part in _event_sequence(_event_value(item, "content"))
         )
     return any(
-        _event_value(_event_value(choice, "delta"), "content")
-        or _event_value(_event_value(choice, "delta"), "refusal")
+        _has_text(_event_value(_event_value(choice, "delta"), "content"))
+        or _has_text(_event_value(_event_value(choice, "delta"), "refusal"))
         for choice in _event_sequence(_event_value(event, "choices"))
     )
 
@@ -417,15 +481,19 @@ def _event_has_text(event: Any) -> bool:
 def _responses_part_has_text(part: Any) -> bool:
     kind = _event_value(part, "type")
     if kind == "output_text":
-        return bool(_event_value(part, "text"))
-    return kind == "refusal" and bool(_event_value(part, "refusal"))
+        return _has_text(_event_value(part, "text"))
+    return kind == "refusal" and _has_text(_event_value(part, "refusal"))
 
 
 def _event_has_action(event: Any) -> bool:
     """Detect chat or Responses tool activity from raw metadata."""
     event_type = _event_value(event, "type")
-    if isinstance(event_type, str) and (
-        "function_call" in event_type or "web_search_call" in event_type
+    if event_type in (
+        "response.function_call_arguments.delta",
+        "response.function_call_arguments.done",
+        "response.web_search_call.in_progress",
+        "response.web_search_call.searching",
+        "response.web_search_call.completed",
     ):
         return True
     if any(
@@ -446,8 +514,8 @@ def _completed_output_signals(event: Any) -> tuple[bool, bool]:
     if isinstance(choices, (list, tuple)):
         for choice in _event_sequence(choices):
             message = _event_value(choice, "message")
-            text |= bool(
-                _event_value(message, "content") or _event_value(message, "refusal")
+            text |= _has_text(_event_value(message, "content")) or _has_text(
+                _event_value(message, "refusal")
             )
             action |= bool(_event_value(message, "tool_calls"))
         return text, action
@@ -459,10 +527,7 @@ def _completed_output_signals(event: Any) -> tuple[bool, bool]:
         if kind == "message" and not text:
             for part in _event_sequence(_event_value(item, "content"), remaining):
                 remaining -= 1
-                part_type = _event_value(part, "type")
-                if (part_type == "output_text" and _event_value(part, "text")) or (
-                    part_type == "refusal" and _event_value(part, "refusal")
-                ):
+                if _responses_part_has_text(part):
                     text = True
                     break
     return text, action
@@ -479,6 +544,11 @@ class DebugProviderRequest:
     request: dict[str, Any]
     metrics: dict[str, Any]
     stream_open_ms: int | None = None
+    dispatch_offset_ms: int | None = None
+    diagnostic_preparation_ms: int | None = None
+    response_received_ms: int | None = None
+    response_consumed_ms: int | None = None
+    response_validated_ms: int | None = None
     first_event_ms: int | None = None
     first_text_ms: int | None = None
     first_action_ms: int | None = None
@@ -487,6 +557,8 @@ class DebugProviderRequest:
     error_type: str | None = None
     error: dict[str, Any] = field(default_factory=dict)
     usage: dict[str, int] = field(default_factory=dict)
+    usage_headlines: int = 0
+    provider_correlation: dict[str, str] = field(default_factory=dict)
     response_events: list[Any] = field(default_factory=list)
     response_events_truncated: bool = False
     response_events_redacted: bool = False
@@ -525,6 +597,7 @@ class DebugProviderRequest:
                     nested=self.api_surface == "responses" and not completed,
                 ):
                     self.usage = usage
+                    self.usage_headlines = self._usage_measurements.reported_headlines
         with debug_capture(self):
             self._record_event_signals(event, completed=completed)
         with debug_capture(self):
@@ -575,6 +648,13 @@ class DebugProviderRequest:
                 else None,
                 "at_ms": now_ms,
             }
+            if self._terminal_signal_scanned:
+                self.provider_correlation.update(
+                    _debug_provider_metadata(
+                        terminal,
+                        self._budget.credentials if self._budget is not None else (),
+                    )
+                )
         elif self._event_signal_scans < _MAX_EVENT_SIGNAL_SCANS and (
             self.first_text_ms is None or self.first_action_ms is None
         ):
@@ -650,15 +730,25 @@ class DebugProviderRequest:
             or bool(self.metrics.get("available_tools_truncated"))
         )
 
-    def set_accounted_usage(self, usage: RequestUsage) -> None:
+    def set_accounted_usage(
+        self, usage: RequestUsage, headlines: int | None = None
+    ) -> None:
         """Publish the request owner's settled usage, including trailing recovery."""
         if self._invalidated:
             return
         self._usage_authoritative = True
         self._usage_measurements = None
         snapshot = _debug_usage(usage)
-        if self.usage or any(snapshot.values()):
+        if headlines is not None:
+            self.usage_headlines = headlines
+        if self.usage or headlines or any(snapshot.values()):
             self.usage = snapshot
+
+    @property
+    def usage_status(self) -> str:
+        return _usage_status(
+            self.usage_headlines, self.usage, embedding=self.api_surface == "embeddings"
+        )
 
     def finish(
         self,
@@ -671,6 +761,9 @@ class DebugProviderRequest:
             return
         if authoritative:
             self._finalized_by_owner = True
+            self.response_validated_ms = int(
+                (time.monotonic() - self._started_monotonic) * 1000
+            )
         # A normal EOF/close cannot undo a token-limit terminal event. A response
         # consumer may accept it, such as Test assistant's cap warning probe.
         if (
@@ -684,6 +777,12 @@ class DebugProviderRequest:
         self.successful = successful
         self.error_type = type(error).__name__ if error is not None else None
         self.error = provider_error_metadata(error) if error is not None else {}
+        if error is not None:
+            self.provider_correlation.update(
+                _debug_provider_metadata(
+                    error, self._budget.credentials if self._budget is not None else ()
+                )
+            )
 
     def as_dict(self) -> dict[str, Any]:
         data = {
@@ -692,6 +791,7 @@ class DebugProviderRequest:
             if not item.name.startswith("_")
         }
         data["capture_incomplete"] = self.is_capture_incomplete
+        data["usage_status"] = self.usage_status
         return provider_diagnostics(self, data)
 
 
@@ -722,6 +822,15 @@ class DebugTrace:
     capture_incomplete: bool = False
     capture_fields: dict[str, dict[str, bool]] = field(default_factory=dict)
     provider_requests_omitted: int = 0
+    timeline: list[dict[str, Any]] = field(default_factory=list)
+    phase: str = "admitted"
+    timeline_omitted: int = 0
+    first_answer_ms: int | None = None
+    first_answer_source: str | None = None
+    omitted_usage: dict[str, int] = field(default_factory=dict)
+    omitted_usage_reported: int = 0
+    omitted_usage_partial: int = 0
+    provider_counts: dict[str, int] = field(default_factory=dict)
     _closed: bool = field(default=False, repr=False)
     _invalidated: bool = field(default=False, repr=False)
     _retained_size: int = field(default=0, repr=False)
@@ -732,6 +841,38 @@ class DebugTrace:
     _analysis: _CaptureBudget = field(
         default_factory=lambda: _CaptureBudget(_MAX_RUN_ANALYSIS), repr=False
     )
+
+    def elapsed_ms(self) -> int:
+        return max(0, int((time.monotonic() - self._started_monotonic) * 1000))
+
+    def record_phase(self, phase: str, details: dict[str, Any] | None = None) -> None:
+        if self._invalidated:
+            return
+        self.phase = phase
+        if len(self.timeline) >= _MAX_TIMELINE_ENTRIES:
+            self.timeline_omitted += 1
+            return
+        event: dict[str, Any] = {"phase": phase, "at_ms": self.elapsed_ms()}
+        if details is not None:
+            budget = _CaptureBudget(2_048, credentials=self._budget.credentials)
+            event["details"] = _jsonable(details, budget=budget)
+            if budget.truncated or budget.redacted:
+                event["details_truncated"] = budget.truncated
+                event["details_redacted"] = budget.redacted
+        self.timeline.append(event)
+
+    def settle_omitted_usage(
+        self, usage: dict[str, int], headlines: int, surface: str
+    ) -> None:
+        from .usage import add_usage_counts
+
+        status = _usage_status(headlines, usage, embedding=surface == "embeddings")
+        self.omitted_usage_reported += status == "reported"
+        self.omitted_usage_partial += status == "partial"
+        for key, value in usage.items():
+            self.omitted_usage[key] = add_usage_counts(
+                self.omitted_usage.get(key, 0), value
+            )
 
     def payload_metrics(
         self, value: Any, *, snapshot: Any = _UNAVAILABLE, encoded: str | None = None
@@ -787,9 +928,11 @@ class DebugTrace:
         kwargs: dict[str, Any],
         *,
         purpose: str | None = None,
+        prompt_lengths: tuple[int, int] | None = None,
     ) -> DebugProviderRequest | None:
         if self._invalidated:
             return None
+        self.provider_counts[api_surface] = self.provider_counts.get(api_surface, 0) + 1
         if len(self.provider_requests) >= DEBUG_MAX_PROVIDER_REQUESTS:
             note = "Additional provider calls were omitted from capture."
             if note not in self.notes:
@@ -911,7 +1054,13 @@ class DebugTrace:
         )
         self.provider_requests.append(provider_request)
         with debug_capture(provider_request):
-            record_provider_metrics(self, provider_request, api_surface, kwargs)
+            record_provider_metrics(
+                self,
+                provider_request,
+                api_surface,
+                kwargs,
+                prompt_lengths=prompt_lengths,
+            )
         return provider_request
 
     @property
@@ -950,6 +1099,13 @@ class DebugTrace:
                 "capture_incomplete": self.is_capture_incomplete,
                 "capture_fields": self.capture_fields.copy(),
                 "provider_requests_omitted": self.provider_requests_omitted,
+                "provider_request_count": len(self.provider_requests)
+                + self.provider_requests_omitted,
+                "timeline": self.timeline,
+                "timeline_omitted": self.timeline_omitted,
+                "first_answer_ms": self.first_answer_ms,
+                "first_answer_source": self.first_answer_source,
+                **self.usage_summary(),
             }
             return trace_diagnostics(self, data)
         except Exception:
@@ -959,7 +1115,7 @@ class DebugTrace:
                 "capture_incomplete": True,
             }
 
-    def summary(self) -> dict[str, Any]:
+    def usage_summary(self) -> dict[str, Any]:
         usage = {
             "input_tokens": 0,
             "output_tokens": 0,
@@ -969,11 +1125,36 @@ class DebugTrace:
         }
         from .usage import add_usage_counts
 
+        usage.update(self.omitted_usage)
         for request in self.provider_requests:
             for key in usage:
                 usage[key] = add_usage_counts(
                     usage[key], int(request.usage.get(key, 0))
                 )
+        total = len(self.provider_requests) + self.provider_requests_omitted
+        full = self.omitted_usage_reported + sum(
+            r.usage_status == "reported" for r in self.provider_requests
+        )
+        partial = self.omitted_usage_partial + sum(
+            r.usage_status == "partial" for r in self.provider_requests
+        )
+        return {
+            **usage,
+            "usage_status": (
+                "no_provider_calls"
+                if not total
+                else "reported"
+                if full == total
+                else "partial"
+                if full or partial
+                else "unavailable"
+            ),
+            "usage_requests_reported": full,
+            "usage_requests_partial": partial,
+            "usage_requests_unavailable": max(0, total - full - partial),
+        }
+
+    def summary(self) -> dict[str, Any]:
         data = {
             "debug_id": self.debug_id,
             "started_at": self.started_at,
@@ -990,11 +1171,14 @@ class DebugTrace:
             "restored_history_items": int(
                 self.continuity.get("restored_history_items") or 0
             ),
-            "provider_request_count": len(self.provider_requests),
+            "provider_request_count": len(self.provider_requests)
+            + self.provider_requests_omitted,
             "provider_requests_omitted": self.provider_requests_omitted,
             "first_text_ms": first_text_latency(self.provider_requests),
+            "first_answer_ms": self.first_answer_ms,
+            "first_answer_source": self.first_answer_source,
             "capture_incomplete": self.is_capture_incomplete,
-            **usage,
+            **self.usage_summary(),
         }
         return summary_diagnostics(self, data)
 
@@ -1102,6 +1286,19 @@ class DebugManager:
             return
         self._pool.active.pop(trace.debug_id, None)
         trace._closed = True
+        if not trace._invalidated:
+            with debug_capture(trace):
+                trace.record_phase(
+                    "cancelled" if isinstance(error, CancelledError) else "completed"
+                )
+                response = getattr(result, "response", None)
+                if error is None and isinstance(response, IntentResponse):
+                    successful = response.error_code is None
+                    if successful:
+                        trace.error_type = None
+                        trace.error = {}
+                    elif trace.error_type is None:
+                        trace.error_type = "IntentError"
         trace.successful = successful
         with debug_capture(trace):
             trace.completed_at = _iso_now()
@@ -1161,6 +1358,7 @@ class DebugManager:
             trace._budget.credentials = ()
             trace.user_input = {}
             trace.continuity.clear()
+            trace.timeline.clear()
             trace.memory.clear()
             trace.system_prompt = trace.result = None
             for request in trace.provider_requests:
@@ -1189,6 +1387,14 @@ class DebugManager:
             "count": len(self._runs),
             "allowed_limits": list(DEBUG_ALLOWED_LIMITS),
             "volatile": True,
+            "active_runs": [
+                {
+                    "debug_id": trace.debug_id,
+                    "elapsed_ms": trace.elapsed_ms(),
+                    "phase": trace.phase,
+                }
+                for trace in self._active.values()
+            ],
             "resources": {
                 "active_runs": len(self._active),
                 "active_run_limit": DEBUG_MAX_ACTIVE_PER_ASSISTANT,
@@ -1262,12 +1468,42 @@ def record_current_provider_failure(error: BaseException) -> None:
         trace.error = provider_error_metadata(error)
 
 
+def record_debug_phase(phase: str, details: dict[str, Any] | None = None) -> None:
+    trace = current_debug_trace()
+    if trace is not None:
+        with debug_capture(trace):
+            trace.record_phase(phase, details)
+
+
+def record_debug_answer(result: Any) -> None:
+    """Measure completed speech where no earlier final answer was observed."""
+    trace = current_debug_trace()
+    if trace is None or trace.first_answer_ms is not None:
+        return
+    with debug_capture(trace):
+        response = getattr(result, "response", None)
+        if isinstance(response, IntentResponse) and response.error_code is None:
+            speech = response.speech.get("plain", {}).get("speech")
+            if isinstance(speech, str) and speech:
+                trace.first_answer_ms = trace.elapsed_ms()
+                trace.first_answer_source = "final_reply_ready"
+
+
 class DebugProviderAttempt:
     """Bind the provider request to the consumer that validates its response."""
 
-    def __init__(self, *, purpose: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        purpose: str | None = None,
+        prompt_lengths: tuple[int, int] | None = None,
+    ) -> None:
         self.request: DebugProviderRequest | None = None
         self.purpose = purpose
+        self.prompt_lengths = prompt_lengths
+        self._omitted_trace: DebugTrace | None = None
+        self._surface = ""
+        self._settled = False
 
     async def create(self, endpoint: Any, **kwargs: Any) -> Any:
         token = _ACTIVE_DEBUG_ATTEMPT.set(self)
@@ -1277,16 +1513,46 @@ class DebugProviderAttempt:
             _ACTIVE_DEBUG_ATTEMPT.reset(token)
 
     def finish(
-        self, error: BaseException | None = None, *, usage: RequestUsage | None = None
+        self,
+        error: BaseException | None = None,
+        *,
+        usage: RequestUsage | None = None,
+        measurements: RequestTokenMeasurements | None = None,
     ) -> None:
+        if measurements is not None:
+            usage = measurements.reported
+        headlines = (
+            measurements.reported_headlines if measurements is not None else None
+        )
         request = self.request
         if request is None:
+            trace = self._omitted_trace
+            if (
+                not self._settled
+                and trace is not None
+                and not trace._closed
+                and usage is not None
+            ):
+                with debug_capture(trace):
+                    trace.settle_omitted_usage(
+                        _debug_usage(usage), headlines or 0, self._surface
+                    )
+            self._settled = True
             return
         if usage is not None:
             with debug_capture(request):
-                request.set_accounted_usage(usage)
+                request.set_accounted_usage(usage, headlines)
         with debug_capture(request):
             request.finish(successful=error is None, error=error, authoritative=True)
+
+    def consumed(self) -> None:
+        request = self.request
+        if request is not None and not request._invalidated:
+            with debug_capture(request):
+                if request.response_consumed_ms is None:
+                    request.response_consumed_ms = int(
+                        (time.monotonic() - request._started_monotonic) * 1000
+                    )
 
 
 _ACTIVE_DEBUG_ATTEMPT: ContextVar[DebugProviderAttempt | None] = ContextVar(
@@ -1383,8 +1649,15 @@ class _DebugAsyncStream:
         if self._finished:
             return
         self._finished = True
-        if not successful or not self._validated_by_caller:
-            with debug_capture(self._request):
+        with debug_capture(self._request):
+            if (
+                not self._request._invalidated
+                and self._request.response_consumed_ms is None
+            ):
+                self._request.response_consumed_ms = int(
+                    (time.monotonic() - self._request._started_monotonic) * 1000
+                )
+            if not successful or not self._validated_by_caller:
                 self._request.finish(successful=successful, error=error)
 
     def __getattr__(self, name: str) -> Any:
@@ -1409,6 +1682,10 @@ class _DebugEndpointProxy:
         started = None
         if trace is not None:
             with debug_capture(trace):
+                preparing = time.monotonic()
+                trace.record_phase(
+                    "provider_dispatch", {"api_surface": self._api_surface}
+                )
                 try:
                     request = trace.start_provider_request(
                         self._api_surface,
@@ -1421,13 +1698,27 @@ class _DebugEndpointProxy:
                             if self._api_surface == "embeddings"
                             else None
                         ),
+                        prompt_lengths=attempt.prompt_lengths
+                        if attempt is not None
+                        else None,
                     )
                 except Exception, CancelledError:
                     trace.provider_requests_omitted += 1
                     raise
                 started = time.monotonic()
+                if request is not None:
+                    request.diagnostic_preparation_ms = int(
+                        (started - preparing) * 1000
+                    )
+                    request.dispatch_offset_ms = trace.elapsed_ms()
+                    request.started_offset_ms = max(
+                        0, int((preparing - trace._started_monotonic) * 1000)
+                    )
+                    request._started_monotonic = started
         if attempt is not None:
             attempt.request = request
+            attempt._omitted_trace = trace if request is None else None
+            attempt._surface = self._api_surface
         try:
             result = await self._delegate.create(*args, **kwargs)
         except BaseException as err:
@@ -1444,19 +1735,38 @@ class _DebugEndpointProxy:
                 with debug_capture(request):
                     request.finish(successful=False, error=err)
             raise
-        if request is not None:
-            if started is not None:
-                with debug_capture(request):
-                    request.stream_open_ms = int((time.monotonic() - started) * 1000)
+        if request is not None and not request._invalidated:
             with debug_capture(request):
+                assert started is not None
+                request.response_received_ms = int((time.monotonic() - started) * 1000)
+                if trace is not None:
+                    trace.record_phase("provider_response")
                 if getattr(type(result), "__aiter__", None) is not None:
+                    request.stream_open_ms = request.response_received_ms
                     return _DebugAsyncStream(
                         result, request, validated_by_caller=attempt is not None
                     )
+                request.response_consumed_ms = request.response_received_ms
                 request.add_event(result, completed=True)
             if attempt is None:
                 with debug_capture(request):
                     request.finish(successful=True)
+        elif (
+            trace is not None
+            and request is None
+            and not trace._closed
+            and attempt is None
+            and getattr(type(result), "__aiter__", None) is None
+        ):
+            with debug_capture(trace):
+                from .context_usage_hardening import RequestTokenMeasurements
+
+                measurements = RequestTokenMeasurements()
+                usage = _extract_usage(result, measurements)
+                if usage is not None:
+                    trace.settle_omitted_usage(
+                        usage, measurements.reported_headlines, self._api_surface
+                    )
         return result
 
     def __getattr__(self, name: str) -> Any:
@@ -1656,7 +1966,8 @@ def record_continuity_resolution(
             trace.continuity = trace.capture_value(
                 "continuity",
                 {
-                    "mode": mode,
+                    "requested_mode": mode,
+                    "mode": getattr(result, "effective_mode", mode),
                     "incoming_conversation_id": incoming_conversation_id,
                     "resolved_conversation_id": result.conversation_id,
                     "key": result.key,
@@ -1671,7 +1982,11 @@ def record_continuity_resolution(
 
 
 def record_continuity_admission(
-    conversation_id: str, *, resumed: bool, restored_history_items: int
+    conversation_id: str,
+    *,
+    resumed: bool,
+    restored_history_items: int,
+    history_source: str = "none",
 ) -> None:
     """Publish the identity and history accepted by the native ChatLog."""
     trace = current_debug_trace()
@@ -1685,4 +2000,5 @@ def record_continuity_admission(
                 resolved_conversation_id=admitted_id,
                 resumed=resumed,
                 restored_history_items=restored_history_items,
+                history_source=history_source,
             )

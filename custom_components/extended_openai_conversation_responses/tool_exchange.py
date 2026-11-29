@@ -42,6 +42,7 @@ from .model_search_hardening import (
     _require_nonblank_query,
 )
 from .public_errors import sanitize_backend_error
+from .request_diagnostics import record_tool_decision
 from .tool_replay_guard import (
     async_was_unacknowledged_equivalent,
     with_effect_replay_scope,
@@ -231,12 +232,14 @@ def append_unresolved_tool_results(
     for tool_call in unresolved:
         result: dict[str, Any]
         if tool_call.id == actual_failed_id:
+            record_tool_decision(tool_call, "exchange_aborted")
             result = {"status": "error", "error": failure_text}
             if isinstance(error, EffectOutcomeUnknown):
                 result["effect_outcome"] = "uncertain"
             elif isinstance(error, HAToolResultError):
                 result = error.private_result(failure_text)
         else:
+            record_tool_decision(tool_call, "skipped")
             result = {
                 "status": "skipped",
                 "error": (
@@ -477,28 +480,34 @@ async def _async_execute_with_recovery(
     # use the independent recovery allowance, never an execution slot.
     for tool_input in pending_tool_calls:
         try:
+            reason = "tool_unavailable"
             function_tool = _resolve_current_tool(
                 entity,
                 tool_input,
                 request_tools_by_name,
                 function_tools_factory,
             )
+            reason = "argument_validation_failed"
             outcome = await _async_validate_recoverable_call(
                 entity, function_tool, tool_input, recovery_state
             )
             if isinstance(outcome, CorrectableToolFailure):
+                record_tool_decision(tool_input, "argument_validation_rejected")
                 if _append_recovery(
                     chat_log, entity, tool_input, outcome, recovery_state
                 ):
+                    record_tool_decision(tool_input, "recovery_requested")
                     continue
                 raise outcome.original
             try:
                 function_call_budget.claim(tool_input.tool_name)
             except FunctionCallLimitReached:
+                record_tool_decision(tool_input, "execution_limit")
                 chat_log.async_add_assistant_content_without_tools(
                     _budget_refusal(entity.entity_id, tool_input)
                 )
                 continue
+            reason = "handler_failed"
             tool_result_content = await _execute_bound(
                 entity,
                 function_tool,
@@ -509,6 +518,8 @@ async def _async_execute_with_recovery(
                 tool_input,
             )
         except BaseException as err:
+            if reason != "handler_failed":
+                record_tool_decision(tool_input, reason)
             append_unresolved_tool_results(
                 chat_log,
                 entity.entity_id,
@@ -552,6 +563,7 @@ async def async_execute_tool_exchange(
         repeated = False
         for call in pending_tool_calls:
             if await async_was_unacknowledged_equivalent(entity, chat_log, call):
+                record_tool_decision(call, "replay_blocked")
                 repeated = True
                 break
     except BaseException as err:

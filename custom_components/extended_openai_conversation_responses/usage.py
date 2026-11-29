@@ -46,7 +46,6 @@ from .const import (
     DEFAULT_USAGE_RUN_RETENTION_DAYS,
     DOMAIN,
 )
-from .debug import record_current_run_failure
 from .mutation_outcomes import MutationFailure, mark_mutation_failure
 from .operation_settlement import async_settle_owned_operation
 from .operational_errors import log_handled_failure
@@ -871,8 +870,6 @@ class UsageManager:
 
     @_settle_accounting
     async def _async_finalize_run(self, run: UsageRun) -> None:
-        if not run.successful:
-            record_current_run_failure(run.error_type or "RequestFailed")
         async with async_storage_lock(self._storage, self._lock):
             if run.completed_at is None:
                 completed_at = dt_util.utcnow()

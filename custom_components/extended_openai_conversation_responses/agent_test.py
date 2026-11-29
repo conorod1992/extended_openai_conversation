@@ -540,6 +540,7 @@ async def async_test_agent(
     usage_manager = await async_get_usage(hass, entry.entry_id, subentry.subentry_id)
     probe_budget_exhausted = False
     probe_usage = None
+    measurements = RequestTokenMeasurements()
     request_started: float | None = None
     request_error: BaseException | None = None
     debug_attempt = DebugProviderAttempt(purpose="test_assistant")
@@ -612,7 +613,6 @@ async def async_test_agent(
 
         request_started = time.monotonic()
         response = await debug_attempt.create(endpoint, **response_kwargs)
-        measurements = RequestTokenMeasurements()
         _capture_provider_usage(measurements, getattr(response, "usage", None))
         probe_usage = measurements.reported
         provider_record(response, "probe response")
@@ -721,7 +721,7 @@ async def async_test_agent(
     finally:
         if request_started is not None:
             duration_ms = int((time.monotonic() - request_started) * 1000)
-            debug_attempt.finish(request_error, usage=probe_usage)
+            debug_attempt.finish(request_error, measurements=measurements)
             # Let Usage settle the write while preserving a pending cancellation.
             with (
                 suppress(Exception)

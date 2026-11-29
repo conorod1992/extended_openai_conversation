@@ -65,6 +65,7 @@ class RequestTokenMeasurements:
     reported: RequestUsage = dataclass_field(default_factory=RequestUsage)
     context_estimate: int | None = None
     web_search_used: bool = False
+    reported_headlines: int = 0
 
     def record_web_search(self) -> None:
         """Record a completed hosted tool before Home Assistant materializes it."""
@@ -187,6 +188,16 @@ def _capture_provider_usage(
     """
     if target is None or raw_usage is None:
         return None
+    # Track presence separately from accounting. Explicit zero is evidence even
+    # when a placeholder zero snapshot must leave prior billed counts intact.
+    if target.reported_headlines != 7:
+        for mask, names in (
+            (1, ("input_tokens", "prompt_tokens")),
+            (2, ("output_tokens", "completion_tokens")),
+            (4, ("total_tokens",)),
+        ):
+            if any(is_usage_count(_usage_value(raw_usage, name)) for name in names):
+                target.reported_headlines |= mask
     normalized = extract_usage(raw_usage)
     if _has_token_count(normalized) or _has_reported_details(raw_usage):
         target.reported = _merge_provider_usage(target.reported, raw_usage, normalized)
