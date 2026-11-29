@@ -386,7 +386,7 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
 
     this.shadowRoot.innerHTML = `${this._styles()}<main>
       <div class="debug-intro"><section class="page-intro"><h1>Request debugging</h1><p>Inspect retained request data and provider timings.</p></section><button id="refresh" class="secondary" ${this._loading ? "disabled" : ""}>Refresh</button></div>
-      <section class="card warning"><strong>Debug captures can contain private data</strong><p>Captures may include prompts, conversations, entity states and private saved data. Enable only while troubleshooting.</p><details><summary>What is captured?</summary><p>Recent captures can include retrieved memories, tool schemas, provider events and tool results carried into later requests. Captures are bounded, held in memory and disappear when Home Assistant restarts.</p></details></section>
+      <section class="card warning"><strong>Debug captures can contain private data</strong><p>Prompts, conversations, memories and tool results may be captured. Captures clear on restart. Enable only while troubleshooting.</p></section>
       ${this._error ? `<div class="error-box" role="alert">${this._e(this._error)}</div>` : ""}
       <section class="card"><div class="controls">
         <label ${embedded ? "hidden" : ""}>Conversation agent<select id="agent" ${this._loading ? "disabled" : ""}>${agentOptions}</select></label>
