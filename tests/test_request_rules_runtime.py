@@ -168,7 +168,8 @@ async def test_failed_local_rule_is_archived_and_recorded_as_failed() -> None:
             self.run = SimpleNamespace(run_id="run-1", successful=True, error_type=None)
 
         @asynccontextmanager
-        async def async_run(self, **_kwargs: Any):
+        async def async_run(self, **kwargs: Any):
+            assert kwargs["home_assistant_conversation_id"] == "admitted-conversation"
             yield self.run
 
         def mark_current_run_failed(self, error_type: str) -> None:
@@ -207,7 +208,7 @@ async def test_failed_local_rule_is_archived_and_recorded_as_failed() -> None:
     result = await ExtendedOpenAIAgentEntity._async_complete_local_rule(
         agent,  # type: ignore[arg-type]
         SimpleNamespace(conversation_id="conversation-1"),
-        SimpleNamespace(content=["user", "assistant"]),
+        SimpleNamespace(conversation_id="admitted-conversation", content=["user", "assistant"]),
         "Failed",
         None,
         "owner-key",

@@ -18,6 +18,7 @@ class ToolResultPayload(dict[str, Any]):
     """Result data with optional internal, already-prepared provider output."""
 
     model_wire: str | None = None
+    model_result_characters: int | None = None
 
 
 class ExecutionFailure(ToolResultPayload):

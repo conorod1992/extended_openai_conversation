@@ -201,7 +201,12 @@ class UsageSensor(SensorEntity):
     @property
     def extra_state_attributes(self) -> dict:
         """Expose the distinct conversation, request, and token counters."""
-        return self._usage.as_dict()
+        attributes = self._usage.as_dict()
+        if len(json_bytes(attributes)) > _USAGE_STATE_ATTRIBUTES_BUDGET:
+            # Keep Recorder's lifetime counters even when the optional
+            # provider-defined breakdown exceeds the attribute budget.
+            attributes["details"] = {}
+        return attributes
 
     def _remove_usage_listener(self) -> None:
         """Remove the current manager listener without changing entity lifetime."""

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field as dataclass_field, replace
 from hashlib import sha256
@@ -16,6 +17,7 @@ from .usage import RequestUsage, extract_usage, is_usage_count, is_usage_detail_
 _LOGGER = logging.getLogger(__name__)
 _TRAILING_USAGE_TIMEOUT = 0.2
 _TRAILING_USAGE_EVENT_LIMIT = 128
+_TRAILING_DEBUG_EVENT_LIMIT = 8
 
 
 def prepared_input_revision(input_value: Any) -> str:
@@ -320,14 +322,22 @@ async def async_recover_trailing_usage(
     the request owner still closes the provider stream. Expired/cancelled reads
     cannot change accounting, even if an iterator suppresses cancellation.
     """
+    from .debug import debug_capture, debug_stream_for_usage_recovery
+
     owner = asyncio.current_task()
     if owner is not None and owner.cancelling():
         raise asyncio.CancelledError
+    result, capture = debug_stream_for_usage_recovery(result)
+    trailing_events: deque[Any] | None = (
+        deque(maxlen=_TRAILING_DEBUG_EVENT_LIMIT) if capture is not None else None
+    )
+    events_omitted = False
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _TRAILING_USAGE_TIMEOUT
     active = True
 
     async def collect() -> None:
+        nonlocal events_omitted
         try:
             iterator = aiter(result)
             for _ in range(_TRAILING_USAGE_EVENT_LIMIT):
@@ -336,6 +346,10 @@ async def async_recover_trailing_usage(
                 event = await anext(iterator)
                 if not active or loop.time() >= deadline:
                     return
+                if trailing_events is not None:
+                    if len(trailing_events) == _TRAILING_DEBUG_EVENT_LIMIT:
+                        events_omitted = True
+                    trailing_events.append(event)
                 response = getattr(event, "response", None)
                 raw = getattr(response, "usage", None)
                 if raw is None:
@@ -361,6 +375,12 @@ async def async_recover_trailing_usage(
         active = False
         if not task.done():
             task.cancel()
+
+    if capture is not None and trailing_events is not None:
+        capture.capture_incomplete |= events_omitted
+        for event in trailing_events:
+            with debug_capture(capture):
+                capture.add_event(event)
 
 
 async def async_validate_tool_call_ids_with_usage(

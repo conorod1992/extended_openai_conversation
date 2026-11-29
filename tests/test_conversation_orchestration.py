@@ -13,6 +13,7 @@ import pytest
 
 from custom_components.extended_openai_conversation_responses import (
     conversation as conversation_module,
+    debug,
 )
 from custom_components.extended_openai_conversation_responses.const import (
     CONF_CONTINUE_CONVERSATION,
@@ -233,7 +234,16 @@ async def test_consumed_request_rule_bypasses_local_intent_and_provider(
         conversation_module, "async_try_handle_local_intent", try_local_intent
     )
 
-    result = await process()
+    manager = debug.get_debug_manager(entity.hass, "entry", "agent")
+    manager.configure(enabled=True)
+    with debug.conversation_debug_trace(entity, _user_input):
+        result = await process()
+
+    [summary] = manager.summaries()
+    assert summary["usage_run_id"] == ("run-1" if with_usage else None)
+    assert summary["successful"] is successful
+    assert summary["error_type"] == (None if successful else "RequestRuleExecutionFailed")
+    assert summary["provider_request_count"] == 0
 
     assert result.response.speech["plain"]["speech"] == speech
     assert result.continue_conversation is (
@@ -250,6 +260,23 @@ async def test_consumed_request_rule_bypasses_local_intent_and_provider(
         None if successful else intent.IntentResponseErrorCode.UNKNOWN
     )
     assert payload["handled_locally"] is True
+
+
+async def test_debug_records_admitted_chat_id_before_archive_preparation(monkeypatch):
+    entity, user_input, chat_log, _, process = _pipeline_fixture(monkeypatch)
+    entity._async_begin_archive_session.side_effect = RuntimeError("archive preparation failed")
+    manager = debug.get_debug_manager(entity.hass, "entry", "agent")
+    manager.configure(enabled=True)
+
+    with pytest.raises(RuntimeError, match="archive preparation failed"):
+        with debug.conversation_debug_trace(entity, user_input):
+            await process(continuity=ContinuityResolution(None, None, [], False))
+
+    [summary] = manager.summaries()
+    assert summary["resolved_conversation_id"] == chat_log.conversation_id
+    assert summary["usage_run_id"] is None
+    capture = manager.get(summary["debug_id"])
+    assert capture["continuity"]["admitted_conversation_id"] == chat_log.conversation_id
 
 
 @pytest.mark.parametrize("native_response", ["Native response", "Done"])

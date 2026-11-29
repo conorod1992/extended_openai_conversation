@@ -472,6 +472,7 @@ class ExtendedOpenAITaskEntity(
                     structure_name=task.name,
                     structure=task.structure,
                     structure_schema=original_schema,
+                    request_purpose="ai_task",
                 )
             continuation_accepted = True
         except StructuredOutputsUnavailable:

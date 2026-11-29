@@ -127,6 +127,7 @@ def test_trace_as_dict_falls_back_when_trace_serialization_raises(monkeypatch) -
     assert result == {
         "debug_id": "debug-1",
         "diagnostics_error": "trace_serialization_failed",
+        "capture_incomplete": True,
     }
     assert "SECRET_RAW_PAYLOAD" not in json.dumps(result)
 
@@ -463,7 +464,7 @@ async def test_execute_diagnostic_failure_never_masks_tool_result(monkeypatch) -
     )
     monkeypatch.setattr(
         request_diagnostics,
-        "_result_characters",
+        "tool_result_has_execution_error",
         Mock(side_effect=RuntimeError("measurement failed")),
     )
 
@@ -481,7 +482,8 @@ async def test_execute_diagnostic_failure_never_masks_tool_result(monkeypatch) -
         debug._ACTIVE_DEBUG_TRACE.reset(token)
 
     assert result is expected
-    assert trace.memory[request_diagnostics._INTERNAL_TOOL_CALLS] == []
+    assert trace.capture_incomplete
+    assert not trace.memory.get(request_diagnostics._INTERNAL_TOOL_CALLS)
 
 
 def test_provider_serialization_cache_metric_failure_is_transparent(
@@ -501,6 +503,7 @@ def test_provider_serialization_cache_metric_failure_is_transparent(
 
     assert result["api_surface"] == "responses"
     assert "cache_usage" not in result.get("metrics", {})
+    assert result["capture_incomplete"] is True
 
 
 def test_summary_metric_failure_keeps_original_summary(monkeypatch) -> None:

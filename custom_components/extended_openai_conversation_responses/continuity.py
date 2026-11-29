@@ -242,6 +242,7 @@ class ContinuityResolution:
     claim_token: str | None = None
     extra_system_prompt: str | None = None
     discard_history: bool = False
+    effective_mode: str = CONVERSATION_CONTINUITY_HA_DEFAULT
 
 
 @dataclass(slots=True)
@@ -427,7 +428,7 @@ class ConversationContinuity:
         record_continuity_resolution(
             result,
             started,
-            mode,
+            result.effective_mode,
             scope,
             device_id,
             incoming_conversation_id,
@@ -505,6 +506,11 @@ class ConversationContinuity:
             return ContinuityResolution(
                 conversation_id, None, [], False, claim_token=claim_token
             )
+        effective_mode = (
+            CONVERSATION_CONTINUITY_USER
+            if mode == CONVERSATION_CONTINUITY_USER and scope.scope_type == "user"
+            else CONVERSATION_CONTINUITY_DEVICE
+        )
         now = dt_util.utcnow()
         cutoff = now - timedelta(minutes=timeout_minutes)
         async with self._lock:
@@ -533,6 +539,7 @@ class ConversationContinuity:
                     claim_token=claim_token,
                     extra_system_prompt=active.extra_system_prompt,
                     discard_history=active.discard_history,
+                    effective_mode=effective_mode,
                 )
             # A non-ULID caller-selected ID is explicitly supported by HA's
             # chat-session helper and remains stable if Core recreates its log.
@@ -543,7 +550,12 @@ class ConversationContinuity:
             )
             self.new_session_count += 1
             return ContinuityResolution(
-                conversation_id, key, [], False, claim_token=claim_token
+                conversation_id,
+                key,
+                [],
+                False,
+                claim_token=claim_token,
+                effective_mode=effective_mode,
             )
 
     async def async_replace_conversation_id(

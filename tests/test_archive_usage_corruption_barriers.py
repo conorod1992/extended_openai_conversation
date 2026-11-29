@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import asdict
+import json
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -18,6 +19,32 @@ from custom_components.extended_openai_conversation_responses.usage import (
     _UsageStore,
 )
 from tests.test_conversation_archive import _session, _turn
+
+
+async def test_null_legacy_usage_mirror_keeps_healthy_canonical_totals(hass):
+    stores = [
+        _UsageStore(hass, 1, f"null.mirror.usage.{name}", atomic_writes=True)
+        for name in ("totals", "daily")
+    ]
+    initial = UsageManager(*stores)
+    await initial.async_initialize()
+    await initial.async_record_conversation()
+    mirror = Path(stores[0].path)
+    damaged = json.loads(mirror.read_bytes())
+    damaged["data"] = None
+    mirror.write_text(json.dumps(damaged), encoding="utf-8")
+
+    manager = UsageManager(*stores)
+    await manager.async_initialize()
+    assert manager.lifetime_available
+    assert manager.totals.conversation_count == 1
+    await manager.async_record_request(successful=True, usage=RequestUsage(total_tokens=20))
+    await manager.async_shutdown()
+
+    assert json.loads(mirror.read_bytes()) == damaged
+    reloaded = UsageManager(*stores)
+    await reloaded.async_initialize()
+    assert reloaded.totals.total_tokens == 20
 
 
 async def test_archive_privacy_purge_preserves_unrelated_damaged_material(hass):
@@ -179,7 +206,7 @@ async def test_archive_accepts_an_empty_or_intentionally_unreadable_partition(
 
 @pytest.mark.parametrize(
     "category",
-    ["totals", "days", "request", "duplicate", "container", "unreadable", "envelope"],
+    ["totals", "days", "request", "duplicate", "container", "unreadable", "envelope", "null"],
 )
 async def test_usage_native_evidence_survives_immediate_delayed_and_shutdown_writes(
     hass, monkeypatch, category
@@ -210,6 +237,9 @@ async def test_usage_native_evidence_survives_immediate_delayed_and_shutdown_wri
     paths = [Path(store.path) for store in stores]
     if category == "envelope":
         paths[2].write_bytes(b'{"unexpected": 1}')
+    elif category == "null":
+        envelope = json.loads(paths[2].read_bytes())
+        paths[2].write_text(json.dumps({**envelope, "data": None}), encoding="utf-8")
     original = [path.read_bytes() for path in paths]
     detail_evidence = paths[2]
     if category == "unreadable":

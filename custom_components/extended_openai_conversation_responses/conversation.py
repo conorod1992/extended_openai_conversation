@@ -106,6 +106,7 @@ from .context import (
     replace_chat_log_content,
     trim_local_turn_history,
 )
+from .context_usage_hardening import RequestTokenMeasurements, _capture_provider_usage
 from .continuity import (
     ConversationContinuity,
     async_get_continuity,
@@ -132,9 +133,12 @@ from .conversation_lifecycle import (
     requested_conversation_reset,
 )
 from .debug import (
+    DebugProviderAttempt,
     conversation_debug_trace,
     current_debug_trace,
+    debug_capture,
     model_path_timing,
+    record_continuity_admission,
     record_current_run_failure,
     record_memory_retrieval,
     record_system_prompt,
@@ -304,7 +308,7 @@ from .tool_replay_guard import (
     has_unacknowledged_calls,
     remember_unacknowledged_calls,
 )
-from .usage import async_get_usage, extract_usage, usage_retention_policy
+from .usage import async_get_usage, usage_retention_policy
 from .voice_identity_runtime import (
     canonical_voice_device_id,
     voice_identity_scope,
@@ -1004,6 +1008,7 @@ class ExtendedOpenAIAgentEntity(
                 )
                 source_device_id = source_device_id or scope.device_id
                 if self._continuity is None:
+                    record_current_run_failure("AgentNotReady")
                     return self._agent_not_ready_result(user_input)
                 guest_namespace = self._continuity.guest_namespace(guest_access)
                 continuity_device_id = (
@@ -1078,7 +1083,6 @@ class ExtendedOpenAIAgentEntity(
         self, user_input: ConversationInput
     ) -> ConversationResult:
         """Handle an unavailable initialization state at the request boundary."""
-        record_current_run_failure("AgentNotReady")
         response = intent.IntentResponse(language=user_input.language)
         response.async_set_error(
             intent.IntentResponseErrorCode.UNKNOWN,
@@ -1168,6 +1172,9 @@ class ExtendedOpenAIAgentEntity(
                     continuity, chat_log.conversation_id, resolution.conversation_id
                 ),
             ):
+                record_continuity_admission(
+                    chat_log.conversation_id, resumed=False, restored_history_items=0
+                )
                 if resolution.discard_history or take_default_history_reset(
                     self.hass, session, chat_log
                 ):
@@ -1265,8 +1272,6 @@ class ExtendedOpenAIAgentEntity(
                             chat_log, [*resolution.history, current_user]
                         )
                         restored_history_items = len(resolution.history)
-                    from .debug import record_continuity_admission
-
                     record_continuity_admission(
                         chat_log.conversation_id,
                         resumed=(chat_log.conversation_id == resolution.conversation_id)
@@ -1275,12 +1280,18 @@ class ExtendedOpenAIAgentEntity(
                     )
                     async with (
                         self._usage.async_run(
-                            home_assistant_conversation_id=user_input.conversation_id,
+                            home_assistant_conversation_id=chat_log.conversation_id,
                             source_device_id=source_device_id,
                         )
                         if self._usage is not None
                         else nullcontext(None)
                     ) as run:
+                        if (
+                            run is not None
+                            and (trace := current_debug_trace()) is not None
+                        ):
+                            with debug_capture(trace):
+                                trace.usage_run_id = run.run_id
                         try:
                             if self._request_rules_load_pending or (
                                 isinstance(self._request_rules, RequestRules)
@@ -1853,8 +1864,10 @@ class ExtendedOpenAIAgentEntity(
             metadata["handled_locally"] = True
             metadata["matched_intent"] = local_intent.intent_name
         failed = local_intent.response.error_code is not None
-        if failed and self._usage is not None:
-            self._usage.mark_current_run_failed("LocalIntentError")
+        if failed:
+            record_current_run_failure("LocalIntentError")
+            if self._usage is not None:
+                self._usage.mark_current_run_failed("LocalIntentError")
         speech = local_intent.response.speech.get("plain", {}).get("speech", "")
         if failed and not speech:
             speech = local_intent.response.as_dict().get("error", {}).get("message", "")
@@ -1959,16 +1972,21 @@ class ExtendedOpenAIAgentEntity(
         successful: bool = True,
     ) -> ConversationResult:
         """Finalize a locally consumed rule as a zero-provider-request run."""
+        if not successful:
+            record_current_run_failure("RequestRuleExecutionFailed")
         if self._usage is not None:
             active_run = self._usage.current_run()
             async with (
                 nullcontext(active_run)
                 if active_run is not None
                 else self._usage.async_run(
-                    home_assistant_conversation_id=user_input.conversation_id,
+                    home_assistant_conversation_id=chat_log.conversation_id,
                     source_device_id=source_device_id,
                 )
             ) as run:
+                if (trace := current_debug_trace()) is not None:
+                    with debug_capture(trace):
+                        trace.usage_run_id = run.run_id
                 result = self._local_rule_result(
                     user_input, chat_log, response, successful=successful
                 )
@@ -2279,14 +2297,23 @@ class ExtendedOpenAIAgentEntity(
                 CONF_MEMORY_EMBEDDING_MODEL, DEFAULT_MEMORY_EMBEDDING_MODEL
             )
         )
-        response = None
+        endpoint = self._client.embeddings
+        usage_manager = self._usage
+        provider = (
+            getattr(self.entry, "data", {}).get("api_provider", "openai")
+            if usage_manager is not None
+            else None
+        )
+        measurements = RequestTokenMeasurements() if usage_manager is not None else None
+        request_error: BaseException | None = None
+        debug_attempt = DebugProviderAttempt(purpose="memory_embedding")
         started = time.monotonic()
-        successful = False
-        error_type = None
         try:
-            response = await self._client.embeddings.create(
-                model=selected_model, input=inputs
+            response = await debug_attempt.create(
+                endpoint, model=selected_model, input=inputs
             )
+            if measurements is not None:
+                _capture_provider_usage(measurements, getattr(response, "usage", None))
             if len(response.data) != len(inputs):
                 raise ValueError(
                     "embedding response returned the wrong number of entries"
@@ -2303,7 +2330,6 @@ class ExtendedOpenAIAgentEntity(
                         "embedding response returned an invalid or duplicate index"
                     )
                 ordered[index] = list(item.embedding)
-            successful = True
             returned_model = getattr(response, "model", None)
             return EmbeddingBatch(
                 [ordered[index] for index in range(len(inputs))],
@@ -2312,22 +2338,30 @@ class ExtendedOpenAIAgentEntity(
                 else None,
             )
         except BaseException as err:
-            error_type = type(err).__name__
+            request_error = err
             raise
         finally:
-            if self._usage is not None:
-                await self._usage.async_record_request(
-                    successful=successful,
-                    usage=extract_usage(getattr(response, "usage", None)),
-                    provider=getattr(self.entry, "data", {}).get(
-                        "api_provider", "openai"
-                    ),
-                    model=selected_model,
-                    api_mode="embeddings",
-                    request_stage="embeddings",
-                    duration_ms=int((time.monotonic() - started) * 1000),
-                    error_type=error_type,
-                )
+            duration_ms = int((time.monotonic() - started) * 1000)
+            request_usage = measurements.reported if measurements is not None else None
+            debug_attempt.finish(request_error, usage=request_usage)
+            if usage_manager is not None:
+                with (
+                    suppress(Exception)
+                    if isinstance(request_error, asyncio.CancelledError)
+                    else nullcontext()
+                ):
+                    await usage_manager.async_record_request(
+                        successful=request_error is None,
+                        usage=request_usage,
+                        provider=provider or "openai",
+                        model=selected_model,
+                        api_mode="embeddings",
+                        request_stage="embeddings",
+                        duration_ms=duration_ms,
+                        error_type=type(request_error).__name__
+                        if request_error is not None
+                        else None,
+                    )
 
     async def _async_revalidate_retrieved_memories(
         self,
@@ -2720,6 +2754,7 @@ class ExtendedOpenAIAgentEntity(
         started = time.monotonic()
         successful = False
         content: Any = None
+        result_characters = None
         try:
             from .execution_outcomes import execution_attempt
 
@@ -2740,16 +2775,29 @@ class ExtendedOpenAIAgentEntity(
                 content = await self._async_dispatch_function_tool(
                     function_tool, tool_input, llm_context, exposed_entities
                 )
-            from .model_tool_results import local_results_requested, project_tool_result
+            from .model_tool_results import (
+                local_results_requested,
+                project_tool_result_with_size,
+            )
 
             if not local_results_requested():
-                content = await project_tool_result(content)
+                content, result_characters = await project_tool_result_with_size(
+                    content
+                )
             successful = True
             return cast(conversation.ToolResultContent, content)
         finally:
-            record_tool_execution(
-                trace, function_tool, tool_input, started, successful, content
-            )
+            if trace is not None:
+                with debug_capture(trace):
+                    record_tool_execution(
+                        trace,
+                        function_tool,
+                        tool_input,
+                        started,
+                        successful,
+                        content,
+                        result_characters=result_characters,
+                    )
 
     def _assert_no_aba_configuration(self) -> None:
         """Reject a request whose HA config mapping left and returned to A."""

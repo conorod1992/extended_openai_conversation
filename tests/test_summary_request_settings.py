@@ -8,6 +8,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from custom_components.extended_openai_conversation_responses import (
+    entity as entity_module,
+)
 from custom_components.extended_openai_conversation_responses.context_summary_performance import (
     context_summary_request,
 )
@@ -248,6 +251,68 @@ async def test_transport_failure_and_cancellation_do_not_retry(mode, cancelled):
         )
     assert create.await_count == 1
     assert entity._usage.async_record_request.await_args.kwargs["successful"] is False
+
+
+@pytest.mark.parametrize(
+    "mode,field", [("responses", "output"), ("chat_completions", "choices")]
+)
+async def test_summary_accounts_reported_usage_before_parsing_malformed_output(
+    mode, field
+):
+    response = _response(mode)
+    setattr(response, field, 1)
+    entity, create = _entity(mode, response)
+
+    assert (
+        await entity._async_summarize_history(_normal_history(), "gpt-4.1", mode)
+        is None
+    )
+
+    create.assert_awaited_once()
+    usage = entity._usage.async_record_request
+    usage.assert_awaited_once()
+    record = usage.await_args.kwargs
+    assert not record["successful"]
+    assert record["error_type"] == "TypeError"
+    assert record["request_stage"] == "context_summary"
+    assert record["usage"].total_tokens == 10
+
+
+async def test_summary_response_error_with_budget_status_is_not_retried():
+    mode = "responses"
+    response = _response(mode, exhausted=True)
+    response.error = SimpleNamespace(code="server_error", message="Rejected")
+    entity, create = _entity(mode, response)
+
+    assert (
+        await entity._async_summarize_history(_normal_history(), "gpt-5", mode) is None
+    )
+
+    create.assert_awaited_once()
+    usage = entity._usage.async_record_request
+    usage.assert_awaited_once()
+    assert not usage.await_args.kwargs["successful"]
+    assert usage.await_args.kwargs["usage"].total_tokens == 10
+
+
+async def test_summary_preparation_failure_does_not_count_as_provider_request(
+    monkeypatch,
+):
+    entity, create = _entity("responses", _response("responses"))
+
+    def invalid_settings(*args, **kwargs):
+        raise ValueError("Summary settings are invalid")
+
+    monkeypatch.setattr(
+        entity_module, "context_summary_request_settings", invalid_settings
+    )
+    assert (
+        await entity._async_summarize_history(_normal_history(), "gpt-4.1", "responses")
+        is None
+    )
+
+    create.assert_not_awaited()
+    entity._usage.async_record_request.assert_not_awaited()
 
 
 @pytest.mark.parametrize("mode", ["responses", "chat_completions"])

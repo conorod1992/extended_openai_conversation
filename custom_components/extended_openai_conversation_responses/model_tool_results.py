@@ -130,27 +130,39 @@ def _project_tool_payload(payload: Any, *, error: bool = False) -> Any:
 
 async def project_tool_result(content: Any, *, prepare_wire: bool = False) -> Any:
     """Prepare failure provenance, bounded data and wire output off the event loop."""
+    projected, _ = await project_tool_result_with_size(
+        content, prepare_wire=prepare_wire
+    )
+    return projected
+
+
+async def project_tool_result_with_size(
+    content: Any, *, prepare_wire: bool = False
+) -> tuple[Any, int | None]:
+    """Return the projection and the size of its prepared model-facing result."""
     import asyncio
 
     payload = tool_result_data(content)
     if isinstance(payload, ToolResultPayload) and payload.model_wire is not None:
-        return content
-    retained, error, _, changed = await asyncio.to_thread(_prepare_tool_result, content)
+        return content, payload.model_result_characters
+    retained, error, _, changed, characters = await asyncio.to_thread(
+        _prepare_tool_result, content
+    )
     # Execution wrappers preserve unchanged backend results. Prepared log data
     # remains complete; only its internal wire cache contains the projection.
     if not prepare_wire and not changed:
-        return content
+        return content, characters
     if isinstance(retained, dict):
         from .ha_tool_result_compat import make_tool_result_content
 
-        return make_tool_result_content(
+        content = make_tool_result_content(
             agent_id=content.agent_id,
             tool_call_id=content.tool_call_id,
             tool_name=content.tool_name,
             tool_result=retained,
             error=error,
         )
-    return content
+    return content, characters
 
 
 async def async_prepare_tool_results(chat_content: list[Any]) -> None:
@@ -164,7 +176,7 @@ async def async_prepare_tool_results(chat_content: list[Any]) -> None:
     chat_content[:] = [prepared.get(id(content), content) for content in chat_content]
 
 
-def _prepare_tool_result(content: Any) -> tuple[Any, bool, str, bool]:
+def _prepare_tool_result(content: Any) -> tuple[Any, bool, str, bool, int]:
     """Perform all payload-sized work together on the worker thread."""
     from .runtime_hardening import MAX_MODEL_TOOL_RESULT_CHARACTERS
 
@@ -175,9 +187,15 @@ def _prepare_tool_result(content: Any) -> tuple[Any, bool, str, bool]:
     # The established budget measures the result value before the provider's
     # outer JSON encoding. Counting its escaping again would discard complete
     # bounded knowledge pages and turn clipped literal text into structured data.
+    characters = None
+    measured_value = None
     if isinstance(payload, dict) and "result" in payload:
         value = payload["result"]
-        size = len(value) if isinstance(value, str) else len(compact_tool_json(value))
+        measured_value = value
+        characters = (
+            len(value) if isinstance(value, str) else len(compact_tool_json(value))
+        )
+        size = characters
         other_data = {key: value for key, value in payload.items() if key != "result"}
         # Sibling fields share the result's budget, including their JSON keys
         # and structure. Only the fixed result envelope/outer escaping is extra.
@@ -189,11 +207,20 @@ def _prepare_tool_result(content: Any) -> tuple[Any, bool, str, bool]:
         payload = _overflow_result(error=error)
     payload = _public_backend_failures(payload)
     wire = orjson.dumps(payload, option=orjson.OPT_SORT_KEYS).decode()
+    if isinstance(payload, dict) and "result" in payload:
+        value = payload["result"]
+        if characters is None or value is not measured_value:
+            characters = (
+                len(value) if isinstance(value, str) else len(compact_tool_json(value))
+            )
+    else:
+        characters = len(wire)
     changed = payload is not retained
     if isinstance(retained, dict):
         retained = ExecutionFailure(retained) if error else ToolResultPayload(retained)
         retained.model_wire = wire
-    return retained, error, wire, changed
+        retained.model_result_characters = characters
+    return retained, error, wire, changed, characters
 
 
 def _public_backend_failures(value: Any) -> Any:

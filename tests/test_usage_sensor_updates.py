@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from homeassistant.helpers.json import json_bytes
 from custom_components.extended_openai_conversation_responses.sensor import (
     LastResponseUsageSensor,
     UsageMonthSensor,
@@ -14,6 +15,23 @@ from custom_components.extended_openai_conversation_responses.sensor import (
 from custom_components.extended_openai_conversation_responses.usage import UsageManager
 from tests.test_sensor_coverage import _subentry
 from tests.test_usage import FailingStorage, FakeStorage
+
+
+def test_lifetime_sensor_preserves_counters_when_breakdown_exceeds_recorder_budget():
+    manager = UsageManager(FakeStorage())
+    manager.totals.conversation_count = 2
+    manager.totals.total_tokens = 73
+    manager.totals.details = {"provider_counter": 5}
+    entity = UsageSensor(_subentry(), manager)
+
+    assert entity.extra_state_attributes == manager.as_dict()
+    manager.totals.details = {f"counter_{index}_🔸": 1 for index in range(1000)}
+    attributes = entity.extra_state_attributes
+
+    assert len(json_bytes(attributes)) <= 15 * 1024
+    assert attributes == {**manager.as_dict(), "details": {}}
+    assert entity.native_value == 73
+    assert len(manager.totals.details) == 1000
 
 
 @pytest.mark.parametrize(

@@ -264,7 +264,33 @@ async def test_overlapping_requests_do_not_share_mutable_chat_log() -> None:
         CONVERSATION_CONTINUITY_USER, scope, "study", None, 30
     )
     assert overlapping.key is None
+    assert first.effective_mode == CONVERSATION_CONTINUITY_USER
+    assert overlapping.effective_mode == CONVERSATION_CONTINUITY_HA_DEFAULT
     assert overlapping.conversation_id != first.conversation_id
+
+
+@pytest.mark.parametrize("device_id, expected", [
+    ("kitchen", CONVERSATION_CONTINUITY_DEVICE),
+    (None, CONVERSATION_CONTINUITY_HA_DEFAULT),
+])
+async def test_debug_reports_effective_user_continuity_fallback(device_id, expected):
+    from custom_components.extended_openai_conversation_responses import debug
+
+    agent = SimpleNamespace(
+        hass=SimpleNamespace(data={}), entry=SimpleNamespace(entry_id="entry"),
+        subentry=SimpleNamespace(subentry_id="agent"),
+    )
+    debug_manager = debug.get_debug_manager(agent.hass, "entry", "agent")
+    debug_manager.configure(enabled=True)
+    manager = ConversationContinuity("agent")
+
+    with debug.conversation_debug_trace(agent, SimpleNamespace(conversation_id=None)):
+        await manager.async_resolve(
+            CONVERSATION_CONTINUITY_USER, unretained_scope(), device_id, None, 30
+        )
+
+    [summary] = debug_manager.summaries()
+    assert summary["continuity_mode"] == expected
 
 
 async def test_in_flight_session_is_not_pruned_until_released() -> None:

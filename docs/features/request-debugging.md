@@ -14,6 +14,8 @@ Because it is only a preview, it cannot include details that exist only during a
 
 **Request debugging** captures actual turns. A turn handled locally by Extended OpenAI can include its input and result with zero provider calls. When a turn does call the provider, the capture helps explain what was sent and how the provider responded.
 
+An incomplete capture means some diagnostic data could not be collected. The capture can still show a successful turn and provider-reported token totals from Usage accounting. Usage run IDs are assigned after Home Assistant admits the conversation and the assistant sets up the turn. A capture can include preparation time or an early failure before a Usage run exists.
+
 ## What to check
 
 When diagnosing a request, look at:

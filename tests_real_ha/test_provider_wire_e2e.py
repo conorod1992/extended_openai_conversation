@@ -13,7 +13,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from custom_components.extended_openai_conversation_responses import ha_actions
+from custom_components.extended_openai_conversation_responses import debug, ha_actions
 from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_CHAT_COMPLETIONS,
     API_MODE_RESPONSES,
@@ -562,6 +562,78 @@ async def test_responses_real_sdk_wire_executes_ha_service_once(
     )
     tool_result = _tool_result_from_responses_request(wire.requests[1]["body"])
     assert tool_result["result"][0]["success"] is True
+
+
+async def test_debug_event_capture_failure_preserves_wire_effects_history_and_usage(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = await _agent(hass, API_MODE_RESPONSES)
+    calls = await _prepare_service(hass)
+    manager = debug.get_debug_manager(hass, agent.entry.entry_id, agent.subentry.subentry_id)
+    answer = _responses_sse_text("The test light is off.")
+    answer = answer.replace(
+        b'"usage": null',
+        b'"usage": {"input_tokens": 20, "output_tokens": 2, "total_tokens": 22}',
+    )
+
+    async def exercise(enabled):
+        manager.configure(enabled=enabled)
+        calls.clear()
+        wire = _install_wire(
+            monkeypatch, agent,
+            [_responses_sse_tool_call(), answer, _responses_sse_text("Yes.")],
+        )
+        result = await _say(hass, agent)
+        assert _speech(result) == "The test light is off."
+        assert len(wire.requests) == 2
+        run = agent._usage.runs[-1]
+        followup = await conversation.async_converse(
+            hass=hass, text="Was that done?", conversation_id=result.conversation_id,
+            context=Context(), language="en", agent_id=agent.entry.entry_id,
+        )
+        assert _speech(followup) == "Yes."
+        assert len(wire.requests) == 3
+        history = wire.requests[2]["body"]["input"]
+        assert any(
+            "The test light is off." in json.dumps(item)
+            for item in history if item.get("role") == "assistant"
+        )
+        usage = [request for request in agent._usage.requests if request.run_id == run.run_id]
+        return (
+            [item["path"] for item in wire.requests],
+            [call.data for call in calls],
+            _tool_result_from_responses_request(wire.requests[1]["body"]),
+            _tool_result_from_responses_request(wire.requests[2]["body"]),
+            [(request.request_stage, request.successful, request.total_tokens) for request in usage],
+            run,
+        )
+
+    baseline = await exercise(False)
+    assert manager.summaries() == []
+    captured = await exercise(True)
+    assert captured[:-1] == baseline[:-1]
+    healthy = manager.summaries()[1]
+    assert healthy["capture_incomplete"] is False
+    capture = manager.get(healthy["debug_id"])
+    [tool_call] = capture["payload_latency_diagnostics"]["function_tool_calls"]
+    assert tool_call["result_characters"] == len(
+        json.dumps(captured[2]["result"], ensure_ascii=False, separators=(",", ":"))
+    )
+
+    def broken_event_capture(*_args):
+        raise RuntimeError("injected event serialization failure")
+
+    monkeypatch.setattr(debug.DebugProviderRequest, "add_event", broken_event_capture)
+    degraded = await exercise(True)
+    summary = manager.summaries()[1]
+    assert degraded[:-1] == baseline[:-1]
+    assert len(degraded[1]) == 1
+    assert degraded[4] == [("initial", True, 0), ("after_tool", True, 22)]
+    assert summary["capture_incomplete"] is True
+    assert summary["successful"] is True
+    assert summary["total_tokens"] == degraded[-1].total_tokens == 22
+    assert summary["usage_run_id"] == degraded[-1].run_id
+    assert summary["resolved_conversation_id"] == degraded[-1].home_assistant_conversation_id
 
 
 async def test_second_provider_request_failure_does_not_repeat_side_effect(

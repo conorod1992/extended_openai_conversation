@@ -7,19 +7,20 @@ for an agent. Captures are kept in memory and disappear on Home Assistant restar
 
 from __future__ import annotations
 
-import asyncio
+from asyncio import CancelledError
 from collections import deque
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import datetime
 import hashlib
+from inspect import isawaitable
 from itertools import islice
 import json
 import math
 import time
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
 from openai import OpenAIError
@@ -40,6 +41,10 @@ from .request_diagnostics import (
 )
 from .strict_json import replace_surrogates
 
+if TYPE_CHECKING:
+    from .context_usage_hardening import RequestTokenMeasurements
+    from .usage import RequestUsage
+
 DEBUG_DEFAULT_LIMIT = 10
 DEBUG_ALLOWED_LIMITS = (5, 10, 25, 50)
 DEBUG_MAX_EVENT_BYTES = 2_000_000
@@ -55,6 +60,18 @@ _DEBUG_MANAGERS = f"{DOMAIN}.request_debug_managers"
 _ACTIVE_DEBUG_TRACE: ContextVar[DebugTrace | None] = ContextVar(
     "extended_openai_request_debug_trace", default=None
 )
+
+
+@contextmanager
+def debug_capture(target: DebugTrace | DebugProviderRequest | None) -> Iterator[None]:
+    """Isolate synchronous recorder work from the operation being observed."""
+    try:
+        yield
+    except Exception, CancelledError:
+        # Recorder code never awaits. Provider and caller cancellation propagate
+        # through the operation's own awaits, outside this guard.
+        if target is not None:
+            target.capture_incomplete = True
 
 
 _SENSITIVE_KEYS = {
@@ -257,43 +274,38 @@ def _event_value(value: Any, name: str) -> Any:
     return value.get(name) if isinstance(value, Mapping) else getattr(value, name, None)
 
 
-def _extract_usage(event: Any) -> dict[str, int] | None:
-    """Read only named usage counters from raw provider objects or mappings."""
-    usage = _event_value(event, "usage")
+def _debug_usage(usage: RequestUsage) -> dict[str, int]:
+    """Project the shared usage snapshot onto the debug export format."""
+    return {
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
+        "total_tokens": usage.total_tokens,
+        "cached_input_tokens": usage.cached_input_tokens,
+        "reasoning_tokens": usage.reasoning_tokens,
+    }
+
+
+def _extract_usage(
+    event: Any,
+    target: RequestTokenMeasurements | None = None,
+    *,
+    nested: bool = True,
+) -> dict[str, int] | None:
+    """Fold a raw event using the same cumulative rules as request accounting."""
+    from .context_usage_hardening import (
+        RequestTokenMeasurements,
+        _capture_provider_usage,
+    )
+
+    usage = _event_value(_event_value(event, "response"), "usage") if nested else None
     if usage is None:
-        usage = _event_value(_event_value(event, "response"), "usage")
+        usage = _event_value(event, "usage")
     if not isinstance(usage, Mapping) and not hasattr(usage, "__dict__"):
         return None
-
-    def _integer(value: Any) -> int:
-        from .usage import _integer as usage_integer
-
-        return usage_integer(value)
-
-    input_tokens = _integer(_event_value(usage, "input_tokens")) or _integer(
-        _event_value(usage, "prompt_tokens")
-    )
-    output_tokens = _integer(_event_value(usage, "output_tokens")) or _integer(
-        _event_value(usage, "completion_tokens")
-    )
-    from .usage import add_usage_counts
-
-    total_tokens = _integer(_event_value(usage, "total_tokens")) or add_usage_counts(
-        input_tokens, output_tokens
-    )
-    input_details = _event_value(usage, "input_tokens_details") or _event_value(
-        usage, "prompt_tokens_details"
-    )
-    output_details = _event_value(usage, "output_tokens_details") or _event_value(
-        usage, "completion_tokens_details"
-    )
-    return {
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "total_tokens": total_tokens,
-        "cached_input_tokens": _integer(_event_value(input_details, "cached_tokens")),
-        "reasoning_tokens": _integer(_event_value(output_details, "reasoning_tokens")),
-    }
+    if target is None:
+        target = RequestTokenMeasurements()
+    _capture_provider_usage(target, usage)
+    return _debug_usage(target.reported)
 
 
 def _event_sequence(value: Any, limit: int = MAX_OUTPUT_ITEMS) -> Iterator[Any]:
@@ -402,12 +414,39 @@ class DebugProviderRequest:
     usage: dict[str, int] = field(default_factory=dict)
     response_events: list[Any] = field(default_factory=list)
     response_events_truncated: bool = False
+    purpose: str | None = None
+    capture_incomplete: bool = False
     _started_monotonic: float = field(default=0.0, repr=False)
     _event_bytes: int = field(default=0, repr=False)
     _budget: _CaptureBudget | None = field(default=None, repr=False)
+    _usage_measurements: RequestTokenMeasurements | None = field(
+        default=None, repr=False
+    )
+    _usage_authoritative: bool = field(default=False, repr=False)
+    _finalized_by_owner: bool = field(default=False, repr=False)
 
     def add_event(self, event: Any, *, completed: bool = False) -> None:
         """Retain provider events up to a hard per-request byte ceiling."""
+        if self._finalized_by_owner:
+            return
+        if not self._usage_authoritative:
+            with debug_capture(self):
+                from .context_usage_hardening import RequestTokenMeasurements
+
+                if self._usage_measurements is None:
+                    self._usage_measurements = RequestTokenMeasurements()
+                if usage := _extract_usage(
+                    event,
+                    self._usage_measurements,
+                    nested=self.api_surface == "responses" and not completed,
+                ):
+                    self.usage = usage
+        with debug_capture(self):
+            self._record_event_signals(event, completed=completed)
+        with debug_capture(self):
+            self._retain_event(event)
+
+    def _record_event_signals(self, event: Any, *, completed: bool) -> None:
         now_ms = int((time.monotonic() - self._started_monotonic) * 1000)
         if self.first_event_ms is None:
             self.first_event_ms = now_ms
@@ -432,8 +471,6 @@ class DebugProviderRequest:
                 self.first_text_ms = now_ms
             if self.first_action_ms is None and _event_has_action(event):
                 self.first_action_ms = now_ms
-        if usage := _extract_usage(event):
-            self.usage = usage
         if (
             self.api_surface == "responses"
             and (
@@ -447,6 +484,7 @@ class DebugProviderRequest:
         ):
             self.finish(successful=False, error=TokenLengthExceededError(None))
 
+    def _retain_event(self, event: Any) -> None:
         budget = self._budget
         if self.response_events_truncated or (
             budget is not None and budget.remaining < 128
@@ -477,9 +515,32 @@ class DebugProviderRequest:
         self.response_events.append(serialized)
         self._event_bytes += event_size
 
-    def finish(self, *, successful: bool, error: BaseException | None = None) -> None:
-        # A normal EOF/close cannot undo a token-limit terminal event.
-        if successful and self.error_type == TokenLengthExceededError.__name__:
+    def set_accounted_usage(self, usage: RequestUsage) -> None:
+        """Publish the request owner's settled usage, including trailing recovery."""
+        self._usage_authoritative = True
+        self._usage_measurements = None
+        snapshot = _debug_usage(usage)
+        if self.usage or any(snapshot.values()):
+            self.usage = snapshot
+
+    def finish(
+        self,
+        *,
+        successful: bool,
+        error: BaseException | None = None,
+        authoritative: bool = False,
+    ) -> None:
+        if self._finalized_by_owner and not authoritative:
+            return
+        if authoritative:
+            self._finalized_by_owner = True
+        # A normal EOF/close cannot undo a token-limit terminal event. A response
+        # consumer may accept it, such as Test assistant's cap warning probe.
+        if (
+            successful
+            and not authoritative
+            and self.error_type == TokenLengthExceededError.__name__
+        ):
             return
         if self.duration_ms is None:
             self.duration_ms = int((time.monotonic() - self._started_monotonic) * 1000)
@@ -520,14 +581,27 @@ class DebugTrace:
     provider_requests: list[DebugProviderRequest] = field(default_factory=list)
     result: Any = None
     notes: list[str] = field(default_factory=list)
+    capture_incomplete: bool = False
+    _closed: bool = field(default=False, repr=False)
     _started_monotonic: float = field(default=0.0, repr=False)
     _budget: _CaptureBudget = field(
         default_factory=lambda: _CaptureBudget(DEBUG_MAX_RUN_BYTES), repr=False
     )
 
     def start_provider_request(
-        self, api_surface: str, args: tuple[Any, ...], kwargs: dict[str, Any]
-    ) -> DebugProviderRequest:
+        self,
+        api_surface: str,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+        *,
+        purpose: str | None = None,
+    ) -> DebugProviderRequest | None:
+        if len(self.provider_requests) >= DEBUG_MAX_PROVIDER_REQUESTS:
+            note = "Additional provider calls were omitted from capture."
+            if note not in self.notes:
+                self.notes.append(note)
+            self.capture_incomplete = True
+            return None
         capture_limit = min(DEBUG_MAX_REQUEST_BYTES, self._budget.remaining)
         capture_budget = _CaptureBudget(capture_limit)
         request_data = {"args": args, "kwargs": kwargs}
@@ -561,15 +635,20 @@ class DebugTrace:
             started_offset_ms=int((time.monotonic() - self._started_monotonic) * 1000),
             request=request_payload,
             metrics=metrics,
+            purpose=purpose,
             _started_monotonic=time.monotonic(),
             _budget=self._budget,
         )
-        if len(self.provider_requests) < DEBUG_MAX_PROVIDER_REQUESTS:
-            self.provider_requests.append(provider_request)
-            record_provider_metrics(self, provider_request, api_surface)
-        elif "Additional provider calls were omitted from capture." not in self.notes:
-            self.notes.append("Additional provider calls were omitted from capture.")
+        self.provider_requests.append(provider_request)
+        with debug_capture(provider_request):
+            record_provider_metrics(self, provider_request, api_surface, kwargs)
         return provider_request
+
+    @property
+    def is_capture_incomplete(self) -> bool:
+        return self.capture_incomplete or any(
+            request.capture_incomplete for request in self.provider_requests
+        )
 
     def as_dict(self) -> dict[str, Any]:
         try:
@@ -596,12 +675,14 @@ class DebugTrace:
                 ],
                 "result": _jsonable(self.result),
                 "notes": list(self.notes),
+                "capture_incomplete": self.is_capture_incomplete,
             }
             return trace_diagnostics(self, data)
         except Exception:
             return {
                 "debug_id": str(getattr(self, "debug_id", "")),
                 "diagnostics_error": "trace_serialization_failed",
+                "capture_incomplete": True,
             }
 
     def summary(self) -> dict[str, Any]:
@@ -637,6 +718,7 @@ class DebugTrace:
             ),
             "provider_request_count": len(self.provider_requests),
             "first_text_ms": first_text_latency(self.provider_requests),
+            "capture_incomplete": self.is_capture_incomplete,
             **usage,
         }
         return summary_diagnostics(self, data)
@@ -674,16 +756,19 @@ class DebugManager:
         incoming_conversation_id: str | None,
     ) -> DebugTrace:
         budget = _CaptureBudget(DEBUG_MAX_RUN_BYTES)
-        return DebugTrace(
+        trace = DebugTrace(
             debug_id=uuid4().hex,
             entry_id=entry_id,
             subentry_id=subentry_id,
             started_at=_iso_now(),
-            user_input=_jsonable(user_input, budget=budget),
+            user_input={},
             incoming_conversation_id=incoming_conversation_id,
             _started_monotonic=time.monotonic(),
             _budget=budget,
         )
+        with debug_capture(trace):
+            trace.user_input = _jsonable(user_input, budget=budget)
+        return trace
 
     def finish(
         self,
@@ -693,14 +778,19 @@ class DebugManager:
         result: Any = None,
         error: BaseException | None = None,
     ) -> None:
-        trace.completed_at = _iso_now()
-        trace.duration_ms = int((time.monotonic() - trace._started_monotonic) * 1000)
         trace.successful = successful
+        with debug_capture(trace):
+            trace.completed_at = _iso_now()
+            trace.duration_ms = int(
+                (time.monotonic() - trace._started_monotonic) * 1000
+            )
         if error is not None:
             trace.error_type = type(error).__name__
-            trace.error = provider_error_metadata(error)
+            with debug_capture(trace):
+                trace.error = provider_error_metadata(error)
         if result is not None:
-            trace.result = _jsonable(result, budget=trace._budget)
+            with debug_capture(trace):
+                trace.result = _jsonable(result, budget=trace._budget)
         self._runs.append(trace)
         while (
             self._runs
@@ -741,15 +831,19 @@ def get_debug_manager(hass: Any, entry_id: str, subentry_id: str) -> DebugManage
 
 def current_debug_trace() -> DebugTrace | None:
     trace = _ACTIVE_DEBUG_TRACE.get()
-    return trace if trace is None or trace.completed_at is None else None
+    if trace is not None and (getattr(trace, "_closed", False) or trace.completed_at):
+        return None
+    return trace
 
 
 @contextmanager
 def detached_debug_trace() -> Iterator[None]:
     token = _ACTIVE_DEBUG_TRACE.set(None)
+    attempt_token = _ACTIVE_DEBUG_ATTEMPT.set(None)
     try:
         yield
     finally:
+        _ACTIVE_DEBUG_ATTEMPT.reset(attempt_token)
         _ACTIVE_DEBUG_TRACE.reset(token)
 
 
@@ -757,7 +851,8 @@ def record_current_run_failure(error_type: str) -> None:
     """Observe the same handled terminal failure signal used by Usage."""
     trace = current_debug_trace()
     if trace is not None and trace.error_type is None:
-        trace.error_type = error_type[:128]
+        with debug_capture(trace):
+            trace.error_type = error_type[:128]
 
 
 def record_current_provider_failure(error: BaseException) -> None:
@@ -766,14 +861,16 @@ def record_current_provider_failure(error: BaseException) -> None:
     if trace is None:
         return
     trace.error_type = type(error).__name__
-    trace.error = provider_error_metadata(error)
+    with debug_capture(trace):
+        trace.error = provider_error_metadata(error)
 
 
 class DebugProviderAttempt:
     """Bind the provider request to the consumer that validates its response."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, purpose: str | None = None) -> None:
         self.request: DebugProviderRequest | None = None
+        self.purpose = purpose
 
     async def create(self, endpoint: Any, **kwargs: Any) -> Any:
         token = _ACTIVE_DEBUG_ATTEMPT.set(self)
@@ -782,9 +879,17 @@ class DebugProviderAttempt:
         finally:
             _ACTIVE_DEBUG_ATTEMPT.reset(token)
 
-    def finish(self, error: BaseException | None = None) -> None:
-        if self.request is not None:
-            self.request.finish(successful=error is None, error=error)
+    def finish(
+        self, error: BaseException | None = None, *, usage: RequestUsage | None = None
+    ) -> None:
+        request = self.request
+        if request is None:
+            return
+        if usage is not None:
+            with debug_capture(request):
+                request.set_accounted_usage(usage)
+        with debug_capture(request):
+            request.finish(successful=error is None, error=error, authoritative=True)
 
 
 _ACTIVE_DEBUG_ATTEMPT: ContextVar[DebugProviderAttempt | None] = ContextVar(
@@ -801,54 +906,89 @@ class _DebugAsyncStream:
         request: DebugProviderRequest,
         *,
         validated_by_caller: bool = False,
+        owner: _DebugAsyncStream | None = None,
     ) -> None:
         self._delegate = delegate
         self._validated_by_caller = validated_by_caller
-        self._iterator: AsyncIterator[Any] = delegate.__aiter__()
         self._request = request
         self._finished = False
+        self._owner = self if owner is None else owner
 
     def __aiter__(self) -> _DebugAsyncStream:
-        return self
+        try:
+            iterator = aiter(self._delegate)
+        except BaseException as err:
+            self._owner._finish(False, err)
+            raise
+        return self._wrap(iterator)
+
+    def _wrap(self, delegate: Any) -> Any:
+        if delegate is self._delegate:
+            return self
+        with debug_capture(self._request):
+            return _DebugAsyncStream(delegate, self._request, owner=self._owner)
+        return delegate
 
     async def __anext__(self) -> Any:
         try:
-            event = await self._iterator.__anext__()
+            event = await anext(self._delegate)
         except StopAsyncIteration:
-            self._finish(True)
+            self._owner._finish(True)
             raise
         except BaseException as err:
-            self._finish(False, err)
+            self._owner._finish(False, err)
             raise
-        self._request.add_event(event)
+        with debug_capture(self._request):
+            self._request.add_event(event)
         return event
 
-    async def __aenter__(self) -> _DebugAsyncStream:
-        return self
+    async def __aenter__(self) -> Any:
+        try:
+            enter = getattr(self._delegate, "__aenter__", None)
+            if enter is None:
+                return self
+            entered = await enter()
+        except BaseException as err:
+            self._owner._finish(False, err)
+            raise
+        with debug_capture(self._request):
+            if getattr(type(entered), "__aiter__", None) is not None:
+                return self._wrap(entered)
+        return entered
 
-    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        if hasattr(self._delegate, "__aexit__"):
-            await self._delegate.__aexit__(exc_type, exc, tb)
-        self._finish(exc is None, exc)
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+        try:
+            exit_context = getattr(self._delegate, "__aexit__", None)
+            suppressed = (
+                await exit_context(exc_type, exc, tb)
+                if exit_context is not None
+                else None
+            )
+        except BaseException as err:
+            self._owner._finish(False, err)
+            raise
+        self._owner._finish(exc is None, exc)
+        return suppressed
 
     async def close(self) -> Any:
         try:
             close = getattr(self._delegate, "close", None)
-            if close is not None:
-                result = close()
-                if asyncio.iscoroutine(result):
-                    return await result
-                return result
-            return None
-        finally:
-            self._finish(True)
+            result = close() if close is not None else None
+            if isawaitable(result):
+                result = await result
+        except BaseException as err:
+            self._owner._finish(False, err)
+            raise
+        self._owner._finish(True)
+        return result
 
     def _finish(self, successful: bool, error: BaseException | None = None) -> None:
         if self._finished:
             return
         self._finished = True
         if not successful or not self._validated_by_caller:
-            self._request.finish(successful=successful, error=error)
+            with debug_capture(self._request):
+                self._request.finish(successful=successful, error=error)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._delegate, name)
@@ -867,15 +1007,26 @@ class _DebugEndpointProxy:
 
     async def create(self, *args: Any, **kwargs: Any) -> Any:
         trace = current_debug_trace()
-        request = (
-            trace.start_provider_request(self._api_surface, args, kwargs)
-            if trace is not None
-            else None
-        )
         attempt = _ACTIVE_DEBUG_ATTEMPT.get()
+        request = None
+        started = None
+        if trace is not None:
+            with debug_capture(trace):
+                request = trace.start_provider_request(
+                    self._api_surface,
+                    args,
+                    kwargs,
+                    purpose=(
+                        attempt.purpose
+                        if attempt is not None
+                        else "embedding"
+                        if self._api_surface == "embeddings"
+                        else None
+                    ),
+                )
+                started = time.monotonic()
         if attempt is not None:
             attempt.request = request
-        started = time.monotonic()
         try:
             result = await self._delegate.create(*args, **kwargs)
         except BaseException as err:
@@ -889,21 +1040,35 @@ class _DebugEndpointProxy:
                     Any, err
                 )._eoai_authentication_snapshot = self._authentication_snapshot
             if request is not None:
-                request.finish(successful=False, error=err)
+                with debug_capture(request):
+                    request.finish(successful=False, error=err)
             raise
         if request is not None:
-            request.stream_open_ms = int((time.monotonic() - started) * 1000)
-            if hasattr(result, "__aiter__"):
-                return _DebugAsyncStream(
-                    result, request, validated_by_caller=attempt is not None
-                )
-            request.add_event(result, completed=True)
+            if started is not None:
+                with debug_capture(request):
+                    request.stream_open_ms = int((time.monotonic() - started) * 1000)
+            with debug_capture(request):
+                if getattr(type(result), "__aiter__", None) is not None:
+                    return _DebugAsyncStream(
+                        result, request, validated_by_caller=attempt is not None
+                    )
+                request.add_event(result, completed=True)
             if attempt is None:
-                request.finish(successful=True)
+                with debug_capture(request):
+                    request.finish(successful=True)
         return result
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._delegate, name)
+
+
+def debug_stream_for_usage_recovery(
+    stream: Any,
+) -> tuple[Any, DebugProviderRequest | None]:
+    """Let the accounting owner read under its deadline without serializing events."""
+    if isinstance(stream, _DebugAsyncStream):
+        return stream._delegate, stream._request
+    return stream, None
 
 
 class _DebugChatProxy:
@@ -948,7 +1113,7 @@ def conversation_debug_trace(
     The conversation owner assigns the completed result to the yielded trace.
     Finalization happens after the inner request scopes have been restored.
     """
-    with request_debug_trace(agent, user_input, user_input.conversation_id) as trace:
+    with request_debug_trace(agent, user_input, None) as trace:
         yield trace
 
 
@@ -957,86 +1122,107 @@ def request_debug_trace(
     agent: Any, user_input: Any, conversation_id: str | None
 ) -> Iterator[DebugTrace | None]:
     """Bind diagnostics to the current invocation, including disabled children."""
-    hass = getattr(agent, "hass", None)
-    entry = getattr(agent, "entry", None)
-    subentry = getattr(agent, "subentry", None)
-    if hass is None or entry is None or subentry is None:
-        with detached_debug_trace():
+    with detached_debug_trace():
+        manager = None
+        trace = None
+        with debug_capture(None):
+            hass = getattr(agent, "hass", None)
+            entry = getattr(agent, "entry", None)
+            subentry = getattr(agent, "subentry", None)
+            if hass is not None and entry is not None and subentry is not None:
+                manager = get_debug_manager(hass, entry.entry_id, subentry.subentry_id)
+                if manager.enabled:
+                    trace = manager.begin(
+                        entry_id=entry.entry_id,
+                        subentry_id=subentry.subentry_id,
+                        user_input=user_input,
+                        incoming_conversation_id=conversation_id,
+                    )
+                    if conversation_id is None:
+                        with debug_capture(trace):
+                            trace.incoming_conversation_id = getattr(
+                                user_input, "conversation_id", None
+                            )
+        if trace is None or manager is None:
             yield None
-        return
-    manager = get_debug_manager(hass, entry.entry_id, subentry.subentry_id)
-    if not manager.enabled:
-        with detached_debug_trace():
-            yield None
-        return
-    trace = manager.begin(
-        entry_id=entry.entry_id,
-        subentry_id=subentry.subentry_id,
-        user_input=user_input,
-        incoming_conversation_id=conversation_id,
-    )
-    token = _ACTIVE_DEBUG_TRACE.set(trace)
-    try:
-        yield trace
-    except BaseException as err:
-        manager.finish(trace, successful=False, error=err)
-        raise
-    else:
-        manager.finish(trace, successful=trace.error_type is None, result=trace.result)
-    finally:
-        _ACTIVE_DEBUG_TRACE.reset(token)
+            return
+        with _ACTIVE_DEBUG_TRACE.set(trace):
+            error = None
+            try:
+                yield trace
+            except BaseException as err:
+                error = err
+                raise
+            finally:
+                trace._closed = True
+                result, trace.result = trace.result, None
+                with debug_capture(trace):
+                    manager.finish(
+                        trace,
+                        successful=error is None and trace.error_type is None,
+                        result=result if error is None else None,
+                        error=error,
+                    )
 
 
 def record_memory_retrieval(kind: str, started: float, records: list[Any]) -> None:
     """Record the completed retrieval at its explicit runtime boundary."""
     trace = current_debug_trace()
     if trace is not None:
-        trace.phases_ms[f"{kind}_memory_retrieval"] = int(
-            (time.monotonic() - started) * 1000
-        )
-        trace.memory[f"{kind}_count"] = len(records)
-        trace.memory[f"{kind}_records"] = _jsonable(
-            records, budget=getattr(trace, "_budget", None)
-        )
+        with debug_capture(trace):
+            trace.phases_ms[f"{kind}_memory_retrieval"] = int(
+                (time.monotonic() - started) * 1000
+            )
+            trace.memory[f"{kind}_count"] = len(records)
+            trace.memory[f"{kind}_records"] = _jsonable(
+                records, budget=getattr(trace, "_budget", None)
+            )
 
 
 @contextmanager
 def model_path_timing(entity: Any) -> Iterator[None]:
     """Measure the owning model operation, excluding deferred speech regex."""
     trace = current_debug_trace()
-    started = time.monotonic()
-    if trace is not None and entity._usage is not None:
-        run = entity._usage.current_run()
-        if run is not None:
-            trace.usage_run_id = run.run_id
+    started = None
+    if trace is not None:
+        with debug_capture(trace):
+            started = time.monotonic()
+            if trace.usage_run_id is None and entity._usage is not None:
+                run = entity._usage.current_run()
+                if run is not None:
+                    trace.usage_run_id = run.run_id
     try:
         yield
     finally:
-        if trace is not None:
-            trace.phases_ms["model_path_total"] = int(
-                (time.monotonic() - started) * 1000
-            )
+        if trace is not None and started is not None:
+            with debug_capture(trace):
+                trace.phases_ms["model_path_total"] = int(
+                    (time.monotonic() - started) * 1000
+                )
 
 
 def record_system_prompt(agent: Any, prompt: str, started: float) -> None:
     trace = current_debug_trace()
-    if trace is not None and (trace.entry_id, trace.subentry_id) == (
-        agent.entry.entry_id,
-        agent.subentry.subentry_id,
-    ):
-        trace.phases_ms["system_prompt_render"] = int(
-            (time.monotonic() - started) * 1000
-        )
-        trace.system_prompt = _jsonable(prompt, budget=trace._budget)
-        digest = hashlib.sha256()
-        for offset in range(0, len(prompt), 16_384):
-            digest.update(
-                prompt[offset : offset + 16_384].encode("utf-8", "surrogatepass")
+    if trace is not None:
+        with debug_capture(trace):
+            if (trace.entry_id, trace.subentry_id) != (
+                agent.entry.entry_id,
+                agent.subentry.subentry_id,
+            ):
+                return
+            trace.phases_ms["system_prompt_render"] = int(
+                (time.monotonic() - started) * 1000
             )
-        trace.prompt_metrics = {
-            "characters": len(prompt),
-            "sha256": digest.hexdigest(),
-        }
+            trace.system_prompt = _jsonable(prompt, budget=trace._budget)
+            digest = hashlib.sha256()
+            for offset in range(0, len(prompt), 16_384):
+                digest.update(
+                    prompt[offset : offset + 16_384].encode("utf-8", "surrogatepass")
+                )
+            trace.prompt_metrics = {
+                "characters": len(prompt),
+                "sha256": digest.hexdigest(),
+            }
 
 
 def record_continuity_resolution(
@@ -1051,21 +1237,22 @@ def record_continuity_resolution(
 ) -> None:
     trace = current_debug_trace()
     if trace is not None:
-        trace.phases_ms["continuity_resolution"] = int(
-            (time.monotonic() - started) * 1000
-        )
-        trace.continuity = {
-            "mode": mode,
-            "incoming_conversation_id": incoming_conversation_id,
-            "resolved_conversation_id": result.conversation_id,
-            "key": result.key,
-            "resumed": result.resumed,
-            "restored_history_items": len(result.history),
-            "timeout_minutes": timeout_minutes,
-            "namespace": namespace,
-            "device_id": device_id,
-            "scope": _jsonable(scope, budget=getattr(trace, "_budget", None)),
-        }
+        with debug_capture(trace):
+            trace.phases_ms["continuity_resolution"] = int(
+                (time.monotonic() - started) * 1000
+            )
+            trace.continuity = {
+                "mode": mode,
+                "incoming_conversation_id": incoming_conversation_id,
+                "resolved_conversation_id": result.conversation_id,
+                "key": result.key,
+                "resumed": result.resumed,
+                "restored_history_items": len(result.history),
+                "timeout_minutes": timeout_minutes,
+                "namespace": namespace,
+                "device_id": device_id,
+                "scope": _jsonable(scope, budget=getattr(trace, "_budget", None)),
+            }
 
 
 def record_continuity_admission(
@@ -1074,8 +1261,10 @@ def record_continuity_admission(
     """Publish the identity and history accepted by the native ChatLog."""
     trace = current_debug_trace()
     if trace is not None:
-        trace.continuity.update(
-            resolved_conversation_id=conversation_id,
-            resumed=resumed,
-            restored_history_items=restored_history_items,
-        )
+        with debug_capture(trace):
+            trace.continuity.update(
+                admitted_conversation_id=conversation_id,
+                resolved_conversation_id=conversation_id,
+                resumed=resumed,
+                restored_history_items=restored_history_items,
+            )

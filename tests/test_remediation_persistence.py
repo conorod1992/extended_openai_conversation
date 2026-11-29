@@ -1,5 +1,6 @@
 """Persistence regressions independently observe data and provider accounting."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import SimpleNamespace
@@ -10,6 +11,11 @@ import pytest
 from custom_components.extended_openai_conversation_responses import conversation
 from custom_components.extended_openai_conversation_responses.conversation import (
     ExtendedOpenAIAgentEntity,
+)
+from custom_components.extended_openai_conversation_responses.debug import (
+    DebugOpenAIClientProxy,
+    get_debug_manager,
+    request_debug_trace,
 )
 from custom_components.extended_openai_conversation_responses.management_history_queries import (
     usage_requests_page,
@@ -42,39 +48,75 @@ async def test_disabled_archive_still_prunes_existing_storage(monkeypatch):
     assert entity._archive is None  # cleanup does not enable collection
 
 
-@pytest.mark.parametrize("failed", [False, True])
-async def test_embedding_requests_account_for_usage_and_failures(failed):
+@pytest.mark.parametrize("debugging", [False, True])
+@pytest.mark.parametrize("outcome", ["success", "transport", "malformed", "cancelled"])
+async def test_embedding_requests_account_for_usage_and_failures(debugging, outcome):
     usage = _manager(DetailStorage())
     await usage.async_initialize()
     create = AsyncMock(
         return_value=SimpleNamespace(
-            data=[SimpleNamespace(index=0, embedding=[1.0, 0.0])],
+            data=[
+                SimpleNamespace(index=int(outcome == "malformed"), embedding=[1.0, 0.0])
+            ],
             usage=SimpleNamespace(prompt_tokens=123, total_tokens=123),
         )
     )
-    if failed:
+    if outcome == "transport":
         create.side_effect = RuntimeError("provider unavailable")
+    elif outcome == "cancelled":
+        create.side_effect = asyncio.CancelledError("embedding request cancelled")
     entity = ExtendedOpenAIAgentEntity.__new__(ExtendedOpenAIAgentEntity)
-    entity.subentry = SimpleNamespace(data={})
-    entity.entry = SimpleNamespace(data={"api_provider": "openai"})
-    entity.entry.runtime_data = SimpleNamespace(
-        embeddings=SimpleNamespace(create=create)
+    entity.hass = SimpleNamespace(data={})
+    entity.subentry = SimpleNamespace(subentry_id="agent", data={})
+    entity.entry = SimpleNamespace(entry_id="entry", data={"api_provider": "openai"})
+    entity.entry.runtime_data = DebugOpenAIClientProxy(
+        SimpleNamespace(
+            responses=SimpleNamespace(),
+            chat=SimpleNamespace(completions=SimpleNamespace()),
+            embeddings=SimpleNamespace(create=create),
+        )
     )
     entity._usage = usage
-    async with usage.async_run():
-        if failed:
-            with pytest.raises(RuntimeError):
-                await entity._async_create_embeddings(["tea"], model="embedding-test")
-        else:
-            assert (
-                await entity._async_create_embeddings(["tea"], model="embedding-test")
-            ).vectors == [[1.0, 0.0]]
+    get_debug_manager(entity.hass, "entry", "agent").configure(enabled=debugging)
+    error = {
+        "transport": RuntimeError,
+        "malformed": ValueError,
+        "cancelled": asyncio.CancelledError,
+    }.get(outcome)
+
+    with request_debug_trace(entity, {"text": "tea"}, None) as trace:
+        async with usage.async_run():
+            if error is None:
+                result = await entity._async_create_embeddings(
+                    ["tea"], model="embedding-test"
+                )
+                assert result.vectors == [[1.0, 0.0]]
+            else:
+                with pytest.raises(error) as caught:
+                    await entity._async_create_embeddings(
+                        ["tea"], model="embedding-test"
+                    )
+                if outcome == "cancelled":
+                    assert caught.value is create.side_effect
+
+    create.assert_awaited_once_with(input=["tea"], model="embedding-test")
     assert usage.as_dict()["api_request_count"] == 1
     assert usage.latest_run.request_count == 1
-    assert usage.as_dict()["total_tokens"] == (0 if failed else 123)
-    assert usage.latest_run.total_tokens == (0 if failed else 123)
-    assert usage.requests[0].api_mode == "embeddings"
-    assert usage.requests[0].successful is not failed
+    assert usage.latest_run.successful
+    total_tokens = 123 if outcome in {"success", "malformed"} else 0
+    assert (
+        usage.as_dict()["total_tokens"] == usage.latest_run.total_tokens == total_tokens
+    )
+    (record,) = usage.requests
+    assert record.api_mode == record.request_stage == "embeddings"
+    assert record.successful == (error is None)
+    assert record.error_type == (error.__name__ if error is not None else None)
+    if debugging:
+        (captured,) = trace.provider_requests
+        assert captured.purpose == "memory_embedding"
+        assert captured.successful == record.successful
+        assert captured.error_type == record.error_type
+        assert captured.usage.get("total_tokens", 0) == total_tokens
 
 
 @pytest.mark.parametrize("restart", [False, True])

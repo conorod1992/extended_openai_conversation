@@ -13,7 +13,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import intent
 
 from .const import CONF_API_MODE, CONF_CHAT_MODEL, DEFAULT_API_MODE, DEFAULT_CHAT_MODEL
-from .debug import record_current_provider_failure
+from .debug import record_current_provider_failure, record_current_run_failure
 from .exceptions import EffectOutcomeUnknown, TokenLengthExceededError
 from .model_lifecycle import record_entity_retirement_failure
 from .operational_errors import log_handled_failure
@@ -60,6 +60,7 @@ def _conversation_error_result(
             f"configured_api_mode={options.get(CONF_API_MODE, DEFAULT_API_MODE)}"
         )
     usage = getattr(entity, "_usage", None)
+    record_current_run_failure(type(err).__name__)
     if usage is not None:
         usage.mark_current_run_failed(type(err).__name__)
 

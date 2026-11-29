@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import nullcontext, suppress
 from dataclasses import asdict, dataclass
+import time
 from typing import Any, Literal, cast
 
 from openai import OpenAIError
@@ -34,6 +37,8 @@ from .const import (
     DEFAULT_FUNCTION_GROUPS,
     DEFAULT_WEB_SEARCH,
 )
+from .context_usage_hardening import RequestTokenMeasurements, _capture_provider_usage
+from .debug import DebugProviderAttempt
 from .functions import get_function
 from .guest_mode import (
     async_get_guest_mode,
@@ -75,7 +80,7 @@ from .request import (
 )
 from .skill_availability import skill_loader_status
 from .skills import SkillManager
-from .usage import async_get_usage, extract_usage
+from .usage import async_get_usage
 
 
 @dataclass(slots=True)
@@ -457,6 +462,9 @@ async def async_test_agent(
     usage_manager = await async_get_usage(hass, entry.entry_id, subentry.subentry_id)
     probe_budget_exhausted = False
     probe_usage = None
+    request_started: float | None = None
+    request_error: BaseException | None = None
+    debug_attempt = DebugProviderAttempt(purpose="test_assistant")
     try:
         # Use the same reasoning default and validator as live requests without
         # imposing unrelated request settings on this minimal capability probe.
@@ -489,25 +497,9 @@ async def async_test_agent(
             }
             if tools:
                 response_kwargs.update(tools=tools, tool_choice="none")
-            response = await client.responses.create(**response_kwargs)
-            probe_usage = extract_usage(getattr(response, "usage", None))
-            probe_budget_exhausted = (
-                getattr(response, "error", None) is None
-                and getattr(response, "status", None) == "incomplete"
-                and getattr(
-                    getattr(response, "incomplete_details", None), "reason", None
-                )
-                == "max_output_tokens"
-            )
-            if not probe_budget_exhausted:
-                ensure_successful_responses_result(response)
-                content = responses_answer_text(getattr(response, "output", None) or ())
-                if not any(character.isalnum() for character in content):
-                    raise HomeAssistantError(
-                        "Responses probe did not receive a completed text reply"
-                    )
+            endpoint = client.responses
         else:
-            kwargs: dict[str, Any] = {
+            response_kwargs = {
                 "model": model,
                 "messages": [{"role": "user", "content": "Reply OK."}],
                 "stream": False,
@@ -526,7 +518,7 @@ async def async_test_agent(
                 **probe_reasoning,
             }
             if function_tools_required:
-                kwargs.update(
+                response_kwargs.update(
                     tools=[
                         {
                             "type": "function",
@@ -539,8 +531,30 @@ async def async_test_agent(
                     ],
                     tool_choice="none",
                 )
-            response = await client.chat.completions.create(**kwargs)
-            probe_usage = extract_usage(getattr(response, "usage", None))
+            endpoint = client.chat.completions
+
+        request_started = time.monotonic()
+        response = await debug_attempt.create(endpoint, **response_kwargs)
+        measurements = RequestTokenMeasurements()
+        _capture_provider_usage(measurements, getattr(response, "usage", None))
+        probe_usage = measurements.reported
+        if api_mode == API_MODE_RESPONSES:
+            probe_budget_exhausted = (
+                getattr(response, "error", None) is None
+                and getattr(response, "status", None) == "incomplete"
+                and getattr(
+                    getattr(response, "incomplete_details", None), "reason", None
+                )
+                == "max_output_tokens"
+            )
+            if not probe_budget_exhausted:
+                ensure_successful_responses_result(response)
+                content = responses_answer_text(getattr(response, "output", None) or ())
+                if not any(character.isalnum() for character in content):
+                    raise HomeAssistantError(
+                        "Responses probe did not receive a completed text reply"
+                    )
+        else:
             choices = getattr(response, "choices", None)
             if not choices or len(choices) != 1:
                 raise HomeAssistantError("Chat Completions probe expected one reply")
@@ -563,6 +577,7 @@ async def async_test_agent(
                         "Chat Completions probe did not receive a completed text reply"
                     )
     except OpenAIError as err:
+        request_error = err
         is_authentication_failure = (
             classify_config_provider_error(err) == "invalid_auth"
         )
@@ -571,13 +586,6 @@ async def async_test_agent(
             # Request it first so a secondary usage-storage failure cannot suppress reauth.
             request_reauthentication(hass, entry, err)
             authentication_rejected = True
-            await usage_manager.async_record_request(
-                successful=False,
-                usage=probe_usage,
-                provider=usage_provider,
-                model=usage_model,
-                api_mode=usage_api_mode,
-            )
             authentication = next(
                 check for check in checks if check.name == "Authentication"
             )
@@ -589,13 +597,6 @@ async def async_test_agent(
                     _check("Function calling", "Failed", "Probe was rejected")
                 )
         else:
-            await usage_manager.async_record_request(
-                successful=False,
-                usage=probe_usage,
-                provider=usage_provider,
-                model=usage_model,
-                api_mode=usage_api_mode,
-            )
             message = provider_user_message(err)
             checks.append(_check("Model access", "Failed", message))
             if function_tools_required:
@@ -605,27 +606,17 @@ async def async_test_agent(
             if web_search and web_search_compatible:
                 checks.append(_check("Web Search", "Failed", message))
     except Exception as err:
-        await usage_manager.async_record_request(
-            successful=False,
-            usage=probe_usage,
-            provider=usage_provider,
-            model=usage_model,
-            api_mode=usage_api_mode,
-        )
+        request_error = err
         checks.append(_check("Model access", "Failed", str(err)))
         if function_tools_required:
             checks.append(_check("Function calling", "Failed", "Probe was rejected"))
         if web_search and web_search_compatible:
             checks.append(_check("Web Search", "Failed", str(err)))
+    except BaseException as err:
+        request_error = err
+        raise
     else:
         clear_provider_authentication_rejection(hass, entry, authentication)
-        await usage_manager.async_record_request(
-            successful=True,
-            usage=probe_usage,
-            provider=usage_provider,
-            model=usage_model,
-            api_mode=usage_api_mode,
-        )
         checks.append(
             _check(
                 "Model access",
@@ -644,6 +635,29 @@ async def async_test_agent(
             )
         if web_search and web_search_compatible:
             checks.append(_check("Web Search", "Passed", "Hosted tool schema accepted"))
+    finally:
+        if request_started is not None:
+            duration_ms = int((time.monotonic() - request_started) * 1000)
+            debug_attempt.finish(request_error, usage=probe_usage)
+            # Let Usage settle the write while preserving a pending cancellation.
+            with (
+                suppress(Exception)
+                if isinstance(request_error, asyncio.CancelledError)
+                else nullcontext()
+            ):
+                await usage_manager.async_record_request(
+                    successful=request_error is None,
+                    usage=probe_usage,
+                    provider=usage_provider,
+                    model=usage_model,
+                    api_mode=usage_api_mode,
+                    duration_ms=duration_ms,
+                    request_stage="test_assistant",
+                    error_type=type(request_error).__name__
+                    if request_error is not None
+                    else None,
+                    affects_run_success=False,
+                )
 
     return AgentTestResult(
         _overall(checks), checks, authentication_rejected=authentication_rejected

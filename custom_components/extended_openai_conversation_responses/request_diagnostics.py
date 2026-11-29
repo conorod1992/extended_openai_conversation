@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import suppress
 from copy import deepcopy
 import time
 from typing import Any
@@ -27,6 +26,12 @@ def _debug_trace() -> Any | None:
     from .debug import current_debug_trace
 
     return current_debug_trace()
+
+
+def _capture(trace: Any):
+    from .debug import debug_capture
+
+    return debug_capture(trace)
 
 
 def _record_preparation(
@@ -75,11 +80,13 @@ def record_tool_execution(
     started: float,
     successful: bool,
     result: Any,
+    *,
+    result_characters: int | None = None,
 ) -> None:
     """Record a completed or interrupted tool attempt without affecting execution."""
     if trace is None:
         return
-    try:
+    with _capture(trace):
         spec = function_tool.get("spec", {}) if isinstance(function_tool, dict) else {}
         implementation = (
             function_tool.get("function", {}) if isinstance(function_tool, dict) else {}
@@ -96,6 +103,8 @@ def record_tool_execution(
         calls = trace.memory.setdefault(_INTERNAL_TOOL_CALLS, [])
         if len(calls) >= 256:
             return
+        if successful and result_characters is None:
+            result_characters = _result_characters(result)
         calls.append(
             {
                 "name": str(
@@ -108,15 +117,15 @@ def record_tool_execution(
                 "handler_returned": successful,
                 "outcome": outcome,
                 "successful": successful and outcome not in {"failed", "denied"},
-                "result_characters": (_result_characters(result) if successful else 0),
+                "result_characters": result_characters if successful else 0,
             }
         )
-    except Exception:
-        pass
 
 
-def record_provider_metrics(trace: Any, request: Any, api_surface: str) -> Any:
-    try:
+def record_provider_metrics(
+    trace: Any, request: Any, api_surface: str, provider_kwargs: dict[str, Any]
+) -> None:
+    with _capture(request):
         safe_kwargs = request.request.get("kwargs", {})
         input_value = safe_kwargs.get("input", safe_kwargs.get("messages"))
         tools = safe_kwargs.get("tools")
@@ -131,7 +140,23 @@ def record_provider_metrics(trace: Any, request: Any, api_surface: str) -> Any:
         )
         is_model = api_surface in _MODEL_API_SURFACES
         request.metrics["model_request"] = is_model
-        if is_model:
+        purpose = request.purpose
+        if is_model and purpose == "context_summary":
+            # The call site constructs exactly one user message. Measure its
+            # prepared text independently of capture redaction and size limits.
+            messages = provider_kwargs.get("input", provider_kwargs.get("messages"))
+            if isinstance(messages, list) and len(messages) == 1:
+                characters = len(messages[0]["content"])
+                request.metrics["prompt_sections"] = [
+                    {
+                        "key": "context_summary",
+                        "label": "Context summary prompt",
+                        "volatility": "dynamic",
+                        "characters": characters,
+                        "approx_tokens": approximate_tokens(characters),
+                    }
+                ]
+        elif is_model and purpose in {None, "conversation"}:
             request.metrics["prompt_sections"] = deepcopy(
                 trace.memory.get(_INTERNAL_PROMPT_METRICS, {}).get("sections", [])
             )
@@ -158,9 +183,6 @@ def record_provider_metrics(trace: Any, request: Any, api_surface: str) -> Any:
         request.metrics["model_request_index"] = (
             len(_model_requests(trace)) if is_model else None
         )
-    except Exception:
-        pass
-    return request
 
 
 def provider_diagnostics(request: Any, data: dict[str, Any]) -> dict[str, Any]:
@@ -169,7 +191,8 @@ def provider_diagnostics(request: Any, data: dict[str, Any]) -> dict[str, Any]:
         metrics["cache_usage"] = cache_usage_metrics(request.usage)
         data["metrics"] = metrics
     except Exception:
-        pass
+        request.capture_incomplete = True
+        data["capture_incomplete"] = True
     return data
 
 
@@ -236,6 +259,8 @@ def trace_diagnostics(trace: Any, data: dict[str, Any]) -> dict[str, Any]:
             ),
         }
     except Exception:
+        trace.capture_incomplete = True
+        data["capture_incomplete"] = True
         data["payload_latency_diagnostics"] = {
             "diagnostics_error": "payload_diagnostics_failed"
         }
@@ -272,14 +297,15 @@ def summary_diagnostics(trace: Any, data: dict[str, Any]) -> dict[str, Any]:
         slowest = _slowest_phases(trace.phases_ms, limit=1)
         data["slowest_phase"] = slowest[0] if slowest else None
     except Exception:
-        pass
+        trace.capture_incomplete = True
+        data["capture_incomplete"] = True
     return data
 
 
 def record_prompt_render(effective: Any, started: float) -> None:
     trace = _debug_trace()
     if trace is not None:
-        with suppress(Exception):
+        with _capture(trace):
             trace.memory[_INTERNAL_PROMPT_METRICS] = prompt_metrics(effective)
             _record_preparation(
                 trace, "prompt_render_core", int((time.monotonic() - started) * 1000)
@@ -289,7 +315,7 @@ def record_prompt_render(effective: Any, started: float) -> None:
 def record_exposed_entities(result: Any, started: float) -> None:
     trace = _debug_trace()
     if trace is not None:
-        with suppress(Exception):
+        with _capture(trace):
             _record_preparation(
                 trace,
                 "exposed_entity_context",
@@ -301,7 +327,7 @@ def record_exposed_entities(result: Any, started: float) -> None:
 def record_tool_assembly(agent: Any, result: Any, started: float) -> None:
     trace = _debug_trace()
     if trace is not None:
-        with suppress(Exception):
+        with _capture(trace):
             _record_preparation(
                 trace,
                 "function_tool_assembly",

@@ -1,8 +1,9 @@
 """Tests for the safe Test agent action."""
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import httpx
 from openai import AsyncOpenAI, AuthenticationError, OpenAIError
@@ -26,7 +27,15 @@ from custom_components.extended_openai_conversation_responses.const import (
     MEMORY_MODE_MANUAL,
     MEMORY_MODE_OFF,
 )
-from custom_components.extended_openai_conversation_responses.usage import RequestUsage
+from custom_components.extended_openai_conversation_responses.debug import (
+    DebugOpenAIClientProxy,
+    get_debug_manager,
+    request_debug_trace,
+)
+from custom_components.extended_openai_conversation_responses.usage import (
+    RequestUsage,
+    extract_usage,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -95,8 +104,17 @@ def _usage_attribution(
     provider: str = DEFAULT_API_PROVIDER,
     model: str = "gpt-4.1-mini",
     api_mode: str = API_MODE_CHAT_COMPLETIONS,
-) -> dict[str, str]:
-    return {"provider": provider, "model": model, "api_mode": api_mode}
+    error_type: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "provider": provider,
+        "model": model,
+        "api_mode": api_mode,
+        "request_stage": "test_assistant",
+        "duration_ms": ANY,
+        "error_type": error_type,
+        "affects_run_success": False,
+    }
 
 
 async def test_invalid_saved_tier_does_not_skip_the_connectivity_probe():
@@ -210,10 +228,55 @@ async def test_successful_agent_test() -> None:
     client.chat.completions.create.assert_awaited_once()
     usage.async_record_request.assert_awaited_once_with(
         successful=True,
-        usage=agent_test.extract_usage(
-            client.chat.completions.create.return_value.usage
-        ),
+        usage=extract_usage(client.chat.completions.create.return_value.usage),
         **_usage_attribution(),
+    )
+
+
+async def test_probe_preparation_failure_does_not_count_as_provider_request(
+    monkeypatch,
+):
+    hass, entry, subentry, client, usage = _objects()
+    monkeypatch.setattr(agent_test, "async_get_usage", AsyncMock(return_value=usage))
+    monkeypatch.setattr(
+        agent_test,
+        "auxiliary_output_token_limit",
+        MagicMock(side_effect=ValueError("Probe settings are invalid")),
+    )
+
+    result = await async_test_agent(hass, entry, subentry)
+
+    assert (
+        _coverage_checks(result)["Model access"].message == "Probe settings are invalid"
+    )
+    client.chat.completions.create.assert_not_awaited()
+    usage.async_record_request.assert_not_awaited()
+
+
+@pytest.mark.parametrize("usage_failure", [False, True])
+async def test_cancelled_probe_accounts_once_and_propagates_cancellation(
+    monkeypatch, usage_failure
+):
+    hass, entry, subentry, client, usage = _objects()
+    cancellation = asyncio.CancelledError("probe was cancelled")
+    client.chat.completions.create.side_effect = cancellation
+    if usage_failure:
+        usage.async_record_request.side_effect = OSError("Usage unavailable")
+    monkeypatch.setattr(agent_test, "async_get_usage", AsyncMock(return_value=usage))
+    clock = iter((10.0, 10.125))
+    monkeypatch.setattr(
+        agent_test, "time", SimpleNamespace(monotonic=lambda: next(clock))
+    )
+
+    with pytest.raises(asyncio.CancelledError) as caught:
+        await async_test_agent(hass, entry, subentry)
+
+    assert caught.value is cancellation
+    client.chat.completions.create.assert_awaited_once()
+    usage.async_record_request.assert_awaited_once_with(
+        successful=False,
+        usage=None,
+        **(_usage_attribution(error_type="CancelledError") | {"duration_ms": 125}),
     )
 
 
@@ -252,8 +315,10 @@ async def test_chat_probe_requires_a_completed_text_reply(
     assert model_check.status == expected_status
     usage.async_record_request.assert_awaited_once_with(
         successful=expected_status == "Warning",
-        usage=agent_test.extract_usage(response.usage),
-        **_usage_attribution(),
+        usage=extract_usage(response.usage),
+        **_usage_attribution(
+            error_type="HomeAssistantError" if expected_status == "Failed" else None
+        ),
     )
 
 
@@ -308,8 +373,15 @@ async def test_responses_probe_requires_a_completed_final_answer(case, expected_
     assert model_check.status == expected_status
     usage.async_record_request.assert_awaited_once_with(
         successful=expected_status != "Failed",
-        usage=agent_test.extract_usage(response.usage),
-        **_usage_attribution(api_mode=API_MODE_RESPONSES),
+        usage=extract_usage(response.usage),
+        **_usage_attribution(
+            api_mode=API_MODE_RESPONSES,
+            error_type="ProviderStreamError"
+            if case == "content_filter"
+            else "HomeAssistantError"
+            if expected_status == "Failed"
+            else None,
+        ),
     )
 
 
@@ -574,11 +646,16 @@ async def test_responses_failed_status_is_reported() -> None:
     usage.async_record_request.assert_awaited_once_with(
         successful=False,
         usage=RequestUsage(input_tokens=7, output_tokens=2, total_tokens=9),
-        **_usage_attribution(model="gpt-5.6", api_mode=API_MODE_RESPONSES),
+        **_usage_attribution(
+            model="gpt-5.6",
+            api_mode=API_MODE_RESPONSES,
+            error_type="ProviderStreamError",
+        ),
     )
 
 
-async def test_responses_incomplete_status_is_reported() -> None:
+@pytest.mark.parametrize("debugging", [False, True])
+async def test_responses_incomplete_status_is_reported(debugging) -> None:
     hass, entry, subentry, client, usage = _objects(
         {CONF_API_MODE: API_MODE_RESPONSES, CONF_CHAT_MODEL: "gpt-5.6"}
     )
@@ -589,10 +666,17 @@ async def test_responses_incomplete_status_is_reported() -> None:
                 status="incomplete",
                 error=None,
                 incomplete_details=SimpleNamespace(reason="max_output_tokens"),
-                usage=None,
+                usage=SimpleNamespace(input_tokens=7, output_tokens=2, total_tokens=9),
             )
         )
     )
+    hass.data = {}
+    client.embeddings = SimpleNamespace()
+    entry.runtime_data = DebugOpenAIClientProxy(client)
+    get_debug_manager(hass, entry.entry_id, subentry.subentry_id).configure(
+        enabled=debugging
+    )
+    owner = SimpleNamespace(hass=hass, entry=entry, subentry=subentry)
     with (
         patch(
             "custom_components.extended_openai_conversation_responses.agent_test.get_exposed_entities",
@@ -602,6 +686,7 @@ async def test_responses_incomplete_status_is_reported() -> None:
             "custom_components.extended_openai_conversation_responses.agent_test.async_get_usage",
             AsyncMock(return_value=usage),
         ),
+        request_debug_trace(owner, {"text": "Probe"}, None) as trace,
     ):
         result = await async_test_agent(hass, entry, subentry)
     model = next(check for check in result.checks if check.name == "Model access")
@@ -614,9 +699,15 @@ async def test_responses_incomplete_status_is_reported() -> None:
     client.responses.create.assert_awaited_once()
     usage.async_record_request.assert_awaited_once_with(
         successful=True,
-        usage=agent_test.extract_usage(None),
+        usage=RequestUsage(input_tokens=7, output_tokens=2, total_tokens=9),
         **_usage_attribution(model="gpt-5.6", api_mode=API_MODE_RESPONSES),
     )
+    if debugging:
+        (request,) = trace.provider_requests
+        assert request.purpose == "test_assistant"
+        assert request.successful
+        assert request.error_type is None
+        assert request.usage["total_tokens"] == 9
 
 
 class _CoverageUsage:
@@ -889,6 +980,7 @@ async def test_agent_test_authentication_failure_requests_reauth_first(
             **_usage_attribution(
                 model=agent_test.DEFAULT_CHAT_MODEL,
                 api_mode=agent_test.API_MODE_RESPONSES,
+                error_type="OpenAIError",
             ),
         }
     ]
@@ -924,6 +1016,7 @@ async def test_agent_test_non_auth_provider_error_and_web_search_failure(
             **_usage_attribution(
                 model=agent_test.DEFAULT_CHAT_MODEL,
                 api_mode=agent_test.API_MODE_RESPONSES,
+                error_type="OpenAIError",
             ),
         }
     ]
@@ -953,6 +1046,7 @@ async def test_agent_test_unexpected_probe_error_is_reported(
             **_usage_attribution(
                 model=agent_test.DEFAULT_CHAT_MODEL,
                 api_mode=agent_test.API_MODE_RESPONSES,
+                error_type="RuntimeError",
             ),
         }
     ]
@@ -965,8 +1059,7 @@ async def test_agent_test_successful_responses_probe_records_usage_and_web_searc
     usage = _coverage_patch_common(monkeypatch)
     monkeypatch.setattr(agent_test, "is_native_openai_connection", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(agent_test, "ensure_successful_responses_result", lambda response: None)
-    monkeypatch.setattr(agent_test, "extract_usage", lambda raw: {"input_tokens": 3} if raw == "usage" else {})
-    create = _CoverageCreate(result=_responses_reply("usage"))
+    create = _CoverageCreate(result=_responses_reply({"input_tokens": 3}))
     client = SimpleNamespace(responses=SimpleNamespace(create=create.create))
 
     result = await agent_test.async_test_agent(
@@ -984,7 +1077,7 @@ async def test_agent_test_successful_responses_probe_records_usage_and_web_searc
     assert usage.calls == [
         {
             "successful": True,
-            "usage": {"input_tokens": 3},
+            "usage": RequestUsage(input_tokens=3, total_tokens=3),
             **_usage_attribution(
                 model=agent_test.DEFAULT_CHAT_MODEL,
                 api_mode=agent_test.API_MODE_RESPONSES,
@@ -1003,7 +1096,6 @@ async def test_agent_test_usage_attribution_uses_configured_provider_model_and_m
         "get_api_mode",
         lambda *_args: agent_test.API_MODE_CHAT_COMPLETIONS,
     )
-    monkeypatch.setattr(agent_test, "extract_usage", lambda _raw: {})
     create = _CoverageCreate(result=_chat_reply())
     client = SimpleNamespace(
         chat=SimpleNamespace(completions=SimpleNamespace(create=create.create))
@@ -1026,10 +1118,12 @@ async def test_agent_test_usage_attribution_uses_configured_provider_model_and_m
     assert usage.calls == [
         {
             "successful": True,
-            "usage": {},
-            "provider": "azure",
-            "model": "diagnostic-model",
-            "api_mode": agent_test.API_MODE_CHAT_COMPLETIONS,
+            "usage": RequestUsage(),
+            **_usage_attribution(
+                provider="azure",
+                model="diagnostic-model",
+                api_mode=API_MODE_CHAT_COMPLETIONS,
+            ),
         }
     ]
 
@@ -1040,7 +1134,6 @@ async def test_agent_test_chat_completions_probe_uses_wrapped_function_schema(
 ) -> None:
     _coverage_patch_common(monkeypatch)
     monkeypatch.setattr(agent_test, "get_api_mode", lambda *_args: agent_test.API_MODE_CHAT_COMPLETIONS)
-    monkeypatch.setattr(agent_test, "extract_usage", lambda _raw: {})
     create = _CoverageCreate(result=_chat_reply())
     client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create.create)))
 
@@ -1184,7 +1277,6 @@ async def _residual_run_agent(
     monkeypatch.setattr(
         agent_test, "ensure_successful_responses_result", lambda _response: None
     )
-    monkeypatch.setattr(agent_test, "extract_usage", lambda _usage: {})
 
     if memory_is_enabled:
 
@@ -1266,6 +1358,7 @@ async def test_unexpected_probe_error_marks_compatible_web_search_failed(
             **_usage_attribution(
                 model="gpt-5.6",
                 api_mode=agent_test.API_MODE_RESPONSES,
+                error_type="RuntimeError",
             ),
         }
     ]
@@ -1353,7 +1446,6 @@ async def test_provider_probe_accepts_a_non_strict_compatible_endpoint(monkeypat
     _coverage_patch_common(monkeypatch)
     monkeypatch.setattr(agent_test, "is_native_openai_connection", lambda *_a, **_kw: False)
     monkeypatch.setattr(agent_test, "get_api_mode", lambda *_: API_MODE_CHAT_COMPLETIONS)
-    monkeypatch.setattr(agent_test, "extract_usage", lambda _raw: {})
     create = _CoverageCreate(result=_chat_reply())
     client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create.create)))
     entry = _coverage_entry(client)

@@ -20,7 +20,7 @@ from uuid import uuid4
 
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import CoreState, HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError, UnsupportedStorageVersionError
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import get_internal_store_manager
 from homeassistant.util import dt as dt_util
@@ -47,6 +47,7 @@ from .persistence_hardening import (
 from .storage_namespaces import USAGE_PREFIX as STORAGE_KEY_PREFIX
 from .strict_json import has_surrogate
 from .strict_store import (
+    STORE_ENVELOPE_ERRORS,
     PropagatingWriteStore,
     RecoveryGuardedStore,
     _async_settle_store_io,
@@ -99,14 +100,41 @@ def _settle_accounting[**P](
 class _UsageStore(PropagatingWriteStore):
     """Surface explicit save failures while keeping delayed telemetry best effort."""
 
+    _null_payload_label = "Usage"
+    _envelope_unavailable = False
     _checkpoint_deadline: float | None = None
     checkpoint_failed = False
+
+    @property
+    def rejected_payload(self) -> bool:
+        return (
+            self.corruption_unavailable
+            or self._null_payload_unavailable
+            or self._envelope_unavailable
+        )
+
+    async def _async_load_data(self) -> Any:
+        try:
+            result = await super()._async_load_data()
+        except STORE_ENVELOPE_ERRORS as err:
+            self._envelope_unavailable = True
+            raise StorageRepairRequired("Usage") from err
+        self._envelope_unavailable = False
+        return result
+
+    async def _async_save_owned(self, data: dict[str, Any]) -> None:
+        if self._envelope_unavailable:
+            raise StorageRepairRequired("Usage")
+        await super()._async_save_owned(data)
 
     @callback
     def async_delay_save(
         self, data_func: Callable[[], dict[str, Any]], delay: float = 0
     ) -> None:
         """Replace pending data while holding its original checkpoint deadline."""
+        if self.rejected_payload:
+            # Canonical daily aggregates can continue after a mirror rejection.
+            return
         now = self.hass.loop.time()
         if self._checkpoint_deadline is None:
             self._checkpoint_deadline = now + delay
@@ -505,12 +533,10 @@ class UsageManager:
                 try:
                     mirror = await self._storage.async_load()
                 except (
+                    *STORE_ENVELOPE_ERRORS,
                     HomeAssistantError,
-                    KeyError,
-                    NotImplementedError,
                     OSError,
                     StorageRepairRequired,
-                    TypeError,
                 ) as error:
                     log_handled_failure(
                         _LOGGER,
@@ -529,11 +555,9 @@ class UsageManager:
                 try:
                     loaded_details = await self._detail_storage.async_load()
                 except (
-                    KeyError,
+                    *STORE_ENVELOPE_ERRORS,
                     OSError,
                     StorageRepairRequired,
-                    TypeError,
-                    UnsupportedStorageVersionError,
                 ):
                     load_failed = True
                 except HomeAssistantError as error:
@@ -710,7 +734,6 @@ class UsageManager:
         return self._primary_request_models.get(run.run_id) if run is not None else None
 
     def mark_current_run_failed(self, error_type: str) -> None:
-        record_current_run_failure(error_type)
         if run := self._current_run.get():
             run.successful = False
             run.error_type = error_type[:128]
@@ -2146,10 +2169,7 @@ async def async_verify_rejected_usage_stores(
             manager._daily_storage,
             manager._detail_storage,
         ):
-            if (
-                isinstance(store, PropagatingWriteStore)
-                and store.corruption_unavailable
-            ):
+            if isinstance(store, _UsageStore) and store.rejected_payload:
                 await store.async_load()
 
 

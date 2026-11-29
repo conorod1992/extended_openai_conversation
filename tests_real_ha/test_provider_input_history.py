@@ -15,6 +15,10 @@ from custom_components.extended_openai_conversation_responses.conversation_id_ow
     claim_conversation_id,
     register_conversation_id_cleanup,
 )
+from custom_components.extended_openai_conversation_responses.debug import (
+    DebugOpenAIClientProxy,
+    get_debug_manager,
+)
 from custom_components.extended_openai_conversation_responses.entity import (
     _convert_content_to_responses_param,
 )
@@ -58,7 +62,7 @@ def _owned_chat_session(hass, agent):
 
 
 @asynccontextmanager
-async def _transport(entry, replies):
+async def _transport(entry, replies, *, capture_debug=False):
     """Use the SDK's supported HTTP transport injection, without replacing methods."""
     wire = StrictProvider(replies)
     original = entry.runtime_data
@@ -67,7 +71,7 @@ async def _transport(entry, replies):
         max_retries=0,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(wire.send)),
     ) as client:
-        entry.runtime_data = client
+        entry.runtime_data = DebugOpenAIClientProxy(client) if capture_debug else client
         try:
             yield wire
         finally:
@@ -692,6 +696,8 @@ async def test_foreground_preflight_summary_belongs_to_current_usage_run(hass, m
         memory_mode="off",
         temporary_memory="off",
     )
+    debug_manager = get_debug_manager(hass, agent.entry.entry_id, agent.subentry.subentry_id)
+    debug_manager.configure(enabled=True)
     with _owned_chat_session(hass, agent) as session:
         cid = session.conversation_id
         with conversation.async_get_chat_log(hass, session) as log:
@@ -767,11 +773,12 @@ async def test_foreground_preflight_summary_belongs_to_current_usage_run(hass, m
         main = _chat_sse_text("Answer").replace(
             b"data: [DONE]", f"data: {json.dumps(usage)}\n\ndata: [DONE]".encode()
         )
-    async with _transport(agent.entry, [(200, summary), main]) as wire:
+    async with _transport(agent.entry, [(200, summary), main], capture_debug=True) as wire:
         result = await _say(hass, agent, "Current question", cid)
         assert _speech(result) == "Answer"
         wire.assert_complete(2)
         assert "A compact summary" in json.dumps(wire.requests[1]["body"])
+        prompt = wire.requests[0]["body"]["input" if mode == "responses" else "messages"][0]["content"]
     requests = agent._usage.requests
     assert [r.request_stage for r in requests] == ["context_summary", "initial"]
     run = agent._usage.runs[-1]
@@ -779,6 +786,17 @@ async def test_foreground_preflight_summary_belongs_to_current_usage_run(hass, m
     assert (run.request_count, run.successful_request_count) == (2, 2)
     assert (run.input_tokens, run.output_tokens, run.total_tokens) == (112, 10, 122)
     assert agent._usage.totals.total_tokens == 122
+    [debug_summary] = debug_manager.summaries()
+    assert debug_summary["usage_run_id"] == run.run_id
+    assert debug_summary["total_tokens"] == run.total_tokens
+    summary_capture, main_capture = debug_manager.get(debug_summary["debug_id"])["provider_requests"]
+    assert (summary_capture["purpose"], main_capture["purpose"]) == (
+        "context_summary", "conversation",
+    )
+    [section] = summary_capture["metrics"]["prompt_sections"]
+    assert section["key"] == "context_summary"
+    assert section["characters"] == len(prompt)
+    assert main_capture["metrics"]["prompt_sections"]
 
 
 @pytest.mark.parametrize(

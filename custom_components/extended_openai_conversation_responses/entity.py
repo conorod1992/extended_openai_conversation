@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections.abc import AsyncGenerator, Callable, Iterable, Mapping, Sequence
-from contextlib import AsyncExitStack, aclosing, suppress
+from contextlib import AsyncExitStack, aclosing, nullcontext, suppress
 from copy import deepcopy
 from dataclasses import replace
 from hashlib import sha256
@@ -84,6 +84,7 @@ from .context_summary_performance import (
 from .context_usage_hardening import (
     ContextInputMeasurement,
     RequestTokenMeasurements,
+    _capture_provider_usage,
     _trace_provider_usage,
     async_prepared_input_revision,
     async_recover_trailing_usage,
@@ -184,7 +185,7 @@ from .tool_exchange import (
     retained_tool_calls_since,
     validate_retained_tool_calls,
 )
-from .usage import RequestUsage, UsageManager, extract_usage
+from .usage import UsageManager, extract_usage
 
 if TYPE_CHECKING:
     from . import ExtendedOpenAIConfigEntry
@@ -1061,6 +1062,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         ]
         | None = None,
         before_provider_request: Callable[[], None] | None = None,
+        request_purpose: str = "conversation",
     ) -> bool | None:
         """Generate an answer for the chat log with streaming support."""
         from .provider_credentials import require_provider_restore_complete
@@ -1579,7 +1581,6 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 request_usage = RequestTokenMeasurements(
                     context_estimate=round_estimate
                 )
-                request_started = time.monotonic()
                 request_history_length = len(chat_log.content)
                 request_input_revision = await async_prepared_input_revision(messages)
                 existing_content = tuple(chat_log.content)
@@ -1588,10 +1589,11 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 provider_stream: AsyncStream[Any] | None = None
                 transformed_stream: AsyncGenerator[Any] | None = None
                 streaming = api_kwargs.get("stream", True)
-                debug_attempt = DebugProviderAttempt()
+                debug_attempt = DebugProviderAttempt(purpose=request_purpose)
                 missing_answer: HomeAssistantError | None = None
                 if before_provider_request is not None:
                     before_provider_request()
+                request_started = time.monotonic()
                 try:
                     if api_mode == API_MODE_RESPONSES:
                         response = await debug_attempt.create(
@@ -1697,7 +1699,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                 self.hass, chat_log
                             )
                 except BaseException as err:
-                    debug_attempt.finish(err)
+                    duration_ms = int((time.monotonic() - request_started) * 1000)
+                    debug_attempt.finish(err, usage=request_usage.reported)
                     stage = "initial" if n_requests == 0 else "after_tool"
                     current_run = getattr(usage_manager, "current_run", None)
                     usage_run = current_run() if callable(current_run) else None
@@ -1717,9 +1720,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             provider=provider,
                             model=model,
                             api_mode=api_mode,
-                            duration_ms=int(
-                                (time.monotonic() - request_started) * 1000
-                            ),
+                            duration_ms=duration_ms,
                             request_stage=stage,
                             error_type=type(err).__name__,
                             web_search_used=request_usage.web_search_used,
@@ -1765,7 +1766,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         )
                     raise
                 else:
-                    debug_attempt.finish(missing_answer)
+                    duration_ms = int((time.monotonic() - request_started) * 1000)
+                    debug_attempt.finish(missing_answer, usage=request_usage.reported)
                     clear_provider_authentication_rejection(
                         self.hass, self.entry, client_auth or authentication
                     )
@@ -1777,9 +1779,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                 provider=provider,
                                 model=model,
                                 api_mode=api_mode,
-                                duration_ms=int(
-                                    (time.monotonic() - request_started) * 1000
-                                ),
+                                duration_ms=duration_ms,
                                 request_stage=(
                                     "initial" if n_requests == 0 else "after_tool"
                                 ),
@@ -3299,10 +3299,11 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
     ) -> tuple[str | None, bool]:
         """Account each bounded auxiliary request, including an exhausted attempt."""
         binding = provider_binding or self._capture_summary_provider(model, options)
-        request_usage = RequestUsage()
-        request_started = time.monotonic()
+        measurements = RequestTokenMeasurements()
+        request_started: float | None = None
+        request_error: BaseException | None = None
         exhausted = False
-        debug_attempt = DebugProviderAttempt()
+        debug_attempt = DebugProviderAttempt(purpose="context_summary")
         try:
             settings = context_summary_request_settings(
                 model, api_mode, options, {}, model_capabilities=binding.capabilities
@@ -3320,85 +3321,83 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     return None, False
                 settings = expanded
             if api_mode == API_MODE_RESPONSES:
-                response = await debug_attempt.create(
-                    binding.client.responses,
-                    model=model,
-                    input=[{"role": "user", "content": prompt}],
+                endpoint = binding.client.responses
+                kwargs: dict[str, Any] = {
+                    "model": model,
+                    "input": [{"role": "user", "content": prompt}],
                     **settings,
-                    store=False,
+                    "store": False,
+                }
+            else:
+                endpoint = binding.client.chat.completions
+                kwargs = {
+                    "model": model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "stream": False,
+                    **settings,
+                }
+
+            request_started = time.monotonic()
+            response = await debug_attempt.create(endpoint, **kwargs)
+            _capture_provider_usage(measurements, getattr(response, "usage", None))
+            if api_mode == API_MODE_RESPONSES:
+                exhausted = (
+                    getattr(response, "error", None) is None
+                    and getattr(response, "status", None) == "incomplete"
+                    and responses_incomplete_reason(response) == "max_output_tokens"
                 )
+                ensure_successful_responses_result(response)
                 output = getattr(response, "output", None)
                 text = (
                     responses_answer_text(output)
                     if output is not None
                     else getattr(response, "output_text", None)
                 )
-                exhausted = (
-                    getattr(response, "status", None) == "incomplete"
-                    and responses_incomplete_reason(response) == "max_output_tokens"
-                )
             else:
-                kwargs: dict[str, Any] = {
-                    "model": model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "stream": False,
-                    **settings,
-                }
-                response = await debug_attempt.create(
-                    binding.client.chat.completions, **kwargs
-                )
-                choices = getattr(response, "choices", [])
-                text = (
-                    getattr(getattr(choices[0], "message", None), "content", None)
-                    if choices
-                    else None
-                )
-                exhausted = (
-                    bool(choices)
-                    and getattr(choices[0], "finish_reason", None) == "length"
-                )
-            request_usage = extract_usage(getattr(response, "usage", None))
-            if api_mode == API_MODE_RESPONSES:
-                ensure_successful_responses_result(response)
-            elif not choices or getattr(choices[0], "finish_reason", None) != "stop":
-                raise ProviderStreamError(
-                    "Context summary did not complete normally",
-                    error_type="summary_finish_reason",
-                )
-            if not isinstance(text, str) or not text.strip():
+                choices = getattr(response, "choices", None)
+                choice = choices[0] if choices else None
+                finish_reason = getattr(choice, "finish_reason", None)
+                exhausted = finish_reason == "length"
+                if finish_reason != "stop":
+                    raise ProviderStreamError(
+                        "Context summary did not complete normally",
+                        error_type="summary_finish_reason",
+                    )
+                text = getattr(getattr(choice, "message", None), "content", None)
+            if not isinstance(text, str) or not (text := text.strip()):
                 raise ProviderStreamError(
                     "Context summary completed without usable text",
                     error_type="missing_assistant_output",
                 )
         except BaseException as err:
-            debug_attempt.finish(err)
-            if binding.usage is not None:
-                await binding.usage.async_record_request(
-                    successful=False,
-                    usage=request_usage,
-                    provider=binding.provider,
-                    model=model,
-                    api_mode=api_mode,
-                    duration_ms=int((time.monotonic() - request_started) * 1000),
-                    request_stage="context_summary",
-                    error_type=type(err).__name__,
-                )
+            request_error = err
+            if not isinstance(err, Exception):
+                raise
             log_handled_failure(
                 _LOGGER, "Unable to summarize older conversation context", err
             )
-            if isinstance(err, asyncio.CancelledError):
-                raise
             return None, exhausted
-
-        debug_attempt.finish()
-        if binding.usage is not None:
-            await binding.usage.async_record_request(
-                successful=True,
-                usage=request_usage,
-                provider=binding.provider,
-                model=model,
-                api_mode=api_mode,
-                duration_ms=int((time.monotonic() - request_started) * 1000),
-                request_stage="context_summary",
-            )
-        return text.strip(), False
+        else:
+            return text, False
+        finally:
+            if request_started is not None:
+                duration_ms = int((time.monotonic() - request_started) * 1000)
+                debug_attempt.finish(request_error, usage=measurements.reported)
+                if binding.usage is not None:
+                    with (
+                        suppress(Exception)
+                        if isinstance(request_error, asyncio.CancelledError)
+                        else nullcontext()
+                    ):
+                        await binding.usage.async_record_request(
+                            successful=request_error is None,
+                            usage=measurements.reported,
+                            provider=binding.provider,
+                            model=model,
+                            api_mode=api_mode,
+                            duration_ms=duration_ms,
+                            request_stage="context_summary",
+                            error_type=type(request_error).__name__
+                            if request_error is not None
+                            else None,
+                        )
