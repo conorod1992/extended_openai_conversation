@@ -19,6 +19,7 @@ from homeassistant.exceptions import HomeAssistantError
 from tests_real_ha.test_management_backend_acceptance import (
     CLIENT_ID,
     _admin_client,
+    _conversation_subentry,
     _entry,
     _management_response,
     _setup_entry,
@@ -121,6 +122,20 @@ async def test_overview_and_catalog_public_projections_at_real_websocket(
     hass: HomeAssistant, hass_ws_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     entry = _entry("Public assistant status")
+    entry.add_to_hass(hass)
+    subentry = _conversation_subentry(entry)
+    voice_owner = "synthetic-voice-owner"
+    voice_mappings = {"synthetic-voice-device": f"user:{voice_owner}"}
+    hass.config_entries.async_update_subentry(
+        entry,
+        subentry,
+        data={
+            **subentry.data,
+            "archive_retention_days": 30,
+            "voice_default_user_id": voice_owner,
+            "voice_device_mappings": voice_mappings,
+        },
+    )
     await _setup_entry(hass, entry)
     admin = await _admin_client(hass, hass_ws_client)
     restricted = MockUser(id="management-public-projection-user", is_owner=False)
@@ -154,6 +169,22 @@ async def test_overview_and_catalog_public_projections_at_real_websocket(
 
     monkeypatch.setattr(overview, "_agent_snapshot", snapshot_with_future_fields)
 
+    settings_by_role = {}
+    for client, is_admin in ((admin, True), (user, False)):
+        reply = await _management_response(
+            client, entry=entry, section="conversations", action="settings"
+        )
+        assert reply["success"], reply
+        settings = settings_by_role[is_admin] = reply["result"]
+        assert settings["archive_retention_days"] == 30
+        if is_admin:
+            assert settings["voice_default_user_id"] == voice_owner
+            assert settings["voice_device_mappings"] == voice_mappings
+        else:
+            assert "voice_default_user_id" not in settings
+            assert "voice_device_mappings" not in settings
+            assert voice_owner not in json.dumps(settings)
+
     for action, payload in (
         ("agents", {}),
         ("primary", {}),
@@ -181,8 +212,7 @@ async def test_overview_and_catalog_public_projections_at_real_websocket(
                 assert facts["function_tools"]["invalid_count"] == 1
                 assert ("invalid_names" in facts["function_tools"]) is is_admin
             if action in {"primary", "summary"}:
-                assert "archive_retention_days" in result["conversations"]
-                assert ("voice_device_mappings" in result["conversations"]) is is_admin
+                assert result["conversations"] == settings_by_role[is_admin]
 
     monkeypatch.setattr(
         overview, "async_get_memory", AsyncMock(side_effect=HomeAssistantError(marker))

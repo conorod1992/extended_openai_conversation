@@ -116,6 +116,37 @@ def test_essential_metadata_survives_detail_exhaustion(monkeypatch):
     assert manager.get(trace.debug_id)["result"] == {"speech": "Done"}
 
 
+@pytest.mark.parametrize("oversized", [False, True])
+def test_continuity_scope_uses_its_own_capture_limit(oversized):
+    manager = debug.DebugManager()
+    trace = _begin(manager)
+    trace._budget.remaining = 0
+    scope = {"kind": "personal"}
+    if oversized:
+        scope["details"] = "x" * debug._MAX_CONTEXT_BYTES
+    resolution = SimpleNamespace(
+        conversation_id="resolved", key="continuity", resumed=True, history=[]
+    )
+    with debug._ACTIVE_DEBUG_TRACE.set(trace):
+        debug.record_continuity_resolution(
+            resolution, time.monotonic(), "device", scope, None, None, 30, None
+        )
+    manager.finish(trace, successful=True)
+
+    recorded = manager.get(trace.debug_id)
+    assert recorded["continuity"]["scope"]["kind"] == "personal"
+    assert (recorded["continuity"]["scope"] == scope) is (not oversized)
+    assert recorded["continuity"]["resolved_conversation_id"] == "resolved"
+    assert recorded["capture_fields"]["continuity.scope"] == {
+        "captured": True,
+        "truncated": oversized,
+        "redacted": False,
+    }
+    [summary] = debug_run_summaries(manager)
+    assert recorded["capture_incomplete"] is summary["capture_incomplete"] is oversized
+    assert recorded["successful"] is summary["successful"] is True
+
+
 def test_capture_and_hash_share_credential_policy_and_keep_schema():
     manager = debug.DebugManager()
     trace = _begin(manager, credential="known-provider-key")

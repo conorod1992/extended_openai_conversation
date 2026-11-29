@@ -192,7 +192,11 @@ from .management_permissions import (
     async_quiet_hours_command,
     require_management_permission,
 )
-from .management_projections import overview_projection, settings_snapshot
+from .management_projections import (
+    conversation_settings_projection,
+    overview_projection,
+    settings_snapshot,
+)
 from .management_request_preview import (
     async_preview_effective_request as _async_preview_effective_request,
     entry_and_agent,
@@ -2888,7 +2892,9 @@ async def async_conversations_command(request: _ManagementRequest) -> dict[str, 
             confirm=message.get("confirm") is True,
         )
     if action == "settings":
-        return settings_snapshot(subentry.data)
+        return conversation_settings_projection(
+            settings_snapshot(subentry.data), is_admin=is_admin
+        )
 
     return _unknown_management_action(request)
 

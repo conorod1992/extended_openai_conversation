@@ -38,6 +38,8 @@ The response retains `response`, `conversation_id`, and local-handling metadata.
 
 A successful update retries setup for an enabled entry whose previous setup failed. Successfully validating an unchanged key also retries setup, allowing recovery after provider-side access is repaired. Disabled entries remain disabled; a changed, loaded entry uses its normal update-listener reload.
 
+Home Assistant can log the original action arguments when a background `change_config` call fails. For API key updates, use **Replace API key** in Management or Home Assistant's reauthentication flow to keep the key out of the action arguments.
+
 ## Request image analysis
 
 `query_image` takes a `config_entry`, `prompt`, and an `images` array of objects with a `url` field. It calls that provider connection directly; it does not run a conversation agent's Request Rules, memory, or custom Function Tools. With `model` omitted, the native OpenAI connection uses `gpt-6-luna`. Other connections retain `gpt-4.1-mini` as the fallback. Set `model` to the provider model ID or Azure deployment name when needed. The optional `api_mode` defaults to `auto`. Omit `max_tokens` to use a model-aware output budget: 300 for non-reasoning models, or up to 8192 (bounded by the model limit) for reasoning models. Explicit limits, including 300 or lower values, are respected. Supported reasoning-effort defaults come from the model catalogue for the selected provider and API. Reasoning shares the output budget with the visible answer.

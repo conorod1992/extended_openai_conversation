@@ -242,6 +242,31 @@ def _public_overview_health(facts: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def conversation_settings_projection(
+    settings: dict[str, Any], *, is_admin: bool
+) -> dict[str, Any]:
+    """Expose settings used by retained-data views according to the caller's role."""
+    if is_admin:
+        return settings
+    result = {
+        key: settings[key]
+        for key, expected in (
+            (CONF_ARCHIVE_ENABLED, bool),
+            (CONF_ARCHIVE_RETENTION_DAYS, int),
+            (CONF_ARCHIVE_MODEL_SEARCH_ENABLED, bool),
+            (CONF_SHARED_ARCHIVE_ENABLED, bool),
+            (CONF_ARCHIVE_SESSION_TIMEOUT_MINUTES, int),
+            (CONF_USAGE_REQUEST_RETENTION_DAYS, int),
+            (CONF_USAGE_RUN_RETENTION_DAYS, int),
+        )
+        if key in settings
+        and (settings[key] is None or type(settings[key]) is expected)
+    }
+    if settings.get(CONF_SHARED_MEMORY_MODE) in SHARED_MEMORY_MODES:
+        result[CONF_SHARED_MEMORY_MODE] = settings[CONF_SHARED_MEMORY_MODE]
+    return result
+
+
 def overview_projection(overview: dict[str, Any], *, is_admin: bool) -> dict[str, Any]:
     """Share the non-admin wire contract for primary, detail and combined reads."""
     if is_admin:
@@ -252,25 +277,9 @@ def overview_projection(overview: dict[str, Any], *, is_admin: bool) -> dict[str
     if "setup_health" in overview:
         result["setup_health"] = _public_overview_health(overview["setup_health"])
     if "conversations" in overview:
-        settings = overview["conversations"]
-        result["conversations"] = {
-            key: settings[key]
-            for key, expected in (
-                (CONF_ARCHIVE_ENABLED, bool),
-                (CONF_ARCHIVE_RETENTION_DAYS, int),
-                (CONF_ARCHIVE_MODEL_SEARCH_ENABLED, bool),
-                (CONF_SHARED_ARCHIVE_ENABLED, bool),
-                (CONF_ARCHIVE_SESSION_TIMEOUT_MINUTES, int),
-                (CONF_USAGE_REQUEST_RETENTION_DAYS, int),
-                (CONF_USAGE_RUN_RETENTION_DAYS, int),
-            )
-            if key in settings
-            and (settings[key] is None or type(settings[key]) is expected)
-        }
-        if settings.get(CONF_SHARED_MEMORY_MODE) in SHARED_MEMORY_MODES:
-            result["conversations"][CONF_SHARED_MEMORY_MODE] = settings[
-                CONF_SHARED_MEMORY_MODE
-            ]
+        result["conversations"] = conversation_settings_projection(
+            overview["conversations"], is_admin=False
+        )
     if "usage" in overview:
         usage = overview["usage"]
         result["usage"] = {
