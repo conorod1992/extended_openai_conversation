@@ -10,6 +10,12 @@ from homeassistant.components import conversation
 
 from .ha_tool_result_compat import is_tool_result_content
 from .provider_content import answer_text
+from .provider_output_budget import (
+    MAX_OUTPUT_ITEMS,
+    ProviderOutputBudget,
+    provider_array,
+    validate_response_item,
+)
 
 type ProviderOutputKind = Literal[
     "answer", "commentary", "reasoning", "hosted_tool", "replay_only"
@@ -47,6 +53,10 @@ def classify_provider_output(item: Any) -> ProviderOutputKind:
 
 def responses_answer_text(output: Sequence[Any]) -> str:
     """Read completed assistant answer parts, including unphased text."""
+    output = provider_array(output, "response output", max_items=MAX_OUTPUT_ITEMS)
+    ProviderOutputBudget().inspect(output)
+    for item in output:
+        validate_response_item(item, done=getattr(item, "type", None) == "message")
     return "".join(
         answer_text(part)
         for item in output

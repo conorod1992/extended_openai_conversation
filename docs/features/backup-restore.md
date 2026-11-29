@@ -53,9 +53,12 @@ Provider restoration requires an explicit shared-connection choice because other
    If Conversation archive is selected, the preview shows how many imported conversations and turns will remain after retention and warns about immediate expiry. If it is unselected, Configuration restore preserves the destination's retention period when the incoming period would shorten it.
 3. If the backup contains personal data for users missing from this installation, map each source user to a destination Home Assistant user.
 4. Choose whether to **Also restore the provider connection**, if the file contains one. This affects all agents sharing that connection.
-5. Choose **Restore selected sections** and confirm the replacement.
+5. Review any unresolved destination references listed in the preview. If Guest access or Voice Identity ownership could change, acknowledge the warnings when confirming the restore.
+6. Choose **Restore selected sections** and confirm the replacement.
 
 Validation checks the combined destination configuration, including Request Rule references to Function Tools. An incompatible combination of selected and unselected sections must be resolved before restore. Temporary memories that have already expired are discarded. If configuration is selected, restoring it replaces any unsaved configuration draft for the destination agent.
+
+When Configuration is selected, the preview checks Guest Mode entity, area and label references and Voice Identity device and Assist satellite assignments against exact Home Assistant IDs. An unresolved Guest exclusion can leave the equivalent destination targets accessible. An unresolved Voice Identity assignment can send requests through the unmapped policy, which can change which personal data the assistant accesses or retains. Restore keeps the original references. Review and update them for the destination before relying on the imported restrictions or assignments. Home Assistant user ownership mapping is a separate required step when source users are unavailable.
 
 Every selected section replaces the agent's corresponding saved data rather than merging the backup with what is already there. Private Request Rules are restored with their saved global order and groups. Some legacy Shareable Setup files contain an empty Request Rules section. Deselect it to keep the destination's rules. Knowledge search indexes are rebuilt from the restored source text, and usage totals are replaced rather than added again.
 

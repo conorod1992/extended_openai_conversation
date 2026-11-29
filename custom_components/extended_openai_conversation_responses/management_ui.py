@@ -1246,18 +1246,29 @@ async def async_backup_command(request: _ManagementRequest) -> dict[str, Any]:
     if action == "create":
         return await async_create_backup(hass, entry, subentry)
     if action == "inspect":
+        from .restore_references import async_restore_destination_references
+
         async with async_backup_import_admission(hass):
             prepared = await async_settle_owned_operation(
                 async_inspect_backup(message.get("document"), subentry.subentry_id)
+            )
+            references = await async_settle_owned_operation(
+                async_restore_destination_references(hass, prepared.config)
             )
             return {
                 "valid": True,
                 "title": prepared.title,
                 "summary": prepared.summary(),
+                **({"destination_references": references} if references else {}),
             }
     if action == "restore":
         if message.get("confirm") is not True:
             raise HomeAssistantError("Explicit confirmation is required")
+        reference_confirmation = (
+            {"confirm_destination_references": True}
+            if message.get("confirm_references") is True
+            else {}
+        )
         async with async_backup_import_admission(hass):
             return await async_restore_backup(
                 hass,
@@ -1265,6 +1276,7 @@ async def async_backup_command(request: _ManagementRequest) -> dict[str, Any]:
                 subentry,
                 message.get("document"),
                 require_existing_owners=True,
+                **reference_confirmation,
             )
 
     return _unknown_management_action(request)

@@ -7,7 +7,7 @@ import base64
 from collections.abc import AsyncGenerator, Callable, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, aclosing, nullcontext, suppress
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 import json
 import logging
@@ -150,13 +150,18 @@ from .provider_errors import (
     annotate_provider_request,
     clear_provider_authentication_rejection,
     ensure_successful_responses_result,
+    malformed_provider_output,
     provider_authentication_snapshot,
     provider_stream_error,
     provider_transport_error,
     responses_incomplete_reason,
 )
 from .provider_loop import MAX_PROVIDER_REQUESTS, assert_provider_loop_completed
-from .provider_output_budget import ProviderOutputBudget
+from .provider_output_budget import (
+    ProviderOutputBudget,
+    provider_array,
+    provider_record,
+)
 from .request import (
     CONTINUE_CONVERSATION_TOOL,
     CONTINUE_CONVERSATION_TOOL_NAME,
@@ -375,14 +380,13 @@ def _make_schema_nullable(schema: dict[str, Any]) -> None:
     schema["anyOf"] = [original, {"type": "null"}]
 
 
-def _merge_stream_identity(current: str, delta: str) -> str:
-    """Append Chat Completions identity deltas without guessing their meaning.
+@dataclass(slots=True)
+class _ChatToolFragments:
+    """Keep literal identity and argument fragments until a Chat terminal."""
 
-    Repeated or overlapping text can be a legitimate fragment. Arguments may
-    finish before identity fragments, so their JSON completeness is irrelevant.
-    Cumulative snapshots/repeated full identities are not delta semantics.
-    """
-    return current + delta
+    id: list[str] = field(default_factory=list)
+    name: list[str] = field(default_factory=list)
+    arguments: list[str] = field(default_factory=list)
 
 
 def _disjoint_schema_alternatives(variants: list[Any]) -> bool:
@@ -869,7 +873,8 @@ def _is_azure_chat_filter_annotation_choice(choice: Any) -> bool:
     if (
         not isinstance(extras, Mapping)
         or not extras
-        or not set(extras) <= _AZURE_CHAT_ANNOTATION_FIELDS
+        or len(extras) > len(_AZURE_CHAT_ANNOTATION_FIELDS)
+        or not all(key in _AZURE_CHAT_ANNOTATION_FIELDS for key in extras)
         or getattr(choice, "finish_reason", None) is not None
         or getattr(choice, "index", 0) not in (0, None)
         or getattr(choice, "logprobs", None) is not None
@@ -933,7 +938,9 @@ def _is_post_terminal_chat_accounting_choice(
     assistant delta. Unknown extra fields must not conceal late provider output.
     """
     extras = getattr(choice, "model_extra", None) or {}
-    if not isinstance(extras, Mapping) or set(extras) - {"native_finish_reason"}:
+    if not isinstance(extras, Mapping) or (
+        extras and (len(extras) != 1 or "native_finish_reason" not in extras)
+    ):
         return False
     native_reason = extras.get("native_finish_reason")
     if native_reason is not None and (
@@ -953,7 +960,7 @@ def _is_post_terminal_chat_accounting_choice(
     if (role == "assistant" or native_reason is not None) and not has_usage:
         return False
     return (
-        choice.finish_reason in (None, terminal_reason)
+        getattr(choice, "finish_reason", None) in (None, terminal_reason)
         and getattr(choice, "index", 0) in (0, None)
         and not getattr(choice, "logprobs", None)
         and not getattr(delta, "model_extra", None)
@@ -2471,7 +2478,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         request_usage = request_usage or RequestTokenMeasurements()
         recovery_state = current_tool_recovery_state()
         budget = ProviderOutputBudget()
-        current_tool_calls: dict[tuple[int, int], dict[str, Any]] = {}
+        current_tool_calls: dict[tuple[int, int], _ChatToolFragments] = {}
         first_chunk = True
         refusal_seen = False
         terminal_finish_seen = False
@@ -2484,6 +2491,32 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             event_count += 1
             try:
                 budget.event()
+                choices = provider_array(
+                    getattr(chunk, "choices", None), "Chat choices"
+                )
+                if len(choices) > 1:
+                    raise malformed_provider_output(
+                        "event after terminal response"
+                        if terminal_finish_seen
+                        else "multiple or inconsistent completion choices"
+                    )
+                if choices:
+                    choice = provider_record(choices[0], "Chat choice")
+                    index = getattr(choice, "index", None)
+                    if index is not None and (type(index) is not int or index != 0):
+                        raise malformed_provider_output(
+                            "event after terminal response"
+                            if terminal_finish_seen
+                            else "multiple or inconsistent completion choices"
+                        )
+                    finish_reason = getattr(choice, "finish_reason", None)
+                    if finish_reason is not None and not isinstance(finish_reason, str):
+                        raise malformed_provider_output("invalid Chat finish reason")
+                    if finish_reason is not None:
+                        budget.charge_work(len(finish_reason))
+                    delta = getattr(choice, "delta", None)
+                    if delta is not None:
+                        provider_record(delta, "Chat delta")
             except ProviderStreamError:
                 await async_recover_trailing_usage(result, request_usage)
                 raise
@@ -2492,20 +2525,24 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 yield {"role": "assistant"}
                 first_chunk = False
 
-            if not chunk.choices:
+            if not choices:
                 # Diagnostics stay after parser admission; usage is already applied.
-                if chunk.usage:
-                    _trace_provider_usage(chat_log, extract_usage(chunk.usage))
+                if usage := getattr(chunk, "usage", None):
+                    _trace_provider_usage(chat_log, extract_usage(usage))
                 continue
 
             # Azure asynchronous content filtering sends annotation-only
             # choices (without delta), including after the terminal response.
             # Their filtering signals must be processed, not merely discarded.
-            if len(chunk.choices) == 1 and _is_azure_chat_filter_annotation_choice(
-                chunk.choices[0]
-            ):
-                annotation = chunk.choices[0].model_extra
-                signal = _azure_filter_signal(annotation.get("content_filter_results"))
+            if _is_azure_chat_filter_annotation_choice(choice):
+                annotation = choice.model_extra.get("content_filter_results")
+                try:
+                    if annotation is not None:
+                        budget.inspect(annotation)
+                    signal = _azure_filter_signal(annotation)
+                except ProviderStreamError:
+                    await async_recover_trailing_usage(result, request_usage)
+                    raise
                 if signal:
                     await async_recover_trailing_usage(result, request_usage)
                     if signal == "blocked":
@@ -2522,11 +2559,11 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 # the terminal chunk, with an empty delta and repeated finish
                 # reason. The usage adapter has already recorded its counters.
                 # Never admit actual output or a contradictory terminal here.
-                if len(chunk.choices) == 1 and _is_post_terminal_chat_accounting_choice(
-                    chunk.choices[0],
+                if _is_post_terminal_chat_accounting_choice(
+                    choice,
                     terminal_finish_reason,
                     terminal_native_finish_reason,
-                    has_usage=chunk.usage is not None,
+                    has_usage=getattr(chunk, "usage", None) is not None,
                 ):
                     continue
                 await async_recover_trailing_usage(result, request_usage)
@@ -2534,15 +2571,6 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     "Provider returned malformed data: event after terminal response",
                     error_type="invalid_event_sequence",
                 )
-            choice = chunk.choices[0]
-            if len(chunk.choices) != 1 or getattr(choice, "index", 0) not in (None, 0):
-                await async_recover_trailing_usage(result, request_usage)
-                raise ProviderStreamError(
-                    "Provider returned multiple or inconsistent completion choices",
-                    error_type="invalid_event_sequence",
-                )
-            delta = getattr(choice, "delta", None)
-            finish_reason = choice.finish_reason
             if delta is None:
                 # A content-filter terminal can also arrive without a delta.
                 # Every other unannotated missing-delta event remains malformed.
@@ -2561,14 +2589,15 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 await async_recover_trailing_usage(result, request_usage)
                 raise
 
-            if delta.content:
-                content_value = answer_text(delta.content)
+            delta_content = getattr(delta, "content", None)
+            if delta_content:
+                content_value = answer_text(delta_content)
                 if content_value:
                     yield {"content": content_value}
-                elif not isinstance(delta.content, str):
+                elif not isinstance(delta_content, str):
                     _LOGGER.warning(
                         "Ignoring non-string content without typed answer text; type=%s",
-                        type(delta.content).__name__,
+                        type(delta_content).__name__,
                     )
 
             refusal_value = getattr(delta, "refusal", None)
@@ -2594,31 +2623,17 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     error_type="unsupported_function_call",
                 )
 
-            if resolved_tool_calls:
-                for tool_call_delta in resolved_tool_calls:
-                    idx = tool_call_delta.key
-                    if idx not in current_tool_calls:
-                        current_tool_calls[idx] = {
-                            "id": "",
-                            "name": "",
-                            "arguments": "",
-                        }
-
-                    if tool_call_delta.id:
-                        current_tool_calls[idx]["id"] = _merge_stream_identity(
-                            current_tool_calls[idx]["id"],
-                            tool_call_delta.id,
-                        )
-
-                    if tool_call_delta.name:
-                        current_tool_calls[idx]["name"] = _merge_stream_identity(
-                            current_tool_calls[idx]["name"],
-                            tool_call_delta.name,
-                        )
-                    if tool_call_delta.arguments:
-                        current_tool_calls[idx]["arguments"] += (
-                            tool_call_delta.arguments
-                        )
+            for tool_call_delta in resolved_tool_calls:
+                idx = tool_call_delta.key
+                fragments = current_tool_calls.get(idx)
+                if fragments is None:
+                    fragments = current_tool_calls[idx] = _ChatToolFragments()
+                if tool_call_delta.id:
+                    fragments.id.append(tool_call_delta.id)
+                if tool_call_delta.name:
+                    fragments.name.append(tool_call_delta.name)
+                if tool_call_delta.arguments:
+                    fragments.arguments.append(tool_call_delta.arguments)
 
             if finish_reason == "tool_calls" and not current_tool_calls:
                 await async_recover_trailing_usage(result, request_usage)
@@ -2634,31 +2649,29 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 # Yield all accumulated tool calls (marked as external since we handle them ourselves)
                 tool_calls_list = []
                 for idx in sorted(current_tool_calls.keys()):
-                    tool_call = current_tool_calls[idx]
+                    fragments = current_tool_calls[idx]
+                    call_id = "".join(fragments.id)
+                    name = "".join(fragments.name)
+                    raw_args = "".join(fragments.arguments)
                     try:
-                        raw_args = tool_call["arguments"]
                         args = (
-                            {}
-                            if isinstance(raw_args, str) and not raw_args.strip()
-                            else strict_json_loads(raw_args)
+                            {} if not raw_args.strip() else strict_json_loads(raw_args)
                         )
                     except (ValueError, RecursionError) as err:
                         if recovery_state is None or not recovery_state.enabled:
                             await async_recover_trailing_usage(result, request_usage)
-                            raise ParseArgumentsFailed(tool_call["arguments"]) from err
-                        args = recovery_state.remember_malformed(
-                            tool_call["id"], tool_call["arguments"]
-                        )
-                    if tool_call["name"] in {
+                            raise ParseArgumentsFailed(raw_args) from err
+                        args = recovery_state.remember_malformed(call_id, raw_args)
+                    if name in {
                         CONTINUE_CONVERSATION_TOOL_NAME,
                         FUNCTION_GROUP_LOADER_TOOL_NAME,
                     } and not isinstance(args, dict):
                         await async_recover_trailing_usage(result, request_usage)
-                        raise ParseArgumentsFailed(tool_call["arguments"])
+                        raise ParseArgumentsFailed(raw_args)
                     tool_calls_list.append(
                         llm.ToolInput(
-                            id=tool_call["id"],
-                            tool_name=tool_call["name"],
+                            id=call_id,
+                            tool_name=name,
                             tool_args=args,
                             external=True,  # Mark as external so ChatLog doesn't try to execute
                         )
@@ -2916,9 +2929,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             select_output(None)
                             for text in message.remaining():
                                 yield {"content": text}
-                    response = event.response
-                    if response.usage is not None:
-                        _trace_provider_usage(chat_log, extract_usage(response.usage))
+                    response = getattr(event, "response", None)
+                    if usage := getattr(response, "usage", None):
+                        _trace_provider_usage(chat_log, extract_usage(usage))
 
                     if event_type == "response.incomplete":
                         reason = (
@@ -3340,6 +3353,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             request_started = time.monotonic()
             response = await debug_attempt.create(endpoint, **kwargs)
             _capture_provider_usage(measurements, getattr(response, "usage", None))
+            provider_record(response, "context summary response")
             if api_mode == API_MODE_RESPONSES:
                 exhausted = (
                     getattr(response, "error", None) is None
@@ -3354,8 +3368,10 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     else getattr(response, "output_text", None)
                 )
             else:
-                choices = getattr(response, "choices", None)
-                choice = choices[0] if choices else None
+                choices = provider_array(
+                    getattr(response, "choices", ()), "Chat choices"
+                )
+                choice = choices[0] if len(choices) == 1 else None
                 finish_reason = getattr(choice, "finish_reason", None)
                 exhausted = finish_reason == "length"
                 if finish_reason != "stop":
@@ -3364,7 +3380,10 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         error_type="summary_finish_reason",
                     )
                 text = getattr(getattr(choice, "message", None), "content", None)
-            if not isinstance(text, str) or not (text := text.strip()):
+            if isinstance(text, str):
+                ProviderOutputBudget().inspect(text)
+                text = text.strip()
+            if not isinstance(text, str) or not text:
                 raise ProviderStreamError(
                     "Context summary completed without usable text",
                     error_type="missing_assistant_output",

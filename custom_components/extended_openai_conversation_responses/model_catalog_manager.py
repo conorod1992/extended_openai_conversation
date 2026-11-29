@@ -21,10 +21,10 @@ from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, UnsupportedStorageVersionError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_interval
-from homeassistant.helpers.storage import Store
+from homeassistant.helpers.storage import Store, get_internal_store_manager
 
 from .agent_maintenance import get_agent_maintenance_gate
 from .const import (
@@ -57,6 +57,11 @@ from .model_catalog import (
 )
 from .model_lifecycle import sync_all_model_lifecycles
 from .model_routing import routed_model_override
+from .mutation_outcomes import (
+    mark_mutation_failure,
+    mutation_error_code,
+    mutation_failure,
+)
 from .operation_settlement import async_wait_owned_cleanup
 from .operational_errors import log_handled_failure
 from .provider_credentials import require_provider_restore_complete
@@ -92,6 +97,11 @@ _CHECK_MESSAGES = {
     "persistence": "Unable to save the result of the model data check. Check Home Assistant storage and retry.",
 }
 _DATA_PUBLICATION = f"{DOMAIN}.model_catalog_publication"
+_READBACK_UNAVAILABLE = object()
+_PENDING_MESSAGE = "Model data write outcome is uncertain. Restore access to Home Assistant storage and retry."
+_COMMITTED_MESSAGE = (
+    "Model data was saved but could not be activated. Retry to finish publication."
+)
 WS_CATALOG = f"{DOMAIN}/model_catalog"
 _LOGGER = logging.getLogger(__name__)
 
@@ -199,6 +209,9 @@ class ModelCatalogManager:
         self._affected_route: tuple[str, str | None] | None = None
         self._last_check_route: tuple[str, str | None] | None = None
         self.incompatible_catalog: dict[str, Any] | None = None
+        self._stored_payload: Mapping[str, Any] | None = None
+        self._pending_payload: dict[str, Any] | None = None
+        self._storage_error_code: str | None = None
         self._lock = asyncio.Lock()
 
     async def async_load(self) -> None:
@@ -218,6 +231,7 @@ class ModelCatalogManager:
             )
             log_handled_failure(_LOGGER, self.last_error + " operation=load", err)
         else:
+            self._stored_payload = saved
             if saved:
                 await self._async_load_saved(saved)
         activate_catalog(self.catalog)
@@ -321,6 +335,11 @@ class ModelCatalogManager:
             "check_outcome": self.check_outcome,
             "last_check_error": self._check_failure_message(),
             "incompatible_catalog": self.incompatible_catalog,
+            **(
+                {"storage_error_code": self._storage_error_code}
+                if self._storage_error_code
+                else {}
+            ),
         }
 
     def _check_failure_message(self) -> str | None:
@@ -343,6 +362,72 @@ class ModelCatalogManager:
         if Path(self.store.path).exists():
             raise OSError("Model catalogue storage changed before reset")
         write_verified_store(self.store, payload, max_bytes=4 * MAX_CATALOG_BYTES)
+
+    async def _async_readback(self) -> Mapping[str, Any] | None:
+        """Read the settled Store generation, ignoring HA's cached envelope."""
+        if isinstance(self.store, Store):
+            if self.store._data is not None or self.store._load_empty:
+                raise OSError("Model catalogue storage has no authoritative readback")
+            get_internal_store_manager(self.hass).async_invalidate(self.store.key)
+        return await self.store.async_load()
+
+    async def _async_reconcile_pending(self) -> bool:
+        """Recover an acknowledged generation before another catalogue mutation."""
+        payload = self._pending_payload
+        if payload is None:
+            return True
+        actual: object
+        if self._stored_payload is payload:
+            actual = payload
+        else:
+            try:
+                actual = await self._async_readback()
+            except Exception as err:
+                log_handled_failure(
+                    _LOGGER, "Unable to reconcile the model catalogue", err
+                )
+                actual = _READBACK_UNAVAILABLE
+        if actual == payload:
+            active_changed = self.catalog != payload["catalog"]
+            if active_changed:
+                try:
+                    activate_catalog(payload["catalog"])
+                except Exception as err:
+                    self.last_error = _COMMITTED_MESSAGE
+                    self._storage_error_code = mutation_error_code(
+                        mark_mutation_failure(err, "committed", recovery_pending=True)
+                    )
+                    log_handled_failure(_LOGGER, self.last_error, err)
+                    return False
+            self.catalog = payload["catalog"]
+            self.available_catalog = payload["available_catalog"]
+            self.incompatible_catalog = payload["incompatible_catalog"]
+            self.etag = payload["etag"]
+            self.last_checked = payload["last_checked"]
+            self.check_outcome = payload["check_outcome"]
+            route = payload["affected_route"]
+            self._last_check_route = (route[0], route[1]) if route else None
+            self._stored_payload = payload
+            if active_changed:
+                self._sync_model_lifecycles()
+        elif actual != self._stored_payload:
+            self.last_error = _PENDING_MESSAGE
+            return False
+        self._pending_payload = None
+        self._storage_error_code = None
+        self.last_error = None
+        self.hass.data.pop(_DATA_PUBLICATION, None)
+        return True
+
+    def _sync_model_lifecycles(self) -> None:
+        try:
+            sync_all_model_lifecycles(self.hass)
+        except Exception as err:
+            log_handled_failure(
+                _LOGGER,
+                "Unable to refresh model lifecycle after catalogue publication",
+                err,
+            )
 
     async def _save(
         self,
@@ -367,15 +452,65 @@ class ModelCatalogManager:
             if outcome == "saved_requests" and self._last_check_route
             else None,
         }
-        if (
-            repair
-            and isinstance(self.store, PropagatingWriteStore)
-            and self.store.corruption_unavailable
-        ):
-            await self.hass.async_add_executor_job(self._write_repaired_store, payload)
-            await self.store.async_load()
-        else:
-            await self.store.async_save(payload)
+
+        async def write() -> None:
+            try:
+                if isinstance(self.store, Store) and (
+                    self.store._read_only or self.store._load_empty
+                ):
+                    raise mark_mutation_failure(
+                        OSError("Model catalogue storage is read-only"), "rejected"
+                    )
+                if (
+                    repair
+                    and isinstance(self.store, PropagatingWriteStore)
+                    and self.store.corruption_unavailable
+                ):
+                    await self.hass.async_add_executor_job(
+                        self._write_repaired_store, payload
+                    )
+                    await self._async_readback()
+                else:
+                    await self.store.async_save(payload)
+            except Exception as err:
+                failure = mutation_failure(err)
+                if isinstance(err, UnsupportedStorageVersionError) or (
+                    failure is not None and failure.outcome == "rejected"
+                ):
+                    if mutation_failure(err) is None:
+                        mark_mutation_failure(err, "rejected")
+                    self._storage_error_code = mutation_error_code(err)
+                    raise
+                actual: object
+                try:
+                    actual = await self._async_readback()
+                except Exception:
+                    actual = _READBACK_UNAVAILABLE
+                if actual != payload:
+                    if actual == self._stored_payload:
+                        mark_mutation_failure(err, "rejected")
+                    else:
+                        self._pending_payload = payload
+                        mark_mutation_failure(err, "uncertain", recovery_pending=True)
+                    self._storage_error_code = mutation_error_code(err)
+                    raise
+            self._stored_payload = payload
+            self._storage_error_code = None
+
+        task = asyncio.create_task(write())
+        cancellation = await async_wait_owned_cleanup(task)
+        if cancellation is not None:
+            if self._stored_payload is payload:
+                # The caller did not reach its in-memory publication step.
+                self._pending_payload = payload
+            try:
+                task.result()
+            except Exception as err:
+                log_handled_failure(
+                    _LOGGER, "Unable to save model data during cancellation", err
+                )
+            raise cancellation
+        task.result()
 
     async def _record_failed_check(
         self,
@@ -404,6 +539,10 @@ class ModelCatalogManager:
             error,
             level=logging.DEBUG if transient else logging.WARNING,
         )
+        if stage == "persistence":
+            if self._pending_payload is not None:
+                self.last_error = _PENDING_MESSAGE
+            return
         try:
             await self._save(
                 self.catalog,
@@ -416,6 +555,8 @@ class ModelCatalogManager:
             log_handled_failure(
                 _LOGGER, "Unable to persist model catalogue check time", err
             )
+            if self._pending_payload is not None:
+                self.last_error = _PENDING_MESSAGE
 
     def _capture_saved_connections(self) -> _SavedInventory:
         connections = []
@@ -808,6 +949,8 @@ class ModelCatalogManager:
     async def async_check(self, *, force: bool = False) -> dict[str, Any]:
         """Check trusted catalogue data without changing the active catalogue."""
         async with self._lock:
+            if not await self._async_reconcile_pending():
+                return self.status()
             now = time.time()
             if (
                 not force
@@ -816,6 +959,7 @@ class ModelCatalogManager:
             ):
                 return self.status()
             stage = "download"
+            self._storage_error_code = None
             self._affected_route = None
             try:
                 headers = {"If-None-Match": self.etag} if self.etag else {}
@@ -895,6 +1039,7 @@ class ModelCatalogManager:
                     "catalog_version": exc.catalog_version,
                     "minimum_eoai_version": exc.minimum_eoai_version,
                 }
+                storage_error = None
                 try:
                     await self._save(
                         self.catalog,
@@ -908,9 +1053,14 @@ class ModelCatalogManager:
                     log_handled_failure(
                         _LOGGER, "Unable to persist incompatible catalogue status", err
                     )
+                    storage_error = (
+                        _PENDING_MESSAGE
+                        if self._pending_payload is not None
+                        else "Unable to save incompatible model data status."
+                    )
                 self.etag = None
                 self.last_checked = now
-                self.last_error = None
+                self.last_error = storage_error
                 self.incompatible_catalog = incompatible
                 self.check_outcome = "incompatible"
                 self._last_check_route = None
@@ -964,21 +1114,23 @@ class ModelCatalogManager:
                     self.incompatible_catalog,
                     repair=repair,
                 )
-                activate_catalog(catalog)
+                try:
+                    activate_catalog(catalog)
+                except Exception as err:
+                    if isinstance(self._stored_payload, dict):
+                        self._pending_payload = self._stored_payload
+                    self._storage_error_code = mutation_error_code(
+                        mark_mutation_failure(err, "committed", recovery_pending=True)
+                    )
+                    raise
                 self.catalog = catalog
                 self.available_catalog = available
                 self.etag = etag
                 self.last_error = None
             finally:
-                del self.hass.data[_DATA_PUBLICATION]
-            try:
-                sync_all_model_lifecycles(self.hass)
-            except Exception as err:
-                log_handled_failure(
-                    _LOGGER,
-                    "Unable to refresh model lifecycle after catalogue publication",
-                    err,
-                )
+                if self._pending_payload is None:
+                    self.hass.data.pop(_DATA_PUBLICATION, None)
+            self._sync_model_lifecycles()
 
         task = asyncio.create_task(publish())
         cancellation = await async_wait_owned_cleanup(task)
@@ -996,10 +1148,15 @@ class ModelCatalogManager:
     async def async_apply_update(self) -> dict[str, Any]:
         """Activate the most recently checked newer catalogue."""
         async with self._lock:
+            was_pending = self._pending_payload is not None
+            if not await self._async_reconcile_pending():
+                return self.status()
+            self._storage_error_code = None
             self._affected_route = None
             candidate = self.available_catalog
             if candidate is None:
-                self.last_error = "No model data update is available."
+                if not was_pending:
+                    self.last_error = "No model data update is available."
                 return self.status()
             try:
                 validate_catalog_transition(self.catalog, candidate)
@@ -1017,7 +1174,14 @@ class ModelCatalogManager:
                     return self.status()
                 await self._async_publish(candidate, None, self.etag, inventory)
             except Exception as err:
-                self.last_error = "Model data update could not be applied; the current catalogue was kept."
+                self.last_error = (
+                    _COMMITTED_MESSAGE
+                    if (failure := mutation_failure(err))
+                    and failure.outcome == "committed"
+                    else _PENDING_MESSAGE
+                    if self._pending_payload is not None
+                    else "Model data update could not be applied; the current catalogue was kept."
+                )
                 log_handled_failure(_LOGGER, self.last_error + " operation=apply", err)
                 return self.status()
             return self.status()
@@ -1140,6 +1304,18 @@ class ModelCatalogManager:
     async def async_reset(self) -> dict[str, Any]:
         """Return to bundled data until a checked update is explicitly applied."""
         async with self._lock:
+            pending_reset = (
+                self._pending_payload if _DATA_PUBLICATION in self.hass.data else None
+            )
+            if not await self._async_reconcile_pending():
+                return self.status()
+            if (
+                pending_reset is not None
+                and pending_reset is self._stored_payload
+                and self.catalog is None
+            ):
+                return self.status()
+            self._storage_error_code = None
             self._affected_route = None
             try:
                 if (
@@ -1190,7 +1366,12 @@ class ModelCatalogManager:
                 await self._async_publish(None, available, etag, inventory)
             except Exception as err:
                 self.last_error = (
-                    "Model data reset failed; the current catalogue was kept."
+                    _COMMITTED_MESSAGE
+                    if (failure := mutation_failure(err))
+                    and failure.outcome == "committed"
+                    else _PENDING_MESSAGE
+                    if self._pending_payload is not None
+                    else "Model data reset failed; the current catalogue was kept."
                 )
                 log_handled_failure(_LOGGER, self.last_error + " operation=reset", err)
                 return self.status()
@@ -1222,22 +1403,28 @@ async def websocket_catalog(
         if status["last_error"]:
             connection.send_error(
                 msg["id"],
-                "model_catalog_check_failed",
-                status.get("last_check_error") or status["last_error"],
+                status.get("storage_error_code", "model_catalog_check_failed"),
+                status["last_error"]
+                if status.get("storage_error_code")
+                else status.get("last_check_error") or status["last_error"],
             )
             return
     elif msg["action"] == "apply":
         status = await manager.async_apply_update()
         if status["last_error"]:
             connection.send_error(
-                msg["id"], "model_catalog_apply_failed", status["last_error"]
+                msg["id"],
+                status.get("storage_error_code", "model_catalog_apply_failed"),
+                status["last_error"],
             )
             return
     elif msg["action"] == "reset":
         status = await manager.async_reset()
         if status["last_error"]:
             connection.send_error(
-                msg["id"], "model_catalog_reset_failed", status["last_error"]
+                msg["id"],
+                status.get("storage_error_code", "model_catalog_reset_failed"),
+                status["last_error"],
             )
             return
 

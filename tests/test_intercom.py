@@ -14,7 +14,7 @@ from homeassistant.core import Context
 
 import pytest
 
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, UnsupportedStorageVersionError
 
 from custom_components.extended_openai_conversation_responses import intercom
 from custom_components.extended_openai_conversation_responses.intercom import (
@@ -46,11 +46,14 @@ async def test_broadcast_unreadable_native_version_fails_closed(hass, version):
         {"version": version, "key": path.name, "data": {"enabled": True}}
     )
     path.write_text(evidence, encoding="utf-8")
-    with pytest.raises(HomeAssistantError, match="requires repair"):
+    load_error = UnsupportedStorageVersionError if version == 999 else HomeAssistantError
+    with pytest.raises(load_error, match="newer" if version == 999 else "requires repair"):
         await manager.async_initialize()
     assert not manager.enabled
+    with pytest.raises(UnsupportedStorageVersionError if version == 999 else ValueError):
+        await manager._store.async_save({"enabled": False})
     assert path.read_text(encoding="utf-8") == evidence
-    await manager._store.async_save({"enabled": False})
+    path.write_text(json.dumps({"version": 1, "key": path.name, "data": {"enabled": False}}), encoding="utf-8")
     await manager.async_initialize()
     assert not manager.enabled and manager.builtin_voice_command
 

@@ -273,7 +273,7 @@ async def test_summary_accounts_reported_usage_before_parsing_malformed_output(
     usage.assert_awaited_once()
     record = usage.await_args.kwargs
     assert not record["successful"]
-    assert record["error_type"] == "TypeError"
+    assert record["error_type"] == "ProviderStreamError"
     assert record["request_stage"] == "context_summary"
     assert record["usage"].total_tokens == 10
 

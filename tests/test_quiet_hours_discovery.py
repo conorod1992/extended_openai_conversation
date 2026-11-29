@@ -285,6 +285,61 @@ async def test_ambiguity_retains_current_period_only_without_selecting_or_persis
     assert len(s.calls) == 4
 
 
+async def test_surviving_registered_alias_can_retain_but_not_acquire_ambiguous_controls(
+    setup_controls,
+):
+    s = setup_controls
+    alias = "assist_satellite.bedroom_alias"
+    s.entries[alias] = _entry(alias)
+    s.report(alias, "idle")
+    await s.manager.async_reconcile(now=START)
+
+    _add_ambiguity(s)
+    s.states.pop(SAT)
+    await s.manager.async_reconcile(now=MID)
+    assert s.calls == [(MEDIA, 0.2), (WAKE, "turn_off")]
+    assert _discover(s).media_player_entity_id is None
+    assert _discover(s).wake_sound_entity_id is None
+    assert {
+        control["satellite_entity_id"]
+        for control in s.stored["active"]["controls"].values()
+    } == {alias}
+
+    s.entries.pop(SAT)
+    s.manager._active = s.manager._normalize_active(deepcopy(s.stored["active"]))
+    await s.manager.async_reconcile(now=MID)
+    await s.manager.async_reconcile(now=END)
+    await s.manager.async_reconcile(now=NEXT)
+    assert s.calls == [
+        (MEDIA, 0.2),
+        (WAKE, "turn_off"),
+        (MEDIA, 0.8),
+        (WAKE, "turn_on"),
+    ]
+    assert s.manager.active["controls"] == {}
+
+
+async def test_clearing_shared_manual_selection_beats_ambiguous_alias_fallback(
+    setup_controls,
+):
+    s = setup_controls
+    alias = "assist_satellite.bedroom_alias"
+    s.entries[alias] = _entry(alias)
+    s.report(alias, "idle")
+    config = s.manager.config.as_dict()
+    await s.manager.async_update_config(
+        {**config, "overrides": {alias: {"media_player_entity_id": MEDIA}}}
+    )
+    assert s.manager.active["controls"][MEDIA]["satellite_entity_id"] == SAT
+
+    _add_ambiguity(s)
+    s.states.pop(SAT)
+    await s.manager.async_update_config(config)
+    assert s.calls == [(MEDIA, 0.2), (WAKE, "turn_off"), (MEDIA, 0.8)]
+    assert MEDIA not in s.manager.active["controls"]
+    assert WAKE in s.manager.active["controls"]
+
+
 async def test_unavailable_obligation_survives_ambiguity_period_end_and_restart(
     setup_controls,
 ):

@@ -177,6 +177,8 @@ async def test_import_can_be_inspected_then_restored_and_consumes_staging_file(
     async def restore(
         _hass, actual_entry, actual_subentry, actual_prepared, *, sections, precondition,
         confirm_retention, provider_connection, expected_provider_data, archive_retention_at,
+        confirm_destination_references, expected_destination_reference_revision,
+        require_existing_owners,
     ):
         assert actual_entry is entry
         assert actual_subentry is subentry
@@ -184,6 +186,9 @@ async def test_import_can_be_inspected_then_restored_and_consumes_staging_file(
         assert sections == [section]
         assert provider_connection is expected_provider_data is None
         assert archive_retention_at is None
+        assert confirm_destination_references is False
+        assert expected_destination_reference_revision == ""
+        assert require_existing_owners is True
         await precondition()
         if shortens_retention and not confirm_retention:
             raise backup.BackupError(transfer.CONFIRM_SHORTER_USAGE_RETENTION)

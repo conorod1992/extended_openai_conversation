@@ -50,7 +50,13 @@ def _value(source: object | None, name: str) -> Any:
 def _text(value: object | None, limit: int = _MAX_FIELD) -> str | None:
     if value is None:
         return None
-    normalized = " ".join(str(value).split())
+    if not isinstance(value, (str, bool, int, float)):
+        return None
+    # Provider message bodies can be larger than the output we retain. Bound
+    # normalization work before splitting whitespace or constructing excerpts.
+    if isinstance(value, int) and value.bit_length() > 64:
+        return None
+    normalized = " ".join(str(value)[: limit * 4].split())
     if not normalized:
         return None
     return normalized[:limit]
@@ -120,7 +126,11 @@ def _rejected_parameter_setting(error: BaseException) -> str | None:
     body = getattr(error, "body", None)
     source = body.get("error", body) if isinstance(body, Mapping) else None
     param = getattr(error, "param", None) or _value(source, "param")
-    return _PARAMETER_SETTINGS.get(param) if isinstance(param, str) else None
+    return (
+        _PARAMETER_SETTINGS.get(param)
+        if isinstance(param, str) and len(param) <= _MAX_FIELD
+        else None
+    )
 
 
 class ProviderTransportError(OpenAIError):
@@ -155,6 +165,13 @@ class ProviderStreamError(OpenAIError):
         self.status_code = status_code
         self.request_id = _text(request_id)
         self.response_id = _text(response_id)
+
+
+def malformed_provider_output(reason: str) -> ProviderStreamError:
+    return ProviderStreamError(
+        f"Provider returned malformed data: {reason}",
+        error_type="invalid_event_sequence",
+    )
 
 
 def provider_stream_error(
@@ -262,15 +279,23 @@ def provider_user_message(error: BaseException) -> str:
 
 def provider_failure_category(error: BaseException) -> str:
     """Use explicit provider evidence, never a generic status, for specific causes."""
-    code = str(getattr(error, "code", "") or "").casefold()
-    error_type = str(getattr(error, "type", "") or "").casefold()
+
+    def label(value: Any) -> str:
+        return (
+            value.casefold()
+            if isinstance(value, str) and len(value) <= _MAX_FIELD
+            else ""
+        )
+
+    code = label(getattr(error, "code", None))
+    error_type = label(getattr(error, "type", None))
     # SDKs may retain the structured error inside body rather than attributes.
     body = getattr(error, "body", None)
     if isinstance(body, Mapping):
         source = body.get("error", body)
         if isinstance(source, Mapping):
-            code = code or str(source.get("code", "") or "").casefold()
-            error_type = error_type or str(source.get("type", "") or "").casefold()
+            code = code or label(source.get("code"))
+            error_type = error_type or label(source.get("type"))
     if code in {
         "model_not_found",
         "deploymentnotfound",

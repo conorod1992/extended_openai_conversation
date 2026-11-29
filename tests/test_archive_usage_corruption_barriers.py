@@ -12,13 +12,37 @@ from custom_components.extended_openai_conversation_responses.conversation_archi
     ConversationArchive,
     HomeAssistantArchiveStorage,
 )
+from custom_components.extended_openai_conversation_responses.agent_maintenance import (
+    get_agent_maintenance_gate,
+)
 from custom_components.extended_openai_conversation_responses.scope import user_scope
 from custom_components.extended_openai_conversation_responses.usage import (
     RequestUsage,
     UsageManager,
     _UsageStore,
 )
+from homeassistant.exceptions import UnsupportedStorageVersionError
 from tests.test_conversation_archive import _session, _turn
+
+
+async def test_archive_replacement_checks_newer_months_before_touching_healthy_months(hass):
+    storage = HomeAssistantArchiveStorage(hass, "entry", "agent")
+    months = {"2026-09", "2026-10"}
+    originals = {}
+    for month in sorted(months):
+        await storage.async_save_partition(month, {"turns": [asdict(_turn())]})
+        path = Path(storage._partition_store(month).path)
+        if month == "2026-10":
+            data = json.loads(path.read_bytes())
+            data["version"] += 1
+            path.write_text(json.dumps(data), encoding="utf-8")
+        originals[path] = path.read_bytes()
+
+    async with get_agent_maintenance_gate(hass, "entry", "agent").exclusive():
+        with pytest.raises(UnsupportedStorageVersionError):
+            await storage.async_write_restore_partitions({}, months)
+
+    assert {path: path.read_bytes() for path in originals} == originals
 
 
 async def test_null_legacy_usage_mirror_keeps_healthy_canonical_totals(hass):

@@ -6,12 +6,19 @@ from types import SimpleNamespace
 from typing import Any
 
 from .non_streaming import completed_responses_output_events
-from .provider_errors import ProviderStreamError, ensure_successful_responses_result
+from .provider_errors import (
+    ProviderStreamError,
+    ensure_successful_responses_result,
+    malformed_provider_output as _malformed,
+)
 from .provider_output_budget import (
     MAX_ARGUMENT_CHARACTERS,
     MAX_OUTPUT_ITEMS,
     ProviderOutputBudget,
-    responses_array,
+    provider_array,
+    provider_record,
+    provider_string,
+    validate_response_item,
 )
 
 _ADDED = "response.output_item.added"
@@ -44,13 +51,6 @@ _RESPONSE_EVENTS = {
 }
 
 
-def _malformed(reason: str) -> ProviderStreamError:
-    return ProviderStreamError(
-        f"Provider returned malformed data: {reason}",
-        error_type="invalid_event_sequence",
-    )
-
-
 type _MessageParts = tuple[tuple[Any, Any, Any], ...]
 
 
@@ -75,7 +75,7 @@ def _item_identity(item: Any) -> tuple[Any, ...]:
         getattr(item, "phase", None),
         tuple(
             _part_identity(part)
-            for part in responses_array(getattr(item, "content", ()), "message content")
+            for part in provider_array(getattr(item, "content", ()), "message content")
         ),
     )
 
@@ -129,6 +129,8 @@ class _OutputItem:
     completion: tuple[Any, ...] | None = None
     completed_item: Any = None
     arguments: str | None = None
+    argument_chunks: list[str] | None = None
+    argument_size: int = 0
     arguments_done: bool = False
     opening: Any = None
     presented: bool = False
@@ -139,6 +141,10 @@ class _OutputItem:
     @property
     def ready(self) -> bool:
         return self.presented or self.opening is not None
+
+    @property
+    def has_arguments(self) -> bool:
+        return self.arguments is not None or self.argument_chunks is not None
 
     def bind_identity(self, item_id: str | None, kind: str) -> None:
         if item_id:
@@ -189,28 +195,54 @@ class _OutputItem:
         if kind == _ARGUMENT_DELTA:
             if self.arguments_done:
                 raise _malformed("tool argument delta after completion")
-            if len(self.arguments or "") + len(event.delta) > MAX_ARGUMENT_CHARACTERS:
+            self.argument_size += len(event.delta)
+            if self.argument_size > MAX_ARGUMENT_CHARACTERS:
                 raise ProviderStreamError(
                     "Provider output exceeded local safety limits",
                     error_type="output_limit_exceeded",
                 )
-            self.arguments = (self.arguments or "") + event.delta
+            if self.argument_chunks is None:
+                self.argument_chunks = []
+            if event.delta:
+                self.argument_chunks.append(event.delta)
         elif kind == _ARGUMENT_DONE:
             self.check_arguments(event.arguments)
             self.arguments = event.arguments
+            self.argument_chunks = None
             self.arguments_done = True
 
     def complete(self, item: Any) -> None:
         arguments = getattr(item, "arguments", None)
         self.check_arguments(arguments)
         self.arguments = arguments
+        self.argument_chunks = None
         self.arguments_done = self.done = True
         self.completion = _item_identity(item)
         self.completed_item = item
 
     def check_arguments(self, arguments: str | None) -> None:
-        if self.arguments is not None and self.arguments != arguments:
+        if self.argument_chunks is not None:
+            if (
+                arguments is None
+                or len(arguments) != self.argument_size
+                or "".join(self.argument_chunks) != arguments
+            ):
+                raise _malformed("conflicting tool arguments")
+        elif self.arguments is not None and self.arguments != arguments:
             raise _malformed("conflicting tool arguments")
+
+    def merge_arguments(self, previous: _OutputItem) -> None:
+        if not previous.has_arguments:
+            return
+        if self.has_arguments:
+            if not self.arguments_done or not previous.arguments_done:
+                raise _malformed("ambiguous mixed-index tool arguments")
+            self.check_arguments(previous.arguments)
+        else:
+            self.arguments = previous.arguments
+            self.argument_chunks = previous.argument_chunks
+            self.argument_size = previous.argument_size
+            self.arguments_done = previous.arguments_done
 
     def buffer(self, event: Any, budget: ProviderOutputBudget) -> None:
         self.pending_weight += budget.buffer(event)
@@ -258,7 +290,9 @@ def _message_text(event: Any) -> tuple[str, str] | None:
     kind = event.type
     if kind == "response.content_part.done":
         part = getattr(event, "part", None)
-        part_type = getattr(part, "type", None)
+        part_type = provider_string(
+            getattr(part, "type", None), "message content part type"
+        )
         if part_type not in {"output_text", "refusal"}:
             return None
         value = getattr(part, "text" if part_type == "output_text" else "refusal", None)
@@ -395,7 +429,7 @@ class _DeferredMessageSnapshots:
             or content is None
         ):
             return False
-        parts = responses_array(content, "message content")
+        parts = provider_array(content, "message content")
         confirmed = False
         for event in self.events:
             if (text := _message_text(event)) is None:
@@ -455,9 +489,20 @@ async def ordered_output_events(
     try:
         async for event in events:
             index = getattr(event, "output_index", None)
-            if index is not None and (type(index) is not int or index < 0):
+            if index is not None and (
+                type(index) is not int or index < 0 or index.bit_length() > 64
+            ):
                 raise _malformed("invalid output index")
-            kind = getattr(event, "type", "")
+            kind = provider_string(getattr(event, "type", None), "event type")
+            budget.charge_work(len(kind))
+            raw_item_id = getattr(event, "item_id", None)
+            if raw_item_id is not None:
+                budget.charge_work(len(provider_string(raw_item_id, "output item id")))
+            if (
+                kind in {"response.completed", "response.incomplete"}
+                and (response := getattr(event, "response", None)) is not None
+            ):
+                provider_record(response, "response")
             anonymous_output_index = None
             late_snapshot = defer_snapshot = False
             if index is None and kind in _CONTENT_EVENTS:
@@ -499,11 +544,11 @@ async def ordered_output_events(
             if kind == "response.completed":
                 if any(index >= next_index for index in items):
                     raise _malformed("unfinished output item")
-                if legacy.arguments is not None:
+                if legacy.has_arguments:
                     raise _malformed("tool arguments have no completed output item")
                 response = getattr(event, "response", None)
                 ensure_successful_responses_result(response)
-                output = responses_array(
+                output = provider_array(
                     getattr(response, "output", ()), "response output"
                 )
                 if len(output) > MAX_OUTPUT_ITEMS:
@@ -511,6 +556,10 @@ async def ordered_output_events(
                         "Provider output exceeded local safety limits",
                         error_type="output_limit_exceeded",
                     )
+                if output:
+                    budget.inspect(output)
+                    for output_item in output:
+                        validate_response_item(output_item, done=True)
                 completed_count = next_index + len(legacy_items)
                 final = output[-1] if len(output) == completed_count + 1 else None
                 snapshot_message = (
@@ -590,7 +639,7 @@ async def ordered_output_events(
                                 or any(
                                     getattr(part, "type", None)
                                     not in {"output_text", "refusal"}
-                                    for part in responses_array(
+                                    for part in provider_array(
                                         getattr(item, "content", ()), "message content"
                                     )
                                 )
@@ -630,7 +679,7 @@ async def ordered_output_events(
                         legacy_item.observe_arguments(event, kind)
                         yield event
                         continue
-                elif not legacy_start and legacy.arguments is None:
+                elif not legacy_start and not legacy.has_arguments:
                     candidates = [
                         candidate
                         for candidate, item in items.items()
@@ -721,15 +770,9 @@ async def ordered_output_events(
             if legacy_opener_matches:
                 item.presented = True
             if legacy_opener_matches or (
-                item_id and legacy.item_id == item_id and legacy.arguments is not None
+                item_id and legacy.item_id == item_id and legacy.has_arguments
             ):
-                if item.arguments is not None and legacy.arguments is not None:
-                    if not item.arguments_done or not legacy.arguments_done:
-                        raise _malformed("ambiguous mixed-index tool arguments")
-                    item.check_arguments(legacy.arguments)
-                elif legacy.arguments is not None:
-                    item.arguments = legacy.arguments
-                    item.arguments_done = legacy.arguments_done
+                item.merge_arguments(legacy)
                 legacy = _OutputItem()
                 legacy_start = legacy_message_active = implicit_legacy_text = False
 

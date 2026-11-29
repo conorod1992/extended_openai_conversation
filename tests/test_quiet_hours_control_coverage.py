@@ -135,7 +135,10 @@ async def test_prepare_control_reconciles_lost_acknowledgement_without_replay(
 
 
 @pytest.mark.asyncio
-async def test_prepare_control_releases_stale_prepared_owner(hass) -> None:
+@pytest.mark.parametrize("independent_change", [False, True])
+async def test_prepare_control_rebinds_only_with_unchanged_baseline(
+    hass, independent_change
+) -> None:
     manager = _stateful_public_manager(hass)
     controls = {
         "media_player.bedroom": {
@@ -155,7 +158,9 @@ async def test_prepare_control_releases_stale_prepared_owner(hass) -> None:
         "observed_controls": ["media_player.bedroom"],
         "pending_controls": {},
     }
-    hass.states.get.side_effect = lambda _entity_id: _state("baseline", volume=0.8)
+    hass.states.get.side_effect = lambda _entity_id: _state(
+        "manual" if independent_change else "baseline", volume=0.8
+    )
     manager._async_save_control_state_locked = AsyncMock()
 
     result = await manager._async_prepare_control_locked(
@@ -168,8 +173,14 @@ async def test_prepare_control_releases_stale_prepared_owner(hass) -> None:
         True,
     )
 
-    assert result is None
-    assert controls == {}
+    if independent_change:
+        assert result is None
+        assert controls == {}
+    else:
+        assert result is controls["media_player.bedroom"]
+        assert result["satellite_entity_id"] == "assist_satellite.bedroom"
+        assert result["application_context_id"] == "apply-context"
+        assert result["original_value"] == 0.8
     manager._async_save_control_state_locked.assert_awaited_once()
 
 

@@ -76,9 +76,12 @@ async def test_accepted_journal_is_readable_by_production_reader_on_disk(
     )
     assert loaded == journal
     assert read_target.title == target.title
-    assert read_rollback.title == rollback.title
+    # Committed recovery validates and replays the target only. The untouched
+    # journal above proves the dormant rollback bytes still round-trip.
+    expected_rollback = target if phase == "committed" else rollback
+    assert read_rollback.title == expected_rollback.title
     assert read_target.config["prompt"] == target.config["prompt"]
-    assert read_rollback.config["prompt"] == rollback.config["prompt"]
+    assert read_rollback.config["prompt"] == expected_rollback.config["prompt"]
     # Count-only checks can miss field corruption. Compare the complete
     # serialized durable categories using the production format.
     for section in ("memories", "temporary_memories", "knowledge", "archive",
@@ -88,7 +91,7 @@ async def test_accepted_journal_is_readable_by_production_reader_on_disk(
         )[section] == journal["target"][section]
         assert restore_recovery._prepared_document(
             read_rollback, "entry-1", "agent-new"
-        )[section] == journal["rollback"][section]
+        )[section] == journal["target" if phase == "committed" else "rollback"][section]
     await store.async_remove()
     assert not path.exists()
 

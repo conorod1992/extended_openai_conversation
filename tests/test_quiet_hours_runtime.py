@@ -151,7 +151,7 @@ def _install_registered_controls(monkeypatch, *entity_ids):
     )
 
 
-def _install_registry(monkeypatch, *rooms: str) -> None:
+def _install_registry(monkeypatch, *rooms: str, aliases=None) -> None:
     entries = {}
     for room in rooms:
         device_id = f"device-{room}"
@@ -166,6 +166,11 @@ def _install_registry(monkeypatch, *rooms: str) -> None:
         )
         entries[f"switch.{room}_wake_sound"] = _room_entry(
             f"switch.{room}_wake_sound", "switch", device_id, name="Wake sound"
+        )
+    for alias, room in (aliases or {}).items():
+        entity_id = f"assist_satellite.{alias}"
+        entries[entity_id] = _room_entry(
+            entity_id, "assist_satellite", f"device-{room}", name="Assist satellite"
         )
     registry = SimpleNamespace(
         async_get=entries.get,
@@ -2234,14 +2239,15 @@ async def test_same_physical_control_with_new_satellite_keeps_ownership(
     }
     manager._active = {"controls": {"media_player.bedroom": control}}
     manager._async_save_control_state_locked = AsyncMock()
+    capabilities = [
+        SimpleNamespace(
+            media_player_entity_id="media_player.bedroom",
+            wake_sound_entity_id=None,
+            satellite_entity_id="assist_satellite.new",
+        )
+    ]
     await manager._async_reconcile_controls_locked(
-        [
-            SimpleNamespace(
-                media_player_entity_id="media_player.bedroom",
-                wake_sound_entity_id=None,
-                satellite_entity_id="assist_satellite.new",
-            )
-        ]
+        capabilities, manager._desired_controls(capabilities)
     )
     assert not control.get("restoration_pending")
     assert control["satellite_entity_id"] == "assist_satellite.new"
@@ -2292,14 +2298,15 @@ async def test_manual_same_value_adjustment_during_satellite_save_is_preserved(
         hass.states.get("media_player.bedroom").context = SimpleNamespace(id="manual")
 
     manager._async_save_control_state_locked = AsyncMock(side_effect=save)
+    capabilities = [
+        SimpleNamespace(
+            media_player_entity_id="media_player.bedroom",
+            wake_sound_entity_id=None,
+            satellite_entity_id="assist_satellite.new",
+        )
+    ]
     await manager._async_reconcile_controls_locked(
-        [
-            SimpleNamespace(
-                media_player_entity_id="media_player.bedroom",
-                wake_sound_entity_id=None,
-                satellite_entity_id="assist_satellite.new",
-            )
-        ]
+        capabilities, manager._desired_controls(capabilities)
     )
     manager._async_set_volume.assert_not_awaited()
     assert "media_player.bedroom" not in manager.active["controls"]

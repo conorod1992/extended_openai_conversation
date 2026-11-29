@@ -13,6 +13,7 @@ from custom_components.extended_openai_conversation_responses.quiet_hours import
     QuietHoursManager,
 )
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from tests.quiet_hours_transition_histories import (
     HISTORIES,
     VOLUME_RETARGET_HISTORIES,
@@ -156,7 +157,11 @@ async def test_available_quiet_effect_carries_across_missed_daytime_boundary(
         assert disk["active"]["controls"][media]["original_value"] == 0.8
         now = (now + timedelta(days=1)).replace(hour=8)
         await manager.async_reconcile(now=now)
+        if deferred:
+            assert manager.active["controls"][media]["restoration_awaiting_feedback"]
         feedback()
+        if deferred:
+            await manager.async_reconcile(now=now)
         assert calls == [0.8]
         assert hass.states.get(media).attributes["volume_level"] == 0.8
         assert manager.active is None
@@ -174,9 +179,20 @@ class NativeTransitionDriver:
             if kind == "volume"
             else {"quiet": False, "baseline": True, "alternate": True}
         )
-        _, media, wake = _install_satellite_entities(
+        satellite, media, wake = _install_satellite_entities(
             hass, volume=0.8 if kind == "volume" else 0.1
         )
+        registry = er.async_get(hass)
+        first = registry.async_get(satellite)
+        second = registry.async_get_or_create(
+            "assist_satellite",
+            "esphome",
+            "quiet-hours-bedroom-shared",
+            config_entry=hass.config_entries.async_get_entry(first.config_entry_id),
+            suggested_object_id=f"{satellite.split('.')[1]}_alias",
+            device_id=first.device_id,
+        )
+        self.satellites = (satellite, second.entity_id)
         self.entity = media if kind == "volume" else wake
         self.commands, self.pending = [], []
         self.command_contexts = []
@@ -217,6 +233,7 @@ class NativeTransitionDriver:
             else:
                 self.report(value, context)
 
+        self.service = service
         hass.services.async_register("media_player", "volume_set", service)
         hass.services.async_register("switch", "turn_on", service)
         hass.services.async_register("switch", "turn_off", service)
@@ -264,6 +281,23 @@ class NativeTransitionDriver:
     def return_to_policy(self):
         self.departed = False
         del self.manager._discover_capabilities
+
+    def associate(self, mode):
+        for satellite in self.satellites if mode == "shared" else self.satellites[1:]:
+            self.hass.states.async_set(satellite, "idle")
+        if mode == "second":
+            self.hass.states.async_remove(self.satellites[0])
+
+    def block_dispatch(self, blocked):
+        domain, action = (
+            ("media_player", "volume_set")
+            if self.kind == "volume"
+            else ("switch", "turn_off")
+        )
+        if blocked:
+            self.hass.services.async_remove(domain, action)
+        else:
+            self.hass.services.async_register(domain, action, self.service)
 
     def replace_manager(self):
         retire_without_restoration(self.manager)

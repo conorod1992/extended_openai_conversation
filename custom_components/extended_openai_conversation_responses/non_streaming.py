@@ -8,7 +8,12 @@ from typing import Any
 
 from .context_usage_hardening import RequestTokenMeasurements, _capture_provider_usage
 from .provider_errors import ProviderStreamError
-from .provider_output_budget import responses_array
+from .provider_output_budget import (
+    MAX_OUTPUT_ITEMS,
+    provider_array,
+    provider_record,
+    provider_string,
+)
 
 
 async def completed_responses_events(
@@ -16,32 +21,40 @@ async def completed_responses_events(
 ) -> AsyncIterator[Any]:
     """Emit only the events consumed by EOAI's Responses transformer."""
     _capture_provider_usage(request_usage, getattr(response, "usage", None))
+    provider_record(response, "response")
+    status = (
+        "failed"
+        if getattr(response, "error", None) is not None
+        else getattr(response, "status", None)
+    )
+    if status is not None:
+        provider_string(status, "response status")
     for event in completed_responses_output_events(response):
         yield event
-    status = getattr(response, "status", None)
-    if getattr(response, "error", None) is not None:
-        status = "failed"
-    elif status is None:
-        status = "completed"
     event_type = {
         "completed": "response.completed",
         "incomplete": "response.incomplete",
         "failed": "response.failed",
-    }.get(status, "response.failed")
+    }.get("completed" if status is None else status, "response.failed")
     yield SimpleNamespace(type=event_type, response=response)
 
 
 def completed_responses_output_events(response: Any) -> Iterator[Any]:
     """Adapt completed output without emitting another request terminal."""
     for output_index, item in enumerate(
-        responses_array(getattr(response, "output", ()), "response output")
+        provider_array(
+            getattr(response, "output", ()),
+            "response output",
+            max_items=MAX_OUTPUT_ITEMS,
+        )
     ):
+        provider_record(item, "output item")
         yield SimpleNamespace(
             type="response.output_item.added", item=item, output_index=output_index
         )
         if getattr(item, "type", None) == "message":
             for content_index, part in enumerate(
-                responses_array(getattr(item, "content", ()), "message content")
+                provider_array(getattr(item, "content", ()), "message content")
             ):
                 part_type = getattr(part, "type", None)
                 if part_type == "output_text":
@@ -53,7 +66,7 @@ def completed_responses_output_events(response: Any) -> Iterator[Any]:
                             output_index=output_index,
                             content_index=content_index,
                         )
-                    for annotation in responses_array(
+                    for annotation in provider_array(
                         getattr(part, "annotations", ()), "output text annotations"
                     ):
                         yield SimpleNamespace(
@@ -79,14 +92,25 @@ async def completed_chat_chunks(
 ) -> AsyncIterator[Any]:
     """Emit one completed choice and its usage through the existing chat parser."""
     _capture_provider_usage(request_usage, getattr(response, "usage", None))
-    response_choices = getattr(response, "choices", ())
+    provider_record(response, "Chat response")
+    response_choices = provider_array(getattr(response, "choices", ()), "Chat choices")
     if len(response_choices) > 1:
         raise ProviderStreamError("Expected exactly one Chat Completions choice")
     for choice in response_choices:
-        message = choice.message
+        message = provider_record(getattr(choice, "message", None), "Chat message")
+        raw_calls = getattr(message, "tool_calls", None)
+        if raw_calls is None:
+            raw_calls = ()
+        raw_calls = provider_array(
+            raw_calls, "Chat tool calls", max_items=MAX_OUTPUT_ITEMS
+        )
         tool_calls = [
-            SimpleNamespace(index=index, id=tool.id, function=tool.function)
-            for index, tool in enumerate(getattr(message, "tool_calls", ()) or ())
+            SimpleNamespace(
+                index=index,
+                id=getattr(provider_record(tool, "Chat tool call"), "id", None),
+                function=getattr(tool, "function", None),
+            )
+            for index, tool in enumerate(raw_calls)
         ]
         delta = SimpleNamespace(
             content=getattr(message, "content", None),
@@ -101,10 +125,10 @@ async def completed_chat_chunks(
                 SimpleNamespace(
                     index=getattr(choice, "index", None),
                     delta=delta,
-                    finish_reason=choice.finish_reason,
+                    finish_reason=getattr(choice, "finish_reason", None),
                 )
             ],
             usage=None,
         )
-    if getattr(response, "usage", None) is not None:
-        yield SimpleNamespace(choices=[], usage=response.usage)
+    if (usage := getattr(response, "usage", None)) is not None:
+        yield SimpleNamespace(choices=[], usage=usage)

@@ -11,7 +11,7 @@ from homeassistant.components.sensor import SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.const import EVENT_CORE_CONFIG_UPDATE, EntityCategory
 from homeassistant.core import Event, HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, UnsupportedStorageVersionError
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_point_in_utc_time
@@ -52,12 +52,18 @@ async def async_setup_entry(
                 )
             except (StorageRepairRequired, OSError, HomeAssistantError) as err:
                 if not isinstance(
-                    err, (StorageRepairRequired, OSError)
+                    err,
+                    (StorageRepairRequired, OSError, UnsupportedStorageVersionError),
                 ) and not isinstance(err.__cause__, OSError):
                     raise
                 if isinstance(err, StorageRepairRequired):
                     _LOGGER.error(
                         "Assistant %s Guest Mode storage requires repair",
+                        subentry.subentry_id,
+                    )
+                elif isinstance(err, UnsupportedStorageVersionError):
+                    _LOGGER.error(
+                        "Assistant %s Guest Mode storage uses a newer format",
                         subentry.subentry_id,
                     )
                 else:

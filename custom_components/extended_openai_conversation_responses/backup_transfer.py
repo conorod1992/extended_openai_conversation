@@ -161,6 +161,8 @@ class ImportSession:
     preview_provider_data: dict[str, Any] | None = None
     preview_restore_provider: bool = False
     preview_requires_retention_confirmation: bool = False
+    preview_destination_reference_revision: str | None = None
+    preview_requires_reference_acknowledgement: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     inspection_tasks: set[asyncio.Task[Any]] = field(default_factory=set, repr=False)
     inspection: asyncio.Task[dict[str, Any]] | None = field(default=None, repr=False)
@@ -1640,6 +1642,13 @@ async def _inspect_import_admitted(
                 session.preview_requires_retention_confirmation = bool(
                     preview.get("shortened_usage_retention")
                 )
+                references = preview.get("destination_references", {})
+                session.preview_destination_reference_revision = references.get(
+                    "revision", ""
+                )
+                session.preview_requires_reference_acknowledgement = bool(
+                    references.get("requires_acknowledgement")
+                )
                 session.preview_provider_data = deepcopy(
                     dict(getattr(entry, "data", {}))
                 )
@@ -1709,6 +1718,7 @@ async def _restore_import_admitted(
         selected_sections = tuple(session.preview_sections or ())
         archive_retention_at = session.preview_archive_retention_at
         resolved_user_mappings = dict(session.preview_user_scope_mappings or ())
+        destination_reference_revision = session.preview_destination_reference_revision
     prepared = await _async_prepare_import(
         hass, session, selected_sections, inspect_only=False, permit=permit
     )
@@ -1754,6 +1764,11 @@ async def _restore_import_admitted(
                 and data.get("confirm_retention") is not True
             ):
                 raise backup.BackupError(transfer.CONFIRM_SHORTER_USAGE_RETENTION)
+            if (
+                session.preview_requires_reference_acknowledgement
+                and data.get("confirm_references") is not True
+            ):
+                raise backup.BackupError(transfer.CONFIRM_DESTINATION_REFERENCES)
         current = await transfer._current_snapshot(
             hass,
             entry,
@@ -1808,6 +1823,9 @@ async def _restore_import_admitted(
             else session.preview_sections,
             precondition=validate_preview,
             confirm_retention=data.get("confirm_retention") is True,
+            confirm_destination_references=data.get("confirm_references") is True,
+            expected_destination_reference_revision=destination_reference_revision,
+            require_existing_owners=True,
             archive_retention_at=archive_retention_at,
             provider_connection=prepared.provider_connection
             if restore_provider

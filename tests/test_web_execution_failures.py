@@ -20,6 +20,51 @@ from homeassistant.helpers.template import Template
 from tests.test_remote_response_bounds import _FakeResponse, _FakeSession, _rest_config
 
 
+@pytest.mark.parametrize("function", ["rest", "scrape"])
+@pytest.mark.parametrize("status", [302, 307, 308])
+async def test_redirects_are_scoped_to_the_configured_origin(
+    hass, socket_enabled, aiohttp_server, monkeypatch, function, status,
+):
+    requested = []
+    crossed = []
+
+    async def other_origin(request):
+        crossed.append(request.method)
+        return http_web.Response()
+
+    async def finish(request):
+        requested.append((request.method, request.headers["X-Private-Key"], await request.text()))
+        return http_web.Response(text="<p>finished</p>", content_type="text/html")
+
+    other = http_web.Application()
+    other.router.add_route("*", "/finish", other_origin)
+    target = await aiohttp_server(other)
+
+    async def redirect(request):
+        location = str(target.make_url("/finish")) if request.path == "/cross" else "/finish"
+        return http_web.Response(status=status, headers={"Location": location})
+
+    app = http_web.Application()
+    app.router.add_post("/cross", redirect)
+    app.router.add_post("/same", redirect)
+    app.router.add_route("*", "/finish", finish)
+    server = await aiohttp_server(app)
+    handler = web.RestFunction() if function == "rest" else web.ScrapeFunction()
+    config = {**_rest_config(), "method": "POST", "headers": {"X-Private-Key": "canary"},
+              "payload": "private body", "sensor": [{"select": "p"}]}
+
+    async with aiohttp.ClientSession() as session:
+        monkeypatch.setattr(web, "async_get_clientsession", lambda *_a, **_kw: session)
+        with pytest.raises(HomeAssistantError, match="different origin"):
+            await handler.execute(hass, {**config, "resource": str(server.make_url("/cross"))}, {}, None, [])
+        result = await handler.execute(hass, {**config, "resource": str(server.make_url("/same"))}, {}, None, [])
+
+    assert crossed == []
+    method, body = ("GET", "") if status == 302 else ("POST", "private body")
+    assert requested == [(method, "canary", body)]
+    assert result == ("<p>finished</p>" if function == "rest" else "finished")
+
+
 @pytest.fixture
 async def rest_server(hass, socket_enabled, aiohttp_server, monkeypatch):
     """Use an actual local HTTP server and the real HA RestData request path."""

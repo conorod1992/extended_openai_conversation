@@ -46,7 +46,11 @@ from ..execution_outcomes import (
     execution_started,
     owns_execution_receipts,
 )
-from ..public_errors import InvalidScrapeSelector, SanitizedRequestError
+from ..public_errors import (
+    CrossOriginRedirectBlocked,
+    InvalidScrapeSelector,
+    SanitizedRequestError,
+)
 from ..resource_limits import MAX_REMOTE_RESPONSE_BYTES
 from ..template_diagnostics import private_template_diagnostics
 from .base import Function
@@ -336,12 +340,25 @@ class _BoundedClientSession:
         self._session = session
         self._max_bytes = max_bytes
 
-    def request(self, *args: Any, **kwargs: Any) -> _BoundedRequestContext:
+    def request(self, method: str, url: str, **kwargs: Any) -> _BoundedRequestContext:
         # Read encoded bytes ourselves: aiohttp accepts a truncated gzip stream
         # as partial success, preventing an effective body-integrity check.
         kwargs["auto_decompress"] = False
+        origin = URL(url).origin()
+
+        async def restrict_origin(request: Any, send: Any) -> aiohttp.ClientResponse:
+            # Every hop goes through middleware before aiohttp sends its headers
+            # or replays its body. Keep native same-origin redirect semantics.
+            if request.url.origin() != origin:
+                raise CrossOriginRedirectBlocked()
+            return await send(request)
+
+        middlewares = kwargs.get("middlewares")
+        if middlewares is None:
+            middlewares = getattr(self._session, "_middlewares", ())
+        kwargs["middlewares"] = (restrict_origin, *middlewares)
         return _BoundedRequestContext(
-            self._session.request(*args, **kwargs), self._max_bytes
+            self._session.request(method, url, **kwargs), self._max_bytes
         )
 
 
@@ -640,7 +657,7 @@ class ScrapeFunction(Function):
             # arbitrary coordinator exception: it may contain a private URL.
             if isinstance(
                 (last_error := getattr(coordinator, "last_exception", None)),
-                SanitizedRequestError,
+                (SanitizedRequestError, CrossOriginRedirectBlocked),
             ):
                 raise last_error
             raise HomeAssistantError("Remote scrape response is unavailable")

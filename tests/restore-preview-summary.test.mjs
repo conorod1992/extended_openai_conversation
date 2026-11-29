@@ -171,3 +171,17 @@ assert.deepEqual(restorePreviewSummaryLines({
   ...legacyTemporaryPreview,
   selected_sections: ['knowledge'],
 }), ['0 Knowledge sources']);
+
+assert.deepEqual(restorePreviewSummaryLines({
+  selected_sections: ['configuration'],
+  destination_references: {
+    issues: [
+      {summary:'Unresolved Guest Mode control exclusion (label) — private and 1 more. Guest Mode may allow control.'},
+      {summary:'Unresolved Voice Identity assignment (satellite) — assist_satellite.kitchen. The unmapped policy may apply.'},
+    ],
+  },
+}), [
+  'Agent configuration and Function Tools',
+  'Unresolved Guest Mode control exclusion (label) — private and 1 more. Guest Mode may allow control.',
+  'Unresolved Voice Identity assignment (satellite) — assist_satellite.kitchen. The unmapped policy may apply.',
+]);

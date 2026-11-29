@@ -59,6 +59,61 @@ def check_manager(hass):
     return result
 
 
+@pytest.mark.parametrize("outcome", ["rejected", "committed", "uncertain"])
+async def test_catalogue_publication_reconciles_the_generation_before_reporting_outcome(
+    check_manager, monkeypatch, outcome,
+):
+    manager = check_manager
+    candidate = _label_candidate()
+    manager.available_catalog = candidate
+    await manager._save(None, candidate, None, 0)
+    original_load = manager.store.async_load
+    original_save = manager.store.async_save
+    writes = 0
+
+    async def interrupted_save(payload):
+        nonlocal writes
+        writes += 1
+        if outcome != "rejected":
+            await original_save(payload)
+        raise OSError("writer did not acknowledge")
+
+    monkeypatch.setattr(manager.store, "async_save", interrupted_save)
+    if outcome == "uncertain":
+        monkeypatch.setattr(manager.store, "async_load", AsyncMock(side_effect=OSError("offline")))
+    result = await manager.async_apply_update()
+    if outcome == "rejected":
+        assert result["storage_error_code"] == "eoai_mutation_rejected"
+        assert result["update_available"] and result["source"] == "bundled"
+    elif outcome == "uncertain":
+        assert result["storage_error_code"] == "eoai_mutation_uncertain_recovery_pending"
+        assert result["source"] == "bundled"
+        assert (await manager.async_reset())["storage_error_code"] == result["storage_error_code"]
+        with pytest.raises(runtime.HomeAssistantError):
+            runtime.require_catalogue_publication_complete(manager.hass)
+        monkeypatch.setattr(manager.store, "async_load", original_load)
+        result = await manager.async_apply_update()
+        assert result["catalog_version"] == candidate["catalog_version"]
+        runtime.require_catalogue_publication_complete(manager.hass)
+    else:
+        assert result["catalog_version"] == candidate["catalog_version"]
+        assert result["last_error"] is None
+    assert writes == 1
+
+
+async def test_read_only_native_store_cannot_acknowledge_catalogue_publication(hass):
+    manager = runtime.ModelCatalogManager(hass)
+    resident_version = manager.status()["catalog_version"]
+    manager.available_catalog = _label_candidate()
+    manager.store.make_read_only()
+
+    status = await manager.async_apply_update()
+
+    assert status["storage_error_code"] == "eoai_mutation_rejected"
+    assert status["catalog_version"] == resident_version
+    assert status["update_available"]
+
+
 def _chunked_transport(monkeypatch, raw, *, status=200, etag='"v3"', error=None):
     async def chunks(_size):
         for offset in range(0, len(raw), 100):
@@ -543,7 +598,7 @@ async def test_reset_persistence_failure_keeps_published_catalog_and_can_retry(
         "etag": manager.etag,
         "last_checked": manager.last_checked,
     }
-    runtime.activate_catalog(downloaded)
+    await manager.async_load()
     monkeypatch.setattr(
         manager.hass.config_entries, "async_entries", lambda _domain: []
     )
@@ -553,6 +608,7 @@ async def test_reset_persistence_failure_keeps_published_catalog_and_can_retry(
 
     assert failed["source"] == "downloaded"
     assert "reset failed" in failed["last_error"]
+    assert failed["storage_error_code"] == "eoai_mutation_rejected"
     assert manager.catalog == downloaded
     assert manager.etag == '"v2"'
     assert manager.store.saved["catalog"] == downloaded

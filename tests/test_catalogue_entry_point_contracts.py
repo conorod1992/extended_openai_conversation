@@ -172,7 +172,7 @@ async def test_provider_switch_validates_children_before_publishing(
 
 
 @pytest.fixture
-def catalogue_publication(hass):
+async def catalogue_publication(hass):
     expanded = deepcopy(data.BUNDLED_CATALOG)
     expanded["catalog_version"] += 1
     model = next(item for item in expanded["models"] if item["id"] == "gpt-4o")
@@ -184,6 +184,7 @@ def catalogue_publication(hass):
     manager.catalog = expanded
     manager.available_catalog = candidate
     manager.store = MemoryStore({"catalog": expanded, "available_catalog": candidate})
+    manager._stored_payload = await manager.store.async_load()
     return manager, expanded, candidate
 
 

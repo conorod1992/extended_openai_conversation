@@ -249,6 +249,23 @@ async def test_valid_journal_recovers_rejected_usage_envelope(
     assert evidence.read_text(encoding="utf-8") == "Preserved bad JSON"
 
 
+async def test_usage_journal_cannot_replace_a_newer_sibling_store(hass, monkeypatch):
+    entry, subentry, _, journal, evidence, broken_daily, _ = await _quarantined_category(
+        hass, monkeypatch, "committed", "usage_daily"
+    )
+    _, _, details = usage._durable_usage_stores(hass, entry.entry_id, subentry.subentry_id)
+    future = {"version": details.version + 1, "key": details.key, "data": {"future": True}}
+    path = Path(details.path)
+    path.write_text(json.dumps(future), encoding="utf-8")
+
+    with pytest.raises(backup.BackupError, match="could not be recovered"):
+        await restore_recovery.async_recover_pending_restore(hass, entry, subentry)
+    assert await journal.async_load() is not None
+    assert json.loads(path.read_bytes()) == future
+    assert not Path(broken_daily.path).exists()
+    assert evidence.read_text(encoding="utf-8") == "Preserved bad JSON"
+
+
 def _stage_call(hass, category, *, invalid=False):
     if category == "guest_mode":
         schedule = guest_mode.GuestModeSchedule(

@@ -14,6 +14,7 @@ import ijson
 from ijson.backends import python as ijson_python
 from ijson.common import JSONError, ObjectBuilder
 
+from homeassistant.exceptions import UnsupportedStorageVersionError
 from homeassistant.helpers.storage import Store
 
 from .strict_json import has_surrogate
@@ -108,12 +109,25 @@ def remove_restore_staging(path: Path) -> None:
     path.with_name(path.name + RESTORE_STAGING_SUFFIX).unlink(missing_ok=True)
 
 
+def require_supported_store_version(store: Store[dict[str, Any]]) -> None:
+    """Protect newer generations when a journal bypasses ordinary Store loads."""
+    try:
+        with Path(store.path).open("rb") as stream:
+            version = next(ijson.items(stream, "version"), None)
+    except FileNotFoundError, JSONError:
+        return
+    supported = getattr(store, "_max_readable_version", store.version)
+    if type(version) is int and version > supported:
+        raise UnsupportedStorageVersionError(store.key, version, supported)
+
+
 def write_verified_store(
     store: Store[dict[str, Any]], data: dict[str, Any], *, max_bytes: int
 ) -> None:
     """Write the native Store envelope incrementally and verify it from disk."""
     if store._read_only or store._load_empty:
         raise OSError("Restore storage is read-only")
+    require_supported_store_version(store)
     _check_json_round_trip(data)
     payload = {
         "version": store.version,

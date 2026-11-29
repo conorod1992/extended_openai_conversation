@@ -3,7 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Collection, Coroutine, Mapping
+from collections.abc import (
+    AsyncIterator,
+    Callable,
+    Collection,
+    Coroutine,
+    Iterator,
+    Mapping,
+)
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -11,6 +18,7 @@ from dataclasses import asdict, dataclass, field, fields
 from datetime import date as calendar_date, datetime, timedelta
 from functools import partial, wraps
 from hashlib import sha256
+from itertools import chain, islice
 import json
 import logging
 from math import isfinite
@@ -18,9 +26,11 @@ import time
 from typing import Any, Protocol, TypeGuard
 from uuid import uuid4
 
+from pydantic import BaseModel
+
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import CoreState, HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, UnsupportedStorageVersionError
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import get_internal_store_manager
 from homeassistant.util import dt as dt_util
@@ -44,6 +54,7 @@ from .persistence_hardening import (
     StorageRepairRequired,
     _async_settle_transactional_save,
 )
+from .restore_disk import require_supported_store_version
 from .storage_namespaces import USAGE_PREFIX as STORAGE_KEY_PREFIX
 from .strict_json import has_surrogate
 from .strict_store import (
@@ -70,6 +81,8 @@ _RUN_ATTRIBUTION_COUNTERS = frozenset(
     {"run_total_tokens", "run_request_count", "unattributed_run_count"}
 )
 MAX_RECENT_LIMIT = 200
+MAX_PROVIDER_USAGE_DETAIL_FIELDS = 128
+_MAX_PROVIDER_USAGE_DETAIL_KEY_CHARACTERS = 256
 # Home Assistant's JSON encoder supports unsigned 64-bit counters.
 _MAX_USAGE_COUNT = (1 << 64) - 1
 _TOKEN_FIELDS = (
@@ -101,38 +114,15 @@ class _UsageStore(PropagatingWriteStore):
     """Surface explicit save failures while keeping delayed telemetry best effort."""
 
     _null_payload_label = "Usage"
-    _envelope_unavailable = False
     _checkpoint_deadline: float | None = None
     checkpoint_failed = False
-
-    @property
-    def rejected_payload(self) -> bool:
-        return (
-            self.corruption_unavailable
-            or self._null_payload_unavailable
-            or self._envelope_unavailable
-        )
-
-    async def _async_load_data(self) -> Any:
-        try:
-            result = await super()._async_load_data()
-        except STORE_ENVELOPE_ERRORS as err:
-            self._envelope_unavailable = True
-            raise StorageRepairRequired("Usage") from err
-        self._envelope_unavailable = False
-        return result
-
-    async def _async_save_owned(self, data: dict[str, Any]) -> None:
-        if self._envelope_unavailable:
-            raise StorageRepairRequired("Usage")
-        await super()._async_save_owned(data)
 
     @callback
     def async_delay_save(
         self, data_func: Callable[[], dict[str, Any]], delay: float = 0
     ) -> None:
         """Replace pending data while holding its original checkpoint deadline."""
-        if self.rejected_payload:
+        if self.rejected_payload or self._newer_version is not None:
             # Canonical daily aggregates can continue after a mirror rejection.
             return
         now = self.hass.loop.time()
@@ -403,6 +393,35 @@ def _reconcile_legacy_usage_totals(
     return _totals_from_storage(mirror)
 
 
+def provider_usage_detail_counts(
+    details: Any, *, supplied_only: bool = False
+) -> Iterator[tuple[str, int]]:
+    """Read a bounded set of optional counts without dumping SDK structures."""
+    supplied = getattr(details, "model_fields_set", None) if supplied_only else None
+    if isinstance(details, BaseModel):
+        entries = chain(vars(details).items(), (details.model_extra or {}).items())
+    else:
+        if hasattr(details, "model_dump"):
+            try:
+                details = details.model_dump(exclude_none=True)
+            except Exception:
+                return
+        elif not isinstance(details, Mapping) and hasattr(details, "__dict__"):
+            details = vars(details)
+        if not isinstance(details, Mapping):
+            return
+        entries = iter(details.items())
+    for name, value in islice(entries, MAX_PROVIDER_USAGE_DETAIL_FIELDS):
+        if (
+            isinstance(name, str)
+            and len(name) <= _MAX_PROVIDER_USAGE_DETAIL_KEY_CHARACTERS
+            and (not isinstance(supplied, set) or name in supplied)
+            and is_usage_detail_key(name)
+            and is_usage_count(value)
+        ):
+            yield name, value
+
+
 def extract_usage(usage: Any) -> RequestUsage:
     """Normalize Chat Completions or Responses token metadata."""
     if usage is None:
@@ -426,16 +445,9 @@ def extract_usage(usage: Any) -> RequestUsage:
     reasoning_tokens = _integer(_value(output_details, "reasoning_tokens"))
     details: dict[str, int] = {}
     for prefix, detail_source in (("input", input_details), ("output", output_details)):
-        if detail_source is None:
-            continue
-        if hasattr(detail_source, "model_dump"):
-            detail_source = detail_source.model_dump(exclude_none=True)
-        elif not isinstance(detail_source, dict) and hasattr(detail_source, "__dict__"):
-            detail_source = vars(detail_source)
-        if isinstance(detail_source, dict):
-            for key, value in detail_source.items():
-                if is_usage_detail_key(key) and (amount := _integer(value)):
-                    details[f"{prefix}_{key}"] = amount
+        for key, amount in provider_usage_detail_counts(detail_source):
+            if amount:
+                details[f"{prefix}_{key}"] = amount
     return RequestUsage(
         input_tokens,
         output_tokens,
@@ -535,6 +547,7 @@ class UsageManager:
                 except (
                     *STORE_ENVELOPE_ERRORS,
                     HomeAssistantError,
+                    NotImplementedError,
                     OSError,
                     StorageRepairRequired,
                 ) as error:
@@ -556,8 +569,10 @@ class UsageManager:
                     loaded_details = await self._detail_storage.async_load()
                 except (
                     *STORE_ENVELOPE_ERRORS,
+                    NotImplementedError,
                     OSError,
                     StorageRepairRequired,
+                    UnsupportedStorageVersionError,
                 ):
                     load_failed = True
                 except HomeAssistantError as error:
@@ -2169,8 +2184,10 @@ async def async_verify_rejected_usage_stores(
             manager._daily_storage,
             manager._detail_storage,
         ):
-            if isinstance(store, _UsageStore) and store.rejected_payload:
-                await store.async_load()
+            if isinstance(store, _UsageStore):
+                store._require_supported_version()
+                if store.rejected_payload:
+                    await store.async_load()
 
 
 async def async_stage_usage_journal_recovery(
@@ -2212,6 +2229,12 @@ async def async_stage_usage_journal_recovery(
     totals_store, daily_store, detail_store = _durable_usage_stores(
         hass, entry_id, subentry_id
     )
+
+    def check_versions() -> None:
+        for store in (totals_store, daily_store, detail_store):
+            require_supported_store_version(store)
+
+    await asyncio.to_thread(check_versions)
     # The full-agent journal retains authority until every native write and the
     # ordinary reload succeed. Unlike the legacy mirror path, none may be ignored.
     await daily_store.async_save(aggregate)

@@ -18,6 +18,33 @@ from custom_components.extended_openai_conversation_responses.context_usage_hard
 from custom_components.extended_openai_conversation_responses.usage import RequestUsage
 
 
+def test_optional_provider_details_have_bounded_work_and_retention():
+    from custom_components.extended_openai_conversation_responses.usage import (
+        MAX_PROVIDER_USAGE_DETAIL_FIELDS,
+    )
+
+    class DetailCounts(dict):
+        visited = 0
+
+        def items(self):
+            for entry in super().items():
+                self.visited += 1
+                yield entry
+
+    measurements = RequestTokenMeasurements()
+    for batch in range(3):
+        details = DetailCounts({f"custom_{batch}_{i}": i + 1 for i in range(512)})
+        details["cached_tokens"] = 2 if batch == 0 else 0
+        _capture_provider_usage(
+            measurements, {"input_tokens": 10, "input_tokens_details": details}
+        )
+        assert details.visited <= 2 * MAX_PROVIDER_USAGE_DETAIL_FIELDS
+    assert measurements.reported.input_tokens == 10
+    assert measurements.reported.cached_input_tokens == 0
+    assert len(measurements.reported.details) <= 2 * MAX_PROVIDER_USAGE_DETAIL_FIELDS
+    assert measurements.reported.details["input_custom_0_0"] == 1
+
+
 def test_ascii_serialization_skips_python_character_scan(monkeypatch) -> None:
     """ASCII payloads return exact counts without calling ord per character."""
 

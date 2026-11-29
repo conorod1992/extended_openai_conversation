@@ -1474,6 +1474,7 @@ async def _async_restore_backup_recoverably(
     *,
     provider_data: Mapping[str, Any] | None = None,
     require_existing_owners: bool = False,
+    confirm_destination_references: bool = False,
 ) -> dict[str, Any]:
     """Restore one agent with a durable cross-category commit decision.
 
@@ -1538,7 +1539,7 @@ async def _async_restore_backup_recoverably(
             ownership_options: dict[str, Any] = (
                 {"require_existing_owners": True} if require_existing_owners else {}
             )
-            prepared, _preview = await async_materialize_restore(
+            prepared, preview = await async_materialize_restore(
                 hass,
                 entry,
                 subentry,
@@ -1546,6 +1547,15 @@ async def _async_restore_backup_recoverably(
                 current_snapshot=rollback,
                 **ownership_options,
             )
+            if (
+                preview.get("destination_references", {}).get(
+                    "requires_acknowledgement"
+                )
+                and not confirm_destination_references
+            ):
+                from .restore_references import CONFIRM_DESTINATION_REFERENCES
+
+                raise backup.BackupError(CONFIRM_DESTINATION_REFERENCES)
         if prepared.journaled_sections is not None:
             rollback = replace(rollback, journaled_sections=prepared.journaled_sections)
         verified_live = (
@@ -1909,6 +1919,7 @@ async def async_restore_backup_recoverably(
     *,
     provider_data: Mapping[str, Any] | None = None,
     require_existing_owners: bool = False,
+    confirm_destination_references: bool = False,
 ) -> dict[str, Any]:
     """Restore with exclusive ownership and quarantine any unresolved journal."""
     result = await _async_recovery_operation(
@@ -1922,6 +1933,7 @@ async def async_restore_backup_recoverably(
             value,
             provider_data=provider_data,
             require_existing_owners=require_existing_owners,
+            confirm_destination_references=confirm_destination_references,
         ),
         quarantine_on_entry=False,
     )

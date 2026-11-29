@@ -42,7 +42,8 @@ class MemoryTransitionDriver:
         self.command_contexts = []
         self.lose_ack = self.reject = False
         self.contextless = self.hold_feedback = False
-        _install_registry(monkeypatch, "bedroom")
+        _install_registry(monkeypatch, "bedroom", aliases={"bedroom_alias": "bedroom"})
+        self.satellites = ("assist_satellite.bedroom", "assist_satellite.bedroom_alias")
         self.manager = _stateful_public_manager(hass)
         _seed_room(hass, "bedroom", volume=0.8)
         self.manager._config = _config(
@@ -132,6 +133,15 @@ class MemoryTransitionDriver:
     def return_to_policy(self):
         self.departed = False
         del self.manager._discover_capabilities
+
+    def associate(self, mode):
+        for satellite in self.satellites if mode == "shared" else self.satellites[1:]:
+            self.hass.states.async_set(satellite, "idle")
+        if mode == "second":
+            self.hass.states.async_remove(self.satellites[0])
+
+    def block_dispatch(self, blocked):
+        self.hass.services.has_service.return_value = not blocked
 
     def replace_manager(self):
         retire_without_restoration(self.manager)

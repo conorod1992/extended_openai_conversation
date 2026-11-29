@@ -65,6 +65,15 @@ class SanitizedRequestError(HomeAssistantError):
         super().__init__(message)
 
 
+class CrossOriginRedirectBlocked(HomeAssistantError):
+    """A Function redirect attempted to change its configured HTTP origin."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Remote request redirected to a different origin. Use the final URL in Functions."
+        )
+
+
 class InvalidScrapeSelector(HomeAssistantError):
     """Report a configuration error without revealing the authored selector."""
 
@@ -96,6 +105,8 @@ def safe_operational_explanation(error: BaseException) -> str | None:
         return str(InvalidIndirectTarget())
     if type(error) is InvalidScrapeSelector:
         return str(InvalidScrapeSelector())
+    if type(error) is CrossOriginRedirectBlocked:
+        return str(CrossOriginRedirectBlocked())
     if type(error) is FunctionResponseParseError:
         return (
             "The REST response could not be parsed. Check the endpoint response format."
@@ -140,6 +151,7 @@ def sanitize_backend_error(error: BaseException) -> BaseException:
             SanitizedBackendError,
             SanitizedUnexpectedBackendError,
             SanitizedRequestError,
+            CrossOriginRedirectBlocked,
             InvalidIndirectTarget,
             InvalidScrapeSelector,
             EffectOutcomeUnknown,

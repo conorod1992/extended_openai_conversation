@@ -28,6 +28,7 @@ from .ha_permissions import filter_entities_for_active_user
 from .model_capabilities import select_api_path
 from .model_catalog import compatibility_capabilities, model_metadata
 from .provider_errors import provider_transport_error
+from .provider_transport_logging import protect_provider_transport_logging
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -416,6 +417,8 @@ async def get_authenticated_client(
             http_client=cast(Any, get_async_client(hass)),
             **query_options,
         )
+
+    protect_provider_transport_logging(client)
 
     # Prime SDK metadata and lazy resource imports in the existing executor job,
     # including when authentication is skipped, before wrappers access them.

@@ -7,6 +7,9 @@ import pytest
 from custom_components.extended_openai_conversation_responses import (
     provider_output_budget as limits,
 )
+from custom_components.extended_openai_conversation_responses.context_usage_hardening import (
+    RequestTokenMeasurements,
+)
 from custom_components.extended_openai_conversation_responses.entity import (
     ExtendedOpenAIBaseLLMEntity,
 )
@@ -20,6 +23,7 @@ from custom_components.extended_openai_conversation_responses.provider_errors im
 from custom_components.extended_openai_conversation_responses.responses_stream_order import (
     ordered_output_events,
 )
+from custom_components.extended_openai_conversation_responses.usage import RequestUsage
 from tests.test_function_tool_error_recovery import _chat_log
 
 
@@ -86,6 +90,77 @@ async def parse(hass, mode, values):
         else entity._transform_responses_stream
     )
     return [value async for value in parser(log, values)]
+
+
+@pytest.mark.parametrize(
+    ("mode", "malformed"),
+    [
+        ("chat", NS(choices={"0": "bad"})),
+        ("chat", NS(choices=[NS(finish_reason=[])])),
+        ("chat", NS(choices=[NS(delta=[])])),
+        (
+            "chat",
+            NS(choices=[NS(delta=NS(tool_calls=[NS(index=0, function=NS(arguments={}))]))]),
+        ),
+        ("responses", NS(type=[], usage={"output_tokens": 3})),
+        ("responses", NS(type="response.output_item.added", item=NS(type="message", id=[]))),
+        ("responses", NS(type="response.incomplete", response=[])),
+        (
+            "responses",
+            NS(type="response.output_item.done", output_index=0,
+               item=NS(type="function_call", call_id="c", arguments="{}")),
+        ),
+    ],
+)
+async def test_malformed_envelope_keeps_usage_and_raises_provider_error(hass, mode, malformed):
+    entity = ExtendedOpenAIBaseLLMEntity.__new__(ExtendedOpenAIBaseLLMEntity)
+    entity.subentry = NS(data={})
+    measurement = RequestTokenMeasurements()
+    first_usage = {"input_tokens": 12, "output_tokens": 2}
+    tail_usage = {"output_tokens": 5}
+    if mode == "chat":
+        parser = entity._transform_chat_stream
+        first = NS(choices=[], usage=first_usage)
+        tail = NS(choices=[], usage=tail_usage)
+    else:
+        parser = entity._transform_responses_stream
+        first = NS(type="response.usage", usage=first_usage)
+        tail = NS(type="response.usage.updated", usage=tail_usage)
+    result = source([first, malformed, tail])
+    with pytest.raises(ProviderStreamError) as failure:
+        async for event in parser(_chat_log(hass), result, measurement):
+            assert "tool_calls" not in event
+    assert failure.value.type == "invalid_event_sequence"
+    assert measurement.reported == RequestUsage(12, 5, 17)
+
+
+def test_repeated_snapshots_charge_work_without_increasing_retention(monkeypatch):
+    monkeypatch.setattr(limits, "MAX_OUTPUT_WORK", 190)
+    budget = limits.ProviderOutputBudget()
+    snapshot = NS(type="response.output_text.done", output_index=0, text="x" * 100)
+    budget.responses_event(snapshot)
+    assert budget.total == 100
+    with pytest.raises(ProviderStreamError, match="local safety limits"):
+        budget.responses_event(snapshot)
+    assert budget.total == 100
+
+
+async def test_terminal_metadata_is_admitted_before_reconciling_streamed_items(monkeypatch):
+    monkeypatch.setattr(limits, "MAX_OUTPUT_CHARACTERS", 1024)
+    original = NS(type="output_text", text="hello", annotations=[])
+    streamed = NS(type="message", id="message", role="assistant", content=[original])
+    terminal = NS(
+        type="message", id="message", role="assistant",
+        content=[NS(type="output_text", text="hello", annotations=["x" * 2000])],
+    )
+    values = source([
+        NS(type="response.output_item.added", output_index=0, item=streamed),
+        NS(type="response.output_item.done", output_index=0, item=streamed),
+        NS(type="response.completed", response=NS(output=[terminal])),
+    ])
+    with pytest.raises(ProviderStreamError, match="local safety limits"):
+        _ = [event async for event in ordered_output_events(values)]
+    assert original.annotations == []
 
 
 def test_empty_chat_tool_fragments_still_consume_the_normalization_budget(monkeypatch):

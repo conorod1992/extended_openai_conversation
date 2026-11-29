@@ -812,6 +812,7 @@ async def async_restore_backup(
     value: Any,
     *,
     require_existing_owners: bool = False,
+    confirm_destination_references: bool = False,
 ) -> dict[str, Any]:
     """Replace all durable categories, rolling back if a commit step fails."""
     from .restore_recovery import (
@@ -823,6 +824,8 @@ async def async_restore_backup(
     ownership_options: dict[str, Any] = (
         {"require_existing_owners": True} if require_existing_owners else {}
     )
+    if confirm_destination_references:
+        ownership_options["confirm_destination_references"] = True
     result = await _async_run_exclusive_operation(
         gate,
         lambda: async_restore_backup_recoverably(

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 from threading import get_ident
 from types import SimpleNamespace
@@ -15,6 +16,43 @@ from custom_components.extended_openai_conversation_responses import helpers
 from custom_components.extended_openai_conversation_responses.debug import (
     DebugOpenAIClientProxy,
 )
+
+
+async def test_provider_transport_logs_do_not_expose_credentials_or_mute_other_requests(
+    hass, monkeypatch, caplog,
+):
+    reached_provider = asyncio.Event()
+    continue_provider = asyncio.Event()
+    captured_requests = []
+    secret = "private-connection-token"
+
+    async def respond(request):
+        captured_requests.append(request)
+        if request.url.host == "provider.invalid":
+            reached_provider.set()
+            await continue_provider.wait()
+            return httpx.Response(200, json={"object": "list", "data": []})
+        return httpx.Response(200)
+
+    with caplog.at_level(logging.DEBUG):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as shared:
+            monkeypatch.setattr(helpers, "get_async_client", lambda _hass: shared)
+            task = asyncio.create_task(helpers.get_authenticated_client(
+                hass, "private-provider-key", f"https://provider.invalid/v1?key={secret}",
+                None, None, None,
+            ))
+            try:
+                await asyncio.wait_for(reached_provider.wait(), 5)
+                await shared.get("https://unrelated.invalid/routine-log-marker")
+            finally:
+                continue_provider.set()
+                await task
+
+    assert captured_requests[0].url.params["key"] == secret
+    assert captured_requests[0].headers["Authorization"] == "Bearer private-provider-key"
+    assert "routine-log-marker" in caplog.text
+    assert secret not in caplog.text
+    assert "private-provider-key" not in caplog.text
 
 
 @pytest.mark.parametrize("api_provider", ["azure", None])

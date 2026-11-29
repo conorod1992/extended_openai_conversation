@@ -228,6 +228,120 @@ async def _inspect_json_upload(client, entry, document, *, inspect_only):
         assert cancelled["success"], cancelled
 
 
+async def test_restore_reviews_exact_privacy_references_and_revalidates_destination(
+    hass, hass_ws_client
+):
+    from custom_components.extended_openai_conversation_responses import backup
+    from custom_components.extended_openai_conversation_responses.private_backup import (
+        encode_document,
+    )
+    from homeassistant.helpers import (
+        area_registry as ar,
+        device_registry as dr,
+        entity_registry as er,
+        label_registry as lr,
+    )
+
+    entry = _entry()
+    await _setup_entry(hass, entry)
+    subentry = _conversation_subentry(entry)
+    admin = MockUser(id="destination-owner", is_owner=True)
+    client = await hass_ws_client(hass, await _user_token(hass, admin))
+    area = ar.async_get(hass).async_create("Current Area")
+    label = lr.async_get(hass).async_create("Current Label")
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={("test", "current-device")}
+    )
+    entity = er.async_get(hass).async_get_or_create("light", "test", "current-light")
+    hass.states.async_set("assist_satellite.current", "idle")
+    before = deepcopy(dict(subentry.data))
+    snapshot = await backup.async_collect_backup_snapshot(hass, entry, subentry)
+    assignments = {
+        device.id: "user:source-owner",
+        "assist_satellite.current": "shared",
+        "source-device": "user:source-owner",
+        "assist_satellite.source": "unretained",
+    }
+    snapshot["agent"]["config"].update(
+        {
+            "guest_policy_version": 2,
+            "guest_excluded_entities": [entity.entity_id, "light.source"],
+            "guest_excluded_areas": [area.id, area.name],
+            "guest_separate_control_restrictions": True,
+            "guest_control_excluded_labels": [label.label_id, "source-label"],
+            "voice_scope_policy": "device_mapping",
+            "voice_device_mappings": assignments,
+        }
+    )
+    document = encode_document(snapshot)
+
+    async def upload():
+        return await _upload_archive(
+            client, entry=entry, archive=json.dumps(document).encode(), filename="backup.json"
+        )
+
+    async def call(action, data):
+        return await _transfer_call(client, entry=entry, action=action, data=data)
+
+    session_id = await upload()
+    schedule_only = await call("import_inspect", {"session_id": session_id, "sections": ["guest_mode"]})
+    assert schedule_only["success"], schedule_only
+    assert schedule_only["result"]["preview_token"]
+    assert "destination_references" not in schedule_only["result"]["preview"]
+
+    selection = {"session_id": session_id, "sections": ["configuration"]}
+    needs_owner = await call("import_inspect", selection)
+    assert needs_owner["success"], needs_owner
+    assert needs_owner["result"]["preview_token"] is None
+    assert needs_owner["result"]["preview"]["user_scope_mapping"]["missing_source_user_ids"] == ["source-owner"]
+    selection["user_scope_mappings"] = {"source-owner": admin.id}
+    preview = await call("import_inspect", selection)
+    assert preview["success"], preview
+    result = preview["result"]
+    references = result["preview"]["destination_references"]
+    assert references["requires_acknowledgement"] is True
+    assert {issue["kind"]: issue["ids"] for issue in references["issues"]} == {
+        "entity": ["light.source"],
+        "area": [area.name],
+        "label": ["source-label"],
+        "device": ["source-device"],
+        "satellite": ["assist_satellite.source"],
+    }
+    restore = {"session_id": session_id, "sections": ["configuration"], "preview_token": result["preview_token"]}
+    rejected = await call("import_restore", restore)
+    assert not rejected["success"]
+    assert "Acknowledge the unresolved destination references" in rejected["error"]["message"]
+    assert dict(_conversation_subentry(entry).data) == before
+
+    lr.async_get(hass).async_delete(label.label_id)
+    acknowledged = {**restore, "confirm_references": True}
+    stale = await call("import_restore", acknowledged)
+    assert not stale["success"]
+    assert "Destination references changed after preview" in stale["error"]["message"]
+    assert dict(_conversation_subentry(entry).data) == before
+
+    selection["session_id"] = await upload()
+    preview = await call("import_inspect", selection)
+    assert preview["success"], preview
+    applied = await call(
+        "import_restore",
+        {
+            **acknowledged,
+            "session_id": selection["session_id"],
+            "preview_token": preview["result"]["preview_token"],
+        },
+    )
+    assert applied["success"], applied
+    restored = _conversation_subentry(entry).data
+    assert restored["guest_excluded_areas"] == [area.id, area.name]
+    assert restored["guest_control_excluded_labels"] == [label.label_id, "source-label"]
+    assert restored["voice_device_mappings"] == {
+        **assignments,
+        device.id: "user:destination-owner",
+        "source-device": "user:destination-owner",
+    }
+
+
 @pytest.mark.parametrize("kind", ["full", "custom", "setup", "legacy"])
 async def test_uploaded_backup_reports_malformed_version_and_mode(
     hass, hass_ws_client, kind

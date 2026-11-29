@@ -17,6 +17,8 @@ Examples include:
 - chaining several operations together
 - performing a carefully constrained database query
 
+REST and Scrape follow redirects within the configured URL's origin. If a site redirects to a different scheme, host or port, configure the final URL directly so headers and request bodies stay with the intended origin.
+
 ## How a function is structured
 
 A function entry has two main parts:

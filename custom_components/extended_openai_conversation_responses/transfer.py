@@ -58,6 +58,10 @@ from .private_backup import (
 )
 from .record_timestamps import parse_datetime
 from .request_rules import RequestRules, async_get_request_rules
+from .restore_references import (
+    CONFIRM_DESTINATION_REFERENCES,
+    async_restore_destination_references,
+)
 from .secret_redaction import (
     LITERAL_TEXT_KEY,
     REDACTED_SECRET_SENTINEL,
@@ -1824,6 +1828,10 @@ async def async_materialize_restore(
             hass, target.request_rules, target.config
         )
     preview = prepared.summary()
+    if SECTION_CONFIGURATION in selected and (
+        references := await async_restore_destination_references(hass, target.config)
+    ):
+        preview["destination_references"] = references
     preview.update(
         {
             "selected_sections": [
@@ -1893,6 +1901,9 @@ async def async_restore_transfer(
     provider_connection: dict[str, Any] | None = None,
     expected_provider_data: dict[str, Any] | None = None,
     confirm_retention: bool = False,
+    confirm_destination_references: bool = False,
+    expected_destination_reference_revision: str | None = None,
+    require_existing_owners: bool = False,
     archive_retention_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Preserve unselected state and commit under one shielded exclusive lease."""
@@ -1937,8 +1948,23 @@ async def async_restore_transfer(
             imported,
             sections=sections,
             archive_retention_at=archive_retention_at,
+            require_existing_owners=require_existing_owners,
             **provider_options,
         )
+        references = preview.get("destination_references", {})
+        if (
+            expected_destination_reference_revision is not None
+            and references.get("revision", "")
+            != expected_destination_reference_revision
+        ):
+            raise backup.BackupError(
+                "Destination references changed after preview; preview again"
+            )
+        if (
+            references.get("requires_acknowledgement")
+            and not confirm_destination_references
+        ):
+            raise backup.BackupError(CONFIRM_DESTINATION_REFERENCES)
         if preview.get("shortened_usage_retention") and not confirm_retention:
             raise backup.BackupError(CONFIRM_SHORTER_USAGE_RETENTION)
         # Exclusivity already covers the destination snapshot. Call the journaled

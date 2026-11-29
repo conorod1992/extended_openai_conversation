@@ -43,7 +43,10 @@ async def test_unchanged_target_releases_manual_adjustment_before_later_restore(
         media_player_source=None,
         wake_sound_source=None,
     )
-    await manager._async_reconcile_controls_locked([capability])
+    capabilities = [capability]
+    await manager._async_reconcile_controls_locked(
+        capabilities, manager._desired_controls(capabilities)
+    )
     assert entity_id not in manager.active["controls"]
     # The user subsequently chooses the quiet value again. It is still theirs.
     state.attributes["volume_level"] = 0.2

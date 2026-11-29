@@ -68,7 +68,9 @@ async def main():
     for entity_id in (satellite, media, wake):
         domain, object_id = entity_id.split(".", 1)
         entry = registry.async_get_or_create(
-            domain, "test", f"quiet-process-{entity_id}",
+            domain,
+            "test",
+            f"quiet-process-{entity_id}",
             suggested_object_id=object_id,
         )
         assert entry.entity_id == entity_id
@@ -125,60 +127,54 @@ async def main():
             }
         )
         await manager._async_save_locked()
-        if boundary == "before_action":
+        save = manager._async_save_control_state_locked
 
-            async def interrupt(*args):
+        async def interrupt():
+            state = (
+                (manager.active or {})
+                .get("controls", {})
+                .get(target, {})
+                .get("application_state")
+            )
+            if state == "applied" and boundary == "effect_returned":
+                os._exit(74)
+            await save()
+            if state == boundary:
                 os._exit(74)
 
-            if kind == "volume":
-                manager._async_set_volume = interrupt
-            else:
-                manager._async_set_switch = interrupt
-        else:
-            save = manager._async_save_control_state_locked
-
-            async def interrupt():
-                if (manager.active or {}).get("controls", {}).get(target, {}).get(
-                    "application_state"
-                ) == "applied":
-                    os._exit(74)
-                await save()
-
-            manager._async_save_control_state_locked = interrupt
+        manager._async_save_control_state_locked = interrupt
         await manager.async_reconcile()
         raise AssertionError("The requested interruption was not reached")
+
+    def observe():
+        control = (manager.active or {}).get("controls", {}).get(target, {})
+        return {
+            "calls": device["calls"],
+            "value": device["volume"] if kind == "volume" else device["wake"],
+            "phase": control.get("application_state", "unowned"),
+            "original": control.get("original_value"),
+        }
+
     try:
         await manager.async_setup()
         for _ in range(3):
             await manager.async_reconcile()
-        indeterminate = retain_context == "0"
-        applied_calls = int(not indeterminate or boundary == "after_action")
-        assert device["calls"] == applied_calls
-        applied = manager.active["controls"].get(target, {}).get("application_state", "unowned")
-        assert applied == ("unowned" if indeterminate else "applied")
+        quiet = observe()
         await manager.async_reconcile(now=dt_util.now() + timedelta(minutes=20))
-        restored_calls = device["calls"]
-        assert restored_calls == (applied_calls if indeterminate else 2)
-        preserve_quiet = indeterminate and boundary == "after_action"
-        assert device["volume"] == ((0.20 if preserve_quiet else 0.77) if kind == "volume" else 0.08)
-        assert device["wake"] == ("on" if kind == "wake_sound" and not preserve_quiet else "off")
-        device["volume"] = 0.77 if kind == "volume" else 0.08
-        device["wake"] = "on" if kind == "wake_sound" else "off"
-        hass.states.async_set(media, "idle", {"volume_level": device["volume"]})
-        hass.states.async_set(wake, device["wake"])
+        daytime = observe()
+        reported = Context(id=device["context_id"])
+        hass.states.async_set(
+            media,
+            "idle",
+            {"volume_level": device["volume"]},
+            context=reported,
+            force_update=True,
+        )
+        hass.states.async_set(wake, device["wake"], context=reported, force_update=True)
         await manager.async_reconcile(now=dt_util.now() + timedelta(days=1))
-        healthy_calls = device["calls"] - restored_calls
-        assert healthy_calls == 1
         print(
             "QUIET_APPLICATION_RECOVERY="
-            + json.dumps(
-                {
-                    "applied_calls": applied_calls,
-                    "restored_calls": restored_calls,
-                    "healthy_calls": healthy_calls,
-                    "phase": applied,
-                }
-            ),
+            + json.dumps({"quiet": quiet, "daytime": daytime, "next": observe()}),
             flush=True,
         )
     finally:

@@ -24,9 +24,7 @@ from .persistence_hardening import StorageRepairRequired
 
 STORE_ENVELOPE_ERRORS = (
     KeyError,
-    NotImplementedError,
     TypeError,
-    UnsupportedStorageVersionError,
 )
 
 
@@ -149,11 +147,26 @@ class PropagatingWriteStore(AcknowledgedWriteStore):
     _corruption_unavailable = False
     _null_payload_label: str | None = None
     _null_payload_unavailable = False
+    _envelope_unavailable = False
+    _newer_version: tuple[int, int] | None = None
 
     @property
     def corruption_unavailable(self) -> bool:
         """Report a native read rejection without permitting its barrier to be reset."""
         return self._corruption_unavailable
+
+    @property
+    def rejected_payload(self) -> bool:
+        """Report corrupted data that an authorized journal can replace."""
+        return (
+            self._corruption_unavailable
+            or self._null_payload_unavailable
+            or self._envelope_unavailable
+        )
+
+    def _require_supported_version(self) -> None:
+        if self._newer_version is not None:
+            raise UnsupportedStorageVersionError(self.key, *self._newer_version)
 
     def _raise_null_payload_repair(self) -> Never:
         self._null_payload_unavailable = True
@@ -161,7 +174,14 @@ class PropagatingWriteStore(AcknowledgedWriteStore):
 
     async def _async_load_data(self) -> Any:
         """Retain HA's raw payload contract; managers validate record shapes."""
-        result = await super()._async_load_data()
+        try:
+            result = await super()._async_load_data()
+        except UnsupportedStorageVersionError as err:
+            self._newer_version = (err.found_version, err.max_supported_version)
+            raise
+        except STORE_ENVELOPE_ERRORS as err:
+            self._envelope_unavailable = True
+            raise StorageRepairRequired(self._null_payload_label or "EOAI") from err
         if self._load_empty:
             return result  # Preserve HA's explicit read-only emergency mode.
         if result is not None:
@@ -181,7 +201,8 @@ class PropagatingWriteStore(AcknowledgedWriteStore):
                 and envelope["data"] is None
             ):
                 self._raise_null_payload_repair()
-        self._null_payload_unavailable = False
+        self._null_payload_unavailable = self._envelope_unavailable = False
+        self._newer_version = None
         return result
 
     async def _async_migrate_func(
@@ -194,10 +215,9 @@ class PropagatingWriteStore(AcknowledgedWriteStore):
         )
 
     async def _async_save_owned(self, data: dict[str, Any]) -> None:
-        if self._null_payload_unavailable and self._null_payload_label is not None:
-            raise StorageRepairRequired(self._null_payload_label)
-        if self._corruption_unavailable:
-            raise StorageRepairRequired("EOAI")
+        self._require_supported_version()
+        if self.rejected_payload:
+            raise StorageRepairRequired(self._null_payload_label or "EOAI")
         await super()._async_save_owned(data)
 
 

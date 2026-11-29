@@ -82,6 +82,31 @@ function harness(bind = bindBackupTransfer) {
   };
 }
 
+test("restore sends destination reference acknowledgement only after explicit confirmation", async () => {
+  const h = harness();
+  await h.upload();
+  h.panel._eocBackupTransferCleanup();
+  h.panel._backupTransferSession = {session_id:"agent-A", owner:{entry_id:"entry-A", subentry_id:"agent-A"}};
+  h.panel._backupTransferPreviewToken = "validated";
+  h.panel._backupTransferPreview = {destination_references:{warning:"Unresolved references may change Guest access or Voice Identity ownership."}};
+  h.nodes.get("#restore-transfer-sections").querySelectorAll()[0].value = "configuration";
+  const apply = h.nodes.get("#restore-transfer-apply");
+  apply.disabled = false;
+  let acknowledged = false;
+  h.panel._confirm = async (_title, warning, label) => {
+    assert.match(warning, /may change Guest access or Voice Identity ownership/);
+    assert.equal(label, "Acknowledge and restore");
+    return acknowledged;
+  };
+  await apply.handlers.click();
+  assert.equal(h.calls.filter(message => message.action === "import_restore").length, 0);
+  acknowledged = true;
+  await apply.handlers.click();
+  const [restore] = h.calls.filter(message => message.action === "import_restore");
+  assert.equal(restore.data.confirm_references, true);
+  assert.equal(restore.data.preview_token, "validated");
+});
+
 async function restoreAcknowledgementWitness(fault, bind = bindBackupTransfer) {
   const h = harness(bind), messages = [], warnings = [];
   await h.upload();

@@ -109,7 +109,10 @@ async def test_guest_store_corruption_does_not_remove_sibling_sensors(
     assert (
         await guest_mode.async_get_guest_mode(hass, "provider", "healthy")
     ).status()["state"] == "inactive"
-    with pytest.raises(StorageRepairRequired):
+    from homeassistant.exceptions import UnsupportedStorageVersionError
+
+    storage_error = UnsupportedStorageVersionError if damage == "future-version" else StorageRepairRequired
+    with pytest.raises(storage_error):
         await guest_mode.async_get_guest_mode(hass, "provider", "damaged")
     assert not guest_mode.get_loaded_guest_mode(hass, "provider", "damaged").initialized
     evidence = (
@@ -120,7 +123,7 @@ async def test_guest_store_corruption_does_not_remove_sibling_sensors(
     assert evidence and any(
         item.read_text(encoding="utf-8") == raw for item in evidence
     )
-    assert "requires repair" in caplog.text
+    assert ("uses a newer format" if damage == "future-version" else "requires repair") in caplog.text
     # Native corrupt-store preservation schedules delayed HA Store work. Flush
     # it through HA's normal stop lifecycle, including the healthy manager.
     await hass.async_stop(force=True)

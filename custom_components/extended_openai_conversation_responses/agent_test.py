@@ -70,6 +70,11 @@ from .provider_errors import (
     provider_user_message,
     request_reauthentication,
 )
+from .provider_output_budget import (
+    ProviderOutputBudget,
+    provider_array,
+    provider_record,
+)
 from .request import (
     async_capacity_ha_snapshot,
     auxiliary_output_token_limit,
@@ -538,6 +543,7 @@ async def async_test_agent(
         measurements = RequestTokenMeasurements()
         _capture_provider_usage(measurements, getattr(response, "usage", None))
         probe_usage = measurements.reported
+        provider_record(response, "probe response")
         if api_mode == API_MODE_RESPONSES:
             probe_budget_exhausted = (
                 getattr(response, "error", None) is None
@@ -555,10 +561,10 @@ async def async_test_agent(
                         "Responses probe did not receive a completed text reply"
                     )
         else:
-            choices = getattr(response, "choices", None)
-            if not choices or len(choices) != 1:
+            choices = provider_array(getattr(response, "choices", ()), "Chat choices")
+            if len(choices) != 1:
                 raise HomeAssistantError("Chat Completions probe expected one reply")
-            choice = choices[0]
+            choice = provider_record(choices[0], "Chat choice")
             finish_reason = getattr(choice, "finish_reason", None)
             if finish_reason == "content_filter":
                 raise HomeAssistantError(
@@ -566,8 +572,13 @@ async def async_test_agent(
                 )
             probe_budget_exhausted = finish_reason == "length"
             if not probe_budget_exhausted:
-                message = getattr(choice, "message", None)
-                content = answer_text(getattr(message, "content", None))
+                message = provider_record(
+                    getattr(choice, "message", None), "Chat message"
+                )
+                raw_content = getattr(message, "content", None)
+                if raw_content is not None:
+                    ProviderOutputBudget().inspect(raw_content)
+                content = answer_text(raw_content)
                 if (
                     finish_reason != "stop"
                     or getattr(message, "refusal", None)

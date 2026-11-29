@@ -343,11 +343,10 @@ async def test_trailing_capture_happens_after_accounting_and_cannot_replace_sett
         expected = RequestUsage(10, 3, 13)
         assert measurement.reported == expected
         request = trace.provider_requests[0]
-        assert request.usage == debug._debug_usage(expected)
-        assert [event["type"] for event in request.response_events] == [
-            e.type for e in events
-        ]
+        assert request.capture_incomplete
+        assert [event["type"] for event in request.response_events] == [events[-1].type]
         attempt.finish(ValueError("output failed"), usage=measurement.reported)
+        assert request.usage == debug._debug_usage(expected)
         original(
             request, SimpleNamespace(usage={"input_tokens": 99, "output_tokens": 1})
         )

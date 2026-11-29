@@ -23,7 +23,7 @@ import weakref
 
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, UnsupportedStorageVersionError
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -35,7 +35,11 @@ from .persistence_hardening import (
     StorageRepairRequired,
     _async_settle_transactional_save,
 )
-from .restore_disk import RESTORE_STAGING_SUFFIX, write_verified_store
+from .restore_disk import (
+    RESTORE_STAGING_SUFFIX,
+    require_supported_store_version,
+    write_verified_store,
+)
 from .retrieval_text import (
     _stem as _shared_stem,
     word_character_projection,
@@ -510,6 +514,16 @@ class HomeAssistantArchiveStorage:
             _has_unindexed_partition_data, self._metadata.path, self._prefix, indexed
         )
 
+    async def async_require_supported_partitions(self, partitions: set[str]) -> None:
+        """Check destination formats before a validated replacement writes any month."""
+        stores = [self._partition_store(month) for month in sorted(partitions)]
+
+        def check_versions() -> None:
+            for store in stores:
+                require_supported_store_version(store)
+
+        await asyncio.to_thread(check_versions)
+
     async def async_save_partition(self, partition: str, data: dict[str, Any]) -> None:
         self._metadata.require_migrated()
         await self._partition_store(partition).async_save(data)
@@ -546,7 +560,9 @@ class HomeAssistantArchiveStorage:
             self._prefix,
             include_restore_staging=True,
         )
-        for month in sorted(previous | existing | by_partition.keys()):
+        changed = previous | existing | by_partition.keys()
+        await self.async_require_supported_partitions(changed)
+        for month in sorted(changed):
             store = self._partition_store(month)
 
             def write(month: str = month, store: Store[dict[str, Any]] = store) -> None:
@@ -625,6 +641,8 @@ class HomeAssistantArchiveStorage:
                 and re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", name)
             }
         )
+
+        await self.async_require_supported_partitions(changed)
         pending = {
             name: ConversationArchive._partition_payload_for_state(name, turn_map)
             for name in sorted(changed)
@@ -822,7 +840,12 @@ class ConversationArchive:
             for partition in sorted(staged_partitions):
                 try:
                     payload = await self._storage.async_load_partition(partition)
-                except (*STORE_ENVELOPE_ERRORS, OSError, ValueError):
+                except (
+                    *STORE_ENVELOPE_ERRORS,
+                    OSError,
+                    UnsupportedStorageVersionError,
+                    ValueError,
+                ):
                     repair_required = True
                     _LOGGER.warning(
                         "Conversation Archive partition %s could not be read", partition
@@ -2007,6 +2030,9 @@ class ConversationArchive:
             ):
                 # A validated complete replacement owns all destination months.
                 previous_partitions |= await self._storage.async_stored_partitions()
+                await self._storage.async_require_supported_partitions(
+                    previous_partitions | new_partitions
+                )
             await self._async_commit_state_locked(
                 sessions=session_map,
                 turns=dict(turn_map),

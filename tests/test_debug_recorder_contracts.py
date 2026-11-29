@@ -330,6 +330,21 @@ def test_usage_text_and_action_detection_support_provider_variants() -> None:
     assert not debug._event_has_action({"item": {"type": "message"}})
 
 
+def test_sdk_event_capture_does_not_materialize_an_unbounded_model_dump(monkeypatch):
+    class Event(debug.OpenAIModel):
+        type: str
+        delta: str
+
+    def reject_unbounded_dump(*args, **kwargs):
+        raise AssertionError("the SDK model must be read under the capture budget")
+
+    monkeypatch.setattr(Event, "model_dump", reject_unbounded_dump)
+    request = _request()
+    request.add_event(Event(type="response.output_text.delta", delta="reply"))
+    assert request.response_events == [{"type": "response.output_text.delta", "delta": "reply"}]
+    assert request.first_text_ms is not None
+
+
 @pytest.mark.parametrize(
     ("surface", "event"),
     [

@@ -811,9 +811,10 @@ def validate_catalog_transition(
 
 def activate_catalog(catalog: dict[str, Any] | None) -> None:
     global _active, _active_by_id, _catalog_generation
-    _active = _effective_catalog(catalog)
+    active = _effective_catalog(catalog)
+    by_id = {item["id"]: item for item in active["models"]}
+    _active, _active_by_id = active, by_id
     _catalog_generation += 1
-    _active_by_id = {item["id"]: item for item in _active["models"]}
 
 
 def catalog_generation() -> int:

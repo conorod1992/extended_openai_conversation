@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections import deque
-from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field as dataclass_field, replace
 from hashlib import sha256
 import json
@@ -12,12 +11,17 @@ import logging
 import math
 from typing import Any
 
-from .usage import RequestUsage, extract_usage, is_usage_count, is_usage_detail_key
+from .usage import (
+    MAX_PROVIDER_USAGE_DETAIL_FIELDS,
+    RequestUsage,
+    extract_usage,
+    is_usage_count,
+    provider_usage_detail_counts,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _TRAILING_USAGE_TIMEOUT = 0.2
 _TRAILING_USAGE_EVENT_LIMIT = 128
-_TRAILING_DEBUG_EVENT_LIMIT = 8
 
 
 def prepared_input_revision(input_value: Any) -> str:
@@ -99,32 +103,22 @@ def _usage_value(source: Any, key: str) -> Any:
     )
 
 
-def _reported_details(details: Any) -> Iterator[tuple[str, int]]:
-    """Yield valid explicit detail counts, excluding SDK model defaults."""
-    supplied = getattr(details, "model_fields_set", None)
-    if hasattr(details, "model_dump"):
-        details = details.model_dump(exclude_none=True)
-    elif not isinstance(details, Mapping) and hasattr(details, "__dict__"):
-        details = vars(details)
-    if isinstance(details, Mapping):
-        for name, value in details.items():
-            if isinstance(supplied, set) and name not in supplied:
-                continue
-            if is_usage_detail_key(name) and is_usage_count(value):
-                yield name, value
-
-
 def _has_reported_details(raw: Any) -> bool:
     """Accept sparse detail reports, including explicit zero corrections."""
-    return any(
-        next(_reported_details(_usage_value(raw, alias)), None) is not None
-        for alias in (
-            "input_tokens_details",
-            "prompt_tokens_details",
-            "output_tokens_details",
-            "completion_tokens_details",
-        )
-    )
+    for alias, headline in (
+        ("input_tokens_details", "cached_tokens"),
+        ("prompt_tokens_details", "cached_tokens"),
+        ("output_tokens_details", "reasoning_tokens"),
+        ("completion_tokens_details", "reasoning_tokens"),
+    ):
+        details = _usage_value(raw, alias)
+        if (
+            is_usage_count(_usage_value(details, headline))
+            or next(provider_usage_detail_counts(details, supplied_only=True), None)
+            is not None
+        ):
+            return True
+    return False
 
 
 def _merge_provider_usage(
@@ -170,10 +164,14 @@ def _merge_provider_usage(
         details = _usage_value(raw, aliases[0]) or _usage_value(raw, aliases[1])
         if is_usage_count(_usage_value(details, key)):
             setattr(merged, field, getattr(normalized, field))
-        for name, value in _reported_details(details):
+        for name, value in provider_usage_detail_counts(details, supplied_only=True):
             detail_key = f"{prefix}_{name}"
             if value:
-                merged.details[detail_key] = value
+                if (
+                    detail_key in merged.details
+                    or len(merged.details) < 2 * MAX_PROVIDER_USAGE_DETAIL_FIELDS
+                ):
+                    merged.details[detail_key] = value
             else:
                 merged.details.pop(detail_key, None)
     return merged
@@ -328,16 +326,14 @@ async def async_recover_trailing_usage(
     if owner is not None and owner.cancelling():
         raise asyncio.CancelledError
     result, capture = debug_stream_for_usage_recovery(result)
-    trailing_events: deque[Any] | None = (
-        deque(maxlen=_TRAILING_DEBUG_EVENT_LIMIT) if capture is not None else None
-    )
-    events_omitted = False
+    trailing_event: Any = None
+    trailing_count = 0
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _TRAILING_USAGE_TIMEOUT
     active = True
 
     async def collect() -> None:
-        nonlocal events_omitted
+        nonlocal trailing_event, trailing_count
         try:
             iterator = aiter(result)
             for _ in range(_TRAILING_USAGE_EVENT_LIMIT):
@@ -346,10 +342,11 @@ async def async_recover_trailing_usage(
                 event = await anext(iterator)
                 if not active or loop.time() >= deadline:
                     return
-                if trailing_events is not None:
-                    if len(trailing_events) == _TRAILING_DEBUG_EVENT_LIMIT:
-                        events_omitted = True
-                    trailing_events.append(event)
+                if capture is not None:
+                    # Do not hold a collection of unmeasured SDK payloads or
+                    # traverse them under the authoritative recovery deadline.
+                    trailing_event = event
+                    trailing_count += 1
                 response = getattr(event, "response", None)
                 raw = getattr(response, "usage", None)
                 if raw is None:
@@ -376,11 +373,10 @@ async def async_recover_trailing_usage(
         if not task.done():
             task.cancel()
 
-    if capture is not None and trailing_events is not None:
-        capture.capture_incomplete |= events_omitted
-        for event in trailing_events:
-            with debug_capture(capture):
-                capture.add_event(event)
+    if capture is not None and trailing_count:
+        capture.capture_incomplete |= trailing_count > 1
+        with debug_capture(capture):
+            capture.add_event(trailing_event)
 
 
 async def async_validate_tool_call_ids_with_usage(
@@ -430,7 +426,7 @@ async def normalized_responses_stream(
                 reported is not None
                 and _has_token_count(reported)
                 and getattr(event, "type", "")
-                not in {"response.completed", "response.incomplete"}
+                not in ("response.completed", "response.incomplete")
             ):
                 _trace_provider_usage(chat_log, reported)
             yield event

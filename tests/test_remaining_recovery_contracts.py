@@ -64,7 +64,8 @@ async def test_incompatible_catalogue_status_survives_failed_status_save(
     result = await manager.async_check(force=True)
     assert result["source"] == "bundled"
     assert result["incompatible_catalog"]["schema_version"] == 999
-    assert result["last_error"] is None
+    assert result["last_error"] == "Unable to save incompatible model data status."
+    assert result["storage_error_code"] == "eoai_mutation_rejected"
     assert manager.catalog is None and manager.available_catalog is None
     assert manager.etag is None
     assert manager.store.saved is None

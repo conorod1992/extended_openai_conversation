@@ -318,6 +318,7 @@ export function restorePreviewSummaryLines(preview = {}) {
   }
   const retentionNotice = restoreRetentionNotice(preview);
   if (retentionNotice) summary.push(retentionNotice);
+  for (const issue of preview.destination_references?.issues || []) summary.push(issue.summary);
   return summary;
 }
 
@@ -632,19 +633,20 @@ export function bindBackupTransfer(panel) {
       && (panel._backupImportGeneration || 0) === generation && panel._viewKey?.() === ownerView;
     const sections = selectedValues(root, ".transfer-restore-section");
     if (!sections.length) return;
-    const restoreProvider = Boolean(root.querySelector("#restore-provider-connection")?.checked);
+    const restoreProvider = root.querySelector("#restore-provider-connection")?.checked;
     const labels = sections.map((key) => SECTION_LABELS[key] || key).join(", ");
     const previewToken = panel._transferPreviewToken;
     const serverPreviewToken = panel._backupTransferPreviewToken;
-    if (!serverPreviewToken) return;
+    const referenceAcknowledgement = panel._backupTransferPreview?.destination_references?.warning;
+    if (!serverPreviewToken || (referenceAcknowledgement && !panel._confirm)) return;
     const restoredDraft = captureConfigurationSubmission(panel);
     const retentionNotice = restoreRetentionNotice(panel._backupTransferPreview);
-    if (typeof panel._confirm === "function") {
+    if (panel._confirm) {
       const losesDraft = panel._configDirty && panel._draftAgentId === panel._agentId && sections.includes("configuration");
       const confirmed = await panel._confirm(
         "Restore selected sections?",
-        `Replace ${labels} for this agent.${restoreProvider ? " This replaces the provider connection and credentials for all its agents." : ""}${losesDraft ? " Unsaved configuration changes will be lost." : ""}${retentionNotice ? ` ${retentionNotice}` : ""}`,
-        retentionNotice ? "Restore and delete" : "Restore",
+        `Replace ${labels} for this agent.${restoreProvider ? " This replaces the provider connection and credentials for all its agents." : ""}${losesDraft ? " Unsaved configuration changes will be lost." : ""}${retentionNotice ? ` ${retentionNotice}` : ""}${referenceAcknowledgement ? ` ${referenceAcknowledgement}` : ""}`,
+        referenceAcknowledgement ? "Acknowledge and restore" : retentionNotice ? "Restore and delete" : "Restore",
       );
       if (!confirmed) return;
     }
@@ -663,7 +665,7 @@ export function bindBackupTransfer(panel) {
     const refreshOwner = {agentId: session.owner.subentry_id, entryId: session.owner.entry_id};
     panel._setSaving(button, true);
     try {
-      outcome = await callBackupTransfer(panel, "import_restore", {session_id: session.session_id, sections, preview_token: serverPreviewToken, ...(restoreProvider ? {restore_provider_connection: true} : {}), ...(retentionNotice ? {confirm_retention: true} : {})}, session.owner);
+      outcome = await callBackupTransfer(panel, "import_restore", {session_id: session.session_id, sections, preview_token: serverPreviewToken, ...(restoreProvider && {restore_provider_connection: true}), ...(retentionNotice && {confirm_retention: true}), ...(referenceAcknowledgement && {confirm_references: true})}, session.owner);
       providerNotice = [
         outcome?.provider_connection_message,
         outcome?.cleanup_pending ? "Cleanup of the private staged backup is still pending on the server." : "",

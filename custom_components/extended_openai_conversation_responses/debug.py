@@ -16,14 +16,14 @@ from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import datetime
 import hashlib
 from inspect import isawaitable
-from itertools import islice
+from itertools import chain, islice
 import json
 import math
 import time
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
-from openai import OpenAIError
+from openai import BaseModel as OpenAIModel, OpenAIError
 
 from homeassistant.helpers.template import Template
 from homeassistant.util import dt as dt_util
@@ -138,15 +138,29 @@ def _jsonable(
         return value.isoformat()
     if isinstance(value, Template):
         return child(value.template)
-    if isinstance(value, Mapping):
+    sdk_model = isinstance(value, OpenAIModel)
+    if isinstance(value, Mapping) or sdk_model:
+        items = (
+            chain(vars(value).items(), (value.model_extra or {}).items())
+            if sdk_model
+            else value.items()
+        )
         result: dict[str, Any] = {}
-        for raw_key, item in value.items():
+        for raw_key, item in items:
+            key_length = len(raw_key) if isinstance(raw_key, str) else 0
+            if budget is not None and not budget.take(128 + key_length * 4):
+                result["__debug_truncated__"] = True
+                break
+            if sdk_model and item is None:
+                continue
             key = (
                 "<integer outside JSON capture range>"
                 if isinstance(raw_key, int) and raw_key.bit_length() > 64
                 else replace_surrogates(str(raw_key))
             )
-            if budget is not None and not budget.take(128 + len(key) * 4):
+            if budget is not None and not budget.take(
+                max(0, len(key) - key_length) * 4
+            ):
                 result["__debug_truncated__"] = True
                 break
             if key.casefold().replace("-", "_") in _SENSITIVE_KEYS:

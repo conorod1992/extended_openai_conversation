@@ -15,6 +15,9 @@ from custom_components.extended_openai_conversation_responses.quiet_hours import
     _config_from_data,
     async_get_quiet_hours,
 )
+from custom_components.extended_openai_conversation_responses.quiet_hours_runtime import (
+    _STORAGE_KEY,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.util.file import WriteError
 from tests.ha_store_test_helpers import prepared_disk_write_boundary
@@ -313,9 +316,13 @@ async def test_active_policy_change_and_new_control_keep_pre_quiet_baselines(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "uncertain", [False, True], ids=["not-dispatched", "uncertain"]
+)
 async def test_transient_control_service_failure_retries_without_losing_baseline(
     hass: HomeAssistant,
     stress_trace: list[dict],
+    uncertain: bool,
 ) -> None:
     await hass.config.async_set_time_zone("Europe/Dublin")
     _, media, wake = _install_satellite_entities(
@@ -329,7 +336,10 @@ async def test_transient_control_service_failure_retries_without_losing_baseline
         failures += 1
         raise RuntimeError("deterministic first volume service failure")
 
-    hass.services.async_register("media_player", "volume_set", fail_once)
+    if uncertain:
+        hass.services.async_register("media_player", "volume_set", fail_once)
+    else:
+        hass.services.async_remove("media_player", "volume_set")
     manager = await async_get_quiet_hours(hass)
     manager._config = _config_from_data(
         {
@@ -342,13 +352,30 @@ async def test_transient_control_service_failure_retries_without_losing_baseline
     )
     try:
         await manager.async_reconcile(now=datetime(2026, 1, 10, 22, 0, tzinfo=DUBLIN))
-        assert failures == 1
+        assert failures == int(uncertain)
         assert _volume(hass, media) == pytest.approx(0.60)
         assert hass.states.get(wake).state == "off"
-        _install_control_services(hass)
+        assert manager.active["controls"][media]["application_state"] == (
+            "awaiting_feedback" if uncertain else "prepared"
+        )
+        calls = []
+        _install_control_services(hass, calls)
         await manager.async_reconcile(now=datetime(2026, 1, 10, 22, 1, tzinfo=DUBLIN))
+        restore_day = 11
+        if uncertain:
+            # An attempted call can still have delayed effects. Retry only when
+            # a later occurrence observes the original, unchanged baseline.
+            assert not calls
+            assert _volume(hass, media) == pytest.approx(0.60)
+            await manager.async_reconcile(
+                now=datetime(2026, 1, 11, 22, 0, tzinfo=DUBLIN)
+            )
+            restore_day = 12
+        assert calls == [("volume_set", media)]
         assert _volume(hass, media) == pytest.approx(0.20)
-        await manager.async_reconcile(now=datetime(2026, 1, 11, 7, 0, tzinfo=DUBLIN))
+        await manager.async_reconcile(
+            now=datetime(2026, 1, restore_day, 7, 0, tzinfo=DUBLIN)
+        )
         assert _volume(hass, media) == pytest.approx(0.60)
         assert hass.states.get(wake).state == "on"
         assert manager.active is None
@@ -676,7 +703,7 @@ async def test_quiet_control_lost_service_acknowledgement_does_not_replay_effect
             fault.setattr(registry_type, "async_call", lost_ack)
             await manager.async_reconcile()
         assert faults and sum(entity == target for _, entity in calls) == 1
-        assert manager.active["controls"][target]["application_state"] == "prepared"
+        assert manager.active["controls"][target]["application_state"] == "applied"
         for _ in range(3):
             await manager.async_reconcile()
         assert sum(entity == target for _, entity in calls) == 1
@@ -864,8 +891,13 @@ async def test_quiet_control_reconciles_prepared_and_applied_write_outcomes(
             boundary != "prepared_ack"
         )
         durable = json.loads(path.read_text())["data"]["active"]["controls"][target]
-        assert durable["application_state"] == (
-            "applied" if boundary == "applied_ack" else "prepared"
+        assert (
+            durable["application_state"]
+            == {
+                "prepared_ack": "prepared",
+                "applied_before": "awaiting_feedback",
+                "applied_ack": "applied",
+            }[boundary]
         )
         if recovery == "reload":
             await _stop_for_restart(manager)
@@ -901,9 +933,11 @@ async def test_quiet_control_reconciles_prepared_and_applied_write_outcomes(
 
 
 @pytest.mark.parametrize("kind", ["volume", "wake_sound"])
-@pytest.mark.parametrize("boundary", ["before_action", "after_action"])
 @pytest.mark.parametrize(
-    "retain_context", [False, True], ids=["indeterminate-context", "retained-context"]
+    "boundary", ["prepared", "awaiting_feedback", "effect_returned"]
+)
+@pytest.mark.parametrize(
+    "retain_context", [False, True], ids=["contextless-report", "retained-context"]
 )
 async def test_quiet_control_prepared_intent_recovers_in_fresh_process(
     tmp_path, stress_trace, kind, boundary, retain_context
@@ -941,21 +975,53 @@ async def test_quiet_control_prepared_intent_recovers_in_fresh_process(
     status, output = await run("interrupt")
     assert status == 74, output
     device = json.loads((tmp_path / "device.json").read_text())
-    assert device["calls"] == int(boundary == "after_action")
+    assert device["calls"] == int(boundary == "effect_returned")
+    durable = json.loads((tmp_path / ".storage" / _STORAGE_KEY).read_text())
+    (receipt,) = durable["data"]["active"]["controls"].values()
+    original = 0.77 if kind == "volume" else True
+    baseline_value, quiet_value = (0.77, 0.20) if kind == "volume" else ("on", "off")
+    assert receipt["original_value"] == original
+    assert receipt["application_state"] == (
+        "prepared" if boundary == "prepared" else "awaiting_feedback"
+    )
+    assert receipt["baseline_context_id"] != receipt["application_context_id"]
     status, output = await run("recover")
     assert status == 0, output
     result = json.loads(output.split("QUIET_APPLICATION_RECOVERY=")[-1].splitlines()[0])
-    indeterminate = not retain_context
+
+    phase = "unowned"
+    if boundary == "effect_returned" or (boundary == "prepared" and retain_context):
+        phase = "applied"
+    elif boundary == "awaiting_feedback":
+        phase = "awaiting_feedback"
+    applied = phase == "applied"
+    awaiting_at_daytime = boundary == "awaiting_feedback" and (
+        kind == "volume" or retain_context
+    )
     assert result == {
-        "applied_calls": int(not indeterminate or boundary == "after_action"),
-        "restored_calls": int(boundary == "after_action") if indeterminate else 2,
-        "healthy_calls": 1,
-        "phase": "unowned" if indeterminate else "applied",
+        "quiet": {
+            "calls": int(applied),
+            "value": quiet_value if applied else baseline_value,
+            "phase": phase,
+            "original": None if phase == "unowned" else original,
+        },
+        "daytime": {
+            "calls": 2 * int(applied),
+            "value": baseline_value,
+            "phase": "awaiting_feedback" if awaiting_at_daytime else "unowned",
+            "original": original if awaiting_at_daytime else None,
+        },
+        "next": {
+            "calls": 2 * int(applied) + 1,
+            "value": quiet_value,
+            "phase": "applied",
+            "original": original,
+        },
     }
     record(
         stress_trace,
         "summary",
         quiet_process_application_recoveries=1,
         quiet_process_healthy_periods=1,
-        quiet_process_indeterminate_controls=int(indeterminate),
+        quiet_process_indeterminate_controls=int(not retain_context),
     )
