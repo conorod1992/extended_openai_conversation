@@ -381,7 +381,9 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: |
           pytest tests/ tests_stress/test_management_ws_contract.py \
+            tests_real_ha/test_action_failure_safety.py \
             tests_real_ha/test_agent_private_data_deletion.py \
+            tests_real_ha/test_ai_task_composition_remediation.py \
             tests_real_ha/test_archive_record_integrity.py \
             tests_real_ha/test_archive_private_activity.py \
             tests_real_ha/test_assist_streaming_speech_processing.py \
@@ -391,25 +393,41 @@ jobs:
             tests_real_ha/test_backup_restore_atomicity.py \
             tests_real_ha/test_backup_restore_delayed_tool_collision.py \
             tests_real_ha/test_backup_restore_live_runtime_refresh.py \
+            tests_real_ha/test_config_flow_lifecycle_contracts.py \
+            tests_real_ha/test_conversation_contract_remediation.py \
             tests_real_ha/test_entry_point_contract_matrix.py \
             tests_real_ha/test_execution_result_lifecycle_contracts.py \
             tests_real_ha/test_followup_audit_contracts.py \
             tests_real_ha/test_guest_admission_failure.py \
+            tests_real_ha/test_ha_llm_tool_acceptance.py \
+            tests_real_ha/test_intercom_voice_acceptance.py \
+            tests_real_ha/test_knowledge_provider_wire_e2e.py \
             tests_real_ha/test_live_config_mutation_semantics.py \
+            tests_real_ha/test_local_intent_exclusions.py \
+            tests_real_ha/test_management_typed_yaml.py \
+            tests_real_ha/test_memory_intent_provider_wire.py \
+            tests_real_ha/test_model_catalog.py \
             tests_real_ha/test_native_yaml_management_acceptance.py \
             tests_real_ha/test_optional_startup_ownership.py \
             tests_real_ha/test_persistence_lifecycle_remediation.py \
+            tests_real_ha/test_persistent_memory_runtime_recovery.py \
+            tests_real_ha/test_provider_input_history.py \
             tests_real_ha/test_quiet_hours_generation_recovery.py \
             tests_real_ha/test_quiet_hours_identity_shutdown.py \
             tests_real_ha/test_quiet_hours_period_recovery.py \
             tests_real_ha/test_quiet_hours_resilience.py \
             tests_real_ha/test_quiet_hours_scheduling.py \
             tests_real_ha/test_quiet_hours_timezone.py \
+            tests_real_ha/test_receipt_resources_and_unordered_identity.py \
+            tests_real_ha/test_request_rule_ha_compat_dataflow.py \
             tests_real_ha/test_request_rules_live_management.py \
             tests_real_ha/test_request_rules_script_semantics.py \
+            tests_real_ha/test_review_followup_replays.py \
+            tests_real_ha/test_scoped_configuration_writes.py \
             tests_real_ha/test_unreadable_restore_provider_scope.py \
             tests_real_ha/test_usage_period_statistics.py \
             tests_real_ha/test_usage_accounting_failure_recovery.py \
+            tests_real_ha/test_worker_boundary_followups.py \
             tests_real_ha/test_live_history_regressions.py \
             tests_real_ha/test_ai_task_provider_wire.py \
             tests_real_ha/test_provider_group_budget.py \

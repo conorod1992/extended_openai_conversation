@@ -407,6 +407,49 @@ async def test_scope_checks_capacity_expiry_and_legacy_ids(
     await _schedule(manager, agent)
 
 
+async def test_unsigned_scheduled_job_follows_registry_identity_after_rename(
+    manager, hass, agent, monkeypatch
+):
+    from custom_components.extended_openai_conversation_responses import request_origin
+
+    aliases = {
+        "assist_satellite.kitchen": SimpleNamespace(platform="test", unique_id="original"),
+        "assist_satellite.renamed": SimpleNamespace(platform="test", unique_id="original"),
+    }
+    monkeypatch.setattr(
+        request_origin.er, "async_get", lambda _: SimpleNamespace(async_get=aliases.get)
+    )
+    with bind_request_satellite("assist_satellite.kitchen"):
+        job = await _schedule(manager, agent, user=None, device="device-kitchen")
+    assert job.satellite_identity == ("test", "original")
+    aliases["assist_satellite.kitchen"] = SimpleNamespace(
+        platform="test", unique_id="replacement"
+    )
+    recovered = DelayedToolManager(hass)
+    await recovered.async_setup()
+    def voice_owner(entity_id):
+        return ScheduledActionOwner(
+            job.entry_id,
+            job.subentry_id,
+            device_id="device-kitchen",
+            satellite_id=entity_id,
+            satellite_identity=request_origin.satellite_registry_identity(hass, entity_id),
+        )
+
+    try:
+        assert recovered._records[job.call_id].satellite_identity == job.satellite_identity
+        replacement = voice_owner("assist_satellite.kitchen")
+        assert (await manager.async_list_scheduled_actions(replacement))["actions"] == []
+        assert (await manager.async_cancel_scheduled_action(replacement, job.call_id))["status"] == "not_pending"
+        renamed = voice_owner("assist_satellite.renamed")
+        listed = await manager.async_list_scheduled_actions(renamed)
+        assert [item["action_id"] for item in listed["actions"]] == [job.call_id]
+        assert (await manager.async_cancel_scheduled_action(renamed, job.call_id))["status"] == "cancelled"
+    finally:
+        recovered._handle_stop()
+        await asyncio.gather(*recovered._tasks.values(), return_exceptions=True)
+
+
 async def test_native_summary_is_bounded_and_omits_private_arguments(
     manager, hass, owner, agent, monkeypatch
 ):

@@ -8,6 +8,7 @@ from custom_components.extended_openai_conversation_responses.provider_errors im
     ProviderStreamError,
 )
 from custom_components.extended_openai_conversation_responses.responses_stream_order import (
+    ResponseMessageText,
     ordered_output_events,
 )
 
@@ -1028,3 +1029,146 @@ async def test_terminal_snapshot_conflicting_with_completed_message_is_rejected(
     ]
     with pytest.raises(ProviderStreamError, match="terminal output conflicts"):
         _ = [frame async for frame in ordered_output_events(stream(frames))]
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+@pytest.mark.parametrize("conflict", [None, "status", "query", "url", "pattern"])
+async def test_hosted_search_terminal_metadata_must_describe_the_same_search(
+    indexed, conflict
+):
+    index = {"output_index": 0} if indexed else {}
+    original_action = SimpleNamespace(
+        type="search", query="weather", url=None, pattern=None
+    )
+    final_action = SimpleNamespace(**vars(original_action))
+    fields = {"id": "search_1", "type": "web_search_call"}
+    streamed = SimpleNamespace(**fields, status="completed", action=original_action)
+    terminal = SimpleNamespace(**fields, status="completed", action=final_action)
+    if conflict == "status":
+        terminal.status = "failed"
+    elif conflict is not None:
+        setattr(original_action, conflict, "original")
+        setattr(final_action, conflict, "changed")
+    else:
+        final_action.url = "https://example.test/weather"
+
+    done = event("response.output_item.done", item=streamed, **index)
+    completed = event("response.completed", response=SimpleNamespace(output=[terminal]))
+    validations, searches = [], []
+    parsed = ordered_output_events(
+        stream([done, completed]),
+        validate_native=lambda item: validations.append(getattr(item.action, "url", None)),
+        record_web_search=lambda: searches.append(True),
+    )
+    if conflict:
+        with pytest.raises(ProviderStreamError, match=f"hosted search {'status' if conflict == 'status' else 'action'}"):
+            _ = [frame async for frame in parsed]
+        assert streamed.action is original_action
+        assert streamed.status == "completed"
+    else:
+        assert [frame async for frame in parsed][-2:] == [done, completed]
+        assert streamed.action is final_action
+        assert validations == [None, final_action.url]
+    assert searches == [True]
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+async def test_terminal_annotations_are_validated_without_replaying_message_text(
+    indexed,
+):
+    index = {"output_index": 0} if indexed else {}
+    fields = {"id": "answer", "type": "message", "role": "assistant"}
+    text = "Weather from the forecast."
+    streamed = SimpleNamespace(
+        **fields, content=[SimpleNamespace(type="output_text", text=text)]
+    )
+    final = SimpleNamespace(
+        **fields,
+        content=[
+            SimpleNamespace(
+                type="output_text",
+                text=text,
+                annotations=[SimpleNamespace(type="url_citation", url="https://example.test")],
+            )
+        ],
+    )
+    validations = []
+    done = event("response.output_item.done", item=streamed, **index)
+    completed = event("response.completed", response=SimpleNamespace(output=[final]))
+    parsed = [
+        frame
+        async for frame in ordered_output_events(
+            stream([done, completed]),
+            validate_native=lambda item: validations.append(
+                getattr(item.content[0], "annotations", None)
+            ),
+        )
+    ]
+    assert [frame for frame in parsed if frame.type.endswith(".done")] == [done]
+    assert parsed[-1] is completed
+    assert streamed.content[0].annotations == final.content[0].annotations
+    assert validations == [None, final.content[0].annotations]
+
+
+@pytest.mark.parametrize(
+    "case,reason",
+    [
+        ("ambiguous-parts", "ambiguous message part"),
+        ("missing-part", "missing a streamed part"),
+        ("unsupported-replacement", "conflicting completed message content part"),
+        ("refusal-replacement", "conflicting completed message content part"),
+        ("phase", "conflicting assistant message phase"),
+    ],
+)
+def test_message_assembler_rejects_terminal_reinterpretation(case, reason):
+    message = ResponseMessageText()
+    message.start(SimpleNamespace(phase="commentary"))
+    index = {} if case == "ambiguous-parts" else {
+        "content_index": 1 if case == "missing-part" else 0
+    }
+    immediate = message.observe(event("response.output_text.delta", delta="Draft", **index))
+    assert immediate == ("" if case == "missing-part" else "Draft")
+    parts = [SimpleNamespace(type="output_text", text="Draft")]
+    if case == "ambiguous-parts":
+        parts.append(SimpleNamespace(type="output_text", text=" Extra"))
+    elif case == "unsupported-replacement":
+        parts[0] = SimpleNamespace(type="unknown_provider_part")
+    elif case == "refusal-replacement":
+        parts[0] = SimpleNamespace(type="refusal", refusal="Draft")
+    terminal = SimpleNamespace(
+        phase="final_answer" if case == "phase" else "commentary", content=parts
+    )
+    published = []
+    with pytest.raises(ProviderStreamError, match=reason):
+        published.extend(message.complete(terminal))
+    assert published == []
+
+
+def test_message_assembler_never_reopens_a_completed_part():
+    message = ResponseMessageText()
+    message.start(SimpleNamespace(phase="final_answer"))
+    assert message.observe(event("response.output_text.delta", content_index=0, delta="")) == ""
+    assert message.observe(event("response.content_part.done", content_index=0, part=SimpleNamespace(type="output_text", text="Ready."))) == ""
+    with pytest.raises(ProviderStreamError, match="text delta after completed"):
+        message.observe(event("response.output_text.delta", content_index=0, delta=" Changed"))
+    assert list(message.complete(SimpleNamespace(phase=None))) == ["Ready."]
+
+
+@pytest.mark.parametrize("repeat_opener", [True, False])
+async def test_legacy_stream_cannot_reassign_an_active_item(repeat_opener):
+    added = "response.output_item.added"
+    message = SimpleNamespace(type="message", id="legacy", role="assistant")
+    if repeat_opener:
+        frames = [event(added, item=message), event(added, item=message)]
+        expected = "unfinished legacy output item"
+    else:
+        tool = SimpleNamespace(
+            type="function_call", id="legacy", name="probe", call_id="call", arguments="{}"
+        )
+        frames = [event(added, item=message), event("response.output_item.done", item=tool)]
+        expected = "conflicting legacy output item"
+    published = []
+    with pytest.raises(ProviderStreamError, match=expected):
+        async for frame in ordered_output_events(stream(frames)):
+            published.append(frame)
+    assert published == frames[:1]

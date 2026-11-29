@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+from pathlib import Path
 import stat
 import struct
 import tracemalloc
@@ -671,6 +672,23 @@ def test_archive_loader_rejects_unavailable_oversized_and_bad_zip(
     monkeypatch.setattr(backup_transfer.os.path, "getsize", real_getsize)
 
     with pytest.raises(backup.BackupError, match="incomplete or corrupted"):
+        backup_transfer._load_archive_document(str(path))
+
+
+def test_archive_size_is_rechecked_after_open_before_parsing(tmp_path, monkeypatch):
+    path = tmp_path / "staged.zip"
+    path.write_bytes(b"tiny")
+    monkeypatch.setattr(backup_transfer, "MAX_BACKUP_ARCHIVE_BYTES", 16)
+    original_getsize = backup_transfer.os.path.getsize
+
+    def grow_after_stat(name):
+        size = original_getsize(name)
+        if Path(name) == path:
+            path.write_bytes(b"oversized" * 4)
+        return size
+
+    monkeypatch.setattr(backup_transfer.os.path, "getsize", grow_after_stat)
+    with pytest.raises(backup.BackupError, match="compressed backup exceeds"):
         backup_transfer._load_archive_document(str(path))
 
 

@@ -667,6 +667,65 @@ def _completed_import_session(path: str, **overrides) -> backup_transfer.ImportS
     return backup_transfer.ImportSession(**values)
 
 
+async def test_changing_preview_selection_does_not_start_a_second_archive_reader(
+    hass, tmp_path, monkeypatch
+):
+    path = tmp_path / "partial-upload.json"
+    path.write_bytes(b"data")
+    session = _completed_import_session(str(path))
+    backup_transfer._imports(hass)[session.session_id] = session
+    entered, release = asyncio.Event(), asyncio.Event()
+    selections = []
+
+    async def load(_hass, _path, _kind, _agent, *, sections, inspect_only):
+        assert inspect_only
+        selections.append(sections)
+        entered.set()
+        if len(selections) == 1:
+            await release.wait()
+        return transfer.PreparedTransfer(
+            source_kind="full_backup",
+            mode="full",
+            title="Retained archive",
+            available_sections=frozenset(sections),
+            created_at=None,
+            integration_version=None,
+        )
+
+    monkeypatch.setattr(backup_transfer, "_async_load_prepared_restore", load)
+
+    async def inspect(sections):
+        return await backup_transfer._inspect_import(
+            hass,
+            session.entry_id,
+            session.subentry_id,
+            {"session_id": session.session_id, "inspect_only": True, "sections": sections},
+        )
+
+    first_sections = [transfer.SECTION_CONFIGURATION]
+    next_sections = [transfer.SECTION_KNOWLEDGE]
+    try:
+        with monkeypatch.context() as timeout:
+            timeout.setattr(backup_transfer, "IMPORT_INSPECTION_TIMEOUT_SECONDS", 0)
+            with pytest.raises(backup.BackupError, match="inspection is still running"):
+                await inspect(first_sections)
+            await asyncio.wait_for(entered.wait(), timeout=5)
+        reader = session.preparation
+        with pytest.raises(backup.BackupError, match="imports are in progress"):
+            await inspect(next_sections)
+        assert session.preparation is reader and not reader.done()
+        assert selections == [tuple(first_sections)]
+        release.set()
+        await reader
+        preview = await inspect(next_sections)
+        assert preview["valid"] and preview["preview_token"] is None
+        assert preview["available_sections"] == next_sections
+        assert selections == [tuple(first_sections), tuple(next_sections)]
+    finally:
+        release.set()
+        await asyncio.gather(*session.inspection_tasks, return_exceptions=True)
+
+
 @pytest.mark.parametrize("termination", ["cancel", "timeout"])
 async def test_stalled_full_inspection_holds_import_slot_until_reader_settles(
     hass, tmp_path, monkeypatch, termination

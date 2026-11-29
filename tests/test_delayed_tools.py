@@ -114,6 +114,68 @@ async def test_explicit_null_queue_is_quarantined_and_preserved(hass) -> None:
     assert path.read_bytes() == evidence
 
 
+@pytest.mark.parametrize(
+    "envelope",
+    [
+        {"version": 2, "minor_version": 1, "data": {"calls": []}},
+        {"version": 1, "minor_version": 1},
+    ],
+    ids=["future-format", "missing-data"],
+)
+async def test_unreadable_native_queue_envelope_is_preserved(hass, envelope):
+    manager = DelayedToolManager(hass)
+    path = Path(manager._store.path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    evidence = json.dumps({"key": manager._store.key, **envelope}).encode()
+    path.write_bytes(evidence)
+
+    await manager.async_setup()
+
+    assert not manager.available
+    assert not manager._records
+    assert not manager._tasks
+    with pytest.raises(HomeAssistantError, match="repair the saved data"):
+        await manager.async_schedule(
+            _entity(hass), "control_light", {"delay": {"seconds": 30}}, None
+        )
+    assert path.read_bytes() == evidence
+
+
+@pytest.mark.parametrize("arguments", [{"value": float("nan")}, {"value": object()}])
+async def test_non_json_scheduled_arguments_never_claim_queue_space(hass, arguments):
+    manager = DelayedToolManager(hass)
+    manager._setup_complete = True
+    manager._store = SimpleNamespace(async_save=AsyncMock())
+
+    with pytest.raises(HomeAssistantError, match="bounded JSON"):
+        await manager.async_schedule(
+            _entity(hass), "control_light", arguments, None,
+            execution_delay={"seconds": 30},
+        )
+
+    manager._store.async_save.assert_not_awaited()
+    assert not manager._records and not manager._tasks
+
+
+async def test_scheduler_rechecks_availability_after_waiting_for_queue_lock(hass):
+    manager = DelayedToolManager(hass)
+    await manager.async_setup()
+    async with manager._lock:
+        scheduling = asyncio.create_task(
+            manager.async_schedule(
+                _entity(hass), "control_light", {"delay": {"seconds": 30}}, None
+            )
+        )
+        await asyncio.sleep(0)
+        assert not scheduling.done()
+        manager._invalidate_after_unreadable_store()
+
+    with pytest.raises(HomeAssistantError, match="scheduler is unavailable"):
+        await scheduling
+    assert not Path(manager._store.path).exists()
+    assert not manager._tasks
+
+
 @pytest.mark.parametrize("catch_up", [False, True])
 @pytest.mark.parametrize(
     ("delay", "error"),
@@ -963,6 +1025,7 @@ def _stored_call() -> dict[str, Any]:
         ),
         (lambda raw: {**raw, "user_id": 123}, "invalid user_id"),
         (lambda raw: {**raw, "device_id": 123}, "invalid device_id"),
+        (lambda raw: {**raw, "satellite_identity": ["assist_satellite", ""]}, "invalid satellite identity"),
     ],
 )
 def test_persisted_call_validation_rejects_corrupt_shapes(mutate, match: str) -> None:
@@ -1843,7 +1906,9 @@ async def test_transient_execution_failure_retries_same_pending_call(
     assert _AGENT_RETRY_SECONDS in sleeps
 
 
-@pytest.mark.parametrize("fault", ["transient", "persistent", "after-claim"])
+@pytest.mark.parametrize(
+    "fault", ["transient", "persistent", "rejected-cleanup", "after-claim"]
+)
 async def test_waiter_recovers_only_durably_pending_actions(hass, monkeypatch, fault):
     manager = DelayedToolManager(hass)
     await manager.async_setup()
@@ -1851,6 +1916,19 @@ async def test_waiter_recovers_only_durably_pending_actions(hass, monkeypatch, f
     manager._started = True
     await manager._async_save_records_transactionally({record.call_id: record})
     attempts = 0
+    cleanup_attempts = 0
+    save = manager._store.async_save
+
+    async def save_after_cleanup_fault(payload):
+        nonlocal cleanup_attempts
+        if not payload["calls"]:
+            cleanup_attempts += 1
+            if cleanup_attempts == 1:
+                raise OSError("cleanup did not reach storage")
+        await save(payload)
+
+    if fault == "rejected-cleanup":
+        monkeypatch.setattr(manager._store, "async_save", save_after_cleanup_fault)
 
     async def execute(call_id):
         nonlocal attempts
@@ -1858,7 +1936,7 @@ async def test_waiter_recovers_only_durably_pending_actions(hass, monkeypatch, f
         if fault == "after-claim":
             assert await manager._async_claim_due(call_id) == (True, False)
             raise RuntimeError("interrupted after durable claim")
-        if fault == "persistent" or attempts == 1:
+        if fault in {"persistent", "rejected-cleanup"} or attempts == 1:
             raise RuntimeError("user lookup failed")
         assert await manager._async_claim_due(call_id) == (True, False)
         await manager._async_finalize(call_id)
@@ -1878,6 +1956,8 @@ async def test_waiter_recovers_only_durably_pending_actions(hass, monkeypatch, f
     else:
         assert attempts == (2 if fault == "transient" else 3)
         assert saved == []
+    if fault == "rejected-cleanup":
+        assert cleanup_attempts == 2
 
 
 async def test_waiter_cancellation_propagates_and_removes_task(

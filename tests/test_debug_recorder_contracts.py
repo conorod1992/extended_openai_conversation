@@ -859,6 +859,66 @@ async def test_debug_stream_optional_context_and_close_paths() -> None:
     assert sync_request.successful is True
 
 
+@pytest.mark.parametrize("hook", ["__aiter__", "__aenter__", "__aexit__", "close"])
+async def test_debug_stream_records_delegate_hook_failure_once(monkeypatch, hook):
+    failure = RuntimeError("provider stream hook failed")
+
+    class Delegate(_SyncCloseStream):
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+    def raise_failure(*_args):
+        raise failure
+
+    async def raise_async_failure(*_args):
+        raise failure
+
+    request = _request("hook-failure")
+    wrapped = debug._DebugAsyncStream(Delegate(), request)
+    replacement = raise_failure if hook == "__aiter__" else raise_async_failure
+    with monkeypatch.context() as faults:
+        faults.setattr(Delegate, hook, replacement)
+        with pytest.raises(RuntimeError) as caught:
+            if hook == "__aiter__":
+                aiter(wrapped)
+            elif hook == "__aexit__":
+                async with wrapped:
+                    pass
+            else:
+                await getattr(wrapped, hook)()
+        assert caught.value is failure
+
+    assert request.successful is False
+    assert request.error_type == "RuntimeError"
+    public_error = {"code": "provider_error", "message": "Provider request failed"}
+    assert request.error == public_error
+    assert await wrapped.close() == "sync-closed"
+    assert request.successful is False
+    assert request.error == public_error
+
+
+async def test_debug_stream_context_returns_delegate_metadata_unchanged():
+    session = object()
+
+    class Delegate(_BareStream):
+        async def __aenter__(self):
+            return session
+
+        async def __aexit__(self, *_args):
+            return True
+
+    request = _request("metadata-context")
+    async with debug._DebugAsyncStream(Delegate(), request) as entered:
+        assert entered is session
+        raise ValueError("delegate suppresses the caller error")
+    assert request.successful is False
+    assert request.error_type == "ValueError"
+    assert request.error == {"code": "provider_error", "message": "Provider request failed"}
+
+
 class _ResidualEndpoint:
     def __init__(self, result) -> None:
         self.result = result

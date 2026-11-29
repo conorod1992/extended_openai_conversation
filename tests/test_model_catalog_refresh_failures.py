@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 import inspect
 import json
@@ -114,6 +115,41 @@ async def test_read_only_native_store_cannot_acknowledge_catalogue_publication(h
     assert status["update_available"]
 
 
+async def test_durable_model_update_recovers_from_repeated_publication_failure(
+    check_manager, monkeypatch
+):
+    manager = check_manager
+    candidate = _label_candidate()
+    manager.available_catalog = candidate
+    activate = runtime.activate_catalog
+    attempts = 0
+
+    def fail_then_publish(value):
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise RuntimeError("active catalogue could not be installed")
+        activate(value)
+
+    monkeypatch.setattr(runtime, "activate_catalog", fail_then_publish)
+    for _ in range(2):
+        pending = await manager.async_apply_update()
+        assert pending["source"] == "bundled"
+        assert pending["storage_error_code"] == "eoai_mutation_committed_recovery_pending"
+        assert manager.store.saved["catalog"] == candidate
+        assert manager.store.save_calls == 1
+        with pytest.raises(runtime.HomeAssistantError):
+            runtime.require_catalogue_publication_complete(manager.hass)
+
+    recovered = await manager.async_apply_update()
+    assert recovered["catalog_version"] == candidate["catalog_version"]
+    assert recovered["last_error"] is None
+    assert "storage_error_code" not in recovered
+    assert not recovered["update_available"]
+    assert attempts == 3 and manager.store.save_calls == 1
+    runtime.require_catalogue_publication_complete(manager.hass)
+
+
 def _chunked_transport(monkeypatch, raw, *, status=200, etag='"v3"', error=None):
     async def chunks(_size):
         for offset in range(0, len(raw), 100):
@@ -131,6 +167,46 @@ def _chunked_transport(monkeypatch, raw, *, status=200, etag='"v3"', error=None)
     session = SimpleNamespace(get=Mock(return_value=context))
     monkeypatch.setattr(runtime, "async_get_clientsession", lambda _: session)
     return session.get
+
+
+@pytest.mark.parametrize("commit", [True, False])
+async def test_cancelled_model_refresh_drains_writer_and_reconciles_next_read(
+    check_manager, monkeypatch, commit
+):
+    manager = check_manager
+    candidate = _label_candidate()
+    fetch = _chunked_transport(monkeypatch, json.dumps(candidate).encode())
+    original_save = manager.store.async_save
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def write(payload):
+        entered.set()
+        await release.wait()
+        if commit:
+            await original_save(payload)
+        else:
+            raise OSError("write was rejected")
+
+    monkeypatch.setattr(manager.store, "async_save", write)
+    refresh = asyncio.create_task(manager.async_check(force=True))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        refresh.cancel()
+        await asyncio.sleep(0)
+        assert not refresh.done()
+        assert manager.available_catalog is None
+        assert manager._lock.locked()
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await refresh
+
+    monkeypatch.setattr(manager.store, "async_save", original_save)
+    status = await manager.async_check()
+    assert status["update_available"]
+    assert manager.available_catalog == candidate
+    assert fetch.call_count == (1 if commit else 2)
+    assert manager.store.save_calls == 1
 
 
 async def test_clock_rollback_expires_future_refresh_timestamp(

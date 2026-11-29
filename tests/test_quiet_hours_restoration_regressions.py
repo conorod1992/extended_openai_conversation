@@ -1,7 +1,7 @@
 """Quiet Hours restores survive temporary unavailability and save failures."""
 
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock
 
@@ -130,6 +130,97 @@ async def test_unavailable_control_retains_baseline_until_return(
     await manager._async_restore_locked()
     assert manager.active is None
     manager._store.async_save.assert_awaited()
+
+
+async def test_legacy_pending_restore_persists_grace_and_accepts_late_feedback(
+    hass, monkeypatch
+):
+    manager = _stateful_public_manager(hass)
+    entity_id = "media_player.bedroom"
+    active = _active(entity_id, "volume")
+    active["controls"][entity_id].update(
+        restoration_context_id="pending-restore",
+        restoration_awaiting_feedback=True,
+        restoration_pending=True,
+    )
+    manager._active = manager._normalize_active(active)
+    manager._async_set_volume = AsyncMock()
+    now = datetime(2026, 10, 4, 7, tzinfo=UTC)
+    monkeypatch.setattr(runtime.dt_util, "utcnow", lambda: now)
+    state = SimpleNamespace(
+        state="idle",
+        attributes={"volume_level": 0.2},
+        context=SimpleNamespace(id="previous-quiet", user_id=None),
+    )
+    hass.states.get.side_effect = lambda _: state
+
+    await manager._async_restore_locked()
+    persisted = deepcopy(manager._store.async_save.call_args.args[0]["active"])
+    deadline = datetime.fromisoformat(
+        persisted["controls"][entity_id]["restoration_feedback_until"]
+    )
+    assert deadline > now
+    assert persisted["controls"][entity_id]["restoration_context_id"] == "pending-restore"
+    manager._active = manager._normalize_active(persisted)
+    now = deadline - timedelta(milliseconds=1)
+    await manager._async_restore_locked()
+    assert manager.active["controls"][entity_id]["restoration_feedback_until"] == (
+        deadline.isoformat()
+    )
+    state.attributes["volume_level"] = 0.8
+    state.context.id = "pending-restore"
+    await manager._async_restore_locked()
+    assert manager.active is None
+    manager._async_set_volume.assert_not_awaited()
+
+
+async def test_pending_restore_does_not_reapply_after_user_confirms_same_volume(hass):
+    manager = _stateful_public_manager(hass)
+    entity_id = "media_player.bedroom"
+    manager._active = _active(entity_id, "volume")
+    manager._active["controls"][entity_id].update(
+        restoration_awaiting_feedback=True,
+        restoration_context_id="prior-restoration",
+        restore_before_apply=True,
+    )
+    hass.states.get.side_effect = lambda _: SimpleNamespace(
+        state="idle",
+        attributes={"volume_level": 0.2},
+        context=SimpleNamespace(id="manual-operation", user_id="manual-user"),
+    )
+    manager._async_set_volume = AsyncMock()
+    desired = {
+        entity_id: runtime._DesiredControl(
+            "volume", 0.1, {"assist_satellite.bedroom"}
+        )
+    }
+    await manager._async_reconcile_controls_locked([], desired)
+    assert manager.active["controls"][entity_id]["restoration_pending"] is True
+    manager._async_set_volume.assert_not_awaited()
+    await manager._async_restore_locked()
+    assert manager.active is None
+    manager._async_set_volume.assert_not_awaited()
+
+
+def test_retarget_receipts_keep_only_usable_contexts_across_restart(hass):
+    manager = _stateful_public_manager(hass)
+    entity_id = "media_player.bedroom"
+    active = _active(entity_id, "volume")
+    expires = "2026-10-04T07:00:05+00:00"
+    active["controls"][entity_id].update(
+        retarget_reapply=True,
+        retarget_awaiting_feedback=True,
+        retarget_feedback_until=expires,
+        prior_retarget_receipts={"earlier-command": expires, "": expires, "bad": 42},
+    )
+
+    normalized = manager._normalize_active(active)
+    control = normalized["controls"][entity_id]
+    assert control["prior_retarget_receipts"] == {"earlier-command": expires}
+    assert control["retarget_reapply"] is True
+    assert control["retarget_awaiting_feedback"] is True
+    assert control["retarget_feedback_until"] == expires
+    assert manager._normalize_active(normalized) == normalized
 
 
 @pytest.mark.parametrize("enabled", [True, False])

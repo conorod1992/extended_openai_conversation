@@ -189,6 +189,83 @@ def test_skill_loader_leaves_complex_pattern_membership_uncertified():
 
 
 @pytest.mark.parametrize(
+    "pattern",
+    [
+        pytest.param(r"^f(?=ile$)ile$", id="lookahead"),
+        pytest.param(r"^f(?!old)ile$", id="negative-lookahead"),
+        pytest.param(r"^f(?>il)e$", id="atomic"),
+        pytest.param(r"^(?:file|notes)\Z", id="absolute-end"),
+        pytest.param(r"^(?:file|notes)$(?!\n)", id="legacy-end-assertion"),
+    ],
+)
+def test_loader_certifies_bounded_property_patterns_used_by_live_validation(pattern):
+    from custom_components.extended_openai_conversation_responses.function_execution import (
+        patterned_object_keys,
+    )
+
+    loader = _loader()
+    schema = loader["spec"]["parameters"]
+    del schema["properties"]["file"]
+    schema["patternProperties"] = {pattern: {"type": "string"}}
+    schema["additionalProperties"] = False
+    assert patterned_object_keys({"file": "SKILL.md"}, schema) == {"file"}
+    status = skill_loader_status(["calendar"], [loader], [])
+    assert status.available
+    assert status.loadable_skills == ("calendar",)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        pytest.param("(", id="invalid-regex"),
+        pytest.param(42, id="non-text"),
+        pytest.param("x" * 4097, id="oversize"),
+        pytest.param(r"^(cal)\1$", id="backreference"),
+        pytest.param(r"^(?:[a-z]?){40}$", id="empty-repeat"),
+        pytest.param(
+            r"^[a-z]{0,8}[a-z]{0,8}[a-z]{0,8}[a-z]{0,8}[a-z]{0,8}$",
+            id="choice-budget",
+        ),
+    ],
+)
+def test_uncertifiable_skill_name_patterns_are_never_advertised(pattern):
+    loader = _loader()
+    loader["spec"]["parameters"]["properties"]["name"]["pattern"] = pattern
+    status = effective_skill_loader_status(
+        ["calendar"], ["calendar"], [loader], []
+    )
+    assert not status.available
+    assert status.loadable_skills == ()
+
+
+@pytest.mark.parametrize("kind", ["name", "additional-properties"])
+def test_skill_pattern_timing_budget_stops_certification(monkeypatch, kind):
+    loader = _loader()
+    schema = loader["spec"]["parameters"]
+    if kind == "name":
+        schema["properties"]["name"]["pattern"] = r"^cal|weather$"
+    else:
+        del schema["properties"]["file"]
+        schema["patternProperties"] = {r"^f.le$": {"type": "string"}}
+        schema["additionalProperties"] = False
+    times = iter([0.0, 1.0])
+    monkeypatch.setattr(skill_availability, "monotonic", lambda: next(times, 1.0))
+    status = skill_loader_status(["calendar", "weather"], [loader], [])
+    assert not status.available
+    assert not status.loadable_skills
+
+
+def test_skill_schema_minimum_cannot_require_more_than_closed_loader_allows():
+    loader = _loader()
+    schema = loader["spec"]["parameters"]
+    schema["additionalProperties"] = False
+    schema["minProperties"] = len(schema["properties"]) + 1
+    status = skill_loader_status(["calendar"], [loader], [])
+    assert not status.available
+    assert "schema" in str(status.reason)
+
+
+@pytest.mark.parametrize(
     ("pattern", "available"),
     [(r"(?i)^fıle$", True), (r"(?i)^f[^ı]le$", False)],
     ids=["casefolded-literal", "casefolded-negation"],

@@ -8,8 +8,10 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from custom_components.extended_openai_conversation_responses import (
+    agent_configuration,
     conversation,
     conversation_archive,
+    guest_mode,
 )
 from tests.test_agent_configuration_lifecycle import startup as startup
 
@@ -220,6 +222,103 @@ async def test_retired_optional_load_cannot_publish_into_replacement(startup):
     assert current.optional_loads == {}
     conversation.conversation.async_set_agent.assert_called_once()
     _remove(startup)
+
+
+async def test_timed_out_optional_load_is_reused_and_can_recover(startup, monkeypatch):
+    agent = startup.agent
+    registration = agent._agent_registration = conversation.AgentRegistration()
+    monkeypatch.setattr(agent_configuration, "_OPTIONAL_LOAD_TIMEOUT", 0)
+    entered, release = asyncio.Event(), asyncio.Event()
+    manager = object()
+
+    async def load():
+        entered.set()
+        await release.wait()
+        return manager
+
+    loader = AsyncMock(side_effect=load)
+    try:
+        with pytest.raises(TimeoutError, match="still loading"):
+            await agent_configuration.async_load_optional(agent, "knowledge", loader)
+        await entered.wait()
+        running = registration.optional_loads["knowledge"]
+        with pytest.raises(TimeoutError, match="still loading"):
+            await agent_configuration.async_load_optional(agent, "knowledge", loader)
+        assert registration.optional_loads["knowledge"] is running
+        loader.assert_awaited_once()
+        release.set()
+        assert await running is manager
+        assert (
+            await agent_configuration.async_load_optional(agent, "knowledge", loader)
+            is manager
+        )
+        assert not registration.optional_loads
+        loader.assert_awaited_once()
+    finally:
+        release.set()
+        await asyncio.gather(*registration.optional_loads.values(), return_exceptions=True)
+
+
+async def test_retired_reconciliation_waiter_leaves_replacement_settings_alone(
+    startup, monkeypatch
+):
+    agent = startup.agent
+    registration = agent._agent_registration = conversation.AgentRegistration()
+    lock = asyncio.Lock()
+    setattr(agent, agent_configuration._RUNTIME_CONFIG_LOCK, lock)
+    refresh = Mock()
+    monkeypatch.setattr(agent_configuration, "_refresh_non_manager_state", refresh)
+    async with lock:
+        reconcile = asyncio.create_task(
+            agent_configuration.async_reconcile_runtime_configuration(agent, force=True)
+        )
+        await asyncio.sleep(0)
+        assert not reconcile.done()
+        registration.retire()
+        replacement = agent._agent_registration = conversation.AgentRegistration()
+    with pytest.raises(conversation.AgentRegistrationRetired):
+        await reconcile
+    assert agent._agent_registration is replacement
+    refresh.assert_not_called()
+
+
+async def test_retired_guest_recovery_cannot_replace_new_registrations_manager(
+    startup, monkeypatch
+):
+    agent = startup.agent
+    await agent.async_added_to_hass()
+    old_manager = agent._guest_mode = SimpleNamespace(initialized=False)
+    old_registration = agent._agent_registration
+    entered, release = asyncio.Event(), asyncio.Event()
+    stale_result = object()
+
+    async def recover(*_args):
+        entered.set()
+        await release.wait()
+        return stale_result
+
+    monkeypatch.setattr(guest_mode, "async_get_guest_mode", recover)
+    task = asyncio.create_task(
+        agent_configuration.async_reconcile_runtime_configuration(agent, force=True)
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        assert agent._guest_mode is old_manager
+        _remove(startup)
+        replacement = object()
+        startup.getters["guest_mode"].return_value = replacement
+        await agent.async_added_to_hass()
+        assert old_registration.retired
+        assert agent._agent_registration is not old_registration
+        assert agent._guest_mode is replacement
+        release.set()
+        with pytest.raises(conversation.AgentRegistrationRetired):
+            await task
+        assert agent._guest_mode is replacement
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        _remove(startup)
 
 
 @pytest.mark.parametrize("cancellations", [0, 2])
