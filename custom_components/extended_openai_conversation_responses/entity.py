@@ -3378,7 +3378,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     return None, False
                 settings = expanded
             if api_mode == API_MODE_RESPONSES:
-                endpoint = binding.client.responses
+                endpoint: Any = binding.client.responses
                 kwargs: dict[str, Any] = {
                     "model": model,
                     "input": [{"role": "user", "content": prompt}],

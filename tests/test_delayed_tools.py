@@ -300,20 +300,22 @@ async def test_scheduled_waiter_drops_request_context_after_edit_and_revert(
 
 
 async def test_schedule_reconciles_after_lost_store_acknowledgement(hass) -> None:
-    """A confirmed schedule is returned after Store loses the acknowledgement."""
+    """A schedule is returned once a second write confirms durability."""
     persisted: dict[str, Any] = {}
 
-    async def save_then_fail(payload: dict[str, Any]) -> None:
+    async def save(payload: dict[str, Any]) -> None:
+        first_write = not persisted
         persisted.clear()
         persisted.update(payload)
-        raise OSError("directory fsync acknowledgement failed")
+        if first_write:
+            raise OSError("directory fsync acknowledgement failed")
 
     async def load() -> dict[str, Any]:
         return persisted
 
     manager = DelayedToolManager(hass)
     manager._setup_complete = True
-    manager._store = SimpleNamespace(async_save=save_then_fail, async_load=load)
+    manager._store = SimpleNamespace(async_save=AsyncMock(side_effect=save), async_load=load)
     context = SimpleNamespace(context=Context(user_id="user-1"), device_id="device-1")
 
     scheduled = await manager.async_schedule(
@@ -325,6 +327,7 @@ async def test_schedule_reconciles_after_lost_store_acknowledgement(hass) -> Non
 
     assert manager._records == {scheduled.call_id: scheduled}
     assert persisted["calls"] == [scheduled.as_dict()]
+    assert manager._store.async_save.await_count == 2
 
 
 async def test_delayed_state_transitions_reconcile_after_lost_acknowledgement(

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 import hashlib
 import json
 import logging
@@ -48,6 +50,65 @@ _RUNTIME_CONFIG_CLIENT = "_extended_openai_runtime_config_client"
 _RUNTIME_CONFIG_RETRY = "_extended_openai_runtime_config_retry"
 _RUNTIME_CONFIG_LOCK = "_extended_openai_runtime_config_lock"
 _OPTIONAL_LOAD_TIMEOUT = 2.0
+
+
+@dataclass(slots=True)
+class AgentRegistration:
+    """State owned by one Home Assistant registration of an entity."""
+
+    ready: asyncio.Event | None = None
+    failed: bool = False
+    retired: bool = False
+    optional_loads: dict[str, asyncio.Task[Any]] = field(default_factory=dict)
+
+    def retire(self) -> None:
+        self.retired = True
+
+
+class AgentRegistrationRetired(asyncio.CancelledError):
+    """The work still belongs to a registration Home Assistant removed."""
+
+
+_ACTIVE_REGISTRATION: ContextVar[tuple[Any, AgentRegistration | None] | None] = (
+    ContextVar("eoai_agent_registration", default=None)
+)
+
+
+def current_agent_registration(entity: Any) -> AgentRegistration | None:
+    registration = getattr(entity, "_agent_registration", None)
+    return registration if isinstance(registration, AgentRegistration) else None
+
+
+def owns_agent_registration(
+    entity: Any, registration: AgentRegistration | None
+) -> bool:
+    current = current_agent_registration(entity)
+    if registration is None:
+        return current is None or (current.ready is None and not current.retired)
+    return current is registration and not registration.retired
+
+
+@contextmanager
+def agent_registration_scope(
+    entity: Any, registration: AgentRegistration | None
+) -> Iterator[None]:
+    token = _ACTIVE_REGISTRATION.set((entity, registration))
+    try:
+        yield
+    finally:
+        _ACTIVE_REGISTRATION.reset(token)
+
+
+def require_current_registration(entity: Any) -> AgentRegistration | None:
+    active = _ACTIVE_REGISTRATION.get()
+    registration = (
+        active[1]
+        if active is not None and active[0] is entity
+        else current_agent_registration(entity)
+    )
+    if not owns_agent_registration(entity, registration):
+        raise AgentRegistrationRetired
+    return registration
 
 
 @dataclass(frozen=True)
@@ -180,16 +241,20 @@ async def async_load_optional(
     entity: Any, key: str, load: Callable[[], Awaitable[Any]]
 ) -> Any:
     """Give a slow optional load its own task and reuse it across requests."""
-    if getattr(entity, "_eoai_optional_loads_closed", False) is True:
-        raise asyncio.CancelledError
-    loads = getattr(entity, "_eoai_optional_loads", None)
-    if loads is None:
-        loads = entity._eoai_optional_loads = {}
+    registration = require_current_registration(entity)
+    if registration is None:
+        # Direct callers can use the loader before a real HA registration.
+        registration = current_agent_registration(entity)
+        if registration is None:
+            registration = entity._agent_registration = AgentRegistration()
+    loads = registration.optional_loads
     existing: asyncio.Task[Any] | None = loads.get(key)
     task: asyncio.Task[Any]
     if existing is None:
 
         async def run() -> Any:
+            if not owns_agent_registration(entity, registration):
+                raise AgentRegistrationRetired
             return await load()
 
         task = asyncio.create_task(run())
@@ -211,8 +276,8 @@ async def async_load_optional(
             raise
     else:
         task = existing
-    if getattr(entity, "_eoai_optional_loads_closed", False) is True:
-        raise asyncio.CancelledError
+    if not owns_agent_registration(entity, registration):
+        raise AgentRegistrationRetired
     if not task.done():
         raise TimeoutError(f"Optional assistant subsystem {key} is still loading")
     if loads.get(key) is task:
@@ -334,6 +399,7 @@ async def async_reconcile_runtime_configuration(
     the identity fast path. Invalidated managers retry on the next request without
     an entity reload. Required Guest state retains its own fail-closed boundary.
     """
+    registration = require_current_registration(entity)
     options = entity.subentry.data
     entry = getattr(entity, "entry", None)
     if (
@@ -362,6 +428,8 @@ async def async_reconcile_runtime_configuration(
         setattr(entity, _RUNTIME_CONFIG_LOCK, lock)
 
     async with lock:
+        if not owns_agent_registration(entity, registration):
+            raise AgentRegistrationRetired
         options = entity.subentry.data
         _gate_disabled_subsystems(entity, options)
         _refresh_non_manager_state(entity, options)
@@ -379,7 +447,7 @@ async def async_reconcile_runtime_configuration(
             from .guest_mode import async_get_guest_mode
 
             try:
-                entity._guest_mode = await async_get_guest_mode(
+                manager = await async_get_guest_mode(
                     entity.hass, entity.entry.entry_id, entity.subentry.subentry_id
                 )
             except Exception as err:
@@ -389,6 +457,9 @@ async def async_reconcile_runtime_configuration(
                     "Guest Mode recovery remains unavailable (%s)", type(err).__name__
                 )
                 return
+            if not owns_agent_registration(entity, registration):
+                raise AgentRegistrationRetired
+            entity._guest_mode = manager
 
         from .conversation_archive import async_get_archive
         from .knowledge import async_get_knowledge
@@ -441,6 +512,8 @@ async def async_reconcile_runtime_configuration(
             initializer = getattr(entity, "_async_initialize_archive", None)
             if callable(initializer):
                 await initializer(archive_enabled)
+                if not owns_agent_registration(entity, registration):
+                    raise AgentRegistrationRetired
             else:
                 try:
                     entity._archive = await async_load_optional(

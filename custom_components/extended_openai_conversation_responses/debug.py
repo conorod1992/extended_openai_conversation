@@ -934,7 +934,7 @@ class _DebugAsyncStream:
         except BaseException as err:
             self._owner._finish(False, err)
             raise
-        return self._wrap(iterator)
+        return cast("_DebugAsyncStream", self._wrap(iterator))
 
     def _wrap(self, delegate: Any) -> Any:
         if delegate is self._delegate:

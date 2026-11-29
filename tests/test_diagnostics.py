@@ -383,7 +383,7 @@ async def test_agent_removal_drains_cancelled_optional_load(hass, monkeypatch):
 
     load = asyncio.create_task(initialize())
     await started.wait()
-    entity._eoai_optional_loads = {"archive": load}
+    entity._agent_registration = conversation_module.AgentRegistration(optional_loads={"archive": load})
     removal = asyncio.create_task(entity.async_will_remove_from_hass())
     try:
         await cancelling.wait()

@@ -1175,6 +1175,7 @@ async def test_delayed_execute_due_missing_entry_discards(hass, monkeypatch) -> 
     manager = delayed_tools.DelayedToolManager(hass)
     manager._records["call"] = SimpleNamespace(
         status=delayed_tools._PENDING,
+        retry_count=0,
         user_id=None,
         entry_id="missing",
         subentry_id="agent",

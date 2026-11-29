@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import io
 import json
-import math
 from types import SimpleNamespace
 from weakref import ref
 import zipfile
@@ -110,7 +109,7 @@ def test_archive_applies_budget_before_building_payload_events(tmp_path, monkeyp
 def test_legacy_json_preserves_stdlib_encoding_and_number_semantics(tmp_path, encoding):
     path = tmp_path / "legacy.json"
     source = (
-        '{"value":"Ā📚","integer":1208925819614629174706177,"float":1e-6,"nan":NaN}'
+        '{"value":"Ā📚","integer":1208925819614629174706177,"float":1e-6}'
     )
     path.write_bytes(source.encode(encoding))
 
@@ -118,7 +117,9 @@ def test_legacy_json_preserves_stdlib_encoding_and_number_semantics(tmp_path, en
     assert result["value"] == "Ā📚"
     assert result["integer"] == 2**80 + 1
     assert result["float"] == 1e-6
-    assert math.isnan(result["nan"])
+    path.write_bytes('{"value":NaN}'.encode(encoding))
+    with pytest.raises(backup.BackupError, match="incomplete or corrupted"):
+        backup_transfer._load_legacy_json_document(str(path))
 
 
 def test_legacy_json_bounds_allocating_the_whole_decoded_source(tmp_path, monkeypatch):

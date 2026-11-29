@@ -38,7 +38,7 @@ async def test_request_waits_for_readiness_and_failed_initialization_is_handled(
             entered.set()
             return await super().wait()
 
-    agent._agent_ready = ObservedReady()
+    agent._agent_registration.ready = ObservedReady()
     task = asyncio.create_task(
         conversation.async_converse(
             hass=hass,
@@ -52,11 +52,11 @@ async def test_request_waits_for_readiness_and_failed_initialization_is_handled(
     await entered.wait()
     assert not task.done()
     assert not wire.requests
-    agent._agent_ready.set()
+    agent._agent_registration.ready.set()
     result = await task
     assert result.response.error_code is None
     assert len(wire.requests) == 1
-    agent._agent_initialization_failed = True
+    agent._agent_registration.failed = True
     result = await conversation.async_converse(
         hass=hass,
         text="Unavailable initialization",

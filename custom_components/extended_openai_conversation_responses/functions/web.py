@@ -369,14 +369,18 @@ class _BoundedClientSession:
         kwargs["auto_decompress"] = False
         origin = URL(url).origin()
 
-        async def restrict_origin(request: Any, send: Any) -> aiohttp.ClientResponse:
+        async def restrict_origin(
+            request: aiohttp.ClientRequest, send: aiohttp.ClientHandlerType
+        ) -> aiohttp.ClientResponse:
             # Every hop goes through middleware before aiohttp sends its headers
             # or replays its body. Keep native same-origin redirect semantics.
             if request.url.origin() != origin:
                 raise CrossOriginRedirectBlocked()
             return await send(request)
 
-        middlewares = kwargs.get("middlewares")
+        middlewares: tuple[aiohttp.ClientMiddlewareType, ...] | None = kwargs.get(
+            "middlewares"
+        )
         if middlewares is None:
             middlewares = getattr(self._session, "_middlewares", ())
         kwargs["middlewares"] = (restrict_origin, *middlewares)

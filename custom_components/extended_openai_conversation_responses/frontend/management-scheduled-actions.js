@@ -2,6 +2,7 @@ import {
   captureConfigurationOwner,
   configurationSubmissionIsCurrent,
 } from "./configuration-acknowledgement.js";
+import {callMutation} from "./mutation-response.js";
 
 const VIEW = "capabilities/scheduled-actions";
 const writes = new WeakMap();
@@ -56,7 +57,9 @@ export async function cancelAction(panel, actionId) {
   pending.add(key);
   for (const button of panel.shadowRoot.querySelectorAll("[data-cancel-action]")) button.disabled = true;
   try {
-    const result = await panel._call("scheduled_actions", "cancel", {action_id: actionId});
+    const result = await callMutation(
+      () => panel._call("scheduled_actions", "cancel", {action_id: actionId}),
+    );
     if (!isCurrent()) return;
     if (result?.status === "cancelled" && result.action_id === actionId) {
       panel._toast("Scheduled action cancelled");
@@ -69,8 +72,13 @@ export async function cancelAction(panel, actionId) {
     }
   } catch (error) {
     if (isCurrent()) {
-      const rejected = error?.mutationOutcome === "rejected" || error?.code === "eoai_mutation_rejected";
-      panel._toast(rejected ? "The scheduled action could not be cancelled." : "Cancellation could not be confirmed.", true);
+      if (error?.mutationOutcome === "committed") {
+        panel._toast("Scheduled action cancelled");
+      } else if (error?.mutationOutcome === "rejected") {
+        panel._toast("The scheduled action could not be cancelled.", true);
+      } else {
+        panel._toast("Cancellation could not be confirmed.", true);
+      }
     }
   } finally {
     pending.delete(key);

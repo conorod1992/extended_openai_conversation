@@ -6,10 +6,14 @@ import asyncio
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
+import errno
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import atomicwrites
 import voluptuous as vol
 import yaml
 
@@ -25,6 +29,7 @@ from custom_components.extended_openai_conversation_responses.exceptions import 
     EffectOutcomeUnknown,
 )
 from custom_components.extended_openai_conversation_responses.execution_outcomes import (
+    _ATTEMPT,
     execution_attempt,
 )
 from custom_components.extended_openai_conversation_responses.function_tool_policy import (
@@ -166,10 +171,15 @@ async def test_cancel_uses_authoritative_readback(
     job = await _schedule(manager, agent)
     store = manager._store
     save = store.async_save
+    replaced = False
 
     async def fail(payload):
+        nonlocal replaced
         if fault == "after_commit":
             await save(payload)
+            if replaced:
+                return
+            replaced = True
         raise OSError("private write error")
 
     monkeypatch.setattr(store, "async_save", fail)
@@ -204,6 +214,97 @@ async def test_cancel_uses_authoritative_readback(
         assert bool((await manager.async_list_scheduled_actions(owner))["actions"]) is (
             fault == "before_commit"
         )
+
+
+@pytest.mark.parametrize("operation", ["schedule", "cancel"])
+@pytest.mark.parametrize("recover", [False, True])
+async def test_visible_queue_change_requires_acknowledged_directory_sync(
+    manager, owner, agent, monkeypatch, operation, recover
+):
+    job = await _schedule(manager, agent) if operation == "cancel" else None
+    previous = Path(manager._store.path).read_bytes() if job else None
+    original_sync = atomicwrites._sync_directory
+    attempts = []
+
+    def sync(directory):
+        payload = json.loads(Path(manager._store.path).read_bytes())
+        attempts.append(payload["data"]["calls"])
+        if not recover or len(attempts) == 1:
+            raise OSError(errno.EIO, "directory sync failed after rename")
+        original_sync(directory)
+
+    monkeypatch.setattr(atomicwrites, "_sync_directory", sync)
+    tool_name = "cancel_scheduled_action" if job else "control_light"
+    call = llm.ToolInput(id=operation, tool_name=tool_name, tool_args={})
+    with execution_attempt(agent, call, {}):
+        change = (
+            manager.async_cancel_scheduled_action(owner, job.call_id)
+            if job
+            else _schedule(manager, agent)
+        )
+        if recover:
+            await change
+        else:
+            with pytest.raises(EffectOutcomeUnknown):
+                await change
+        receipts = _ATTEMPT.get().receipts
+        assert len(receipts) == 1
+        assert receipts[0].outcome == ("completed" if recover else "uncertain")
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert bool(manager._records) is (operation == "schedule")
+    assert bool(manager._tasks) is (operation == "schedule")
+    # Readback is the live generation. Before confirmation a crash can still
+    # expose the previous generation, including a pending cancellation target.
+    if not recover and previous is not None:
+        assert json.loads(previous)["data"]["calls"][0]["call_id"] == job.call_id
+
+
+@pytest.mark.parametrize("recover", [False, True])
+async def test_cancel_interruption_drains_confirmation_under_the_queue_lock(
+    manager, owner, agent, monkeypatch, recover
+):
+    job = await _schedule(manager, agent)
+    store = manager._store
+    save = store.async_save
+    confirming, release = asyncio.Event(), asyncio.Event()
+    attempts = 0
+
+    async def write(payload):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2:
+            confirming.set()
+            await release.wait()
+            if recover:
+                await save(payload)
+                return
+        else:
+            await save(payload)
+        raise OSError("ambiguous acknowledgement")
+
+    monkeypatch.setattr(store, "async_save", write)
+    call = llm.ToolInput(id="cancel", tool_name="cancel_scheduled_action", tool_args={})
+    with execution_attempt(agent, call, {}):
+        change = asyncio.create_task(
+            manager.async_cancel_scheduled_action(owner, job.call_id)
+        )
+        await confirming.wait()
+        try:
+            change.cancel("caller stopped waiting")
+            await asyncio.sleep(0)
+            change.cancel("interrupt again")
+            await asyncio.sleep(0)
+            assert manager._lock.locked()
+            assert not change.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError, match="caller stopped waiting"):
+            await change
+        assert [receipt.outcome for receipt in _ATTEMPT.get().receipts] == [
+            "completed" if recover else "uncertain"
+        ]
+    assert attempts == 2
+    assert not manager._records and not manager._tasks
 
 
 @pytest.mark.parametrize("claim_first", [False, True])

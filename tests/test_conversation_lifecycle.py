@@ -43,9 +43,8 @@ from homeassistant.exceptions import HomeAssistantError
 async def test_failed_agent_initialization_returns_retryable_assist_error() -> None:
     """Requests queued during startup fail safely after initialization fails."""
     agent = object.__new__(conversation_module.ExtendedOpenAIAgentEntity)
-    agent._agent_ready = asyncio.Event()
-    agent._agent_ready.set()
-    agent._agent_initialization_failed = True
+    agent._agent_registration = conversation_module.AgentRegistration(ready=asyncio.Event(), failed=True)
+    agent._agent_registration.ready.set()
     user_input = SimpleNamespace(
         language="en", conversation_id="conversation-1", text="hello"
     )
@@ -60,7 +59,7 @@ async def test_failed_agent_initialization_returns_retryable_assist_error() -> N
 async def test_empty_assist_input_returns_empty_speech_without_starting_request() -> None:
     """Whitespace-only input is handled locally before runtime managers are needed."""
     agent = object.__new__(conversation_module.ExtendedOpenAIAgentEntity)
-    agent._agent_ready = None
+    agent._agent_registration = None
     user_input = SimpleNamespace(
         language="en", conversation_id="conversation-empty", text="  \t"
     )

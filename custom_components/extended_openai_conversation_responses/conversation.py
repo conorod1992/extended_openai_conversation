@@ -40,11 +40,17 @@ from .agent_config import (
     normalized_agent_integer,
 )
 from .agent_configuration import (
+    AgentRegistration,
+    AgentRegistrationRetired,
     _archive_runtime_required,
+    agent_registration_scope,
     async_ensure_optional_manager,
     async_load_optional,
     async_reconcile_runtime_configuration,
+    current_agent_registration,
     optional_manager_ready,
+    owns_agent_registration,
+    require_current_registration,
     sync_memory_embedding_provider,
 )
 from .agent_maintenance import conversation_request_lease, get_agent_maintenance_gate
@@ -426,8 +432,7 @@ class ExtendedOpenAIAgentEntity(
     _request_rules: RequestRules | None = None
     _request_rules_load_pending = False
     _request_rule_runtime: RequestRuleRuntime | None = None
-    _agent_ready: asyncio.Event | None = None
-    _agent_initialization_failed = False
+    _agent_registration: AgentRegistration | None = None
 
     def __init__(self, entry: ExtendedOpenAIConfigEntry, subentry: Any) -> None:
         """Initialize the conversation agent and its streaming capability."""
@@ -459,45 +464,32 @@ class ExtendedOpenAIAgentEntity(
 
     async def async_added_to_hass(self) -> None:
         """When entity is added to Home Assistant."""
-        ready = self._agent_ready = asyncio.Event()
-        self._agent_initialization_failed = False
-
-        def retire_registration() -> None:
-            if self._agent_ready is ready:
-                self._agent_initialization_failed = True
-
-        def owns_registration() -> bool:
-            return (
-                self._agent_ready is ready
-                and not self._agent_initialization_failed
-                and not ready.is_set()
-            )
+        ready = asyncio.Event()
+        registration = self._agent_registration = AgentRegistration(ready=ready)
 
         try:
             # Rename can re-add this object while entry unload removes it. Bind
             # retirement before waiting, so an obsolete add cannot publish later.
-            self.async_on_remove(retire_registration)
-            async with conversation_request_lease(self):
-                if not owns_registration():
-                    return
-                await super().async_added_to_hass()
-                self._replay_safety = get_agent_replay_safety(
-                    self.hass, self.entry.entry_id, self.subentry.subentry_id
-                )
-                if not owns_registration():
-                    return
-                await self._async_initialize_agent_state()
-                if not owns_registration():
-                    return
-                await self._async_initialize_optional_managers()
-                if not owns_registration():
-                    return
-                # Shared managers can retain a provider bound to the previous entity.
-                sync_memory_embedding_provider(self)
-                register_legacy_agent(self.hass, self.entry, self)
+            self.async_on_remove(registration.retire)
+            with agent_registration_scope(self, registration):
+                async with conversation_request_lease(self):
+                    require_current_registration(self)
+                    await super().async_added_to_hass()
+                    require_current_registration(self)
+                    self._replay_safety = get_agent_replay_safety(
+                        self.hass, self.entry.entry_id, self.subentry.subentry_id
+                    )
+                    await self._async_initialize_agent_state()
+                    require_current_registration(self)
+                    await self._async_initialize_optional_managers()
+                    require_current_registration(self)
+                    # A shared manager can retain the previous embedding provider.
+                    sync_memory_embedding_provider(self)
+                    register_legacy_agent(self.hass, self.entry, self)
+        except AgentRegistrationRetired:
+            pass
         except BaseException:
-            if self._agent_ready is ready:
-                self._agent_initialization_failed = True
+            registration.failed = True
             raise
         finally:
             ready.set()
@@ -505,11 +497,13 @@ class ExtendedOpenAIAgentEntity(
     @property
     def ready_for_scheduled_actions(self) -> bool:
         """Expose the current registration and Guest policy admission boundary."""
-        ready = self._agent_ready
+        registration = self._agent_registration
         return (
-            ready is not None
-            and ready.is_set()
-            and not self._agent_initialization_failed
+            registration is not None
+            and registration.ready is not None
+            and registration.ready.is_set()
+            and not registration.failed
+            and not registration.retired
             and self._guest_mode is not None
             and self._guest_mode.authoritative_available
         )
@@ -523,12 +517,12 @@ class ExtendedOpenAIAgentEntity(
         else:
             skills_dir = Path(self.hass.config.config_dir) / working_dir / "skills"
 
-        self.skill_manager = None
         try:
-            self.skill_manager = await SkillManager.async_get_instance(
+            skills = await SkillManager.async_get_instance(
                 self.hass, user_skills_dir=str(skills_dir)
             )
         except Exception as err:
+            skills = None
             log_handled_failure(
                 _LOGGER,
                 "Skills could not be initialized. Check the Skills recovery files "
@@ -537,11 +531,15 @@ class ExtendedOpenAIAgentEntity(
                 err,
             )
 
-        self._usage = await async_get_usage(
+        require_current_registration(self)
+        self.skill_manager = skills
+        usage = await async_get_usage(
             self.hass, self.entry.entry_id, self.subentry.subentry_id
         )
+        require_current_registration(self)
+        self._usage = usage
         try:
-            self._guest_mode = await async_get_guest_mode(
+            guest_mode = await async_get_guest_mode(
                 self.hass, self.entry.entry_id, self.subentry.subentry_id
             )
         except (StorageRepairRequired, OSError, HomeAssistantError) as err:
@@ -552,12 +550,14 @@ class ExtendedOpenAIAgentEntity(
                 raise
             # An unavailable manager denies requests and lets reconciliation retry.
             # None would represent an unrestricted assistant.
-            self._guest_mode = manager
+            guest_mode = manager
             log_handled_failure(
                 _LOGGER,
                 "Guest Mode could not be initialized; requests remain blocked",
                 err,
             )
+        require_current_registration(self)
+        self._guest_mode = guest_mode
         retention = usage_retention_policy(self.subentry.data)
         self._usage.request_retention_days = retention["request_retention_days"]
         self._usage.run_retention_days = retention["run_retention_days"]
@@ -567,6 +567,7 @@ class ExtendedOpenAIAgentEntity(
             _LOGGER.exception(
                 "Usage retention maintenance failed; initialization continues"
             )
+        require_current_registration(self)
         self._continuity = async_get_continuity(
             self.hass, self.entry.entry_id, self.subentry.subentry_id
         )
@@ -576,7 +577,7 @@ class ExtendedOpenAIAgentEntity(
         self._request_rules = None
         self._request_rules_load_pending = True
         try:
-            self._request_rules = await async_get_request_rules(
+            rules = await async_get_request_rules(
                 self.hass, self.entry.entry_id, self.subentry.subentry_id
             )
         except Exception as err:
@@ -587,7 +588,10 @@ class ExtendedOpenAIAgentEntity(
                 err,
             )
         else:
+            require_current_registration(self)
+            self._request_rules = rules
             self._request_rules_load_pending = False
+        require_current_registration(self)
         self._request_rule_runtime = get_request_rule_runtime(
             self.hass, self.entry.entry_id, self.subentry.subentry_id
         )
@@ -706,9 +710,11 @@ class ExtendedOpenAIAgentEntity(
         """Apply live retention settings independently of conversation traffic."""
         try:
             async with conversation_request_lease(self):
+                require_current_registration(self)
                 archive = self._archive or await async_get_archive(
                     self.hass, self.entry.entry_id, self.subentry.subentry_id
                 )
+                require_current_registration(self)
                 await archive.async_prune(
                     normalized_agent_integer(
                         self.subentry.data,
@@ -876,7 +882,10 @@ class ExtendedOpenAIAgentEntity(
 
     async def async_will_remove_from_hass(self) -> None:
         """When entity will be removed from Home Assistant."""
-        ready = self._agent_ready
+        registration = self._agent_registration
+        ready = registration.ready if registration is not None else None
+        if registration is not None:
+            registration.retire()
         try:
             if ready is not None and not ready.is_set():
                 # HA finishes an in-flight add after this hook returns. Keep
@@ -884,10 +893,10 @@ class ExtendedOpenAIAgentEntity(
                 # cannot resurrect the removed registration or block a reload.
                 await async_settle_owned_operation(ready.wait())
         finally:
-            self._eoai_optional_loads_closed = True
-            loads = getattr(self, "_eoai_optional_loads", {})
-            tasks = tuple(loads.values())
-            loads.clear()
+            tasks: tuple[asyncio.Task[Any], ...] = ()
+            if registration is not None:
+                tasks = tuple(registration.optional_loads.values())
+                registration.optional_loads.clear()
             for task in tasks:
                 if not task.done() and not task.cancelling():
                     task.cancel()
@@ -897,16 +906,17 @@ class ExtendedOpenAIAgentEntity(
                         asyncio.gather(*tasks, return_exceptions=True)
                     )
             finally:
-                detach_embeddings = getattr(
-                    getattr(self, "_memory", None), "detach_embedding_provider", None
-                )
-                if callable(detach_embeddings):
-                    detach_embeddings(self)
-                unregister_legacy_agent(self.hass, self.entry, self)
-                remove_function_group_runtime(
-                    self.hass, self.entry.entry_id, self.subentry.subentry_id
-                )
-                await super().async_will_remove_from_hass()
+                if self._agent_registration is registration:
+                    detach_embeddings = getattr(
+                        self._memory, "detach_embedding_provider", None
+                    )
+                    if callable(detach_embeddings):
+                        detach_embeddings(self)
+                    unregister_legacy_agent(self.hass, self.entry, self)
+                    remove_function_group_runtime(
+                        self.hass, self.entry.entry_id, self.subentry.subentry_id
+                    )
+                    await super().async_will_remove_from_hass()
 
     async def async_process(self, user_input: ConversationInput) -> ConversationResult:
         """Process a sentence without inheriting an enclosing invocation's metadata."""
@@ -932,11 +942,14 @@ class ExtendedOpenAIAgentEntity(
         with chat_log_admission_scope(
             current_chat_log.get(), user_input.conversation_id, user_input.text
         ):
-            ready = self._agent_ready
+            registration = current_agent_registration(self)
+            ready = registration.ready if registration is not None else None
             if ready is not None:
                 await ready.wait()
-                if self._agent_ready is not ready or self._agent_initialization_failed:
-                    return self._agent_not_ready_result(user_input)
+            if not owns_agent_registration(self, registration) or (
+                registration is not None and registration.failed
+            ):
+                return self._agent_not_ready_result(user_input)
             if not user_input.text.strip():
                 response = intent.IntentResponse(language=user_input.language)
                 response.async_set_speech("")
@@ -950,8 +963,11 @@ class ExtendedOpenAIAgentEntity(
                 bind_active_ha_context(user_input.context),
                 bind_request_satellite(getattr(user_input, "satellite_id", None)),
                 tool_snapshot_scope(ToolSnapshot()),
+                agent_registration_scope(self, registration),
             ):
                 async with conversation_request_lease(self):
+                    if not owns_agent_registration(self, registration):
+                        return self._agent_not_ready_result(user_input)
                     with conversation_debug_trace(self, user_input) as trace:
                         with formatted_tool_cache():
                             config_token = _ACTIVE_REQUEST_CONFIG_DATA.set(
@@ -967,6 +983,7 @@ class ExtendedOpenAIAgentEntity(
                                         await async_prepare_runtime_function_tools(
                                             self.hass, self.subentry.data
                                         )
+                                        require_current_registration(self)
                                         result = (
                                             await self._async_process_with_continuity(
                                                 user_input
@@ -976,6 +993,8 @@ class ExtendedOpenAIAgentEntity(
                                         _ACTIVE_RUNTIME_RECONCILED.reset(
                                             reconciled_token
                                         )
+                            except AgentRegistrationRetired:
+                                return self._agent_not_ready_result(user_input)
                             finally:
                                 _ACTIVE_REQUEST_CONFIG_DATA.reset(config_token)
                         if trace is not None:

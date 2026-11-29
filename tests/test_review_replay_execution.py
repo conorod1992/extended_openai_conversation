@@ -190,7 +190,7 @@ async def test_native_batch_keeps_unknown_adapter_failures_uncertain(
 
 
 @pytest.mark.parametrize(
-    "mode", ["success", "committed_error", "rejected_write", "unreadable", "malformed"]
+    "mode", ["success", "committed_error", "uncertain_confirmation", "rejected_write", "unreadable", "malformed"]
 )
 async def test_scheduler_receipts_follow_authoritative_queue_generation(hass, mode, monkeypatch):
     monkeypatch.setattr(
@@ -202,9 +202,10 @@ async def test_scheduler_receipts_follow_authoritative_queue_generation(hass, mo
     persisted = {"calls": []}
 
     async def save(data):
+        initial_write = not persisted["calls"]
         if mode != "rejected_write":
             persisted.update(deepcopy(data))
-        if mode != "success":
+        if mode != "success" and (mode != "committed_error" or initial_write):
             raise OSError("write acknowledgement failed")
 
     async def load():
@@ -235,7 +236,7 @@ async def test_scheduler_receipts_follow_authoritative_queue_generation(hass, mo
         "rejected"
         if mode == "rejected_write"
         else "uncertain"
-        if mode in {"unreadable", "malformed"}
+        if mode in {"unreadable", "malformed", "uncertain_confirmation"}
         else "completed"
     )
     assert entity._execution_tool_outcomes[id(call)] == expected
@@ -249,7 +250,7 @@ async def test_scheduler_receipts_follow_authoritative_queue_generation(hass, mo
         mode != "rejected_write"
     )
     assert await async_was_unacknowledged_equivalent(entity, log, different) is (
-        mode in {"unreadable", "malformed"}
+        mode in {"unreadable", "malformed", "uncertain_confirmation"}
     )
     if mode in {"success", "committed_error"}:
         # The provider recovery guard stops the duplicate before it can queue.

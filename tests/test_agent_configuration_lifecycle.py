@@ -133,11 +133,11 @@ async def test_startup_publishes_agent_only_after_required_state_is_ready(startu
     task = asyncio.create_task(startup.agent.async_added_to_hass())
     await entered.wait()
     conversation.conversation.async_set_agent.assert_not_called()
-    assert not startup.agent._agent_ready.is_set()
+    assert not startup.agent._agent_registration.ready.is_set()
     release.set()
     await task
     conversation.conversation.async_set_agent.assert_called_once()
-    assert startup.agent._agent_ready.is_set()
+    assert startup.agent._agent_registration.ready.is_set()
     assert startup.agent._continuity is not None
 
 
@@ -147,7 +147,7 @@ async def test_request_rules_startup_failure_still_registers_agent(startup):
     await startup.agent.async_added_to_hass()
 
     conversation.conversation.async_set_agent.assert_called_once()
-    assert startup.agent._agent_ready.is_set()
+    assert startup.agent._agent_registration.ready.is_set()
     assert startup.agent._request_rules_load_pending
     assert startup.agent._request_rules is None
     assert startup.agent._request_rule_runtime is not None
@@ -161,7 +161,7 @@ async def test_hybrid_provider_binding_failure_still_registers_agent(startup):
     await startup.agent.async_added_to_hass()
 
     conversation.conversation.async_set_agent.assert_called_once()
-    assert startup.agent._agent_ready.is_set()
+    assert startup.agent._agent_registration.ready.is_set()
     assert startup.agent._knowledge is not None
     assert startup.agent._memory is startup.memory
     assert startup.memory.hybrid_status()["reason"] == "provider_binding_failed"
@@ -171,7 +171,7 @@ async def test_archive_retention_remains_owned_by_the_configured_assistant(start
     agent = startup.agent
     conversation_archive.async_start_archive_retention(agent.hass)
     conversation_archive.async_start_archive_retention(agent.hass)
-    assert agent._agent_ready is None
+    assert agent._agent_registration is None
     await startup.background[0]
     startup.getters["archive"].return_value.async_prune.assert_awaited_once()
     startup.getters["archive"].reset_mock()
@@ -196,7 +196,7 @@ async def test_archive_retention_remains_owned_by_the_configured_assistant(start
     await prune(None)
     archive.async_prune.assert_awaited_once_with(7)
     assert startup.removals == []
-    assert agent._agent_initialization_failed
+    assert agent._agent_registration.retired
 
     conversation_archive.async_stop_archive_retention(hass)
     cancel.assert_called_once_with()
@@ -242,8 +242,8 @@ async def test_cancelled_startup_propagates_without_scheduling_retention(
     with pytest.raises(asyncio.CancelledError):
         await startup.agent.async_added_to_hass()
     assert startup.scheduled == []
-    assert startup.agent._agent_ready.is_set()
-    assert startup.agent._agent_initialization_failed
+    assert startup.agent._agent_registration.ready.is_set()
+    assert startup.agent._agent_registration.failed
     assert len(startup.removals) == 1
     startup.remove()
     assert startup.removals == []
@@ -292,14 +292,14 @@ async def test_startup_does_not_recancel_sibling_finalization(startup, monkeypat
         await asyncio.sleep(0)
         assert children[0].cancelling() == 1
         assert not task.done() and not finished.is_set()
-        assert not startup.agent._agent_ready.is_set()
+        assert not startup.agent._agent_registration.ready.is_set()
         assert startup.scheduled == []
         release.set()
         with pytest.raises(asyncio.CancelledError, match="temporary cancelled"):
             await task
         assert finished.is_set()
-        assert startup.agent._agent_ready.is_set()
-        assert startup.agent._agent_initialization_failed
+        assert startup.agent._agent_registration.ready.is_set()
+        assert startup.agent._agent_registration.failed
         assert startup.scheduled == []
     finally:
         release.set()
@@ -344,7 +344,7 @@ async def test_startup_keeps_registration_until_optional_sibling_cleanup_settles
         await asyncio.wait({task, cleanup}, return_when=asyncio.FIRST_COMPLETED)
         assert cleanup_started.is_set()
         assert not task.done()
-        assert not startup.agent._agent_ready.is_set()
+        assert not startup.agent._agent_registration.ready.is_set()
         task.cancel("repeated cancellation during cleanup")
         await asyncio.sleep(0)
         assert not task.done()
@@ -359,8 +359,8 @@ async def test_startup_keeps_registration_until_optional_sibling_cleanup_settles
         )
         assert error.value.args == (expected,)
         assert cleanup_finished.is_set()
-        assert startup.agent._agent_ready.is_set()
-        assert startup.agent._agent_initialization_failed
+        assert startup.agent._agent_registration.ready.is_set()
+        assert startup.agent._agent_registration.failed
         assert startup.scheduled == []
         conversation.conversation.async_set_agent.assert_not_called()
     finally:

@@ -86,7 +86,11 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # (920,217 -> 921,082). Keep the CSS and entry limits.
 # Quiet Hours committed-policy recovery adds 426 minified JS bytes
 # (921,079 -> 921,505). Retain the CSS and management entry limits.
-CEILINGS = {"javascript": 921_508, "css": 65_000, "management_entry": 120_525}
+# Pending Management fixes already measured 923,279 JS and 120,979 entry
+# bytes. Cancellation acknowledgement and History focus recovery add 323 JS
+# bytes, 270 in the entry. Keep the existing CSS ceiling and 36 bytes or less
+# of headroom in the measured JS budgets.
+CEILINGS = {"javascript": 923_635, "css": 65_000, "management_entry": 121_285}
 
 
 def measure(dist: Path) -> dict[str, int]:

@@ -36,6 +36,9 @@ async function openScheduledActions(page) {
       }
       const {action_id, subentry_id} = request;
       if (fixture.cancelStatus === "uncertain") throw new Error("reply lost");
+      if (fixture.cancelStatus === "rejected_recovery_pending") {
+        throw {code: "eoai_mutation_rejected_recovery_pending", message: "recovery pending"};
+      }
       if (fixture.cancelStatus === "not_pending") {
         byAssistant[subentry_id] = [];
         return {status: "not_pending"};
@@ -45,6 +48,9 @@ async function openScheduledActions(page) {
         fixture.cancelStarted = true;
         await oldCancel;
         fixture.cancelFinished = true;
+      }
+      if (fixture.cancelStatus === "committed") {
+        throw {code: "eoai_mutation_committed", message: "reply could not be built"};
       }
       return {status: "cancelled", action_id};
     };
@@ -67,6 +73,16 @@ test("Scheduled Actions cancellation survives refresh for the selected assistant
   await expect(panel.getByText("Scheduled action cancelled", {exact:true})).toBeVisible();
   await expect(panel.getByText("No pending actions for this assistant.")).toBeVisible();
   await expect.poll(() => page.evaluate(() => scheduledFixture.lists)).toBe(3);
+  await panel.getByRole("combobox", {name: "Editing assistant"}).selectOption("scale-agent-1");
+  await expect(panel.getByRole("heading", {name: "Second assistant lights"})).toBeVisible();
+  await page.evaluate(() => {
+    scheduledFixture.cancelStatus = "committed";
+    browserHarness.panel._toast("Ready to cancel");
+  });
+  await panel.getByRole("button", {name: /Cancel Second assistant lights/}).click();
+  await expect(panel.getByText("Scheduled action cancelled", {exact:true})).toBeVisible();
+  await expect(panel.getByText("No pending actions for this assistant.")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => scheduledFixture.lists)).toBe(5);
   await expectHarnessClean(page, errors);
 });
 
@@ -104,6 +120,10 @@ test("Scheduled Actions refresh after an unconfirmed or already settled cancella
   await panel.getByRole("button", {name: /Cancel Primary lights/}).click();
   await expect(panel.getByText("Cancellation could not be confirmed.")).toBeVisible();
   await expect.poll(() => page.evaluate(() => scheduledFixture.lists)).toBe(2);
+  await page.evaluate(() => { scheduledFixture.cancelStatus = "rejected_recovery_pending"; });
+  await panel.getByRole("button", {name: /Cancel Primary lights/}).click();
+  await expect(panel.getByText("The scheduled action could not be cancelled.")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => scheduledFixture.lists)).toBe(3);
   await page.evaluate(() => { scheduledFixture.cancelStatus = "not_pending"; });
   await panel.getByRole("button", {name: /Cancel Primary lights/}).click();
   await expect(panel.getByText("This action is no longer pending.")).toBeVisible();

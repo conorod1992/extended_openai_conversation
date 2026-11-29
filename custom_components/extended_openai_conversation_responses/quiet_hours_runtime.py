@@ -1736,7 +1736,7 @@ class QuietHoursManager:
             return None
         identity = control.get("registry_identity")
         satellite_identity = control.get("satellite_registry_identity")
-        satellite_id = control["satellite_entity_id"]
+        satellite_id = cast(str, control["satellite_entity_id"])
         if (
             not identity
             or identity != self._entity_registry_identity(entity_id)

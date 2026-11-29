@@ -30,6 +30,7 @@ async def test_delayed_identity_covers_validation_and_restores_after_failure(
     manager = delayed_tools.DelayedToolManager(hass)
     manager._records["due"] = SimpleNamespace(
         status="pending",
+        retry_count=0,
         user_id=user_id,
         entry_id="entry",
         subentry_id="agent",

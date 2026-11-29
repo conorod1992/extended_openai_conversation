@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextvars import Context as TaskContext
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
@@ -42,7 +42,8 @@ from .ha_permissions import bind_active_ha_context, filter_entities_for_active_u
 from .ha_tool_result_compat import ExecutionFailure, tool_result_data
 from .helpers import get_exposed_entities
 from .model_tool_results import local_function_results
-from .mutation_outcomes import mark_mutation_failure
+from .mutation_outcomes import mark_mutation_failure, mutation_failure
+from .operation_settlement import async_wait_owned_cleanup
 from .operational_errors import log_handled_failure
 from .persistence_hardening import (
     _async_repair_private_store_mode,
@@ -595,11 +596,7 @@ class DelayedToolManager:
         catch_up = (function_tool or {}).get("delay_catch_up", False)
         if not isinstance(catch_up, bool):
             raise HomeAssistantError("Function Tool delay_catch_up must be a boolean")
-        from .execution_outcomes import (
-            execution_completed,
-            execution_operation,
-            execution_rejected,
-        )
+        from .execution_outcomes import execution_operation
 
         async with self._lock:
             if not self._setup_complete or self._quarantined:
@@ -677,26 +674,22 @@ class DelayedToolManager:
                 },
             ) as operation:
                 try:
-                    await self._async_save_records_transactionally(updated)
-                except BaseException as err:
-                    if not self._setup_complete or self._quarantined:
-                        if isinstance(err, Exception) and operation.receipt is not None:
-                            raise EffectOutcomeUnknown() from None
-                        raise
-                    retained = self._records.get(record.call_id)
-                    if retained is None:
-                        execution_rejected(operation.receipt)
-                        raise
-                    if retained != record:
-                        if isinstance(err, Exception):
-                            raise EffectOutcomeUnknown() from None
-                        raise
-                    execution_completed(operation.receipt)
-                    if not isinstance(err, Exception):
-                        raise
-                    # The validated readback confirmed this exact submission.
-                    record = retained
+                    await self._async_save_durable_transition(updated, record.call_id)
+                except Exception as err:
+                    outcome = mutation_failure(err)
+                    if (
+                        outcome is not None
+                        and outcome.outcome == "uncertain"
+                        and (
+                            operation.receipt is not None
+                            or self._records.get(record.call_id) == record
+                        )
+                    ):
+                        raise EffectOutcomeUnknown() from None
+                    raise
                 finally:
+                    # Visible pending state stays live even after an uncertain
+                    # submission. Its due claim still needs a durable write.
                     if self._started and self._records.get(record.call_id) == record:
                         self._arm(record.call_id)
         return record
@@ -835,11 +828,7 @@ class DelayedToolManager:
         """Durably cancel one authorized pending action under the claim lock."""
         if not valid_scheduled_action_id(action_id):
             raise HomeAssistantError("A complete scheduled action ID is required")
-        from .execution_outcomes import (
-            execution_completed,
-            execution_operation,
-            execution_rejected,
-        )
+        from .execution_outcomes import execution_operation
 
         async with self._lock:
             if authorized is not None and not authorized():
@@ -876,34 +865,26 @@ class DelayedToolManager:
                 },
             ) as operation:
                 try:
-                    await self._async_save_records_transactionally(updated)
+                    await self._async_save_durable_transition(updated, call_id)
                 except EffectReplayBlocked:
                     raise
-                except BaseException as err:
-                    if self.available and call_id not in self._records:
-                        # A successful write with cancelled acknowledgement, or
-                        # authoritative reconciliation after a write error.
-                        execution_completed(operation.receipt)
-                    elif self.available:
-                        execution_rejected(operation.receipt)
-                        if isinstance(err, Exception):
-                            raise mark_mutation_failure(
-                                HomeAssistantError(
-                                    "The scheduled action could not be cancelled"
-                                ),
-                                "rejected",
-                            ) from None
-                    elif isinstance(err, Exception):
-                        if operation.receipt is not None:
-                            raise EffectOutcomeUnknown() from None
+                except Exception as err:
+                    outcome = mutation_failure(err)
+                    if outcome is not None and outcome.outcome == "rejected":
                         raise mark_mutation_failure(
                             HomeAssistantError(
-                                "Cancellation could not be confirmed. Refresh before trying again."
+                                "The scheduled action could not be cancelled"
                             ),
-                            "uncertain",
+                            "rejected",
                         ) from None
-                    if not isinstance(err, Exception):
-                        raise
+                    if operation.receipt is not None:
+                        raise EffectOutcomeUnknown() from None
+                    raise mark_mutation_failure(
+                        HomeAssistantError(
+                            "Cancellation could not be confirmed. Refresh before trying again."
+                        ),
+                        "uncertain",
+                    ) from None
                 finally:
                     # Request cancellation only. Awaiting this task under
                     # the store lock or a maintenance lease can deadlock.
@@ -1016,6 +997,7 @@ class DelayedToolManager:
         records: dict[str, DelayedToolCall],
         *,
         claim: DelayedToolCall | None = None,
+        record_execution: bool = True,
     ) -> None:
         """Save a complete generation and reconcile any failed acknowledgement."""
 
@@ -1028,7 +1010,64 @@ class DelayedToolManager:
             lambda: setattr(self, "_records", records),
             reconcile,
             self._invalidate_after_unreadable_store,
+            record_execution=record_execution,
         )
+
+    async def _async_save_durable_transition(
+        self,
+        records: dict[str, DelayedToolCall],
+        call_id: str,
+        *,
+        claim: DelayedToolCall | None = None,
+        before_confirmation: Callable[[], Awaitable[bool | None]] | None = None,
+    ) -> bool | None:
+        """Settle one logical queue change under the caller's storage lock."""
+        from .execution_outcomes import (
+            execution_completed,
+            execution_rejected,
+            execution_started,
+        )
+
+        previous = self._records.get(call_id)
+        intended = records.get(call_id)
+        # Keep the receipt identity used by existing delayed-job replay guards.
+        receipt = execution_started(kind="persistence")
+
+        async def save() -> bool | None:
+            try:
+                await self._async_save_records_transactionally(
+                    records, claim=claim, record_execution=False
+                )
+            except Exception as err:
+                visible = self._records.get(call_id)
+                if not self.available or visible != intended:
+                    if self.available and visible == previous:
+                        execution_rejected(receipt)
+                        mark_mutation_failure(err, "rejected")
+                    raise
+                # Rename visibility can precede directory sync. Confirm the
+                # reconciled generation without resubmitting the logical effect.
+                if before_confirmation is not None:
+                    retry = await before_confirmation()
+                    if retry is not None:
+                        return retry
+                await self._async_save_records_transactionally(
+                    dict(self._records), claim=claim, record_execution=False
+                )
+            execution_completed(receipt)
+            return None
+
+        task = asyncio.create_task(save())
+        cancellation = await async_wait_owned_cleanup(task)
+        try:
+            result = task.result()
+        except Exception as err:
+            if cancellation is not None:
+                raise cancellation from err
+            raise
+        if cancellation is not None:
+            raise cancellation
+        return result
 
     @callback
     def _handle_started(self, _event: Any = None) -> None:
@@ -1356,22 +1395,16 @@ class DelayedToolManager:
                 return False, retry
             claim = replace(record, status=_EXECUTING)
             updated = {**self._records, call_id: claim}
-            try:
-                await self._async_save_records_transactionally(updated, claim=claim)
-            except Exception:
-                if self._records.get(call_id) != claim:
-                    raise
-                # Readback confirms visibility, but the original rename may
-                # have failed its directory sync. Require an acknowledged
-                # write of the reconciled claim before dispatching.
-                retry = await self._async_recheck_claim_time_locked(
+            retry = await self._async_save_durable_transition(
+                updated,
+                call_id,
+                claim=claim,
+                before_confirmation=lambda: self._async_recheck_claim_time_locked(
                     record, due, claimed=True
-                )
-                if retry is not None:
-                    return False, retry
-                await self._async_save_records_transactionally(
-                    dict(self._records), claim=claim
-                )
+                ),
+            )
+            if retry is not None:
+                return False, retry
             retry = await self._async_recheck_claim_time_locked(
                 record, due, claimed=True
             )

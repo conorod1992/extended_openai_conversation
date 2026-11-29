@@ -489,7 +489,7 @@ test(`Conversation History paints the selected scope before secondary data settl
   expect(result.loadingSettings).toBe(true);
   expect(result.scopeKinds.at(-1)).toBe("archive");
   const panel = page.locator("extended-openai-management-panel");
-  await expect.poll(() => panel.evaluate(host => host._contentData?.loading)).toEqual({scopes:false, config:false, active:false});
+  await expect.poll(() => panel.evaluate(host => host._contentData?.loading)).toEqual({scopes:false, config:false, active:false, sessions:false});
   await expect.poll(() => panel.evaluate(host => host._eocHistoryEditorLoading)).toBe(false);
   const retainedSearch = () => panel.evaluate(host => ({
     activeLoading: host._contentData?.loading?.active,

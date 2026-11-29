@@ -157,10 +157,11 @@ async def test_pipeline_order_and_immutable_selected_context(
             request.subentry_id = "other"
         return {"config": {"marker": True}}
 
-    def project(_hass, entry_data, result, *, action, client=None):
+    def project(_hass, entry_data, result, *, action, client=None, saved_options=None):
         events.append("project")
         assert entry_data is entry.data
         assert action == "validate"
+        assert saved_options is subentry.data
         return {**result, "projected": True}
 
     monkeypatch.setattr(ui, "management_command_lease", lease)

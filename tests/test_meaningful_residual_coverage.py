@@ -26,8 +26,7 @@ async def test_agent_initialization_failure_returns_not_ready_result() -> None:
     ready.set()
     expected = object()
     entity = SimpleNamespace(
-        _agent_ready=ready,
-        _agent_initialization_failed=True,
+        _agent_registration=conversation.AgentRegistration(ready=ready, failed=True),
         _agent_not_ready_result=Mock(return_value=expected),
     )
     user_input = SimpleNamespace(text="hello", language="en", conversation_id="conv")

@@ -72,9 +72,10 @@ async def test_queue_settlement_owns_one_receipt_and_preserves_earlier_unknown(
     persisted = {"calls": []}
 
     async def save(data):
+        initial_write = not persisted["calls"]
         if mode != "rejected":
             persisted.update(deepcopy(data))
-        if mode != "success":
+        if mode != "success" and (mode != "committed_error" or initial_write):
             raise OSError("lost acknowledgement")
 
     async def load():
@@ -491,11 +492,13 @@ async def test_queue_readback_cannot_settle_an_interleaved_effect(hass, committe
     persisted = {"calls": []}
 
     async def save(data):
+        initial_write = not entered.is_set()
         entered.set()
         await finish.wait()
         if committed:
             persisted.update(deepcopy(data))
-        raise OSError("lost acknowledgement")
+        if initial_write or not committed:
+            raise OSError("lost acknowledgement")
 
     manager._store = SimpleNamespace(
         async_save=save, async_load=AsyncMock(side_effect=lambda: deepcopy(persisted))

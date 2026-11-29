@@ -398,6 +398,7 @@ def provider_usage_detail_counts(
 ) -> Iterator[tuple[str, int]]:
     """Read a bounded set of optional counts without dumping SDK structures."""
     supplied = getattr(details, "model_fields_set", None) if supplied_only else None
+    entries: Iterator[tuple[Any, Any]]
     if isinstance(details, BaseModel):
         entries = chain(vars(details).items(), (details.model_extra or {}).items())
     else:

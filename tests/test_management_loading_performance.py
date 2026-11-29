@@ -713,7 +713,7 @@ async def test_guest_mode_details_reuses_one_exposed_entity_projection(monkeypat
             hass, "admin", True, {**scope, "section": "guest_mode", "action": "details"}
         )
         assert unavailable["knowledge_catalogue_unavailable"] is True
-        assert "knowledge_sources" not in unavailable
+        assert unavailable["knowledge_sources"] == []
         assert unavailable["domains"] == result["domains"]
         assert await management_ui.async_management_command(
             hass, "admin", True, {**scope, "section": "knowledge", "action": "list"}

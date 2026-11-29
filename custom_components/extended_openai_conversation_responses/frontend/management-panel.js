@@ -1504,7 +1504,17 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
             // An open conversation dialog keeps its list and editor DOM intact.
             if (this.shadowRoot?.querySelector?.("[data-eoc-history-config]")) return;
           }
+          const search = this._scopeId === initialScopeId && (key === "scopes" || key === "sessions")
+            ? this.shadowRoot?.querySelector("#archive-query") : null;
+          const focused = search && this.shadowRoot.activeElement === search;
           this._render();
+          const replacement = search && this.shadowRoot.querySelector("#archive-query");
+          // A refresh for the same scope can replace the list while the user
+          // is typing. Carry the already-bound input through that refresh.
+          if (replacement && replacement !== search) {
+            replacement.replaceWith(search);
+            if (focused) search.focus({preventScroll: true});
+          }
         };
 
         const trackHistory = (key, label, pending, read, publish = settled => patchHistory(key, settled, label)) => {
