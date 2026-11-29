@@ -33,7 +33,8 @@ async def test_last_loaded_entry_unload_and_reload_preserve_global_policy(
     await _setup_entry(hass, first)
     await _setup_entry(hass, second)
     _, media, _ = _install_satellite_entities(hass, volume=0.8)
-    _install_control_services(hass)
+    calls = []
+    _install_control_services(hass, calls)
     quiet = await async_get_quiet_hours(hass)
     now = dt_util.now()
     await quiet.async_update_config(
@@ -59,6 +60,7 @@ async def test_last_loaded_entry_unload_and_reload_preserve_global_policy(
     if offline:
         hass.states.async_set(media, "unavailable", {"volume_level": 0.2})
     assert await hass.config_entries.async_unload(second.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.data[LOADED_ENTRIES] == set()
     assert hass.states.get(identity) is None
     assert registry.async_get(identity).name == "Saved Quiet Policy"
@@ -82,12 +84,60 @@ async def test_last_loaded_entry_unload_and_reload_preserve_global_policy(
     resumed_broadcast = await async_get_intercom(hass)
     assert resumed_broadcast.enabled and not resumed_broadcast.builtin_voice_command
     assert resumed_broadcast.pending() == []
+    before_reload = list(calls)
+    publication = hass.states.get(identity)
     assert await hass.config_entries.async_reload(first.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert calls == before_reload
+    assert hass.states.get(identity) is publication
     assert hass.data[LOADED_ENTRIES] == {first.entry_id}
     assert (await async_get_quiet_hours(hass)).active["controls"][media][
         "original_value"
     ] == 0.8
     assert await hass.config_entries.async_unload(first.entry_id)
+
+
+@pytest.mark.parametrize("departure", ["disable", "setup_failure"])
+async def test_last_entry_unavailable_after_reload_restores_effect(
+    hass, monkeypatch, departure
+):
+    from unittest.mock import AsyncMock
+
+    from custom_components import extended_openai_conversation_responses as integration
+    from homeassistant.config_entries import ConfigEntryDisabler
+    from homeassistant.exceptions import ConfigEntryAuthFailed
+
+    entry = _make_entry("Last provider", include_ai_task=False)
+    await _setup_entry(hass, entry)
+    _, media, _ = _install_satellite_entities(hass, volume=0.8)
+    calls = []
+    _install_control_services(hass, calls)
+    manager = await async_get_quiet_hours(hass)
+    now = dt_util.now()
+    await manager.async_update_config(
+        {
+            "enabled": True,
+            "start": (now - timedelta(hours=1)).strftime("%H:%M"),
+            "end": (now + timedelta(hours=1)).strftime("%H:%M"),
+            "max_volume": 0.2,
+            "wake_sound": "unchanged",
+        }
+    )
+    assert hass.states.get(media).attributes["volume_level"] == 0.2
+    if departure == "disable":
+        assert await hass.config_entries.async_set_disabled_by(
+            entry.entry_id, ConfigEntryDisabler.USER
+        )
+    else:
+        monkeypatch.setattr(
+            integration, "async_setup_entry", AsyncMock(side_effect=ConfigEntryAuthFailed)
+        )
+        assert not await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(media).attributes["volume_level"] == 0.8
+    assert calls == [("volume_set", media), ("volume_set", media)]
+    assert hass.states.get(manager._state_entity_id()) is None
+    assert not hass.data[LOADED_ENTRIES]
 
 
 @pytest.mark.parametrize("offline", [False, True])

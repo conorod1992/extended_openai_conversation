@@ -234,7 +234,7 @@ async def test_recovery_readback_pauses_and_cancels_old_callbacks_without_instal
     manager._config_recovery_pending = True
     unsubscribe = Mock()
     manager._unsubscribers = [unsubscribe]
-    s.hass.states.async_set("binary_sensor.extended_openai_quiet_hours", "on")
+    manager._publish_state(runtime.quiet_period_for(MID, "22:00", "07:00"))
     await manager.async_reconcile(now=MID)
     assert manager.startup_unavailable
     assert manager.config == previous_config

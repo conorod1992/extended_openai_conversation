@@ -132,7 +132,11 @@ from .operation_settlement import async_settle_owned_operation
 from .operational_errors import log_handled_failure
 from .prompt_cache import PerformanceOpenAIClientProxy
 from .provider_credentials import setup_provider_credentials_websocket
-from .quiet_hours import async_get_quiet_hours, async_restore_saved_quiet_hours
+from .quiet_hours import (
+    async_cancel_quiet_hours_restoration_retry,
+    async_get_quiet_hours,
+    async_restore_saved_quiet_hours,
+)
 from .restore_recovery import (
     RESTORE_RELOAD_PENDING,
     async_recover_pending_provider_restore,
@@ -215,7 +219,6 @@ def _schedule_sole_agent_prewarm(hass: HomeAssistant, entry: ConfigEntry) -> Non
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up Extended OpenAI Conversation (Responses)."""
     initialize_global_runtime(hass)
-    await async_setup_model_catalog(hass)
     has_enabled_entries = bool(
         hass.config_entries.async_entries(
             DOMAIN, include_ignore=False, include_disabled=False
@@ -224,6 +227,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     if not has_enabled_entries:
         await async_restore_saved_quiet_hours(hass)
     try:
+        await async_setup_model_catalog(hass)
         await _async_setup_integration(hass, config)
     except BaseException:
         if has_enabled_entries:
@@ -433,7 +437,24 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         finally:
             await _async_retire_runtime_owners(hass, entry)
 
-    await async_settle_owned_operation(retire_all_owners())
+    async def restore_after_unload() -> None:
+        # HA holds this lock across both halves of a reload, including
+        # reloads initiated by Core rather than by this integration.
+        async with entry.setup_lock:
+            pass
+        await async_restore_saved_quiet_hours(hass)
+
+    try:
+        await async_settle_owned_operation(retire_all_owners())
+    finally:
+        if (
+            isinstance(entry, ConfigEntry)
+            and not initialize_global_runtime(hass)
+            and not hass.is_stopping
+        ):
+            hass.async_create_background_task(
+                restore_after_unload(), "EOAI Quiet Hours recovery after unload"
+            )
     return True
 
 
@@ -491,23 +512,31 @@ async def _async_suspend_global_effects(hass: HomeAssistant) -> None:
                 hass.data.pop(DATA_KEY, None)
 
 
-async def _async_suspend_quiet_hours(hass: HomeAssistant) -> None:
+async def _async_suspend_quiet_hours(
+    hass: HomeAssistant, *, restore: bool = False
+) -> bool:
     domain_data = hass.data.get(DOMAIN, {})
     quiet = domain_data.get("quiet_hours_manager")
     if quiet is None:
-        return
+        return False
     try:
-        await quiet.async_shutdown()
+        if restore:
+            await quiet.async_shutdown()
+        else:
+            await quiet.async_suspend()
     except Exception as err:
         log_handled_failure(_LOGGER, "Quiet Hours shutdown deferred", err)
     finally:
-        domain_data.pop("quiet_hours_manager", None)
+        if domain_data.get("quiet_hours_manager") is quiet:
+            domain_data.pop("quiet_hours_manager")
+    return True
 
 
 async def _async_activate_global_effects(hass: HomeAssistant, entry_id: str) -> None:
     async with global_runtime_lock(hass):
         owners = initialize_global_runtime(hass)
         owners.add(entry_id)
+        async_cancel_quiet_hours_restoration_retry(hass)
         hass.data.pop(f"{DOMAIN}.removed", None)
         try:
             try:
@@ -582,7 +611,11 @@ async def _async_remove_global_effects(hass: HomeAssistant) -> None:
     async_stop_archive_retention(hass)
     async_stop_model_catalog_refresh(hass)
     try:
-        await _async_suspend_quiet_hours(hass)
+        async_cancel_quiet_hours_restoration_retry(hass)
+        async with global_runtime_lock(hass):
+            restored = await _async_suspend_quiet_hours(hass, restore=True)
+        if not restored:
+            await async_restore_saved_quiet_hours(hass, final=True)
     finally:
         try:
             intercom = hass.data.get(DATA_KEY)

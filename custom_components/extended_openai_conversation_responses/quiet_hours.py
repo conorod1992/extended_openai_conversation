@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from datetime import timedelta
 import logging
 from typing import Any
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, ServiceCall, State
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_track_time_interval
 
 from .const import DOMAIN
 from .global_runtime import (
@@ -36,6 +39,8 @@ from .quiet_hours_runtime import (
 )
 
 _RUNTIME_KEY = "quiet_hours_manager"
+_SUSPENDED_PUBLICATION = f"{DOMAIN}.quiet_hours_suspended_publication"
+_RESTORATION_RETRY = f"{DOMAIN}.quiet_hours_restoration_retry"
 _STATE_UNIQUE_ID = "quiet_hours"
 _STATE_FALLBACK_ENTITY_ID = "binary_sensor.extended_openai_quiet_hours"
 SERVICE_ENABLE_QUIET_HOURS = "enable_quiet_hours"
@@ -48,7 +53,9 @@ class QuietHoursManager(_RuntimeQuietHoursManager):
     def __init__(self, hass: HomeAssistant) -> None:
         super().__init__(hass)
         self._registered_state_entity_id: str | None = None
-        self._published_state: State | None = None
+        self._published_state: State | None = hass.data.pop(
+            _SUSPENDED_PUBLICATION, None
+        )
         self._registry_unsubscribe: Callable[[], None] | None = None
         self._setup_lock = asyncio.Lock()
         self._stop_unsubscribe: Callable[[], None] | None = None
@@ -74,6 +81,7 @@ class QuietHoursManager(_RuntimeQuietHoursManager):
                 self._cancel_scheduled_callbacks()
                 self._detach_timezone_listener()
                 self._detach_registry_listener()
+                self._detach_stop_listener()
                 try:
                     self._remove_owned_publication()
                 except Exception as cleanup_error:
@@ -82,10 +90,25 @@ class QuietHoursManager(_RuntimeQuietHoursManager):
                         "Unable to remove the Quiet Hours state publication",
                         cleanup_error,
                     )
+                if not self._stopping and self.hass.is_stopping is not True:
+                    try:
+                        # Registration can fail during replacement, while an
+                        # earlier generation still owns physical effects.
+                        await _RuntimeQuietHoursManager(
+                            self.hass
+                        ).async_restore_saved_controls()
+                    except Exception as recovery_error:
+                        log_handled_failure(
+                            logging.getLogger(__name__),
+                            "Quiet Hours restoration after initialization failure deferred",
+                            recovery_error,
+                        )
 
     async def _async_setup_and_listen(self) -> None:
-        await super().async_setup()
-        if self._stopping or self.startup_unavailable:
+        if self._stopping:
+            async with self._lock:
+                return
+        if self.startup_unavailable or self.hass.is_stopping is True:
             return
         if self._stop_unsubscribe is None:
             self._stop_unsubscribe = self.hass.bus.async_listen_once(
@@ -95,6 +118,7 @@ class QuietHoursManager(_RuntimeQuietHoursManager):
             self._registry_unsubscribe = self.hass.bus.async_listen(
                 er.EVENT_ENTITY_REGISTRY_UPDATED, self._async_registry_updated
             )
+        await super().async_setup()
 
     async def _async_registry_updated(self, event: Any) -> None:
         """Republish renamed/disabled state even when the schedule is disabled."""
@@ -243,17 +267,35 @@ class QuietHoursManager(_RuntimeQuietHoursManager):
     async def _async_home_assistant_stop(self, _event: Any) -> None:
         self._stop_unsubscribe = None
         try:
-            await self.async_shutdown()
+            await self.async_suspend()
         except Exception as err:
             log_handled_failure(
-                logging.getLogger(__name__), "Quiet Hours shutdown deferred", err
+                logging.getLogger(__name__), "Quiet Hours suspension deferred", err
             )
+
+    def _detach_stop_listener(self) -> None:
+        if unsubscribe := getattr(self, "_stop_unsubscribe", None):
+            self._stop_unsubscribe = None
+            self._unsubscribe_callback(unsubscribe)
+
+    async def async_suspend(self) -> None:
+        self._stopping = True
+        self._detach_stop_listener()
+        self._detach_registry_listener()
+        try:
+            await super().async_suspend()
+        finally:
+            published = self._published_state
+            if (
+                published is not None
+                and self.hass.states.get(published.entity_id) is published
+            ):
+                self.hass.data[_SUSPENDED_PUBLICATION] = published
+            self._published_state = None
 
     async def async_shutdown(self) -> None:
         self._stopping = True
-        if unsubscribe := getattr(self, "_stop_unsubscribe", None):
-            self._unsubscribe_callback(unsubscribe)
-            self._stop_unsubscribe = None
+        self._detach_stop_listener()
         self._detach_registry_listener()
         await super().async_shutdown()
 
@@ -267,9 +309,13 @@ class QuietHoursManager(_RuntimeQuietHoursManager):
             self.hass.states.async_remove(published.entity_id)
 
     def _unpublish_state(self) -> None:
-        entity_id = self._state_entity_id()
-        self._remove_previous_publication(entity_id)
-        self.hass.states.async_remove(entity_id)
+        self._remove_owned_publication()
+
+
+def _remove_suspended_publication(hass: HomeAssistant) -> None:
+    published = hass.data.pop(_SUSPENDED_PUBLICATION, None)
+    if published is not None and hass.states.get(published.entity_id) is published:
+        hass.states.async_remove(published.entity_id)
 
 
 def async_remove_quiet_hours_entity(hass: HomeAssistant) -> None:
@@ -284,8 +330,8 @@ def async_remove_quiet_hours_entity(hass: HomeAssistant) -> None:
         if err.name != "entities":
             raise
         return
+    _remove_suspended_publication(hass)
     if entity_id is not None:
-        hass.states.async_remove(entity_id)
         registry.async_remove(entity_id)
 
 
@@ -334,24 +380,68 @@ def _register_quiet_hours_actions(hass: HomeAssistant) -> None:
         )
 
 
-async def async_restore_saved_quiet_hours(hass: HomeAssistant) -> None:
-    """Attempt startup restoration when no config entry owns Quiet Hours.
+def async_cancel_quiet_hours_restoration_retry(hass: HomeAssistant) -> None:
+    if unsubscribe := hass.data.pop(_RESTORATION_RETRY, None):
+        _RuntimeQuietHoursManager._unsubscribe_callback(unsubscribe)
+
+
+def _schedule_restoration_retry(hass: HomeAssistant) -> None:
+    if _RESTORATION_RETRY in hass.data:
+        return
+
+    async def retry(_now: Any) -> None:
+        await async_restore_saved_quiet_hours(hass)
+
+    try:
+        hass.data[_RESTORATION_RETRY] = async_track_time_interval(
+            hass, retry, timedelta(minutes=5)
+        )
+    except Exception as err:
+        log_handled_failure(
+            logging.getLogger(__name__),
+            "Unable to schedule Quiet Hours restoration retry",
+            err,
+        )
+
+
+async def async_restore_saved_quiet_hours(
+    hass: HomeAssistant, *, final: bool = False
+) -> None:
+    """Attempt restoration when no config entry owns Quiet Hours.
 
     This manager is never cached or exposed to public actions. Failed/unavailable
     controls remain in the existing private store for a later recovery attempt.
     """
     async with global_runtime_lock(hass):
-        if global_runtime_available(hass):
+        if global_runtime_available(hass) or hass.is_stopping is True:
             return
+        if final:
+            async_cancel_quiet_hours_restoration_retry(hass)
+        elif hass.data.get(f"{DOMAIN}.removed") is True:
+            return
+        elif any(
+            getattr(entry, "state", None) is ConfigEntryState.SETUP_IN_PROGRESS
+            for entry in hass.config_entries.async_entries(
+                DOMAIN, include_ignore=False, include_disabled=False
+            )
+        ):
+            _schedule_restoration_retry(hass)
+            return
+        _remove_suspended_publication(hass)
         try:
             manager = _RuntimeQuietHoursManager(hass)
-            await manager.async_restore_saved_controls()
+            pending = await manager.async_restore_saved_controls()
         except Exception as err:
             log_handled_failure(
                 logging.getLogger(__name__),
                 "Quiet Hours startup restoration deferred",
                 err,
             )
+            pending = True
+        if final or not pending:
+            async_cancel_quiet_hours_restoration_retry(hass)
+        else:
+            _schedule_restoration_retry(hass)
 
 
 async def async_get_quiet_hours(hass: HomeAssistant) -> QuietHoursManager:

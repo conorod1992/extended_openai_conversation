@@ -14,11 +14,14 @@ device does not imply that Home Assistant missed its daytime callback.
 | A later occurrence begins | Old unowned observations cannot suppress its policy. Unavailable owned controls keep their unresolved restoration baseline. |
 | A control returns changed in a later occurrence | Settle the old obligation without overwriting the changed report; if current policy requires an effect, capture the returned value as its new baseline. |
 | A controlled device leaves current policy | Restore only its still-attributable quiet effect, or retain the obligation while it is unavailable. A same-occurrence independent adjustment stays released if the device rejoins. |
+| A satellite loses live state while its verified registry association remains selected | Carry the existing effect through discovery and manager replacement. A verified departure or the end of the schedule can still restore it. |
 | Policy ends while a device is offline | Keep the original restoration obligation; restore on a later available daytime read. |
 | Service error follows an attributed effect | Reconcile the application or restoration receipt against the actual report. A restored control can rejoin the current policy, and its daytime report cannot become an attained quiet value. |
 | Manager replacement interrupts an application | Retain pending and prepared work. The replacement can retry against the saved baseline and context or recognize an attributed effect. Startup restoration itself only settles existing obligations. |
+| Last-entry reload or Home Assistant stop | Suspend the manager and retain durable effects. A successful reload resumes them without a device command. A failed reload or final disablement triggers restoration-only recovery after the entry operation settles. |
 | More than one satellite selects the same speaker or switch | Reconcile and apply one desired control. Changing its supporting satellite association keeps the physical control's baseline and outstanding application or restoration receipts. |
 | An acknowledged volume retarget reports later | Continue to recognize the previous physical step until attributable rounding or an exact new target arrives. An unrelated change still releases ownership. |
+| A retarget is rejected before dispatch | An independent report at that exact target cannot prove attainment. Earlier uncertain dispatch receipts remain eligible for reconciliation. |
 | Repeated reconciliations without relevant new input | Converge: no repeated command, restore/apply oscillation or baseline drift. |
 
 Early application admission for volume and wake-sound controls has one shared

@@ -261,6 +261,10 @@ async def test_lost_restoration_ack_allows_reentry_with_reported_baseline(
     application_context = state.context
     capabilities = manager._discover_capabilities
     manager._discover_capabilities = lambda: []
+    # Discovery has lost the association while the satellite is still reporting.
+    hass.states.async_all.return_value = [
+        SimpleNamespace(entity_id="assist_satellite.test"),
+    ]
     service = hass.services.async_call.side_effect
 
     async def restore_with_lost_ack(*args, **kwargs):
@@ -437,7 +441,8 @@ async def test_stalled_service_releases_reconciliation_lock(hass, monkeypatch):
         assert manager.active["controls"]["media_player.test"]["restoration_pending"]
     finally:
         release.set()
-        if task := manager._pending_service_calls.get("media_player.test"):
+        key = manager._control_dispatch_key("media_player.test", {})
+        if task := manager._pending_service_calls.get(key):
             await task
 
 

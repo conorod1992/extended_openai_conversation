@@ -11,6 +11,9 @@ from custom_components.extended_openai_conversation_responses.quiet_hours import
     QuietHoursManager,
     async_get_quiet_hours,
 )
+from custom_components.extended_openai_conversation_responses import (
+    quiet_hours_runtime as runtime,
+)
 from homeassistant.core import Context
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
@@ -36,6 +39,173 @@ async def _enabled_manager(hass, volume):
         }
     )
     return manager, satellite, media, calls
+
+
+@pytest.mark.parametrize("departure", ["none", "removed", "disabled", "manual"])
+async def test_missing_satellite_preserves_effect_until_verified_departure(
+    hass, departure
+):
+    manager, satellite, media, calls = await _enabled_manager(hass, 0.8)
+    registry = er.async_get(hass)
+    hass.states.async_remove(satellite)
+    try:
+        await manager.async_reconcile()
+        assert calls == [("volume_set", media)]
+        assert hass.states.get(media).attributes["volume_level"] == 0.2
+        await manager.async_suspend()
+        manager = QuietHoursManager(hass)
+        await manager.async_setup()
+        assert calls == [("volume_set", media)]
+        assert hass.states.get(media).attributes["volume_level"] == 0.2
+        if departure == "removed":
+            registry.async_remove(satellite)
+        elif departure == "disabled":
+            registry.async_update_entity(satellite, disabled_by=er.RegistryEntryDisabler.USER)
+        elif departure == "manual":
+            other = registry.async_get_or_create(
+                "media_player", "test", "new-speaker", suggested_object_id="new_speaker"
+            ).entity_id
+            hass.states.async_set(other, "idle", {"volume_level": 0.7})
+            config = manager.config.as_dict()
+            config["overrides"] = {satellite: {"media_player_entity_id": other}}
+            await manager.async_update_config(config)
+            assert hass.states.get(other).attributes["volume_level"] == 0.7
+        else:
+            hass.states.async_set(satellite, "idle")
+        await manager.async_reconcile()
+        if departure == "none":
+            assert calls == [("volume_set", media)]
+            assert hass.states.get(media).attributes["volume_level"] == 0.2
+            await manager.async_set_enabled(False)
+        assert calls == [("volume_set", media), ("volume_set", media)]
+        assert hass.states.get(media).attributes["volume_level"] == 0.8
+    finally:
+        await manager.async_shutdown()
+
+
+async def test_unavailable_retarget_service_cannot_claim_independent_exact_value(hass):
+    manager, _, media, calls = await _enabled_manager(hass, 0.8)
+    try:
+        hass.services.async_remove("media_player", "volume_set")
+        config = {**manager.config.as_dict(), "max_volume": 0.1}
+        await manager.async_update_config(config)
+        # A state report from a physical knob need not carry a HA user ID.
+        hass.states.async_set(media, "idle", {"volume_level": 0.1})
+        await manager.async_suspend()
+        manager = QuietHoursManager(hass)
+        _install_control_services(hass, calls)
+        await manager.async_setup()
+        await manager.async_set_enabled(False)
+        assert calls == [("volume_set", media)]
+        assert hass.states.get(media).attributes["volume_level"] == 0.1
+    finally:
+        await manager.async_shutdown()
+
+
+@pytest.mark.parametrize("past_end", [False, True])
+async def test_ha_stop_retains_effect_until_fresh_manager_checks_schedule(
+    hass, freezer, past_end
+):
+    manager, _, media, calls = await _enabled_manager(hass, 0.8)
+    try:
+        await manager._async_home_assistant_stop(None)
+        assert calls == [("volume_set", media)]
+        assert hass.states.get(media).attributes["volume_level"] == 0.2
+        if past_end:
+            freezer.move_to(dt_util.now() + timedelta(hours=2))
+        manager = QuietHoursManager(hass)
+        await manager.async_setup()
+        assert hass.states.get(media).attributes["volume_level"] == (
+            0.8 if past_end else 0.2
+        )
+        assert calls == [("volume_set", media)] * (2 if past_end else 1)
+    finally:
+        await manager.async_shutdown()
+    assert hass.states.get(media).attributes["volume_level"] == 0.8
+    assert calls == [("volume_set", media)] * 2
+
+
+async def test_new_manual_selection_binds_current_owner_of_reused_id(hass):
+    manager, satellite, media, calls = await _enabled_manager(hass, 0.8)
+    registry = er.async_get(hass)
+    renamed = "media_player.original_speaker"
+    try:
+        quiet = hass.states.get(media)
+        registry.async_update_entity(media, new_entity_id=renamed)
+        hass.states.async_remove(media)
+        hass.states.async_set(renamed, quiet.state, dict(quiet.attributes), context=quiet.context)
+        replacement = registry.async_get_or_create(
+            "media_player", "test", "independent-speaker",
+            suggested_object_id=media.partition(".")[2],
+        )
+        assert replacement.entity_id == media
+        hass.states.async_set(media, "idle", {"volume_level": 0.65})
+        await manager.async_update_config({
+            **manager.config.as_dict(),
+            "overrides": {satellite: {"media_player_entity_id": media}},
+        })
+        assert manager.config.overrides[0].media_player_entity_id == media
+        assert hass.states.get(renamed).attributes["volume_level"] == 0.8
+        assert hass.states.get(media).attributes["volume_level"] == 0.2
+        await manager.async_set_enabled(False)
+        assert hass.states.get(media).attributes["volume_level"] == 0.65
+        assert calls == [
+            ("volume_set", media), ("volume_set", renamed),
+            ("volume_set", media), ("volume_set", media),
+        ]
+    finally:
+        await manager.async_shutdown()
+
+
+async def test_stalled_dispatch_follows_identity_across_manager_and_entity_rename(
+    hass, monkeypatch
+):
+    _, original, _ = _install_satellite_entities(hass, volume=0.8)
+    _, other, _ = _install_satellite_entities(hass, slug="other", volume=0.6)
+    renamed = "media_player.renamed_while_dispatching"
+    first = QuietHoursManager(hass)
+    release = asyncio.Event()
+    cancelled = asyncio.Event()
+    calls = []
+
+    async def volume(call):
+        entity_id = call.data["entity_id"]
+        value = call.data["volume_level"]
+        calls.append((entity_id, value))
+        if entity_id == original:
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled.set()
+                await release.wait()
+            entity_id = renamed
+        hass.states.async_set(entity_id, "idle", {"volume_level": value}, context=call.context)
+
+    hass.services.async_register("media_player", "volume_set", volume)
+    try:
+        with monkeypatch.context() as scoped:
+            scoped.setattr(runtime, "_CONTROL_SERVICE_TIMEOUT", 0)
+            with pytest.raises(TimeoutError, match="service timed out"):
+                await first._async_set_volume(original, 0.2)
+        await asyncio.wait_for(cancelled.wait(), timeout=5)
+        dispatch, = first._pending_service_calls.values()
+        await first.async_suspend()
+        er.async_get(hass).async_update_entity(original, new_entity_id=renamed)
+        hass.states.async_set(renamed, "idle", {"volume_level": 0.8})
+        second = QuietHoursManager(hass)
+        with pytest.raises(runtime._ControlDispatchRejected, match="still running"):
+            await second._async_set_volume(renamed, 0.8)
+        await second._async_set_volume(other, 0.3)
+        assert hass.states.get(other).attributes["volume_level"] == 0.3
+        release.set()
+        await dispatch
+        assert hass.states.get(renamed).attributes["volume_level"] == 0.2
+        await second._async_set_volume(renamed, 0.8)
+        assert hass.states.get(renamed).attributes["volume_level"] == 0.8
+        assert calls == [(original, 0.2), (other, 0.3), (renamed, 0.8)]
+    finally:
+        release.set()
+        await asyncio.gather(*first._pending_service_calls.values(), return_exceptions=True)
 
 
 async def test_cancelled_shutdown_waits_for_lock_and_restores_before_removal(hass):

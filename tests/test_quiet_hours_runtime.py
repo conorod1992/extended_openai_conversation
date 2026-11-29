@@ -506,7 +506,9 @@ async def test_shutdown_unsubscribes_and_removes_state(hass) -> None:
     manager = _stateful_public_manager(hass)
     unsub = MagicMock()
     manager._unsubscribers = [unsub]
-    hass.states.async_set("binary_sensor.extended_openai_quiet_hours", "off")
+    entity_id = "binary_sensor.extended_openai_quiet_hours"
+    hass.states.async_set(entity_id, "off")
+    manager._published_state = hass.states.get(entity_id)
 
     await manager.async_shutdown()
 
@@ -963,9 +965,11 @@ async def test_shutdown_unsubscribes_and_removes_registered_state(monkeypatch) -
     )
     first = MagicMock()
     second = MagicMock()
-    states = SimpleNamespace(async_remove=MagicMock())
+    previous = SimpleNamespace(entity_id="binary_sensor.quiet")
+    states = SimpleNamespace(async_remove=MagicMock(), get=lambda _name: previous)
     manager = _public_manager(SimpleNamespace(states=states))
     manager._registered_state_entity_id = "binary_sensor.quiet"
+    manager._published_state = previous
     manager._unsubscribers = [first, second]
 
     await manager.async_shutdown()

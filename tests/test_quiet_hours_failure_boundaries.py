@@ -282,15 +282,17 @@ async def test_timed_out_quiet_service_keeps_dispatch_ownership_until_settled(
         with pytest.raises(TimeoutError, match="Quiet Hours service timed out"):
             await manager._async_set_volume(entity_id, 0.2)
         await asyncio.wait_for(cancelled.wait(), timeout=5)
-        outstanding = manager._pending_service_calls[entity_id]
+        key = manager._control_dispatch_key(entity_id, {})
+        outstanding = manager._pending_service_calls[key]
         with pytest.raises(
-            TimeoutError, match="earlier Quiet Hours service is still running"
+            runtime._ControlDispatchRejected,
+            match="earlier Quiet Hours service is still running",
         ):
             await manager._async_set_volume(entity_id, 0.8)
         hass.services.async_call.assert_awaited_once()
         release.set()
         await outstanding
-        assert entity_id not in manager._pending_service_calls
+        assert key not in manager._pending_service_calls
     finally:
         release.set()
         await asyncio.gather(
