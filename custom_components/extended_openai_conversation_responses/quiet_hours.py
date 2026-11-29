@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from datetime import timedelta
+from functools import partial
 import logging
 from typing import Any
 
@@ -14,6 +15,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, State
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.service import async_register_admin_service
 
 from .const import DOMAIN
 from .global_runtime import (
@@ -254,8 +256,17 @@ class QuietHoursManager(_RuntimeQuietHoursManager):
 
     def snapshot(self) -> dict[str, Any]:
         result = super().snapshot()
-        if not self.startup_unavailable:
-            result["state_entity_id"] = self._state_entity_id()
+        if result.get("available") is not False:
+            entity_id = result["state_entity_id"] = self._state_entity_id()
+            try:
+                entry = er.async_get(self.hass).async_get(entity_id)
+            except AttributeError as err:
+                if err.name not in {"entities", "_entities_data"}:
+                    raise
+            else:
+                result["state_entity_enabled"] = (
+                    entry is None or entry.disabled_by is None
+                )
         return result
 
     def _detach_registry_listener(self) -> None:
@@ -313,13 +324,26 @@ class QuietHoursManager(_RuntimeQuietHoursManager):
 
 
 def _remove_suspended_publication(hass: HomeAssistant) -> None:
-    published = hass.data.pop(_SUSPENDED_PUBLICATION, None)
-    if published is not None and hass.states.get(published.entity_id) is published:
-        hass.states.async_remove(published.entity_id)
+    published: State | None = hass.data.get(_SUSPENDED_PUBLICATION)
+    if published is None:
+        return
+    entity_id = published.entity_id
+    if hass.states.get(entity_id) is published:
+        try:
+            hass.states.async_remove(entity_id)
+        except Exception as err:
+            log_handled_failure(
+                logging.getLogger(__name__),
+                "Unable to remove the suspended Quiet Hours state publication",
+                err,
+            )
+            return
+    hass.data.pop(_SUSPENDED_PUBLICATION, None)
 
 
 def async_remove_quiet_hours_entity(hass: HomeAssistant) -> None:
     """Delete only EOAI's registry identity after final provider removal."""
+    _remove_suspended_publication(hass)
     registry = er.async_get(hass)
     try:
         entity_id = registry.async_get_entity_id(
@@ -330,54 +354,28 @@ def async_remove_quiet_hours_entity(hass: HomeAssistant) -> None:
         if err.name != "entities":
             raise
         return
-    _remove_suspended_publication(hass)
     if entity_id is not None:
         registry.async_remove(entity_id)
 
 
-async def _async_require_admin(hass: HomeAssistant, call: ServiceCall) -> None:
-    """Allow system automations and require admins for user-originated actions."""
-    user_id = getattr(getattr(call, "context", None), "user_id", None)
-    if user_id is None:
-        return
-    user = await hass.auth.async_get_user(user_id)
-    if user is None or not user.is_admin:
-        raise HomeAssistantError("Administrator permission is required")
-
-
 def _register_quiet_hours_actions(hass: HomeAssistant) -> None:
     """Register global schedule enable/disable actions exactly once."""
-    if not hass.services.has_service(DOMAIN, SERVICE_ENABLE_QUIET_HOURS):
 
-        async def enable_quiet_hours(call: ServiceCall) -> None:
-            await _async_require_admin(hass, call)
-            manager = await async_get_quiet_hours(hass)
-            try:
-                await manager.async_set_enabled(True)
-            except ValueError as err:
-                raise HomeAssistantError(str(err)) from err
+    async def set_enabled(enabled: bool, _call: ServiceCall) -> None:
+        manager = await async_get_quiet_hours(hass)
+        try:
+            await manager.async_set_enabled(enabled)
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
 
-        hass.services.async_register(
-            DOMAIN,
-            SERVICE_ENABLE_QUIET_HOURS,
-            enable_quiet_hours,
-        )
-
-    if not hass.services.has_service(DOMAIN, SERVICE_DISABLE_QUIET_HOURS):
-
-        async def disable_quiet_hours(call: ServiceCall) -> None:
-            await _async_require_admin(hass, call)
-            manager = await async_get_quiet_hours(hass)
-            try:
-                await manager.async_set_enabled(False)
-            except ValueError as err:
-                raise HomeAssistantError(str(err)) from err
-
-        hass.services.async_register(
-            DOMAIN,
-            SERVICE_DISABLE_QUIET_HOURS,
-            disable_quiet_hours,
-        )
+    for service, enabled in (
+        (SERVICE_ENABLE_QUIET_HOURS, True),
+        (SERVICE_DISABLE_QUIET_HOURS, False),
+    ):
+        if not hass.services.has_service(DOMAIN, service):
+            async_register_admin_service(
+                hass, DOMAIN, service, partial(set_enabled, enabled)
+            )
 
 
 def async_cancel_quiet_hours_restoration_retry(hass: HomeAssistant) -> None:
@@ -434,7 +432,7 @@ async def async_restore_saved_quiet_hours(
         except Exception as err:
             log_handled_failure(
                 logging.getLogger(__name__),
-                "Quiet Hours startup restoration deferred",
+                "Quiet Hours restoration deferred",
                 err,
             )
             pending = True

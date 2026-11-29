@@ -55,6 +55,9 @@ test("nightly Quiet Hours schedule controls round-trip through save, route reope
     await panel.locator("#qh-end").fill(end);
     await panel.locator("#qh-volume").fill(String(percent));
     await expect(panel.locator("#qh-volume-value")).toHaveText(`${percent}%`);
+    const volumeWarning = panel.locator("#qh-zero-volume");
+    if (percent === 0) await expect(volumeWarning).toBeVisible();
+    else await expect(volumeWarning).toBeHidden();
     await panel.locator("#qh-wake").selectOption(policy);
     await panel.locator("#save-page").click();
     await expect(panel.locator(".save-bar")).toHaveCount(0);

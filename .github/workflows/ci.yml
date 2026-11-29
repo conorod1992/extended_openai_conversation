@@ -413,6 +413,7 @@ jobs:
             tests_real_ha/test_persistent_memory_runtime_recovery.py \
             tests_real_ha/test_provider_input_history.py \
             tests_real_ha/test_quiet_hours_generation_recovery.py \
+            tests_real_ha/test_quiet_hours_hardening.py \
             tests_real_ha/test_quiet_hours_identity_shutdown.py \
             tests_real_ha/test_quiet_hours_period_recovery.py \
             tests_real_ha/test_quiet_hours_resilience.py \

@@ -291,7 +291,9 @@ async def test_enable_disable_services_enforce_admin_but_allow_system_automation
     assert hass.services.has_service(DOMAIN, SERVICE_DISABLE_QUIET_HOURS)
     assert manager.config.enabled is False
 
-    with pytest.raises(HomeAssistantError, match="Administrator permission"):
+    from homeassistant.exceptions import Unauthorized
+
+    with pytest.raises(Unauthorized):
         await hass.services.async_call(
             DOMAIN,
             SERVICE_ENABLE_QUIET_HOURS,
@@ -310,7 +312,7 @@ async def test_enable_disable_services_enforce_admin_but_allow_system_automation
     )
     assert manager.config.enabled is True
 
-    with pytest.raises(HomeAssistantError, match="Administrator permission"):
+    with pytest.raises(Unauthorized):
         await hass.services.async_call(
             DOMAIN,
             SERVICE_DISABLE_QUIET_HOURS,

@@ -41,7 +41,7 @@ async def _enabled_manager(hass, volume):
     return manager, satellite, media, calls
 
 
-@pytest.mark.parametrize("departure", ["none", "removed", "disabled", "manual"])
+@pytest.mark.parametrize("departure", ["none", "ambiguous", "removed", "disabled", "manual"])
 async def test_missing_satellite_preserves_effect_until_verified_departure(
     hass, departure
 ):
@@ -49,6 +49,11 @@ async def test_missing_satellite_preserves_effect_until_verified_departure(
     registry = er.async_get(hass)
     hass.states.async_remove(satellite)
     try:
+        if departure == "ambiguous":
+            registry.async_get_or_create(
+                "media_player", "test", "other-candidate",
+                device_id=registry.async_get(media).device_id,
+            )
         await manager.async_reconcile()
         assert calls == [("volume_set", media)]
         assert hass.states.get(media).attributes["volume_level"] == 0.2
@@ -73,7 +78,7 @@ async def test_missing_satellite_preserves_effect_until_verified_departure(
         else:
             hass.states.async_set(satellite, "idle")
         await manager.async_reconcile()
-        if departure == "none":
+        if departure in {"none", "ambiguous"}:
             assert calls == [("volume_set", media)]
             assert hass.states.get(media).attributes["volume_level"] == 0.2
             await manager.async_set_enabled(False)

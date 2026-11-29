@@ -289,23 +289,25 @@ async def test_quiet_hours_first_reconcile_failure_keeps_recovery_hooks(hass, mo
         if call.args[0] == EVENT_HOMEASSISTANT_STOP
     )
     await on_stop(None)
-    manager._async_restore_locked.assert_awaited_once_with(preserve_released=True)
+    manager._async_restore_locked.assert_not_awaited()
+    assert manager._stopping
+    assert manager._registry_unsubscribe is None
     unsubscribe_remaining.assert_called_once()
     intercom_setup.assert_awaited_once()
 
 
-async def test_quiet_hours_shutdown_failure_does_not_block_last_owner_retirement(hass):
+async def test_quiet_hours_suspension_failure_does_not_block_last_owner_retirement(hass):
     import custom_components.extended_openai_conversation_responses as integration
     from custom_components.extended_openai_conversation_responses.const import DOMAIN
 
-    shutdown = AsyncMock(side_effect=OSError("restore failed"))
+    suspend = AsyncMock(side_effect=OSError("suspension failed"))
     hass.data.setdefault(DOMAIN, {})["quiet_hours_manager"] = SimpleNamespace(
-        async_shutdown=shutdown
+        async_suspend=suspend
     )
     integration.initialize_global_runtime(hass).add("loaded-entry")
     await integration._async_release_global_effects(hass, "loaded-entry")
 
-    shutdown.assert_awaited_once()
+    suspend.assert_awaited_once()
     assert not integration.initialize_global_runtime(hass)
     assert "quiet_hours_manager" not in hass.data[DOMAIN]
 

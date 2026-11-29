@@ -10,6 +10,8 @@ Think of the configured volume as a **starting volume limit**, not a ceiling tha
 
 When Extended OpenAI changes a speaker, it remembers the earlier volume. If you or an automation changes the volume afterwards, Quiet Hours respects that independent change for the rest of that quiet period instead of continually lowering it again. When Quiet Hours ends, the earlier volume is restored only if the speaker has not been independently changed.
 
+A speaker that advertises Home Assistant volume features must support absolute volume setting. Devices can round the requested limit to a supported step. Saving a new limit during an active period retargets retained speakers up to each speaker's original volume. A 0% limit can make voice responses and other audio inaudible on speakers Quiet Hours adjusts.
+
 After Home Assistant starts, Quiet Hours catches up once an Extended OpenAI entry loads successfully. During a reload or a Home Assistant restart, existing quiet effects stay in place. A device may remain quiet past the scheduled end while Home Assistant is offline. At startup, EOAI uses the current schedule and the device's report to decide whether to retain the quiet effect or restore the original value. If no entry loads, for example because provider authentication fails, EOAI can retry restoration while Home Assistant is running. The schedule remains inactive until an entry loads.
 
 The daily schedule follows Home Assistant’s configured timezone. Changing that timezone in Home Assistant immediately rechecks the current period and resets its start/end timers. Existing control ownership and manual adjustments still govern application and restoration.
@@ -36,7 +38,7 @@ Saved manual selections take precedence. They follow the Home Assistant entity r
 
 New volume and wake-sound changes require a durable Home Assistant entity registry identity so their original values can be restored safely after a restart. A retained manual selection without one (for example, a YAML-only control) stays selected but is left unchanged; a warning in the Home Assistant log identifies the skipped control. Other supported controls still operate. If the selected entity is registered later, reconciliation can retry it. Already quiet controls retain the usual respect for subsequent manual changes. Verified existing restoration obligations remain stored even while their devices are unavailable; legacy obligations without an identity still require the administrator review described below.
 
-If a satellite temporarily stops reporting but its registered association still supports the saved policy, Quiet Hours retains the verified effect and waits for live discovery before making a new change. If live discovery becomes ambiguous during a quiet period, Quiet Hours retains verified existing ownership until that period ends. Independent changes still release ownership. Registry removal, disablement and explicit selection changes can make a control leave the policy and trigger restoration.
+If a satellite temporarily stops reporting but its registered association still supports the saved policy, Quiet Hours retains the verified effect and waits for live discovery before making a new change. A reporting alias on the same device can still carry an existing effect. If live discovery becomes ambiguous during a quiet period, Quiet Hours retains verified existing ownership until that period ends. Independent changes still release ownership. Registry removal, disablement and explicit selection changes can make a control leave the policy and trigger restoration.
 
 Saved overrides remain editable if a satellite goes offline or loses its registry binding. A replacement that reuses a saved entity ID requires the **Use replacement** action on the satellite card. Use **Clear saved override** and save to remove an orphaned satellite override.
 
@@ -61,6 +63,8 @@ These actions simply turn the saved daily schedule on or off; they do not create
 - LEDs and other vendor-specific night-mode settings are intentionally left to ordinary Home Assistant automations using the Quiet Hours entity.
 
 ### Retrying restoration
+
+The Quiet Hours page shows the schedule and device status separately. Device status reports recorded effects, missing feedback and pending restoration. A device without a saved effect may have already been quiet or may have been adjusted independently. The binary sensor reports the schedule, even if no device could be changed. Disabling the binary sensor in Home Assistant leaves the schedule enabled.
 
 If a controlled speaker or wake-sound switch is unavailable when Quiet Hours ends, its original value remains stored. EOAI retries restoration on discovery ticks, including while the schedule is disabled, and keeps the baseline across Home Assistant restarts. A confirmed independent device change releases ownership and its value is preserved through manager replacement in the same quiet period. Disabling or removing the final entry, or leaving it unloaded after a failed reload, triggers a restoration attempt. Final entry removal limits the time spent waiting for device services and retains unresolved records.
 

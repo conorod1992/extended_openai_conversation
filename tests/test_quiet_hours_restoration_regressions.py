@@ -231,6 +231,7 @@ async def test_quiet_hours_services_translate_only_expected_value_errors(hass, m
     name = quiet_hours.SERVICE_ENABLE_QUIET_HOURS if enabled else quiet_hours.SERVICE_DISABLE_QUIET_HOURS
     manager = SimpleNamespace(async_set_enabled=AsyncMock())
     hass.services.has_service.return_value = False
+    hass.async_run_hass_job = lambda job, call: job.target(call)
     monkeypatch.setattr(quiet_hours, "async_get_quiet_hours", AsyncMock(return_value=manager))
     quiet_hours._register_quiet_hours_actions(hass)
     handler = next(call.args[2] for call in hass.services.async_register.call_args_list if call.args[:2] == (DOMAIN, name))

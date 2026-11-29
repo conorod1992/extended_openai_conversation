@@ -22,6 +22,8 @@ device does not imply that Home Assistant missed its daytime callback.
 | More than one satellite selects the same speaker or switch | Reconcile and apply one desired control. Changing its supporting satellite association keeps the physical control's baseline and outstanding application or restoration receipts. |
 | An acknowledged volume retarget reports later | Continue to recognize the previous physical step until attributable rounding or an exact new target arrives. An unrelated change still releases ownership. |
 | A retarget is rejected before dispatch | An independent report at that exact target cannot prove attainment. Earlier uncertain dispatch receipts remain eligible for reconciliation. |
+| Registry reconciliation or exact timer registration fails | Publish the authoritative schedule even if device reconciliation defers. The periodic callback can publish and reconcile a later boundary if exact registration fails. |
+| A saved generation contains damaged receipt metadata | Preserve the entire generation for review. Keep devices unchanged while the saved evidence is ambiguous. |
 | Repeated reconciliations without relevant new input | Converge: no repeated command, restore/apply oscillation or baseline drift. |
 
 Early application admission for volume and wake-sound controls has one shared

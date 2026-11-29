@@ -73,7 +73,7 @@ async def test_orphaned_quiet_hours_recovery_remains_retryable(
     factory = Mock(return_value=SimpleNamespace(async_restore_saved_controls=restore))
     monkeypatch.setattr(quiet_hours, "_RuntimeQuietHoursManager", factory)
     await quiet_hours.async_restore_saved_quiet_hours(hass)
-    assert "Quiet Hours startup restoration deferred" in caplog.text
+    assert "Quiet Hours restoration deferred" in caplog.text
     assert quiet_hours._RUNTIME_KEY not in hass.data.get(DOMAIN, {})
     assert restore.await_count == 1
 

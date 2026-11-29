@@ -41,6 +41,16 @@ HISTORIES = {
         check(10, "baseline", "baseline"),
         check(10.1, "baseline"),
     ),
+    "satellite-gap-through-suspension": (
+        check(0, "quiet", "quiet"),
+        Step("satellite_missing", state="quiet"),
+        check(0.1, "quiet"),
+        Step("suspend", state="quiet"),
+        check(0.2, "quiet"),
+        Step("satellite_returns", state="quiet"),
+        check(0.3, "quiet"),
+        check(10, "baseline", "baseline"),
+    ),
     "manual-observed-before-crash": (
         check(0, "quiet", "quiet"),
         Step("report", "alternate"),
@@ -256,6 +266,16 @@ HISTORIES = {
 
 
 VOLUME_RETARGET_HISTORIES = {
+    "rejected-retarget-followed-by-independent-exact-report": (
+        check(0, "quiet", "quiet"),
+        Step("block_dispatch"),
+        Step("retarget", "retargeted", "quiet"),
+        Step("report", "retargeted"),
+        Step("permit_dispatch"),
+        Step("suspend", state="retargeted"),
+        check(0.1, "retargeted"),
+        check(10, "retargeted"),
+    ),
     "acknowledged-contextless-exact": (
         check(0, "quiet", "quiet"),
         Step("contextless"),
@@ -347,6 +367,7 @@ def retire_without_restoration(manager):
     for unsubscribe in manager._unsubscribers:
         unsubscribe()
     manager._unsubscribers.clear()
+    manager._detach_stop_listener()
     for field in ("_timezone_unsubscribe", "_registry_unsubscribe"):
         unsubscribe = getattr(manager, field, None)
         if unsubscribe is not None:
@@ -368,6 +389,14 @@ async def exercise_history(driver, history):
         elif step.action == "crash":
             await driver.crash()
             driver.feedback()
+        elif step.action == "suspend":
+            await driver.manager.async_suspend()
+            await driver.crash()
+            driver.feedback()
+        elif step.action == "satellite_missing":
+            driver.hass.states.async_remove(driver.satellites[0])
+        elif step.action == "satellite_returns":
+            driver.hass.states.async_set(driver.satellites[0], "idle")
         elif step.action == "lose_ack":
             driver.lose_ack = True
         elif step.action == "reject":

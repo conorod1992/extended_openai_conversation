@@ -21,10 +21,15 @@ from itertools import chain
 import json
 import logging
 import math
-from typing import Any, cast
+from typing import Any, TypeGuard, cast
 
-from homeassistant.const import EVENT_CORE_CONFIG_UPDATE, EntityCategory
-from homeassistant.core import Context, Event, HomeAssistant
+from homeassistant.components.media_player.const import MediaPlayerEntityFeature
+from homeassistant.const import (
+    ATTR_SUPPORTED_FEATURES,
+    EVENT_CORE_CONFIG_UPDATE,
+    EntityCategory,
+)
+from homeassistant.core import Context, Event, HomeAssistant, valid_entity_id
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.event import (
@@ -63,6 +68,7 @@ DEFAULT_END = "07:00"
 DEFAULT_MAX_VOLUME = 0.2
 DEFAULT_WAKE_SOUND = "off"
 _WAKE_SOUND_VALUES = {"off", "on", "unchanged"}
+_CONTROL_DOMAINS = {"media_player", "switch"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,9 +247,17 @@ def quiet_period_for(
 def _optional_entity(value: Any, domain: str, label: str) -> str | None:
     if value in (None, ""):
         return None
-    if not isinstance(value, str) or not value.startswith(f"{domain}."):
+    if not _entity_in_domain(value, domain):
         raise ValueError(f"{label} must be a {domain} entity")
     return value.strip()
+
+
+def _entity_in_domain(value: Any, domain: str) -> TypeGuard[str]:
+    return (
+        isinstance(value, str)
+        and value.startswith(f"{domain}.")
+        and valid_entity_id(value.strip())
+    )
 
 
 def _config_from_data(value: Any) -> QuietHoursConfig:
@@ -295,9 +309,10 @@ def _config_from_data(value: Any) -> QuietHoursConfig:
 
     overrides: list[SatelliteOverride] = []
     for satellite_entity_id, raw in raw_overrides.items():
-        if not isinstance(
-            satellite_entity_id, str
-        ) or not satellite_entity_id.startswith("assist_satellite."):
+        if (
+            not _entity_in_domain(satellite_entity_id, "assist_satellite")
+            or satellite_entity_id != satellite_entity_id.strip()
+        ):
             raise ValueError("Override keys must be assist_satellite entities")
         if not isinstance(raw, Mapping):
             raise ValueError(f"Override for {satellite_entity_id} must be an object")
@@ -338,6 +353,20 @@ def _current_volume(hass: HomeAssistant, entity_id: str) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value) if 0.0 <= value <= 1.0 else None
+
+
+def _supports_volume_set(hass: HomeAssistant, entity_id: str) -> bool:
+    state = hass.states.get(entity_id)
+    if state is None or ATTR_SUPPORTED_FEATURES not in state.attributes:
+        # Older and custom players can expose an absolute level without a
+        # feature mask. Preserve their existing behavior.
+        return True
+    features = state.attributes[ATTR_SUPPORTED_FEATURES]
+    return (
+        isinstance(features, int)
+        and features >= 0
+        and bool(features & MediaPlayerEntityFeature.VOLUME_SET)
+    )
 
 
 def _current_switch(hass: HomeAssistant, entity_id: str) -> bool | None:
@@ -452,7 +481,10 @@ def discover_satellite_capabilities(
         except AttributeError as err:
             # Early setup can precede registry loading. Never infer uniqueness
             # from the subset of controls that happens to have live state.
-            if err.name not in {"entities", "_entities_data"}:
+            if retained_satellites is not None or err.name not in {
+                "entities",
+                "_entities_data",
+            }:
                 raise
             same_device = []
         device = dr.async_get(hass).async_get(device_id) if device_id else None
@@ -547,6 +579,10 @@ class _QuietHoursStore(PropagatingWriteStore):
         super().__init__(hass, _STORAGE_VERSION, _STORAGE_KEY)
         self._validate_generation = validate_generation
 
+    async def async_save(self, data: dict[str, Any]) -> None:
+        self._validate_generation(data)
+        await super().async_save(data)
+
     async def _async_migrate_func(
         self, old_major_version: int, old_minor_version: int, old_data: Any
     ) -> Any:
@@ -588,6 +624,7 @@ class QuietHoursManager:
         self._timezone_unsubscribe: Callable[[], None] | None = None
         self._callback_schedule: _CallbackSchedule | None = None
         self._reconciling_schedule: _CallbackSchedule | None = None
+        self._control_failures: dict[tuple[str, str], tuple[type[Exception], str]] = {}
 
     _restoration_deadline: float | None = None
     _reconciling = False
@@ -958,6 +995,7 @@ class QuietHoursManager:
             if self._config.enabled
             else None
         )
+        satellites = self._discover_capabilities()
         return {
             "config": self._config.as_dict(),
             "revision": self.revision(),
@@ -966,13 +1004,83 @@ class QuietHoursManager:
             "period_ends_at": period.end.isoformat() if period else None,
             "owned_controls": sorted((self._active or {}).get("controls", {})),
             "state_entity_id": _STATE_ENTITY_ID,
-            "satellites": self.discovery_snapshot(),
+            "satellites": [item.as_dict() for item in satellites],
+            "control_status": self._control_status(period, satellites),
+            "detached_restore_count": len(
+                (self._active or {}).get("detached_controls", {})
+            ),
             "selection_issues": {
                 entity_id: issue
                 for entity_id in sorted(self._selected_entity_ids())
                 if (issue := self._selection_issue(entity_id)) is not None
             },
         }
+
+    def _control_status(
+        self, period: QuietPeriod | None, satellites: list[SatelliteCapabilities]
+    ) -> list[dict[str, Any]]:
+        """Project saved ownership and current reports without changing either."""
+        active = self._active or {}
+        controls = active.get("controls", {})
+        pending = active.get("pending_controls", {})
+        selected = self._desired_controls(satellites) if period is not None else {}
+        observed = (
+            set(active.get("observed_controls", ()))
+            if period and self._active_period_overlaps(period)
+            else set()
+        )
+        result = []
+        for entity_id in sorted(controls.keys() | pending.keys() | selected.keys()):
+            control = controls.get(entity_id)
+            volume = entity_id.startswith("media_player.")
+            current = (
+                _current_volume(self.hass, entity_id)
+                if volume
+                else _current_switch(self.hass, entity_id)
+            )
+            supported = not volume or _supports_volume_set(self.hass, entity_id)
+            if control and (
+                period is None
+                or control.get("restoration_pending")
+                or control.get("restoration_awaiting_feedback")
+            ):
+                status = "pending_restoration"
+            elif current is None:
+                status = "unavailable"
+            elif not supported:
+                status = "unsupported"
+            elif control:
+                if (
+                    control.get("application_state") == "awaiting_feedback"
+                    or control.get("retarget_awaiting_feedback")
+                    or (
+                        "pending_quiet_value" in control
+                        and control.get("pending_retarget_state") != "prepared"
+                    )
+                ):
+                    status = "awaiting_feedback"
+                elif control.get("application_state") == "prepared":
+                    status = "pending_application"
+                elif self._control_values_equal(
+                    control["kind"], current, self._attained_quiet_value(control)
+                ):
+                    status = "applied"
+                else:
+                    status = "report_changed"
+            elif entity_id in pending:
+                status = "pending_application"
+            elif entity_id in observed:
+                status = "unowned"
+            else:
+                continue
+            result.append(
+                {
+                    "entity_id": entity_id,
+                    "status": status,
+                    "available": current is not None,
+                }
+            )
+        return result
 
     async def async_set_enabled(self, enabled: bool) -> dict[str, Any]:
         """Enable or disable the daily schedule without changing its policy."""
@@ -1280,14 +1388,145 @@ class QuietHoursManager:
         raw = stored if stored is not None else {}
         if not self._check_saved_ownership(raw.get("active")):
             self._require_startup_available()
+        if "config" in raw and not isinstance(raw["config"], Mapping):
+            raise ValueError("Quiet Hours saved config is invalid")
         config = _config_from_data(raw.get("config"))
+        if "selection_identities" in raw and (
+            not isinstance(raw["selection_identities"], Mapping)
+            or any(
+                not self._identity_matches(identity, entity_id)
+                for entity_id, identity in raw["selection_identities"].items()
+            )
+        ):
+            raise ValueError("Quiet Hours saved selection identities are invalid")
         identities = self._normalize_selection_identities(
             raw.get("selection_identities"), config
         )
-        active = self._normalize_active(raw.get("active"))
-        if raw.get("active") is not None and active is None:
-            raise ValueError("Quiet Hours saved ownership is invalid")
+        active = self._normalize_active(raw_active := raw.get("active"))
+        if raw_active is not None:
+            if active is None:
+                raise ValueError("Quiet Hours saved ownership is invalid")
+            self._validate_persisted_active(raw_active, active)
         return config, identities, active
+
+    @staticmethod
+    def _identity_matches(identity: Any, entity_id: Any) -> bool:
+        return (
+            isinstance(entity_id, str)
+            and valid_entity_id(entity_id)
+            and isinstance(identity, list)
+            and len(identity) == 3
+            and all(isinstance(part, str) and part for part in identity)
+            and identity[0] == entity_id.partition(".")[0]
+        )
+
+    def _validate_persisted_active(
+        self, raw: Mapping[str, Any], active: dict[str, Any]
+    ) -> None:
+        """Reject a generation if normalizing it would lose ownership evidence."""
+        if raw.get("applied_at") is not None and _safe_iso(raw["applied_at"]) is None:
+            raise ValueError("Quiet Hours saved application timestamp is invalid")
+        observed = raw.get("observed_controls", [])
+        if not isinstance(observed, list) or any(
+            not isinstance(entity_id, str)
+            or not valid_entity_id(entity_id)
+            or entity_id.partition(".")[0] not in _CONTROL_DOMAINS
+            for entity_id in observed
+        ):
+            raise ValueError("Quiet Hours saved observations are invalid")
+        observed_identities = raw.get("observed_identities", {})
+        if not isinstance(observed_identities, Mapping) or any(
+            entity_id not in active["observed_controls"]
+            or not self._identity_matches(identity, entity_id)
+            for entity_id, identity in observed_identities.items()
+        ):
+            raise ValueError("Quiet Hours saved observation identities are invalid")
+
+        physical_controls: set[tuple[str, ...]] = set()
+        for group in ("controls", "pending_controls", "detached_controls"):
+            records = raw.get(group, {})
+            if (
+                not isinstance(records, Mapping)
+                or records.keys() != active.get(group, {}).keys()
+            ):
+                raise ValueError(
+                    "Quiet Hours has invalid or overlapping saved controls"
+                )
+            for entity_id, record in records.items():
+                normalized = active[group][entity_id]
+                domain = "media_player" if normalized["kind"] == "volume" else "switch"
+                identity = normalized["registry_identity"]
+                if (
+                    (
+                        group != "detached_controls"
+                        and (
+                            not valid_entity_id(entity_id)
+                            or entity_id.partition(".")[0] != domain
+                        )
+                    )
+                    or identity[0] != domain
+                    or tuple(identity) in physical_controls
+                ):
+                    raise ValueError(
+                        "Quiet Hours saved physical control identity is invalid"
+                    )
+                physical_controls.add(tuple(identity))
+                self._validate_persisted_control(record, normalized)
+
+    def _validate_persisted_control(
+        self, raw: Mapping[str, Any], normalized: Mapping[str, Any]
+    ) -> None:
+        satellite = raw.get("satellite_entity_id", "")
+        if satellite != "" and (
+            not isinstance(satellite, str)
+            or not valid_entity_id(satellite)
+            or not satellite.startswith("assist_satellite.")
+        ):
+            raise ValueError("Quiet Hours saved satellite entity is invalid")
+        if "satellite_registry_identity" in raw and not self._identity_matches(
+            raw["satellite_registry_identity"], satellite
+        ):
+            raise ValueError("Quiet Hours saved satellite identity is invalid")
+        for field in (
+            "application_state",
+            "application_context_id",
+            "attained_context_id",
+            "attained_value",
+            "initial_dispatch_period",
+            "pending_application_context_id",
+            "pending_quiet_value",
+            "restoration_context_id",
+            "restoration_feedback_until",
+            "retarget_feedback_until",
+        ):
+            if field in raw and field not in normalized:
+                raise ValueError(f"Quiet Hours saved {field} is invalid")
+        for field in (
+            "restoration_pending",
+            "restore_before_apply",
+            "restoration_awaiting_feedback",
+            "retarget_awaiting_feedback",
+            "retarget_reapply",
+        ):
+            if field in raw and (
+                not isinstance(raw[field], bool)
+                or (raw[field] and field not in normalized)
+            ):
+                raise ValueError(f"Quiet Hours saved {field} is invalid")
+        if (
+            normalized.get("application_state") in ("prepared", "awaiting_feedback")
+            and "application_context_id" not in normalized
+        ) or (
+            "pending_application_context_id" in normalized
+            and "pending_quiet_value" not in normalized
+        ):
+            raise ValueError("Quiet Hours saved application receipt is incomplete")
+        receipts = raw.get("prior_retarget_receipts", {})
+        if (
+            not isinstance(receipts, Mapping)
+            or receipts.keys() != normalized.get("prior_retarget_receipts", {}).keys()
+        ):
+            raise ValueError("Quiet Hours saved prior retarget receipts are invalid")
 
     def _mark_generation_available(self) -> None:
         self._config_recovery_pending = False
@@ -1394,9 +1633,6 @@ class QuietHoursManager:
                     return
                 self._reconciling_schedule = recovered_schedule
             self._require_current_callback_schedule()
-            if not await self._async_resolve_control_identities_locked():
-                return
-            self._require_current_callback_schedule()
             now = dt_util.now() if now is None else dt_util.as_local(now)
             period = (
                 quiet_period_for(now, self._config.start, self._config.end)
@@ -1404,6 +1640,9 @@ class QuietHoursManager:
                 else None
             )
             self._publish_state(period)
+            if not await self._async_resolve_control_identities_locked():
+                return
+            self._require_current_callback_schedule()
             if period is None:
                 await self._async_restore_locked(period_ended=True)
                 if (
@@ -1472,7 +1711,7 @@ class QuietHoursManager:
                         )
                 capabilities[index] = item
             desired = self._desired_controls(capabilities)
-            retained = self._temporarily_absent_controls(desired)
+            retained = self._temporarily_absent_controls(capabilities, desired)
             await self._async_reconcile_controls_locked(
                 capabilities, desired, temporarily_absent=retained
             )
@@ -1881,7 +2120,9 @@ class QuietHoursManager:
         return desired
 
     def _temporarily_absent_controls(
-        self, desired: Mapping[str, _DesiredControl]
+        self,
+        live: list[SatelliteCapabilities],
+        desired: Mapping[str, _DesiredControl],
     ) -> set[str]:
         """Keep verified existing associations through gaps in satellite state."""
         candidates = {
@@ -1895,27 +2136,32 @@ class QuietHoursManager:
             )
             and self._entity_registry_identity(control["satellite_entity_id"])
             == control["satellite_registry_identity"]
+            and self._ambiguous_control_satellite(entity_id, control, live) is None
         }
         if not candidates:
             return set()
-        retained = self._desired_controls(
-            self._filter_selected_capabilities(
-                discover_satellite_capabilities(
-                    self.hass,
-                    self._config,
-                    retained_satellites={
-                        control["satellite_entity_id"]
-                        for control in candidates.values()
-                    },
-                )
+        registered_capabilities = self._filter_selected_capabilities(
+            discover_satellite_capabilities(
+                self.hass,
+                self._config,
+                retained_satellites={
+                    control["satellite_entity_id"] for control in candidates.values()
+                },
             )
         )
+        retained = self._desired_controls(registered_capabilities)
         return {
             entity_id
             for entity_id, control in candidates.items()
-            if (target := retained.get(entity_id)) is not None
-            and target.kind == control["kind"]
-            and control["satellite_entity_id"] in target.satellites
+            if (
+                (target := retained.get(entity_id)) is not None
+                and target.kind == control["kind"]
+                and control["satellite_entity_id"] in target.satellites
+            )
+            or self._ambiguous_control_satellite(
+                entity_id, control, registered_capabilities
+            )
+            == control["satellite_entity_id"]
         }
 
     def _update_control_satellite(
@@ -2154,6 +2400,8 @@ class QuietHoursManager:
                     controls.pop(entity_id)
                 await self._async_save_control_state_locked()
                 continue
+            if kind == "volume" and not _supports_volume_set(self.hass, entity_id):
+                continue
             if control.get("retarget_awaiting_feedback"):
                 if (
                     value == control["quiet_value"]
@@ -2215,7 +2463,11 @@ class QuietHoursManager:
                     await self._async_set_switch(entity_id, bool(value))
             except (_ObsoleteQuietHoursCallback, _ControlDispatchRejected) as err:
                 if first_dispatch:
-                    control["pending_retarget_state"] = "prepared"
+                    # This intent has no outstanding command. Any superseded
+                    # uncertain receipt was already saved separately.
+                    control.pop("pending_retarget_state")
+                    control.pop("pending_application_context_id")
+                    control.pop("pending_quiet_value")
                     await self._async_save_control_state_locked()
                 if isinstance(err, _ObsoleteQuietHoursCallback):
                     raise
@@ -2447,7 +2699,9 @@ class QuietHoursManager:
         *,
         desired: float | None = None,
     ) -> None:
-        if self._control_application_suppressed(entity_id, controls):
+        if self._control_application_suppressed(
+            entity_id, controls
+        ) or not _supports_volume_set(self.hass, entity_id):
             return
         original = _current_volume(self.hass, entity_id)
         if original is None:
@@ -3149,6 +3403,10 @@ class QuietHoursManager:
             raise _ControlDispatchRejected(
                 f"Quiet Hours service unavailable: {domain}.{service}"
             )
+        if domain == "media_player" and not _supports_volume_set(self.hass, entity_id):
+            raise _ControlDispatchRejected(
+                "Speaker does not advertise absolute volume control"
+            )
         context_id = context_id or control.get(
             "pending_application_context_id", control.get("application_context_id")
         )
@@ -3180,6 +3438,8 @@ class QuietHoursManager:
             if not done:
                 raise TimeoutError(f"Quiet Hours service timed out: {domain}.{service}")
             dispatch.result()
+            for operation in ("apply", "retarget", "restore"):
+                self._control_failures.pop((operation, entity_id), None)
         finally:
             # Cancel without waiting for a service that ignores cancellation.
             # The persisted receipt still owns any late effect.
@@ -3516,11 +3776,16 @@ class QuietHoursManager:
         *,
         ownership: str = "released",
     ) -> None:
-        recovery = (
-            "Saved control ownership remains unresolved; Quiet Hours can retry reconciliation."
-            if ownership == "retained"
-            else "Quiet Hours released this control. The failed operation was not confirmed."
-        )
+        key = (operation, entity_id)
+        failure = (type(error), ownership)
+        if self._control_failures.get(key) == failure:
+            return
+        self._control_failures[key] = failure
+        recovery = {
+            "retained": "Saved control ownership remains unresolved; Quiet Hours can retry reconciliation.",
+            "prepared": "No command was dispatched; Quiet Hours can retry reconciliation.",
+            "released": "Quiet Hours released this control. The failed operation was not confirmed.",
+        }[ownership]
         log_handled_failure(
             logging.getLogger(__name__),
             f"Quiet Hours operation={operation} control={kind} entity={entity_id}; outcome=failed ownership={ownership}. {recovery}",
@@ -3578,32 +3843,54 @@ class QuietHoursManager:
         schedule = _CallbackSchedule(self._configured_time_zone())
         self._callback_schedule = schedule
         discovery = partial(self._handle_discovery_tick, _schedule=schedule)
-        if getattr(self, "_config_recovery_pending", False):
-            self._unsubscribers.append(
-                async_track_time_interval(self.hass, discovery, _DISCOVERY_INTERVAL)
-            )
-            return
+        recovering = getattr(self, "_config_recovery_pending", False)
         # Even when disabled we publish the entity immediately; only scheduled
         # callbacks are unnecessary.
-        if not self._config.enabled:
+        if not recovering and not self._config.enabled:
             self._publish_state(None)
             if not any(
                 (self._active or {}).get(key)
                 for key in ("controls", "detached_controls")
             ):
                 return
-        for value in (
-            (self._config.start, self._config.end) if self._config.enabled else ()
-        ):
+        self._register_timer(
+            partial(
+                async_track_time_interval, self.hass, discovery, _DISCOVERY_INTERVAL
+            ),
+            "periodic reconciliation",
+        )
+        if not recovering and self._config.enabled:
+            self._schedule_exact_transitions(schedule)
+        if not self._unsubscribers:
+            raise HomeAssistantError(
+                "Quiet Hours could not register any reconciliation timers"
+            )
+
+    def _register_timer(
+        self, register: Callable[[], Callable[[], None]], purpose: str
+    ) -> None:
+        try:
+            self._unsubscribers.append(register())
+        except Exception as err:
+            log_handled_failure(
+                logging.getLogger(__name__),
+                f"Unable to schedule Quiet Hours {purpose}",
+                err,
+            )
+
+    def _schedule_exact_transitions(self, schedule: _CallbackSchedule) -> None:
+        for value in (self._config.start, self._config.end):
             clock = _parse_clock(value)
-            self._unsubscribers.append(
-                async_track_time_change(
+            self._register_timer(
+                partial(
+                    async_track_time_change,
                     self.hass,
                     partial(self._handle_time_transition, _schedule=schedule),
                     hour=clock.hour,
                     minute=clock.minute,
                     second=0,
-                )
+                ),
+                "daily transition",
             )
         if self._config.enabled:
             # HA's recurring wall-time listener may skip nonexistent times or
@@ -3627,20 +3914,15 @@ class QuietHoursManager:
                     is not None
                 }
                 for instant in sorted(deadlines):
-                    self._unsubscribers.append(
-                        async_track_point_in_utc_time(
+                    self._register_timer(
+                        partial(
+                            async_track_point_in_utc_time,
                             self.hass,
                             partial(self._handle_dst_transition, _schedule=schedule),
                             instant,
-                        )
+                        ),
+                        "DST transition",
                     )
-        self._unsubscribers.append(
-            async_track_time_interval(
-                self.hass,
-                discovery,
-                _DISCOVERY_INTERVAL,
-            )
-        )
 
     async def _handle_time_transition(
         self, now: datetime, *, _schedule: _CallbackSchedule | None = None

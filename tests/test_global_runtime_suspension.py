@@ -256,9 +256,10 @@ async def test_public_services_websocket_and_management_stay_suspended(
     hass.data[OWNERS] = set()
     handlers = {}
     hass.services.has_service.return_value = False
-    hass.services.async_register.side_effect = lambda _domain, name, handler, **_: (
+    hass.services.async_register.side_effect = lambda _domain, name, handler, *args, **kwargs: (
         handlers.update({name: handler})
     )
+    hass.async_run_hass_job = lambda job, call: job.target(call)
     monkeypatch.setattr(intercom_services, "async_setup_broadcast_api", AsyncMock())
     await intercom_services.async_setup_intercom_services(hass)
     quiet_hours._register_quiet_hours_actions(hass)

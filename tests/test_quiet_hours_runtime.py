@@ -29,7 +29,7 @@ from custom_components.extended_openai_conversation_responses.quiet_hours_runtim
     SatelliteCapabilities,
     _config_from_data,
 )
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, Unauthorized, UnknownUser
 
 # Public manager: stateful service integration.
 
@@ -474,9 +474,10 @@ async def test_enable_disable_actions_are_global_and_idempotently_registered(
         )
         in registered
     )
-    hass.services.async_register.side_effect = lambda domain, service, handler: (
+    hass.services.async_register.side_effect = lambda domain, service, handler, *args, **kwargs: (
         registered.__setitem__((domain, service), handler)
     )
+    hass.async_run_hass_job = lambda job, call: job.target(call)
 
     async def async_call(domain, service, data, *, blocking=False):
         handler = registered[(domain, service)]
@@ -549,6 +550,7 @@ def _public_manager(
 ) -> QuietHoursManager:
     manager = object.__new__(QuietHoursManager)
     manager._pending_service_calls = {}
+    manager._control_failures = {}
     manager.hass = hass
     manager._config = config or QuietHoursConfig()
     manager._active = None
@@ -841,7 +843,7 @@ async def test_volume_apply_covers_skip_noop_success_and_rollback(
     _install_registered_controls(
         monkeypatch, "media_player.loud", "media_player.failed"
     )
-    manager = _public_manager(SimpleNamespace(), QuietHoursConfig(max_volume=0.2))
+    manager = _public_manager(_hass(), QuietHoursConfig(max_volume=0.2))
     manager._active = {
         "controls": {"media_player.owned": {"kind": "volume"}},
         "observed_controls": ["media_player.observed"],
@@ -980,27 +982,22 @@ async def test_shutdown_unsubscribes_and_removes_registered_state(monkeypatch) -
     states.async_remove.assert_called_once_with("binary_sensor.quiet")
 
 
-async def test_require_admin_allows_system_and_admin_and_rejects_restricted() -> None:
-    auth = SimpleNamespace(async_get_user=AsyncMock())
-    hass = SimpleNamespace(auth=auth)
+async def test_actions_use_home_assistant_admin_and_input_validation(hass) -> None:
+    from voluptuous import Invalid
 
-    await quiet_hours._async_require_admin(
-        hass, SimpleNamespace(context=SimpleNamespace(user_id=None))
-    )
-    auth.async_get_user.assert_not_awaited()
-
-    auth.async_get_user.return_value = SimpleNamespace(is_admin=True)
-    await quiet_hours._async_require_admin(
-        hass, SimpleNamespace(context=SimpleNamespace(user_id="admin"))
-    )
-
-    for user in (None, SimpleNamespace(is_admin=False)):
-        auth.async_get_user.return_value = user
-        with pytest.raises(HomeAssistantError, match="Administrator permission"):
-            await quiet_hours._async_require_admin(
-                hass,
-                SimpleNamespace(context=SimpleNamespace(user_id="restricted")),
-            )
+    hass.services.has_service.return_value = False
+    quiet_hours._register_quiet_hours_actions(hass)
+    for registration in hass.services.async_register.call_args_list:
+        _, _, handler, schema, *_ = registration.args
+        assert schema({}) == {}
+        with pytest.raises(Invalid):
+            schema({"enabled": True})
+        call = SimpleNamespace(context=SimpleNamespace(user_id="restricted"))
+        for user, error in ((None, UnknownUser), (SimpleNamespace(is_admin=False), Unauthorized)):
+            hass.auth.async_get_user.return_value = user
+            with pytest.raises(error):
+                await handler(call)
+    hass.async_run_hass_job.assert_not_called()
 
 
 class _Services:
@@ -1010,7 +1007,7 @@ class _Services:
     def has_service(self, _domain: str, service: str) -> bool:
         return service in self.registered
 
-    def async_register(self, _domain: str, service: str, handler: Any) -> None:
+    def async_register(self, _domain: str, service: str, handler: Any, *args, **kwargs) -> None:
         self.registered[service] = handler
 
 
@@ -1021,6 +1018,7 @@ async def test_service_registration_is_idempotent_and_handlers_toggle_manager(
     hass = SimpleNamespace(
         services=services,
         auth=SimpleNamespace(async_get_user=AsyncMock()),
+        async_run_hass_job=lambda job, call: job.target(call),
     )
     manager = SimpleNamespace(async_set_enabled=AsyncMock())
     monkeypatch.setattr(
@@ -1121,6 +1119,7 @@ def _hass(states=None):
 def _runtime_manager(hass=None, *, initialized=True):
     manager = runtime.QuietHoursManager.__new__(runtime.QuietHoursManager)
     manager._pending_service_calls = {}
+    manager._control_failures = {}
     manager.hass = hass or _hass()
     manager._store = SimpleNamespace(
         async_load=AsyncMock(return_value={}),
@@ -1600,7 +1599,7 @@ def test_publish_snapshot_and_reschedule(monkeypatch) -> None:
         "now",
         lambda: datetime(2026, 9, 13, 23, tzinfo=UTC),
     )
-    manager.discovery_snapshot = Mock(return_value=[])
+    manager._discover_capabilities = Mock(return_value=[])
     manager._active = {"controls": {"media_player.bedroom": {}}}
     assert manager.snapshot()["owned_controls"] == ["media_player.bedroom"]
 
@@ -1662,6 +1661,7 @@ def _bare_runtime_manager(
 ) -> RuntimeQuietHoursManager:
     manager = object.__new__(RuntimeQuietHoursManager)
     manager._pending_service_calls = {}
+    manager._control_failures = {}
     manager.hass = hass
     manager._config = config or QuietHoursConfig()
     manager._active = None

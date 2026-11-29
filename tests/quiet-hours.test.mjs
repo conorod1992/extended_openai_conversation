@@ -116,13 +116,37 @@ test("renders schedule semantics and automation hooks in plain language", () => 
   assert.match(html, /Satellites appearing later may also be adjusted/);
   assert.match(html, /Later volume changes by you or automations are respected/);
   assert.match(html, /restored only if it was not independently changed/);
-  assert.match(html, /mid-period may briefly restore previous volumes/);
+  assert.match(html, /adjusts retained speakers directly, up to their original volume/);
   assert.match(html, /Other audio played on the satellite is affected too/);
   assert.match(html, /chime played when a satellite hears its wake word/);
   assert.match(html, /binary_sensor\.extended_openai_quiet_hours/);
   assert.match(html, /enable_quiet_hours/);
   assert.match(html, /disable_quiet_hours/);
   assert.match(html, /keep checking and will pick them up/);
+});
+
+test("shows device recovery independently of the schedule and sensor", () => {
+  const html = renderQuietHours(panel({
+    active: true,
+    config: {...baseConfig, max_volume: 0},
+    state_entity_enabled: false,
+    control_status: [
+      {entity_id: "media_player.quiet", status: "applied", available: true},
+      {entity_id: "switch.waiting", status: "awaiting_feedback", available: true},
+      {entity_id: "media_player.missing", status: "pending_restoration", available: false},
+      {entity_id: "media_player.independent", status: "unowned", available: true},
+    ],
+    detached_restore_count: 2,
+  }));
+  assert.match(html, /Quiet Hours active now/);
+  assert.match(html, /Quiet Hours binary sensor is disabled/);
+  assert.match(html, /media_player\.quiet<\/code> · Quiet effect applied/);
+  assert.match(html, /switch\.waiting<\/code> · Awaiting device confirmation/);
+  assert.match(html, /Restoration pending · Device unavailable/);
+  assert.match(html, /Already quiet or independently adjusted/);
+  assert.match(html, /Restoration is pending for 2 missing controls/);
+  assert.match(html, /id="qh-volume"[^>]+min="0"[^>]+value="0"/);
+  assert.match(html, /id="qh-zero-volume" *>At 0%, voice responses/);
 });
 
 test("status describes saved state rather than unsaved draft changes", () => {

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from hypothesis import HealthCheck, given, settings, strategies as st
 
 from custom_components.extended_openai_conversation_responses import (
     quiet_hours_runtime as runtime,
@@ -14,7 +15,9 @@ from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError
 from tests.quiet_hours_transition_histories import (
     HISTORIES,
+    Step,
     VOLUME_RETARGET_HISTORIES,
+    check,
     exercise_history,
     restore_while_suspended,
     retire_without_restoration,
@@ -175,3 +178,32 @@ async def test_transition_specification(hass, monkeypatch, history, kind, deferr
 async def test_contextless_retarget_history(hass, monkeypatch, history, deferred):
     driver = MemoryTransitionDriver(hass, monkeypatch, "volume", deferred)
     await exercise_history(driver, VOLUME_RETARGET_HISTORIES[history])
+
+
+@settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(
+    operations=st.lists(
+        st.sampled_from(["satellite_missing", "satellite_returns", "suspend", "crash"]),
+        max_size=9,
+    ),
+    independently_adjusted=st.booleans(),
+    deferred=st.booleans(),
+)
+async def test_interruption_sequences_preserve_original_or_independent_volume(
+    hass, monkeypatch, operations, independently_adjusted, deferred
+):
+    with monkeypatch.context() as scoped:
+        scoped.setitem(hass.data, "_quiet_hours_test_states", {})
+        scoped.setattr(hass.services, "async_call", hass.services.async_call)
+        driver = MemoryTransitionDriver(hass, scoped, "volume", deferred)
+        history = [check(0, "quiet", "quiet")]
+        for index, action in enumerate(operations, 1):
+            history.extend((Step(action, state="quiet"), check(index / 10, "quiet")))
+        if independently_adjusted:
+            history.extend((Step("report", "alternate"), check(1, "alternate"), check(10, "alternate")))
+        else:
+            history.append(check(10, "baseline", "baseline"))
+        try:
+            await exercise_history(driver, history)
+        finally:
+            await driver.manager.async_shutdown()
