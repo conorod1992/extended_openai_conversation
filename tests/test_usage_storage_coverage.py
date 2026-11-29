@@ -9,6 +9,38 @@ import pytest
 from homeassistant.core import CoreState
 
 from custom_components.extended_openai_conversation_responses import usage
+from tests.test_usage_accounting_recovery import FakeStorage
+
+
+@pytest.mark.parametrize("storage_role", ["aggregate", "detail"])
+async def test_delayed_checkpoint_failure_warns_until_successful_retry(
+    hass, monkeypatch, storage_role
+):
+    checkpoint = usage._UsageStore(hass, 1, "checkpoint.failure")
+    other = FakeStorage()
+    args = (
+        (checkpoint, None, other)
+        if storage_role == "aggregate"
+        else (other, None, checkpoint)
+    )
+    manager = usage.UsageManager(*args)
+    persisted = {"total_tokens": 13}
+    native_write = AsyncMock(side_effect=[OSError("media offline"), None])
+    monkeypatch.setattr(usage.PropagatingWriteStore, "_async_write_data", native_write)
+    checkpoint._checkpoint_deadline = 10
+    with pytest.raises(OSError, match="media offline"):
+        await checkpoint._async_write_data(persisted)
+    assert checkpoint._checkpoint_deadline is None
+    assert manager.persistence_status() == {
+        "mode": "durable",
+        "survives_restart": False,
+        f"{storage_role}_checkpoint_failed": True,
+    }
+    displayed = "totals" if storage_role == "aggregate" else "details"
+    assert f"Usage {displayed} checkpoint failed" in manager.dashboard_storage_warning
+    await checkpoint._async_write_data(persisted)
+    assert manager.persistence_status() == {"mode": "durable", "survives_restart": True}
+    assert manager.dashboard_storage_warning is None
 
 
 @pytest.mark.asyncio

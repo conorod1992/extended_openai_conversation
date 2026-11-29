@@ -45,6 +45,62 @@ def test_strict_schema_rejects_an_explicit_empty_nested_any_of() -> None:
         validate_strict_function_schema(parameters)
 
 
+@pytest.mark.parametrize(
+    ("child", "reason"),
+    [
+        (False, "must be an object"),
+        ({"type": "string", "enum": "tea"}, r"enum.*must be a list"),
+        ({"type": "array"}, r"items.*is required"),
+        (
+            {"type": "object", "additionalProperties": False, "properties": []},
+            r"properties.*must be an object",
+        ),
+        (
+            {"type": "object", "additionalProperties": False, "required": "name"},
+            r"required.*property names",
+        ),
+        ({"$defs": []}, r"\$defs.*must be an object"),
+        ({"$defs": {1: {"type": "string"}}}, r"names must be strings"),
+        ({"$ref": "https://schema.example/reference"}, r"\$ref must be a local"),
+        ({"$ref": "#/$defs/missing"}, r"does not resolve to a schema"),
+    ],
+)
+def test_strict_provider_preflight_rejects_invalid_saved_property_contract(
+    child, reason
+):
+    root = {
+        "type": "object",
+        "properties": {"filter": child},
+        "required": ["filter"],
+        "additionalProperties": False,
+    }
+    with pytest.raises(HomeAssistantError, match=reason):
+        validate_strict_function_schema(root)
+
+
+def test_strict_provider_preflight_bounds_schema_walk_before_reference_expansion():
+    child = {"type": "string"}
+    for _ in range(65):
+        child = {"anyOf": [child]}
+    schema = {
+        "type": "object",
+        "properties": {"filter": child},
+        "required": ["filter"],
+        "additionalProperties": False,
+    }
+    with pytest.raises(HomeAssistantError, match=r"strict schema.*deeply nested"):
+        validate_strict_function_schema(schema)
+
+
+def test_schema_numeric_bound_too_large_for_float_is_reported_as_invalid_schema():
+    parameters = {
+        "type": "object",
+        "properties": {"quantity": {"type": "integer", "minimum": 10**400}},
+    }
+    with pytest.raises(HomeAssistantError, match="minimum.*must be a finite number"):
+        validate_function_schema(parameters)
+
+
 def test_enum_names_annotation_is_accepted_preserved_and_non_semantic() -> None:
     """Previously accepted enumNames metadata must not invalidate a saved tool."""
     parameters = {

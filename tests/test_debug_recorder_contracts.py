@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+import hashlib
 import json
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ import pytest
 
 from custom_components.extended_openai_conversation_responses import debug
 from custom_components.extended_openai_conversation_responses.debug import DebugManager
+from custom_components.extended_openai_conversation_responses.usage import RequestUsage
 
 
 def _begin(manager: DebugManager, index: int = 0):
@@ -955,3 +957,95 @@ def test_first_text_tracks_responses_snapshots_before_the_terminal_event(snapsho
     assert provider.first_text_ms is None
     provider.add_event(snapshot)
     assert provider.first_text_ms is not None
+
+
+async def test_debug_capture_limit_does_not_intercept_uncaptured_provider_calls(
+    monkeypatch,
+):
+    monkeypatch.setattr(debug, "DEBUG_MAX_PROVIDER_REQUESTS", 1)
+    manager = DebugManager()
+    manager.configure(enabled=True, limit=5)
+    trace = _begin(manager)
+    response = _BareStream()
+    endpoint = debug._DebugEndpointProxy(_ResidualEndpoint(response), "responses")
+    token = debug._ACTIVE_DEBUG_TRACE.set(trace)
+    try:
+        captured = await endpoint.create(input="first", stream=True)
+        assert isinstance(captured, debug._DebugAsyncStream)
+        await captured.close()
+        for query in ("second", "third"):
+            attempt = debug.DebugProviderAttempt()
+            assert await attempt.create(endpoint, input=query, stream=True) is response
+            assert attempt.request is None
+            attempt.finish()
+        assert len(trace.provider_requests) == 1
+        assert trace.provider_requests[0].successful is True
+        assert trace.capture_incomplete
+        assert (
+            trace.notes.count("Additional provider calls were omitted from capture.")
+            == 1
+        )
+    finally:
+        debug._ACTIVE_DEBUG_TRACE.reset(token)
+
+
+def test_debug_payload_fingerprint_hashes_redacted_dataclass_content():
+    @dataclass
+    class Request:
+        api_key: str
+        text: str
+
+    data = '{"api_key":"<redacted credential>","text":"café"}'
+    expected = (len(data), hashlib.sha256(data.encode()).hexdigest())
+    assert debug._original_payload_metrics(Request("first key", "café")) == expected
+    assert debug._original_payload_metrics(Request("second key", "café")) == expected
+    assert debug._original_payload_metrics(Request("first key", "changed")) != expected
+
+
+@pytest.mark.parametrize("kind", ["mapping", "sequence"])
+def test_debug_fingerprint_exits_when_opening_delimiter_exceeds_budget(
+    monkeypatch, kind
+):
+    class Uninspectable:
+        def __repr__(self):
+            pytest.fail("metric writer inspected a value after exhausting its budget")
+
+    monkeypatch.setattr(debug, "_MAX_METRIC_CHARACTERS", 0)
+    item = Uninspectable()
+    payload = {"private": item} if kind == "mapping" else [item]
+    assert debug._original_payload_metrics(payload) == (None, None)
+
+
+def test_debug_already_accounted_usage_is_immune_to_late_reported_totals():
+    request = _request("usage")
+    request.set_accounted_usage(RequestUsage(input_tokens=9, output_tokens=4))
+    request.add_event(
+        {
+            "type": "response.completed",
+            "response": {"usage": {"input_tokens": 900, "output_tokens": 400}},
+        }
+    )
+    assert request.usage["input_tokens"] == 9
+    assert request.usage["output_tokens"] == 4
+    assert len(request.response_events) == 1
+
+
+@pytest.mark.parametrize("visible_part", ["output_text", "refusal", None])
+def test_completed_responses_debug_counts_tools_and_only_visible_output(visible_part):
+    message = {
+        "type": "message",
+        "content": [
+            {"type": "output_text", "text": ""},
+            {"type": "refusal", "refusal": ""},
+            {"type": "reasoning", "text": "not presented"},
+        ],
+    }
+    if visible_part is not None:
+        key = "text" if visible_part == "output_text" else "refusal"
+        message["content"].append({"type": visible_part, key: "presented"})
+    request = _request("completed")
+    request.add_event(
+        {"output": [message, {"type": "web_search_call"}]}, completed=True
+    )
+    assert (request.first_text_ms is not None) == (visible_part is not None)
+    assert request.first_action_ms is not None

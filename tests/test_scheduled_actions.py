@@ -27,6 +27,7 @@ from custom_components.extended_openai_conversation_responses.delayed_tools impo
 )
 from custom_components.extended_openai_conversation_responses.exceptions import (
     EffectOutcomeUnknown,
+    EffectReplayBlocked,
 )
 from custom_components.extended_openai_conversation_responses.execution_outcomes import (
     _ATTEMPT,
@@ -69,6 +70,11 @@ from custom_components.extended_openai_conversation_responses.scheduled_action_t
     fit_scheduled_action_tools,
     scheduled_action_tools,
 )
+from custom_components.extended_openai_conversation_responses.tool_replay_guard import (
+    bind_effect_replay_scope,
+    remember_unacknowledged_calls,
+)
+from homeassistant.components import conversation
 from homeassistant.core import Context, CoreState
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import intent, llm
@@ -257,6 +263,101 @@ async def test_visible_queue_change_requires_acknowledged_directory_sync(
     # expose the previous generation, including a pending cancellation target.
     if not recover and previous is not None:
         assert json.loads(previous)["data"]["calls"][0]["call_id"] == job.call_id
+
+
+async def test_uncertain_cancel_is_fenced_after_queue_rolls_back(
+    manager, owner, agent, monkeypatch
+):
+    job = await _schedule(manager, agent)
+    before = await manager._store.async_load()
+    save = manager._store.async_save
+    attempts = 0
+
+    async def lose_acknowledgement(payload):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            await save(payload)
+        raise OSError("directory sync failed")
+
+    call = llm.ToolInput(
+        id="first",
+        tool_name="cancel_scheduled_action",
+        tool_args={"action_id": job.call_id},
+    )
+    definition = scheduled_action_tools()[1]
+    log = SimpleNamespace(
+        conversation_id="recovery",
+        content=[conversation.AssistantContent(agent_id="agent", tool_calls=[call])],
+    )
+    with monkeypatch.context() as fault:
+        fault.setattr(manager._store, "async_save", lose_acknowledgement)
+        with bind_effect_replay_scope(agent, log.conversation_id):
+            with execution_attempt(agent, call, definition):
+                with pytest.raises(EffectOutcomeUnknown):
+                    await manager.async_cancel_scheduled_action(owner, job.call_id)
+        remember_unacknowledged_calls(agent, log, set())
+
+    # A crash before the durable acknowledgement may expose the old generation.
+    await save(before)
+    async with manager._lock:
+        await manager._async_reconcile_failed_save()
+    assert manager._records[job.call_id] == job
+    assert attempts == 2
+
+    observed_write = AsyncMock(wraps=save)
+    monkeypatch.setattr(manager._store, "async_save", observed_write)
+    second = llm.ToolInput(
+        id="second", tool_name=call.tool_name, tool_args=call.tool_args
+    )
+    with bind_effect_replay_scope(agent, log.conversation_id):
+        with execution_attempt(agent, second, definition):
+            with pytest.raises(EffectReplayBlocked):
+                await manager.async_cancel_scheduled_action(owner, job.call_id)
+            assert not _ATTEMPT.get().receipts
+    observed_write.assert_not_awaited()
+    assert await manager._store.async_load() == before
+
+    with bind_effect_replay_scope(agent, "independent"):
+        with execution_attempt(agent, second, definition):
+            assert await manager.async_cancel_scheduled_action(owner, job.call_id) == {
+                "status": "cancelled",
+                "action_id": job.call_id,
+            }
+    observed_write.assert_awaited_once_with({"calls": []})
+
+
+async def test_cancellation_checks_live_admission_inside_queue_lock(
+    manager, owner, agent, monkeypatch
+):
+    job = await _schedule(manager, agent)
+    before = await manager._store.async_load()
+    save = AsyncMock(wraps=manager._store.async_save)
+    monkeypatch.setattr(manager._store, "async_save", save)
+    async with manager._lock:
+        cancellation = asyncio.create_task(
+            manager.async_cancel_scheduled_action(owner, job.call_id)
+        )
+        await asyncio.sleep(0)
+        assert not cancellation.done()
+        manager._quarantined = True
+    assert await cancellation == {"status": "unavailable"}
+    save.assert_not_awaited()
+    assert await manager._store.async_load() == before
+    assert manager._records[job.call_id] == job
+
+
+async def test_schedule_rejects_non_boolean_catch_up_before_writing(
+    manager, agent, monkeypatch
+):
+    tool = _valid_tool()
+    tool["delay_catch_up"] = "false"
+    save = AsyncMock(wraps=manager._store.async_save)
+    monkeypatch.setattr(manager._store, "async_save", save)
+    with pytest.raises(HomeAssistantError, match="delay_catch_up must be a boolean"):
+        await _schedule(manager, agent, tool=tool)
+    save.assert_not_awaited()
+    assert not manager._records and not manager._tasks
 
 
 @pytest.mark.parametrize("recover", [False, True])

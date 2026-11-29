@@ -2,7 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -12,6 +12,37 @@ from custom_components.extended_openai_conversation_responses import (
 )
 from homeassistant.exceptions import HomeAssistantError
 from tests.test_request_rules_management import MemoryStore, local_rule
+
+
+async def test_compiled_rule_edit_is_discarded_if_assistant_changed_before_commit():
+    store = MemoryStore()
+    changed = Mock()
+    rules = rr.RequestRules(store, on_change=changed)
+    await rules.async_initialize()
+    rule = await rules.async_create(local_rule())
+    before = rules.snapshot()
+    saved = store.data
+    changed.reset_mock()
+    check_configuration = Mock(
+        side_effect=[
+            None,
+            None,
+            HomeAssistantError("Assistant changed during rule compilation"),
+        ]
+    )
+
+    with pytest.raises(HomeAssistantError, match="changed during rule compilation"):
+        await rules.async_update(
+            rule["id"],
+            {**rule, "phrases": ["switch to maintenance"]},
+            check_configuration=check_configuration,
+        )
+    assert check_configuration.call_count == 3
+    assert rules.snapshot() == before
+    assert store.data == saved
+    changed.assert_not_called()
+    assert rules.match("good night").rule["id"] == rule["id"]
+    assert rules.match("switch to maintenance") is None
 
 
 @pytest.mark.parametrize("mutation", ["unrelated", "executing"])

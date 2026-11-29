@@ -539,6 +539,11 @@ async def test_catalog_check_rejects_invalid_saved_rule_then_recovers(
     get_rules.assert_awaited_once_with(manager.hass, "entry", "agent")
     assert rejected["check_outcome"] == "saved_requests"
     assert "Assistant ID agent. Request Rule ID route." in rejected["last_check_error"]
+    restarted = runtime.ModelCatalogManager(manager.hass)
+    restarted.store = manager.store
+    await restarted.async_load()
+    assert restarted.status()["last_check_error"] == rejected["last_check_error"]
+    assert not restarted.status()["update_available"]
 
     rules[-1]["action"]["reasoning_effort"] = "medium"
     accepted = await manager.async_check(force=True)

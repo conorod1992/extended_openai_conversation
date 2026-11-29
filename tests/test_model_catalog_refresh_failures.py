@@ -7,6 +7,7 @@ from copy import deepcopy
 import inspect
 import json
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -1007,8 +1008,6 @@ async def test_staged_integrity_and_failed_check_status_survive_restart(
 async def test_explicit_bundled_reset_repairs_native_store_and_keeps_evidence(
     hass, monkeypatch
 ):
-    from pathlib import Path
-
     manager = runtime.ModelCatalogManager(hass)
     path = Path(manager.store.path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1057,6 +1056,129 @@ async def test_catalogue_setup_retry_cleans_up_partial_registration(hass, monkey
     assert hass.data[runtime.DATA_MANAGER] is manager
     assert register.call_count == 2
     runtime.async_stop_model_catalog_refresh(hass)
+
+
+async def test_refresh_waits_for_authoritative_readback_after_lost_write_acknowledgement(
+    check_manager, monkeypatch
+):
+    manager = check_manager
+    candidate = _label_candidate()
+    fetch = _chunked_transport(monkeypatch, json.dumps(candidate).encode())
+    write = manager.store.async_save
+
+    async def committed_then_failed(payload):
+        await write(payload)
+        raise OSError("catalogue write acknowledgement lost")
+
+    unavailable = AsyncMock(side_effect=OSError("readback unavailable"))
+    with monkeypatch.context() as fault:
+        fault.setattr(manager.store, "async_save", committed_then_failed)
+        fault.setattr(manager.store, "async_load", unavailable)
+        pending = await manager.async_check(force=True)
+        assert not pending["update_available"]
+        assert (
+            pending["storage_error_code"] == "eoai_mutation_uncertain_recovery_pending"
+        )
+        assert await manager.async_check(force=True) == pending
+        assert fetch.call_count == 1
+        assert manager.store.save_calls == 1
+        assert unavailable.await_count == 2
+    recovered = await manager.async_check()
+    assert recovered["update_available"]
+    assert recovered["last_error"] is None
+    assert "storage_error_code" not in recovered
+    assert manager.available_catalog == candidate
+    assert fetch.call_count == 1 and manager.store.save_calls == 1
+
+
+async def test_reset_recovers_committed_bundled_catalogue_without_second_write(
+    check_manager, monkeypatch
+):
+    manager = check_manager
+    candidate = _label_candidate()
+    manager.available_catalog = candidate
+    assert (await manager.async_apply_update())["source"] == "downloaded"
+    activate = runtime.activate_catalog
+
+    def interrupt(value):
+        if value is None:
+            raise RuntimeError("cannot publish bundled model metadata yet")
+        activate(value)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(runtime, "activate_catalog", interrupt)
+        pending = await manager.async_reset()
+        assert pending["source"] == "downloaded"
+        assert (
+            pending["storage_error_code"] == "eoai_mutation_committed_recovery_pending"
+        )
+        assert manager.store.saved["catalog"] is None
+        assert manager.store.save_calls == 2
+    recovered = await manager.async_reset()
+    assert recovered["source"] == "bundled"
+    assert recovered["last_error"] is None
+    assert recovered["update_available"]
+    assert manager.available_catalog == candidate
+    assert manager.store.save_calls == 2
+
+
+async def test_bundled_reset_keeps_store_restored_by_operator_during_repair(
+    hass, monkeypatch
+):
+    manager = runtime.ModelCatalogManager(hass)
+    native_store = manager.store
+    path = Path(native_store.path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    evidence = path.with_name(path.name + ".corrupt.test")
+    evidence.write_bytes(b"quarantined")
+    await manager.async_load()
+    assert native_store.corruption_unavailable and not path.exists()
+    restored = json.dumps(
+        {
+            "version": 1,
+            "minor_version": 1,
+            "key": native_store.key,
+            "data": {"catalog": _label_candidate()},
+        }
+    ).encode()
+    write = manager._write_repaired_store
+
+    def concurrent_restore(payload):
+        path.write_bytes(restored)
+        write(payload)
+
+    monkeypatch.setattr(manager, "_write_repaired_store", concurrent_restore)
+    outcome = await manager.async_reset()
+    assert outcome["last_error"]
+    assert path.read_bytes() == restored
+    assert evidence.read_bytes() == b"quarantined"
+    assert manager.catalog is None
+
+
+async def test_catalogue_setup_failure_before_listener_registration_is_retryable(
+    hass, monkeypatch
+):
+    load = AsyncMock(side_effect=[OSError("catalogue load failed"), None])
+    monkeypatch.setattr(runtime.ModelCatalogManager, "async_load", load)
+    timer = Mock(return_value=Mock())
+    monkeypatch.setattr(runtime, "async_track_time_interval", timer)
+    register = Mock()
+    monkeypatch.setattr(runtime.websocket_api, "async_register_command", register)
+    initial_listeners = hass.bus.async_listen_once.call_count
+    with pytest.raises(OSError, match="catalogue load failed"):
+        await runtime.async_setup_model_catalog(hass)
+    assert runtime.DATA_MANAGER not in hass.data
+    assert hass.bus.async_listen_once.call_count == initial_listeners
+    timer.assert_not_called()
+    register.assert_not_called()
+    await runtime.async_setup_model_catalog(hass)
+    try:
+        assert runtime.DATA_MANAGER in hass.data
+        assert hass.bus.async_listen_once.call_count == initial_listeners + 1
+        timer.assert_called_once()
+        register.assert_called_once()
+    finally:
+        runtime.async_stop_model_catalog_refresh(hass)
 
 
 def test_catalogue_rejects_hosted_web_search_on_chat_completions():

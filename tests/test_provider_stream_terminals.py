@@ -10,6 +10,12 @@ import pytest
 from custom_components.extended_openai_conversation_responses.entity import (
     ExtendedOpenAIBaseLLMEntity,
 )
+from custom_components.extended_openai_conversation_responses import (
+    provider_output_budget,
+)
+from custom_components.extended_openai_conversation_responses.context_usage_hardening import (
+    RequestTokenMeasurements,
+)
 from custom_components.extended_openai_conversation_responses.exceptions import (
     TokenLengthExceededError,
 )
@@ -133,6 +139,8 @@ async def test_azure_async_filter_annotations_can_interleave_and_follow_stop() -
         ({"hate": {"filtered": True, "severity": "high"}}, "blocked"),
         ({"hate": {"error": {"code": "content_filter_error"}}}, "filtering failed"),
         ({"hate": {"filtered": "unknown"}}, "blocked"),
+        ([None, {"hate": {"filtered": True}}], "blocked"),
+        ([{"hate": {"filtered": False}}, "unrecognized-result"], "filtering failed"),
     ],
 )
 async def test_azure_async_filter_negative_annotations_are_not_ignored(
@@ -231,8 +239,35 @@ async def test_chat_completed_terminal_is_accepted() -> None:
         delta
         async for delta in _entity()._transform_chat_stream(SimpleNamespace(), stream)
     ]
-
     assert deltas == [{"role": "assistant"}, {"content": "Done"}]
+
+
+async def test_azure_large_filter_result_is_rejected_with_tail_usage_recovered(
+    monkeypatch,
+):
+    monkeypatch.setattr(provider_output_budget, "MAX_OUTPUT_NODES", 16)
+    usage = RequestTokenMeasurements()
+    terminal_usage = SimpleNamespace(
+        choices=[],
+        usage=SimpleNamespace(prompt_tokens=12, completion_tokens=5, total_tokens=17),
+    )
+    stream = FakeStream(
+        [
+            _chat_chunk(content="Visible so far"),
+            _chat_chunk(finish_reason="stop"),
+            _azure_annotation(results={"categories": [None] * 20}),
+            terminal_usage,
+        ]
+    )
+    presentation = []
+    with pytest.raises(ProviderStreamError) as failure:
+        async for delta in _entity()._transform_chat_stream(
+            SimpleNamespace(), stream, usage
+        ):
+            presentation.append(delta)
+    assert failure.value.type == "output_limit_exceeded"
+    assert presentation == [{"role": "assistant"}, {"content": "Visible so far"}]
+    assert usage.reported.total_tokens == 17
 
 
 @pytest.mark.parametrize(

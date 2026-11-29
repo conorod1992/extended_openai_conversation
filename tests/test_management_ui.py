@@ -107,6 +107,101 @@ def _tool(name: str) -> dict:
     }
 
 
+async def test_request_rule_save_acknowledges_commit_when_optional_diagnostics_fail(
+    retained_rules, monkeypatch, caplog
+):
+    from tests.test_request_rules_management import routing_rule
+
+    entry, _ = _entry_pair()
+    hass = _hass(entry)
+    raw = routing_rule()
+    raw["action"]["scope"] = "conversation"
+    monkeypatch.setattr(
+        management_ui,
+        "rule_has_sensitive_actions",
+        Mock(side_effect=ValueError("diagnostics failed")),
+    )
+    monkeypatch.setattr(
+        retained_rules,
+        "diagnostic_snapshot",
+        Mock(side_effect=OSError("statistics unavailable")),
+    )
+    result = await management_ui.async_management_command(
+        hass, "admin", True, _message("request_rules", "create", rule=raw)
+    )
+    assert result == {
+        "rule": retained_rules.rule_snapshot(raw["id"]),
+        "revision": retained_rules.revision(),
+        "sensitive_matching_warning": True,
+    }
+    assert retained_rules.match("quiet mode").rule["id"] == raw["id"]
+    assert "Saved Request Rule could not calculate its matching warning" in caplog.text
+    assert "Saved Request Rule omitted optional diagnostics" in caplog.text
+
+    with pytest.raises(HomeAssistantError, match="rule must be an object"):
+        await management_ui.async_management_command(
+            hass,
+            "admin",
+            True,
+            _message("request_rules", "update", rule_id=raw["id"], rule=[]),
+        )
+    assert retained_rules.revision() == result["revision"]
+
+
+async def test_knowledge_toggle_still_acknowledges_when_source_counts_and_cache_fail(
+    monkeypatch, caplog
+):
+    class Library:
+        initialized = True
+
+        @property
+        def total_source_count(self):
+            raise OSError("source store temporarily unavailable")
+
+    entry, subentry = _entry_pair()
+    hass = _hass(entry)
+    reflect_live_write = Mock()
+    monkeypatch.setattr(
+        management_ui, "get_loaded_knowledge", Mock(return_value=Library())
+    )
+    monkeypatch.setattr(management_ui, "update_live_subentry", reflect_live_write)
+    seed = Mock(side_effect=RuntimeError("projection cache unavailable"))
+    monkeypatch.setattr(management_ui, "seed_persisted_config_projection", seed)
+    with caplog.at_level("DEBUG"):
+        result = await management_ui.async_management_command(
+            hass, "admin", True, _message("knowledge", "set_enabled", enabled=False)
+        )
+    assert result["knowledge_enabled"] is False
+    assert result["feature_status"]["total_source_count"] is None
+    assert result["feature_status"]["source_count"] is None
+    assert isinstance(result["revision"], str)
+    reflect_live_write.assert_called_once()
+    assert reflect_live_write.call_args.args == (hass, entry, subentry)
+    assert reflect_live_write.call_args.kwargs["data"]["knowledge_enabled"] is False
+    seed.assert_called_once()
+    assert "setting saved without stored source counts" in caplog.text
+    assert "could not seed its optional cache" in caplog.text
+
+
+@pytest.mark.parametrize("action", ["list", "cancel", "unknown"])
+async def test_management_scheduler_validates_operation_before_resolving_manager(
+    action,
+):
+    entry, _ = _entry_pair()
+    hass = _hass(entry)
+    command = _message("scheduled_actions", action, action_id="c" * 32)
+    if action == "unknown":
+        with pytest.raises(
+            HomeAssistantError, match="Unknown scheduled_actions management action"
+        ):
+            await management_ui.async_management_command(hass, "admin", True, command)
+    else:
+        result = await management_ui.async_management_command(
+            hass, "admin", True, command
+        )
+        assert result == {"status": "unavailable"}
+
+
 @pytest.mark.asyncio
 async def test_effective_request_preview_covers_discovery_guest_filters_and_notes(
     monkeypatch: pytest.MonkeyPatch,

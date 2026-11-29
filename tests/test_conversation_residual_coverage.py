@@ -505,6 +505,11 @@ async def test_dispatch_converts_guest_mode_errors_and_denials_to_results(
     ("operation", "arguments", "message"),
     [
         ("search", {"query": 3}, "query is required"),
+        (
+            "search",
+            {"query": "tea", "offset": -1},
+            "offset must be a nonnegative integer",
+        ),
         ("list", {"limit": True}, "query, limit, or offset"),
         ("get", {"source_id": 3}, "source_id, start_character, or max_characters"),
         ("unknown", {}, "unknown knowledge operation"),
@@ -515,7 +520,7 @@ async def test_knowledge_tool_validation(
 ) -> None:
     agent = _agent()
     agent.subentry.data["knowledge_enabled"] = True
-    agent._knowledge = SimpleNamespace()
+    agent._knowledge = SimpleNamespace(resolve_source_filter=lambda _ids: (None, []))
     with pytest.raises(ValueError, match=message):
         await Agent._async_execute_knowledge_tool(agent, operation, arguments)
 
@@ -547,11 +552,50 @@ async def test_memory_tool_validation_and_shared_automatic_write_guard() -> None
     agent._current_readable_memory_scope_ids = lambda _context: [
         SHARED_HOUSEHOLD_SCOPE_ID
     ]
+    agent._filter_read_scopes = Agent._filter_read_scopes
     invalid_cases = [
         ("add", {"content": 3}, "content, category, and source"),
         ("list", {"offset": True}, "category, limit, or offset"),
+        (
+            "search",
+            {"query": "tea", "offset": -1},
+            "offset must be a nonnegative integer",
+        ),
+        (
+            "search",
+            {"query": "tea", "ranking": "guess"},
+            "ranking must be lexical or hybrid",
+        ),
+        (
+            "search",
+            {"query": "tea", "ranking": "lexical", "ranking_revision": "a" * 64},
+            "Invalid Hybrid Memory ranking revision",
+        ),
+        (
+            "search",
+            {"query": "tea", "ranking": "hybrid", "offset": 5},
+            "Continue Hybrid Memory search with its ranking_revision",
+        ),
         ("update", {"memory_id": "one", "clear_fields": [3]}, "clear_fields"),
         ("update", {"memory_id": "one"}, "at least one valid update"),
+        (
+            "update",
+            {
+                "memory_id": "one",
+                "expected_revision": "a" * 64,
+                "content": "tea",
+                "source": "guess",
+            },
+            "source must be explicit or implicit",
+        ),
+        (
+            "delete",
+            {
+                "targets": [{"memory_id": "one", "expected_revision": "a" * 64}],
+                "memory_ids": ["one"],
+            },
+            "legacy memory_ids cannot authorize model deletion",
+        ),
         ("unknown", {}, "unknown memory operation"),
     ]
     for operation, arguments, message in invalid_cases:

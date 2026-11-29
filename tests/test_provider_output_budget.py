@@ -172,6 +172,69 @@ def test_repeated_snapshots_charge_work_without_increasing_retention(monkeypatch
     assert budget.total == 100
 
 
+@pytest.mark.parametrize("shape", ["depth", "breadth"])
+async def test_unbounded_sdk_annotation_is_rejected_before_being_presented(
+    monkeypatch, shape
+):
+    if shape == "depth":
+        monkeypatch.setattr(limits, "MAX_OUTPUT_DEPTH", 8)
+        annotation = []
+        annotation.append(annotation)
+    else:
+        monkeypatch.setattr(limits, "MAX_OUTPUT_NODES", 16)
+        annotation = {"sources": [None] * 20}
+    piece = NS(
+        type="response.output_text.annotation.added",
+        output_index=0,
+        annotation=annotation,
+    )
+    with pytest.raises(ProviderStreamError) as failure:
+        async for frame in ordered_output_events(source([piece])):
+            pytest.fail(f"unsafe provider annotation was presented as {frame.type}")
+    assert failure.value.type == "output_limit_exceeded"
+
+
+@pytest.mark.parametrize("kind", ["annotation", "argument-snapshot"])
+async def test_inadmissible_stream_snapshot_never_reaches_tool_or_text_consumer(
+    monkeypatch, kind
+):
+    if kind == "annotation":
+        offending = NS(type="response.output_text.annotation.added", output_index=0)
+        reason = "output text annotation missing"
+    else:
+        monkeypatch.setattr(limits, "MAX_ARGUMENT_CHARACTERS", 12)
+        offending = NS(
+            type="response.function_call_arguments.done",
+            output_index=0,
+            arguments='{"filter":"too long"}',
+        )
+        reason = "local safety limits"
+    with pytest.raises(ProviderStreamError, match=reason):
+        async for frame in ordered_output_events(source([offending])):
+            pytest.fail(f"invalid frame was presented as {frame.type}")
+
+
+def test_chat_tool_identity_has_its_own_character_limit(monkeypatch):
+    monkeypatch.setattr(limits, "MAX_OUTPUT_CHARACTERS", 40)
+    budget = limits.ProviderOutputBudget()
+    oversized = NS(index=0, id="c" * 41, function=NS(name="read", arguments="{}"))
+    with pytest.raises(ProviderStreamError, match="local safety limits"):
+        budget.chat_delta(NS(tool_calls=[oversized]))
+    assert not budget.items
+
+
+def test_unnamed_responses_items_cannot_allocate_separate_content_slots_forever(
+    monkeypatch,
+):
+    monkeypatch.setattr(limits, "MAX_OUTPUT_ITEMS", 2)
+    budget = limits.ProviderOutputBudget()
+    for index in (0, 1):
+        budget.reserve_response_item(index)
+    with pytest.raises(ProviderStreamError, match="local safety limits"):
+        budget.reserve_response_item(2)
+    assert len(budget.items) == 2
+
+
 def test_oversized_responses_text_is_rejected_before_unicode_scan(monkeypatch):
     monkeypatch.setattr(limits, "MAX_OUTPUT_CHARACTERS", 100)
     monkeypatch.setattr(

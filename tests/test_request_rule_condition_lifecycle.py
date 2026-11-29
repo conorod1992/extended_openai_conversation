@@ -18,6 +18,7 @@ from homeassistant.components.light.condition import BrightnessCondition
 from homeassistant.core import State
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import condition
+from homeassistant.helpers.template import Template
 from tests.test_request_rules import MemoryStore, local_rule
 
 
@@ -28,6 +29,123 @@ async def saved_rule(config):
     await rules.async_initialize()
     rule = await rules.async_create(raw)
     return rules, rule
+
+
+async def test_parallel_matches_share_one_initialized_condition_checker(
+    hass, monkeypatch
+):
+    rules, saved = await saved_rule(
+        [{"condition": "template", "value_template": "{{ true }}"}]
+    )
+    entered, release = asyncio.Event(), asyncio.Event()
+    unload = Mock()
+    check = Mock(return_value=True)
+
+    async def factory(_hass, _config):
+        entered.set()
+        await release.wait()
+        return SimpleNamespace(async_check=check, async_unload=unload)
+
+    create = AsyncMock(side_effect=factory)
+    monkeypatch.setattr(condition, "async_from_config", create)
+    first = asyncio.create_task(rules.async_match(hass, "good night"))
+    second = None
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        second = asyncio.create_task(rules.async_match(hass, "good night"))
+        await asyncio.sleep(0)
+        assert not second.done()
+        release.set()
+        for result in await asyncio.gather(first, second):
+            assert result.rule["id"] == saved["id"]
+        assert create.await_count == 1
+        assert check.call_count == 2
+    finally:
+        release.set()
+        await asyncio.gather(
+            *(task for task in (first, second) if task is not None),
+            return_exceptions=True,
+        )
+        rules.async_unload()
+    unload.assert_called_once_with()
+
+
+async def test_match_from_superseded_snapshot_disposes_its_own_checker(
+    hass, monkeypatch
+):
+    config = [{"condition": "template", "value_template": "{{ false }}"}]
+    rules, saved = await saved_rule(config)
+    old = rules.match("good night")
+    await rules.async_update(saved["id"], {**saved, "conditions": []})
+    checker = SimpleNamespace(
+        config=old.rule["conditions"],
+        check=Mock(return_value=False),
+        async_unload=Mock(),
+    )
+    create = AsyncMock(return_value=checker)
+    monkeypatch.setattr(rules, "_async_create_condition_checker", create)
+    assert not await rules._async_conditions_pass(hass, old)
+    checker.check.assert_called_once_with(hass, {"request": {"slots": {}}})
+    checker.async_unload.assert_called_once_with()
+    assert not rules._condition_checkers
+    assert (await rules.async_match(hass, "good night")).rule["conditions"] == []
+    create.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("enabled", "invalid"),
+    [
+        ("{% if false %}enabled{% endif %}", False),
+        ("{{ missing.deeply.undefined }}", True),
+    ],
+)
+async def test_compound_enabled_template_is_resolved_before_creating_children(
+    hass, monkeypatch, enabled, invalid
+):
+    monkeypatch.setattr(condition, "AndConditionChecker", object, raising=False)
+    disabled = object()
+    factory = AsyncMock(return_value=disabled)
+    monkeypatch.setattr(condition, "async_from_config", factory)
+    config = {
+        "condition": "and",
+        "enabled": Template(enabled, hass),
+        "conditions": [{"condition": "state"}],
+    }
+    if not invalid:
+        assert (
+            await rr._NativeConditions._async_create_checker(hass, config) is disabled
+        )
+        factory.assert_awaited_once_with(hass, {**config, "enabled": False})
+    else:
+        with pytest.raises(
+            HomeAssistantError, match="Error rendering condition enabled"
+        ):
+            await rr._NativeConditions._async_create_checker(hass, config)
+        factory.assert_not_awaited()
+
+
+async def test_condition_unload_failure_still_releases_siblings(
+    hass, monkeypatch, caplog
+):
+    unload_first = Mock(side_effect=RuntimeError("listener already detached"))
+    unload_second = Mock()
+    factory = AsyncMock(
+        side_effect=[
+            SimpleNamespace(async_check=lambda **_: True, async_unload=unload)
+            for unload in (unload_first, unload_second)
+        ]
+    )
+    monkeypatch.setattr(condition, "async_from_config", factory)
+    rules, _ = await saved_rule(
+        [{"condition": "template", "value_template": "{{ true }}"}] * 2
+    )
+    assert await rules.async_match(hass, "good night") is not None
+    rules.async_unload()
+    rules.async_unload()
+    assert not rules._condition_checkers
+    unload_first.assert_called_once_with()
+    unload_second.assert_called_once_with()
+    assert "Request Rule condition cleanup failed" in caplog.text
 
 
 @pytest.mark.parametrize("allowed", [True, False])

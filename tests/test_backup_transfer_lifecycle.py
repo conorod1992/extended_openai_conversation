@@ -97,9 +97,13 @@ async def test_export_chunk_streams_archive_and_enforces_agent_identity(
         await backup_transfer._discard_export(hass, session.session_id)
 
 
-@pytest.mark.parametrize("shortens_retention", [False, True])
+@pytest.mark.parametrize(
+    ("shortens_retention", "cleanup_fails"),
+    [(False, False), (True, False), (False, True)],
+    ids=["basic", "confirmation", "cleanup-failure"],
+)
 async def test_import_can_be_inspected_then_restored_and_consumes_staging_file(
-    hass, monkeypatch, shortens_retention
+    hass, monkeypatch, shortens_retention, cleanup_fails
 ) -> None:
     """An upload is consumed only after preview and any required confirmation."""
     section = (
@@ -247,6 +251,13 @@ async def test_import_can_be_inspected_then_restored_and_consumes_staging_file(
         "sections": [section],
         "preview_token": inspection["preview_token"],
     }
+    with pytest.raises(backup.BackupError, match="preview is stale"):
+        await backup_transfer._restore_import(
+            hass, entry, subentry, {**request, "preview_token": "superseded"}
+        )
+    assert applied == []
+    assert session_id in backup_transfer._imports(hass)
+
     if shortens_retention:
         with pytest.raises(backup.BackupError, match="Confirm applying shorter Usage"):
             await backup_transfer._restore_import(hass, entry, subentry, request)
@@ -255,13 +266,146 @@ async def test_import_can_be_inspected_then_restored_and_consumes_staging_file(
         assert applied == []
         request["confirm_retention"] = True
 
-    restored = await backup_transfer._restore_import(hass, entry, subentry, request)
+    with monkeypatch.context() as fault:
+        if cleanup_fails:
 
-    assert restored == {"restored": True}
+            def busy_upload(path):
+                assert path == staged_path
+                raise OSError("upload cannot be deleted yet")
+
+            fault.setattr(backup_transfer, "_remove_file", busy_upload)
+        restored = await backup_transfer._restore_import(hass, entry, subentry, request)
+
+    if cleanup_fails:
+        assert restored == {"restored": True, "cleanup_pending": True}
+        assert os.path.exists(staged_path)
+        pending = backup_transfer._pending(hass)[staged_path]
+        assert pending.attempts == 1
+        assert pending.size == 8
+        pending.retry_at = 0
+        await backup_transfer._async_cleanup_expired(hass)
+        assert staged_path not in backup_transfer._pending(hass)
+    else:
+        assert restored == {"restored": True}
     assert applied == [shortens_retention]
     assert load_calls == 2 + shortens_retention
     assert session_id not in backup_transfer._imports(hass)
     assert not os.path.exists(staged_path)
+
+
+async def test_expiry_retries_private_upload_deletion_without_reviving_session(
+    hass, tmp_path, monkeypatch, caplog
+):
+    path = tmp_path / "expired-private"
+    path.write_bytes(b"data")
+    session = _completed_import_session(str(path), expires_at=101)
+    backup_transfer._imports(hass)[session.session_id] = session
+    now = 100
+    monkeypatch.setattr(backup_transfer, "time", SimpleNamespace(monotonic=lambda: now))
+    callbacks = []
+
+    def schedule(_hass, delay, expire):
+        callbacks.append((delay, expire))
+        return lambda: None
+
+    monkeypatch.setattr(backup_transfer, "async_call_later", schedule)
+    backup_transfer._schedule_expiry(hass)
+    assert callbacks[-1][0] == 1
+    now = 101
+    with monkeypatch.context() as faults:
+        remove = MagicMock(side_effect=OSError("busy"))
+        faults.setattr(backup_transfer, "_remove_file", remove)
+        await callbacks[-1][1](None)
+        pending = backup_transfer._pending(hass)[str(path)]
+        assert pending.size == 4
+        assert pending.attempts == 1 and pending.retry_at > now
+        assert session.session_id not in backup_transfer._imports(hass)
+        assert path.exists()
+        assert "ownership and accounting are retained" in caplog.text
+        await backup_transfer._async_cleanup_expired(hass)
+        assert remove.call_count == 1
+        now = pending.retry_at
+        await callbacks[-1][1](None)
+        assert pending.attempts == 2
+        assert "cleanup remains pending" in caplog.text
+    now = pending.retry_at
+    await callbacks[-1][1](None)
+    assert not path.exists()
+    assert not backup_transfer._pending(hass)
+    assert session.session_id not in backup_transfer._imports(hass)
+
+
+async def test_restore_cannot_apply_upload_deleted_during_archive_preparation(
+    hass, tmp_path, monkeypatch
+):
+    path = tmp_path / "pending-restore"
+    path.write_bytes(b"data")
+    section = transfer.SECTION_CONFIGURATION
+    session = _completed_import_session(
+        str(path), preview_token="current-preview", preview_sections=[section]
+    )
+    backup_transfer._imports(hass)[session.session_id] = session
+    entry = SimpleNamespace(entry_id=session.entry_id)
+    subentry = SimpleNamespace(subentry_id=session.subentry_id)
+    entered, release, detached = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def read(_hass, source_path, _kind, _agent, *, sections, inspect_only):
+        assert source_path == str(path) and sections == (section,) and not inspect_only
+        entered.set()
+        await release.wait()
+        assert path.is_file()
+        return transfer.PreparedTransfer(
+            source_kind="full_backup",
+            mode="full",
+            title="Cancelled transfer",
+            available_sections=frozenset({section}),
+            created_at=None,
+            integration_version=None,
+        )
+
+    delete = backup_transfer._async_delete_session_file
+
+    async def observe_detached(*args):
+        assert session.session_id not in backup_transfer._imports(hass)
+        detached.set()
+        await delete(*args)
+
+    apply = AsyncMock()
+    monkeypatch.setattr(transfer, "async_restore_transfer", apply)
+    monkeypatch.setattr(backup_transfer, "_async_load_prepared_restore", read)
+    monkeypatch.setattr(backup_transfer, "_async_delete_session_file", observe_detached)
+    restore = asyncio.create_task(
+        backup_transfer._restore_import(
+            hass,
+            entry,
+            subentry,
+            {"session_id": session.session_id, "preview_token": session.preview_token},
+        )
+    )
+    cleanup = None
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        cleanup = asyncio.create_task(
+            backup_transfer.async_remove_agent_transfers(
+                hass, entry.entry_id, subentry.subentry_id
+            )
+        )
+        await asyncio.wait_for(detached.wait(), timeout=5)
+        assert not cleanup.done()
+        assert path.is_file()
+        release.set()
+        with pytest.raises(backup.BackupError, match="expired or was cancelled"):
+            await restore
+        await cleanup
+        assert not path.exists()
+        assert str(path) not in backup_transfer._pending(hass)
+        apply.assert_not_awaited()
+    finally:
+        release.set()
+        await asyncio.gather(
+            *(task for task in (restore, cleanup) if task is not None),
+            return_exceptions=True,
+        )
 
 
 async def test_inspection_with_missing_user_mapping_requires_selection_before_preview(
@@ -1480,6 +1624,21 @@ async def test_websocket_translates_expected_error_and_returns_success(
     backup_transfer.websocket_backup_transfer(hass, connection, message)
     await scheduled.pop()
     connection.send_error.assert_called_once_with(7, "invalid_request", "bad request")
+    connection.send_result.assert_not_called()
+
+    connection.send_error.reset_mock()
+    monkeypatch.setattr(
+        backup_transfer,
+        "async_backup_transfer_command",
+        AsyncMock(
+            side_effect=backup_transfer._InspectionPending("reader is still active")
+        ),
+    )
+    backup_transfer.websocket_backup_transfer(hass, connection, message)
+    await scheduled.pop()
+    connection.send_error.assert_called_once_with(
+        7, "inspection_pending", "reader is still active"
+    )
     connection.send_result.assert_not_called()
 
     connection.send_error.reset_mock()

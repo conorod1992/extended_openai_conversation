@@ -6,6 +6,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -287,6 +288,84 @@ async def test_matching_legacy_mirror_recovers_standalone_usage_once():
     assert daily.data["totals_revision"] != revision
     assert daily.data["totals"]["total_tokens"] == 42
     assert primary.data["totals_revision"] == daily.data["totals_revision"]
+
+
+async def test_corrupt_legacy_usage_mirror_cannot_replace_valid_daily_totals():
+    primary, daily = FakeStorage(), FakeStorage()
+    manager = UsageManager(primary, daily)
+    await manager.async_initialize()
+    await manager.async_record_request(
+        successful=True, usage=RequestUsage(total_tokens=23)
+    )
+    _write_legacy_totals(primary, successful_request_count=True, total_tokens=900)
+    mirror, canonical = deepcopy(primary.data), deepcopy(daily.data)
+
+    restarted = UsageManager(primary, daily)
+    await restarted.async_initialize()
+    assert restarted.lifetime_available and restarted.daily_available
+    assert restarted.as_dict() == manager.as_dict()
+    assert restarted.totals.total_tokens == 23
+    assert primary.data == mirror and daily.data == canonical
+
+
+@pytest.mark.parametrize(
+    "field", ["envelope", "missing-counters", "over-attributed", "duplicate-counters"]
+)
+async def test_corrupt_run_attribution_disables_aggregate_writes_but_keeps_evidence(
+    field,
+):
+    date = "2026-11-21"
+    day = {"date": date, "run_count": 1, "total_tokens": 23}
+    correct = {
+        "run_total_tokens": 0,
+        "run_request_count": 0,
+        "unattributed_run_count": 1,
+    }
+    payload = {"totals": {"total_tokens": 23}, "days": {date: day}}
+    if field == "envelope":
+        payload[usage_module._DAILY_RUN_ATTRIBUTION] = []
+    elif field == "missing-counters":
+        day["run_total_tokens"] = 0
+    elif field == "over-attributed":
+        payload[usage_module._DAILY_RUN_ATTRIBUTION] = {
+            date: {**correct, "unattributed_run_count": 2}
+        }
+    else:
+        day.update(correct)
+        payload[usage_module._DAILY_RUN_ATTRIBUTION] = {date: correct}
+    primary, daily = FakeStorage(), FakeStorage(payload)
+    manager = UsageManager(primary, daily)
+
+    await manager.async_initialize()
+    assert manager.totals.total_tokens == 23
+    assert not manager.lifetime_available and not manager.daily_available
+    assert manager.persistence_status()["storage_repair_required"]
+    await manager.async_record_request(
+        successful=True, usage=RequestUsage(total_tokens=9)
+    )
+    assert manager.totals.total_tokens == 23
+    assert daily.data == payload
+    assert not primary.save_calls and not daily.save_calls
+
+
+async def test_ha_wrapped_detail_io_failure_does_not_disable_token_accounting(
+    monkeypatch,
+):
+    totals, daily, details = FakeStorage(), FakeStorage(), FakeStorage()
+    failure = HomeAssistantError("native detail store could not be loaded")
+    failure.__cause__ = OSError("temporarily unavailable")
+    monkeypatch.setattr(details, "async_load", AsyncMock(side_effect=failure))
+    manager = UsageManager(totals, daily, details)
+    await manager.async_initialize()
+    assert "Usage details need storage repair" in manager.dashboard_storage_warning
+    assert manager.lifetime_available and manager.daily_available
+
+    await manager.async_record_request(
+        successful=True, usage=RequestUsage(total_tokens=15)
+    )
+    assert manager.totals.total_tokens == 15
+    assert daily.data["totals"]["total_tokens"] == 15
+    assert not details.save_calls
 
 
 async def test_failed_mirror_after_decrease_keeps_restored_totals(monkeypatch):

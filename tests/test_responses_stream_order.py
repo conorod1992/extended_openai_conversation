@@ -1,6 +1,7 @@
 """Sequential HA assembly preserves indexed Responses output ownership."""
 
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -1172,3 +1173,154 @@ async def test_legacy_stream_cannot_reassign_an_active_item(repeat_opener):
         async for frame in ordered_output_events(stream(frames)):
             published.append(frame)
     assert published == frames[:1]
+
+
+@pytest.mark.parametrize("terminal_only", [False, True])
+async def test_recovered_terminal_message_is_validated_before_presentation(
+    terminal_only,
+):
+    item = SimpleNamespace(
+        type="message",
+        id="recovered",
+        role="assistant",
+        content=[
+            SimpleNamespace(type="output_text", text="Arrived safely.", annotations=[])
+        ],
+    )
+    delta = event("response.output_text.delta", delta="Arrived")
+    terminal = event(
+        "response.completed",
+        response=SimpleNamespace(status="completed", output=[item]),
+    )
+    seen = []
+
+    def validate(native):
+        assert native is item
+        seen.append(native)
+
+    preceding = [] if terminal_only else [delta]
+    frames = []
+    async for frame in ordered_output_events(
+        stream([*preceding, terminal]), validate_native=validate
+    ):
+        if frame.type == "response.output_item.done":
+            assert seen == [item]
+            assert frame.item is item
+        frames.append(frame)
+    assert seen == [item]
+    assert frames[-1] is terminal
+    assert [
+        frame.item for frame in frames if frame.type == "response.output_item.done"
+    ] == [item]
+
+
+async def test_legacy_terminal_message_cannot_reuse_a_completed_message_id():
+    item = SimpleNamespace(
+        type="message",
+        id="reused",
+        role="assistant",
+        content=[SimpleNamespace(type="output_text", text="First.", annotations=[])],
+    )
+    first = event("response.output_item.done", item=item)
+    second = event("response.output_text.delta", delta="Second.")
+    replayed = SimpleNamespace(
+        **{
+            **vars(item),
+            "content": [
+                SimpleNamespace(type="output_text", text="Second.", annotations=[])
+            ],
+        }
+    )
+    terminal = event(
+        "response.completed",
+        response=SimpleNamespace(status="completed", output=[item, replayed]),
+    )
+    validated = Mock()
+    with pytest.raises(ProviderStreamError, match="repeated completed output item"):
+        async for frame in ordered_output_events(
+            stream([first, second, terminal]), validate_native=validated
+        ):
+            assert frame is not terminal
+    validated.assert_called_once_with(item)
+
+
+async def test_unindexed_hosted_search_completion_reports_provider_usage():
+    completion = event("response.web_search_call.completed", item_id="search-1")
+    record = Mock()
+    assert [
+        frame
+        async for frame in ordered_output_events(
+            stream([completion]), record_web_search=record
+        )
+    ] == [completion]
+    record.assert_called_once_with()
+
+
+async def test_provider_adapter_accepts_async_iterators_without_explicit_close():
+    class Iterator:
+        def __init__(self, frames):
+            self._frames = iter(frames)
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            value = next(self._frames, None)
+            if value is None:
+                raise StopAsyncIteration
+            return value
+
+    frames = [event("response.created"), event("response.completed")]
+    assert [frame async for frame in ordered_output_events(Iterator(frames))] == frames
+
+
+def test_message_assembly_ignores_unsupported_content_and_retains_text_offsets():
+    message = ResponseMessageText()
+    message.start(SimpleNamespace(phase="final_answer"))
+    part = SimpleNamespace(type="provider_metadata")
+    assert (
+        message.observe(event("response.content_part.done", content_index=0, part=part))
+        == ""
+    )
+    assert message.received_length(0) == 0
+    assert (
+        message.observe(
+            event("response.output_text.delta", content_index=1, delta="Ready")
+        )
+        == ""
+    )
+    assert message.received_length(1) == 5
+    assert list(
+        message.complete(
+            SimpleNamespace(
+                phase="final_answer",
+                content=[part, SimpleNamespace(type="output_text", text="Ready now.")],
+            )
+        )
+    ) == ["Ready", " now."]
+
+
+@pytest.mark.parametrize(
+    ("conflict", "reason"),
+    [
+        ("restart", "started before"),
+        ("type", "conflicting message content"),
+        ("text", "invalid message text"),
+    ],
+)
+def test_message_assembly_rejects_invalid_incremental_content(conflict, reason):
+    message = ResponseMessageText()
+    opened = SimpleNamespace(phase="final_answer")
+    message.start(opened)
+    assert (
+        message.observe(event("response.output_text.delta", delta="Visible"))
+        == "Visible"
+    )
+    with pytest.raises(ProviderStreamError, match=reason):
+        if conflict == "restart":
+            message.start(opened)
+        elif conflict == "type":
+            message.observe(event("response.refusal.delta", delta="I cannot"))
+        else:
+            message.observe(event("response.output_text.delta", delta=None))
+    assert message.received_length(None) == len("Visible")
