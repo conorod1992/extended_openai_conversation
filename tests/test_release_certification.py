@@ -69,6 +69,8 @@ class FakeActions:
                         else f"SDK wire contract / {lane}"
                     )
                     self.jobs[index].append({"name": name, "conclusion": "success"})
+                    ha_ref = SUPPORTED_SDK_HA_VERSIONS.get(lane, "2026.9.4")
+                    ha_source = ha_ref if len(ha_ref) == 40 else None
                     self._artifact(
                         index,
                         f"{kind}-evidence-{lane}",
@@ -76,12 +78,8 @@ class FakeActions:
                             **self._envelope(
                                 "release-" + kind,
                                 sdk=lane if kind == "sdk" else "3.10.0",
-                                ha=(
-                                    SUPPORTED_SDK_HA_VERSIONS[lane]
-                                    if kind == "sdk"
-                                    and SUPPORTED_SDK_HA_VERSIONS.get(lane, "stable") != "stable"
-                                    else "2026.9.4"
-                                ),
+                                ha="2027.1.0.dev0" if ha_source else ha_ref,
+                                ha_source=ha_source,
                             ),
                             "workflow_kind": kind,
                             "lane": lane,
@@ -139,10 +137,11 @@ class FakeActions:
                     "run_id": index, "run_attempt": 1, "executed_cases": cases,
                 })
 
-    def _envelope(self, campaign, *, sdk="3.10.0", ha="2026.9.4"):
+    def _envelope(self, campaign, *, sdk="3.10.0", ha="2026.9.4", ha_source=None):
         identity = {
             "python": "3.14.0",
             "packages": {"homeassistant": ha, "openai": sdk},
+            "homeassistant_source_commit": ha_source,
         }
         return {
             "schema": SCHEMA,

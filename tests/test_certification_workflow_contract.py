@@ -191,9 +191,13 @@ def test_existing_historical_matrix_supports_complete_dispatch_and_exact_checkou
 
 
 def test_supported_sdk_policy_matches_matrix_and_manifest_ceiling():
-    sdk = workflow("openai-sdk-compatibility.yml")["jobs"]["sdk-contract"]
-    assert sdk["strategy"]["matrix"]["sdk"] == [*SUPPORTED_SDK_LANES, ADVISORY_SDK_LANE]
-    assert sdk["continue-on-error"] == "${{ matrix.sdk == 'latest-3x-early-warning' }}"
+    jobs = workflow("openai-sdk-compatibility.yml")["jobs"]
+    sdk, dev_sdk = jobs["sdk-contract"], jobs["ha-dev-sdk-contract"]
+    stable_lanes = sdk["strategy"]["matrix"]["sdk"]
+    dev_lanes = [row["sdk"] for row in dev_sdk["strategy"]["matrix"]["include"]]
+    assert stable_lanes + dev_lanes == [*SUPPORTED_SDK_LANES, ADVISORY_SDK_LANE]
+    assert "continue-on-error" not in sdk
+    assert dev_sdk["continue-on-error"] == "${{ matrix.sdk == 'ha-dev-sdk-early-warning' }}"
     checkout = next(
         step
         for step in sdk["steps"]

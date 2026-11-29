@@ -29,9 +29,9 @@ actual released source version/commit. The existing 6.2.0 specialised Function
 Tool omission remains documented in the workflow; its config-flow/Assist/browser
 migration journeys remain mandatory.
 
-Supported SDK lanes are `2.21.0`, `2.45.0`, `3.10.0` and `3.26.0`; these match the manifest's
+Supported SDK lanes are `2.21.0`, `2.45.0`, `3.10.0`, `3.26.0` and `3.60.0`; these match the manifest's
 reviewed floor and ceiling. Each needs a successful job and an envelope recording
-that actual installed SDK on the candidate SHA. `latest-3x-early-warning` remains
+that actual installed SDK on the candidate SHA. `ha-dev-sdk-early-warning` remains
 advisory beyond that ceiling and cannot replace a supported lane. Each SDK lane selects a supported HA release whose Core constraints admit
 that SDK; all SDK installs enforce those constraints. The advisory lane can
 report "not run" when HA's exact SDK pin excludes its newer 3.x range. Its envelope

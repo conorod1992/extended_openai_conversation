@@ -75,8 +75,8 @@ def programme_errors(candidate_sha, stable_version, required, evidence, *, full_
                     errors.append(f"{workflow}: unreviewed SDK lane {lane}")
                 else:
                     errors += matrix_envelope_errors(envelope, candidate_sha, "sdk", lane)
-                    version = stable_version if intended_ha == "stable" else intended_ha
-                    errors += [f"{workflow}: {error}" for error in check_ha_environment(envelope, version=version)]
+                    if not valid_sha(intended_ha):
+                        errors += [f"{workflow}: {error}" for error in check_ha_environment(envelope, version=intended_ha)]
             elif envelope.get("ha_point") not in {"oldest", "dev"}:
                 errors += [f"{workflow}: {error}" for error in check_ha_environment(envelope, version=stable_version)]
             elif envelope.get("ha_point") == "dev":

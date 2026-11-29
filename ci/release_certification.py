@@ -72,15 +72,16 @@ SCHEDULED_CERTIFICATION_WORKFLOWS = {
     *SPECIALIST_CERTIFICATION_WORKFLOWS,
 }
 UPGRADE_EPOCHS = ("latest", "6.8.3", "6.8.2", "6.7.0", "6.5.0", "6.3.1", "6.2.0")
-SUPPORTED_SDK_LANES = ("2.21.0", "2.45.0", "3.10.0", "3.26.0")
+SUPPORTED_SDK_LANES = ("2.21.0", "2.45.0", "3.10.0", "3.26.0", "3.60.0")
 # Historical SDKs intentionally run against compatible historical HA snapshots.
 SUPPORTED_SDK_HA_VERSIONS = {
     "2.21.0": "2026.7.0",
     "2.45.0": "2026.8.0",
     "3.10.0": "2026.10.0",
-    "3.26.0": "stable",
+    "3.26.0": "2026.11.3",
+    "3.60.0": "8f8659bb9b8809725b2659718ffdbe836d4a808d",
 }
-ADVISORY_SDK_LANE = "latest-3x-early-warning"
+ADVISORY_SDK_LANE = "ha-dev-sdk-early-warning"
 HEAVY_CAMPAIGNS = (
     "runtime",
     "lifecycle",
@@ -190,9 +191,16 @@ def matrix_envelope_errors(
     ):
         errors.append(f"Missing successful {kind} evidence for {lane}")
     if kind == "sdk":
-        actual = item.get("environment", {}).get("packages", {}).get("openai")
+        environment = item.get("environment", {})
+        actual = environment.get("packages", {}).get("openai")
         if actual != lane:
             errors.append(f"SDK lane {lane} actually exercised {actual}")
+        intended_ha = SUPPORTED_SDK_HA_VERSIONS.get(lane)
+        if (
+            valid_sha(intended_ha)
+            and environment.get("homeassistant_source_commit") != intended_ha
+        ):
+            errors.append(f"SDK lane {lane} did not exercise HA Core {intended_ha}")
     elif (
         not valid_sha(item.get("upgrade_source_sha"))
         or not item.get("source_version")
@@ -691,7 +699,7 @@ def certify(actions: GitHubActions, source_sha: str) -> dict[str, str]:
                                     lane,
                                 )
                             )
-                        # The latest-3x lane is deliberately advisory beyond the
+                        # The HA dev SDK lane is deliberately advisory beyond the
                         # reviewed supported ceiling; it cannot replace a supported lane.
                     if errors:
                         raise RuntimeError("; ".join(errors))
