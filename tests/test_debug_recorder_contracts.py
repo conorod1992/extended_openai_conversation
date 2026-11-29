@@ -280,16 +280,15 @@ def test_jsonable_bounds_and_redacts_arbitrary_sdk_values(monkeypatch) -> None:
     assert serialized["binary"] == "<binary payload: 3 bytes>"
     assert serialized["when"].startswith("2026-01-02")
     assert serialized["data"]["authorization"] == "<redacted credential>"
-    assert serialized["model"]["api_key"] == "<redacted credential>"
-    assert serialized["as_dict"]["value"].startswith("as-d\n<truncated 3")
-    assert serialized["to_dict"]["value"].startswith("to-d\n<truncated 3")
+    for adapter in ("model", "as_dict", "to_dict"):
+        assert serialized[adapter] == "<unsupported debug value>"
     assert serialized["vars"] == {"value": "vars"}
     assert sorted(serialized["items"][1]) == [2, 3]
 
 
 def test_jsonable_adapter_failures_fall_through_without_breaking_capture() -> None:
-    assert debug._jsonable(_AdapterFallback()) == {"value": "to-dict-after-errors"}
-    assert debug._jsonable(_ReprOnly()) == "<fallback>"
+    assert debug._jsonable(_AdapterFallback()) == "<unsupported debug value>"
+    assert debug._jsonable(_ReprOnly()) == "<unsupported debug value>"
 
     nested: object = "leaf"
     for _ in range(22):
@@ -799,9 +798,9 @@ def _residual_trace() -> debug.DebugTrace:
 
 
 def test_jsonable_adapter_failures_and_non_mapping_event_inputs() -> None:
-    """Broken optional adapters fall through safely and event probes reject scalars."""
-    assert debug._jsonable(_ToDictFailure()) == "<to-dict-fallback>"
-    assert debug._jsonable(_FlakyVars()) == "<vars-fallback>"
+    """Opaque debug objects and malformed events remain safe to inspect."""
+    assert debug._jsonable(_ToDictFailure()) == "<unsupported debug value>"
+    assert debug._jsonable(_FlakyVars())["value"] == "present"
 
     assert debug._event_has_text("not-an-event") is False
     assert debug._event_has_action(42) is False

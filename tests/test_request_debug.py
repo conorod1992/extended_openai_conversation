@@ -231,8 +231,8 @@ def test_debug_serialization_does_not_deepcopy_template(hass) -> None:
         started_offset_ms=0,
         request={},
         metrics={},
-        response_events=[result],
     )
+    request.add_event(result)
     assert request.as_dict()["response_events"] == [expected]
 
 
@@ -463,7 +463,8 @@ def test_large_completed_reply_keeps_diagnostics_when_capture_is_truncated(
     request.add_event(payload, completed=True)
     request.finish(successful=True)
 
-    assert request.response_events_truncated and request.response_events == []
+    assert request.response_events_truncated
+    assert request.terminal_event["at_ms"] == 125
     assert request.first_event_ms == request.first_text_ms == request.first_action_ms == 125
     assert request.usage["total_tokens"] == 38
     assert request.successful is (surface == "chat.completions")
@@ -523,7 +524,7 @@ def test_debug_capture_budgets_and_original_hashes(monkeypatch):
             incoming_conversation_id=None,
         )
         request = trace.start_provider_request("responses", (), {
-            "input": ["x" * 10_000 + suffix], "api_key": credential,
+            "api_key": credential, "input": ["x" * 10_000 + suffix],
         })
         manager.finish(trace, successful=True)
         return request
@@ -587,7 +588,7 @@ def test_missing_tool_digests_and_captured_breakdown_are_marked_partial(monkeypa
     monkeypatch.setattr(
         debug,
         "_original_payload_metrics",
-        lambda value: (None, None) if value is tools else original_metrics(value),
+        lambda value, **kwargs: (None, None) if value is tools else original_metrics(value, **kwargs),
     )
     payload = {
         "tools": tools,

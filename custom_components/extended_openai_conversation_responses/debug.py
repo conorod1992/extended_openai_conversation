@@ -8,7 +8,7 @@ for an agent. Captures are kept in memory and disappear on Home Assistant restar
 from __future__ import annotations
 
 from asyncio import CancelledError
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -19,12 +19,15 @@ from inspect import isawaitable
 from itertools import chain, islice
 import json
 import math
+from sys import getsizeof
 import time
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
 from openai import BaseModel as OpenAIModel, OpenAIError
 
+from homeassistant.const import CONF_API_KEY
+from homeassistant.helpers.intent import IntentResponse
 from homeassistant.helpers.template import Template
 from homeassistant.util import dt as dt_util
 
@@ -38,6 +41,11 @@ from .request_diagnostics import (
     record_provider_metrics,
     summary_diagnostics,
     trace_diagnostics,
+)
+from .secret_redaction import (
+    DEBUG_REDACTED_CREDENTIAL,
+    is_debug_credential_key,
+    redact_debug_text,
 )
 from .strict_json import replace_surrogates
 
@@ -54,8 +62,20 @@ DEBUG_MAX_REQUEST_BYTES = 2_000_000
 DEBUG_MAX_RUN_BYTES = 12_000_000
 DEBUG_MAX_RETAINED_BYTES = 32_000_000
 DEBUG_MAX_PROVIDER_REQUESTS = 128
-_MAX_METRIC_CHARACTERS = 32_000_000
+DEBUG_MAX_ACTIVE_RUNS = 8
+DEBUG_MAX_ACTIVE_PER_ASSISTANT = 4
+DEBUG_MAX_TOTAL_RETAINED_BYTES = 64_000_000
+DEBUG_MAX_TOTAL_RETAINED_RUNS = 200
+_MAX_RUN_ANALYSIS = 12_000_000
+_MAX_PAYLOAD_ANALYSIS = 4_000_000
+_MAX_METRIC_CHARACTERS = 2_000_000
+_MAX_SETTINGS_BYTES = 24_000
+_MAX_TERMINAL_BYTES = 24_000
+_MAX_CONTEXT_BYTES = 8_000
+_MAX_EVENT_SIGNAL_SCANS = 256
 _DEBUG_MANAGERS = f"{DOMAIN}.request_debug_managers"
+_DEBUG_POOL = f"{DOMAIN}.request_debug_pool"
+_UNAVAILABLE = object()
 
 _ACTIVE_DEBUG_TRACE: ContextVar[DebugTrace | None] = ContextVar(
     "extended_openai_request_debug_trace", default=None
@@ -74,13 +94,35 @@ def debug_capture(target: DebugTrace | DebugProviderRequest | None) -> Iterator[
             target.capture_incomplete = True
 
 
-_SENSITIVE_KEYS = {
-    "api_key",
-    "authorization",
-    "proxy_authorization",
-    "x_api_key",
-    "x-api-key",
-}
+_PROVIDER_SETTINGS = (
+    "model",
+    "stream",
+    "stream_options",
+    "temperature",
+    "top_p",
+    "max_tokens",
+    "max_completion_tokens",
+    "max_output_tokens",
+    "max_tool_calls",
+    "parallel_tool_calls",
+    "tool_choice",
+    "reasoning",
+    "verbosity",
+    "text",
+    "response_format",
+    "service_tier",
+    "store",
+    "truncation",
+    "prompt_cache_retention",
+    "stop",
+    "dimensions",
+    "encoding_format",
+    "frequency_penalty",
+    "presence_penalty",
+    "seed",
+    "n",
+    "include",
+)
 
 
 def _iso_now() -> str:
@@ -92,6 +134,10 @@ class _CaptureBudget:
     remaining: int
     truncated: bool = False
     redacted: bool = False
+    credentials: tuple[str, ...] = ()
+    string_limit: int | None = None
+    omit_embedding_vectors: bool = False
+    omitted: int = 0
 
     def take(self, amount: int) -> bool:
         if amount > self.remaining:
@@ -109,10 +155,16 @@ def _capture_placeholder(budget: _CaptureBudget | None, text: str) -> str:
 
 
 def _jsonable(
-    value: Any, *, _depth: int = 0, budget: _CaptureBudget | None = None
+    value: Any,
+    *,
+    _depth: int = 0,
+    budget: _CaptureBudget | None = None,
+    _parent: str = "",
 ) -> Any:
     """Convert arbitrary SDK/HA values into bounded JSON-safe debug data."""
-    if budget is not None and not budget.take(128):
+    if budget is None:
+        budget = _CaptureBudget(DEBUG_MAX_RUN_BYTES)
+    if not budget.take(128):
         return "<debug capture budget exhausted>"
 
     if _depth > 20:
@@ -120,8 +172,8 @@ def _jsonable(
             budget, "<maximum debug serialization depth reached>"
         )
 
-    def child(item: Any) -> Any:
-        return _jsonable(item, _depth=_depth + 1, budget=budget)
+    def child(item: Any, parent: str = "") -> Any:
+        return _jsonable(item, _depth=_depth + 1, budget=budget, _parent=parent)
 
     if value is None or isinstance(value, bool):
         return value
@@ -134,19 +186,29 @@ def _jsonable(
             return value
         return _capture_placeholder(budget, "<non-finite number>")
     if isinstance(value, str):
-        limit = DEBUG_MAX_STRING_CHARACTERS
-        if budget is not None:
-            limit = min(limit, budget.remaining // 4)
-            budget.take(min(len(value), limit) * 4)
-        if len(value) <= limit:
-            normalized = replace_surrogates(value)
-            if budget is not None and normalized != value:
-                budget.truncated = True
+        capacity = budget.remaining // 4
+        limit = min(budget.string_limit or DEBUG_MAX_STRING_CHARACTERS, capacity)
+        # Look past the retained prefix for credentials straddling the cutoff.
+        # Keep the sample and the work charged independently of what redaction removes.
+        sample = value[: min(capacity, limit + 512)]
+        budget.take(len(sample) * 4)
+        if len(sample) < len(value):
+            limit = min(limit, max(0, len(sample) - 512))
+        sanitized = redact_debug_text(
+            sample, budget.credentials, partial=len(sample) < len(value)
+        )
+        budget.redacted |= sanitized != sample
+        if sanitized == DEBUG_REDACTED_CREDENTIAL:
+            budget.truncated |= len(sample) < len(value)
+            return sanitized
+        prefix = sanitized[:limit]
+        normalized = prefix if prefix.isascii() else replace_surrogates(prefix)
+        budget.truncated |= normalized != prefix
+        if len(value) == len(sample) and len(sanitized) <= limit:
             return normalized
         return _capture_placeholder(
             budget,
-            replace_surrogates(value[:limit])
-            + f"\n<truncated {len(value) - limit} characters>",
+            normalized + f"\n<truncated {max(0, len(value) - limit)} characters>",
         )
     if isinstance(value, bytes):
         return _capture_placeholder(budget, f"<binary payload: {len(value)} bytes>")
@@ -154,6 +216,8 @@ def _jsonable(
         return value.isoformat()
     if isinstance(value, Template):
         return child(value.template)
+    if isinstance(value, IntentResponse):
+        return child(value.as_dict())
     sdk_model = isinstance(value, OpenAIModel)
     if isinstance(value, Mapping) or sdk_model:
         items = (
@@ -163,137 +227,122 @@ def _jsonable(
         )
         result: dict[str, Any] = {}
         for raw_key, item in items:
-            key_length = len(raw_key) if isinstance(raw_key, str) else 0
-            if budget is not None and not budget.take(128 + key_length * 4):
+            if not isinstance(raw_key, str):
+                budget.truncated = True
+                if not budget.take(128):
+                    break
+                continue
+            if not budget.take(128 + len(raw_key) * 4):
                 result["__debug_truncated__"] = True
                 break
             if sdk_model and item is None:
                 continue
-            key = (
-                "<integer outside JSON capture range>"
-                if isinstance(raw_key, int) and raw_key.bit_length() > 64
-                else replace_surrogates(str(raw_key))
-            )
-            if budget is not None and (key != raw_key or key in result):
-                budget.truncated = True
-            if budget is not None and not budget.take(
-                max(0, len(key) - key_length) * 4
+            sanitized = redact_debug_text(raw_key, budget.credentials)
+            budget.redacted |= sanitized != raw_key
+            key = sanitized if sanitized.isascii() else replace_surrogates(sanitized)
+            budget.truncated |= key != sanitized or key in result
+            if sanitized == DEBUG_REDACTED_CREDENTIAL or (
+                _parent
+                not in {"properties", "$defs", "definitions", "patternProperties"}
+                and is_debug_credential_key(
+                    raw_key,
+                    http=_parent
+                    in {"headers", "extra_headers", "extra_query", "cookies"},
+                )
+                # A schema can declare a property named "password" or
+                # "authorization" in dependentRequired and properties.
+                and _parent != "dependentRequired"
             ):
-                result["__debug_truncated__"] = True
-                break
-            if key.casefold().replace("-", "_") in _SENSITIVE_KEYS:
-                result[key] = "<redacted credential>"
-                if budget is not None:
-                    budget.redacted = True
+                result[key] = DEBUG_REDACTED_CREDENTIAL
+                budget.redacted = True
+            elif budget.omit_embedding_vectors and raw_key == "embedding":
+                result[key] = {
+                    "omitted": "embedding_vector",
+                    "dimensions": len(item)
+                    if isinstance(item, (list, tuple))
+                    else None,
+                }
+                budget.omitted += 1
             else:
-                result[key] = child(item)
+                result[key] = child(item, raw_key.casefold())
         return result
     if isinstance(value, (list, tuple, set, frozenset, deque)):
         result_list: list[Any] = []
         for item in value:
-            if budget is not None and budget.remaining < 128:
+            if budget.remaining < 128:
                 budget.truncated = True
                 result_list.append("<debug capture budget exhausted>")
                 break
-            result_list.append(child(item))
+            result_list.append(child(item, _parent))
         return result_list
     if is_dataclass(value) and not isinstance(value, type):
         return child({item.name: getattr(value, item.name) for item in fields(value)})
-    if hasattr(value, "model_dump"):
-        try:
-            return child(value.model_dump(exclude_none=True))
-        except Exception:
-            if budget is not None:
-                budget.truncated = True
-    if hasattr(value, "as_dict"):
-        try:
-            return child(value.as_dict())
-        except Exception:
-            if budget is not None:
-                budget.truncated = True
-    if hasattr(value, "to_dict"):
-        try:
-            return child(value.to_dict())
-        except Exception:
-            if budget is not None:
-                budget.truncated = True
-    if hasattr(value, "__dict__"):
-        try:
-            return child(vars(value))
-        except Exception:
-            if budget is not None:
-                budget.truncated = True
-    if budget is not None:
-        budget.truncated = True
-    representation = repr(value)
-    return child(representation)
-
-
-def _original_payload_metrics(value: Any) -> tuple[int | None, str | None]:
-    """Hash credential-redacted JSON incrementally, including large strings."""
-    digest = hashlib.sha256()
-    size = 0
-    structure = _CaptureBudget(400_000)
-
-    def write(text: str) -> bool:
-        nonlocal size
-        size += len(text)
-        if size > _MAX_METRIC_CHARACTERS:
-            return False
-        digest.update(text.encode("utf-8"))
-        return True
-
-    def visit(item: Any, depth: int) -> bool:
-        if depth > 20 or not structure.take(1):
-            return False
-        if isinstance(item, str):
-            return (
-                write('"')
-                and all(
-                    write(
-                        json.dumps(item[offset : offset + 16_384], ensure_ascii=False)[
-                            1:-1
-                        ]
-                    )
-                    for offset in range(0, len(item), 16_384)
-                )
-                and write('"')
-            )
-        if isinstance(item, Mapping):
-            if len(item) > structure.remaining or not write("{"):
-                return False
-            for index, key in enumerate(sorted(item)):
-                if not isinstance(key, str):
-                    return False
-                child = (
-                    "<redacted credential>"
-                    if key.casefold().replace("-", "_") in _SENSITIVE_KEYS
-                    else item[key]
-                )
-                if (index and not write(",")) or not (
-                    visit(key, depth + 1) and write(":") and visit(child, depth + 1)
-                ):
-                    return False
-            return write("}")
-        if isinstance(item, (list, tuple)):
-            if len(item) > structure.remaining or not write("["):
-                return False
-            return all(
-                (not index or write(",")) and visit(child, depth + 1)
-                for index, child in enumerate(item)
-            ) and write("]")
-        if item is None or isinstance(item, (bool, int, float)):
-            return write(json.dumps(item, ensure_ascii=False, allow_nan=False))
-        budget = _CaptureBudget(DEBUG_MAX_REQUEST_BYTES)
-        normalized = _jsonable(item, budget=budget)
-        return not budget.truncated and visit(normalized, depth + 1)
-
     try:
-        if visit(value, 0):
-            return size, digest.hexdigest()
-    except Exception, CancelledError:
-        pass
-    return None, None
+        attributes = vars(value)
+    except TypeError, AttributeError:
+        attributes = None
+    if attributes:
+        return child(attributes, _parent)
+    return _capture_placeholder(budget, "<unsupported debug value>")
+
+
+def _original_payload_metrics(
+    value: Any,
+    *,
+    budget: _CaptureBudget | None = None,
+    snapshot: Any = _UNAVAILABLE,
+    encoded: str | None = None,
+) -> tuple[int | None, str | None]:
+    """Hash complete sanitized JSON only when it fits the analysis allowance."""
+    if budget is None:
+        budget = _CaptureBudget(
+            _MAX_PAYLOAD_ANALYSIS, string_limit=_MAX_PAYLOAD_ANALYSIS
+        )
+    if budget.remaining < 128 or _MAX_METRIC_CHARACTERS < 1:
+        return None, None
+    if encoded is None:
+        if snapshot is _UNAVAILABLE:
+            snapshot = _jsonable(value, budget=budget)
+            if budget.truncated:
+                return None, None
+        encoded = json.dumps(
+            snapshot,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+    if snapshot is not _UNAVAILABLE and not budget.take(max(len(encoded) * 4, 128)):
+        return None, None
+    if len(encoded) > _MAX_METRIC_CHARACTERS:
+        return None, None
+    return len(encoded), hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _retained_bytes(trace: DebugTrace) -> int:
+    """Measure the bounded, retained Python object graph once at settlement."""
+    seen: set[int] = set()
+    pending: list[Any] = [trace]
+    total = 0
+    while pending:
+        item = pending.pop()
+        identity = id(item)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        total += getsizeof(item)
+        if isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
+        elif isinstance(item, (DebugTrace, DebugProviderRequest)):
+            pending.extend(
+                getattr(item, definition.name)
+                for definition in fields(item)
+                if not definition.name.startswith("_")
+            )
+    return total
 
 
 def _event_value(value: Any, name: str) -> Any:
@@ -441,12 +490,18 @@ class DebugProviderRequest:
     response_events: list[Any] = field(default_factory=list)
     response_events_truncated: bool = False
     response_events_redacted: bool = False
+    response_events_omitted: int = 0
+    embedding_vectors_omitted: int = 0
+    terminal_event: dict[str, Any] | None = None
     purpose: str | None = None
     capture_incomplete: bool = False
     _started_monotonic: float = field(default=0.0, repr=False)
     _event_bytes: int = field(default=0, repr=False)
     _event_characters: int = field(default=0, repr=False)
     _event_capture_stopped: bool = field(default=False, repr=False)
+    _event_signal_scans: int = field(default=0, repr=False)
+    _terminal_signal_scanned: bool = field(default=False, repr=False)
+    _invalidated: bool = field(default=False, repr=False)
     _budget: _CaptureBudget | None = field(default=None, repr=False)
     _usage_measurements: RequestTokenMeasurements | None = field(
         default=None, repr=False
@@ -456,7 +511,7 @@ class DebugProviderRequest:
 
     def add_event(self, event: Any, *, completed: bool = False) -> None:
         """Retain provider events up to a hard per-request byte ceiling."""
-        if self._finalized_by_owner:
+        if self._finalized_by_owner or self._invalidated:
             return
         if not self._usage_authoritative:
             with debug_capture(self):
@@ -494,12 +549,36 @@ class DebugProviderRequest:
             else None
         )
         if terminal is not None:
-            text, action = _completed_output_signals(terminal)
+            text = action = False
+            if not self._terminal_signal_scanned:
+                self._terminal_signal_scanned = True
+                if self.first_text_ms is None or self.first_action_ms is None:
+                    text, action = _completed_output_signals(terminal)
             if text and self.first_text_ms is None:
                 self.first_text_ms = now_ms
             if action and self.first_action_ms is None:
                 self.first_action_ms = now_ms
-        else:
+        if terminal is not None or kind in ("response.failed", "error"):
+            status = _event_value(terminal, "status")
+            self.terminal_event = {
+                "type": kind
+                if kind
+                in (
+                    "response.completed",
+                    "response.incomplete",
+                    "response.failed",
+                    "error",
+                )
+                else "completed_response",
+                "status": status
+                if status in ("completed", "incomplete", "failed")
+                else None,
+                "at_ms": now_ms,
+            }
+        elif self._event_signal_scans < _MAX_EVENT_SIGNAL_SCANS and (
+            self.first_text_ms is None or self.first_action_ms is None
+        ):
+            self._event_signal_scans += 1
             if self.first_text_ms is None and _event_has_text(event):
                 self.first_text_ms = now_ms
             if self.first_action_ms is None and _event_has_action(event):
@@ -527,15 +606,16 @@ class DebugProviderRequest:
         limit = DEBUG_MAX_EVENT_CAPTURE_BYTES
         if budget is not None:
             limit = min(budget.remaining, limit)
-        event_budget = _CaptureBudget(limit)
+        event_budget = _CaptureBudget(
+            limit,
+            credentials=budget.credentials if budget is not None else (),
+            omit_embedding_vectors=self.api_surface == "embeddings",
+        )
         try:
             serialized = _jsonable(event, budget=event_budget)
         finally:
             if budget is not None:
                 budget.take(limit - event_budget.remaining)
-        if budget is not None and event_budget.remaining < 128:
-            self._stop_event_capture()
-            return
         try:
             event_json = json.dumps(
                 serialized, ensure_ascii=False, sort_keys=True, separators=(",", ":")
@@ -552,10 +632,12 @@ class DebugProviderRequest:
         self._event_characters += len(event_json)
         self.response_events_truncated |= event_budget.truncated
         self.response_events_redacted |= event_budget.redacted
+        self.embedding_vectors_omitted += event_budget.omitted
 
     def _stop_event_capture(self) -> None:
         self._event_capture_stopped = True
         self.response_events_truncated = True
+        self.response_events_omitted += 1
 
     @property
     def is_capture_incomplete(self) -> bool:
@@ -564,10 +646,14 @@ class DebugProviderRequest:
             or self.response_events_truncated
             or bool(self.metrics.get("request_capture_truncated"))
             or bool(self.metrics.get("payload_metrics_partial"))
+            or bool(self.metrics.get("effective_settings_truncated"))
+            or bool(self.metrics.get("available_tools_truncated"))
         )
 
     def set_accounted_usage(self, usage: RequestUsage) -> None:
         """Publish the request owner's settled usage, including trailing recovery."""
+        if self._invalidated:
+            return
         self._usage_authoritative = True
         self._usage_measurements = None
         snapshot = _debug_usage(usage)
@@ -581,7 +667,7 @@ class DebugProviderRequest:
         error: BaseException | None = None,
         authoritative: bool = False,
     ) -> None:
-        if self._finalized_by_owner and not authoritative:
+        if self._invalidated or (self._finalized_by_owner and not authoritative):
             return
         if authoritative:
             self._finalized_by_owner = True
@@ -601,7 +687,7 @@ class DebugProviderRequest:
 
     def as_dict(self) -> dict[str, Any]:
         data = {
-            item.name: _jsonable(getattr(self, item.name))
+            item.name: getattr(self, item.name)
             for item in fields(self)
             if not item.name.startswith("_")
         }
@@ -637,15 +723,48 @@ class DebugTrace:
     capture_fields: dict[str, dict[str, bool]] = field(default_factory=dict)
     provider_requests_omitted: int = 0
     _closed: bool = field(default=False, repr=False)
+    _invalidated: bool = field(default=False, repr=False)
+    _retained_size: int = field(default=0, repr=False)
     _started_monotonic: float = field(default=0.0, repr=False)
     _budget: _CaptureBudget = field(
         default_factory=lambda: _CaptureBudget(DEBUG_MAX_RUN_BYTES), repr=False
     )
+    _analysis: _CaptureBudget = field(
+        default_factory=lambda: _CaptureBudget(_MAX_RUN_ANALYSIS), repr=False
+    )
+
+    def payload_metrics(
+        self, value: Any, *, snapshot: Any = _UNAVAILABLE, encoded: str | None = None
+    ) -> tuple[int | None, str | None]:
+        limit = min(self._analysis.remaining, _MAX_PAYLOAD_ANALYSIS)
+        if limit < 128:
+            return None, None
+        budget = _CaptureBudget(
+            limit,
+            credentials=self._budget.credentials,
+            string_limit=_MAX_PAYLOAD_ANALYSIS,
+        )
+        try:
+            return _original_payload_metrics(
+                value, budget=budget, snapshot=snapshot, encoded=encoded
+            )
+        finally:
+            self._analysis.take(limit - budget.remaining)
 
     def capture_value(self, name: str, value: Any) -> Any:
         """Charge an individual field to the run budget and record its capture state."""
-        limit = self._budget.remaining
-        budget = _CaptureBudget(limit)
+        if self._invalidated:
+            return None
+        fixed_limit = {
+            "user_input": _MAX_CONTEXT_BYTES,
+            "incoming_conversation_id": 2_048,
+            "continuity.admitted_conversation_id": 2_048,
+            "continuity": _MAX_CONTEXT_BYTES,
+            "continuity.scope": _MAX_CONTEXT_BYTES,
+            "result": _MAX_TERMINAL_BYTES,
+        }.get(name)
+        limit = fixed_limit if fixed_limit is not None else self._budget.remaining
+        budget = _CaptureBudget(limit, credentials=self._budget.credentials)
         state = {"captured": False, "truncated": True, "redacted": False}
         self.capture_fields[name] = state
         try:
@@ -657,7 +776,8 @@ class DebugTrace:
             )
             return captured
         finally:
-            self._budget.take(limit - budget.remaining)
+            if fixed_limit is None:
+                self._budget.take(limit - budget.remaining)
             self.capture_incomplete |= state["truncated"]
 
     def start_provider_request(
@@ -668,6 +788,8 @@ class DebugTrace:
         *,
         purpose: str | None = None,
     ) -> DebugProviderRequest | None:
+        if self._invalidated:
+            return None
         if len(self.provider_requests) >= DEBUG_MAX_PROVIDER_REQUESTS:
             note = "Additional provider calls were omitted from capture."
             if note not in self.notes:
@@ -676,25 +798,49 @@ class DebugTrace:
             self.capture_incomplete = True
             return None
         capture_limit = min(DEBUG_MAX_REQUEST_BYTES, self._budget.remaining)
-        capture_budget = _CaptureBudget(capture_limit)
+        capture_budget = _CaptureBudget(
+            capture_limit, credentials=self._budget.credentials
+        )
         request_data = {"args": args, "kwargs": kwargs}
-        request_payload = _jsonable(request_data, budget=capture_budget)
+        try:
+            request_payload = _jsonable(request_data, budget=capture_budget)
+        finally:
+            self._budget.take(capture_limit - capture_budget.remaining)
         if not isinstance(request_payload, dict):
             request_payload = {"__debug_truncated__": True}
-        self._budget.take(capture_limit - capture_budget.remaining)
         input_value = kwargs.get("input", kwargs.get("messages"))
         tools = kwargs.get("tools")
-        request_chars, request_hash = _original_payload_metrics(request_data)
-        input_chars, input_hash = _original_payload_metrics(input_value)
-        tool_chars, tool_hash = _original_payload_metrics(tools)
-        captured_chars = len(
-            json.dumps(
-                request_payload,
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-            )
+        encoded = json.dumps(
+            request_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         )
+        safe_kwargs = request_payload.get("kwargs")
+        if capture_budget.truncated or not isinstance(safe_kwargs, dict):
+            safe_kwargs = None
+        if capture_limit >= 128:
+            request_chars, request_hash = self.payload_metrics(
+                request_data,
+                snapshot=request_payload if safe_kwargs is not None else _UNAVAILABLE,
+                encoded=encoded if safe_kwargs is not None else None,
+            )
+            input_chars, input_hash = self.payload_metrics(
+                input_value,
+                snapshot=(
+                    safe_kwargs.get("input", safe_kwargs.get("messages"))
+                    if safe_kwargs is not None
+                    else _UNAVAILABLE
+                ),
+            )
+            tool_chars, tool_hash = self.payload_metrics(
+                tools,
+                snapshot=safe_kwargs.get("tools")
+                if safe_kwargs is not None
+                else _UNAVAILABLE,
+            )
+        else:
+            request_chars = request_hash = input_chars = input_hash = tool_chars = (
+                tool_hash
+            ) = None
+        captured_chars = len(encoded)
         metrics = {
             "request_characters": request_chars,
             "request_sha256": request_hash,
@@ -712,6 +858,46 @@ class DebugTrace:
             "tool_characters": tool_chars,
             "tools_sha256": tool_hash,
         }
+        settings = {}
+        settings_truncated = False
+        settings_redacted = False
+        for key in _PROVIDER_SETTINGS:
+            if key not in kwargs:
+                continue
+            settings_budget = _CaptureBudget(
+                _MAX_SETTINGS_BYTES // len(_PROVIDER_SETTINGS),
+                credentials=self._budget.credentials,
+            )
+            settings[key] = _jsonable(kwargs[key], budget=settings_budget)
+            settings_truncated |= settings_budget.truncated
+            settings_redacted |= settings_budget.redacted
+        tool_availability = _CaptureBudget(
+            _MAX_SETTINGS_BYTES, credentials=self._budget.credentials
+        )
+        tool_names = _jsonable(
+            [
+                (
+                    tool.get("function")
+                    if isinstance(tool.get("function"), dict)
+                    else tool
+                ).get("name", tool.get("type"))
+                for tool in islice(tools, 128)
+                if isinstance(tool, dict)
+            ]
+            if isinstance(tools, list)
+            else [],
+            budget=tool_availability,
+        )
+        metrics.update(
+            effective_settings=settings,
+            effective_settings_truncated=settings_truncated,
+            effective_settings_redacted=settings_redacted,
+            available_tools=tool_names,
+            available_tools_truncated=(
+                tool_availability.truncated or metrics["tool_count"] > len(tool_names)
+            ),
+            available_tools_redacted=tool_availability.redacted,
+        )
         provider_request = DebugProviderRequest(
             request_id=uuid4().hex,
             api_surface=api_surface,
@@ -747,19 +933,19 @@ class DebugTrace:
                 "duration_ms": self.duration_ms,
                 "successful": self.successful,
                 "error_type": self.error_type,
-                "error": _jsonable(self.error),
+                "error": self.error,
                 "usage_run_id": self.usage_run_id,
-                "user_input": _jsonable(self.user_input),
+                "user_input": self.user_input,
                 "incoming_conversation_id": self.incoming_conversation_id,
-                "continuity": _jsonable(self.continuity),
-                "phases_ms": _jsonable(self.phases_ms),
+                "continuity": self.continuity,
+                "phases_ms": self.phases_ms,
                 "system_prompt": self.system_prompt,
-                "prompt_metrics": _jsonable(self.prompt_metrics),
-                "memory": _jsonable(self.memory),
+                "prompt_metrics": self.prompt_metrics,
+                "memory": self.memory,
                 "provider_requests": [
                     item.as_dict() for item in self.provider_requests
                 ],
-                "result": _jsonable(self.result),
+                "result": self.result,
                 "notes": list(self.notes),
                 "capture_incomplete": self.is_capture_incomplete,
                 "capture_fields": self.capture_fields.copy(),
@@ -813,13 +999,42 @@ class DebugTrace:
         return summary_diagnostics(self, data)
 
 
+class _DebugPool:
+    """Shared admission and oldest-first retention across configured assistants."""
+
+    def __init__(self) -> None:
+        self.active: dict[str, DebugTrace] = {}
+        self.retained: dict[str, tuple[DebugManager, DebugTrace]] = {}
+        self.retained_bytes = 0
+        self.evictions: Counter[str] = Counter()
+        self.omissions: Counter[str] = Counter()
+
+    def discard(self, trace: DebugTrace, reason: str) -> None:
+        item = self.retained.pop(trace.debug_id, None)
+        if item is not None:
+            manager, _ = item
+            manager._runs.remove(trace)
+            manager._retained_bytes -= trace._retained_size
+            self.retained_bytes -= trace._retained_size
+            self.evictions[reason] += 1
+
+
 class DebugManager:
     """Per-agent in-memory, bounded debug state."""
 
-    def __init__(self) -> None:
+    def __init__(self, pool: _DebugPool | None = None) -> None:
         self.enabled = False
         self.limit = DEBUG_DEFAULT_LIMIT
-        self._runs: deque[DebugTrace] = deque(maxlen=self.limit)
+        self._runs: deque[DebugTrace] = deque()
+        self._pool = pool if pool is not None else _DebugPool()
+        self._active: dict[str, DebugTrace] = {}
+        self._retained_bytes = 0
+        self._omissions: Counter[str] = Counter()
+
+    def _omit(self, reason: str, count: int = 1) -> None:
+        if count:
+            self._omissions[reason] += count
+            self._pool.omissions[reason] += count
 
     def configure(
         self, *, enabled: bool | None = None, limit: int | None = None
@@ -832,7 +1047,8 @@ class DebugManager:
                 )
             if limit != self.limit:
                 self.limit = limit
-                self._runs = deque(list(self._runs)[-limit:], maxlen=limit)
+                while len(self._runs) > self.limit:
+                    self._pool.discard(self._runs[0], "assistant_count")
         if enabled is not None:
             self.enabled = enabled
 
@@ -843,20 +1059,35 @@ class DebugManager:
         subentry_id: str,
         user_input: Any,
         incoming_conversation_id: str | None,
-    ) -> DebugTrace:
-        budget = _CaptureBudget(DEBUG_MAX_RUN_BYTES)
+        credential: str | None = None,
+    ) -> DebugTrace | None:
+        if len(self._active) >= DEBUG_MAX_ACTIVE_PER_ASSISTANT:
+            self._omit("assistant_active_limit")
+            return None
+        if len(self._pool.active) >= DEBUG_MAX_ACTIVE_RUNS:
+            self._omit("integration_active_limit")
+            return None
+        budget = _CaptureBudget(
+            DEBUG_MAX_RUN_BYTES,
+            credentials=(credential[:256],) if credential else (),
+        )
         trace = DebugTrace(
             debug_id=uuid4().hex,
             entry_id=entry_id,
             subentry_id=subentry_id,
             started_at=_iso_now(),
             user_input={},
-            incoming_conversation_id=incoming_conversation_id,
+            incoming_conversation_id=None,
             _started_monotonic=time.monotonic(),
             _budget=budget,
         )
         with debug_capture(trace):
             trace.user_input = trace.capture_value("user_input", user_input)
+        with debug_capture(trace):
+            trace.incoming_conversation_id = trace.capture_value(
+                "incoming_conversation_id", incoming_conversation_id
+            )
+        self._active[trace.debug_id] = self._pool.active[trace.debug_id] = trace
         return trace
 
     def finish(
@@ -867,6 +1098,10 @@ class DebugManager:
         result: Any = None,
         error: BaseException | None = None,
     ) -> None:
+        if self._active.pop(trace.debug_id, None) is None:
+            return
+        self._pool.active.pop(trace.debug_id, None)
+        trace._closed = True
         trace.successful = successful
         with debug_capture(trace):
             trace.completed_at = _iso_now()
@@ -880,17 +1115,64 @@ class DebugManager:
         if result is not None:
             with debug_capture(trace):
                 trace.result = trace.capture_value("result", result)
-        self._runs.append(trace)
-        while (
-            self._runs
-            and sum(DEBUG_MAX_RUN_BYTES - item._budget.remaining for item in self._runs)
-            > DEBUG_MAX_RETAINED_BYTES
+        trace._budget.credentials = ()
+        for request in trace.provider_requests:
+            request._invalidated = True
+            request._budget = None
+            request._usage_measurements = None
+        self._omit("incomplete_runs", int(trace.is_capture_incomplete))
+        self._omit("provider_requests", trace.provider_requests_omitted)
+        self._omit(
+            "provider_events",
+            sum(r.response_events_omitted for r in trace.provider_requests),
+        )
+        self._omit(
+            "embedding_vectors",
+            sum(r.embedding_vectors_omitted for r in trace.provider_requests),
+        )
+        trace._retained_size = _retained_bytes(trace)
+        if trace._retained_size > min(
+            DEBUG_MAX_RETAINED_BYTES, DEBUG_MAX_TOTAL_RETAINED_BYTES
         ):
-            self._runs.popleft()
+            self._omit("run_too_large_to_retain")
+            return
+        self._runs.append(trace)
+        self._retained_bytes += trace._retained_size
+        self._pool.retained[trace.debug_id] = (self, trace)
+        self._pool.retained_bytes += trace._retained_size
+        while len(self._runs) > self.limit:
+            self._pool.discard(self._runs[0], "assistant_count")
+        while self._retained_bytes > DEBUG_MAX_RETAINED_BYTES:
+            self._pool.discard(self._runs[0], "assistant_bytes")
+        while len(self._pool.retained) > DEBUG_MAX_TOTAL_RETAINED_RUNS:
+            _, oldest = next(iter(self._pool.retained.values()))
+            self._pool.discard(oldest, "integration_count")
+        while self._pool.retained_bytes > DEBUG_MAX_TOTAL_RETAINED_BYTES:
+            _, oldest = next(iter(self._pool.retained.values()))
+            self._pool.discard(oldest, "integration_bytes")
 
     def clear(self) -> int:
         count = len(self._runs)
-        self._runs.clear()
+        while self._runs:
+            self._pool.discard(self._runs[0], "cleared")
+        for trace in self._active.values():
+            self._pool.active.pop(trace.debug_id, None)
+            trace._invalidated = trace._closed = True
+            trace._budget.credentials = ()
+            trace.user_input = {}
+            trace.continuity.clear()
+            trace.memory.clear()
+            trace.system_prompt = trace.result = None
+            for request in trace.provider_requests:
+                request._invalidated = True
+                request._budget = None
+                request._usage_measurements = None
+                request.request.clear()
+                request.metrics.clear()
+                request.response_events.clear()
+            trace.provider_requests.clear()
+        self._omit("active_runs_cleared", len(self._active))
+        self._active.clear()
         return count
 
     def summaries(self) -> list[dict[str, Any]]:
@@ -907,6 +1189,29 @@ class DebugManager:
             "count": len(self._runs),
             "allowed_limits": list(DEBUG_ALLOWED_LIMITS),
             "volatile": True,
+            "resources": {
+                "active_runs": len(self._active),
+                "active_run_limit": DEBUG_MAX_ACTIVE_PER_ASSISTANT,
+                "retained_bytes": self._retained_bytes,
+                "retained_byte_limit": DEBUG_MAX_RETAINED_BYTES,
+                "omissions": dict(self._omissions),
+                "integration_active_runs": len(self._pool.active),
+                "integration_active_run_limit": DEBUG_MAX_ACTIVE_RUNS,
+                "integration_retained_runs": len(self._pool.retained),
+                "integration_retained_run_limit": DEBUG_MAX_TOTAL_RETAINED_RUNS,
+                "integration_retained_bytes": self._pool.retained_bytes,
+                "integration_retained_byte_limit": DEBUG_MAX_TOTAL_RETAINED_BYTES,
+                "integration_active_payload_budget_used": sum(
+                    DEBUG_MAX_RUN_BYTES - trace._budget.remaining
+                    for trace in self._pool.active.values()
+                ),
+                "integration_active_analysis_budget_used": sum(
+                    _MAX_RUN_ANALYSIS - trace._analysis.remaining
+                    for trace in self._pool.active.values()
+                ),
+                "integration_evictions": dict(self._pool.evictions),
+                "integration_omissions": dict(self._pool.omissions),
+            },
         }
 
 
@@ -914,7 +1219,10 @@ def get_debug_manager(hass: Any, entry_id: str, subentry_id: str) -> DebugManage
     managers = hass.data.setdefault(_DEBUG_MANAGERS, {})
     key = (entry_id, subentry_id)
     if key not in managers:
-        managers[key] = DebugManager()
+        pool = hass.data.get(_DEBUG_POOL)
+        if pool is None:
+            pool = hass.data[_DEBUG_POOL] = _DebugPool()
+        managers[key] = DebugManager(pool)
     return cast(DebugManager, managers[key])
 
 
@@ -1225,17 +1533,23 @@ def request_debug_trace(
             if hass is not None and entry is not None and subentry is not None:
                 manager = get_debug_manager(hass, entry.entry_id, subentry.subentry_id)
                 if manager.enabled:
+                    entry_data = getattr(entry, "data", None)
+                    credential = (
+                        entry_data.get(CONF_API_KEY)
+                        if isinstance(entry_data, Mapping)
+                        else None
+                    )
                     trace = manager.begin(
                         entry_id=entry.entry_id,
                         subentry_id=subentry.subentry_id,
                         user_input=user_input,
-                        incoming_conversation_id=conversation_id,
+                        incoming_conversation_id=(
+                            conversation_id
+                            if conversation_id is not None
+                            else getattr(user_input, "conversation_id", None)
+                        ),
+                        credential=credential if isinstance(credential, str) else None,
                     )
-                    if conversation_id is None:
-                        with debug_capture(trace):
-                            trace.incoming_conversation_id = getattr(
-                                user_input, "conversation_id", None
-                            )
         if trace is None or manager is None:
             yield None
             return
@@ -1256,6 +1570,10 @@ def request_debug_trace(
                         result=result if error is None else None,
                         error=error,
                     )
+                # A recorder failure can occur before the manager releases the slot.
+                manager._active.pop(trace.debug_id, None)
+                manager._pool.active.pop(trace.debug_id, None)
+                trace._budget.credentials = ()
 
 
 def record_memory_retrieval(kind: str, started: float, records: list[Any]) -> None:
@@ -1286,7 +1604,7 @@ def model_path_timing(entity: Any) -> Iterator[None]:
     try:
         yield
     finally:
-        if trace is not None and started is not None:
+        if trace is not None and started is not None and not trace._invalidated:
             with debug_capture(trace):
                 trace.phases_ms["model_path_total"] = int(
                     (time.monotonic() - started) * 1000
@@ -1306,14 +1624,16 @@ def record_system_prompt(agent: Any, prompt: str, started: float) -> None:
                 (time.monotonic() - started) * 1000
             )
             trace.system_prompt = trace.capture_value("system_prompt", prompt)
-            digest = hashlib.sha256()
-            for offset in range(0, len(prompt), 16_384):
-                digest.update(
-                    prompt[offset : offset + 16_384].encode("utf-8", "surrogatepass")
-                )
+            budget = min(len(prompt) * 4 + 128, _MAX_PAYLOAD_ANALYSIS)
+            digest = None
+            if budget >= len(prompt) * 4 + 128 and trace._analysis.take(budget):
+                sanitized = redact_debug_text(prompt, trace._budget.credentials)
+                digest = hashlib.sha256(
+                    replace_surrogates(sanitized).encode()
+                ).hexdigest()
             trace.prompt_metrics = {
                 "characters": len(prompt),
-                "sha256": digest.hexdigest(),
+                "sha256": digest,
             }
 
 
@@ -1333,18 +1653,21 @@ def record_continuity_resolution(
             trace.phases_ms["continuity_resolution"] = int(
                 (time.monotonic() - started) * 1000
             )
-            trace.continuity = {
-                "mode": mode,
-                "incoming_conversation_id": incoming_conversation_id,
-                "resolved_conversation_id": result.conversation_id,
-                "key": result.key,
-                "resumed": result.resumed,
-                "restored_history_items": len(result.history),
-                "timeout_minutes": timeout_minutes,
-                "namespace": namespace,
-                "device_id": device_id,
-                "scope": _jsonable(scope, budget=getattr(trace, "_budget", None)),
-            }
+            trace.continuity = trace.capture_value(
+                "continuity",
+                {
+                    "mode": mode,
+                    "incoming_conversation_id": incoming_conversation_id,
+                    "resolved_conversation_id": result.conversation_id,
+                    "key": result.key,
+                    "resumed": result.resumed,
+                    "restored_history_items": len(result.history),
+                    "timeout_minutes": timeout_minutes,
+                    "namespace": namespace,
+                    "device_id": device_id,
+                },
+            )
+            trace.continuity["scope"] = trace.capture_value("continuity.scope", scope)
 
 
 def record_continuity_admission(
@@ -1354,9 +1677,12 @@ def record_continuity_admission(
     trace = current_debug_trace()
     if trace is not None:
         with debug_capture(trace):
+            admitted_id = trace.capture_value(
+                "continuity.admitted_conversation_id", conversation_id
+            )
             trace.continuity.update(
-                admitted_conversation_id=conversation_id,
-                resolved_conversation_id=conversation_id,
+                admitted_conversation_id=admitted_id,
+                resolved_conversation_id=admitted_id,
                 resumed=resumed,
                 restored_history_items=restored_history_items,
             )

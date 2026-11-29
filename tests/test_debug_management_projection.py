@@ -186,8 +186,8 @@ def test_capture_budget_exhaustion_and_payload_metric_failure_are_independent(
     page = debug_trace_page(manager, trace.debug_id)
     [provider] = page["provider_requests"]
     assert page["capture_fields"]["result"] == {
-        "captured": False,
-        "truncated": True,
+        "captured": True,
+        "truncated": False,
         "redacted": False,
     }
     assert provider["response_events_meta"]["captured"] is False
