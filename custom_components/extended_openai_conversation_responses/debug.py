@@ -35,10 +35,13 @@ from homeassistant.helpers.template import Template
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
+from .debug_stream_redaction import StreamCredentialRedactor
 from .exceptions import TokenLengthExceededError
 from .provider_errors import provider_error_metadata, responses_incomplete_reason
 from .provider_output_budget import MAX_OUTPUT_ITEMS, MAX_OUTPUT_NODES
 from .request_diagnostics import (
+    _MODEL_API_SURFACES,
+    ModelCacheMeasurements,
     first_text_latency,
     provider_diagnostics,
     record_provider_metrics,
@@ -83,6 +86,43 @@ _UNAVAILABLE = object()
 _HTTP_CREDENTIAL_FIELDS = frozenset(
     {"headers", "extra_headers", "extra_query", "cookies"}
 )
+# Only provider settings designate schemas. Prompts, arguments and event data
+# can use the same property names without entering these paths.
+_REQUEST_SCHEMA_ROOTS = frozenset(
+    ("kwargs", *wrapper, *path)
+    for wrapper in ((), ("extra_body",))
+    for path in (
+        ("tools", "[]", "parameters"),
+        ("tools", "[]", "function", "parameters"),
+        ("text", "format", "schema"),
+        ("response_format", "json_schema", "schema"),
+    )
+)
+_REQUEST_SCHEMA_PREFIXES = frozenset(
+    path[:length] for path in _REQUEST_SCHEMA_ROOTS for length in range(len(path))
+)
+_SCHEMA_MAPS = {
+    "properties",
+    "patternProperties",
+    "$defs",
+    "definitions",
+    "dependentSchemas",
+}
+_SCHEMA_CHILDREN = {
+    "additionalProperties",
+    "unevaluatedProperties",
+    "propertyNames",
+    "contains",
+    "additionalItems",
+    "unevaluatedItems",
+    "not",
+    "if",
+    "then",
+    "else",
+    "contentSchema",
+}
+_SCHEMA_ARRAYS = {"allOf", "anyOf", "oneOf", "items", "prefixItems"}
+_SCHEMA_LITERALS = {"default", "const", "enum", "example", "examples"}
 _PROVIDER_CORRELATION = re.compile(
     r"(?:req[_-]|resp_|chatcmpl[-_]|request[_-])[\w-]{6,100}", re.ASCII
 )
@@ -185,6 +225,8 @@ def _jsonable(
     _depth: int = 0,
     budget: _CaptureBudget | None = None,
     _parent: str = "",
+    _schema_path: tuple[str, ...] | None = None,
+    _schema: str = "",
 ) -> Any:
     """Convert arbitrary SDK/HA values into bounded JSON-safe debug data."""
     if budget is None:
@@ -197,8 +239,23 @@ def _jsonable(
             budget, "<maximum debug serialization depth reached>"
         )
 
-    def child(item: Any, parent: str = "") -> Any:
-        return _jsonable(item, _depth=_depth + 1, budget=budget, _parent=parent)
+    if _schema_path in _REQUEST_SCHEMA_ROOTS:
+        _schema = "definition"
+    active_schema_path = (
+        _schema_path if _schema_path in _REQUEST_SCHEMA_PREFIXES else None
+    )
+
+    def child(item: Any, parent: str = "", *, step: str = "", schema: str = "") -> Any:
+        return _jsonable(
+            item,
+            _depth=_depth + 1,
+            budget=budget,
+            _parent=parent,
+            _schema_path=(*active_schema_path, step)
+            if active_schema_path is not None and step
+            else None,
+            _schema=schema,
+        )
 
     if value is None or isinstance(value, bool):
         return value
@@ -270,16 +327,38 @@ def _jsonable(
             budget.redacted |= sanitized != raw_key
             key = sanitized if sanitized.isascii() else replace_surrogates(sanitized)
             budget.truncated |= key != sanitized or key in result
-            if sanitized == DEBUG_REDACTED_CREDENTIAL or (
-                _parent
-                not in {"properties", "$defs", "definitions", "patternProperties"}
-                and is_debug_credential_key(
-                    raw_key,
-                    http=_parent in _HTTP_CREDENTIAL_FIELDS,
+            child_schema = ""
+            schema_name = False
+            if _schema == "named_definitions" and isinstance(item, (Mapping, bool)):
+                child_schema = "definition"
+                schema_name = True
+            elif _schema == "dependencies" and isinstance(item, (tuple, list)):
+                schema_name = True
+            elif _schema == "definition":
+                if raw_key in _SCHEMA_MAPS:
+                    child_schema = "named_definitions"
+                elif raw_key == "dependentRequired":
+                    child_schema = "dependencies"
+                elif raw_key in _SCHEMA_CHILDREN or (
+                    raw_key == "items" and isinstance(item, Mapping)
+                ):
+                    child_schema = "definition"
+                elif raw_key in _SCHEMA_ARRAYS:
+                    child_schema = "definitions_array"
+            if (
+                sanitized == DEBUG_REDACTED_CREDENTIAL
+                or (
+                    not schema_name
+                    and is_debug_credential_key(
+                        raw_key,
+                        http=_parent in _HTTP_CREDENTIAL_FIELDS,
+                    )
                 )
-                # A schema can declare a property named "password" or
-                # "authorization" in dependentRequired and properties.
-                and _parent != "dependentRequired"
+                or (
+                    _schema == "definition"
+                    and raw_key in _SCHEMA_LITERALS
+                    and is_debug_credential_key(_parent)
+                )
             ):
                 result[key] = DEBUG_REDACTED_CREDENTIAL
                 budget.redacted = True
@@ -292,7 +371,12 @@ def _jsonable(
                 }
                 budget.omitted += 1
             else:
-                result[key] = child(item, raw_key.casefold())
+                result[key] = child(
+                    item,
+                    raw_key.casefold(),
+                    step=raw_key if raw_key != "[]" else "",
+                    schema=child_schema,
+                )
         return result
     if isinstance(value, (list, tuple, set, frozenset, deque)):
         if (
@@ -311,7 +395,14 @@ def _jsonable(
                 budget.truncated = True
                 result_list.append("<debug capture budget exhausted>")
                 break
-            result_list.append(child(item, _parent))
+            result_list.append(
+                child(
+                    item,
+                    _parent,
+                    step="[]",
+                    schema="definition" if _schema == "definitions_array" else "",
+                )
+            )
         return result_list
     if is_dataclass(value) and not isinstance(value, type):
         return child({item.name: getattr(value, item.name) for item in fields(value)})
@@ -330,6 +421,7 @@ def _original_payload_metrics(
     budget: _CaptureBudget | None = None,
     snapshot: Any = _UNAVAILABLE,
     encoded: str | None = None,
+    schema_path: tuple[str, ...] | None = None,
 ) -> tuple[int | None, str | None]:
     """Hash complete sanitized JSON only when it fits the analysis allowance."""
     if budget is None:
@@ -340,7 +432,7 @@ def _original_payload_metrics(
         return None, None
     if encoded is None:
         if snapshot is _UNAVAILABLE:
-            snapshot = _jsonable(value, budget=budget)
+            snapshot = _jsonable(value, budget=budget, _schema_path=schema_path)
             if budget.truncated:
                 return None, None
         encoded = json.dumps(
@@ -459,7 +551,11 @@ def _extract_usage(
         target = RequestTokenMeasurements()
     _capture_provider_usage(target, usage)
     snapshot = _debug_usage(target.reported)
-    return snapshot if target.reported_headlines or any(snapshot.values()) else None
+    return (
+        snapshot
+        if target.reported_headlines or target.reported_cache or any(snapshot.values())
+        else None
+    )
 
 
 def _event_sequence(value: Any, limit: int = MAX_OUTPUT_ITEMS) -> Iterator[Any]:
@@ -570,6 +666,7 @@ class DebugProviderRequest:
     response_validated_ms: int | None = None
     first_event_ms: int | None = None
     first_text_ms: int | None = None
+    first_text_estimate_ms: int | None = None
     first_action_ms: int | None = None
     duration_ms: int | None = None
     successful: bool | None = None
@@ -577,6 +674,7 @@ class DebugProviderRequest:
     error: dict[str, Any] = field(default_factory=dict)
     usage: dict[str, int] = field(default_factory=dict)
     usage_headlines: int = 0
+    usage_cache_reported: bool = False
     provider_correlation: dict[str, str] = field(default_factory=dict)
     response_events: list[Any] = field(default_factory=list)
     response_events_truncated: bool = False
@@ -591,6 +689,7 @@ class DebugProviderRequest:
     _event_characters: int = field(default=0, repr=False)
     _event_capture_stopped: bool = field(default=False, repr=False)
     _event_signal_scans: int = field(default=0, repr=False)
+    _text_scan_limited: bool = field(default=False, repr=False)
     _terminal_signal_scanned: bool = field(default=False, repr=False)
     _invalidated: bool = field(default=False, repr=False)
     _budget: _CaptureBudget | None = field(default=None, repr=False)
@@ -599,6 +698,7 @@ class DebugProviderRequest:
     )
     _usage_authoritative: bool = field(default=False, repr=False)
     _finalized_by_owner: bool = field(default=False, repr=False)
+    _stream_redaction: StreamCredentialRedactor | None = field(default=None, repr=False)
 
     def add_event(self, event: Any, *, completed: bool = False) -> None:
         """Retain provider events up to a hard per-request byte ceiling."""
@@ -617,6 +717,7 @@ class DebugProviderRequest:
                 ):
                     self.usage = usage
                     self.usage_headlines = self._usage_measurements.reported_headlines
+                    self.usage_cache_reported = self._usage_measurements.reported_cache
         with debug_capture(self):
             self._record_event_signals(event, completed=completed)
         with debug_capture(self):
@@ -647,7 +748,10 @@ class DebugProviderRequest:
                 if self.first_text_ms is None or self.first_action_ms is None:
                     text, action = _completed_output_signals(terminal)
             if text and self.first_text_ms is None:
-                self.first_text_ms = now_ms
+                if self._text_scan_limited:
+                    self.first_text_estimate_ms = now_ms
+                else:
+                    self.first_text_ms = now_ms
             if action and self.first_action_ms is None:
                 self.first_action_ms = now_ms
         if self.terminal_event is None and (
@@ -688,6 +792,10 @@ class DebugProviderRequest:
                 self.first_text_ms = now_ms
             if self.first_action_ms is None and _event_has_action(event):
                 self.first_action_ms = now_ms
+        elif terminal is None and self.first_text_ms is None:
+            self._text_scan_limited |= (
+                self._event_signal_scans >= _MAX_EVENT_SIGNAL_SCANS
+            )
         if (
             self.api_surface == "responses"
             and (
@@ -732,6 +840,16 @@ class DebugProviderRequest:
         if self._event_bytes + event_size > DEBUG_MAX_EVENT_BYTES:
             self._stop_event_capture()
             return
+        redactor = self._stream_redaction
+        if redactor is not None:
+            try:
+                redacted, removed_chars, removed_bytes = redactor.redact(serialized)
+            except Exception, CancelledError:
+                self._stop_event_capture()
+                raise
+            self._event_bytes -= removed_bytes
+            self._event_characters -= removed_chars
+            self.response_events_redacted |= redacted
         self.response_events.append(serialized)
         self._event_bytes += event_size
         self._event_characters += len(event_json)
@@ -741,6 +859,7 @@ class DebugProviderRequest:
 
     def _stop_event_capture(self) -> None:
         self._event_capture_stopped = True
+        self._stream_redaction = None
         self.response_events_truncated = True
         self.response_events_omitted += 1
 
@@ -756,7 +875,10 @@ class DebugProviderRequest:
         )
 
     def set_accounted_usage(
-        self, usage: RequestUsage, headlines: int | None = None
+        self,
+        usage: RequestUsage,
+        headlines: int | None = None,
+        cache_reported: bool | None = None,
     ) -> None:
         """Publish the request owner's settled usage, including trailing recovery."""
         if self._invalidated:
@@ -766,8 +888,18 @@ class DebugProviderRequest:
         snapshot = _debug_usage(usage)
         if headlines is not None:
             self.usage_headlines = headlines
-        if self.usage or headlines or any(snapshot.values()):
+        if cache_reported is not None:
+            self.usage_cache_reported = cache_reported
+        if self.usage or headlines or cache_reported or any(snapshot.values()):
             self.usage = snapshot
+
+    @property
+    def first_text_status(self) -> str:
+        if self.first_text_ms is not None:
+            return "observed"
+        if self.first_text_estimate_ms is not None:
+            return "terminal_estimate"
+        return "scan_limited" if self._text_scan_limited else "unavailable"
 
     @property
     def usage_status(self) -> str:
@@ -786,6 +918,7 @@ class DebugProviderRequest:
             return
         if authoritative:
             self._finalized_by_owner = True
+            self._stream_redaction = None
             self.response_validated_ms = int(
                 (time.monotonic() - self._started_monotonic) * 1000
             )
@@ -817,6 +950,7 @@ class DebugProviderRequest:
         }
         data["capture_incomplete"] = self.is_capture_incomplete
         data["usage_status"] = self.usage_status
+        data["first_text_status"] = self.first_text_status
         return provider_diagnostics(self, data)
 
 
@@ -866,6 +1000,9 @@ class DebugTrace:
     _analysis: _CaptureBudget = field(
         default_factory=lambda: _CaptureBudget(_MAX_RUN_ANALYSIS), repr=False
     )
+    _omitted_model_cache: ModelCacheMeasurements = field(
+        default_factory=ModelCacheMeasurements, repr=False
+    )
 
     def elapsed_ms(self) -> int:
         return max(0, int((time.monotonic() - self._started_monotonic) * 1000))
@@ -888,7 +1025,12 @@ class DebugTrace:
         self.timeline.append(event)
 
     def settle_omitted_usage(
-        self, usage: dict[str, int], headlines: int, surface: str
+        self,
+        usage: dict[str, int],
+        headlines: int,
+        surface: str,
+        *,
+        cache_reported: bool = False,
     ) -> None:
         from .usage import add_usage_counts
 
@@ -899,9 +1041,16 @@ class DebugTrace:
             self.omitted_usage[key] = add_usage_counts(
                 self.omitted_usage.get(key, 0), value
             )
+        if surface in _MODEL_API_SURFACES:
+            self._omitted_model_cache.add(usage, headlines, cache_reported)
 
     def payload_metrics(
-        self, value: Any, *, snapshot: Any = _UNAVAILABLE, encoded: str | None = None
+        self,
+        value: Any,
+        *,
+        snapshot: Any = _UNAVAILABLE,
+        encoded: str | None = None,
+        schema_path: tuple[str, ...] | None = None,
     ) -> tuple[int | None, str | None]:
         limit = min(self._analysis.remaining, _MAX_PAYLOAD_ANALYSIS)
         if limit < 128:
@@ -913,7 +1062,11 @@ class DebugTrace:
         )
         try:
             return _original_payload_metrics(
-                value, budget=budget, snapshot=snapshot, encoded=encoded
+                value,
+                budget=budget,
+                snapshot=snapshot,
+                encoded=encoded,
+                schema_path=schema_path,
             )
         finally:
             self._analysis.take(limit - budget.remaining)
@@ -972,7 +1125,9 @@ class DebugTrace:
         )
         request_data = {"args": args, "kwargs": kwargs}
         try:
-            request_payload = _jsonable(request_data, budget=capture_budget)
+            request_payload = _jsonable(
+                request_data, budget=capture_budget, _schema_path=()
+            )
         finally:
             self._budget.take(capture_limit - capture_budget.remaining)
         if not isinstance(request_payload, dict):
@@ -988,6 +1143,7 @@ class DebugTrace:
         if capture_limit >= 128:
             request_chars, request_hash = self.payload_metrics(
                 request_data,
+                schema_path=(),
                 snapshot=request_payload if safe_kwargs is not None else _UNAVAILABLE,
                 encoded=encoded if safe_kwargs is not None else None,
             )
@@ -1001,6 +1157,7 @@ class DebugTrace:
             )
             tool_chars, tool_hash = self.payload_metrics(
                 tools,
+                schema_path=("kwargs", "tools"),
                 snapshot=safe_kwargs.get("tools")
                 if safe_kwargs is not None
                 else _UNAVAILABLE,
@@ -1043,7 +1200,9 @@ class DebugTrace:
                 _MAX_SETTINGS_BYTES // len(_PROVIDER_SETTINGS),
                 credentials=self._budget.credentials,
             )
-            settings[key] = _jsonable(value, budget=settings_budget)
+            settings[key] = _jsonable(
+                value, budget=settings_budget, _schema_path=("kwargs", key)
+            )
             settings_truncated |= settings_budget.truncated
             settings_redacted |= settings_budget.redacted
         tool_availability = _CaptureBudget(
@@ -1127,6 +1286,7 @@ class DebugTrace:
                 + self.provider_requests_omitted,
                 "timeline": self.timeline,
                 "timeline_omitted": self.timeline_omitted,
+                **first_text_latency(self.provider_requests),
                 "first_answer_ms": self.first_answer_ms,
                 "first_answer_source": self.first_answer_source,
                 **self.usage_summary(),
@@ -1220,7 +1380,7 @@ class DebugTrace:
             "provider_request_count": len(self.provider_requests)
             + self.provider_requests_omitted,
             "provider_requests_omitted": self.provider_requests_omitted,
-            "first_text_ms": first_text_latency(self.provider_requests),
+            **first_text_latency(self.provider_requests),
             "first_answer_ms": self.first_answer_ms,
             "first_answer_source": self.first_answer_source,
             "capture_incomplete": self.is_capture_incomplete,
@@ -1374,6 +1534,7 @@ class DebugManager:
             request._invalidated = True
             request._budget = None
             request._usage_measurements = None
+            request._stream_redaction = None
         self._omit("incomplete_runs", int(trace.is_capture_incomplete))
         self._omit("provider_requests", trace.provider_requests_omitted)
         self._omit(
@@ -1422,6 +1583,7 @@ class DebugManager:
                 request._invalidated = True
                 request._budget = None
                 request._usage_measurements = None
+                request._stream_redaction = None
                 request.request.clear()
                 request.metrics.clear()
                 request.response_events.clear()
@@ -1587,6 +1749,9 @@ class DebugProviderAttempt:
         headlines = (
             measurements.reported_headlines if measurements is not None else None
         )
+        cache_reported = (
+            measurements.reported_cache if measurements is not None else None
+        )
         request = self.request
         if request is None:
             trace = self._omitted_trace
@@ -1598,13 +1763,16 @@ class DebugProviderAttempt:
             ):
                 with debug_capture(trace):
                     trace.settle_omitted_usage(
-                        _debug_usage(usage), headlines or 0, self._surface
+                        _debug_usage(usage),
+                        headlines or 0,
+                        self._surface,
+                        cache_reported=bool(cache_reported),
                     )
             self._settled = True
             return
         if usage is not None:
             with debug_capture(request):
-                request.set_accounted_usage(usage, headlines)
+                request.set_accounted_usage(usage, headlines, cache_reported)
         with debug_capture(request):
             request.finish(successful=error is None, error=error, authoritative=True)
 
@@ -1808,6 +1976,15 @@ class _DebugEndpointProxy:
                     trace.record_phase("provider_response")
                 if getattr(type(result), "__aiter__", None) is not None:
                     request.stream_open_ms = request.response_received_ms
+                    if request._budget is not None and request._budget.credentials:
+                        with debug_capture(request):
+                            try:
+                                request._stream_redaction = StreamCredentialRedactor(
+                                    request._budget.credentials
+                                )
+                            except Exception, CancelledError:
+                                request._event_capture_stopped = True
+                                raise
                     return _DebugAsyncStream(
                         result, request, validated_by_caller=attempt is not None
                     )
@@ -1830,7 +2007,10 @@ class _DebugEndpointProxy:
                 usage = _extract_usage(result, measurements)
                 if usage is not None:
                     trace.settle_omitted_usage(
-                        usage, measurements.reported_headlines, self._api_surface
+                        usage,
+                        measurements.reported_headlines,
+                        self._api_surface,
+                        cache_reported=measurements.reported_cache,
                     )
         return result
 

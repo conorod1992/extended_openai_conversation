@@ -16,6 +16,8 @@ Because it is only a preview, it cannot include details that exist only during a
 
 An incomplete capture means the recorder could not retain some diagnostic data. The turn can still succeed. Token totals use the settled provider counts used by Usage, including provider calls whose detailed capture was omitted. The view distinguishes reported zero, partial usage and unavailable usage. A capture can show preparation time or an early failure before a Usage run ID exists.
 
+**Cached** shows cached input tokens reported for model calls, including calls whose detail was omitted. A dash means the provider did not supply a cache count. A partial value means some calls lacked a cache count or a comparable input total. The cache ratio uses only calls with both counts. Embedding calls are excluded from model cache statistics.
+
 ## What to check
 
 When diagnosing a request, look at:
@@ -26,9 +28,11 @@ When diagnosing a request, look at:
 - conversation and tool-call history relevant to the request
 - whether memory, Knowledge or archive retrieval added context
 - which decisions were made, including Request Rules, tool validation, recovery and speech preparation
-- whether tool handlers returned, and which effects the integration confirmed, rejected, scheduled or could not confirm
+- whether tool handlers returned, whether preparing their results failed or was cancelled, and which effects the integration confirmed, rejected, scheduled or could not confirm
 
 Refresh the page to see active captures, elapsed time and the current execution phase. **Reply ready** measures when the final speech text was prepared. Raw provider text can include early output that Assist does not use as the final answer. Provider timing fields distinguish diagnostic preparation, dispatch, response arrival or stream opening, consumption and validation.
+
+When the recorder reaches its event-scan limit before observing raw text, exact first-text latency is unavailable. If the terminal response contains text, the capture records the terminal arrival time as an estimate. The **Session handling** column reflects the admitted conversation and whether history was reused. A replacement Home Assistant conversation ID with no reused history is a new session.
 
 For token and request totals rather than request contents, use [Usage statistics](usage-statistics.md). For provider connectivity and general agent health checks, use **Usage & Maintenance → Diagnostics**.
 
@@ -39,6 +43,8 @@ Only administrators can enable or inspect captures. Capture is off by default an
 Captures are held in memory. Restarting Home Assistant clears them, turns capture off and resets the limit to 10. Turning capture off prevents new captures. **Clear captures** removes retained runs and stops recording active captures for the selected assistant. The underlying assistant requests continue. New requests can start captures when capture is still enabled. Integration-wide limits also cap concurrent and retained captures across assistants. The **Usage data retention** settings apply to content-free Usage records.
 
 Use **Browse run** or **Browse request** to read retained fields and provider events a page at a time. Use **Download retained capture** to save all retained data in a single JSON file with schema, integration, Home Assistant and SDK versions. Home Assistant streams the download from memory. **Copy visible page** copies the current preview or inspection page. Review files and copied material before sharing because prompts, arguments, results and retrieved context can contain private text.
+
+The recorder checks a bounded prefix of the configured connection credential and its standard URL-encoded variants. It also checks for credentials split within a supported Responses string delta or Chat Completions text or function delta stream. This check uses bounded histories and may mask extra fragments at the limit. Arbitrary encodings, unsupported event fields and fragments spread across unrelated output items or fields may escape detection. Review every capture before sharing.
 
 The run outcome describes the assistant request. The JSON reports capture loss, deliberate credential redaction, intentionally omitted embedding vectors, and unavailable measurements separately. **Presentation truncated** refers to the visible preview. The download includes the material that survived capture limits and redaction.
 

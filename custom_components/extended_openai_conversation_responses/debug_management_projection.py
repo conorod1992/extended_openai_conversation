@@ -229,6 +229,9 @@ def _provider_request(request: Any, page_budget: _ProjectionBudget) -> dict[str,
         "embedding_vectors_omitted": request.embedding_vectors_omitted,
         "first_event_ms": request.first_event_ms,
         "first_text_ms": request.first_text_ms,
+        "first_text_estimate_ms": request.first_text_estimate_ms,
+        "first_text_status": request.first_text_status,
+        "usage_cache_reported": request.usage_cache_reported,
         "first_action_ms": request.first_action_ms,
         "duration_ms": request.duration_ms,
         "successful": request.successful,
@@ -252,15 +255,8 @@ def _provider_request(request: Any, page_budget: _ProjectionBudget) -> dict[str,
 def _derived_diagnostics(trace: Any) -> dict[str, Any]:
     """Rank contributors against retained metadata before preview truncation."""
     data = trace.run_dict()
-    derived = data.get("payload_latency_diagnostics", {})
-    summary = trace.summary()
-    derived["provider_reported_model_cache_ratio"] = summary.get(
-        "provider_reported_model_cache_ratio"
-    )
-    if summary.get("diagnostics_error"):
-        derived.setdefault("diagnostics_error", summary["diagnostics_error"])
     return {
-        "payload_latency_diagnostics": derived,
+        "payload_latency_diagnostics": data.get("payload_latency_diagnostics", {}),
         "prompt_metrics": data.get("prompt_metrics", {}),
     }
 

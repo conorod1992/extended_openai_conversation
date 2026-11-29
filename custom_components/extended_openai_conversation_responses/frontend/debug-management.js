@@ -47,15 +47,17 @@ function ensureDebugPanel() {
 
 function sessionLabel(run) {
   const mode = run.continuity_mode;
+  const incoming = run.incoming_conversation_id;
+  const admitted = run.admitted_conversation_id;
   if (run.continuity_history_source === "home_assistant") return "Reused HA history";
-  if (run.continuity_history_source === "none" && run.admitted_conversation_id && run.incoming_conversation_id === run.admitted_conversation_id) return "No history reused";
+  if (run.continuity_history_source === "none" && admitted && incoming === admitted) return "No history reused";
   if (run.continuity_resumed === true) {
     if (mode === "device") return "Restored by device";
     if (mode === "user") return "Restored by user";
     return "Restored";
   }
   if (mode === "ha_default") {
-    return run.incoming_conversation_id ? "HA session" : "New HA session";
+    return incoming && (!admitted || incoming === admitted) ? "HA session" : "New HA session";
   }
   if (mode === "device") return "New device session";
   if (mode === "user") return "New user session";

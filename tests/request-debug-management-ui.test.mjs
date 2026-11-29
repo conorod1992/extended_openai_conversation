@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
+import {sessionLabel} from "../custom_components/extended_openai_conversation_responses/frontend/debug-management.js";
 
 const navigation = await readFile(
   new URL("../custom_components/extended_openai_conversation_responses/frontend/frontend-navigation.js", import.meta.url),
@@ -33,6 +34,11 @@ assert.doesNotMatch(integration, /prototype\._loadSection/);
 assert.match(integration, /return ensureDebugPanel\(\)/);
 assert.match(integration, /panel\._eocDebugLoadToken !== token/);
 assert.match(integration, /HA session/);
+const haSession = {continuity_mode: "ha_default"};
+assert.equal(sessionLabel({...haSession, continuity_history_source: "none", incoming_conversation_id: "old", admitted_conversation_id: "new"}), "New HA session");
+assert.equal(sessionLabel({...haSession, continuity_history_source: "none", incoming_conversation_id: "same", admitted_conversation_id: "same"}), "No history reused");
+assert.equal(sessionLabel({...haSession, continuity_history_source: "home_assistant", incoming_conversation_id: "old", admitted_conversation_id: "new"}), "Reused HA history");
+assert.equal(sessionLabel({...haSession, incoming_conversation_id: "legacy"}), "HA session");
 assert.match(debugPanel, /Prompt-cache hits can be shared across separate sessions and do not imply shared conversation history/);
 assert.match(integration, /panel\._data\?\.is_admin !== true/);
 assert.match(debugPanel, /provider_offset:/);

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import re
 from typing import Any
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
@@ -21,8 +23,9 @@ _CAMEL_CASE_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _KEY_SEPARATOR = re.compile(r"[^A-Za-z0-9]+")
 _LIKELY_SECRET = re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b")
 _DEBUG_HTTP_URL = re.compile(r"""https?://[^\s<>"'\x5c]+""", re.IGNORECASE)
-_DEBUG_AUTH_VALUE = re.compile(
-    r"\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_.~=-]{8,}", re.IGNORECASE
+_DEBUG_AUTH_VALUE = re.compile(r"\bBearer\s+[A-Za-z0-9+/_.~=-]{8,}", re.IGNORECASE)
+_DEBUG_BASIC_VALUE = re.compile(
+    r"\bBasic[ \t]+([A-Za-z0-9+/]{2,}={0,2})", re.IGNORECASE
 )
 _DEBUG_CREDENTIAL_ASSIGNMENT = re.compile(
     r"""(?i)\b(?:proxy[-_ ]?authorization|authorization|set-cookie|cookie|"""
@@ -294,6 +297,20 @@ def is_debug_credential_key(key: str, *, http: bool = False) -> bool:
     return _is_payload_secret_key(key, for_export=True)
 
 
+def _has_basic_credential(value: str) -> bool:
+    """Recognize the base64 user:password form of standalone Basic auth."""
+    for match in _DEBUG_BASIC_VALUE.finditer(value):
+        start, end = match.span(1)
+        token = value[start : min(end, start + 1368)]
+        try:
+            decoded = base64.b64decode(token + "=" * (-len(token) % 4), validate=True)
+        except binascii.Error:
+            continue
+        if b":" in decoded and all(byte >= 32 and byte != 127 for byte in decoded):
+            return True
+    return False
+
+
 def redact_debug_text(
     value: str, credentials: tuple[str, ...], *, partial: bool = False
 ) -> str:
@@ -308,11 +325,13 @@ def redact_debug_text(
         return DEBUG_REDACTED_CREDENTIAL
     lower = value.lower()
     if (
-        ("bearer" in lower or "basic" in lower) and _DEBUG_AUTH_VALUE.search(value)
-    ) or (
-        (":" in value or "=" in value)
-        and any(hint in lower for hint in _DEBUG_ASSIGNMENT_HINTS)
-        and _DEBUG_CREDENTIAL_ASSIGNMENT.search(value)
+        ("bearer" in lower and _DEBUG_AUTH_VALUE.search(value))
+        or (
+            (":" in value or "=" in value)
+            and any(hint in lower for hint in _DEBUG_ASSIGNMENT_HINTS)
+            and _DEBUG_CREDENTIAL_ASSIGNMENT.search(value)
+        )
+        or ("basic" in lower and _has_basic_credential(value))
     ):
         return DEBUG_REDACTED_CREDENTIAL
     if "http://" not in lower and "https://" not in lower:

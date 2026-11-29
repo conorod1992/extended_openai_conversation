@@ -35,7 +35,13 @@ test("Request debugging browses retained fields and downloads the full capture",
     panel._hass.callWS = async message => {
       if (!message.type.endsWith("/request_debug")) return original(message);
       if (message.action === "runs") {
-        return {enabled:true, count:1, limit:10, runs:[{debug_id:"capture", successful:true}]};
+        return {enabled:true, count:2, limit:10, runs:[
+          {debug_id:"capture", successful:true, continuity_mode:"ha_default", continuity_history_source:"none",
+            incoming_conversation_id:"old", admitted_conversation_id:"new", provider_reported_model_cached_input_tokens:0,
+            model_cache_status:"reported"},
+          {debug_id:"missing-cache", successful:true, provider_reported_model_cached_input_tokens:null,
+            model_cache_status:"unavailable"},
+        ]};
       }
       if (message.action === "get") return {trace:{debug_id:"capture", provider_requests:[{}]}};
       if (message.action === "inspect") {
@@ -50,7 +56,11 @@ test("Request debugging browses retained fields and downloads the full capture",
     };
   }, downloadPath);
   await debug.locator("#refresh").click();
-  await debug.getByRole("button", {name:"View", exact:true}).click();
+  const rows = debug.locator("tbody tr");
+  await expect(rows.first().getByRole("cell").nth(3)).toHaveText("0");
+  await expect(rows.nth(1).getByRole("cell").nth(3)).toHaveText("—");
+  const replaced = rows.filter({hasText:"New HA session"});
+  await replaced.getByRole("button", {name:"View", exact:true}).click();
   await debug.getByRole("button", {name:"Browse run"}).click();
   await debug.getByRole("button", {name:"Read full key"}).click();
   await expect(debug.locator("#debug-inspect")).toContainText("Complete payload key");

@@ -452,7 +452,7 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
       <td>${this._e(this._formatDate(run.completed_at || run.started_at))}</td>
       <td>${this._e(this._duration(run.duration_ms))}</td>
       <td>${runUsage(run, "input_tokens")}</td>
-      <td>${runUsage(run, "cached_input_tokens")}</td>
+      <td>${run.provider_reported_model_cached_input_tokens == null ? "—" : this._number(run.provider_reported_model_cached_input_tokens)}${run.model_cache_status === "partial" ? " (partial)" : ""}</td>
       <td>${this._number(run.provider_request_count)}</td>
       <td>${run.first_answer_ms == null ? "—" : this._e(this._duration(run.first_answer_ms))}</td>
       <td class="mono" title="${this._e(run.resolved_conversation_id || "")}">${this._e((run.resolved_conversation_id || "—").slice(0,22))}${(run.resolved_conversation_id || "").length > 22 ? "…" : ""}</td>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, replace
 from itertools import islice
 import time
 from typing import Any
@@ -77,6 +78,57 @@ def _model_requests(trace: Any) -> list[Any]:
     ]
 
 
+@dataclass(slots=True)
+class ModelCacheMeasurements:
+    """Fixed-size totals, with the ratio restricted to comparable requests."""
+
+    reported: int = 0
+    comparable: int = 0
+    cached: int = 0
+    comparable_cached: int = 0
+    comparable_input: int = 0
+
+    def add(self, usage: dict[str, int], headlines: int, cache_reported: bool) -> None:
+        from .usage import add_usage_counts
+
+        cached = usage.get("cached_input_tokens", 0)
+        if not cache_reported and not cached:
+            return
+        self.reported += 1
+        self.cached = add_usage_counts(self.cached, cached)
+        input_tokens = usage.get("input_tokens", 0)
+        if headlines & 1 or input_tokens:
+            self.comparable += 1
+            self.comparable_cached = add_usage_counts(self.comparable_cached, cached)
+            self.comparable_input = add_usage_counts(
+                self.comparable_input, input_tokens
+            )
+
+
+def _model_cache_metrics(trace: Any, requests: list[Any], count: int) -> dict[str, Any]:
+    totals = replace(trace._omitted_model_cache)
+    for request in requests:
+        totals.add(request.usage, request.usage_headlines, request.usage_cache_reported)
+    return {
+        "provider_reported_model_cached_input_tokens": totals.cached
+        if totals.reported
+        else None,
+        "provider_reported_model_cache_ratio": (
+            round(totals.comparable_cached / totals.comparable_input, 4)
+            if totals.comparable_input
+            else None
+        ),
+        "model_cache_status": (
+            "unavailable"
+            if not totals.reported
+            else "reported"
+            if totals.comparable == count
+            else "partial"
+        ),
+        "model_cache_comparable_requests": totals.comparable,
+    }
+
+
 def record_tool_execution(
     trace: Any,
     function_tool: Any,
@@ -88,6 +140,7 @@ def record_tool_execution(
     result_characters: int | None = None,
     execution: Any = None,
     reason: str | None = None,
+    handler_returned: bool | None = None,
 ) -> None:
     """Record a completed or interrupted tool attempt without affecting execution."""
     if trace is None or trace._invalidated:
@@ -113,6 +166,10 @@ def record_tool_execution(
             outcome = "skipped"
         elif reason == "recovery_requested":
             outcome = "recovery_requested"
+        elif reason == "result_preparation_cancelled":
+            outcome = "cancelled"
+        elif reason == "result_preparation_failed":
+            outcome = "failed"
         calls = trace.memory.setdefault(_INTERNAL_TOOL_CALLS, [])
         if len(calls) >= 256:
             trace.capture_incomplete = True
@@ -160,7 +217,9 @@ def record_tool_execution(
             {
                 **identity,
                 "duration_ms": duration_ms,
-                "handler_returned": successful,
+                "handler_returned": successful
+                if handler_returned is None
+                else handler_returned,
                 "outcome": outcome,
                 "reason": reason,
                 "effect_outcome": effect,
@@ -339,7 +398,9 @@ def _effective_prompt_sections(
 def provider_diagnostics(request: Any, data: dict[str, Any]) -> dict[str, Any]:
     try:
         metrics = dict(data.get("metrics", {}))
-        metrics["cache_usage"] = cache_usage_metrics(request.usage)
+        metrics["cache_usage"] = cache_usage_metrics(
+            request.usage, cache_reported=request.usage_cache_reported
+        )
         data["metrics"] = metrics
     except Exception:
         data["diagnostics_error"] = "provider_diagnostics_failed"
@@ -381,14 +442,16 @@ def trace_diagnostics(trace: Any, data: dict[str, Any]) -> dict[str, Any]:
             for key, value in input_kinds.items()
             if key not in prompt_kinds and isinstance(value, dict)
         }
+        model_count = sum(
+            trace.provider_counts.get(surface, 0) for surface in _MODEL_API_SURFACES
+        )
         data["payload_latency_diagnostics"] = {
             "approximation_notice": (
                 "Approximate token counts use characters / 4 and are not provider "
                 "billing tokens. Cache ratios use provider-reported token counts only."
             ),
-            "model_request_count": sum(
-                trace.provider_counts.get(surface, 0) for surface in _MODEL_API_SURFACES
-            ),
+            "model_request_count": model_count,
+            **_model_cache_metrics(trace, model_requests, model_count),
             "embedding_request_count": trace.provider_counts.get("embeddings", 0),
             "preparation": preparation,
             "function_tool_calls": tool_calls,
@@ -430,17 +493,8 @@ def summary_diagnostics(trace: Any, data: dict[str, Any]) -> dict[str, Any]:
             if first_model is not None
             else None
         )
-        model_input_tokens = sum(
-            int(request.usage.get("input_tokens", 0)) for request in model_requests
-        )
-        model_cached_tokens = sum(
-            int(request.usage.get("cached_input_tokens", 0))
-            for request in model_requests
-        )
-        data["provider_reported_model_cache_ratio"] = (
-            round(model_cached_tokens / model_input_tokens, 4)
-            if model_input_tokens
-            else None
+        data.update(
+            _model_cache_metrics(trace, model_requests, data["model_request_count"])
         )
         slowest = _slowest_phases(trace.phases_ms, limit=1)
         data["slowest_phase"] = slowest[0] if slowest else None
@@ -494,15 +548,24 @@ def record_tool_assembly(agent: Any, result: Any, started: float) -> None:
                 trace.memory[_INTERNAL_PREPARATION]["function_groups"] = runtime.stats()
 
 
-def first_text_latency(requests: Any) -> int | None:
-    """Select the first request-relative text sample, including a zero latency."""
-    return next(
+def first_text_latency(requests: Any) -> dict[str, Any]:
+    """Do not promote a later round when an earlier round had unscanned events."""
+    request = next(
         (
-            request.first_text_ms
+            request
             for request in requests
-            if request.first_text_ms is not None
-            and getattr(request, "api_surface", "responses") in _MODEL_API_SURFACES
-            and getattr(request, "purpose", None) in (None, "conversation")
+            if request.api_surface in _MODEL_API_SURFACES
+            and request.purpose in (None, "conversation")
+            and request.first_text_status != "unavailable"
         ),
         None,
     )
+    return {
+        "first_text_ms": request.first_text_ms if request is not None else None,
+        "first_text_estimate_ms": request.first_text_estimate_ms
+        if request is not None
+        else None,
+        "first_text_status": request.first_text_status
+        if request is not None
+        else "unavailable",
+    }

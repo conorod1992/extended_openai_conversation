@@ -66,6 +66,7 @@ class RequestTokenMeasurements:
     context_estimate: int | None = None
     web_search_used: bool = False
     reported_headlines: int = 0
+    reported_cache: bool = False
 
     def record_web_search(self) -> None:
         """Record a completed hosted tool before Home Assistant materializes it."""
@@ -123,8 +124,9 @@ def _has_reported_details(raw: Any) -> bool:
 
 
 def _merge_provider_usage(
-    previous: RequestUsage, raw: Any, normalized: RequestUsage
+    target: RequestTokenMeasurements, raw: Any, normalized: RequestUsage
 ) -> RequestUsage:
+    previous = target.reported
     """Update supplied cumulative fields without adding repeated snapshots."""
     merged = replace(previous, details=dict(previous.details))
     components_updated: set[str] = set()
@@ -165,6 +167,8 @@ def _merge_provider_usage(
         details = _usage_value(raw, aliases[0]) or _usage_value(raw, aliases[1])
         if is_usage_count(_usage_value(details, key)):
             setattr(merged, field, getattr(normalized, field))
+            if prefix == "input":
+                target.reported_cache = True
         for name, value in provider_usage_detail_counts(details, supplied_only=True):
             detail_key = f"{prefix}_{name}"
             if value:
@@ -200,7 +204,7 @@ def _capture_provider_usage(
                 target.reported_headlines |= mask
     normalized = extract_usage(raw_usage)
     if _has_token_count(normalized) or _has_reported_details(raw_usage):
-        target.reported = _merge_provider_usage(target.reported, raw_usage, normalized)
+        target.reported = _merge_provider_usage(target, raw_usage, normalized)
         if target.reported.input_tokens > 0:
             target.context_estimate = None
     return normalized

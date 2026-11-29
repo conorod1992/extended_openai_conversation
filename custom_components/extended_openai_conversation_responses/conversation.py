@@ -2842,6 +2842,8 @@ class ExtendedOpenAIAgentEntity(
         trace = current_debug_trace()
         started = time.monotonic()
         successful = False
+        handler_returned = False
+        debug_reason = None
         content: Any = None
         result_characters = None
         execution = None
@@ -2867,7 +2869,8 @@ class ExtendedOpenAIAgentEntity(
                 content = await self._async_dispatch_function_tool(
                     function_tool, tool_input, llm_context, exposed_entities
                 )
-            original_result = content
+                original_result = content
+                handler_returned = True
             from .model_tool_results import (
                 local_results_requested,
                 project_tool_result_with_size,
@@ -2879,6 +2882,14 @@ class ExtendedOpenAIAgentEntity(
                 )
             successful = True
             return cast(conversation.ToolResultContent, content)
+        except BaseException as err:
+            if handler_returned:
+                debug_reason = (
+                    "result_preparation_cancelled"
+                    if isinstance(err, asyncio.CancelledError)
+                    else "result_preparation_failed"
+                )
+            raise
         finally:
             if trace is not None:
                 with debug_capture(trace):
@@ -2891,6 +2902,8 @@ class ExtendedOpenAIAgentEntity(
                         original_result,
                         result_characters=result_characters,
                         execution=execution,
+                        handler_returned=handler_returned,
+                        reason=debug_reason,
                     )
 
     def _assert_no_aba_configuration(self) -> None:

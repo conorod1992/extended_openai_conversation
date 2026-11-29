@@ -188,9 +188,13 @@ def export_chunks(
     buffer = bytearray()
     for fragment in _export_fragments(trace, home_assistant_version, sdk_version):
         encoded = fragment.encode("ascii")
-        if len(buffer) + len(encoded) > _CHUNK_BYTES:
-            yield bytes(buffer)
-            buffer.clear()
-        buffer.extend(encoded)
+        offset = 0
+        while offset < len(encoded):
+            end = offset + _CHUNK_BYTES - len(buffer)
+            buffer.extend(encoded[offset:end])
+            offset = end
+            if len(buffer) == _CHUNK_BYTES:
+                yield bytes(buffer)
+                buffer.clear()
     if buffer:
         yield bytes(buffer)

@@ -354,7 +354,7 @@ export const GUIDE_TOPICS = [
     body: [
       {type: "p", text: "Capture is off by default and available to admins. Local turns can show input and results with zero provider calls. Set Capture limit to 5, 10, 25 or 50 runs (default 10). Large captures can evict older ones. Restart clears captures and resets both controls. Usage retention is separate."},
       {type: "p", text: "Refresh to see active captures and their current phase. Clear captures removes retained runs and stops recording active runs for this assistant. The assistant requests continue."},
-      {type: "note", title: "Treat captured requests as private", text: "Browse retained fields or download the full retained capture. Copy controls copy one page at a time. Captures and downloads can include private data. Review before sharing."},
+      {type: "note", title: "Treat captured requests as private", text: "Browse retained fields or download the full retained capture. Copy controls copy one page at a time. Credential redaction has limits. Review captures and downloads before sharing."},
     ],
     action: {label: "Open request debugging", page: "usage-maintenance", section: "request-debug"},
     terms: "request debugging inspect provider request prompt context tools parameters troubleshooting what was sent diagnostics",

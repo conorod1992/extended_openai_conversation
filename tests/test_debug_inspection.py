@@ -87,6 +87,17 @@ def test_full_export_reconstructs_retained_capture_with_fixed_chunk_size():
     assert result["provider_requests"] == trace.as_dict()["provider_requests"]
 
 
+def test_export_caps_chunks_when_an_escaped_key_and_value_use_surrogate_pairs():
+    manager = debug.DebugManager()
+    trace, _ = _capture(manager)
+    key = "🚀" * 4096
+    value = "🌍" * 9001
+    trace.memory["unicode"] = {key: value}
+    chunks = list(export_chunks(trace))
+    assert all(0 < len(chunk) <= 32_768 for chunk in chunks)
+    assert json.loads(b"".join(chunks))["run"]["memory"]["unicode"] == {key: value}
+
+
 def test_malformed_run_does_not_prevent_list_read_or_clear(monkeypatch):
     manager = debug.DebugManager()
     good, _ = _capture(manager)
