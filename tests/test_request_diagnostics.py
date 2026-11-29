@@ -116,6 +116,21 @@ def test_trace_as_dict_with_diagnostics_populated_payloads() -> None:
     }
 
 
+def test_context_summary_prompt_has_one_ranked_contribution() -> None:
+    trace = _trace()
+    request = trace.start_provider_request(
+        "responses",
+        (),
+        {"input": [{"role": "user", "content": "summarize the previous discussion"}]},
+        purpose="context_summary",
+    )
+    assert "user" in request.metrics["input_breakdown"]["by_kind"]
+    ranked = trace.as_dict()["payload_latency_diagnostics"][
+        "largest_first_model_request_contributors"
+    ]
+    assert [entry["name"] for entry in ranked] == ["Context summary prompt"]
+
+
 def test_trace_as_dict_falls_back_when_trace_serialization_raises(monkeypatch) -> None:
     def broken_as_dict(_value, **_kwargs) -> dict[str, object]:
         raise RuntimeError("serializer failed with SECRET_RAW_PAYLOAD")

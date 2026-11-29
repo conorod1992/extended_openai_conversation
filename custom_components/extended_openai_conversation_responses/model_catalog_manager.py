@@ -753,35 +753,45 @@ class ModelCatalogManager:
             self.catalog, model, provider=connection.provider
         )
 
-        def snapshot(metadata: Mapping[str, Any], *, tools: bool):
+        def snapshot(metadata: Mapping[str, Any], tools: bool, pdf: bool):
             return build_provider_request_snapshot(
                 options,
                 connection.entry_data,
                 tools_required=tools,
                 model_capabilities=metadata,
+                responses_required=pdf,
                 client=connection.client,
             )
 
-        text_request = snapshot(candidate, tools=False)
-        try:
-            active_text = snapshot(active, tools=False)
-        except HomeAssistantError:
-            pass  # A candidate may repair an already unusable task route.
-        else:
-            if active_text.structured_outputs and not text_request.structured_outputs:
-                return False
-
-        try:
-            active_tools = snapshot(active, tools=True)
-        except HomeAssistantError:
-            return True
-        candidate_tools = snapshot(candidate, tools=True)
-        if active_tools.structured_outputs and not candidate_tools.structured_outputs:
-            return False
-        return candidate_tools.tool_limit is None or (
-            active_tools.tool_limit is not None
-            and candidate_tools.tool_limit >= active_tools.tool_limit
+        # The default text route must work even when repairing an unusable
+        # configuration. Keep every additional route that already works.
+        text_request = snapshot(candidate, False, False)
+        pdf_routes = (
+            (False, True)
+            if options.get(CONF_API_MODE, DEFAULT_API_MODE) == API_MODE_AUTO
+            else (False,)
         )
+        for pdf in pdf_routes:
+            for tools in (False, True):
+                try:
+                    previous = snapshot(active, tools, pdf)
+                except HomeAssistantError:
+                    continue
+                updated = (
+                    snapshot(candidate, tools, pdf) if tools or pdf else text_request
+                )
+                if previous.structured_outputs and not updated.structured_outputs:
+                    return False
+                if (
+                    tools
+                    and updated.tool_limit is not None
+                    and (
+                        previous.tool_limit is None
+                        or updated.tool_limit < previous.tool_limit
+                    )
+                ):
+                    return False
+        return True
 
     async def _candidate_inventory(
         self, candidate: dict[str, Any], *, reset: bool = False

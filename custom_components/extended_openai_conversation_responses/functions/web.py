@@ -72,6 +72,12 @@ _LOGGER = logging.getLogger(__name__)
 # Brotli rounds its output buffer to allocation blocks. Keeping each request
 # below its first 32 KiB block bounds the overflow allocation to one small block.
 _DECODE_CHUNK_BYTES = 16 * 1024
+_MAX_COMPRESSED_MEMBERS = 1024
+
+
+def _check_compressed_members(count: int) -> None:
+    if count > _MAX_COMPRESSED_MEMBERS:
+        raise aiohttp.ClientPayloadError("Too many compressed response members")
 
 
 def _response_limit_error(max_bytes: int) -> HomeAssistantError:
@@ -131,10 +137,13 @@ def _decode_zstd(body: bytes, max_bytes: int) -> bytes:
                         raise _response_limit_error(max_bytes)
                     decoded.extend(chunk)
             decoder = _ZSTD_COMPAT.ZstdDecompressor().decompressobj()
+            members = 1
             for offset in range(0, len(body), _DECODE_CHUNK_BYTES):
                 pending = body[offset : offset + _DECODE_CHUNK_BYTES]
                 while pending:
                     if decoder.eof:
+                        members += 1
+                        _check_compressed_members(members)
                         decoder = _ZSTD_COMPAT.ZstdDecompressor().decompressobj()
                     decoder.decompress(pending)
                     pending = decoder.unused_data
@@ -152,22 +161,30 @@ def _decode_zstd(body: bytes, max_bytes: int) -> bytes:
 
     decoded = bytearray()
     try:
-        while body:
-            decoder = _StdlibZstdDecompressor()
-            pending = body
-            while True:
-                part = decoder.decompress(
-                    pending, min(_DECODE_CHUNK_BYTES, max_bytes + 1 - len(decoded))
-                )
-                pending = b""
-                if len(part) > max_bytes - len(decoded):
-                    raise _response_limit_error(max_bytes)
-                decoded.extend(part)
+        decoder = _StdlibZstdDecompressor()
+        members = 1
+        for offset in range(0, len(body), _DECODE_CHUNK_BYTES):
+            pending = body[offset : offset + _DECODE_CHUNK_BYTES]
+            while pending:
                 if decoder.eof:
-                    body = decoder.unused_data
-                    break
-                if decoder.needs_input:
-                    raise aiohttp.ClientPayloadError("Incomplete compressed response")
+                    members += 1
+                    _check_compressed_members(members)
+                    decoder = _StdlibZstdDecompressor()
+                while True:
+                    part = decoder.decompress(
+                        pending, min(_DECODE_CHUNK_BYTES, max_bytes + 1 - len(decoded))
+                    )
+                    pending = b""
+                    if len(part) > max_bytes - len(decoded):
+                        raise _response_limit_error(max_bytes)
+                    decoded.extend(part)
+                    if decoder.eof:
+                        pending = decoder.unused_data
+                        break
+                    if decoder.needs_input:
+                        break
+        if not decoder.eof:
+            raise aiohttp.ClientPayloadError("Incomplete compressed response")
     except _StdlibZstdError as err:
         raise aiohttp.ClientPayloadError("Malformed compressed response") from err
     return bytes(decoded)
@@ -190,17 +207,23 @@ def _decode_compressed_body(body: bytes, encoding: str, max_bytes: int) -> bytes
 
         def decode(window_bits: int) -> bytes:
             decoded = bytearray()
-            pending = body
-            while pending:
-                decoder = zlib.decompressobj(window_bits)
-                decoded.extend(
-                    decoder.decompress(pending, max_bytes + 1 - len(decoded))
-                )
-                if len(decoded) > max_bytes:
-                    raise _response_limit_error(max_bytes)
-                if not decoder.eof:
-                    raise aiohttp.ClientPayloadError("Incomplete compressed response")
-                pending = decoder.unused_data
+            decoder = zlib.decompressobj(window_bits)
+            members = 1
+            for offset in range(0, len(body), _DECODE_CHUNK_BYTES):
+                pending = body[offset : offset + _DECODE_CHUNK_BYTES]
+                while pending:
+                    if decoder.eof:
+                        members += 1
+                        _check_compressed_members(members)
+                        decoder = zlib.decompressobj(window_bits)
+                    decoded.extend(
+                        decoder.decompress(pending, max_bytes + 1 - len(decoded))
+                    )
+                    if len(decoded) > max_bytes:
+                        raise _response_limit_error(max_bytes)
+                    pending = decoder.unused_data
+            if not decoder.eof:
+                raise aiohttp.ClientPayloadError("Incomplete compressed response")
             return bytes(decoded)
 
         try:

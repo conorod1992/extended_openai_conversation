@@ -287,14 +287,14 @@ def validate_strict_function_schema(schema: Mapping[str, Any]) -> None:
                 visit(child, f"{path}.{keyword}.{name}", depth + 1)
         if "items" in node:
             visit(node["items"], f"{path}.items", depth + 1)
-        for keyword in ("anyOf",):
-            children = node.get(keyword, [])
-            if not isinstance(children, list):
+        if "anyOf" in node:
+            children = node["anyOf"]
+            if not isinstance(children, list) or not children:
                 raise _schema_error(
-                    f"strict `{path}.{keyword}` must be a list of schemas"
+                    f"strict `{path}.anyOf` must be a non-empty list of schemas"
                 )
             for index, child in enumerate(children):
-                visit(child, f"{path}.{keyword}[{index}]", depth + 1)
+                visit(child, f"{path}.anyOf[{index}]", depth + 1)
 
     visit(schema, "parameters")
     if property_count > 5000:

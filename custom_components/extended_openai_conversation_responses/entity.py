@@ -183,7 +183,7 @@ from .resource_limits import (
 from .responses_stream_order import ResponseMessageText, ordered_output_events
 from .schema_normalization import normalize_exclusive_bounds
 from .speech import async_streaming_speech_cleanup
-from .strict_json import strict_json_loads
+from .strict_json import check_document_unicode, strict_json_loads
 from .tool_exchange import (
     append_unresolved_tool_results,
     async_execute_tool_exchange,
@@ -742,16 +742,34 @@ def _serialize_response_item(item: Any) -> dict[str, Any]:
         raise TypeError(f"Unsupported Responses item type: {type(item)!r}")
 
     if serialized.get("type") == "reasoning":
-        return {
+        serialized = {
             key: value
             for key in ("type", "id", "summary", "encrypted_content")
             if (value := serialized.get(key)) is not None
         }
-    if serialized.get("type") == "function_call" and isinstance(
+    elif serialized.get("type") == "function_call" and isinstance(
         arguments := serialized.get("arguments"), str
     ):
         serialized["arguments"] = utf8_safe_provider_arguments(arguments)
+    try:
+        check_document_unicode(serialized)
+    except ValueError as err:
+        raise ProviderStreamError(
+            "Provider returned invalid native Responses data",
+            error_type="invalid_event_sequence",
+        ) from err
     return serialized
+
+
+def _validate_native_response_item(item: Any) -> None:
+    """Check the same representation that will be sent back to the provider."""
+    if getattr(item, "type", None) in {
+        "reasoning",
+        "message",
+        "web_search_call",
+        "function_call",
+    } and (hasattr(item, "model_dump") or hasattr(item, "to_dict")):
+        _serialize_response_item(item)
 
 
 def _convert_content_to_responses_param(
@@ -789,7 +807,12 @@ def _convert_content_to_responses_param(
                 "message",
                 "function_call",
             }:
-                items.append(_serialize_response_item(native))
+                try:
+                    items.append(_serialize_response_item(native))
+                except ProviderStreamError:
+                    # Fall back to the visible content or completed HA tool call
+                    # if a pre-existing log already contains malformed native data.
+                    native_type = ""
 
         has_attachments = isinstance(content, conversation.UserContent) and bool(
             getattr(content, "attachments", None)
@@ -2783,6 +2806,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         recovery_state = current_tool_recovery_state()
         message = ResponseMessageText()
         terminal_event_seen = False
+        incomplete_item_error: ProviderStreamError | None = None
         completed_calls: list[llm.ToolInput] = []
         event_count = 0
         async with (
@@ -2791,6 +2815,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 ordered_output_events(
                     normalized_responses_stream(chat_log, result, request_usage),
                     record_web_search=request_usage.record_web_search,
+                    validate_native=_validate_native_response_item,
                     recover_usage=lambda: async_recover_trailing_usage(
                         result, request_usage
                     ),
@@ -2842,6 +2867,15 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 if event_type == "response.output_item.done":
                     item = event.item
                     item_type = getattr(item, "type", "")
+                    if (
+                        item_type in {"message", "function_call"}
+                        and getattr(item, "status", None) == "incomplete"
+                    ):
+                        incomplete_item_error = ProviderStreamError(
+                            "Provider marked an output item incomplete without an incomplete response",
+                            error_type="invalid_event_sequence",
+                        )
+                        continue
                     if item_type in {"reasoning", "web_search_call"}:
                         # Preserve native hosted-tool and reasoning output so stateless
                         # chained function calls retain the complete Responses context.
@@ -2927,7 +2961,12 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     continue
 
                 if event_type in {"response.completed", "response.incomplete"}:
+                    response = getattr(event, "response", None)
+                    if usage := getattr(response, "usage", None):
+                        _trace_provider_usage(chat_log, extract_usage(usage))
                     if event_type == "response.completed":
+                        if incomplete_item_error is not None:
+                            raise incomplete_item_error
                         terminal_event_seen = True
                         if message.parts:
                             # Some legacy streams provide a single implicit plain
@@ -2936,10 +2975,6 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             select_output(None)
                             for text in message.remaining():
                                 yield {"content": text}
-                    response = getattr(event, "response", None)
-                    if usage := getattr(response, "usage", None):
-                        _trace_provider_usage(chat_log, extract_usage(usage))
-
                     if event_type == "response.incomplete":
                         reason = (
                             responses_incomplete_reason(response) or "unknown reason"
@@ -2963,6 +2998,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     raise provider_stream_error("OpenAI response error", event)
 
         if not terminal_event_seen:
+            if incomplete_item_error is not None:
+                raise incomplete_item_error
             raise HomeAssistantError(
                 "OpenAI Responses stream ended before a terminal event"
             )

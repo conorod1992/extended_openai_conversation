@@ -40,6 +40,7 @@ _CONTENT_EVENTS = {
     "response.content_part.added",
 }
 _USAGE = {"response.usage", "response.usage.updated"}
+_WEB_SEARCH_COMPLETED = "response.web_search_call.completed"
 _RESPONSE_EVENTS = {
     "response.created",
     "response.in_progress",
@@ -68,7 +69,7 @@ def _item_identity(item: Any) -> tuple[Any, ...]:
         getattr(item, field, None)
         for field in ("type", "id", "call_id", "name", "arguments")
     )
-    if identity[0] != "message":
+    if identity[0] != "message" or getattr(item, "status", None) == "incomplete":
         return identity
     return (
         *identity,
@@ -214,7 +215,8 @@ class _OutputItem:
 
     def complete(self, item: Any) -> None:
         arguments = getattr(item, "arguments", None)
-        self.check_arguments(arguments)
+        if getattr(item, "status", None) != "incomplete":
+            self.check_arguments(arguments)
         self.arguments = arguments
         self.argument_chunks = None
         self.arguments_done = self.done = True
@@ -459,6 +461,7 @@ async def ordered_output_events(
     *,
     recover_usage: Callable[[], Awaitable[None]] | None = None,
     record_web_search: Callable[[], None] | None = None,
+    validate_native: Callable[[Any], None] | None = None,
 ) -> AsyncGenerator[Any]:
     """Validate in wire order and present each indexed item as one HA entry."""
     budget = ProviderOutputBudget()
@@ -536,6 +539,12 @@ async def ordered_output_events(
             )
             if terminal_seen and kind.startswith("response.") and kind not in _USAGE:
                 raise _malformed("event after terminal response")
+            if (
+                kind == _DONE
+                and validate_native is not None
+                and getattr(event.item, "status", None) in (None, "completed")
+            ):
+                validate_native(event.item)
             if late_snapshot:
                 continue
             if defer_snapshot:
@@ -596,6 +605,8 @@ async def ordered_output_events(
                     legacy.bind_identity(final_id, _DONE)
                     recovered = SimpleNamespace(type=_DONE, item=final)
                     budget.responses_event(recovered)
+                    if validate_native is not None:
+                        validate_native(final)
                     legacy_items.append(_item_identity(final))
                     legacy_native.append(final)
                 if output:
@@ -619,6 +630,8 @@ async def ordered_output_events(
                         ):
                             if streamed is not terminal:
                                 _reconcile_item_metadata(streamed, terminal)
+                                if validate_native is not None:
+                                    validate_native(streamed)
                     else:
                         # Local tool dispatch requires item lifecycle evidence.
                         # A terminal-only response can recover assistant text/refusal.
@@ -657,6 +670,8 @@ async def ordered_output_events(
                             raise _malformed("duplicate terminal output item id")
                         for frame in completed_responses_output_events(response):
                             budget.responses_event(frame)
+                            if frame.type == _DONE and validate_native is not None:
+                                validate_native(frame.item)
                             yield frame
                 if recovered is not None:
                     yield recovered
@@ -749,6 +764,8 @@ async def ordered_output_events(
                                 legacy_message_active = True
                             elif kind in _TEXT_EVENTS:
                                 implicit_legacy_text = True
+                if kind == _WEB_SEARCH_COMPLETED and record_web_search is not None:
+                    record_web_search()
                 yield event
                 continue
 
@@ -779,10 +796,12 @@ async def ordered_output_events(
 
             was_done = item.done
             item.observe(event, kind, item_id)
-            if (
-                kind == _DONE
-                and record_web_search is not None
-                and getattr(event.item, "type", None) == "web_search_call"
+            if record_web_search is not None and (
+                kind == _WEB_SEARCH_COMPLETED
+                or (
+                    kind == _DONE
+                    and getattr(event.item, "type", None) == "web_search_call"
+                )
             ):
                 record_web_search()
             if was_done and kind in _PART_SNAPSHOTS:

@@ -970,11 +970,12 @@ async def test_catalogue_change_cannot_remove_a_task_callers_existing_capabiliti
     assert not await manager._candidate_preserves_saved_requests(candidate)
 
 
-@pytest.mark.parametrize("use_rule", [False, True])
+@pytest.mark.parametrize("route", ["conversation", "rule", "task"])
 @pytest.mark.parametrize("operation", ["apply", "reset"])
 async def test_catalogue_publication_preserves_pdf_forced_responses(
-    manager, monkeypatch, operation, use_rule
+    manager, monkeypatch, operation, route
 ):
+    use_rule = route == "rule"
     narrowed = _downloaded_candidate()
     model = next(item for item in narrowed["models"] if item["id"] == "gpt-5")
     model["reasoning"]["by_api"]["responses"]["efforts"].remove("high")
@@ -983,6 +984,8 @@ async def test_catalogue_publication_preserves_pdf_forced_responses(
     )
     candidate = data.validate_catalog(narrowed)
     subentry = _subentry(model="gpt-4.1" if use_rule else "gpt-5")
+    if route == "task":
+        subentry.subentry_type = "ai_task_data"
     subentry.data.update(api_mode="auto", max_function_calls_per_conversation=0)
     if not use_rule:
         subentry.data["reasoning_effort"] = "high"

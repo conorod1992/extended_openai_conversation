@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-from homeassistant.exceptions import HomeAssistantError
-
 from custom_components.extended_openai_conversation_responses.agent_config import (
     AgentConfigError,
     validate_function_tools,
@@ -13,10 +11,12 @@ from custom_components.extended_openai_conversation_responses.agent_config impor
 from custom_components.extended_openai_conversation_responses.function_execution import (
     validate_function_arguments,
     validate_function_schema,
+    validate_strict_function_schema,
 )
 from custom_components.extended_openai_conversation_responses.model_payload import (
     prepare_model_function_tools,
 )
+from homeassistant.exceptions import HomeAssistantError
 
 
 def _native_tool(parameters: dict) -> dict:
@@ -32,6 +32,17 @@ def _native_tool(parameters: dict) -> dict:
 
 def _configured(parameters: dict) -> dict:
     return validate_function_tools([_native_tool(parameters)])[0]
+
+
+def test_strict_schema_rejects_an_explicit_empty_nested_any_of() -> None:
+    parameters = {
+        "type": "object",
+        "properties": {"choice": {"anyOf": []}},
+        "required": ["choice"],
+        "additionalProperties": False,
+    }
+    with pytest.raises(HomeAssistantError, match=r"anyOf.*non-empty"):
+        validate_strict_function_schema(parameters)
 
 
 def test_enum_names_annotation_is_accepted_preserved_and_non_semantic() -> None:

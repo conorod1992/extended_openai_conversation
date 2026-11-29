@@ -222,10 +222,18 @@ def trace_diagnostics(trace: Any, data: dict[str, Any]) -> dict[str, Any]:
             if isinstance(input_breakdown, dict)
             else {}
         )
+        prompt_sections = [
+            item
+            for item in (first_metrics.get("prompt_sections") or [])
+            if isinstance(item, dict)
+        ]
+        prompt_kinds = {"system", "developer"}
+        if any(section.get("key") == "context_summary" for section in prompt_sections):
+            prompt_kinds.add("user")
         non_prompt_input_kinds = {
             key: value
             for key, value in input_kinds.items()
-            if key not in {"system", "developer"} and isinstance(value, dict)
+            if key not in prompt_kinds and isinstance(value, dict)
         }
         data["payload_latency_diagnostics"] = {
             "approximation_notice": (
@@ -245,11 +253,7 @@ def trace_diagnostics(trace: Any, data: dict[str, Any]) -> dict[str, Any]:
                 first_metrics.get("payload_breakdown_partial")
             ),
             "largest_first_model_request_contributors": largest_contributors(
-                prompt_sections=[
-                    item
-                    for item in (first_metrics.get("prompt_sections") or [])
-                    if isinstance(item, dict)
-                ],
+                prompt_sections=prompt_sections,
                 tools=[
                     item
                     for item in (first_metrics.get("tool_breakdown") or [])

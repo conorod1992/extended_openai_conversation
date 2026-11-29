@@ -110,6 +110,7 @@ def provider_record(value: Any, field: str) -> Any:
 def validate_response_item(item: Any, *, done: bool) -> None:
     """Validate attributes used in Responses identity, text and tool admission."""
     provider_record(item, "output item")
+    done = done and getattr(item, "status", None) != "incomplete"
     kind = provider_string(getattr(item, "type", None), "output item type")
     for field in ("id", "call_id", "name", "status", "phase", "role"):
         value = getattr(item, field, None)
@@ -330,6 +331,7 @@ class ProviderOutputBudget:
                 or (
                     kind.endswith(".done")
                     and getattr(item, "type", None) == "function_call"
+                    and getattr(item, "status", None) != "incomplete"
                 )
             ) and len(
                 provider_string(arguments, "tool arguments")
