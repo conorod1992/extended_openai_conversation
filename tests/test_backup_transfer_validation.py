@@ -287,10 +287,19 @@ def test_backup_transports_reject_duplicate_keys(tmp_path, payload):
 
 @pytest.mark.parametrize("literal", NONFINITE_JSON_NUMBERS)
 def test_archive_rejects_nonfinite_json_values(tmp_path, literal):
+    payload = f'{{"value":{literal}}}'
     archive = tmp_path / "invalid-number.zip"
-    _write_archive(archive, f'{{"value":{literal}}}'.encode())
+    _write_archive(archive, payload.encode())
     with pytest.raises(backup.BackupError, match="payload is not valid JSON"):
         backup_transfer._load_archive_document(str(archive))
+    legacy = tmp_path / "invalid-number.json"
+    legacy.write_text(payload, encoding="utf-8")
+    with pytest.raises(backup.BackupError, match="incomplete or corrupted"):
+        backup_transfer._load_legacy_json_document(str(legacy))
+    with pytest.raises(backup.BackupError, match="incomplete or corrupted"):
+        backup._decode_backup_document(payload, backup.MAX_BACKUP_BYTES)
+    with pytest.raises(backup.BackupError, match="not valid JSON"):
+        transfer._decode_transfer_input(payload)
 
 
 @pytest.mark.parametrize("kind", ["legacy_json", "auto"])

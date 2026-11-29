@@ -104,6 +104,28 @@ cold._patchHistorySettings = () => true;
 await cold._loadAgents();
 assert.match(coldRenders.at(-1), /First conversation/);
 assert.equal(coldCalls.filter((call) => call.section === "configuration" && call.action === "get").length, 1);
+
+const damaged = new Panel();
+damaged._page = "data-memory";
+damaged._subsection = "conversations";
+damaged._agentId = "agent-a";
+damaged._data = panel._data;
+damaged._loadConfigDraft = async () => {
+  damaged._configData = {config: {}, revision: "repair"};
+  damaged._draftAgentId = "agent-a";
+};
+damaged._loadScopes = async () => { throw Error("Archive unavailable"); };
+damaged._call = async (_section, action) => {
+  assert.equal(action, "active");
+  return {active: [{key: "active", label: "Still active"}]};
+};
+damaged._render = () => {};
+await damaged._loadSectionData();
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(damaged._result.revision, "repair");
+assert.match(damaged._conversations(), /Still active/);
+assert.match(damaged._conversations(), /data-history-retry="scopes"/);
+assert.equal(damaged._error, null);
 finishColdConfig({title:"A", revision:"r1", config:{archive_enabled:true}});
 await new Promise((resolve) => setTimeout(resolve, 0));
 assert.equal(cold._eocConfigurationReadDiagnostics.draft.source, "prefetched-request");

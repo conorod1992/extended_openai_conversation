@@ -884,19 +884,29 @@ class ExtendedOpenAIAgentEntity(
                 # cannot resurrect the removed registration or block a reload.
                 await async_settle_owned_operation(ready.wait())
         finally:
-            for task in getattr(self, "_eoai_optional_loads", {}).values():
-                task.cancel()
-            getattr(self, "_eoai_optional_loads", {}).clear()
-            detach_embeddings = getattr(
-                getattr(self, "_memory", None), "detach_embedding_provider", None
-            )
-            if callable(detach_embeddings):
-                detach_embeddings(self)
-            unregister_legacy_agent(self.hass, self.entry, self)
-            remove_function_group_runtime(
-                self.hass, self.entry.entry_id, self.subentry.subentry_id
-            )
-            await super().async_will_remove_from_hass()
+            self._eoai_optional_loads_closed = True
+            loads = getattr(self, "_eoai_optional_loads", {})
+            tasks = tuple(loads.values())
+            loads.clear()
+            for task in tasks:
+                if not task.done() and not task.cancelling():
+                    task.cancel()
+            try:
+                if tasks:
+                    await async_settle_owned_operation(
+                        asyncio.gather(*tasks, return_exceptions=True)
+                    )
+            finally:
+                detach_embeddings = getattr(
+                    getattr(self, "_memory", None), "detach_embedding_provider", None
+                )
+                if callable(detach_embeddings):
+                    detach_embeddings(self)
+                unregister_legacy_agent(self.hass, self.entry, self)
+                remove_function_group_runtime(
+                    self.hass, self.entry.entry_id, self.subentry.subentry_id
+                )
+                await super().async_will_remove_from_hass()
 
     async def async_process(self, user_input: ConversationInput) -> ConversationResult:
         """Process a sentence without inheriting an enclosing invocation's metadata."""

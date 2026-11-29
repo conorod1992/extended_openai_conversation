@@ -663,7 +663,11 @@ async def async_migrate_integration(hass: HomeAssistant) -> None:
     """Migrate entry structure and historical stock configuration defaults."""
 
     entries = sorted(
-        hass.config_entries.async_entries(DOMAIN),
+        (
+            entry
+            for entry in hass.config_entries.async_entries(DOMAIN)
+            if entry.version <= CONFIG_ENTRY_VERSION
+        ),
         key=lambda e: e.disabled_by is not None,
     )
 

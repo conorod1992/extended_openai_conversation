@@ -63,7 +63,7 @@ from .private_backup import (
 from .record_timestamps import parse_datetime
 from .request_rules import RequestRules, async_get_request_rules
 from .secret_redaction import redact_secrets, restore_redacted_secrets
-from .strict_json import check_document_unicode, unique_json_object
+from .strict_json import check_document_unicode, finite_json_loads
 from .temporary_memory import (
     TemporaryMemory,
     TemporaryMemoryRecord,
@@ -560,7 +560,7 @@ def _decode_backup_document(
             raise BackupError("The backup contains malformed Unicode") from err
         try:
             check_json_structure(value)
-            value = json.loads(value, object_pairs_hook=unique_json_object)
+            value = finite_json_loads(value, reject_duplicate_keys=True)
         except BackupInputLimit as err:
             raise BackupError(str(err)) from None
         except ValueError, RecursionError:

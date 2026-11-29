@@ -763,6 +763,10 @@ class ConversationArchive:
             if repair_required:
                 data = {}
             pending = data.get("pending_partitions")
+            if ("pending_append" in data or pending is not None) and not isinstance(
+                data.get("sessions"), list
+            ):
+                raise ValueError("conversation archive transaction is corrupted")
             if "pending_append" in data:
                 if "pending_partitions" in data:
                     raise ValueError("conversation archive transaction is corrupted")
@@ -797,11 +801,19 @@ class ConversationArchive:
             normalized_records = False
             seen_turn_ids: set[str] = set()
             sessions = data.get("sessions")
-            repair_required |= "sessions" in data and not isinstance(sessions, list)
+            repair_required |= loaded is not None and not isinstance(sessions, list)
+            conflicting_session_ids: set[str] = set()
             for raw in sessions if isinstance(sessions, list) else []:
                 try:
                     session = _validated_session(raw)
-                    if session.session_id in staged_sessions:
+                    if previous := staged_sessions.get(session.session_id):
+                        if (
+                            previous.agent_subentry_id != session.agent_subentry_id
+                            or previous.scope_id != session.scope_id
+                            or previous.scope_type != session.scope_type
+                            or previous.retention_state != session.retention_state
+                        ):
+                            conflicting_session_ids.add(session.session_id)
                         raise ValueError("duplicate session identifier")
                 except TypeError, ValueError:
                     repair_required = True
@@ -812,6 +824,8 @@ class ConversationArchive:
                     session = replace(session, title="")
                     private_titles = True
                 staged_sessions[session.session_id] = session
+            for session_id in conflicting_session_ids:
+                del staged_sessions[session_id]
             active = data.get("active")
             staged_active = {
                 key: value

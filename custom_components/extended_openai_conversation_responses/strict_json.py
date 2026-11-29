@@ -86,14 +86,19 @@ def unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def strict_json_loads(text: str, *, reject_duplicate_keys: bool = False) -> Any:
-    """Reject non-finite numbers and unpaired surrogates in decoded JSON."""
-    data = json.loads(
+def finite_json_loads(text: str, *, reject_duplicate_keys: bool = False) -> Any:
+    """Reject non-finite floats, including overflow in valid JSON numbers."""
+    return json.loads(
         text,
         parse_constant=_reject_json_constant,
         parse_float=_finite_json_float,
         object_pairs_hook=unique_json_object if reject_duplicate_keys else None,
     )
+
+
+def strict_json_loads(text: str, *, reject_duplicate_keys: bool = False) -> Any:
+    """Reject non-finite numbers and unpaired surrogates in decoded JSON."""
+    data = finite_json_loads(text, reject_duplicate_keys=reject_duplicate_keys)
     if _JSON_SURROGATE.search(text):
         # Validate after the decoder has joined valid pairs.
         check_document_unicode(data)

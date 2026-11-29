@@ -38,6 +38,7 @@ from .helpers import effective_api_provider
 from .memory import EmbeddingResult, PersistentMemory, memory_enabled
 from .operation_settlement import async_wait_owned_cleanup
 from .operational_errors import failure_diagnostic, log_handled_failure
+from .persistence_hardening import StorageRepairRequired
 from .speech import has_custom_speech_replacements
 from .usage import usage_retention_policy
 
@@ -179,6 +180,8 @@ async def async_load_optional(
     entity: Any, key: str, load: Callable[[], Awaitable[Any]]
 ) -> Any:
     """Give a slow optional load its own task and reuse it across requests."""
+    if getattr(entity, "_eoai_optional_loads_closed", False) is True:
+        raise asyncio.CancelledError
     loads = getattr(entity, "_eoai_optional_loads", None)
     if loads is None:
         loads = entity._eoai_optional_loads = {}
@@ -208,6 +211,8 @@ async def async_load_optional(
             raise
     else:
         task = existing
+    if getattr(entity, "_eoai_optional_loads_closed", False) is True:
+        raise asyncio.CancelledError
     if not task.done():
         raise TimeoutError(f"Optional assistant subsystem {key} is still loading")
     if loads.get(key) is task:
@@ -463,8 +468,18 @@ async def async_reconcile_runtime_configuration(
                 "archive", {}
             )
             # A live settings change does not prove that Archive writes recovered.
-            if not archive_enabled or archive_status.get("status") != "failed":
-                _set_subsystem_status(entity, "archive", archive_enabled, healthy=True)
+            if getattr(entity._archive, "needs_storage_repair", False) is True:
+                _set_subsystem_status(
+                    entity,
+                    "archive",
+                    archive_required,
+                    StorageRepairRequired("Conversation Archive"),
+                )
+            elif archive_status.get("status") != "failed" or (
+                archive_status.get("error_type") == "StorageRepairRequired"
+                and getattr(entity._archive, "read_available", False) is True
+            ):
+                _set_subsystem_status(entity, "archive", archive_required, healthy=True)
 
         knowledge_enabled = bool(
             options.get(CONF_KNOWLEDGE_ENABLED, DEFAULT_KNOWLEDGE_ENABLED)

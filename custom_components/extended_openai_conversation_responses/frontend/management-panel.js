@@ -20,7 +20,7 @@ import {
 } from "./management-page-drafts.js";
 import {cacheTimestampIsFresh, readSectionCache, writeSectionCache, pruneCacheTimes, SCOPE_CACHE_TTL_MS, CLEAN_CONFIG_TTL_MS} from "./management-cache.js";
 import {bindPanelDialogs, knowledgeSourceAvailabilityControl, updateDialogs, setDialogBaseline} from "./management-dialogs.js";
-import {ASSISTANT_INTRO_MARKUP, renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileScopePicker, reconcileHistoryConfiguration} from "./management-renderer.js";
+import {ASSISTANT_INTRO_MARKUP, renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileHistoryConfiguration} from "./management-renderer.js";
 import {renderConfigurationActions} from "./assistant-actions-menu.js";
 import {bindSingleRequestSave, bindFrontendCorrectness, normalizeGuestModeTimestamp, syncAgentPicker, refreshConfigurationErrors, syncSharedConfigurationBar} from "./management-actions.js";
 import {callMutation, captureConfigurationOwner, configurationSubmissionIsCurrent, configurationReadOvertookSubmission, mergeConfigurationRead, presentAcknowledgedMutation, processMutationResponse, requireMutationAcknowledgement, USAGE_RETENTION_FIELDS, uncertainConfigurationSave, settleConfigurationSaveRecovery} from "./configuration-acknowledgement.js";
@@ -1372,6 +1372,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       this._busy = true;
       this._render();
     }
+    let historyPrimary = null;
     try {
       const adminHistory = view === "data-memory/conversations" && this._data?.is_admin;
       const readHistoryConfig = () => this._loadConfigDraft();
@@ -1398,11 +1399,11 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         : null;
       const readActiveConversations = () => this._call("conversations", "active");
       const activeConversationsPromise = adminHistory ? settleSecondaryRead(readActiveConversations()) : null;
-      const deferredScopes = view === "data-memory/conversations" && prefetchedScopedCollection
+      const deferredScopes = view === "data-memory/conversations"
         ? settleSecondaryRead(scopePromise) : null;
       // Memory still waits for an authoritative scope selection. History may
       // render a known selected scope immediately while its archive counts refresh.
-      if (needsScopes && (view !== "data-memory/conversations" || !prefetchedScopedCollection)) {
+      if (needsScopes && view !== "data-memory/conversations") {
         await scopePromise;
       }
       if (!ownsLoad()) return;
@@ -1461,13 +1462,13 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
           ["retention", "Usage retention", retentionPromise, retention],
         ];
       } else if (view === "data-memory/conversations") {
-        const sessions = await scopedCollection();
         const admin = Boolean(this._data?.is_admin);
         contentData = {
-          sessions,
+          sessions: null,
           active: {active: []},
           loading: {
-            scopes: Boolean(prefetchedScopedCollection),
+            scopes: needsScopes,
+            sessions: true,
             active: admin,
             config: admin,
           },
@@ -1476,6 +1477,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         result = admin ? (this._configData || null) : contentData;
 
         const ownsHistory = () => ownsLoad() && this._viewKey() === view && this._contentData;
+        const retries = {};
+        this._historySectionRetries = retries;
         const patchHistory = (key, settled, label) => {
           const loadErrors = (this._contentData.load_errors || []).filter((issue) => issue.key !== key);
           const loading = {...(this._contentData.loading || {}), [key]: false};
@@ -1492,6 +1495,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
           } else {
             this._contentData = {...this._contentData, loading, load_errors: loadErrors};
             if (key === "active") this._contentData.active = settled.value;
+            if (key === "sessions") this._contentData.sessions = settled.value;
             if (key === "config") this._result = this._configData;
           }
           if (key === "active" && getRouteFeature("data-memory/conversations")?.reconcileActiveConversations(this)) return;
@@ -1503,29 +1507,44 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
           this._render();
         };
 
-        if (deferredScopes) {
-          trackSecondaryRead(this, ownsHistory, deferredScopes, readScopes, async (settled, current) => {
-            if (settled.status === "rejected") return patchHistory("scopes", settled, "Scope catalogue");
-            try {
-              const refreshedSessions = this._scopeId === initialScopeId ? null : await loadScopedCollection(this._scopeId);
-              if (!current()) return;
-              this._contentData = {
-                ...this._contentData,
-                ...(refreshedSessions ? {sessions: refreshedSessions} : {}),
-                loading: {...(this._contentData.loading || {}), scopes: false},
-              };
-              if (!refreshedSessions && reconcileScopePicker(this)) return;
-              this._render();
-            } catch (reason) {
-              if (current()) patchHistory("scopes", {status: "rejected", reason}, "Scope catalogue");
-            }
+        const trackHistory = (key, label, pending, read, publish = settled => patchHistory(key, settled, label)) => {
+          const attach = request => trackSecondaryRead(this, ownsHistory, request, read, publish);
+          retries[key] = () => {
+            if (!ownsHistory() || this._contentData.loading?.[key]) return;
+            this._contentData = {...this._contentData, loading: {...this._contentData.loading, [key]: true},
+              load_errors: this._contentData.load_errors.filter(issue => issue.key !== key)};
+            this._render();
+            attach(settleSecondaryRead(read()));
+          };
+          attach(pending);
+        };
+        let sessionsRead = 0;
+        let sessionsPending = null;
+        const startSessions = (scopeId, pending = null) => {
+          const revision = ++sessionsRead;
+          const read = () => loadScopedCollection(scopeId);
+          sessionsPending = pending || settleSecondaryRead(read());
+          trackHistory("sessions", "Retained conversations", sessionsPending, read, settled => {
+            if (revision === sessionsRead && scopeId === this._scopeId) patchHistory("sessions", settled, "Retained conversations");
           });
-        }
+        };
+        if (prefetchedScopedCollection) startSessions(initialScopeId, prefetchedScopedCollection);
+        trackHistory("scopes", "Scope catalogue", deferredScopes, readScopes, settled => {
+          if (settled.status === "fulfilled" && (!sessionsRead || this._scopeId !== initialScopeId)) {
+            this._contentData = {...this._contentData, sessions: null,
+              loading: {...this._contentData.loading, sessions: true},
+              load_errors: this._contentData.load_errors.filter(issue => issue.key !== "sessions")};
+            startSessions(this._scopeId);
+          } else if (settled.status === "rejected" && !sessionsRead) {
+            this._contentData = {...this._contentData,
+              loading: {...this._contentData.loading, sessions: false}};
+          }
+          patchHistory("scopes", settled, "Scope catalogue");
+        });
+        historyPrimary = prefetchedScopedCollection || deferredScopes.then(() => sessionsPending);
         if (admin) {
-          trackSecondaryRead(this, ownsHistory, activeConversationsPromise, readActiveConversations,
-            settled => patchHistory("active", settled, "Active conversations"));
-          trackSecondaryRead(this, ownsHistory, configPromise, readHistoryConfig,
-            settled => patchHistory("config", settled, "Archive settings"));
+          trackHistory("active", "Active conversations", activeConversationsPromise, readActiveConversations);
+          trackHistory("config", "Archive settings", configPromise, readHistoryConfig);
         }
       } else if (view === "data-memory/memories") {
         result = await scopedCollection();
@@ -1609,6 +1628,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         }
       }
     }
+    if (historyPrimary) await historyPrimary;
   }
 
   _configurationLiveMetadataKeys(view = this._viewKey()) {
@@ -2120,7 +2140,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     if (!this._data?.is_admin) return "";
     const error = this._contentData?.load_errors?.find((issue) => issue.key === "config")?.message
       || this._eocHistoryEditorError;
-    if (error) return `<section class="content-card"><div class="error" role="alert">Archive settings unavailable: ${this._e(error)}</div></section>`;
+    if (error) return `<section class="content-card"><div class="error" role="alert">Archive settings unavailable: ${this._e(error)}</div><button type="button" class="secondary" data-history-retry="config">Retry Archive settings</button></section>`;
     if (this._configData && this._draftAgentId === this._agentId && !this._eocHistoryEditorLoading) {
       const markup = getConfigurationEditor()?.renderConfiguration(this);
       if (markup) return markup;
@@ -2406,6 +2426,15 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     if (view === "data-memory/conversations") getRouteFeature(view)?.bindConversationActions(this);
     if (view === "data-memory/conversations") {
       this._bindActiveConversationActions();
+      if (!this._historyRetryBound) {
+        this._historyRetryBound = true;
+        root.addEventListener("click", event => {
+          const retry = event.target?.closest?.("[data-history-retry]");
+          if (retry && this._viewKey() === "data-memory/conversations") {
+            this._historySectionRetries?.[retry.dataset.historyRetry]?.();
+          }
+        });
+      }
     }
     if (view === "usage-maintenance/usage") q("#clear-details")?.addEventListener("click", (event) => this._clearUsageDetails(event.currentTarget));
     q("#test-agent")?.addEventListener("click", () => this._testAgent());

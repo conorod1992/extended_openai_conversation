@@ -1315,24 +1315,30 @@ async def test_due_call_retries_when_agent_is_temporarily_missing(
     manager._store.async_save.assert_awaited_once()
 
 
-async def test_retry_limit_discards_and_retry_save_failure_still_retries(
+async def test_retry_exhaustion_survives_reconciliation_and_only_retries_removal(
     hass, monkeypatch
 ) -> None:
-    """Retry exhaustion cancels; a transient save failure remains retryable."""
+    """A failed write cannot reset any unchanged pending job's retry budget."""
     manager = DelayedToolManager(hass)
-    exhausted = _coverage_record(retry_count=_MAX_AGENT_RETRIES)
-    discard = AsyncMock(return_value=True)
-    monkeypatch.setattr(manager, "_async_discard", discard)
-
-    assert await manager._async_retry_agent(exhausted) is False
-    discard.assert_awaited_once_with(
-        exhausted.call_id, "conversation agent did not become available"
+    job = _coverage_record(retry_count=_MAX_AGENT_RETRIES - 1)
+    sibling = _coverage_record(call_id="sibling", retry_count=2)
+    manager._records = {record.call_id: record for record in (job, sibling)}
+    disk = {"calls": [job.as_dict(), {**sibling.as_dict(), "retry_count": 1}]}
+    manager._store = SimpleNamespace(
+        async_load=AsyncMock(return_value=disk),
+        async_save=AsyncMock(side_effect=OSError("storage unavailable")),
     )
-
-    replace_record = AsyncMock(side_effect=OSError("storage unavailable"))
-    monkeypatch.setattr(manager, "_async_replace_record", replace_record)
-    assert await manager._async_retry_agent(_coverage_record()) is True
-    replace_record.assert_awaited_once()
+    resolve_agent = MagicMock(return_value=object())
+    monkeypatch.setattr(manager, "_resolve_agent", resolve_agent)
+    assert await manager._async_retry_agent(job) is True
+    assert manager._records[job.call_id].retry_count == _MAX_AGENT_RETRIES
+    assert manager._records[sibling.call_id].retry_count == 2
+    assert await manager._async_execute_due_detached(job.call_id) is True
+    assert manager._records[job.call_id].retry_count == _MAX_AGENT_RETRIES
+    manager._store.async_save.side_effect = None
+    assert await manager._async_execute_due_detached(job.call_id) is False
+    assert job.call_id not in manager._records
+    resolve_agent.assert_not_called()
 
 
 async def test_due_call_discards_when_live_tool_resolution_fails(

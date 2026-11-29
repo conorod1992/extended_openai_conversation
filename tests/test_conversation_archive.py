@@ -1999,6 +1999,30 @@ async def test_invalid_turns_counts_and_duplicates_preserve_original_generation(
     assert (await archive.async_search("user:alice", "Duplicate loses"))["results"] == []
 
 
+@pytest.mark.parametrize("conflict", ["owner", "privacy"])
+async def test_archive_quarantines_conflicting_session_id_without_purging(conflict):
+    storage = CoverageArchiveStorage()
+    original = asdict(_session(retention_state="private" if conflict == "privacy" else "retained"))
+    duplicate = asdict(_session())
+    if conflict == "owner":
+        duplicate["scope_id"] = "user:bob"
+    storage.metadata = {"sessions": [original, duplicate], "active": {"browser": "session-1"}, "partitions": ["2026-09"]}
+    storage.partitions["2026-09"] = {"turns": [asdict(_turn())]}
+    saved = deepcopy((storage.metadata, storage.partitions))
+    archive = await _coverage_archive(storage)
+    assert archive.active_session("browser") is None
+    assert archive.needs_storage_repair
+    assert archive.stats()["session_count"] == 0
+    assert (storage.metadata, storage.partitions) == saved
+
+
+async def test_archive_existing_metadata_requires_sessions_collection():
+    storage = CoverageArchiveStorage()
+    assert not (await _coverage_archive(storage)).needs_storage_repair
+    storage.metadata = {"partitions": [], "active": {}}
+    assert (await _coverage_archive(storage)).needs_storage_repair
+
+
 @pytest.mark.parametrize("form", ["NFC", "NFD"])
 async def test_archive_canonical_unicode_search_preserves_original_content(form):
     import unicodedata

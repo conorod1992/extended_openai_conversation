@@ -1072,8 +1072,7 @@ class KnowledgeLibrary:
             # Cancellation during construction cannot mutate published state.
             self._sources = {source.source_id: source for source in snapshot}
             self._publish_index(index)
-            await self._async_save_locked()
-            self._repair_required = False
+            await self._async_save_locked(replacing=True)
 
     def _source(self, source_id: str) -> KnowledgeSource:
         source = self._sources.get(source_id)
@@ -1123,10 +1122,16 @@ class KnowledgeLibrary:
                 if not indexed:
                     del self._token_index[token]
 
-    async def _async_save_locked(self) -> None:
+    async def _async_save_locked(self, *, replacing: bool = False) -> None:
         """Settle writes and rebuild the lexical index from persisted sources."""
+
         # The reconciler reloads authoritative disk state using the worker
         # builder. Never fall back to a synchronous complete-index rebuild.
+        def commit() -> None:
+            self._remember_committed_state()
+            if replacing:
+                self._repair_required = False
+
         await _async_settle_transactional_save(
             self._storage.async_save(
                 {
@@ -1146,7 +1151,7 @@ class KnowledgeLibrary:
                 }
             ),
             self._invalidate_after_unreadable_store,
-            self._remember_committed_state,
+            commit,
             self._async_reconcile_failed_save,
             self._invalidate_after_unreadable_store,
         )

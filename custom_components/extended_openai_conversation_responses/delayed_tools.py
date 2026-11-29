@@ -976,6 +976,13 @@ class DelayedToolManager:
         for raw in raw_calls:
             record = DelayedToolCall.from_dict(raw)
             previous = self._records.get(record.call_id)
+            if (
+                previous is not None
+                and record.status == _PENDING
+                and previous.retry_count > record.retry_count
+                and replace(record, retry_count=previous.retry_count) == previous
+            ):
+                record = previous
             task = self._tasks.get(record.call_id)
             # An already executing live worker still consumes admission capacity.
             # The claim caller has not dispatched yet. It can adopt the exact
@@ -1161,6 +1168,10 @@ class DelayedToolManager:
         record = self._records.get(call_id)
         if record is None or record.status != _PENDING:
             return False
+        if record.retry_count >= _MAX_AGENT_RETRIES:
+            return not await self._async_discard(
+                call_id, "conversation agent did not become available"
+            )
 
         due_at = _parse_scheduled_utc(record.due_at)
         if due_at is None:
@@ -1331,7 +1342,11 @@ class DelayedToolManager:
         """
         async with self._lock:
             record = self._records.get(call_id)
-            if record is None or record.status != _PENDING:
+            if (
+                record is None
+                or record.status != _PENDING
+                or record.retry_count >= _MAX_AGENT_RETRIES
+            ):
                 return False, False
             due = _parse_scheduled_utc(record.due_at)
             if due is None:
@@ -1387,29 +1402,24 @@ class DelayedToolManager:
 
     async def _async_retry_agent(self, record: DelayedToolCall) -> bool:
         """Retry a transient agent reload without losing the persisted call."""
-        if record.retry_count >= _MAX_AGENT_RETRIES:
-            return not await self._async_discard(
-                record.call_id, "conversation agent did not become available"
+        async with self._lock:
+            if self._records.get(record.call_id) != record:
+                return False
+            if record.retry_count >= _MAX_AGENT_RETRIES:
+                return True
+            # Remember the failed resolution while holding the store lock so
+            # reconciliation for this or any other write sees the same budget.
+            self._records[record.call_id] = replace(
+                record, retry_count=record.retry_count + 1
             )
-        updated = replace(record, retry_count=record.retry_count + 1)
-        try:
-            await self._async_replace_record(updated)
-        except Exception:
-            _LOGGER.exception(
-                "Unable to persist retry state for delayed Function Tool `%s`",
-                record.tool_name,
-            )
-        # Keep the in-process retry safety budget monotonic across a Store outage.
-        # The persisted record was reconciled above; this bounded retry counter is
-        # a runtime safety overlay and will be included in the next healthy write.
-        current_record = self._records.get(record.call_id)
-        if (
-            current_record is not None
-            and current_record.status == record.status
-            and current_record.retry_count <= updated.retry_count
-        ):
-            self._records[record.call_id] = updated
-        return True
+            try:
+                await self._async_save_records_transactionally(dict(self._records))
+            except Exception:
+                _LOGGER.exception(
+                    "Unable to persist retry state for delayed Function Tool `%s`",
+                    record.tool_name,
+                )
+            return record.call_id in self._records
 
     def _resolve_agent(self, entry_id: str, subentry_id: str) -> Any | None:
         """Resolve the live conversation entity without retaining stale objects."""

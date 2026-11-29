@@ -361,6 +361,41 @@ async def test_agent_removal_unregisters_all_conversation_runtime_state(
     base_removed.assert_awaited_once()
 
 
+async def test_agent_removal_drains_cancelled_optional_load(hass, monkeypatch):
+    import asyncio
+
+    entity = _startup_entity(hass, {})
+    release = asyncio.Event()
+    started = asyncio.Event()
+    cancelling = asyncio.Event()
+    base_removed = AsyncMock()
+    monkeypatch.setattr(
+        conversation_module.ConversationEntity, "async_will_remove_from_hass", base_removed
+    )
+
+    async def initialize():
+        try:
+            started.set()
+            await asyncio.Future()
+        finally:
+            cancelling.set()
+            await release.wait()
+
+    load = asyncio.create_task(initialize())
+    await started.wait()
+    entity._eoai_optional_loads = {"archive": load}
+    removal = asyncio.create_task(entity.async_will_remove_from_hass())
+    try:
+        await cancelling.wait()
+        assert not removal.done()
+        base_removed.assert_not_awaited()
+    finally:
+        release.set()
+        await removal
+    assert load.cancelled()
+    base_removed.assert_awaited_once()
+
+
 def _diagnostics_entry(*, data=None):
     subentry = SimpleNamespace(
         subentry_type="conversation",

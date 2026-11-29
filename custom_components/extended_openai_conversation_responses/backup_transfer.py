@@ -51,7 +51,12 @@ from .bounded_json import JSONBudgetExceeded, check_redaction_budget, iter_bound
 from .const import DOMAIN
 from .ha_schema import websocket_command as ha_websocket_command
 from .operation_settlement import async_settle_owned_operation, async_wait_owned_cleanup
-from .strict_json import has_surrogate, strict_json_events, unique_json_object
+from .strict_json import (
+    finite_json_loads,
+    has_surrogate,
+    strict_json_events,
+    unique_json_object,
+)
 
 WS_BACKUP_TRANSFER = f"{DOMAIN}/management/backup_transfer"
 ARCHIVE_FORMAT = "extended_openai_conversation_backup_archive"
@@ -1029,7 +1034,7 @@ def _load_legacy_json_document(path: str) -> dict[str, Any]:
     try:
         text = bounded_legacy_json_text(payload, MAX_LEGACY_JSON_IMPORT_BYTES)
         del payload
-        document = json.loads(text, object_pairs_hook=unique_json_object)
+        document = finite_json_loads(text, reject_duplicate_keys=True)
         del text
     except BackupInputLimit as err:
         raise backup.BackupError(str(err)) from None

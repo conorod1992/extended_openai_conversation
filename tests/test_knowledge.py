@@ -76,6 +76,35 @@ async def _library(storage=None) -> KnowledgeLibrary:
     return library
 
 
+async def test_cancelled_backup_replacement_clears_committed_knowledge_repair():
+    storage = FakeStorage({"sources": [{"damaged": True}]})
+    library = await _library(storage)
+    assert library.needs_storage_repair
+    started, release = asyncio.Event(), asyncio.Event()
+    save = storage.async_save
+
+    async def delayed_save(data):
+        started.set()
+        await release.wait()
+        await save(data)
+
+    storage.async_save = delayed_save
+    task = asyncio.create_task(library.async_replace_backup([]))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert storage.data == {"sources": []}
+    assert not library.needs_storage_repair
+    assert await library.async_backup_data() == {"sources": []}
+
+
 async def test_nonempty_storage_without_sources_requires_repair():
     from custom_components.extended_openai_conversation_responses.persistence_hardening import (
         StorageRepairRequired,

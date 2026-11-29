@@ -49,3 +49,21 @@ async def test_startup_persisted_alias_does_not_change_custom_calls(hass):
     assert writes == ["restored", "healthy"]
     await integration.async_migrate_integration(restarted)
     assert affected.data == saved and writes == ["restored", "healthy"]
+
+
+async def test_startup_migration_skips_future_provider_and_subentry(hass):
+    from unittest.mock import AsyncMock
+
+    future = SimpleNamespace(
+        entry_id="future",
+        disabled_by=None,
+        version=integration.CONFIG_ENTRY_VERSION + 1,
+        data={"base_url": "https://example.openai.azure.com"},
+        subentries={"child": SimpleNamespace(subentry_type="conversation", data={})},
+    )
+    hass.config_entries.async_entries.return_value = [future]
+    hass.config_entries.async_add_subentry = AsyncMock()
+    await integration.async_migrate_integration(hass)
+    hass.config_entries.async_update_entry.assert_not_called()
+    hass.config_entries.async_update_subentry.assert_not_called()
+    hass.config_entries.async_add_subentry.assert_not_called()
