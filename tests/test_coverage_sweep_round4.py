@@ -1059,16 +1059,11 @@ def test_secret_restore_drops_redacted_values_from_lists_and_mappings() -> None:
     }
 
 
-def test_function_group_runtime_quarantine_filters_selected_and_all(monkeypatch) -> None:
+def test_function_group_runtime_quarantine_filters_selected_and_all() -> None:
     from custom_components.extended_openai_conversation_responses import (
         function_tool_quarantine as quarantine,
     )
 
-    validate = Mock(side_effect=lambda value, _tools: value)
-    monkeypatch.setattr(
-        "custom_components.extended_openai_conversation_responses.agent_config.validate_function_groups",
-        validate,
-    )
     groups = [
         {
             "id": "group",
@@ -1076,23 +1071,14 @@ def test_function_group_runtime_quarantine_filters_selected_and_all(monkeypatch)
         }
     ]
 
-    token_names = quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.set({"drop"})
-    token_all = quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.set(False)
-    try:
-        result = quarantine._runtime_validate_function_groups(groups, [])
-        assert result[0]["functions"] == ["keep", 123]
-    finally:
-        quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.reset(token_all)
-        quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.reset(token_names)
-
-    token_names = quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.set(set())
-    token_all = quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.set(True)
-    try:
-        result = quarantine._runtime_validate_function_groups(groups, [])
-        assert result[0]["functions"] == [123]
-    finally:
-        quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.reset(token_all)
-        quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.reset(token_names)
+    result = quarantine._without_quarantined_members(
+        groups, [], {"functions": [{"spec": {"name": "drop"}}]}
+    )
+    assert result[0]["functions"] == ["keep", 123]
+    result = quarantine._without_quarantined_members(
+        groups, [], {"functions": "invalid"}
+    )
+    assert result[0]["functions"] == [123]
 
 
 @pytest.mark.asyncio

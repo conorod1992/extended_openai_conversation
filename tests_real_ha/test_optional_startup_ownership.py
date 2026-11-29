@@ -18,7 +18,12 @@ from tests_real_ha.test_cross_feature_acceptance import _agent
 async def test_optional_cleanup_blocks_maintenance_then_allows_retry(
     hass, monkeypatch, child_cancellation
 ):
-    agent = await _agent(hass, title="Optional startup owner", memory_mode="manual")
+    agent = await _agent(
+        hass,
+        title="Optional startup owner",
+        memory_mode="manual",
+        knowledge_enabled=True,
+    )
     memory = agent._memory
     gate = get_agent_maintenance_gate(
         hass, agent.entry.entry_id, agent.subentry.subentry_id

@@ -412,6 +412,7 @@ def _has_unindexed_partition_data(
 class _ArchiveMetadataStore(PropagatingWriteStore):
     """Guard the archive and its transaction journal against old writers."""
 
+    _null_payload_label = "Conversation Archive"
     _migrating_payload: dict[str, Any] | None = None
     migration_deferred = False
 
@@ -442,6 +443,8 @@ class _ArchiveMetadataStore(PropagatingWriteStore):
     ) -> dict[str, Any]:
         if old_major_version != 1:
             raise NotImplementedError
+        if old_data is None:
+            self._raise_null_payload_repair()
         # The current decoder already reads both generations of v1 payloads.
         # Store commits the new version before the archive replays any journal.
         if isinstance(old_data, dict):
@@ -2146,9 +2149,9 @@ class ConversationArchive:
             if session_key is not None:
                 self._active[session_key] = session.session_id
 
-        await self._async_commit_metadata(metadata, publish)
-        if on_durable_write is not None:
-            on_durable_write()
+        await self._async_commit_metadata(
+            metadata, publish, on_durable_write=on_durable_write
+        )
 
     async def _async_write_metadata(self, metadata: dict[str, Any]) -> None:
         """Record the exact durable generation, independently of live activity."""
@@ -2161,8 +2164,20 @@ class ConversationArchive:
         publish: Callable[[], None],
         *,
         record_execution: bool = False,
+        on_durable_write: Callable[[], None] | None = None,
     ) -> None:
         previous = self._durable_metadata
+
+        def commit() -> None:
+            publish()
+            if on_durable_write is not None:
+                try:
+                    on_durable_write()
+                except Exception as err:
+                    _LOGGER.warning(
+                        "Conversation Archive write notification failed (%s)",
+                        type(err).__name__,
+                    )
 
         async def reconcile() -> None:
             persisted = await self._storage.async_load_metadata()
@@ -2175,7 +2190,7 @@ class ConversationArchive:
         await _async_settle_transactional_save(
             self._async_write_metadata(metadata),
             lambda: None,
-            publish,
+            commit if on_durable_write is not None else publish,
             reconcile,
             self._invalidate_after_unreadable_metadata,
             record_execution=record_execution,

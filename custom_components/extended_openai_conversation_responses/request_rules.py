@@ -1602,6 +1602,7 @@ class RequestRules:
                 self._discard_condition_checkers()
                 self._initialized = not self._retired
                 self._repair_required = self._routing_repair_required = False
+            self._notify_change()
 
         await _async_settle_transactional_save(
             self._store.async_save(
@@ -1618,10 +1619,12 @@ class RequestRules:
             commit,
             self._async_reconcile_failed_save if reconcile_failure else None,
             self._invalidate_after_unreadable_store,
+            reconcile_committed_state=(
+                self._async_sync_condition_checkers
+                if self._initialized or replacing
+                else None
+            ),
         )
-        if self._initialized:
-            await self._async_sync_condition_checkers()
-        self._notify_change()
 
     def _notify_change(self) -> None:
         if self._on_change is not None:
@@ -1635,7 +1638,7 @@ class RequestRules:
     async def _async_reconcile_failed_save(self) -> None:
         """Adopt the validated Store state when a failed acknowledgement followed rename."""
         disk_state = RequestRules(self._store)
-        await disk_state.async_initialize()
+        await disk_state.async_initialize(persist_migrations=False)
         self._repair_required = disk_state._repair_required
         self._routing_repair_required = disk_state._routing_repair_required
         if not disk_state._initialized:
@@ -1677,9 +1680,9 @@ class RequestRules:
             self._remember_committed_state()
         self._initialized = not self._retired
         if self._initialized:
+            if not matches_committed:
+                self._notify_change()
             await self._async_sync_condition_checkers()
-        if self._initialized and not matches_committed:
-            self._notify_change()
 
     def _invalidate_after_unreadable_store(self) -> None:
         """Fail closed when the authoritative Request Rules file cannot be read."""
@@ -1719,7 +1722,6 @@ class RequestRules:
         snapshot = self._committed_state
         if snapshot is None:
             return
-        self._discard_condition_checkers()
         self._defaults = deepcopy(snapshot["defaults"])
         self._opaque_fields = deepcopy(self._committed_opaque_fields)
         self._wording_groups = deepcopy(snapshot["wording_groups"])
@@ -3073,9 +3075,10 @@ async def _async_guest_functions_allowed(
         if not is_function_service_action(step):
             continue
         if tools is None:
-            tools = _runtime_configured_function_tools(request_options or {})
+            options = request_options or {}
+            tools = _runtime_configured_function_tools(options)
             groups = _runtime_validate_function_groups(
-                (request_options or {}).get("function_groups", []), tools
+                options.get("function_groups", []), tools, options=options
             )
             disabled = {
                 name

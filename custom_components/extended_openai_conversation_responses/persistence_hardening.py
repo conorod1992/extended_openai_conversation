@@ -54,10 +54,12 @@ async def _async_settle_transactional_save(
     invalidate_state: Callable[[], None],
     *,
     record_execution: bool = True,
+    reconcile_committed_state: Callable[[], Awaitable[object]] | None = None,
 ) -> None:
-    """Settle a write and authoritative readback before reporting failure.
+    """Settle a write, its readback, and any required committed follow-up.
 
     Managers install their entire validated generation in reconcile_failed_state.
+    Committed follow-up runs after publication and receipt settlement.
     Set record_execution=False when an enclosing operation owns the receipt;
     internal persistence must not start or settle that enclosing operation.
     """
@@ -75,7 +77,7 @@ async def _async_settle_transactional_save(
         raise
     cancellation: asyncio.CancelledError | None = None
 
-    async def settle(operation: Awaitable[None]) -> None:
+    async def settle(operation: Awaitable[object]) -> None:
         nonlocal cancellation
         task = asyncio.ensure_future(operation)
         # The lock owner must observe both surviving writes and readbacks. A
@@ -109,5 +111,14 @@ async def _async_settle_transactional_save(
     remember_committed_state()
     if record_execution:
         execution_completed(receipt)
+    if reconcile_committed_state is not None:
+        try:
+            await settle(reconcile_committed_state())
+        except BaseException as err:
+            if cancellation is not None:
+                raise cancellation from err
+            if isinstance(err, Exception):
+                mark_mutation_failure(err, "committed")
+            raise
     if cancellation is not None:
         raise cancellation

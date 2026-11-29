@@ -1,5 +1,10 @@
 """Destination reference review follows the incoming privacy policy."""
 
+from types import SimpleNamespace
+
+import pytest
+
+from custom_components.extended_openai_conversation_responses import restore_references
 from custom_components.extended_openai_conversation_responses.restore_references import (
     _REFERENCE_SAMPLE_LIMIT,
     _reference_report,
@@ -54,3 +59,30 @@ def test_reference_revision_includes_ids_outside_display_sample() -> None:
     assert first is not None and second is not None
     assert first["issues"] == second["issues"]
     assert first["revision"] != second["revision"]
+
+
+@pytest.mark.parametrize("legacy_mapping", [False, True])
+async def test_destination_device_references_work_across_registry_shapes(
+    hass, monkeypatch, legacy_mapping
+) -> None:
+    device = SimpleNamespace(id="present-device")
+    devices = {device.id: device} if legacy_mapping else (device,)
+    monkeypatch.setattr(
+        restore_references.dr,
+        "async_get",
+        lambda _hass: SimpleNamespace(devices=devices),
+    )
+    monkeypatch.setattr(
+        restore_references.er, "async_get", lambda _hass: SimpleNamespace(entities={})
+    )
+    hass.states.async_entity_ids.return_value = []
+    report = await restore_references.async_restore_destination_references(
+        hass,
+        {
+            "voice_scope_policy": "device_mapping",
+            "voice_device_mappings": {device.id: "unretained", "missing": "unretained"},
+        },
+    )
+    assert report is not None
+    assert report["requires_acknowledgement"] is True
+    assert [issue["ids"] for issue in report["issues"]] == [["missing"]]

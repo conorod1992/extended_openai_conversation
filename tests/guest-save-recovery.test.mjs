@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {fixture, retire, retainPanelDrafts, restorePanelDrafts, flushUntil} from "./management-ownership-harness.mjs";
 import {deferred} from "./frontend-test-helpers.mjs";
-import {initializePageDraft, currentPageScope} from "../custom_components/extended_openai_conversation_responses/frontend/management-page-drafts.js";
+import {initializePageDraft, currentPageScope, savePageChanges} from "../custom_components/extended_openai_conversation_responses/frontend/management-page-drafts.js";
 import {capturePageRead, acceptPageRead} from "../custom_components/extended_openai_conversation_responses/frontend/page-save-acknowledgement.js";
 import {routeAssetPromise} from "../custom_components/extended_openai_conversation_responses/frontend/management-route.js";
 import {captureGuestInterval, acknowledgeGuestInterval} from "../custom_components/extended_openai_conversation_responses/frontend/management-guest-feature.js";
@@ -126,6 +126,37 @@ for(const policy of policies) for(const committed of [false,true]) for(const dis
     assert.equal(draft(panel,policy)[policy.key],discard && committed);
     assert.equal(currentPageScope(panel).dirty(),committed && !discard);
     assert.equal(currentPageScope(panel).revision,committed ? "r1" : "r0");
+  } finally {scope.uncertainSubmission=null;scope.discard();retire(panel);}
+});
+
+test("Quiet Hours keeps its committed outcome and adopts normalized policy after a follow-up failure", async () => {
+  const panel=fixture().create(), policy=policies[1], gate=deferred();
+  [panel._page,panel._subsection]=policy.view.split("/");
+  panel._result=structuredClone(policy.result);
+  initializePageDraft(panel);
+  const scope=currentPageScope(panel);
+  let writes=0;
+  panel._hass.callWS=async () => {
+    writes++;
+    await gate.promise;
+    throw {code:"eoai_mutation_committed",message:"Device reconciliation failed"};
+  };
+  try {
+    panel._quietHoursDraft.start="23:00";
+    const operation=savePageChanges(panel);
+    await flushUntil(() => writes === 1);
+    panel._quietHoursDraft.end="08:00";
+    gate.resolve();
+    await operation;
+    assert.match(panel.toasts.at(-1), /Quiet Hours policy saved/);
+    await assert.rejects(scope.save(), /still being refreshed/);
+    const read=capturePageRead(panel);
+    panel._result={config:{enabled:false,start:"23:00:00",end:"07:00"},revision:"r1"};
+    assert.equal(acceptPageRead(panel,panel._result,read),true);
+    initializePageDraft(panel);
+    assert.deepEqual(panel._quietHoursDraft,{enabled:false,start:"23:00:00",end:"08:00"});
+    assert.equal(scope.revision,"r1");
+    assert.equal(writes,1);
   } finally {scope.uncertainSubmission=null;scope.discard();retire(panel);}
 });
 

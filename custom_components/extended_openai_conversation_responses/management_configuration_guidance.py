@@ -36,20 +36,25 @@ def configuration_skill_loader_status(
     options: Mapping[str, Any], *, decoded_functions: bool = False
 ) -> SkillLoaderStatus:
     """Check the configured loader and any saved Skill names."""
-    from .agent_config import (
-        configured_function_tools_from_data,
-        validate_function_groups,
-        validate_function_tools,
-    )
+    from .agent_config import validate_function_groups, validate_function_tools
+    from .function_configuration_repair import function_tools_issue
+    from .function_groups import safe_function_groups
 
     try:
         # Decoded responses use an explicit list, including an empty list.
-        tools = (
-            validate_function_tools(options.get(CONF_FUNCTION_TOOLS))
-            if decoded_functions
-            else configured_function_tools_from_data(options)
-        )
-        groups = validate_function_groups(options.get(CONF_FUNCTION_GROUPS, []), tools)
+        if decoded_functions:
+            tools = validate_function_tools(options.get(CONF_FUNCTION_TOOLS))
+            groups = validate_function_groups(
+                options.get(CONF_FUNCTION_GROUPS, []), tools
+            )
+        else:
+            tools, issue = function_tools_issue(dict(options))
+            if issue is not None and not tools:
+                return SkillLoaderStatus(
+                    available=False,
+                    reason="Repair unavailable Function Tools before loading selected Skills",
+                )
+            groups = safe_function_groups(options, tools)
         selected = options.get(CONF_SKILLS)
         return skill_loader_configuration_status(
             tools,

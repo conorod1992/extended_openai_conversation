@@ -38,7 +38,9 @@ def _journal():
         lambda value: {**value, "entry_id": "wrong-entry"},
         lambda value: {**value, "subentry_id": "wrong-agent"},
         lambda value: {**value, "phase": "unknown"},
+        lambda value: {**value, "phase": []},
         lambda value: {**value, "created_at": "not-a-timestamp"},
+        lambda value: {**value, "created_at": "2026-02-30T10:00:00+00:00"},
     ],
 )
 async def test_load_journal_rejects_corrupt_envelope(mutate) -> None:

@@ -84,7 +84,9 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # Keep 26 bytes of total JS headroom and retain the entry and CSS limits.
 # Clarifying the in-app Guide and Request Rules help adds 865 minified JS bytes
 # (920,217 -> 921,082). Keep the CSS and entry limits.
-CEILINGS = {"javascript": 921_082, "css": 65_000, "management_entry": 120_525}
+# Quiet Hours committed-policy recovery adds 426 minified JS bytes
+# (921,079 -> 921,505). Retain the CSS and management entry limits.
+CEILINGS = {"javascript": 921_508, "css": 65_000, "management_entry": 120_525}
 
 
 def measure(dist: Path) -> dict[str, int]:

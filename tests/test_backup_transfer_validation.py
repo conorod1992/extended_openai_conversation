@@ -23,6 +23,7 @@ from custom_components.extended_openai_conversation_responses import (
     transfer,
 )
 from custom_components.extended_openai_conversation_responses.const import DOMAIN
+from tests.malformed_json_corpus import DUPLICATE_JSON_KEYS, NONFINITE_JSON_NUMBERS
 from tests.test_backup_transfer import _write_archive
 
 
@@ -265,6 +266,31 @@ def test_legacy_json_rejects_malformed_documents(tmp_path, payload, match) -> No
 
     with pytest.raises(backup.BackupError, match=match):
         backup_transfer._load_legacy_json_document(str(path))
+
+
+@pytest.mark.parametrize("payload", DUPLICATE_JSON_KEYS)
+def test_backup_transports_reject_duplicate_keys(tmp_path, payload):
+    legacy = tmp_path / "duplicate.json"
+    legacy.write_text(payload, encoding="utf-8")
+    with pytest.raises(backup.BackupError, match="incomplete or corrupted"):
+        backup_transfer._load_legacy_json_document(str(legacy))
+    with pytest.raises(backup.BackupError, match="incomplete or corrupted"):
+        backup._decode_backup_document(payload, backup.MAX_BACKUP_BYTES)
+    with pytest.raises(backup.BackupError, match="not valid JSON"):
+        transfer._decode_transfer_input(payload)
+
+    archive = tmp_path / "duplicate.zip"
+    _write_archive(archive, payload.encode())
+    with pytest.raises(backup.BackupError, match="payload is not valid JSON"):
+        backup_transfer._load_archive_document(str(archive))
+
+
+@pytest.mark.parametrize("literal", NONFINITE_JSON_NUMBERS)
+def test_archive_rejects_nonfinite_json_values(tmp_path, literal):
+    archive = tmp_path / "invalid-number.zip"
+    _write_archive(archive, f'{{"value":{literal}}}'.encode())
+    with pytest.raises(backup.BackupError, match="payload is not valid JSON"):
+        backup_transfer._load_archive_document(str(archive))
 
 
 @pytest.mark.parametrize("kind", ["legacy_json", "auto"])

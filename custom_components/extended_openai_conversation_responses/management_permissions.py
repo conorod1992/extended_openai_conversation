@@ -7,6 +7,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
+from .mutation_outcomes import mutation_failure
 from .quiet_hours import async_get_quiet_hours
 
 
@@ -44,6 +45,8 @@ async def async_quiet_hours_command(
                 selection, expected_revision=revision, review_token=review_token
             )
         except ValueError as err:
+            if mutation_failure(err) is not None:
+                raise
             raise HomeAssistantError(str(err)) from err
     if action == "update":
         config = message.get("config")
@@ -56,6 +59,8 @@ async def async_quiet_hours_command(
                 )
             return await manager.async_update_config(config)
         except ValueError as err:
+            if mutation_failure(err) is not None:
+                raise
             raise HomeAssistantError(str(err)) from err
     raise HomeAssistantError(f"Unknown Quiet Hours action: {action}")
 

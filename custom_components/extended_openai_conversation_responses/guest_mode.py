@@ -225,6 +225,7 @@ def can_reuse_request_policy(request_policy: Any, guest_mode: Any) -> bool:
 class _GuestModeStore(PropagatingWriteStore):
     """Distinguish a corrupt null payload from absent Guest Mode settings."""
 
+    _allow_legacy_empty_envelope = True
     _null_payload_label = "Guest Mode"
 
 

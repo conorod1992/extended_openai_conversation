@@ -322,7 +322,7 @@ def test_function_tool_assembly_records_runtime_and_maps_failures(
     agent._current_memory_scope_id = lambda: None
     agent._knowledge_available = False
     monkeypatch.setattr(
-        conversation_module, "validate_function_groups", lambda *_args: []
+        conversation_module, "validate_function_groups", lambda *_args, **_kwargs: []
     )
     monkeypatch.setattr(
         conversation_module, "assemble_function_tools", lambda *_args, **_kwargs: assembly
@@ -366,7 +366,7 @@ def test_function_group_loader_requires_session_and_routes_active_request(
     agent._get_configured_function_tools = lambda: configured
     agent._filter_guest_tools_and_groups = lambda tools, value, policy: (tools, value)
     monkeypatch.setattr(
-        conversation_module, "validate_function_groups", lambda *_args: groups
+        conversation_module, "validate_function_groups", lambda *_args, **_kwargs: groups
     )
     loader = Mock(return_value=expected)
     monkeypatch.setattr(conversation_module, "load_function_groups", loader)
@@ -475,7 +475,7 @@ async def test_dispatch_converts_guest_mode_errors_and_denials_to_results(
         lambda _agent, tool: tool,
     )
     monkeypatch.setattr(
-        conversation_module, "validate_function_groups", lambda *_args: []
+        conversation_module, "validate_function_groups", lambda *_args, **_kwargs: []
     )
     denied = await Agent._execute_function_tool(
         agent,

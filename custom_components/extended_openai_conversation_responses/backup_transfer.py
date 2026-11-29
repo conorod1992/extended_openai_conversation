@@ -9,7 +9,6 @@ from contextlib import suppress
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import datetime
-from decimal import Decimal
 import hashlib
 import io
 import json
@@ -52,7 +51,7 @@ from .bounded_json import JSONBudgetExceeded, check_redaction_budget, iter_bound
 from .const import DOMAIN
 from .ha_schema import websocket_command as ha_websocket_command
 from .operation_settlement import async_settle_owned_operation, async_wait_owned_cleanup
-from .strict_json import has_surrogate
+from .strict_json import has_surrogate, strict_json_events, unique_json_object
 
 WS_BACKUP_TRANSFER = f"{DOMAIN}/management/backup_transfer"
 ARCHIVE_FORMAT = "extended_openai_conversation_backup_archive"
@@ -844,15 +843,10 @@ def _load_archive_payload(
         with archive.open(PAYLOAD_NAME) as member:
             reader = _ArchivePayloadReader(member)
             try:
-                for event, value in ijson.basic_parse(reader, use_float=False):
-                    if event in {"map_key", "string"} and has_surrogate(value):
-                        raise ValueError("Malformed Unicode")
-                    # Keep exact integers (including >64 bits) while preserving
-                    # the stdlib decoder's float representation for fractions.
-                    builder.event(
-                        event, float(value) if isinstance(value, Decimal) else value
-                    )
-            except JSONError, UnicodeError, ValueError, OverflowError:
+                events = ijson.basic_parse(reader, use_float=False)
+                for event, value in strict_json_events(events):
+                    builder.event(event, value)
+            except JSONError, ValueError, ArithmeticError:
                 invalid = True
                 # Finish checking the wire even if a malformed token stopped parsing.
                 while reader.read(64 * 1024):
@@ -980,7 +974,7 @@ def _load_open_archive_document(archive: zipfile.ZipFile) -> dict[str, Any]:
     )
     try:
         check_json_structure(manifest_payload)
-        manifest = json.loads(manifest_payload)
+        manifest = json.loads(manifest_payload, object_pairs_hook=unique_json_object)
     except ValueError, RecursionError:
         raise backup.BackupError("The backup archive manifest is invalid") from None
     if not isinstance(manifest, dict) or set(manifest) != {
@@ -1035,7 +1029,7 @@ def _load_legacy_json_document(path: str) -> dict[str, Any]:
     try:
         text = bounded_legacy_json_text(payload, MAX_LEGACY_JSON_IMPORT_BYTES)
         del payload
-        document = json.loads(text)
+        document = json.loads(text, object_pairs_hook=unique_json_object)
         del text
     except BackupInputLimit as err:
         raise backup.BackupError(str(err)) from None

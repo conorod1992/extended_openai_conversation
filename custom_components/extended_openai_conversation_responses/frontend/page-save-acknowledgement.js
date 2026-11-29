@@ -124,7 +124,7 @@ export function hasPendingPageSaveRead(panel) {
 
 // Successful detached saves and uncertain saves retain a read obligation.
 // Uncertainty can outlive a connected error and a later panel replacement.
-export function retainPageSaveAcknowledgement(source, scope, submission, view, {uncertain = false} = {}) {
+export function retainPageSaveAcknowledgement(source, scope, submission, view, {uncertain = false, committed = false} = {}) {
   if ((!uncertain && source.isConnected !== false) || !VIEWS.has(view)
       || !configurationSubmissionIsCurrent(source, submission)) return;
   const states = new WeakMap();
@@ -168,7 +168,7 @@ export function retainPageSaveAcknowledgement(source, scope, submission, view, {
       state.running = false;
       if (stillOwned() && !freshPageRead(destination, state)) {
         state.failedVisit = destination._loadToken;
-        if (!retryPageSaveReadsOnTransport(destination)) destination._toast?.(uncertain ? "The policy save outcome is unknown. Refresh this section to recover your edits."
+        if (!retryPageSaveReadsOnTransport(destination)) destination._toast?.(uncertain && !committed ? "The policy save outcome is unknown. Refresh this section to recover your edits."
           : "Changes saved, but the policy could not be refreshed. Refresh this section to retry.", true);
       }
       retry?.();

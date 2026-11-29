@@ -64,6 +64,7 @@ def configured_function_tool_for_execution(
     current_groups = validate_function_groups(
         latest_data.get(CONF_FUNCTION_GROUPS, list(DEFAULT_FUNCTION_GROUPS)),
         current_tools,
+        options=latest_data,
     )
     current_group = next(
         (group for group in current_groups if tool_name in group.get("functions", [])),

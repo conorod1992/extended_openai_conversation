@@ -943,17 +943,20 @@ class DelayedToolManager:
         }
         if not removed:
             return
-        await self._async_save_records_transactionally(
-            {
-                call_id: record
-                for call_id, record in self._records.items()
-                if call_id not in removed
-            }
-        )
-        for call_id in removed:
-            task = self._tasks.pop(call_id, None)
-            if task is not None:
-                task.cancel()
+        try:
+            await self._async_save_records_transactionally(
+                {
+                    call_id: record
+                    for call_id, record in self._records.items()
+                    if call_id not in removed
+                }
+            )
+        finally:
+            # Readback or a cancelled acknowledgement can also publish deletion.
+            # Request cancellation without draining waiters under the store lock.
+            for call_id in removed - self._records.keys():
+                if (task := self._tasks.pop(call_id, None)) is not None:
+                    task.cancel()
 
     async def _async_reconcile_failed_save(
         self, claim: DelayedToolCall | None = None

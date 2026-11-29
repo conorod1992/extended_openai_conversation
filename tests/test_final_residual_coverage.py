@@ -177,62 +177,35 @@ def test_debug_model_timing_without_active_usage_run_records_duration(
     assert trace.phases_ms["model_path_total"] >= 0
 
 
-def test_function_group_quarantine_all_ignores_malformed_group_members(
-    monkeypatch,
-) -> None:
-    from custom_components.extended_openai_conversation_responses import agent_config
+def test_function_group_quarantine_all_ignores_malformed_group_members() -> None:
     from custom_components.extended_openai_conversation_responses import (
         function_tool_quarantine as quarantine,
     )
 
-    captured = {}
-
-    def validate(value, tools):
-        captured["value"] = value
-        return value
-
-    monkeypatch.setattr(agent_config, "validate_function_groups", validate)
-    all_token = quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.set(True)
-    names_token = quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.set(frozenset())
-    try:
-        value = [
-            "not-a-group",
-            {"id": "bad-functions", "functions": "not-a-list"},
-            {"id": "mixed", "functions": ["one", 7, None]},
-        ]
-        result = quarantine._runtime_validate_function_groups(value, [])
-    finally:
-        quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.reset(names_token)
-        quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.reset(all_token)
+    value = [
+        "not-a-group",
+        {"id": "bad-functions", "functions": "not-a-list"},
+        {"id": "mixed", "functions": ["one", 7, None]},
+    ]
+    result = quarantine._without_quarantined_members(
+        value, [], {"functions": "invalid"}
+    )
 
     assert result[0] == "not-a-group"
     assert result[1]["functions"] == "not-a-list"
     assert result[2]["functions"] == [7, None]
 
 
-def test_function_group_named_quarantine_removes_only_named_tools(monkeypatch) -> None:
-    from custom_components.extended_openai_conversation_responses import agent_config
+def test_function_group_named_quarantine_removes_only_named_tools() -> None:
     from custom_components.extended_openai_conversation_responses import (
         function_tool_quarantine as quarantine,
     )
 
-    monkeypatch.setattr(
-        agent_config,
-        "validate_function_groups",
-        lambda value, tools: value,
+    result = quarantine._without_quarantined_members(
+        [{"id": "group", "functions": ["good", "bad", 9]}],
+        [],
+        {"functions": [{"spec": {"name": "bad"}}]},
     )
-    all_token = quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.set(False)
-    names_token = quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.set(
-        frozenset({"bad"})
-    )
-    try:
-        result = quarantine._runtime_validate_function_groups(
-            [{"id": "group", "functions": ["good", "bad", 9]}],
-            [],
-        )
-    finally:
-        quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.reset(names_token)
-        quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.reset(all_token)
 
     assert result[0]["functions"] == ["good", 9]
 

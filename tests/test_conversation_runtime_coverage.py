@@ -398,11 +398,13 @@ async def test_embedding_results_are_count_checked_and_sorted_by_provider_index(
 def test_request_function_groups_are_validated_once_per_request(monkeypatch) -> None:
     configured_tools: list[dict] = []
     groups = [{"name": "validated"}]
-    validations: list[tuple[object, object]] = []
+    validations: list[tuple[object, object, object]] = []
     monkeypatch.setattr(
         conversation_module,
         "validate_function_groups",
-        lambda configured, tools: validations.append((configured, tools)) or groups,
+        lambda configured, tools, *, options: (
+            validations.append((configured, tools, options)) or groups
+        ),
     )
     agent = SimpleNamespace(subentry=SimpleNamespace(data={}))
     token = conversation_module._ACTIVE_FUNCTION_CONFIG.set(
@@ -416,7 +418,8 @@ def test_request_function_groups_are_validated_once_per_request(monkeypatch) -> 
 
     assert first is groups
     assert second is groups
-    assert validations == [([], configured_tools)]
+    assert validations == [([], configured_tools, agent.subentry.data)]
+    assert validations[0][2] is agent.subentry.data
 
 
 @pytest.mark.asyncio

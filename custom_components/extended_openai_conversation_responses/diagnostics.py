@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from contextlib import suppress
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
+import yaml
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
 from .agent_config import (
-    parse_configured_function_tools,
+    configured_function_tools_from_data as _configured_function_tools,
     validate_function_groups,
-    validate_function_tools,
 )
 from .agent_maintenance import get_agent_maintenance_gate
 from .const import (
@@ -44,7 +46,8 @@ from .const import (
 )
 from .continuity import async_get_continuity
 from .conversation_archive import async_get_archive
-from .function_groups import get_function_group_runtime
+from .function_configuration_repair import function_tools_issue
+from .function_groups import get_function_group_runtime, safe_function_groups
 from .guest_mode import async_get_guest_mode, resolve_guest_policy
 from .helpers import effective_api_provider, is_native_openai_connection
 from .knowledge import async_get_knowledge
@@ -57,11 +60,6 @@ from .request import build_provider_request_snapshot, conversation_tools_require
 from .storage_recovery_diagnostics import storage_recovery_snapshot
 from .temporary_memory import async_get_temporary_memory
 from .usage import async_get_usage
-
-
-def _configured_function_tools(data: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Parse configured tools with the same missing-value fallback as execution."""
-    return validate_function_tools(parse_configured_function_tools(data))
 
 
 def _require_readable_store(
@@ -169,10 +167,15 @@ async def async_get_config_entry_diagnostics(
         function_tools = None
         try:
             function_tools = _configured_function_tools(subentry.data)
-            diagnostics["configured_function_tools"] = len(function_tools)
         except Exception as err:
             _record_failure(diagnostics, "function_tool_configuration_error", err)
+            with suppress(HomeAssistantError, yaml.YAMLError, TypeError, ValueError):
+                valid, issue = function_tools_issue(dict(subentry.data))
+                if issue is not None:
+                    function_tools = valid
         if function_tools is not None:
+            diagnostics["configured_function_tools"] = len(function_tools)
+            function_groups = None
             try:
                 function_groups = validate_function_groups(
                     subentry.data.get(
@@ -180,6 +183,17 @@ async def async_get_config_entry_diagnostics(
                     ),
                     function_tools,
                 )
+            except Exception as err:
+                _record_failure(diagnostics, "function_group_configuration_error", err)
+                with suppress(
+                    HomeAssistantError, yaml.YAMLError, TypeError, ValueError
+                ):
+                    function_groups = [
+                        group
+                        for group in safe_function_groups(subentry.data, function_tools)
+                        if group["id"]
+                    ]
+            if function_groups is not None:
                 diagnostics.update(
                     {
                         "configured_function_groups": len(function_groups),
@@ -189,8 +203,6 @@ async def async_get_config_entry_diagnostics(
                         ),
                     }
                 )
-            except Exception as err:
-                _record_failure(diagnostics, "function_group_configuration_error", err)
         try:
             runtime = get_function_group_runtime(
                 hass, entry.entry_id, subentry.subentry_id

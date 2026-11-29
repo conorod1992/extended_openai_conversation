@@ -218,7 +218,9 @@ def safe_function_groups(
     from .function_tool_quarantine import _runtime_validate_function_groups
 
     return _runtime_validate_function_groups(
-        options.get(CONF_FUNCTION_GROUPS, list(DEFAULT_FUNCTION_GROUPS)), tools
+        options.get(CONF_FUNCTION_GROUPS, list(DEFAULT_FUNCTION_GROUPS)),
+        tools,
+        options=options,
     )
 
 

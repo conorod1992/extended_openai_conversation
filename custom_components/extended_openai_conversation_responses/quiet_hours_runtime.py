@@ -38,6 +38,8 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN
 from .global_runtime import global_runtime_available, require_global_runtime
 from .local_time import resolve_wall_time as _resolve_quiet_wall_time
+from .mutation_outcomes import mark_mutation_failure
+from .operation_settlement import async_wait_owned_cleanup
 from .operational_errors import log_handled_failure
 from .persistence_hardening import _async_settle_transactional_save
 from .record_timestamps import parse_datetime
@@ -960,6 +962,7 @@ class QuietHoursManager:
         self._require_startup_available()
         candidate = _config_from_data(value)
         failure: BaseException | None = None
+        schedule_failure: Exception | None = None
         async with self._lock:
             self._require_startup_available()
             if getattr(self, "_stopping", False):
@@ -1132,20 +1135,45 @@ class QuietHoursManager:
                     self._active = previous_active
             needs_reconcile = failure is None or self._config != previous
             needs_reconcile |= self._selection_identities != previous_identities
-            if needs_reconcile or self._config_recovery_pending:
+            if needs_reconcile and not self._config_recovery_pending:
                 # A queued callback may acquire the lock immediately after
                 # this update. Give the authoritative policy its own timers
                 # before exposing it, including after committed cancellation.
-                self._reschedule()
-        try:
-            if needs_reconcile and not self._config_recovery_pending:
-                await self.async_reconcile()
-        except BaseException as recovery_error:
-            if failure is not None:
-                raise failure from recovery_error
-            raise
+                try:
+                    self._reschedule()
+                except Exception as err:
+                    schedule_failure = err
+                    log_handled_failure(
+                        logging.getLogger(__name__),
+                        "Quiet Hours could not schedule policy callbacks; reload the integration",
+                        err,
+                    )
+        if needs_reconcile and not self._config_recovery_pending:
+            # Release the policy lock first. Device reconciliation takes it
+            # again and leaves durable ownership for a scheduled retry on failure.
+            task = asyncio.create_task(self.async_reconcile())
+            cancellation = await async_wait_owned_cleanup(task)
+            try:
+                task.result()
+            except BaseException as recovery_error:
+                if failure is not None:
+                    raise failure from recovery_error
+                if cancellation is not None:
+                    raise cancellation from recovery_error
+                if isinstance(recovery_error, Exception):
+                    mark_mutation_failure(recovery_error, "committed")
+                raise
+            if failure is None and cancellation is not None:
+                raise cancellation
         if failure is not None:
             raise failure
+        if schedule_failure is not None:
+            raise mark_mutation_failure(
+                HomeAssistantError(
+                    "Quiet Hours policy was saved. Reload the integration to restore scheduled transitions."
+                ),
+                "committed",
+            ) from schedule_failure
         return self.snapshot()
 
     async def _async_recover_configuration_locked(self) -> bool:
@@ -1211,9 +1239,18 @@ class QuietHoursManager:
         # until authoritative readback succeeds, including while disabled.
         self._config_recovery_pending = True
         self._initialized = False
-        self._reschedule()
-        if not getattr(self, "_stopping", False):
-            self._publish_state(None)
+        try:
+            try:
+                self._reschedule()
+            finally:
+                if not getattr(self, "_stopping", False):
+                    self._publish_state(None)
+        except Exception as err:
+            log_handled_failure(
+                logging.getLogger(__name__),
+                "Quiet Hours could not publish recovery or schedule a retry; reload the integration",
+                err,
+            )
 
     def _active_period_overlaps(self, period: QuietPeriod) -> bool:
         """Preserve ownership across a continuously quiet schedule change."""

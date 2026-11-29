@@ -6,6 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from custom_components.extended_openai_conversation_responses.mutation_outcomes import (
+    mutation_failure,
+)
 from homeassistant.exceptions import HomeAssistantError
 from tests.test_quiet_hours_runtime import (
     _config,
@@ -223,8 +226,9 @@ async def test_policy_and_observation_reset_survive_failed_control_write(
 
     manager._store = SimpleNamespace(async_save=save, async_load=load)
     candidate = {**manager.config.as_dict(), "max_volume": 0.05}
-    with pytest.raises(OSError, match="control state write failed"):
+    with pytest.raises(OSError, match="control state write failed") as failure:
         await manager.async_update_config(candidate)
+    assert mutation_failure(failure.value).outcome == "committed"
     assert persisted["config"]["max_volume"] == 0.05
     assert "media_player.bedroom" not in persisted["active"]["observed_controls"]
     assert volumes == []

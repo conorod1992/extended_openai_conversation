@@ -27,7 +27,7 @@ const baseConfig = {
   overrides: {},
 };
 
-test("replacement accepts a clean draft after override key order changes", async () => {
+for (const committedFailure of [false, true]) test(`replacement accepts a clean draft and reconciles committed failure=${committedFailure}`, async () => {
   const first = "assist_satellite.first", second = "assist_satellite.second";
   const firstSpeaker = {media_player_entity_id:"media_player.first"};
   const secondSpeaker = {media_player_entity_id:"media_player.second"};
@@ -45,9 +45,12 @@ test("replacement accepts a clean draft after override key order changes", async
     _loadToken:0, _cacheGeneration:0,
     _call:async (...args) => {
       calls.push(args);
-      if (args[1] !== "rebind") throw new Error("Quiet Hours read unavailable");
+      if (committedFailure && args[1] === "rebind") {
+        throw Object.assign(new Error("Device reconciliation failed"), {mutationOutcome:"committed"});
+      }
       return result;
     },
+    _invalidateAfterMutation() {this._cacheGeneration++;},
     _render() {},
     _toast(message) {toasts.push(message);},
     shadowRoot:{
@@ -65,9 +68,9 @@ test("replacement accepts a clean draft after override key order changes", async
   click();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls[0], ["quiet_hours", "rebind", {selection:second, revision:"before", review_token:"reviewed"}]);
-  assert.equal(calls.length, 1);
+  assert.deepEqual(calls.map(call => call[1]), committedFailure ? ["rebind", "get"] : ["rebind"]);
   assert.equal(p._result.revision, "after");
-  assert.deepEqual(toasts, ["Replacement saved."]);
+  assert.deepEqual(toasts, [committedFailure ? "Replacement saved. Device reconciliation failed" : "Replacement saved."]);
 });
 
 test("renders orphaned bindings independently of temporarily unavailable controls", () => {

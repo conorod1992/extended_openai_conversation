@@ -18,6 +18,7 @@ from .provider_output_budget import (
     provider_array,
     provider_record,
     provider_string,
+    provider_text,
     validate_response_item,
 )
 
@@ -497,7 +498,7 @@ async def ordered_output_events(
             budget.charge_work(len(kind))
             raw_item_id = getattr(event, "item_id", None)
             if raw_item_id is not None:
-                budget.charge_work(len(provider_string(raw_item_id, "output item id")))
+                budget.charge_work(len(provider_text(raw_item_id, "output item id")))
             if (
                 kind in {"response.completed", "response.incomplete"}
                 and (response := getattr(event, "response", None)) is not None

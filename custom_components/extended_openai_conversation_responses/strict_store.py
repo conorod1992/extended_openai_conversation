@@ -28,21 +28,25 @@ STORE_ENVELOPE_ERRORS = (
 )
 
 
-def _missing_store_has_corruption_evidence(path: str) -> bool:
-    """Recognize HA's preserved JSON evidence without replacing its loader."""
+def _empty_store_evidence(
+    path: str, allow_legacy_empty_envelope: bool
+) -> tuple[bool, bool]:
+    """Report an existing file or preserved corruption when HA returns None."""
     file = Path(path)
     try:
-        file.stat()
-        return False
+        file.lstat()
     except FileNotFoundError:
-        pass
-    try:
-        return any(
-            item.name.startswith(file.name + ".corrupt.")
-            for item in file.parent.iterdir()
-        )
-    except FileNotFoundError:
-        return False
+        try:
+            corrupt = any(
+                item.name.startswith(file.name + ".corrupt.")
+                for item in file.parent.iterdir()
+            )
+        except FileNotFoundError:
+            corrupt = False
+        return False, corrupt
+    if allow_legacy_empty_envelope and load_json(file, default=None) == {}:
+        return False, False
+    return True, False
 
 
 class RecoveryGuardedStore(Store[dict[str, Any]]):
@@ -145,6 +149,7 @@ class PropagatingWriteStore(AcknowledgedWriteStore):
     """Require successful writes and guard authoritative data against corruption."""
 
     _corruption_unavailable = False
+    _allow_legacy_empty_envelope = False
     _null_payload_label: str | None = None
     _null_payload_unavailable = False
     _envelope_unavailable = False
@@ -186,21 +191,18 @@ class PropagatingWriteStore(AcknowledgedWriteStore):
             return result  # Preserve HA's explicit read-only emergency mode.
         if result is not None:
             self._corruption_unavailable = False
-        elif await self.hass.async_add_executor_job(
-            _missing_store_has_corruption_evidence, self.path
-        ):
-            self._corruption_unavailable = True
+        else:
+            exists, corrupt = await self.hass.async_add_executor_job(
+                _empty_store_evidence, self.path, self._allow_legacy_empty_envelope
+            )
+            if corrupt:
+                self._corruption_unavailable = True
+            elif exists and self._null_payload_label is not None:
+                # HA returns None for {} and null payloads. An unexpected file
+                # appearing after its read is also unsafe to treat as absence.
+                self._raise_null_payload_repair()
         if self._corruption_unavailable:
             raise StorageRepairRequired("EOAI")
-        if result is None and self._null_payload_label is not None:
-            # Native Store returns None for both an absent file and stored null.
-            envelope = await self.hass.async_add_executor_job(load_json, self.path)
-            if (
-                isinstance(envelope, dict)
-                and "data" in envelope
-                and envelope["data"] is None
-            ):
-                self._raise_null_payload_repair()
         self._null_payload_unavailable = self._envelope_unavailable = False
         self._newer_version = None
         return result

@@ -136,7 +136,7 @@ def native_duration(hass, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "operation", ["update", "delete", "restore", "rollback", "invalidate", "unload"]
+    "operation", ["update", "delete", "restore", "invalidate", "unload"]
 )
 async def test_native_duration_listener_is_released_on_retirement(
     hass, native_duration, operation
@@ -166,8 +166,6 @@ async def test_native_duration_listener_is_released_on_retirement(
         await rules.async_delete(rule["id"])
     elif operation == "restore":
         await rules.async_replace_backup(await rules.async_backup_data())
-    elif operation == "rollback":
-        rules._restore_committed_state()
     elif operation == "invalidate":
         rules._invalidate_after_unreadable_store()
     else:
@@ -179,8 +177,9 @@ async def test_native_duration_listener_is_released_on_retirement(
     rules.async_unload()  # Disposal is idempotent.
 
 
-async def test_first_request_uses_live_duration_across_unrelated_edit(
-    hass, native_duration
+@pytest.mark.parametrize("reject_save", [False, True])
+async def test_first_request_keeps_duration_across_unrelated_edit_or_rollback(
+    hass, native_duration, reject_save
 ):
     raw = local_rule()
     raw["conditions"] = [
@@ -215,12 +214,93 @@ async def test_first_request_uses_live_duration_across_unrelated_edit(
             )
 
         report(200, started)
-        await rules.async_update(rule["id"], {**rule, "name": "Updated name"})
+        edited = {**rule, "name": "Updated name"}
+        if reject_save:
+            edited["phrases"] = [*rule["phrases"], "another phrase"]
+            check = Mock(side_effect=[None, ValueError("configuration changed")])
+            with pytest.raises(ValueError, match="configuration changed"):
+                await rules.async_update(rule["id"], edited, check_configuration=check)
+            assert rules.rule_snapshot(rule["id"])["name"] == rule["name"]
+        else:
+            await rules.async_update(rule["id"], edited)
         assert len(native_duration) == 1
         assert native_duration[0][0] is listen
         report(220, datetime.now(UTC))
         assert await rules.async_match(hass, "good night") is not None
     finally:
+        rules.async_unload()
+
+
+@pytest.mark.parametrize("write", ["acknowledged", "lost", "unreadable", "rejected"])
+async def test_cancelled_rule_edit_settles_readback_and_duration_tracking(
+    hass, native_duration, monkeypatch, write
+):
+    store = MemoryStore()
+    changed = Mock()
+    rules = rr.RequestRules(store, on_change=changed, hass=hass)
+    await rules.async_initialize()
+    raw = local_rule()
+    raw["conditions"] = [
+        {
+            "condition": "light.is_brightness",
+            "target": {"entity_id": ["light.kitchen"]},
+            "options": {
+                "for": {"minutes": 1},
+                "threshold": {"type": "above", "value": {"number": 50}},
+            },
+        }
+    ]
+    saving, finish_save, followup, finish_followup = (asyncio.Event() for _ in range(4))
+    original_save = store.async_save
+    original_load = store.async_load
+    original_create = rules._async_create_condition_checker
+
+    async def save(data):
+        saving.set()
+        await finish_save.wait()
+        if write != "rejected":
+            await original_save(data)
+        if write != "acknowledged":
+            raise OSError("rule write failed")
+
+    async def load():
+        if write in {"unreadable", "rejected"}:
+            followup.set()
+            await finish_followup.wait()
+        if write == "unreadable":
+            raise OSError("readback unavailable")
+        return await original_load()
+
+    async def create(hass, config):
+        followup.set()
+        await finish_followup.wait()
+        return await original_create(hass, config)
+
+    monkeypatch.setattr(store, "async_save", save)
+    monkeypatch.setattr(store, "async_load", load)
+    monkeypatch.setattr(rules, "_async_create_condition_checker", create)
+    task = asyncio.create_task(rules.async_create(raw))
+    try:
+        await asyncio.wait_for(saving.wait(), 2)
+        task.cancel("while writing")
+        finish_save.set()
+        await asyncio.wait_for(followup.wait(), 2)
+        task.cancel("while reconciling")
+        await asyncio.sleep(0)
+        assert not task.done() and rules._lock.locked()
+        finish_followup.set()
+        with pytest.raises(asyncio.CancelledError, match="while writing"):
+            await task
+        published = write in {"acknowledged", "lost"}
+        assert rules.routing_available is (write != "unreadable")
+        assert bool(rules.match("good night")) is published
+        assert bool(native_duration) is published
+        assert changed.call_count == int(published)
+        assert store.saves == int(write != "rejected")
+    finally:
+        finish_save.set()
+        finish_followup.set()
+        await asyncio.gather(task, return_exceptions=True)
         rules.async_unload()
 
 

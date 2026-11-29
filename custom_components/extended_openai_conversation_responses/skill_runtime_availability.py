@@ -50,6 +50,7 @@ def effective_tool_runtime_scope(
         groups = validate_function_groups(
             options.get(CONF_FUNCTION_GROUPS, list(DEFAULT_FUNCTION_GROUPS)),
             configured_tools,
+            options=options,
         )
     selected = options.get(CONF_SKILLS, []) or []
     selected_names = [name for name in selected if isinstance(name, str)]

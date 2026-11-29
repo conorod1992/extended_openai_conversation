@@ -169,7 +169,7 @@ function retainUncertainPolicyDraft(panel, scope, view) {
     if (!scope.uncertainSubmission || !scope.isCurrent() || scope.pending) return;
     const saved = view === RULES ? settings(result) : result.config;
     const current = clone(scope.read()), submitted = scope.uncertainSubmission;
-    const next = mergeAcknowledgedDraft(current, scope.baseline, saved);
+    const next = mergeAcknowledgedDraft(current, scope.committedSubmission ? submitted : scope.baseline, saved);
     // A reversion can equal the old baseline while still being newer than the
     // uncertain submission. Preserve both kinds of authoring against the read.
     for (const key of new Set([...Object.keys(current), ...Object.keys(submitted)])) {
@@ -181,6 +181,7 @@ function retainUncertainPolicyDraft(panel, scope, view) {
     scope.revision = result.revision;
     scope.result = result;
     scope.uncertainSubmission = null;
+    scope.committedSubmission = false;
     scope.write(next);
   };
   scope.save = async () => {
@@ -189,11 +190,14 @@ function retainUncertainPolicyDraft(panel, scope, view) {
     try {
       const result = await save();
       scope.uncertainSubmission = null;
+      scope.committedSubmission = false;
       return result;
     } catch (error) {
-      if (error?.mutationOutcome === "uncertain") {
+      const committed = view === QUIET && error?.mutationOutcome === "committed";
+      if (committed || error?.mutationOutcome === "uncertain") {
         scope.uncertainSubmission = submitted;
-        retainPageSaveAcknowledgement(panel, scope, owner, view, {uncertain:true});
+        scope.committedSubmission = committed;
+        retainPageSaveAcknowledgement(panel, scope, owner, view, {uncertain:true, committed});
       }
       throw error;
     }
@@ -413,7 +417,10 @@ export async function savePageChanges(panel) {
       refresh?.();
     }, scope.acknowledgedResponse);
   } catch (err) {
-    if (configurationSubmissionIsCurrent(panel, submission)) panel._toast(`Unable to save changes: ${err.message || String(err)}`, true);
+    const message = err.message || String(err);
+    if (configurationSubmissionIsCurrent(panel, submission)) panel._toast(
+      submission.view === QUIET && err?.mutationOutcome === "committed"
+        ? `Quiet Hours policy saved. ${message}` : `Unable to save changes: ${message}`, true);
     return false;
   } finally { refreshPageSaveBar(panel); }
 }

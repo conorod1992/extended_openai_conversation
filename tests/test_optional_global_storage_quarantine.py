@@ -334,11 +334,14 @@ async def test_quiet_hours_getter_cannot_return_retired_generation(hass):
         await getter
 
 
-@pytest.mark.parametrize("category", ["memory", "rules", "quiet_hours"])
+@pytest.mark.parametrize("category", ["memory", "rules", "quiet_hours", "archive"])
 @pytest.mark.parametrize("legacy", [False, True])
 async def test_explicit_null_private_store_is_preserved(hass, category, legacy):
     from pathlib import Path
 
+    from custom_components.extended_openai_conversation_responses.conversation_archive import (
+        HomeAssistantArchiveStorage,
+    )
     from custom_components.extended_openai_conversation_responses.memory import MemoryStore
     from custom_components.extended_openai_conversation_responses.request_rules import (
         RequestRuleStore,
@@ -348,6 +351,8 @@ async def test_explicit_null_private_store_is_preserved(hass, category, legacy):
         store = MemoryStore(hass, 2, "test_null_memory")
     elif category == "rules":
         store = RequestRuleStore(hass, 6, "test_null_rules")
+    elif category == "archive":
+        store = HomeAssistantArchiveStorage(hass, "entry", "agent")._metadata
     else:
         store = QuietHoursManager(hass)._store
     path = Path(store.path)

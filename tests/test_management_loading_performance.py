@@ -170,13 +170,6 @@ def test_runtime_function_quarantine_keeps_valid_siblings() -> None:
     )
 
     assert [tool["spec"]["name"] for tool in tools] == ["valid_phone_tool"]
-    assert quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.get() == frozenset(
-        {"invalid_phone_tool"}
-    )
-    assert quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.get() is False
-
-    quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.set(frozenset())
-    quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.set(False)
 
 
 def test_runtime_group_quarantine_drops_only_quarantined_references(
@@ -189,11 +182,13 @@ def test_runtime_group_quarantine_drops_only_quarantined_references(
     def validate(groups, function_tools):
         captured["groups"] = groups
         captured["function_tools"] = function_tools
+        if "broken_tool" in groups[0]["functions"]:
+            raise ValueError("missing reference")
         return groups
 
     monkeypatch.setattr(agent_config, "validate_function_groups", validate)
-    quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.set(frozenset({"broken_tool"}))
-    quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.set(False)
+    broken = yaml.safe_load(_persisted_invalid_function_tools())[0]
+    broken["spec"]["name"] = "broken_tool"
     tools = [{"spec": {"name": "good_tool"}}]
 
     result = quarantine._runtime_validate_function_groups(
@@ -204,14 +199,11 @@ def test_runtime_group_quarantine_drops_only_quarantined_references(
             }
         ],
         tools,
+        options={"functions": [broken]},
     )
 
     assert result[0]["functions"] == ["good_tool", "unrelated_missing_tool"]
     assert captured["function_tools"] is tools
-
-    quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.set(frozenset())
-    quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.set(False)
-
 
 async def test_frontend_manifest_load_is_executor_backed_and_cached(
     monkeypatch,

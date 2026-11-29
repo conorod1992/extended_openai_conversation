@@ -86,6 +86,48 @@ async def test_deletion_and_manager_startup_share_storage_generation(
     assert store.data["calls"] == []
 
 
+@pytest.mark.parametrize("write", ["acknowledged", "lost", "rejected"])
+async def test_cancelled_agent_deletion_retires_only_removed_waiters(
+    hass, monkeypatch, write
+):
+    record = _record()
+    store = SharedStorage({"calls": [record.as_dict()]})
+    monkeypatch.setattr(
+        delayed, "_ScheduledActionStore", lambda *_args, **_kwargs: store
+    )
+    manager = delayed.DelayedToolManager(hass)
+    await manager.async_setup()
+    saving, finish = asyncio.Event(), asyncio.Event()
+    original_save = store.async_save
+
+    async def save(data):
+        saving.set()
+        await finish.wait()
+        if write != "rejected":
+            await original_save(data)
+        if write != "acknowledged":
+            raise OSError("save failed")
+
+    store.async_save = save
+    waiter = asyncio.create_task(asyncio.Event().wait())
+    manager._tasks[record.call_id] = waiter
+    deletion = asyncio.create_task(manager.async_remove_agent("entry", "agent"))
+    try:
+        await asyncio.wait_for(saving.wait(), 2)
+        deletion.cancel()
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await deletion
+        removed = write != "rejected"
+        assert (record.call_id not in manager._records) is removed
+        assert (record.call_id not in manager._tasks) is removed
+        assert bool(waiter.cancelling()) is removed
+    finally:
+        finish.set()
+        waiter.cancel()
+        await asyncio.gather(deletion, waiter, return_exceptions=True)
+
+
 async def test_cancelled_fallback_save_settles_before_next_deletion(hass, monkeypatch):
     store = SharedStorage(
         {

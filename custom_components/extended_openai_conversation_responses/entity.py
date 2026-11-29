@@ -161,6 +161,7 @@ from .provider_output_budget import (
     ProviderOutputBudget,
     provider_array,
     provider_record,
+    provider_text,
 )
 from .request import (
     CONTINUE_CONVERSATION_TOOL,
@@ -2585,13 +2586,20 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 )
             try:
                 resolved_tool_calls = budget.chat_delta(delta)
+                delta_content = getattr(delta, "content", None)
+                content_value = (
+                    provider_text(answer_text(delta_content), "Chat content")
+                    if delta_content
+                    else ""
+                )
+                refusal_value = getattr(delta, "refusal", None)
+                if isinstance(refusal_value, str):
+                    provider_text(refusal_value, "Chat refusal")
             except ProviderStreamError:
                 await async_recover_trailing_usage(result, request_usage)
                 raise
 
-            delta_content = getattr(delta, "content", None)
             if delta_content:
-                content_value = answer_text(delta_content)
                 if content_value:
                     yield {"content": content_value}
                 elif not isinstance(delta_content, str):
@@ -2600,7 +2608,6 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         type(delta_content).__name__,
                     )
 
-            refusal_value = getattr(delta, "refusal", None)
             if refusal_value:
                 refusal_seen = True
                 if not isinstance(refusal_value, str):

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, NoReturn
 
 from .provider_errors import ProviderStreamError, malformed_provider_output
+from .strict_json import has_surrogate
 
 type ChatToolKey = tuple[int, int]
 
@@ -72,6 +73,10 @@ class ChatToolCallResolver:
                 raise malformed_provider_output("invalid Chat tool call fields")
             call_id, name, arguments = call_id or "", name or "", arguments or ""
             charge_work(len(call_id) + len(name) + len(arguments))
+            if has_surrogate(call_id) or has_surrogate(name):
+                raise malformed_provider_output(
+                    "Chat tool call identity contains malformed Unicode"
+                )
             if index is not None:
                 if not isinstance(index, int) or isinstance(index, bool) or index < 0:
                     _ambiguous()

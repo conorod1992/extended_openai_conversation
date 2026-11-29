@@ -186,7 +186,7 @@ async def test_post_effect_failures_preserve_receipts_and_unexpected_errors(
     original_projection = model_tool_results.project_tool_result
     if failure == "presentation":
 
-        async def fail(_):
+        async def fail(_, *, prepare_wire=False):
             raise ValueError("presentation failed")
 
         monkeypatch.setattr(model_tool_results, "project_tool_result", fail)

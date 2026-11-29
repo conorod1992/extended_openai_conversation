@@ -96,7 +96,10 @@ async def async_restore_destination_references(
             item.label_id for item in lr.async_get(hass).async_list_labels()
         }
     if "device" in kinds:
-        inventory["device"] = {item.id for item in dr.async_get(hass).devices.values()}
+        devices = dr.async_get(hass).devices
+        # Older HA versions expose a mapping. Current HA exposes device entries.
+        entries = devices.values() if isinstance(devices, Mapping) else devices
+        inventory["device"] = {item.id for item in entries}
     return await asyncio.to_thread(_reference_report, config, inventory)
 
 

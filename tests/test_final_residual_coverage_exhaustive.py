@@ -78,13 +78,9 @@ def test_function_group_quarantine_nonlist_value_passes_to_validator(monkeypatch
 
     seen = Mock(return_value=[])
     monkeypatch.setattr(agent_config, "validate_function_groups", seen)
-    token_all = quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.set(True)
-    token_names = quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.set(frozenset())
-    try:
-        quarantine._runtime_validate_function_groups({"unexpected": True}, [])
-    finally:
-        quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.reset(token_names)
-        quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.reset(token_all)
+    quarantine._runtime_validate_function_groups(
+        {"unexpected": True}, [], options={"functions": "invalid"}
+    )
 
     seen.assert_called_once_with({"unexpected": True}, [])
 

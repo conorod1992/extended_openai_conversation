@@ -1126,15 +1126,25 @@ async def test_invalid_source_structure_fails_closed_until_repaired() -> None:
 
 
 @pytest.mark.asyncio
-async def test_initialize_ignores_duplicate_source_ids(caplog) -> None:
-    first = _stored_source("duplicate")
-    second = {**_stored_source("duplicate"), "title": "Later duplicate"}
+@pytest.mark.parametrize("duplicate_title", ["Later duplicate", None])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_initialize_quarantines_ambiguous_source_ids(
+    caplog, monkeypatch, duplicate_title, reverse
+) -> None:
+    monkeypatch.setattr(knowledge, "MAX_SOURCES_PER_AGENT", 1)
+    duplicate = _stored_source("duplicate")
+    shadow = {**_stored_source("duplicate", enabled=False), "title": duplicate_title}
+    healthy = _stored_source("healthy")
+    sources = [shadow, healthy, duplicate] if reverse else [duplicate, healthy, shadow]
+    evidence = {"sources": sources}
+    library, storage = await _initialized(evidence)
 
-    library, _ = await _initialized({"sources": [first, second]})
-
+    assert library.enabled_source_ids() == {"healthy"}
     assert library.total_source_count == 1
-    assert (await library.async_get("duplicate")).title == first["title"]
-    assert "Ignoring duplicate Knowledge Library source ID" in caplog.text
+    assert (await library.async_get("healthy")).title == healthy["title"]
+    assert storage.data == evidence
+    storage.async_save.assert_not_awaited()
+    assert "Quarantining ambiguous Knowledge Library source IDs" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -1396,6 +1406,8 @@ def test_migrated_storage_payload_handles_mapping_invalid_and_non_mapping_inputs
         ({**_stored_source(), "title": 123}, "record fields must be strings"),
         ({**_stored_source(), "source_id": ""}, "invalid source ID"),
         ({**_stored_source(), "source_id": "x" * 129}, "invalid source ID"),
+        ({**_stored_source(), "source_id": "\ud800"}, "invalid source ID"),
+        ({**_stored_source(), "title": "Invalid \ud800"}, "malformed Unicode"),
     ],
 )
 def test_source_from_stored_rejects_invalid_record_shapes(raw, message) -> None:

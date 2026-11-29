@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
@@ -206,12 +206,14 @@ class TemporaryMemory:
             self._initialized = True
             if self.expired_pruned:
                 await self._async_save_locked(reconcile_failure=False)
-        except Exception:
-            self._records.clear()
-            self.expired_pruned = 0
-            self._initialized = False
-            self._committed_state = None
-            self._normalization_pending = False
+        except BaseException:
+            # An acknowledged expiry cleanup already installed its snapshot.
+            # A failed initial write can have no snapshot, even on cancellation.
+            if self._committed_state is None:
+                self._records.clear()
+                self.expired_pruned = 0
+                self._initialized = False
+                self._normalization_pending = False
             raise
         self._remember_committed_state()
         await self._async_normalize_loaded_records_locked()
@@ -591,14 +593,25 @@ class TemporaryMemory:
         if self._prune_expired_locked():
             await self._async_save_locked()
 
-    async def _async_save_locked(self, *, reconcile_failure: bool = True) -> None:
+    async def _async_save_locked(
+        self,
+        *,
+        reconcile_failure: bool = True,
+        on_commit: Callable[[], None] | None = None,
+    ) -> None:
         """Settle writes and reload validated records after ambiguous failures."""
+
+        def commit() -> None:
+            self._remember_committed_state()
+            if on_commit is not None:
+                on_commit()
+
         await _async_settle_transactional_save(
             self._store.async_save(
                 {"records": [asdict(record) for record in self._records.values()]}
             ),
             self._restore_committed_state,
-            self._remember_committed_state,
+            commit if on_commit is not None else self._remember_committed_state,
             self._async_reconcile_failed_save if reconcile_failure else None,
             self._invalidate_after_unreadable_store,
         )
@@ -653,24 +666,25 @@ class TemporaryMemory:
         if replacement == original and not self._normalization_pending:
             return
 
-        self._records = replacement
-        await self._async_save_locked()
-        self._normalization_pending = False
+        def publish_normalization() -> None:
+            self._normalization_pending = False
+            # Readback has already removed any counted rows from _records.
+            self.invalid_owners_pruned += invalid
+            self.overflow_pruned += overflow
+            if invalid:
+                _LOGGER.warning(
+                    "Removed %s Temporary Memory record(s) without a valid retained owner",
+                    invalid,
+                )
+            if overflow:
+                _LOGGER.warning(
+                    "Temporary Memory exceeded its record ceilings at startup; "
+                    "removed %s excess record(s)",
+                    overflow,
+                )
 
-        # Reconciliation has already removed any counted rows from _records.
-        self.invalid_owners_pruned += invalid
-        self.overflow_pruned += overflow
-        if invalid:
-            _LOGGER.warning(
-                "Removed %s Temporary Memory record(s) without a valid retained owner",
-                invalid,
-            )
-        if overflow:
-            _LOGGER.warning(
-                "Temporary Memory exceeded its record ceilings at startup; "
-                "removed %s excess record(s)",
-                overflow,
-            )
+        self._records = replacement
+        await self._async_save_locked(on_commit=publish_normalization)
 
     async def async_add_owned(
         self,

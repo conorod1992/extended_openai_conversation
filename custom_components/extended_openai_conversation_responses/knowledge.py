@@ -41,6 +41,7 @@ from .retrieval_text import (
 )
 from .runtime_hardening import MAX_MODEL_TOOL_RESULT_CHARACTERS
 from .storage_namespaces import KNOWLEDGE_PREFIX as STORAGE_KEY_PREFIX
+from .strict_json import has_surrogate
 from .strict_store import PropagatingWriteStore, async_storage_lock
 
 _LOGGER = logging.getLogger(__name__)
@@ -232,6 +233,23 @@ def _load_index(
     raw_sources: list[Any],
 ) -> tuple[dict[str, KnowledgeSource], _KnowledgeIndex]:
     """Validate persisted sources and build their index outside the event loop."""
+    # Check availability before record validation or the capacity cutoff.
+    # Guest allowlists use the source ID, so a disabled duplicate must not
+    # silently expose an enabled version. Same-availability copies retain the
+    # existing first-valid recovery policy for the agent-owned library.
+    availability: dict[str, bool] = {}
+    ambiguous: set[str] = set()
+    for raw in raw_sources:
+        if (
+            isinstance(raw, Mapping)
+            and isinstance(source_id := raw.get("source_id"), str)
+            and 0 < len(source_id) <= 128
+            and isinstance(enabled := raw.get("enabled", True), bool)
+            and availability.setdefault(source_id, enabled) != enabled
+        ):
+            ambiguous.add(source_id)
+    if ambiguous:
+        _LOGGER.warning("Quarantining ambiguous Knowledge Library source IDs")
     sources: dict[str, KnowledgeSource] = {}
     for raw in raw_sources:
         if len(sources) >= MAX_SOURCES_PER_AGENT:
@@ -243,6 +261,8 @@ def _load_index(
             source = _source_from_stored(raw)
         except KeyError, TypeError, ValueError:
             _LOGGER.warning("Ignoring malformed Knowledge Library record")
+            continue
+        if source.source_id in ambiguous:
             continue
         if source.source_id in sources:
             _LOGGER.warning("Ignoring duplicate Knowledge Library source ID")
@@ -1427,7 +1447,11 @@ def _source_from_stored(raw: Any) -> KnowledgeSource:
     title, description, content = _validated_fields(
         source.title, source.description, source.content
     )
-    if not source.source_id or len(source.source_id) > 128:
+    if (
+        not source.source_id
+        or len(source.source_id) > 128
+        or has_surrogate(source.source_id)
+    ):
         raise ValueError("invalid source ID")
     if (
         parse_datetime(source.created_at) is None
@@ -1451,6 +1475,8 @@ def _validated_fields(
         "description", description, MAX_DESCRIPTION_LENGTH, required=False
     )
     content = _clean_content(content)
+    if any(has_surrogate(value) for value in (title, description, content)):
+        raise ValueError("Knowledge source contains malformed Unicode")
     return title, description, content
 
 

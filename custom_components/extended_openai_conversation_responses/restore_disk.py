@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
 import hashlib
 import json
 import os
@@ -17,7 +16,7 @@ from ijson.common import JSONError, ObjectBuilder
 from homeassistant.exceptions import UnsupportedStorageVersionError
 from homeassistant.helpers.storage import Store
 
-from .strict_json import has_surrogate
+from .strict_json import strict_json_events
 
 ARCHIVE_DISK_THRESHOLD = 16 * 1024 * 1024
 _SURROGATE_ESCAPE = re.compile(rb"\\u[dD][89a-fA-F][0-9a-fA-F]{2}")
@@ -95,11 +94,9 @@ def _read_journal_events(stream: IO[bytes], preserve_escapes: bool) -> Any:
             if preserve_escapes
             else ijson.basic_parse(stream, use_float=False)
         )
-        for event, value in events:
-            if event in {"map_key", "string"} and has_surrogate(value):
-                raise ValueError("Invalid Unicode in restore journal")
-            builder.event(event, float(value) if isinstance(value, Decimal) else value)
-    except JSONError:
+        for event, value in strict_json_events(events):
+            builder.event(event, value)
+    except JSONError, ValueError, ArithmeticError:
         raise ValueError("Invalid JSON in restore journal") from None
     return getattr(builder, "value", None)
 

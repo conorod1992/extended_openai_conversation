@@ -7,7 +7,6 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import asdict, replace
-import json
 import logging
 import os
 from pathlib import Path
@@ -59,6 +58,7 @@ from .restore_disk import (
 )
 from .scope import ResolvedDataScope
 from .storage_namespaces import RESTORE_JOURNAL_PREFIX as RESTORE_JOURNAL_PREFIX
+from .strict_json import strict_json_loads
 from .strict_store import PropagatingWriteStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -158,7 +158,9 @@ class _RestoreJournalStore(PropagatingWriteStore):
                     if os.fstat(file.fileno()).st_size >= _STREAM_JOURNAL_BYTES:
                         envelope = read_large_journal(file)
                     else:
-                        envelope = json.loads(file.read().decode("utf-8"))
+                        envelope = strict_json_loads(
+                            file.read().decode("utf-8"), reject_duplicate_keys=True
+                        )
             except FileNotFoundError:
                 return None
             except (OSError, ValueError, ArithmeticError, RecursionError) as err:
@@ -167,7 +169,9 @@ class _RestoreJournalStore(PropagatingWriteStore):
                 ) from err
             if (
                 not isinstance(envelope, dict)
+                or type(envelope.get("version")) is not int
                 or envelope.get("version") != self.version
+                or type(envelope.get("minor_version", 1)) is not int
                 or envelope.get("minor_version", 1) != self.minor_version
                 or envelope.get("key") != self.key
                 or not isinstance(envelope.get("data"), dict)
@@ -391,8 +395,8 @@ async def _async_load_journal(
         or not transaction_id
         or value["entry_id"] != entry_id
         or value["subentry_id"] != subentry_id
+        or not isinstance(phase, str)
         or phase not in _PHASES
-        or not isinstance(created_at, str)
         or parse_datetime(created_at) is None
     ):
         raise backup.BackupError("Pending restore transaction is corrupted")

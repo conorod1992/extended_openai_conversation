@@ -308,7 +308,14 @@ async function useReplacement(panel, button) {
       panel._toast("Replacement saved.");
     }
   } catch (err) {
-    if (current()) panel._toast(`Unable to use replacement: ${err.message || String(err)}`, true);
+    if (current()) {
+      const message = err.message || String(err);
+      if (err?.mutationOutcome === "committed") {
+        panel._toast(`Replacement saved. ${message}`, true);
+        panel._invalidateAfterMutation(owner.agentId, "quiet_hours", "rebind");
+        await loadQuietHours(panel, true);
+      } else panel._toast(`Unable to use replacement: ${message}`, true);
+    }
   } finally {
     button.disabled = false;
   }

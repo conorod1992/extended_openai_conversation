@@ -1,6 +1,7 @@
 """Cache durability is independent of usable current semantic vectors."""
 
 import asyncio
+from copy import deepcopy
 from dataclasses import asdict, replace
 from unittest.mock import AsyncMock
 
@@ -35,6 +36,54 @@ async def collection(count=1):
     memory = PersistentMemory(durable, cache)
     await memory.async_initialize()
     return memory, durable, cache
+
+
+async def test_cancelled_backup_replacement_clears_durable_memory_repair():
+    durable = FakeStorage({"memories": [{"damaged": True}]})
+    memory = PersistentMemory(durable)
+    await memory.async_initialize()
+    assert memory._repair_required
+    saving, finish = asyncio.Event(), asyncio.Event()
+    original_save = durable.async_save
+
+    async def save(data):
+        saving.set()
+        await finish.wait()
+        await original_save(data)
+
+    durable.async_save = save
+    task = asyncio.create_task(memory.async_replace_backup([]))
+    try:
+        await asyncio.wait_for(saving.wait(), 2)
+        task.cancel()
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        finish.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert durable.data == {"memories": []}
+    assert not memory._repair_required
+    added = await memory.async_add("alice", "Replaceable fact", "general", "explicit")
+    assert added["status"] == "created"
+
+
+async def test_failed_memory_write_reads_legacy_data_without_rewriting_either_store():
+    memory, durable, cache = await collection()
+    durable.data["memories"][0]["importance"] = 0.5
+    legacy = deepcopy(durable.data)
+    cache.data = {"embeddings": []}
+    durable.async_save = AsyncMock(side_effect=OSError("facts unavailable"))
+
+    with pytest.raises(OSError, match="facts unavailable"):
+        await memory.async_add("alice", "New fact", "general", "explicit")
+    durable.async_save.assert_awaited_once()
+    cache.async_save.assert_not_awaited()
+    assert durable.data == legacy
+    assert [record.content for record in await memory.async_list("alice")] == [
+        "Unique fact 0"
+    ]
 
 
 async def test_failure_finishes_all_batches_and_retries_only_after_cooldown(

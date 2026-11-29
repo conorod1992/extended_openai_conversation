@@ -44,7 +44,9 @@ from custom_components.extended_openai_conversation_responses.diagnostics import
 
 async def test_missing_function_config_uses_execution_default(hass) -> None:
     """Diagnostics must report the tools execution actually falls back to."""
-    assert _configured_function_tools({}) == DEFAULT_CONF_FUNCTION_TOOLS
+    assert [tool["spec"] for tool in _configured_function_tools({})] == [
+        tool["spec"] for tool in DEFAULT_CONF_FUNCTION_TOOLS
+    ]
 
 
 def test_explicit_empty_function_config_remains_empty() -> None:

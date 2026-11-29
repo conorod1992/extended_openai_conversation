@@ -98,12 +98,39 @@ async def parse(hass, mode, values):
         ("chat", NS(choices={"0": "bad"})),
         ("chat", NS(choices=[NS(finish_reason=[])])),
         ("chat", NS(choices=[NS(delta=[])])),
+        ("chat", chunk(content="malformed \ud800")),
+        ("chat", chunk(content=[{"type": "output_text", "text": "\ud800"}])),
+        ("chat", NS(choices=[NS(delta=NS(refusal="\ud800"))])),
         (
             "chat",
             NS(choices=[NS(delta=NS(tool_calls=[NS(index=0, function=NS(arguments={}))]))]),
         ),
+        (
+            "chat",
+            NS(
+                choices=[
+                    NS(delta=NS(tool_calls=[NS(index=0, id="\ud800", function=NS())]))
+                ]
+            ),
+        ),
         ("responses", NS(type=[], usage={"output_tokens": 3})),
         ("responses", NS(type="response.output_item.added", item=NS(type="message", id=[]))),
+        (
+            "responses",
+            NS(type="response.output_text.delta", output_index=0, delta="\ud800"),
+        ),
+        (
+            "responses",
+            NS(type="response.refusal.done", output_index=0, refusal="\ud800"),
+        ),
+        (
+            "responses",
+            NS(
+                type="response.output_item.done",
+                output_index=0,
+                item=NS(type="function_call", call_id="\ud800", name="test", arguments="{}"),
+            ),
+        ),
         ("responses", NS(type="response.incomplete", response=[])),
         (
             "responses",
@@ -143,6 +170,17 @@ def test_repeated_snapshots_charge_work_without_increasing_retention(monkeypatch
     with pytest.raises(ProviderStreamError, match="local safety limits"):
         budget.responses_event(snapshot)
     assert budget.total == 100
+
+
+def test_oversized_responses_text_is_rejected_before_unicode_scan(monkeypatch):
+    monkeypatch.setattr(limits, "MAX_OUTPUT_CHARACTERS", 100)
+    monkeypatch.setattr(
+        limits, "has_surrogate", lambda _: pytest.fail("Oversized text was scanned")
+    )
+    budget = limits.ProviderOutputBudget()
+    event = NS(type="response.output_text.delta", output_index=0, delta="é" * 101)
+    with pytest.raises(ProviderStreamError, match="local safety limits"):
+        budget.responses_event(event)
 
 
 async def test_terminal_metadata_is_admitted_before_reconciling_streamed_items(monkeypatch):

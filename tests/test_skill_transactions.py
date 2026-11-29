@@ -75,6 +75,29 @@ def test_committed_removal_does_not_resurrect_old_version(tmp_path):
     assert not target.exists() and not backup.exists() and not journal.exists()
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda data: {**data, "version": True},
+        lambda data: {**data, "version": 2},
+        lambda data: {**data, "phase": []},
+        lambda data: {key: value for key, value in data.items() if key != "previous_identity"},
+    ],
+    ids=["boolean-version", "unsupported-version", "invalid-phase", "missing-owner"],
+)
+def test_malformed_ownership_record_keeps_transaction_evidence(tmp_path, change):
+    installed, _root, target, staged, backup, journal = _transaction(tmp_path)
+    target.rename(backup)
+    payload = json.dumps(change(json.loads(journal.read_text())))
+    journal.write_text(payload)
+
+    with pytest.raises(HomeAssistantError, match="Invalid Skill recovery record"):
+        recover_transaction(journal, installed)
+    assert not target.exists()
+    assert backup.is_dir() and staged.is_dir()
+    assert journal.read_text() == payload
+
+
 def test_unjournaled_backup_is_preserved_for_manual_recovery(tmp_path, caplog):
     root = tmp_path / ".staging"
     backup = root / f"owned.backup-{'a' * 32}"

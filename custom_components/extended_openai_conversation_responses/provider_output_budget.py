@@ -11,6 +11,7 @@ from typing import Any
 
 from .chat_tool_calls import ChatToolCallResolver, ChatToolDelta
 from .provider_errors import ProviderStreamError, malformed_provider_output
+from .strict_json import has_surrogate
 
 MAX_OUTPUT_CHARACTERS = 16 * 1024 * 1024
 MAX_ARGUMENT_CHARACTERS = 2 * 1024 * 1024
@@ -66,7 +67,7 @@ def output_weight(value: Any, limit: int) -> int:
 
 def _text_weight(value: Any) -> int:
     return (
-        len(value)
+        len(provider_text(value, "refusal text"))
         if isinstance(value, str)
         else output_weight(value, MAX_OUTPUT_CHARACTERS)
     )
@@ -76,6 +77,16 @@ def provider_string(value: Any, field: str) -> str:
     if not isinstance(value, str):
         raise malformed_provider_output(f"{field} must be a string")
     return value
+
+
+def provider_text(value: Any, field: str) -> str:
+    """Validate strings consumed directly by UTF-8 renderers or as identities."""
+    text = provider_string(value, field)
+    if len(text) > MAX_OUTPUT_CHARACTERS:
+        _exceeded()
+    if has_surrogate(text):
+        raise malformed_provider_output(f"{field} contains malformed Unicode")
+    return text
 
 
 def provider_array(
@@ -105,7 +116,7 @@ def validate_response_item(item: Any, *, done: bool) -> None:
         if value is not None or (
             done and kind == "function_call" and field in {"call_id", "name"}
         ):
-            provider_string(value, f"output item {field}")
+            provider_text(value, f"output item {field}")
     if kind == "function_call" and done:
         provider_string(getattr(item, "arguments", None), "tool arguments")
     if kind == "message":
@@ -118,11 +129,11 @@ def validate_response_item(item: Any, *, done: bool) -> None:
                 getattr(part, "type", None), "message content part type"
             )
             if kind == "output_text":
-                provider_string(getattr(part, "text", ""), "output text")
+                provider_text(getattr(part, "text", ""), "output text")
                 if (annotations := getattr(part, "annotations", None)) is not None:
                     provider_array(annotations, "output text annotations")
             elif kind == "refusal":
-                provider_string(getattr(part, "refusal", ""), "refusal text")
+                provider_text(getattr(part, "refusal", ""), "refusal text")
 
 
 @dataclass
@@ -279,9 +290,7 @@ class ProviderOutputBudget:
                 or getattr(event, "item_id", None)
             )
             if identity is not None:
-                provider_string(identity, "output item id")
-                if len(identity) > MAX_OUTPUT_CHARACTERS:
-                    _exceeded()
+                identity = provider_text(identity, "output item id")
             message_content = kind.startswith(
                 ("response.output_text.", "response.refusal.", "response.content_part.")
             )
@@ -315,7 +324,6 @@ class ProviderOutputBudget:
             ):
                 self._active_unindexed = key
         if kind in {"response.output_item.added", "response.output_item.done"}:
-            validate_response_item(item, done=kind.endswith(".done"))
             arguments = getattr(item, "arguments", None)
             if (
                 arguments is not None
@@ -328,6 +336,7 @@ class ProviderOutputBudget:
             ) > MAX_ARGUMENT_CHARACTERS:
                 _exceeded()
             self._account(key, native=item)
+            validate_response_item(item, done=kind.endswith(".done"))
             if index is None and kind.endswith(".done"):
                 self._active_unindexed = None
         elif kind in {"response.output_text.delta", "response.refusal.delta"}:
@@ -339,7 +348,7 @@ class ProviderOutputBudget:
                     content_index,
                     kind.removesuffix(".delta"),
                 ),
-                len(provider_string(delta, "text delta"))
+                len(provider_text(delta, "text delta"))
                 if kind == "response.output_text.delta"
                 else _text_weight(delta),
             )
@@ -367,7 +376,7 @@ class ProviderOutputBudget:
                     content_index,
                     kind.removesuffix(".done"),
                 ),
-                len(provider_string(getattr(event, "text", None), "output text"))
+                len(provider_text(getattr(event, "text", None), "output text"))
                 if kind == "response.output_text.done"
                 else _text_weight(getattr(event, "refusal", None)),
                 complete=True,
@@ -385,7 +394,7 @@ class ProviderOutputBudget:
                 self._text(
                     key,
                     (key, content_index, f"response.{part_type}"),
-                    len(provider_string(value, "message text")),
+                    len(provider_text(value, "message text")),
                     complete=True,
                 )
         elif kind == "response.output_text.annotation.added":

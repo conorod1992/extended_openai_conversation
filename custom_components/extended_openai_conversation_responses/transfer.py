@@ -72,6 +72,7 @@ from .secret_redaction import (
     redact_secrets,
     restore_redacted_secrets,
 )
+from .strict_json import unique_json_object
 from .temporary_memory import (
     TemporaryMemoryRecord,
     async_get_temporary_memory,
@@ -1177,7 +1178,7 @@ def _decode_transfer_input(value: Any) -> Mapping[str, Any]:
             raise backup.BackupError("The transfer contains malformed Unicode") from err
         try:
             check_json_structure(value)
-            value = json.loads(value)
+            value = json.loads(value, object_pairs_hook=unique_json_object)
         except BackupInputLimit as err:
             raise backup.BackupError(str(err)) from None
         except ValueError, RecursionError:

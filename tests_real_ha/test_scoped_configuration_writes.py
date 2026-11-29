@@ -331,6 +331,7 @@ async def test_configuration_projection_round_trip_through_restore_and_rollback(
         conversation_data={
             "chat_model": "gpt-5.6",
             "functions": saved,
+            "knowledge_enabled": rollback,
             "memory_enabled": True,
             "memory_auto_create": False,
         }

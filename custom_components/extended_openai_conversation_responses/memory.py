@@ -426,7 +426,7 @@ class PersistentMemory:
         """Return whether authoritative stored facts are ready for use."""
         return self._initialized
 
-    async def async_initialize(self) -> None:
+    async def async_initialize(self, *, persist_migrations: bool = True) -> None:
         """Load usable facts; normalize legacy data without discarding damage."""
         async with async_storage_lock(self._storage, self._lock):
             if self._initialized:
@@ -443,11 +443,13 @@ class PersistentMemory:
                         getattr(self._storage, "key", "unknown"),
                         len(memories),
                     )
-                if payload is not None:
+                if persist_migrations and payload is not None:
                     await self._storage.async_save(payload)
                 self._memories = memories
                 self._key_index = key_index
-                await self._async_load_embedding_cache_locked()
+                await self._async_load_embedding_cache_locked(
+                    persist_cleanup=persist_migrations
+                )
                 self._remember_committed_state()
                 self._initialized = True
             except BaseException:
@@ -1916,20 +1918,29 @@ class PersistentMemory:
         if self._repair_required and not replacing:
             self._restore_committed_state()
             raise StorageRepairRequired("Persistent Memory")
+
+        def commit() -> None:
+            self._remember_committed_state()
+            if replacing:
+                self._repair_required = False
+
         await _async_settle_transactional_save(
             self._async_persist_locked(),
             self._restore_committed_state,
-            self._remember_committed_state,
+            commit,
             self._async_reconcile_failed_save,
             self._invalidate_after_unreadable_store,
+            reconcile_committed_state=(
+                self._async_save_embedding_cache_locked
+                if self._embedding_cache_dirty
+                else None
+            ),
         )
-        if replacing:
-            self._repair_required = False
 
     async def _async_reconcile_failed_save(self) -> None:
         """Reload validated facts and rebuild indexes after an ambiguous write."""
         disk_state = PersistentMemory(self._storage, self._embedding_cache_storage)
-        await disk_state.async_initialize()
+        await disk_state.async_initialize(persist_migrations=False)
         self._repair_required = disk_state._repair_required
         self._restore_mutation_state(disk_state._snapshot_mutation_state())
         self._embedding_cache_write_failed = disk_state._embedding_cache_write_failed
@@ -1947,7 +1958,7 @@ class PersistentMemory:
         self._committed_state = None
 
     async def _async_persist_locked(self) -> None:
-        """Write durable facts and then the regenerable embedding cache."""
+        """Write durable facts independently of the regenerable embedding cache."""
         await self._storage.async_save(
             {
                 "memories": [
@@ -1956,8 +1967,6 @@ class PersistentMemory:
                 ]
             }
         )
-        if self._embedding_cache_dirty:
-            await self._async_save_embedding_cache_locked()
 
     def _remember_committed_state(self) -> None:
         self._committed_state = self._snapshot_mutation_state()
@@ -1992,7 +2001,9 @@ class PersistentMemory:
         if self._embedding_cache.pop(memory_id, None) is not None:
             self._embedding_cache_dirty = True
 
-    async def _async_load_embedding_cache_locked(self) -> None:
+    async def _async_load_embedding_cache_locked(
+        self, *, persist_cleanup: bool
+    ) -> None:
         if self._embedding_cache_storage is None:
             return
         try:
@@ -2011,7 +2022,7 @@ class PersistentMemory:
                 err,
             )
             return
-        if self._embedding_cache_dirty:
+        if persist_cleanup and self._embedding_cache_dirty:
             await async_settle_owned_operation(
                 self._async_save_embedding_cache_locked()
             )

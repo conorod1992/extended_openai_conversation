@@ -83,6 +83,48 @@ async def _archive():
     return archive
 
 
+@pytest.mark.parametrize("acknowledged", [True, False])
+async def test_cancelled_session_write_notifies_only_after_durable_acknowledgement(
+    acknowledged,
+):
+    archive = await _archive()
+    saving, finish = asyncio.Event(), asyncio.Event()
+    notified = []
+    original_save = archive._storage.async_save_metadata
+
+    async def save(data):
+        saving.set()
+        await finish.wait()
+        await original_save(data)
+        if not acknowledged:
+            raise OSError("acknowledgement lost")
+
+    archive._storage.async_save_metadata = save
+    task = asyncio.create_task(
+        archive.async_begin_session(
+            "session-key",
+            user_scope("alice", source="test"),
+            "conversation",
+            archive_enabled=True,
+            shared_archive_enabled=False,
+            inactivity_minutes=30,
+            on_durable_write=lambda: notified.append(archive._active["session-key"]),
+        )
+    )
+    try:
+        await asyncio.wait_for(saving.wait(), 2)
+        task.cancel()
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        finish.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert len(archive._active) == 1
+    assert notified == (list(archive._active.values()) if acknowledged else [])
+
+
 async def test_expiry_hides_transcripts_before_prune_and_uses_latest_turn_after_restart(
     monkeypatch,
 ):

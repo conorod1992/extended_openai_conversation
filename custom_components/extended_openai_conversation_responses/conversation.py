@@ -354,9 +354,11 @@ def _request_function_groups(
         cached_groups = request_config[1]
         if cached_groups is not None:
             return cached_groups
+    options = entity.subentry.data
     groups = validate_function_groups(
-        entity.subentry.data.get(CONF_FUNCTION_GROUPS, list(DEFAULT_FUNCTION_GROUPS)),
+        options.get(CONF_FUNCTION_GROUPS, list(DEFAULT_FUNCTION_GROUPS)),
         configured_tools,
+        options=options,
     )
     if request_config is not None and request_config[0] is configured_tools:
         _ACTIVE_FUNCTION_CONFIG.set((configured_tools, groups))
@@ -1590,6 +1592,7 @@ class ExtendedOpenAIAgentEntity(
         groups = validate_function_groups(
             config_data.get(CONF_FUNCTION_GROUPS, list(DEFAULT_FUNCTION_GROUPS)),
             configured,
+            options=config_data,
         )
         options = {**config_data, **(request_options or {})}
         discovery_tools = configured
@@ -2052,6 +2055,7 @@ class ExtendedOpenAIAgentEntity(
         own_groups = validate_function_groups(
             own_data.get(CONF_FUNCTION_GROUPS, list(DEFAULT_FUNCTION_GROUPS)),
             own_tools,
+            options=own_data,
         )
         function_config_token = _ACTIVE_FUNCTION_CONFIG.set((own_tools, own_groups))
         from .execution_outcomes import detached_execution
@@ -2857,6 +2861,7 @@ class ExtendedOpenAIAgentEntity(
                             CONF_FUNCTION_GROUPS, list(DEFAULT_FUNCTION_GROUPS)
                         ),
                         live_tools,
+                        options=live_data,
                     )
 
                     def owning_group(groups: list[dict[str, Any]]) -> Any:
@@ -2923,6 +2928,7 @@ class ExtendedOpenAIAgentEntity(
                         CONF_FUNCTION_GROUPS, list(DEFAULT_FUNCTION_GROUPS)
                     ),
                     current_configured,
+                    options=latest_data,
                 )
                 allowed_tools, _allowed_groups = self._filter_guest_tools_and_groups(
                     current_configured, current_groups, policy

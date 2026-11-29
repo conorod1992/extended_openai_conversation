@@ -15,6 +15,7 @@ from custom_components.extended_openai_conversation_responses import (
 from homeassistant.components import ai_task, conversation
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.json import json_bytes
+from tests.malformed_json_corpus import DUPLICATE_JSON_KEYS, NONFINITE_JSON_NUMBERS
 
 
 def _subentry(
@@ -91,17 +92,21 @@ async def test_structured_task_checks_home_assistant_integer_limits(
         assert str(identifier) not in str(error.value)
 
 
-@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity", "1e400"])
+@pytest.mark.parametrize("literal", NONFINITE_JSON_NUMBERS)
 def test_structured_task_rejects_nonfinite_json(literal):
     with pytest.raises(HomeAssistantError, match="Error with structured response"):
         ai_task_platform.parse_ai_task_structured_response(f'{{"value": {literal}}}')
 
 
-def test_structured_task_accepts_unicode_pairs_and_rejects_unpaired_surrogates():
+@pytest.mark.parametrize("payload", (r'{"value":"\ud800"}', *DUPLICATE_JSON_KEYS))
+def test_structured_task_rejects_malformed_json_values(payload):
+    with pytest.raises(HomeAssistantError, match="Error with structured response"):
+        ai_task_platform.parse_ai_task_structured_response(payload)
+
+
+def test_structured_task_accepts_unicode_pairs():
     parse = ai_task_platform.parse_ai_task_structured_response
     assert parse(r'{"value":"\ud83d\ude00"}') == {"value": "😀"}
-    with pytest.raises(HomeAssistantError, match="Error with structured response"):
-        parse(r'{"value":"\ud800"}')
 
 
 @pytest.mark.asyncio

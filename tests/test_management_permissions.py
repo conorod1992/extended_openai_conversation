@@ -11,6 +11,10 @@ from custom_components.extended_openai_conversation_responses import (
     management_permissions,
     management_ui as ui,
 )
+from custom_components.extended_openai_conversation_responses.mutation_outcomes import (
+    mark_mutation_failure,
+    mutation_error_code,
+)
 from homeassistant.exceptions import HomeAssistantError
 
 
@@ -238,3 +242,32 @@ async def test_quiet_hours_global_command_needs_no_agent_selection(hass, monkeyp
     )
     assert result == {"enabled": True}
     hass.config_entries.async_get_entry.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("action", "fields"),
+    [
+        ("update", {"config": {}}),
+        (
+            "rebind",
+            {"selection": "switch.old", "revision": "r1", "review_token": "token"},
+        ),
+    ],
+)
+async def test_quiet_hours_keeps_committed_failure_evidence(
+    hass, monkeypatch, action, fields
+):
+    failure = mark_mutation_failure(ValueError("Follow-up failed"), "committed")
+    mutation = AsyncMock(side_effect=failure)
+    manager = SimpleNamespace(
+        async_update_config=mutation, async_rebind_selection=mutation
+    )
+    monkeypatch.setattr(
+        management_permissions, "async_get_quiet_hours", AsyncMock(return_value=manager)
+    )
+    with pytest.raises(ValueError, match="Follow-up failed") as raised:
+        await management_permissions.async_quiet_hours_command(
+            hass, True, {"action": action, **fields}
+        )
+    assert mutation_error_code(raised.value) == "eoai_mutation_committed"
+    mutation.assert_awaited_once()

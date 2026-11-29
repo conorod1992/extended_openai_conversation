@@ -309,7 +309,7 @@ def parse_ai_task_structured_response(
 ) -> Any:
     """Parse and validate the caller's contract without exposing task contents."""
     try:
-        data = strict_json_loads(text)
+        data = strict_json_loads(text, reject_duplicate_keys=True)
     except ValueError, RecursionError:
         _LOGGER.error("Failed to parse structured AI Task JSON response")
         raise HomeAssistantError("Error with structured response") from None
