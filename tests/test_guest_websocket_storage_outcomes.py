@@ -87,6 +87,27 @@ async def test_guest_timer_failure_keeps_saved_state_and_notifies_listeners(hass
     assert fresh.is_active()
 
 
+async def test_guest_details_isolate_and_then_clear_a_knowledge_catalogue_failure(hass, monkeypatch):
+    _, entry, subentry = _hass_with_agent()
+    monkeypatch.setattr(ui, "entry_and_agent", lambda *_: (entry, subentry))
+    monkeypatch.setattr(ui, "get_exposed_entities", lambda _: [])
+    library = SimpleNamespace(async_list=AsyncMock(return_value=[{"id": "source"}]))
+    get_library = AsyncMock(side_effect=[ValueError("malformed sources"), library])
+    monkeypatch.setattr(ui, "async_get_knowledge", get_library)
+
+    failed = await send(hass, entry, subentry, "details")
+    failed.send_error.assert_not_called()
+    damaged = failed.send_result.call_args.args[1]
+    assert damaged["knowledge_catalogue_unavailable"]
+    assert {"functions", "function_groups", "domains"} <= damaged.keys()
+    recovered = await send(hass, entry, subentry, "details")
+    recovered.send_error.assert_not_called()
+    details = recovered.send_result.call_args.args[1]
+    assert details["knowledge_catalogue_unavailable"] is False
+    assert details["knowledge_sources"] == [{"id": "source"}]
+    assert details["function_repair"] is None
+
+
 @pytest.mark.parametrize("stopping", [False, True])
 @pytest.mark.parametrize("after_write", [False, True])
 @pytest.mark.parametrize("action", ["update", "disable"])

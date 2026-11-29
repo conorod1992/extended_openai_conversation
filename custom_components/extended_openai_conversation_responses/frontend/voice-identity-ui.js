@@ -357,6 +357,9 @@ async function bindSatellitePicker(panel,row) {
         || picker.__voiceSelection !== selection) return;
     const registered = entry?.entity_id === selectedEntity;
     const liveSatellite = resolved && !entry && panelHass(panel)?.states?.[selectedEntity];
+    if (resolved && !registered) {
+      rememberVoiceDeviceAliases(panel, [], {absent:selectedEntity, order});
+    }
     const deviceId = selectedEntity.startsWith("assist_satellite.") && (registered || liveSatellite)
       ? String(entry?.device_id || selectedEntity) : "";
     if (!deviceId) {

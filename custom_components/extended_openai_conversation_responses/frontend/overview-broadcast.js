@@ -1,5 +1,5 @@
 import {callMutation, captureConfigurationOwner, configurationSubmissionIsCurrent, presentAcknowledgedMutation, requireMutationAcknowledgement} from "./configuration-acknowledgement.js";
-import {acknowledgeBroadcast} from "./broadcast-acknowledgement.js";
+import {acknowledgeBroadcast, requireBroadcastAdmission} from "./broadcast-acknowledgement.js";
 import {broadcastAttempt, sameBroadcastPayload, retireBroadcastAttempt} from "./broadcast-retry.js";
 import {watchLiveStatus, stopLiveStatus} from "./management-live-status.js";
 import {captureAuthentication, authenticationReadIsCurrent} from "./authentication-presentation.js";
@@ -102,6 +102,13 @@ function statusLabel(status) {
   }[status] || status;
 }
 
+function retryableBroadcast(panel, owner = captureConfigurationOwner(panel)) {
+  const attempt = panel._broadcastAttempt;
+  return attempt?.uncertain && !attempt.blocked && attempt.operationId
+    && attempt.userId === owner.userId && attempt.authenticationGeneration === owner.authenticationGeneration
+    ? attempt : null;
+}
+
 function broadcastMarkup(panel, snapshot) {
   if (!snapshot) return `<p class="empty">Loading Broadcast…</p>`;
   const satellites = snapshot.catalog?.satellites || [];
@@ -153,9 +160,12 @@ function broadcastMarkup(panel, snapshot) {
                 `<label class="broadcast-target is-selected"><input type="checkbox" data-broadcast-entity="${panel._e(id)}" checked><span><strong>${panel._e(id)}</strong><small>Unavailable · Clear to remove this recipient</small></span></label>`).join("")}
           </div></div>`}
         </fieldset>
-        <p id="broadcast-retry-status" role="status" ${panel._broadcastAttempt?.uncertain || panel._broadcastAttempt?.blocked ? "" : "hidden"}>An earlier send may already have been queued. Retry unchanged while its original ten-minute window is available. Sending as new can repeat an announcement. Recent history is cleared on restart, and the earlier announcement may already have played.</p>
         <div class="actions broadcast-actions"><button id="broadcast-refresh" type="button" class="secondary compact-button">Refresh devices</button><button id="broadcast-send" type="button" ${!satellites.length || panel._broadcastSending ? "disabled" : ""}>Send broadcast</button></div>
       </div>` : '<button id="broadcast-refresh" type="button" class="secondary compact-button">Refresh Broadcast</button>'}
+    <div id="broadcast-retry" ${panel._broadcastAttempt?.uncertain || panel._broadcastAttempt?.blocked ? "" : "hidden"}>
+      <p id="broadcast-retry-status" role="status">An earlier send may already have been queued. Sending as new can repeat an announcement. Recent history is cleared on restart, and the earlier announcement may already have played.</p>
+      <button id="broadcast-retry-unchanged" type="button" class="secondary" ${retryableBroadcast(panel) ? "" : "hidden"} ${panel._broadcastSending ? "disabled" : ""}>Retry unchanged</button>
+    </div>
     <div class="broadcast-history">
       ${active.length ? `<section aria-label="Pending broadcasts"><h3>Pending broadcasts</h3>${renderItems(active)}</section>` : ""}
       <section aria-label="Recent broadcasts"><h3>Recent broadcasts</h3>
@@ -208,17 +218,19 @@ function bindBroadcastControls(panel, snapshot) {
   }));
   bindBroadcastTargets(panel, root);
   root.querySelector("#broadcast-refresh")?.addEventListener("click", () => loadBroadcast(panel));
-  root.querySelector("#broadcast-send")?.addEventListener("click", async (event) => {
+  const send = async (event, unchanged = false) => {
     if (panel._broadcastSending) return;
     const button = event.currentTarget;
     const draftRevision = panel._broadcastDraftRevision || 0;
     const submission = captureConfigurationOwner(panel);
     const authenticated = captureAuthentication(panel);
+    const original = unchanged ? retryableBroadcast(panel, submission) : null;
+    if (unchanged && !original) return;
     const message = String(panel._broadcastMessage || "").trim();
     const selected = [...(panel._broadcastSelected || new Set())];
     const wholeHome = Boolean(panel._broadcastWholeHome);
-    if (!message) return panel._toast("Enter a message to broadcast.", true);
-    if (!wholeHome && !selected.length) return panel._toast("Choose at least one Assist satellite or Whole home.", true);
+    if (!unchanged && !message) return panel._toast("Enter a message to broadcast.", true);
+    if (!unchanged && !wholeHome && !selected.length) return panel._toast("Choose at least one Assist satellite or Whole home.", true);
     panel._broadcastSending = true;
     button.disabled = true;
     let sending = true;
@@ -226,8 +238,13 @@ function bindBroadcastControls(panel, snapshot) {
       if (!sending) return;
       sending = false;
       panel._broadcastSending = false;
-      const notice = panel.shadowRoot.querySelector("#broadcast-retry-status");
+      const notice = panel.shadowRoot.querySelector("#broadcast-retry");
       if (notice) notice.hidden = !(panel._broadcastAttempt?.uncertain || panel._broadcastAttempt?.blocked);
+      const retryButton = panel.shadowRoot.querySelector("#broadcast-retry-unchanged");
+      if (retryButton) {
+        retryButton.hidden = !retryableBroadcast(panel);
+        retryButton.disabled = false;
+      }
       const currentButton = panel.shadowRoot.querySelector("#broadcast-send");
       if (currentButton) currentButton.disabled = !(panel._eocBroadcastSnapshot?.catalog?.satellites || []).length;
     };
@@ -235,9 +252,11 @@ function bindBroadcastControls(panel, snapshot) {
     let retrying = false;
     let dispatched = false;
     try {
-      const payload = {message, whole_home:wholeHome, entity_ids:wholeHome ? [] : selected};
-      if (panel._broadcastAttempt) attempt = broadcastAttempt(panel, submission, payload, null);
-      const replace = !attempt || attempt.blocked || !sameBroadcastPayload(attempt.payload, payload);
+      const draft = {message, whole_home:wholeHome, entity_ids:wholeHome ? [] : selected};
+      const payload = original?.payload || draft;
+      attempt = original;
+      if (!attempt && panel._broadcastAttempt) attempt = broadcastAttempt(panel, submission, payload, null);
+      const replace = !original && (!attempt || attempt.blocked || !sameBroadcastPayload(attempt.payload, payload));
       const ownsSubmission = () => {
         return authenticated()
           && (panel._broadcastDraftRevision || 0) === draftRevision
@@ -275,7 +294,9 @@ function bindBroadcastControls(panel, snapshot) {
         ...attempt.payload,
         ...(attempt.operationId ? {operation_id:attempt.operationId} : {}),
       }));
-      const result = acknowledgeBroadcast(panel, submission, message, draftRevision, response);
+      const result = sameBroadcastPayload(draft, payload)
+        ? acknowledgeBroadcast(panel, submission, message, draftRevision, response)
+        : requireBroadcastAdmission(response);
       // A stale authentication cannot clear its retained draft. Keep new-send
       // confirmation coupled to it rather than silently rearming that message.
       if (authenticated()) retireBroadcastAttempt(panel, attempt);
@@ -301,7 +322,9 @@ function bindBroadcastControls(panel, snapshot) {
     } finally {
       release();
     }
-  });
+  };
+  root.querySelector("#broadcast-send")?.addEventListener("click", event => send(event));
+  root.querySelector("#broadcast-retry-unchanged")?.addEventListener("click", event => send(event, true));
 }
 
 function bindBroadcastTargets(panel, root) {

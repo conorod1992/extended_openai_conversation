@@ -28,6 +28,15 @@ def _skill_text(description: str = "A useful skill", body: str = "Body") -> str:
     return f"---\ndescription: {description}\n---\n{body}\n"
 
 
+@pytest.mark.parametrize("name,path", [
+    ("broken\udcff", Path("SKILL.md")),
+    ("valid", Path("broken\udcff", "SKILL.md")),
+])
+def test_discovered_skill_metadata_rejects_invalid_unicode(name, path):
+    with pytest.raises(ValueError, match="valid Unicode"):
+        Skill(name, "installed skill", path)
+
+
 def test_discovery_releases_unicode_bodies_before_reading_the_next(hass, tmp_path):
     manager = SkillManager(hass)
     for number in range(18):

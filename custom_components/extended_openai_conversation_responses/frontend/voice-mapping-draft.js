@@ -135,7 +135,7 @@ export function newVoiceMappingRow() {
   return {id:`voice-row-${++rowSequence}`, deviceId:"", owner:"unretained", satellite:"", lookup:""};
 }
 
-export function rememberVoiceDeviceAliases(panel, entries, {listing=false, order=0} = {}) {
+export function rememberVoiceDeviceAliases(panel, entries, {listing=false, order=0, absent=null} = {}) {
   const state = voiceMappingDraft(panel);
   const {aliases} = state;
   const lastListing = state.registryOrder ?? 0;
@@ -147,6 +147,11 @@ export function rememberVoiceDeviceAliases(panel, entries, {listing=false, order
     }
   }
   if (order >= lastListing) {
+    if (absent && (aliases.get(absent)?.order || 0) <= order) {
+      // Keep the observation's order so a slower positive lookup cannot
+      // restore an association superseded by the authoritative absence.
+      aliases.set(absent, {entry:null, order});
+    }
     for (const entry of entries || []) {
       const id = entry?.entity_id;
       if (id?.startsWith("assist_satellite.") && (aliases.get(id)?.order || 0) <= order) {
@@ -154,11 +159,11 @@ export function rememberVoiceDeviceAliases(panel, entries, {listing=false, order
       }
     }
   }
-  return Array.from(aliases.values(), alias => alias.entry);
+  return Array.from(aliases.values(), alias => alias.entry).filter(Boolean);
 }
 
 export function voiceMappingDeviceKey(state, id) {
-  return state?.aliases.get(id)?.entry.device_id || id;
+  return state?.aliases.get(id)?.entry?.device_id || id;
 }
 
 function validateRows(rows, state) {

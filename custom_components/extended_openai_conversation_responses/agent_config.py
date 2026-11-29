@@ -1733,15 +1733,19 @@ def agent_config_model_repair_snapshot(
             ]
     model_data = data
     saved_model = data.get(CONF_CHAT_MODEL)
-    if isinstance(saved_model, str) and not saved_model.strip():
-        damaged[CONF_CHAT_MODEL] = saved_model
+    if CONF_CHAT_MODEL in data and (
+        not isinstance(saved_model, str) or not saved_model.strip()
+    ):
+        damaged[CONF_CHAT_MODEL] = editable_number(saved_model)
         model_data = {**data, CONF_CHAT_MODEL: DEFAULT_CHAT_MODEL}
     model, effective_provider, efforts = _configuration_reasoning_context(
         model_data, provider
     )
     effort = data.get(CONF_REASONING_EFFORT)
-    if efforts and isinstance(effort, str) and effort not in efforts:
-        damaged[CONF_REASONING_EFFORT] = effort
+    if effort is not None and (
+        not isinstance(effort, str) or (efforts and effort not in efforts)
+    ):
+        damaged[CONF_REASONING_EFFORT] = editable_number(effort)
     tier = data.get(CONF_SERVICE_TIER)
     if isinstance(tier, str):
         tiers = get_model_config(model, provider=effective_provider).get(
@@ -1749,6 +1753,8 @@ def agent_config_model_repair_snapshot(
         )
         if tier != DEFAULT_SERVICE_TIER and tier not in tiers:
             damaged[CONF_SERVICE_TIER] = tier
+    elif tier is not None:
+        damaged[CONF_SERVICE_TIER] = editable_number(tier)
     defaults = agent_config_defaults()
     source = {**data, **{key: defaults[key] for key in damaged if key in defaults}}
     if CONF_REASONING_EFFORT in damaged or source.get(CONF_REASONING_EFFORT) is None:

@@ -15,7 +15,7 @@ async function composer(send) {
     });
     return controls.get(selector);
   };
-  for (const selector of ["#broadcast-card", "#broadcast-message", "#broadcast-send"]) control(selector);
+  for (const selector of ["#broadcast-card", "#broadcast-message", "#broadcast-send", "#broadcast-retry-unchanged"]) control(selector);
   control("#broadcast-message").value = "Dinner";
   const snapshot = {enabled:true, can_manage:true, retry_token:token,
     catalog:{satellites:[{id:target, name:"Kitchen"}]}, history:[], pending:[]};
@@ -28,12 +28,34 @@ async function composer(send) {
     _toast() {}, _confirm:async (...args) => { confirmations.push(args); return false; },
   };
   await bindBroadcast(panel, Promise.resolve(snapshot));
-  const click = async () => {
-    const button = control("#broadcast-send");
+  const click = async (selector = "#broadcast-send") => {
+    const button = control(selector);
     await button.click({currentTarget:button});
   };
   return {panel, click, confirmations, snapshot};
 }
+
+test("an unchanged retry recovers the original admission while Broadcast is off", async () => {
+  const requests = [];
+  const {panel, click, snapshot} = await composer(async request => {
+    requests.push(request);
+    if (requests.length === 1) throw Error("acknowledgement lost");
+    return {id:"admitted", targets:[target]};
+  });
+  await click();
+  snapshot.enabled = false;
+  snapshot.catalog.satellites = [];
+  panel._broadcastMessage = "Edited draft";
+  await bindBroadcast(panel, Promise.resolve(snapshot));
+  const button = panel.shadowRoot.querySelector("#broadcast-retry-unchanged");
+  assert.match(panel.shadowRoot.querySelector("#broadcast-card").innerHTML,
+    /id="broadcast-retry-unchanged"[^>]*>Retry unchanged/);
+  assert.equal(button.disabled, false);
+  await click("#broadcast-retry-unchanged");
+  assert.deepEqual(requests[1], requests[0]);
+  assert.equal(panel._broadcastAttempt, null);
+  assert.equal(panel._broadcastMessage, "Edited draft");
+});
 
 test("an authoritative retry rejection cannot erase an earlier uncertain admission", async () => {
   const requests = [];

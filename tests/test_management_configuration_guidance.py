@@ -2,8 +2,11 @@
 
 from pathlib import Path
 
+import pytest
+
 from custom_components.extended_openai_conversation_responses.agent_config import (
     agent_config_defaults,
+    agent_config_model_repair_snapshot,
 )
 from custom_components.extended_openai_conversation_responses.const import (
     CONF_API_MODE,
@@ -116,3 +119,29 @@ def test_disabled_web_search_keeps_actual_auto_route():
     assert guidance["web_search"]["available"] is True
     config["web_search"] = True
     assert configuration_guidance_snapshot({}, config)["effective_api_mode"] == "responses"
+
+
+@pytest.mark.parametrize("damaged", [
+    {"chat_model": None},
+    {"chat_model": "gpt-5-mini", "reasoning_effort": 17},
+])
+def test_model_repair_editor_exposes_malformed_types(damaged):
+    repaired = agent_config_model_repair_snapshot(damaged)
+    assert {key: repaired[key] for key in damaged} == damaged
+
+
+def test_repair_guidance_respects_saved_group_membership(hass):
+    from custom_components.extended_openai_conversation_responses.management_configuration_guidance import (
+        decorate_configuration_result,
+    )
+    from tests.test_skill_availability import _loader
+
+    config = agent_config_defaults()
+    config.update(skills=["manual"], functions=[_loader()], function_groups=[])
+    result = decorate_configuration_result(
+        hass, {}, {"config": config, "function_repair": {"group_issues": [{"index": 0}]}},
+        action="get",
+        saved_options={**config, "function_groups": [{"id": "invalid id", "functions": ["load_skill"]}]},
+    )
+    assert not result["configuration_guidance"]["skills"]["available"]
+    assert result["config"]["function_groups"] == []

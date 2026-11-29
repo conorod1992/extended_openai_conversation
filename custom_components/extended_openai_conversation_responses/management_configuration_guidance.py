@@ -33,7 +33,10 @@ _FUNCTION_REPAIR_CONFIGURATION_ACTIONS = {
 
 
 def configuration_skill_loader_status(
-    options: Mapping[str, Any], *, decoded_functions: bool = False
+    options: Mapping[str, Any],
+    *,
+    decoded_functions: bool = False,
+    saved_function_options: Mapping[str, Any] | None = None,
 ) -> SkillLoaderStatus:
     """Check the configured loader and any saved Skill names."""
     from .agent_config import validate_function_groups, validate_function_tools
@@ -44,8 +47,12 @@ def configuration_skill_loader_status(
         # Decoded responses use an explicit list, including an empty list.
         if decoded_functions:
             tools = validate_function_tools(options.get(CONF_FUNCTION_TOOLS))
-            groups = validate_function_groups(
-                options.get(CONF_FUNCTION_GROUPS, []), tools
+            groups = (
+                safe_function_groups(saved_function_options, tools)
+                if saved_function_options is not None
+                else validate_function_groups(
+                    options.get(CONF_FUNCTION_GROUPS, []), tools
+                )
             )
         else:
             tools, issue = function_tools_issue(dict(options))
@@ -79,6 +86,7 @@ def configuration_guidance_snapshot(
     *,
     decoded_functions: bool = False,
     client: Any = None,
+    saved_function_options: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return runtime-derived configuration facts without making provider calls."""
     configured_api_mode = str(options.get(CONF_API_MODE, DEFAULT_API_MODE))
@@ -136,7 +144,9 @@ def configuration_guidance_snapshot(
     }
     if options.get(CONF_SKILLS):
         status = configuration_skill_loader_status(
-            options, decoded_functions=decoded_functions
+            options,
+            decoded_functions=decoded_functions,
+            saved_function_options=saved_function_options,
         )
         guidance["skills"] = {
             "available": status.available,
@@ -157,19 +167,30 @@ def decorate_configuration_result(
     *,
     action: str,
     client: Any = None,
+    saved_options: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Attach the common dynamic metadata contract to one Configuration payload."""
     config = result.get("config")
     if not isinstance(config, dict):
         return result
 
+    repair = result.get("function_repair")
+    saved_function_options = (
+        saved_options
+        if isinstance(repair, Mapping) and repair.get("group_issues")
+        else None
+    )
     decorated = {
         **result,
         "api_provider": effective_api_provider(
             entry_data.get("api_provider"), entry_data.get("base_url")
         ),
         "configuration_guidance": configuration_guidance_snapshot(
-            entry_data, config, decoded_functions=True, client=client
+            entry_data,
+            config,
+            decoded_functions=True,
+            client=client,
+            saved_function_options=saved_function_options,
         ),
     }
     if action in {"update", "save"}:

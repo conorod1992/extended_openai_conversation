@@ -25,6 +25,7 @@ from .skill_resource_limits import (
     read_bounded_skill_text,
 )
 from .skill_transactions import recover_transactions
+from .strict_json import has_surrogate
 from .yaml_serialization import load_unicode_yaml
 
 _LOGGER = logging.getLogger(__name__)
@@ -45,6 +46,8 @@ class Skill:
         """Validate Skill metadata."""
         if not self.name:
             raise ValueError("Skill name is required")
+        if has_surrogate(self.name) or has_surrogate(str(self.path)):
+            raise ValueError("Skill name and path must be valid Unicode")
         if len(self.name) > 64:
             raise ValueError("Skill name must be 64 characters or less")
         if not isinstance(self.description, str):
@@ -115,10 +118,10 @@ class SkillMdParser:
         except ValueError as err:
             log_handled_failure(
                 _LOGGER,
-                f"Skill '{skill_path.parent.name}' was not loaded because its "
+                f"Skill {skill_path.parent.name!r} was not loaded because its "
                 "metadata is invalid. Check the name (1-64 characters) and "
                 "description (text, at most 1024 characters), then reload Skills. "
-                f"File: {skill_path}",
+                f"File: {str(skill_path)!r}",
                 err,
             )
             return None
@@ -306,6 +309,11 @@ class SkillManager:
                     MAX_SKILL_DISCOVERY_ENTRIES,
                 )
                 break
+            if has_surrogate(str(skill_dir)):
+                _LOGGER.warning(
+                    "Skipping a Skill directory with an invalid Unicode path"
+                )
+                continue
             if not skill_dir.is_dir() or skill_dir.name.startswith("."):
                 continue
             skill_file = skill_dir / SKILL_FILE_NAME

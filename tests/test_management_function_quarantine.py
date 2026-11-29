@@ -146,7 +146,10 @@ async def test_diagnostics_quarantines_invalid_tools_and_reports_warning(
     )
     observed: dict[str, Any] = {}
 
-    async def original(_hass: Any, _entry: Any, safe_subentry: Any) -> AgentTestResult:
+    async def original(
+        _hass: Any, _entry: Any, safe_subentry: Any, *, saved_function_options: Any
+    ) -> AgentTestResult:
+        assert saved_function_options == data
         observed["tools"] = yaml.safe_load(safe_subentry.data[CONF_FUNCTION_TOOLS])
         return AgentTestResult(
             "Passed",

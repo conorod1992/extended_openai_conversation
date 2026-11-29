@@ -103,6 +103,42 @@ async def test_partial_checker_setup_failure_releases_preceding_checkers(
         assert not rules._condition_checkers
 
 
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
+async def test_compound_condition_releases_children_after_later_setup_failure(
+    hass, monkeypatch, failure
+):
+    unload = Mock()
+    monkeypatch.setattr(condition, "AndConditionChecker", object, raising=False)
+    monkeypatch.setattr(condition, "OrConditionChecker", object, raising=False)
+
+    async def factory(_hass, config):
+        if config.get("fail"):
+            raise failure()
+        return SimpleNamespace(async_unload=unload)
+
+    monkeypatch.setattr(condition, "async_from_config", factory)
+    config = {"condition": "and", "conditions": [
+        {"condition": "state"},
+        {"condition": "or", "conditions": [
+            {"condition": "state"}, {"condition": "state", "fail": True},
+        ]},
+    ]}
+    with pytest.raises(failure):
+        await rr._NativeConditions._async_create_checker(hass, config)
+    assert unload.call_count == 2
+
+
+@pytest.mark.parametrize(("field", "value"), [("ai_input_mode", []), ("matching_behavior", {})])
+async def test_malformed_rule_fields_do_not_disable_healthy_siblings(field, value):
+    broken = local_rule("Broken")
+    broken[field] = value
+    healthy = local_rule("Healthy")
+    rules = rr.RequestRules(MemoryStore({"rules": [broken, healthy]}))
+    await rules.async_initialize()
+    assert rules.routing_available
+    assert rules.match("good night").rule["id"] == healthy["id"]
+
+
 @pytest.fixture
 def native_duration(hass, monkeypatch):
     listeners = []

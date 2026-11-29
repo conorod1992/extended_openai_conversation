@@ -313,7 +313,7 @@ def _normalize_legacy_consumed_request_scope(value: Any) -> tuple[Any, bool]:
         return value, False
     if value.get("action_type", "local_action") != "model_routing":
         return value, False
-    if value.get("match_type", "equals") not in {"equals", "sentence_pattern"}:
+    if value.get("match_type", "equals") not in ("equals", "sentence_pattern"):
         return value, False
     action = value.get("action")
     if (
@@ -348,12 +348,50 @@ class _NativeConditions:
                     hass, checked
                 )
                 conditions._checkers.append(
-                    await ha_condition.async_from_config(hass, checked)
+                    await cls._async_create_checker(hass, checked)
                 )
         except BaseException:
             conditions.async_unload()
             raise
         return conditions
+
+    @classmethod
+    async def _async_create_checker(cls, hass: HomeAssistant, config: dict) -> Any:
+        # Core's object-based compound factories don't own their partially
+        # initialized children if a later child fails. Older callable-based
+        # factories have no checker lifecycle to manage.
+        checker_name = {
+            "and": "AndConditionChecker",
+            "or": "OrConditionChecker",
+            "not": "NotConditionChecker",
+        }.get(config.get("condition", ""))
+        checker_type = (
+            getattr(ha_condition, checker_name, None) if checker_name else None
+        )
+        if checker_type is None:
+            return await ha_condition.async_from_config(hass, config)
+        enabled = config.get("enabled", True)
+        if isinstance(enabled, Template):
+            try:
+                enabled = enabled.async_render(limited=True)
+            except TemplateError as err:
+                raise HomeAssistantError(
+                    f"Error rendering condition enabled template: {err}"
+                ) from err
+        if not enabled:
+            return await ha_condition.async_from_config(
+                hass, {**config, "enabled": False}
+            )
+        children = cls([])
+        try:
+            for child in config["conditions"]:
+                children._checkers.append(await cls._async_create_checker(hass, child))
+            checker = checker_type(hass, children._checkers)
+            await checker.async_setup()
+        except BaseException:
+            children.async_unload()
+            raise
+        return checker
 
     def check(self, hass: HomeAssistant, variables: dict[str, Any]) -> bool:
         for checker in self._checkers:
@@ -590,7 +628,7 @@ class RequestRules:
                             self._repair_required = True
                         self._rules.append(validated)
                         migrated = migrated or validated != raw
-                    except ValueError as err:
+                    except (TypeError, ValueError) as err:
                         log_handled_failure(
                             _LOGGER,
                             f"Ignoring invalid stored Request Rule in store={getattr(self._store, 'key', 'unknown')}",
@@ -2094,7 +2132,10 @@ def validate_rule(
     if needs_matching_repair and not allow_legacy_matching:
         raise ValueError(CONTINUE_MATCHING_REPAIR)
     ai_input_mode = value.get("ai_input_mode", "original")
-    if ai_input_mode not in {"original", "capture"}:
+    if not isinstance(ai_input_mode, str) or ai_input_mode not in {
+        "original",
+        "capture",
+    }:
         raise ValueError("AI input must be Original request or Captured value")
     ai_input_capture = value.get("ai_input_capture")
     if ai_input_mode == "capture":
@@ -2167,7 +2208,7 @@ def validate_rule(
             "the rest of the conversation scope"
         )
     behavior = value.get("matching_behavior", "defaults")
-    if behavior not in {"defaults", "custom"}:
+    if not isinstance(behavior, str) or behavior not in {"defaults", "custom"}:
         raise ValueError("matching_behavior must be defaults or custom")
     matching = validate_matching_settings(value.get("matching", DEFAULT_MATCHING))
     order = value.get("order", 0)

@@ -201,8 +201,11 @@ async def _tolerant_agent_test(
         data=_safe_function_configuration(raw),
         subentry_id=subentry.subentry_id,
         title=getattr(subentry, "title", ""),
+        subentry_type=getattr(subentry, "subentry_type", "conversation"),
     )
-    result = await async_test_configured_agent(hass, entry, cast(Any, safe_subentry))
+    result = await async_test_configured_agent(
+        hass, entry, cast(Any, safe_subentry), saved_function_options=raw
+    )
     if invalid:
         names = [
             str(item.get("name") or f"tool {int(item.get('index', 0)) + 1}")

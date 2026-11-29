@@ -39,8 +39,13 @@ from custom_components.extended_openai_conversation_responses.usage import (
 
 
 @pytest.fixture(autouse=True)
-def _load_guest_storage(monkeypatch):
-    """Give synthetic diagnostic connections a healthy Guest schedule by default."""
+def _load_routing_and_guest_storage(monkeypatch):
+    """Give synthetic diagnostic connections healthy policy storage by default."""
+    monkeypatch.setattr(
+        agent_test,
+        "async_get_request_rules",
+        AsyncMock(return_value=SimpleNamespace(routing_available=True)),
+    )
     monkeypatch.setattr(
         agent_test,
         "async_get_guest_mode",
@@ -562,7 +567,7 @@ async def test_unsupported_api_mode_stops_before_probe() -> None:
 
     assert result.status == "Failed"
     assert result.authentication_rejected is False
-    assert result.checks[-1].name == "API mode"
+    assert any(check.name == "API mode" and check.status == "Failed" for check in result.checks)
     client.chat.completions.create.assert_not_awaited()
 
 
@@ -819,6 +824,24 @@ async def test_agent_test_rejects_unknown_api_mode(monkeypatch: pytest.MonkeyPat
 
     assert result.status == "Failed"
     assert _coverage_checks(result)["API mode"].message == "Unsupported mode: future_mode"
+
+
+async def test_diagnostics_report_malformed_config_and_unavailable_routing(monkeypatch):
+    subentry = _coverage_subentry()
+    subentry.data.update(api_mode=[], max_function_calls_per_conversation={}, skills=42)
+    monkeypatch.setattr(
+        agent_test, "async_get_request_rules",
+        AsyncMock(return_value=SimpleNamespace(routing_available=False)),
+    )
+    result = await agent_test.async_test_agent(
+        SimpleNamespace(), _coverage_entry(SimpleNamespace()), subentry
+    )
+    checks = _coverage_checks(result)
+    for name in ("API mode", "Function call budget", "Skills", "Request Rules"):
+        assert checks[name].status == "Failed"
+    assert checks["Authentication"].status == "Passed"
+    assert "Guest Mode" in checks
+    assert "Model access" not in checks
 
 
 @pytest.mark.asyncio
