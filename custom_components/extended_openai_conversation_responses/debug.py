@@ -1098,7 +1098,7 @@ class DebugTrace:
             or any(request.is_capture_incomplete for request in self.provider_requests)
         )
 
-    def run_dict(self) -> dict[str, Any]:
+    def run_dict(self, *, normalize: bool = False) -> dict[str, Any]:
         try:
             data = {
                 "debug_id": self.debug_id,
@@ -1131,6 +1131,13 @@ class DebugTrace:
                 "first_answer_source": self.first_answer_source,
                 **self.usage_summary(),
             }
+            if normalize:
+                budget = _CaptureBudget(
+                    DEBUG_MAX_RUN_BYTES, credentials=self._budget.credentials
+                )
+                data = _jsonable(data, budget=budget)
+                if budget.truncated:
+                    data["capture_incomplete"] = True
             return trace_diagnostics(self, data)
         except Exception:
             return {
@@ -1140,7 +1147,9 @@ class DebugTrace:
             }
 
     def as_dict(self) -> dict[str, Any]:
-        data = self.run_dict()
+        data = self.run_dict(normalize=True)
+        if data.get("diagnostics_error") == "trace_serialization_failed":
+            return data
         providers = []
         for request in self.provider_requests:
             try:

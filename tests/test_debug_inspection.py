@@ -4,7 +4,8 @@ import json
 from types import SimpleNamespace
 
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import make_mocked_request
+import pytest
 
 from custom_components.extended_openai_conversation_responses import debug
 from custom_components.extended_openai_conversation_responses.const import DOMAIN
@@ -109,7 +110,22 @@ def test_malformed_run_does_not_prevent_list_read_or_clear(monkeypatch):
     assert manager.clear() == 2
 
 
-async def test_http_stream_checks_admin_and_returns_only_retained_runs():
+async def test_http_stream_checks_admin_and_returns_only_retained_runs(monkeypatch):
+    class Download:
+        def __init__(self, *, headers):
+            self.headers = headers
+            self.chunks = []
+
+        async def prepare(self, request):
+            assert request[KEY_HASS_USER].is_admin
+
+        async def write(self, chunk):
+            self.chunks.append(chunk)
+
+        async def write_eof(self):
+            assert self.chunks
+
+    monkeypatch.setattr(web, "StreamResponse", Download)
     entry = SimpleNamespace(
         domain=DOMAIN,
         subentries={"agent": SimpleNamespace(subentry_type="conversation")},
@@ -120,24 +136,19 @@ async def test_http_stream_checks_admin_and_returns_only_retained_runs():
     manager = debug.get_debug_manager(hass, "entry", "agent")
     trace, text = _capture(manager)
     view = DebugDownloadView(hass)
-
-    async def serve(request):
-        request[KEY_HASS_USER] = SimpleNamespace(
-            is_admin=request.headers.get("X-Test-Admin") == "yes"
-        )
-        return await view.get(request, **request.match_info)
-
-    app = web.Application()
-    app.router.add_get(view.url, serve)
     url = view.url.format(
         entry_id="entry", subentry_id="agent", debug_id=trace.debug_id
     )
-    async with TestClient(TestServer(app)) as client:
-        assert (await client.get(url)).status == 403
-        response = await client.get(url, headers={"X-Test-Admin": "yes"})
-        assert response.status == 200
-        assert response.headers["Cache-Control"] == "no-store"
-        assert "attachment" in response.headers["Content-Disposition"]
-        assert (await response.json())["run"]["system_prompt"] == text
-        manager.clear()
-        assert (await client.get(url, headers={"X-Test-Admin": "yes"})).status == 404
+
+    request = make_mocked_request("GET", url)
+    request[KEY_HASS_USER] = SimpleNamespace(is_admin=False)
+    with pytest.raises(web.HTTPForbidden):
+        await view.get(request, "entry", "agent", trace.debug_id)
+    request[KEY_HASS_USER].is_admin = True
+    response = await view.get(request, "entry", "agent", trace.debug_id)
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "attachment" in response.headers["Content-Disposition"]
+    assert json.loads(b"".join(response.chunks))["run"]["system_prompt"] == text
+    manager.clear()
+    with pytest.raises(web.HTTPNotFound):
+        await view.get(request, "entry", "agent", trace.debug_id)

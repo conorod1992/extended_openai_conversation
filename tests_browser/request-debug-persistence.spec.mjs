@@ -19,6 +19,7 @@ test("Request debugging capture policy persists across a fresh panel", async ({p
 });
 
 test("Request debugging browses retained fields and downloads the full capture", async ({page}) => {
+  await page.setViewportSize({width:360, height:640});
   const errors = trackPageErrors(page);
   const downloadPath = "/api/extended_openai_conversation_responses/request_debug/entry/agent/capture";
   await page.context().route("**" + downloadPath, route => route.fulfill({
@@ -38,7 +39,8 @@ test("Request debugging browses retained fields and downloads the full capture",
       }
       if (message.action === "get") return {trace:{debug_id:"capture", provider_requests:[{}]}};
       if (message.action === "inspect") {
-        if (!message.path.length) return {entries:[{index:0, name:"payload", kind:"text"}]};
+        if (!message.path.length) return {entries:[{index:0, name:"payload", kind:"text", key_truncated:true}]};
+        if (message.key) return {text:"Complete payload key"};
         return message.offset
           ? {text:"<private payload>", previous_offset:0}
           : {text:"First part", next_offset:4096};
@@ -49,11 +51,18 @@ test("Request debugging browses retained fields and downloads the full capture",
   }, downloadPath);
   await debug.locator("#refresh").click();
   await debug.getByRole("button", {name:"View", exact:true}).click();
+  await debug.getByRole("button", {name:"Browse run"}).click();
+  await debug.getByRole("button", {name:"Read full key"}).click();
+  await expect(debug.locator("#debug-inspect")).toContainText("Complete payload key");
+  await debug.getByRole("button", {name:"Parent field"}).click();
+  await debug.getByRole("button", {name:"Back to preview"}).click();
   await debug.getByRole("button", {name:"Browse request"}).click();
-  await debug.getByRole("button", {name:"payload", exact:true}).click();
+  await debug.getByRole("button", {name:"payload…", exact:true}).click();
   await expect(debug.locator("#debug-inspect")).toContainText("First part");
   await debug.getByRole("button", {name:"Next part"}).click();
   await expect(debug.locator("#debug-inspect")).toContainText("<private payload>");
+  await debug.getByRole("button", {name:"Previous part"}).click();
+  await expect(debug.locator("#debug-inspect")).toContainText("First part");
   const downloaded = page.waitForEvent("download");
   await debug.getByRole("button", {name:"Download retained capture"}).click();
   expect((await downloaded).suggestedFilename()).toBe("request-debug-capture.json");

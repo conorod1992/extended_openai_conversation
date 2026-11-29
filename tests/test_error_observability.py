@@ -646,7 +646,12 @@ def test_tool_handler_return_is_not_proof_of_action_success(value, outcome) -> N
     import time
     from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import ExecutionFailure
 
-    trace = SimpleNamespace(memory={})
+    trace = DebugManager().begin(
+        entry_id="entry",
+        subentry_id="agent",
+        user_input={},
+        incoming_conversation_id=None,
+    )
     result = make_tool_result_content(
         agent_id="agent",
         tool_call_id="call",
