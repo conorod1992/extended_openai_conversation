@@ -64,9 +64,11 @@ These actions simply turn the saved daily schedule on or off; they do not create
 
 ### Retrying restoration
 
-The Quiet Hours page shows the schedule and device status separately. Device status reports recorded effects, missing feedback and pending restoration. A device without a saved effect may have already been quiet or may have been adjusted independently. The binary sensor reports the schedule, even if no device could be changed. Disabling the binary sensor in Home Assistant leaves the schedule enabled.
+The Quiet Hours page shows the schedule and device status separately. Device status reports recorded effects, pending adjustments, missing feedback and pending restoration. A device without a saved effect may have already been quiet or may have been adjusted independently. The binary sensor reports the schedule, even if no device could be changed. Disabling the binary sensor in Home Assistant leaves the schedule enabled.
 
 If a controlled speaker or wake-sound switch is unavailable when Quiet Hours ends, its original value remains stored. EOAI retries restoration on discovery ticks, including while the schedule is disabled, and keeps the baseline across Home Assistant restarts. A confirmed independent device change releases ownership and its value is preserved through manager replacement in the same quiet period. Disabling or removing the final entry, or leaving it unloaded after a failed reload, triggers a restoration attempt. Final entry removal limits the time spent waiting for device services and retains unresolved records.
+
+If an operational error prevents Quiet Hours from starting, it can still retry verified restorations while the schedule is paused. A saved store that cannot establish ownership stays paused for administrator review.
 
 If a controlled entity is removed from the registry, its pending restoration stays tied to its original registry identity. Restoration resumes when that identity returns, even under a different entity ID. Quiet Hours saves these records in storage version 3. Downgrading to a release that supports only version 2 pauses Quiet Hours until you return to a compatible release.
 

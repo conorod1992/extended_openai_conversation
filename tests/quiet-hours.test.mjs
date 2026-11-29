@@ -135,6 +135,7 @@ test("shows device recovery independently of the schedule and sensor", () => {
       {entity_id: "switch.waiting", status: "awaiting_feedback", available: true},
       {entity_id: "media_player.missing", status: "pending_restoration", available: false},
       {entity_id: "media_player.independent", status: "unowned", available: true},
+      {entity_id: "media_player.old_target", status: "pending_retarget", available: true},
     ],
     detached_restore_count: 2,
   }));
@@ -144,6 +145,7 @@ test("shows device recovery independently of the schedule and sensor", () => {
   assert.match(html, /switch\.waiting<\/code> · Awaiting device confirmation/);
   assert.match(html, /Restoration pending · Device unavailable/);
   assert.match(html, /Already quiet or independently adjusted/);
+  assert.match(html, /media_player\.old_target<\/code> · Quiet Hours adjustment pending/);
   assert.match(html, /Restoration is pending for 2 missing controls/);
   assert.match(html, /id="qh-volume"[^>]+min="0"[^>]+value="0"/);
   assert.match(html, /id="qh-zero-volume" *>At 0%, voice responses/);

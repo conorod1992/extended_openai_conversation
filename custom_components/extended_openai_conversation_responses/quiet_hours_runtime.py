@@ -54,6 +54,7 @@ _STORAGE_VERSION = 3
 _STORAGE_KEY = f"{DOMAIN}.quiet_hours"
 _RUNTIME_KEY = "quiet_hours_manager"
 _PENDING_DISPATCHES = f"{DOMAIN}.quiet_hours_dispatches"
+_RESTORATION_CURSOR = f"{DOMAIN}.quiet_hours_restoration_cursor"
 _STATE_ENTITY_ID = "binary_sensor.extended_openai_quiet_hours"
 _VOLUME_TOLERANCE = 0.005
 _DISCOVERY_INTERVAL = timedelta(minutes=5)
@@ -627,6 +628,7 @@ class QuietHoursManager:
         self._control_failures: dict[tuple[str, str], tuple[type[Exception], str]] = {}
 
     _restoration_deadline: float | None = None
+    _retry_startup_io = False
     _reconciling = False
 
     @property
@@ -712,7 +714,9 @@ class QuietHoursManager:
             elif self._initialized:
                 return
             else:
-                if not await self._async_load_initial_state_locked():
+                if not await self._async_load_initial_state_locked(
+                    retry_io=self._retry_startup_io
+                ):
                     return
                 self._reschedule()
                 self._timezone_unsubscribe = self.hass.bus.async_listen(
@@ -1064,7 +1068,21 @@ class QuietHoursManager:
                 elif self._control_values_equal(
                     control["kind"], current, self._attained_quiet_value(control)
                 ):
-                    status = "applied"
+                    policy_value = (
+                        min(self._config.max_volume, control["original_value"])
+                        if volume
+                        else self._config.wake_sound == "on"
+                    )
+                    status = (
+                        "pending_retarget"
+                        if control.get("retarget_reapply")
+                        or "pending_quiet_value" in control
+                        or (
+                            (volume or self._config.wake_sound != "unchanged")
+                            and policy_value != control["quiet_value"]
+                        )
+                        else "applied"
+                    )
                 else:
                     status = "report_changed"
             elif entity_id in pending:
@@ -2209,8 +2227,7 @@ class QuietHoursManager:
                 self._settle_control_restoration(entity_id, control, restored=True)
                 await self._async_save_control_state_locked()
                 continue
-            if entity_id in temporarily_absent:
-                continue
+            observe_only = entity_id in temporarily_absent
             if self._observe_prior_retarget(
                 entity_id, control
             ) or self._observe_owned_control(
@@ -2220,7 +2237,8 @@ class QuietHoursManager:
             ):
                 await self._async_save_control_state_locked()
             if (
-                control.get("restore_before_apply")
+                not observe_only
+                and control.get("restore_before_apply")
                 and control.get("application_state") != "awaiting_feedback"
             ):
                 # A changed return value belongs to neither our old effect nor
@@ -2239,6 +2257,7 @@ class QuietHoursManager:
             target = desired.get(entity_id)
             if (
                 target is None
+                and not observe_only
                 and (
                     satellite := self._ambiguous_control_satellite(
                         entity_id, control, capabilities
@@ -2256,19 +2275,26 @@ class QuietHoursManager:
                     else self._config.wake_sound == "on",
                     {satellite},
                 )
-            if target is None or target.kind != control["kind"]:
+            if not observe_only and (target is None or target.kind != control["kind"]):
                 control["restoration_pending"] = True
                 continue
-            kind = target.kind
-            value = target.value
+            kind = control["kind"]
             original = control["original_value"]
+            value = target.value if target is not None else control["quiet_value"]
             if kind == "volume":
                 value = min(value, original)
             if control.get("restoration_awaiting_feedback"):
                 state = self.hass.states.get(entity_id)
                 context = getattr(state, "context", None)
                 if getattr(context, "user_id", None):
-                    control["restoration_pending"] = True
+                    if observe_only:
+                        control.pop("restore_before_apply", None)
+                        self._settle_control_restoration(
+                            entity_id, control, restored=False
+                        )
+                        await self._async_save_control_state_locked()
+                    else:
+                        control["restoration_pending"] = True
                     continue
                 if control.get("restoration_pending"):
                     still_required = (
@@ -2292,11 +2318,12 @@ class QuietHoursManager:
             # Observe ownership before any persistence yields to another actor.
             state = self.hass.states.get(entity_id)
             observed_context = getattr(getattr(state, "context", None), "id", None)
-            changed = self._update_control_satellite(
+            changed = target is not None and self._update_control_satellite(
                 control, target.satellite_for(control)
             )
             if (
-                control.get("restoration_pending")
+                not observe_only
+                and control.get("restoration_pending")
                 and not control.get("restore_before_apply")
                 and not control.get("restoration_context_id")
             ):
@@ -2322,7 +2349,9 @@ class QuietHoursManager:
                         )
                         await self._async_save_control_state_locked()
                     elif (
-                        control.get("restore_before_apply")
+                        not observe_only
+                        and target is not None
+                        and control.get("restore_before_apply")
                         and control.get("initial_dispatch_period")
                         != self._active["period_started_at"]
                         and self._initial_control_observation(entity_id, control)[0]
@@ -2373,6 +2402,20 @@ class QuietHoursManager:
                     and state
                     and state.context.id == context_id
                 ):
+                    if (
+                        observe_only
+                        and attained is not None
+                        and (
+                            not self._control_values_equal(kind, attained, original)
+                            or not self._baseline_context_matches(
+                                entity_id, control, legacy=True
+                            )
+                        )
+                    ):
+                        self._settle_control_restoration(
+                            entity_id, control, restored=False
+                        )
+                        await self._async_save_control_state_locked()
                     # The public apply path revalidates an unapplied baseline and intent.
                     continue
                 control["application_state"] = "applied"
@@ -2395,12 +2438,18 @@ class QuietHoursManager:
                 if self._restoration_attained(entity_id, control):
                     # The carried receipt can report while persistence yields.
                     self._settle_control_restoration(entity_id, control, restored=True)
+                elif observe_only:
+                    # An older period's effect can release without making the
+                    # returned value an observation for the new occurrence.
+                    self._settle_control_restoration(entity_id, control, restored=False)
                 else:
                     # An independent adjustment ends ownership.
                     controls.pop(entity_id)
                 await self._async_save_control_state_locked()
                 continue
-            if kind == "volume" and not _supports_volume_set(self.hass, entity_id):
+            if observe_only or (
+                kind == "volume" and not _supports_volume_set(self.hass, entity_id)
+            ):
                 continue
             if control.get("retarget_awaiting_feedback"):
                 if (
@@ -2439,7 +2488,6 @@ class QuietHoursManager:
                 control["pending_retarget_state"] = "prepared"
             control.pop("restoration_pending", None)
             control.pop("restore_before_apply", None)
-            control.pop("retarget_reapply", None)
             await self._async_save_control_state_locked()
             if not await self._async_revalidate_retarget_locked(
                 entity_id, control, observed_context
@@ -2630,6 +2678,7 @@ class QuietHoursManager:
                 control["attained_value"] = _current_volume(self.hass, entity_id)
         control["quiet_value"] = control.pop("pending_quiet_value")
         control.pop("pending_retarget_state", None)
+        control.pop("retarget_reapply", None)
         if context_id := control.pop("pending_application_context_id", None):
             control["application_context_id"] = context_id
         self._observe_owned_control(entity_id, control)
@@ -3107,6 +3156,22 @@ class QuietHoursManager:
                 observed.remove(entity_id)
             self._active.get("observed_identities", {}).pop(entity_id, None)
 
+    def _bounded_restore_order(
+        self, controls: dict[str, dict[str, Any]]
+    ) -> list[tuple[str, dict[str, Any]]]:
+        # Each recovery pass loads a fresh manager. Resume after the last
+        # visited physical identity even when that control has left or renamed.
+        cursor = self.hass.data.get(_RESTORATION_CURSOR, ())
+        ordered = sorted(
+            (self._control_dispatch_key(entity_id, control), entity_id, control)
+            for entity_id, control in controls.items()
+        )
+        start = next((i for i, (key, _, _) in enumerate(ordered) if key > cursor), 0)
+        return [
+            (entity_id, control)
+            for _, entity_id, control in ordered[start:] + ordered[:start]
+        ]
+
     async def _async_restore_locked(
         self,
         *,
@@ -3129,7 +3194,13 @@ class QuietHoursManager:
         controls = self._active.get("controls", {})
         if not isinstance(controls, dict):
             controls = {}
-        for entity_id, control in list(controls.items()):
+        deadline = self._restoration_deadline
+        ordered = (
+            list(controls.items())
+            if deadline is None
+            else self._bounded_restore_order(controls)
+        )
+        for entity_id, control in ordered:
             self._require_current_callback_schedule()
             if not isinstance(entity_id, str) or not isinstance(control, dict):
                 controls.pop(entity_id)
@@ -3138,6 +3209,12 @@ class QuietHoursManager:
                 continue
             if entity_id in exclude:
                 continue
+            if deadline is not None:
+                if asyncio.get_running_loop().time() >= deadline:
+                    break
+                self.hass.data[_RESTORATION_CURSOR] = self._control_dispatch_key(
+                    entity_id, control
+                )
             if (
                 self._control_dispatch_key(entity_id, control)
                 in self._pending_service_calls
@@ -3146,11 +3223,6 @@ class QuietHoursManager:
                 if period_ended:
                     control["restore_before_apply"] = True
                 continue
-            if (
-                self._restoration_deadline is not None
-                and asyncio.get_running_loop().time() >= self._restoration_deadline
-            ):
-                break
             kind = control.get("kind")
             if kind not in ("volume", "switch"):
                 self._settle_control_restoration(entity_id, control, restored=True)

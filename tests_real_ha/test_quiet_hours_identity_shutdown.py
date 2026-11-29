@@ -94,6 +94,8 @@ async def test_unavailable_retarget_service_cannot_claim_independent_exact_value
         hass.services.async_remove("media_player", "volume_set")
         config = {**manager.config.as_dict(), "max_volume": 0.1}
         await manager.async_update_config(config)
+        assert hass.states.get(media).attributes["volume_level"] == 0.2
+        assert manager.snapshot()["control_status"][0]["status"] == "pending_retarget"
         # A state report from a physical knob need not carry a HA user ID.
         hass.states.async_set(media, "idle", {"volume_level": 0.1})
         await manager.async_suspend()

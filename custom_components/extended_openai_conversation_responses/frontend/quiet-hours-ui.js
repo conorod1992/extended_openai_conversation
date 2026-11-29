@@ -27,12 +27,6 @@ export async function loadQuietHours(panel, silent = false) {
 }
 
 const VIEW = "capabilities/quiet-hours";
-const QUIET_HOURS_STYLES = `
-      .qh-override[hidden]{display:none}
-      .qh-device-status{padding-top:16px}.qh-device-status ul{padding-left:22px;overflow-wrap:anywhere}.qh-device-status li+li{margin-top:4px}
-      .qh-satellite-summary{display:grid;gap:5px;overflow-wrap:anywhere;color:var(--secondary-text-color)}.qh-satellite-config{margin-top:12px;padding-top:6px}.qh-satellite-config>summary{min-height:42px}
-
-      .qh-status,.qh-satellite-heading{display:flex;justify-content:space-between;gap:16px;align-items:center}.qh-status{padding-bottom:18px;border-bottom:1px solid var(--divider-color);margin-bottom:8px}.qh-status div,.qh-satellite-heading div{display:flex;flex-direction:column;gap:3px}.qh-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.qh-grid label{display:flex;flex-direction:column;gap:7px}.qh-grid label>span{font-weight:600}.qh-override{display:block;width:100%;min-width:0;max-width:100%}.qh-grid>*{min-width:0}.qh-satellite,.qh-satellite-config,.qh-satellite-heading>div,.qh-status>div{min-width:0;max-width:100%}.qh-volume input{min-width:0}.qh-satellite-heading,.qh-status{flex-wrap:wrap}.qh-grid small,.qh-entity-note small,.qh-satellite small{color:var(--secondary-text-color);line-height:1.45}.qh-policy{margin-top:20px}.qh-volume{display:flex;align-items:center;gap:12px}.qh-volume input{flex:1}.qh-volume output{min-width:44px;text-align:right;font-variant-numeric:tabular-nums}.qh-entity-note{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:20px;padding:14px;border-radius:10px;background:var(--secondary-background-color)}.qh-entity-note small{flex-basis:100%}.qh-entity-note code{min-width:0;max-width:100%;overflow-wrap:anywhere;white-space:normal}.qh-satellites{display:grid;gap:14px}.qh-satellite{border:1px solid var(--divider-color);border-radius:12px;padding:16px}.qh-satellite-heading{margin-bottom:14px}.config-actions{display:flex;gap:10px;justify-content:flex-end;margin-top:16px}@media(max-width:760px){.qh-grid{grid-template-columns:1fr}.qh-status,.qh-satellite-heading{align-items:flex-start}}`;
 
 function manualOverride(config, satelliteId) {
   return config?.overrides?.[satelliteId] || {};
@@ -171,6 +165,7 @@ const deviceStatusLabels = {
   unavailable: "Device unavailable",
   unsupported: "Absolute volume control unavailable",
   pending_application: "Waiting to apply",
+  pending_retarget: "Quiet Hours adjustment pending",
   awaiting_feedback: "Awaiting device confirmation",
   pending_restoration: "Restoration pending",
 };
@@ -258,7 +253,7 @@ export function renderQuietHours(panel) {
   const satellites = quietHourSatellites(result);
   const deviceStatus = quietHoursDeviceStatus(panel);
   const maxPercent = Math.round(Number(config.max_volume ?? 0.2) * 100);
-  return `<style>${QUIET_HOURS_STYLES}</style><section class="page-intro"><h1>Quiet Hours</h1><p>Schedule quieter Assist speakers and wake-word chimes.</p></section>
+  return `<section class="page-intro"><h1>Quiet Hours</h1><p>Schedule quieter Assist speakers and wake-word chimes.</p></section>
     <section class="content-card">
       <div class="qh-status">${quietHoursStatus(panel)}</div>
       <div class="config-toggle setting"><span class="setting-copy"><span class="setting-label-row"><label for="qh-enabled"><strong>Enable daily schedule</strong></label></span><small>Enabling within the schedule takes effect immediately.</small></span><label class="switch-control" for="qh-enabled"><input id="qh-enabled" type="checkbox" role="switch" ${config.enabled ? "checked" : ""}><span class="switch-track" aria-hidden="true"></span></label></div>

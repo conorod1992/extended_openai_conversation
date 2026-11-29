@@ -43,6 +43,7 @@ from .quiet_hours_runtime import (
 _RUNTIME_KEY = "quiet_hours_manager"
 _SUSPENDED_PUBLICATION = f"{DOMAIN}.quiet_hours_suspended_publication"
 _RESTORATION_RETRY = f"{DOMAIN}.quiet_hours_restoration_retry"
+_RESTORATION_RETRY_INTERVAL = timedelta(minutes=5)
 _STATE_UNIQUE_ID = "quiet_hours"
 _STATE_FALLBACK_ENTITY_ID = "binary_sensor.extended_openai_quiet_hours"
 SERVICE_ENABLE_QUIET_HOURS = "enable_quiet_hours"
@@ -51,6 +52,8 @@ SERVICE_DISABLE_QUIET_HOURS = "disable_quiet_hours"
 
 class QuietHoursManager(_RuntimeQuietHoursManager):
     """Quiet Hours manager that registers its automation-facing entity."""
+
+    _retry_startup_io = True
 
     def __init__(self, hass: HomeAssistant) -> None:
         super().__init__(hass)
@@ -61,6 +64,8 @@ class QuietHoursManager(_RuntimeQuietHoursManager):
         self._registry_unsubscribe: Callable[[], None] | None = None
         self._setup_lock = asyncio.Lock()
         self._stop_unsubscribe: Callable[[], None] | None = None
+        self._startup_restore_unsubscribe: Callable[[], None] | None = None
+        self._startup_restoration_pending = False
 
     async def async_setup(self) -> None:
         async with self._setup_lock:
@@ -70,41 +75,86 @@ class QuietHoursManager(_RuntimeQuietHoursManager):
                 await async_settle_owned_operation(self._async_setup_generation())
 
     async def _async_setup_generation(self) -> None:
+        operational_failure = False
         try:
             await self._async_setup_and_listen()
         except Exception as err:
+            operational_failure = not self.startup_unavailable
             reason = self._startup_unavailable_reason or (
                 "Quiet Hours could not finish initialization. Saved restoration "
                 "data is retained. Restart Home Assistant after resolving the failure."
             )
             self._startup_unavailable_reason = reason
             log_handled_failure(logging.getLogger(__name__), reason, err)
-            async with self._lock:
-                self._cancel_scheduled_callbacks()
-                self._detach_timezone_listener()
-                self._detach_registry_listener()
-                self._detach_stop_listener()
-                try:
-                    self._remove_owned_publication()
-                except Exception as cleanup_error:
-                    log_handled_failure(
-                        logging.getLogger(__name__),
-                        "Unable to remove the Quiet Hours state publication",
-                        cleanup_error,
+        if not self.startup_unavailable:
+            return
+        async with self._lock:
+            self._cancel_scheduled_callbacks()
+            self._detach_timezone_listener()
+            self._detach_registry_listener()
+            self._detach_stop_listener()
+            try:
+                self._remove_owned_publication()
+            except Exception as cleanup_error:
+                log_handled_failure(
+                    logging.getLogger(__name__),
+                    "Unable to remove the Quiet Hours state publication",
+                    cleanup_error,
+                )
+            if (
+                operational_failure
+                and not self._stopping
+                and self.hass.is_stopping is not True
+            ):
+                await self._async_restore_after_setup_failure()
+                if (
+                    self._startup_restoration_pending
+                    and self._owns_startup_restoration()
+                ):
+                    self._startup_restore_unsubscribe = _track_restoration_retry(
+                        self.hass, self._async_retry_startup_restoration
                     )
-                if not self._stopping and self.hass.is_stopping is not True:
-                    try:
-                        # Registration can fail during replacement, while an
-                        # earlier generation still owns physical effects.
-                        await _RuntimeQuietHoursManager(
-                            self.hass
-                        ).async_restore_saved_controls()
-                    except Exception as recovery_error:
-                        log_handled_failure(
-                            logging.getLogger(__name__),
-                            "Quiet Hours restoration after initialization failure deferred",
-                            recovery_error,
-                        )
+
+    def _owns_startup_restoration(self) -> bool:
+        return (
+            not self._stopping
+            and self.hass.is_stopping is not True
+            and global_runtime_available(self.hass)
+            and self.hass.data.get(DOMAIN, {}).get(_RUNTIME_KEY) is self
+        )
+
+    async def _async_restore_after_setup_failure(self) -> None:
+        # Read a fresh authoritative generation. The failed schedule manager
+        # stays fenced, and a rejected generation cannot authorize any writes.
+        self._startup_restoration_pending = True
+        try:
+            manager = _RuntimeQuietHoursManager(self.hass)
+            self._startup_restoration_pending = (
+                await manager.async_restore_saved_controls()
+            )
+            if manager.startup_unavailable:
+                self._startup_unavailable_reason = manager._startup_unavailable_reason
+        except Exception as err:
+            log_handled_failure(
+                logging.getLogger(__name__),
+                "Quiet Hours restoration after initialization failure deferred",
+                err,
+            )
+
+    async def _async_retry_startup_restoration(self, _now: Any) -> None:
+        async with self._lock:
+            if self._startup_restore_unsubscribe is None:
+                return
+            if self._owns_startup_restoration():
+                await self._async_restore_after_setup_failure()
+                if self._startup_restoration_pending:
+                    return
+            self._cancel_startup_restoration_retry()
+
+    def _cancel_startup_restoration_retry(self) -> None:
+        if unsubscribe := getattr(self, "_startup_restore_unsubscribe", None):
+            self._startup_restore_unsubscribe = None
+            self._unsubscribe_callback(unsubscribe)
 
     async def _async_setup_and_listen(self) -> None:
         if self._stopping:
@@ -291,6 +341,7 @@ class QuietHoursManager(_RuntimeQuietHoursManager):
 
     async def async_suspend(self) -> None:
         self._stopping = True
+        self._cancel_startup_restoration_retry()
         self._detach_stop_listener()
         self._detach_registry_listener()
         try:
@@ -306,9 +357,20 @@ class QuietHoursManager(_RuntimeQuietHoursManager):
 
     async def async_shutdown(self) -> None:
         self._stopping = True
+        self._cancel_startup_restoration_retry()
         self._detach_stop_listener()
         self._detach_registry_listener()
         await super().async_shutdown()
+
+    async def _async_finish_shutdown(self, *, restore: bool) -> None:
+        await super()._async_finish_shutdown(restore=restore)
+        if restore and getattr(self, "_startup_restoration_pending", False):
+            async with self._lock:
+                if (
+                    self._startup_restoration_pending
+                    and self.hass.is_stopping is not True
+                ):
+                    await self._async_restore_after_setup_failure()
 
     def _remove_owned_publication(self) -> None:
         published = self._published_state
@@ -390,16 +452,22 @@ def _schedule_restoration_retry(hass: HomeAssistant) -> None:
     async def retry(_now: Any) -> None:
         await async_restore_saved_quiet_hours(hass)
 
+    if unsubscribe := _track_restoration_retry(hass, retry):
+        hass.data[_RESTORATION_RETRY] = unsubscribe
+
+
+def _track_restoration_retry(
+    hass: HomeAssistant, retry: Callable[[Any], Any]
+) -> Callable[[], None] | None:
     try:
-        hass.data[_RESTORATION_RETRY] = async_track_time_interval(
-            hass, retry, timedelta(minutes=5)
-        )
+        return async_track_time_interval(hass, retry, _RESTORATION_RETRY_INTERVAL)
     except Exception as err:
         log_handled_failure(
             logging.getLogger(__name__),
             "Unable to schedule Quiet Hours restoration retry",
             err,
         )
+        return None
 
 
 async def async_restore_saved_quiet_hours(
