@@ -74,6 +74,8 @@ Home Assistant resolves `!secret` values from the configured `automations.yaml` 
 
 `send_broadcast` takes a text `message` and requires either a named `destination` or `whole_home: true`. Broadcast excludes the originating satellite. A direct call confirms queue admission. A delayed call confirms scheduling and resolves and authorizes destinations when it runs. Overview shows subsequent delivery outcomes. The built-in shortcut passes the composed message literally, including a leading word such as `that`. Broadcast is also available as a Home Assistant action. [Services and actions](../services.md)
 
+Custom schemas may supply `null` for an optional `destination` or `whole_home` field. Broadcast treats the field as omitted and still requires one destination mode.
+
 ## Availability
 
 A Function Tool must be individually enabled and reachable through its Function Group to be offered for a request. **Load when needed** groups make their full schemas available after the model loads the group. Native tools do not bypass Home Assistant's Assist exposure or authorization checks. See [Function groups](../features/function-groups.md) and [Request debugging](../features/request-debugging.md).

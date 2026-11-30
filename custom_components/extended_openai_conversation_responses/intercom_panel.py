@@ -42,10 +42,11 @@ async def websocket_broadcast(
     try:
         manager = await async_get_intercom(hass)
         if msg["action"] == "snapshot":
-            catalog, history, pending = (
+            catalog, history, pending, terminal_history = (
                 manager.catalog(),
                 manager.history(),
                 manager.pending(),
+                manager.terminal_history(),
             )
             if not connection.user.is_admin:
 
@@ -77,7 +78,11 @@ async def websocket_broadcast(
                         )
                     ]
 
-                history, pending = visible(history), visible(pending)
+                history, pending, terminal_history = (
+                    visible(history),
+                    visible(pending),
+                    visible(terminal_history),
+                )
             connection.send_result(
                 msg["id"],
                 {
@@ -87,6 +92,7 @@ async def websocket_broadcast(
                     "catalog": catalog,
                     "history": history,
                     "pending": pending,
+                    "terminal_history": terminal_history,
                     "retry_token": manager.retry_token(),
                 },
             )

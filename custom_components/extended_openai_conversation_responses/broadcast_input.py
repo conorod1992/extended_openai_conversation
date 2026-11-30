@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TypedDict, cast
+from typing import Any, TypedDict, cast
 
 from homeassistant.core import valid_entity_id
 from homeassistant.exceptions import HomeAssistantError
@@ -119,10 +119,21 @@ def validate_broadcast_input(
     )
 
 
+def prepare_native_broadcast_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Treat null native selectors as omitted while keeping other types intact."""
+    prepared = dict(arguments)
+    if prepared.get("whole_home") is None:
+        prepared["whole_home"] = False
+    if prepared.get("destination") is None:
+        prepared.pop("destination", None)
+    return prepared
+
+
 def validate_native_broadcast(arguments: Mapping[str, object]) -> BroadcastInput:
     """Read only the parameters supported by the native Broadcast tool."""
+    prepared = prepare_native_broadcast_arguments(arguments)
     return validate_broadcast_input(
-        arguments.get("message", ""),
-        whole_home=arguments.get("whole_home", False),
-        destination=arguments.get("destination", _UNSET),
+        prepared.get("message", ""),
+        whole_home=prepared["whole_home"],
+        destination=prepared.get("destination", _UNSET),
     )

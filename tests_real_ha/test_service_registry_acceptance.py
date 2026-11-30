@@ -430,6 +430,33 @@ async def test_broadcast_service_routes_context_and_rejects_invalid_targets(
     assert len(manager._queues["assist_satellite.kitchen"]) == 1
 
 
+@pytest.mark.parametrize(
+    ("template", "spoken"), [("{{ 42 }}", "42"), ("{{ 21 / 2 }}", "10.5"), ("{{ true }}", "True")]
+)
+async def test_ha_script_broadcasts_native_template_scalar(hass, monkeypatch, template, spoken):
+    from homeassistant.helpers import config_validation as cv
+    from homeassistant.helpers.script import Script
+
+    from custom_components.extended_openai_conversation_responses import intercom
+
+    await _setup_entry(hass, _entry())
+    monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
+    manager = await intercom.async_get_intercom(hass)
+    await manager.async_set_enabled(True)
+    target = "assist_satellite.kitchen"
+    hass.states.async_set(target, "idle", {"supported_features": intercom.ANNOUNCE_FEATURE})
+    announce = AsyncMock()
+    hass.services.async_register("assist_satellite", "announce", announce)
+    sequence = cv.SCRIPT_SCHEMA([{
+        "action": f"{DOMAIN}.broadcast",
+        "data": {"entity_id": target, "message": template},
+    }])
+    await Script(hass, sequence, "Template Broadcast", DOMAIN).async_run(context=Context())
+    await hass.async_block_till_done()
+    announce.assert_awaited_once()
+    assert announce.await_args.args[0].data == {"entity_id": target, "message": spoken}
+
+
 @pytest.mark.asyncio
 async def test_broadcast_service_denies_caller_without_control_permission(
     hass: HomeAssistant,

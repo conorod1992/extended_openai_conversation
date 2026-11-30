@@ -220,6 +220,32 @@ test("idle Broadcast watches discover external changes only when visible", async
   await expect(panel.locator(".broadcast-history")).toContainText("External announcement");
 });
 
+test("Broadcast renders independent terminal history beside a full active history window", async ({page}) => {
+  await page.goto(fixtureUrl("overview"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.locator("#broadcast-refresh")).toBeVisible();
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    const row = (id, message, status) => ({id, message, created_at:"2026-11-30T12:00:00Z",
+      deliveries:{"assist_satellite.kitchen":{status}}});
+    const pending = Array.from({length:50}, (_, i) => row(`active-${i}`, `Waiting message ${i}`, "queued_busy"));
+    window.broadcastTerminal = row("completed", "Earlier announcement", "delivered");
+    host.hass.callWS = async request => {
+      if (!request.type.endsWith("/broadcast") || request.action !== "snapshot") return call(request);
+      return {...await call(request), pending, history:pending, terminal_history:[broadcastTerminal]};
+    };
+  });
+  const refresh = panel.locator("#broadcast-refresh");
+  await refresh.click();
+  await expect(panel.locator('section[aria-label="Pending broadcasts"] article')).toHaveCount(50);
+  const recent = panel.locator('section[aria-label="Recent broadcasts"]');
+  await expect(recent).toContainText("Earlier announcement");
+  await expect(recent).toContainText("Service completed");
+  await page.evaluate(() => { broadcastTerminal = {...broadcastTerminal, message:"Next completed announcement"}; });
+  await refresh.click();
+  await expect(recent).toContainText("Next completed announcement");
+});
+
 test("revisiting cached Overview retries a failed initial Broadcast snapshot", async ({page}) => {
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("assistant/basics", "&bundle=1"));

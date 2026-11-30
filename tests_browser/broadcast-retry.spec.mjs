@@ -236,3 +236,51 @@ test("Broadcast settings restore confirmed values and show uncertainty until rea
   await expect(enabled).toBeEnabled();
   await expect(status).toBeHidden();
 });
+
+for (const loseBeforeSwitch of [true, false]) {
+  test(`Broadcast keeps global settings ownership across an assistant switch (loss before switch: ${loseBeforeSwitch})`, async ({page}) => {
+    await page.goto(fixtureUrl("overview", "&bundle=1"));
+    const panel = page.locator("extended-openai-management-panel");
+    const enabled = panel.locator("#broadcast-enabled");
+    const status = panel.locator("[data-broadcast-settings-status]");
+    await expect(enabled).toBeVisible();
+    await panel.evaluate(host => {
+      host._data.agents.push({...host._data.agents[0], subentry_id:"agent-2", title:"Second assistant"});
+      const call = host.hass.callWS.bind(host.hass);
+      const state = window.globalBroadcastSettings = {writes:0, committed:false, readable:false};
+      host.hass.callWS = async request => {
+        if (!request.type.endsWith("/broadcast")) return call(request);
+        if (request.action === "set_enabled") {
+          state.writes++;
+          state.committed = request.enabled;
+          return new Promise((_resolve, reject) => { state.loseAck = () => reject(Error("Connection lost")); });
+        }
+        if (state.writes && !state.readable) throw Error("Snapshot unavailable");
+        return {...await call(request), enabled:state.committed};
+      };
+      host._render();
+    });
+    await enabled.click();
+    await expect(status).toContainText("Saving Broadcast settings");
+    if (loseBeforeSwitch) {
+      await page.evaluate(() => globalBroadcastSettings.loseAck());
+      await expect(status).toContainText("could not be confirmed");
+    }
+    await panel.locator("#agent").selectOption("agent-2");
+    await expect(panel.locator("#agent")).toHaveValue("agent-2");
+    if (!loseBeforeSwitch) {
+      await expect(status).toContainText("Saving Broadcast settings");
+      await expect(enabled).toBeDisabled();
+      await page.evaluate(() => globalBroadcastSettings.loseAck());
+    }
+    await expect(status).toContainText("could not be confirmed");
+    await expect(enabled).not.toBeChecked();
+    await expect(enabled).toBeDisabled();
+    await expect(panel.locator("#broadcast-builtin-voice-command")).toBeDisabled();
+    await page.evaluate(() => { globalBroadcastSettings.readable = true; });
+    await expect(enabled).toBeChecked();
+    await expect(enabled).toBeEnabled();
+    await expect(status).toBeHidden();
+    expect(await page.evaluate(() => globalBroadcastSettings.writes)).toBe(1);
+  });
+}

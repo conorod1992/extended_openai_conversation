@@ -37,6 +37,7 @@ async def test_websocket_broadcast_snapshot_returns_manager_state(
         builtin_voice_command=True,
         retry_token=lambda: "retry-window",
         pending=Mock(return_value=[]),
+        terminal_history=Mock(return_value=[]),
         catalog=Mock(return_value={"satellites": [{"id": "assist_satellite.kitchen"}]}),
         history=Mock(
             return_value=[
@@ -63,6 +64,7 @@ async def test_websocket_broadcast_snapshot_returns_manager_state(
             "retry_token": "retry-window",
             "can_manage": False,
             "pending": [],
+            "terminal_history": [],
             "catalog": {"satellites": [{"id": "assist_satellite.kitchen"}]},
             "history": [
                 {
@@ -236,7 +238,7 @@ async def test_websocket_settings_failure_preserves_outcome_without_storage_deta
 
 
 @pytest.mark.parametrize("is_admin", [False, True])
-async def test_pending_snapshot_uses_same_privacy_boundary_as_history(
+async def test_all_broadcast_snapshot_projections_use_the_same_privacy_boundary(
     hass, monkeypatch, is_admin
 ):
     visible = {
@@ -263,6 +265,7 @@ async def test_pending_snapshot_uses_same_privacy_boundary_as_history(
         catalog=Mock(return_value={"satellites": []}),
         history=lambda: items,
         pending=lambda: items,
+        terminal_history=lambda: items,
     )
     monkeypatch.setattr(
         intercom_panel, "async_get_intercom", AsyncMock(return_value=manager)
@@ -274,7 +277,7 @@ async def test_pending_snapshot_uses_same_privacy_boundary_as_history(
     await _call_handler(hass, connection, {"id": 1, "action": "snapshot"})
     snapshot = connection.send_result.call_args.args[1]
     expected = items if is_admin else [{**visible, "origin_device_id": None}]
-    assert snapshot["history"] == snapshot["pending"] == expected
+    assert snapshot["history"] == snapshot["pending"] == snapshot["terminal_history"] == expected
     assert visible["origin_device_id"] == "private-device"
 
 

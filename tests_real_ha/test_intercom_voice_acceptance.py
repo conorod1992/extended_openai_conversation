@@ -118,7 +118,7 @@ async def test_real_ha_voice_broadcast_waits_for_idle_target_and_skips_origin(
     assert delivered["deliveries"]["assist_satellite.hall"]["status"] == "delivered"
 
 
-@pytest.mark.parametrize("route", ["local", "native"])
+@pytest.mark.parametrize("route", ["local", "native", "native-null-destination", "native-null-mode"])
 async def test_public_broadcast_preserves_originating_context(hass, monkeypatch, route):
     """Both voice routes retain the original context through queued service delivery."""
     from pytest_homeassistant_custom_component.common import MockUser
@@ -134,16 +134,23 @@ async def test_public_broadcast_preserves_originating_context(hass, monkeypatch,
     monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
     user = MockUser(is_owner=True)
     user.add_to_hass(hass)
-    agent = await _agent(
-        hass, functions=[_send_broadcast_tool()], local_intents_enabled=False
-    )
+    tool = _send_broadcast_tool()
+    arguments = {"whole_home": True, "message": "Dinner is ready"}
+    properties = tool["spec"]["parameters"]["properties"]
+    if route == "native-null-destination":
+        properties["destination"]["type"] = ["string", "null"]
+        arguments["destination"] = None
+    elif route == "native-null-mode":
+        properties["whole_home"]["type"] = ["boolean", "null"]
+        arguments.update(whole_home=None, destination="Hall")
+    agent = await _agent(hass, functions=[tool], local_intents_enabled=False)
     manager = await async_get_intercom(hass)
     await manager.async_set_enabled(True)
     for name in ("kitchen", "hall"):
         hass.states.async_set(
             f"assist_satellite.{name}",
             "idle",
-            {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE},
+            {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE, "friendly_name": name.title()},
         )
     contexts = []
 
@@ -151,7 +158,7 @@ async def test_public_broadcast_preserves_originating_context(hass, monkeypatch,
         contexts.append(call.context)
 
     hass.services.async_register("assist_satellite", "announce", announce)
-    if route == "native":
+    if route != "local":
         _install_wire(
             monkeypatch,
             agent,
@@ -159,7 +166,7 @@ async def test_public_broadcast_preserves_originating_context(hass, monkeypatch,
                 _chat_sse_tool_call(
                     "broadcast",
                     "send_broadcast",
-                    {"whole_home": True, "message": "Dinner is ready"},
+                    arguments,
                 ),
                 _chat_sse_text("Done"),
             ],
@@ -314,6 +321,7 @@ async def test_pending_broadcast_survives_history_eviction_and_expiry(
         )
         snapshot = connection.send_result.call_args.args[1]
         assert [item["id"] for item in snapshot["pending"]] == [old["id"]]
+        assert len(snapshot["terminal_history"]) == intercom.HISTORY_LIMIT
         if completion == "expiry":
             manager._expire(old["id"])
         elif completion == "delivery":
@@ -328,10 +336,56 @@ async def test_pending_broadcast_survives_history_eviction_and_expiry(
         else:
             await manager.async_shutdown()
         assert manager.pending() == []
+        assert len(manager.terminal_history()) == intercom.HISTORY_LIMIT
+        assert manager.terminal_history()[0]["id"] == old["id"]
         completed = next(item for item in manager.history() if item["id"] == old["id"])
         assert completed["deliveries"]["assist_satellite.kitchen"]["status"] == (
             "delivered" if completion == "delivery" else "expired"
         )
+    finally:
+        await manager.async_shutdown()
+
+
+async def test_active_broadcasts_cannot_crowd_terminal_snapshot_history(hass, monkeypatch):
+    from custom_components.extended_openai_conversation_responses.intercom_panel import (
+        websocket_broadcast,
+    )
+
+    monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
+    manager = await async_get_intercom(hass)
+    await manager.async_set_enabled(True)
+    capable = {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE}
+    idle = "assist_satellite.ready"
+    hass.states.async_set(idle, "idle", capable)
+    announce = AsyncMock()
+    hass.services.async_register("assist_satellite", "announce", announce)
+    try:
+        terminal = await manager.async_send("Already announced", entity_ids=[idle], context=Context())
+        await hass.async_block_till_done()
+        announce.assert_awaited_once()
+        assert announce.await_args.args[0].data["message"] == "Already announced"
+
+        busy_targets = [
+            f"assist_satellite.busy_{i}"
+            for i in range((intercom.HISTORY_LIMIT - 1) // intercom.MAX_BROADCAST_QUEUE_PER_TARGET + 1)
+        ]
+        for target in busy_targets:
+            hass.states.async_set(target, "responding", capable)
+        for i in range(intercom.HISTORY_LIMIT):
+            await manager.async_send(
+                f"Waiting {i}", entity_ids=[busy_targets[i % len(busy_targets)]], context=Context()
+            )
+        connection = SimpleNamespace(
+            user=SimpleNamespace(is_admin=True), send_result=Mock(), send_error=Mock()
+        )
+        await unwrap(websocket_broadcast)(hass, connection, {"id": 1, "action": "snapshot"})
+        snapshot = connection.send_result.call_args.args[1]
+        assert snapshot["history"] == manager.history()
+        assert len(snapshot["pending"]) == intercom.HISTORY_LIMIT
+        assert terminal["id"] not in {item["id"] for item in snapshot["history"]}
+        assert [item["id"] for item in snapshot["terminal_history"]] == [terminal["id"]]
+        assert snapshot["terminal_history"][0]["deliveries"][idle]["status"] == "delivered"
+        announce.assert_awaited_once()
     finally:
         await manager.async_shutdown()
 

@@ -61,6 +61,8 @@ Use a provider and model that support vision, and replace the example entry ID a
 
 `broadcast` admits a TTS announcement for announcement-capable Assist Satellites. Choose targets by entity, device, area, floor, or label, or set the Boolean `whole_home` flag. Busy satellites wait until idle or the configured queue TTL expires. Broadcast must be enabled in the Extended OpenAI management UI. The action response confirms queue admission. Overview shows subsequent service outcomes.
 
+Home Assistant scripts can pass a text message or a template that renders a number or Boolean. Broadcast converts those scalar results to spoken text. The optional queue TTL accepts whole seconds from 5 through 3,600.
+
 ## Reload skills
 
 Run the action after adding, editing, moving, or removing Skill files. It returns a response, so scripts and automations must supply a response variable:

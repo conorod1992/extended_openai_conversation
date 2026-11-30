@@ -1113,6 +1113,10 @@ class IntercomManager:
         )
         return [item.as_dict() for item in recent[:HISTORY_LIMIT]]
 
+    def terminal_history(self) -> list[BroadcastMessageSnapshot]:
+        """Return recent terminal outcomes independently of pending admissions."""
+        return [item.as_dict() for item in self._history]
+
     def pending(self) -> list[BroadcastMessageSnapshot]:
         """Return all active messages independently of recent history."""
         return [item.as_dict() for item in self._active.values()]

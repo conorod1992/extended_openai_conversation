@@ -1,4 +1,4 @@
-import {callMutation, captureConfigurationOwner, configurationSubmissionIsCurrent, presentAcknowledgedMutation, requireMutationAcknowledgement} from "./configuration-acknowledgement.js";
+import {callMutation, captureConfigurationOwner, presentAcknowledgedMutation, requireMutationAcknowledgement} from "./configuration-acknowledgement.js";
 import {acknowledgeBroadcast, requireBroadcastAdmission} from "./broadcast-acknowledgement.js";
 import {broadcastAttempt, sameBroadcastPayload, retireBroadcastAttempt} from "./broadcast-retry.js";
 import {watchLiveStatus, stopLiveStatus} from "./management-live-status.js";
@@ -124,7 +124,7 @@ function broadcastReadError(panel) {
 
 function activeSettingsChange(panel) {
   const change = settingsChanges.get(panel);
-  return change?.owned() ? change : null;
+  return change?.authenticated() ? change : null;
 }
 
 function settingValue(snapshot, field) {
@@ -168,8 +168,8 @@ function broadcastMarkup(panel, snapshot) {
   const canManage = snapshot.can_manage === true;
   const builtinVoiceCommand = snapshot.builtin_voice_command !== false;
   const active = snapshot.pending || [];
-  const activeIds = new Set(active.map(item => item.id));
-  const history = (snapshot.history || []).filter(item => !activeIds.has(item.id));
+  const history = snapshot.terminal_history
+    ?? (snapshot.history || []).filter(item => !active.some(({id}) => id === item.id));
   const renderItems = (items) => items.map((item) => {
     const deliveries = Object.entries(item.deliveries || {}).map(([entityId, delivery]) => {
       const satellite = satellitesById.get(entityId);
@@ -235,12 +235,10 @@ function bindBroadcastControls(panel, snapshot) {
       return;
     }
     const enabled = event.target.checked;
-    const submission = captureConfigurationOwner(panel);
     const authenticated = captureAuthentication(panel);
-    const owned = () => authenticated() && configurationSubmissionIsCurrent(panel, submission);
-    const current = () => owned() && panel.isConnected !== false && panel._viewKey?.() === "overview";
+    const current = () => authenticated() && panel.isConnected !== false && panel._viewKey?.() === "overview";
     const controls = [root.querySelector("#broadcast-enabled"), root.querySelector("#broadcast-builtin-voice-command")].filter(Boolean);
-    const change = {owned, controls, field, label, enabled, uncertain:false};
+    const change = {authenticated, controls, field, label, enabled, uncertain:false};
     settingsChanges.set(panel, change);
     showSettingsChange(panel, latest());
     try {
@@ -251,7 +249,7 @@ function bindBroadcastControls(panel, snapshot) {
       } catch (err) {
         if (settingsChanges.get(panel) !== change) return;
         const rejected = err.mutationOutcome === "rejected" || ["invalid_request", "invalid_format", "unauthorized"].includes(err.code);
-        if (rejected) settingsChanges.delete(panel);
+        if (rejected || !authenticated()) settingsChanges.delete(panel);
         else change.uncertain = true;
         if (!current()) return;
         showSettingsChange(panel, latest());
@@ -261,6 +259,7 @@ function bindBroadcastControls(panel, snapshot) {
       }
       if (settingsChanges.get(panel) !== change) return;
       settingsChanges.delete(panel);
+      if (!authenticated()) return;
       panel._eocBroadcastSettingsRevision = (panel._eocBroadcastSettingsRevision || 0) + 1;
       if (!current()) return;
       applyBroadcastSnapshot(panel, {...latest(), [field]:result[field]}, {authoritative:false});
@@ -447,7 +446,8 @@ function reconcileBroadcastPoll(panel, host, previous, result) {
   showSettingsChange(panel, result);
   showBroadcastReadError(panel, host);
   const catalogChanged = JSON.stringify(previous.catalog) !== JSON.stringify(result.catalog);
-  const historyChanged = JSON.stringify([previous.pending, previous.history]) !== JSON.stringify([result.pending, result.history]);
+  const historyChanged = JSON.stringify([previous.pending, previous.terminal_history ?? previous.history])
+    !== JSON.stringify([result.pending, result.terminal_history ?? result.history]);
   const voicePillChanged = !result.can_manage && previous.builtin_voice_command !== result.builtin_voice_command;
   if (!catalogChanged && !historyChanged && !voicePillChanged) return;
   const template = host.ownerDocument.createElement("template");

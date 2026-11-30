@@ -10,6 +10,7 @@ import pytest
 from custom_components.extended_openai_conversation_responses import (
     delayed_tools as delayed,
 )
+from custom_components.extended_openai_conversation_responses.execution_arguments import execution_identity
 from custom_components.extended_openai_conversation_responses.functions import native
 from custom_components.extended_openai_conversation_responses.ha_permissions import bind_active_ha_context
 from custom_components.extended_openai_conversation_responses.request_origin import (
@@ -22,11 +23,19 @@ from homeassistant.util import dt as dt_util
 from tests.test_request_rules import MemoryStore
 
 
+def test_native_broadcast_replay_identity_treats_null_selectors_as_omitted():
+    config = {"type": "native", "name": "send_broadcast"}
+    omitted = {"message": "Dinner", "whole_home": True}
+    assert execution_identity(config, {**omitted, "destination": None}) == execution_identity(config, omitted)
+    named = {"message": "Dinner", "destination": "Kitchen"}
+    assert execution_identity(config, {**named, "whole_home": None}) == execution_identity(config, named)
+
+
 @pytest.mark.parametrize("arguments", [
     {"message": 42, "whole_home": True},
     {"message": "Dinner", "whole_home": "false"},
     {"message": "Dinner", "destination": []},
-    {"message": "Dinner", "destination": None},
+    {"message": "Dinner", "destination": None, "whole_home": None},
     {"message": "Dinner", "destination": "Kitchen", "whole_home": True},
     {"message": "...", "destination": "Kitchen"},
 ])
@@ -68,7 +77,7 @@ async def test_delayed_broadcast_origin_survives_queue_reload(
         record = await original.async_schedule(
             SimpleNamespace(entry=entry, subentry=subentry),
             "broadcast",
-            {"whole_home": True, "message": "Dinner"},
+            {"whole_home": True, "message": "Dinner", **({} if legacy else {"destination": None})},
             SimpleNamespace(context=Context(), device_id=None),
             function_tool=tool,
             execution_delay={"seconds": 5},
@@ -79,6 +88,7 @@ async def test_delayed_broadcast_origin_survives_queue_reload(
         raw.pop("satellite_id", None)
     else:
         assert raw.get("satellite_id") == "assist_satellite.kitchen"
+        assert raw["arguments"]["destination"] is None
     manager = delayed.DelayedToolManager(hass)
     manager._store = store
     await manager.async_setup()
@@ -149,9 +159,10 @@ async def test_delayed_broadcast_persists_effective_authority(hass):
     )
     with bind_active_ha_context(Context(user_id="actual")):
         record = await manager.async_schedule(
-            entity, "broadcast", {"message": "Dinner", "destination": "Later alias"},
+            entity, "broadcast", {"message": "Dinner", "destination": "Later alias", "whole_home": None},
             SimpleNamespace(context=Context(user_id="different")),
             function_tool={"function": {"type": "native", "name": "send_broadcast"}},
             execution_delay={"seconds": 5},
         )
     assert record.user_id == manager._store.data["calls"][0]["user_id"] == "actual"
+    assert record.arguments["whole_home"] is None

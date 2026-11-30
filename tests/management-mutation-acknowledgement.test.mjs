@@ -828,7 +828,7 @@ test("Guest Mode reports a saved timer failure and reloads without replaying the
 });
 
 
-for (const transition of ["none", "agent", "user", "auth-round-trip", "detached", "refresh-fails", "invalid-ack"]) {
+for (const transition of ["none", "agent", "draft", "user", "auth-round-trip", "detached", "refresh-fails", "invalid-ack"]) {
   test(`Built-in Broadcast setting owns its acknowledgement: ${transition}`, async () => {
     const {panel, control} = host();
     panel._viewKey = () => "overview"; panel._e = String; panel._titleCase = String;
@@ -848,6 +848,7 @@ for (const transition of ["none", "agent", "user", "auth-round-trip", "detached"
       assert.equal(request.enabled, false);
       writes++; state.builtin_voice_command = false;
       if (transition === "agent") panel._agentId = "other-agent";
+      if (transition === "draft") panel._eocDraftGeneration = (panel._eocDraftGeneration || 0) + 1;
       if (transition === "user") panel._hass = {...panel._hass, user:{id:"other-user"}};
       if (transition === "auth-round-trip") authenticationRoundTrip(panel);
       if (transition === "detached") Object.defineProperty(panel, "isConnected", {value:false});
@@ -863,7 +864,7 @@ for (const transition of ["none", "agent", "user", "auth-round-trip", "detached"
     assert.equal(panel._broadcastMessage, "Retained composer");
     assert.equal(panel._broadcastAttempt, attempt);
     assert.deepEqual([...panel._broadcastSelected], ["assist_satellite.kitchen"]);
-    if (["agent", "user", "auth-round-trip", "detached"].includes(transition)) {
+    if (["user", "auth-round-trip", "detached"].includes(transition)) {
       assert.equal(reads, 0);
       assert.deepEqual(panel.toasts, []);
     } else if (transition === "refresh-fails") {
@@ -916,6 +917,7 @@ for (const [selector, action, field] of [
     assert.equal(toggle.disabled, false, "the original owner's retained switch is usable again");
     assert.equal(writes, 1, "settlement never replays the setting write");
     assert.equal(reads, 0, "the retired operation cannot refresh the returned session");
+    assert.equal(panel._eocBroadcastSettingsRevision, undefined, "the retired acknowledgement cannot invalidate a new session's snapshot");
     assert.deepEqual(panel.toasts, []);
   });
 }

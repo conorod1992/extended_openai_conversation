@@ -7,6 +7,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
+from .broadcast_input import prepare_native_broadcast_arguments
+
 SERVICE_TARGET_KEYS = ("entity_id", "area_id", "device_id", "floor_id", "label_id")
 
 
@@ -110,5 +112,5 @@ def prepare_execution_arguments(
             prepare_service_arguments(item) for item in result.get("list", [])
         ]
     elif name == "send_broadcast":
-        result.setdefault("whole_home", False)
+        return prepare_native_broadcast_arguments(result)
     return result

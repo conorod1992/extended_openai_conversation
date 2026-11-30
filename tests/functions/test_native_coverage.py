@@ -225,6 +225,14 @@ async def test_broadcast_validates_destination_selection(hass, monkeypatch) -> N
         )
     with pytest.raises(HomeAssistantError, match="Choose a Broadcast destination"):
         await function.send_broadcast(hass, {}, {"message": "Hi"}, None, [])
+    with pytest.raises(HomeAssistantError, match="message must be text"):
+        await function.send_broadcast(
+            hass, {}, {"whole_home": True, "message": 42}, None, []
+        )
+    with pytest.raises(HomeAssistantError, match="Choose either whole_home"):
+        await function.send_broadcast(
+            hass, {}, {"whole_home": True, "destination": "Kitchen", "message": "Hi"}, None, []
+        )
     get_manager.assert_not_awaited()
 
 

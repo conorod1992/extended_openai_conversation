@@ -16,11 +16,18 @@ from homeassistant.core import Context
 
 
 @pytest.mark.parametrize("data", [
-    {"message": 5, "whole_home": True},
+    {"message": None, "whole_home": True},
+    {"message": {"text": "Dinner"}, "whole_home": True},
+    {"message": ["Dinner"], "whole_home": True},
+    {"message": float("inf"), "whole_home": True},
     {"message": "Dinner", "whole_home": "false"},
+    {"message": "Dinner", "whole_home": 1},
     {"message": "Dinner", "area_id": {"id": "kitchen"}},
     {"message": "Dinner", "device_id": ["device", 7]},
     {"message": "Dinner", "whole_home": True, "ttl_seconds": 5.8},
+    {"message": "Dinner", "whole_home": True, "ttl_seconds": True},
+    {"message": "Dinner", "whole_home": True, "ttl_seconds": "60.1"},
+    {"message": "Dinner", "whole_home": True, "ttl_seconds": "3601"},
 ])
 def test_service_schema_rejects_coercible_arguments(data):
     with pytest.raises(vol.Invalid):
@@ -31,6 +38,13 @@ def test_service_schema_preserves_scalar_selectors():
     assert intercom_services.BROADCAST_SCHEMA({
         "message": "Dinner", "entity_id": "assist_satellite.kitchen",
     })["entity_id"] == ["assist_satellite.kitchen"]
+
+
+@pytest.mark.parametrize("ttl", [60, " 60 ", 60.0])
+def test_service_schema_normalizes_integer_ttl_and_omits_null_selectors(ttl):
+    assert intercom_services.BROADCAST_SCHEMA({
+        "message": 0, "whole_home": True, "area_id": None, "ttl_seconds": ttl,
+    }) == {"message": "0", "whole_home": True, "area_id": [], "ttl_seconds": 60}
 
 
 @pytest.mark.asyncio
