@@ -11,6 +11,7 @@ from typing import Any
 
 from homeassistant.components import conversation
 
+from .assistant_response import classify_provider_output
 from .model_tool_results import model_tool_result_data
 
 HistoryEstimator = Callable[[list[conversation.Content]], int]
@@ -225,7 +226,11 @@ def history_as_summary_text(items: list[conversation.Content]) -> str:
     lines: list[str] = []
     for item in items:
         role = getattr(item, "role", "unknown")
-        if content := getattr(item, "content", None):
+        native = getattr(item, "native", None)
+        content = getattr(item, "content", None)
+        if content and (
+            role != "assistant" or classify_provider_output(native) == "answer"
+        ):
             lines.append(f"{role}: {content}")
         for tool_call in getattr(item, "tool_calls", None) or []:
             lines.append(
@@ -237,15 +242,17 @@ def history_as_summary_text(items: list[conversation.Content]) -> str:
                 f"tool result {item.tool_name}: "
                 f"{json.dumps(model_tool_result_data(item), ensure_ascii=False, default=str)}"
             )
-        native = getattr(item, "native", None)
         if native is not None and not content:
             # The summarizer may use a different provider route. Opaque
             # reasoning belongs only in same-route native Responses input.
-            if getattr(native, "type", None) == "reasoning":
+            if getattr(native, "type", None) in ("reasoning", "message"):
                 continue
             if hasattr(native, "model_dump"):
                 native = native.model_dump(exclude_none=True)
-            if isinstance(native, dict) and native.get("type") == "reasoning":
+            if isinstance(native, dict) and native.get("type") in (
+                "reasoning",
+                "message",
+            ):
                 continue
             lines.append(
                 f"assistant native item: {json.dumps(native, ensure_ascii=False, default=str)}"

@@ -81,8 +81,8 @@ async def test_duplicate_summary_schedule_keeps_original_task_and_history():
     manager = DeferredContextSummaryManager()
     content = [
         conversation.SystemContent(content="system"),
-        conversation.UserContent(content="older"),
-        conversation.AssistantContent(agent_id="agent", content="reply"),
+        conversation.UserContent(content="Older factual detail. " * 20),
+        conversation.AssistantContent(agent_id="agent", content="Older reply. " * 20),
         conversation.UserContent(content="recent"),
     ]
     release = asyncio.Event()

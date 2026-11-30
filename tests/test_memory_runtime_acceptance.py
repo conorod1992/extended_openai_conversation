@@ -21,6 +21,9 @@ from custom_components.extended_openai_conversation_responses.conversation impor
     ExtendedOpenAIAgentEntity,
     _ACTIVE_TURN,
 )
+from custom_components.extended_openai_conversation_responses.function_groups import (
+    FunctionToolAdmission,
+)
 from custom_components.extended_openai_conversation_responses.guest_mode import (
     GuestCapabilityPolicy,
 )
@@ -118,8 +121,12 @@ async def test_memory_store_bundle_prompt_and_tool_update_form_one_runtime_contr
 
     provider_prompts: list[str] = []
 
-    async def provider_seam(chat_log, **_kwargs) -> bool:
-        provider_prompts.append(chat_log.content[0].content)
+    async def provider_seam(chat_log, *, prompt_for_admitted_tools, **_kwargs) -> bool:
+        policy = GuestCapabilityPolicy.unrestricted()
+        admitted = entity._get_integration_function_tools([], policy)
+        prompt = prompt_for_admitted_tools(admitted, FunctionToolAdmission(), False)
+        chat_log.content[0] = conversation.SystemContent(content=prompt)
+        provider_prompts.append(prompt)
         chat_log.content.append(
             conversation.AssistantContent(
                 agent_id=entity.entity_id,

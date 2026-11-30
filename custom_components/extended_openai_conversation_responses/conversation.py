@@ -252,7 +252,7 @@ from .mutation_outcomes import mutation_failure
 from .operation_settlement import async_settle_owned_operation, async_wait_owned_cleanup
 from .operational_errors import log_handled_failure
 from .persistence_hardening import StorageRepairRequired
-from .prompt import render_effective_prompt
+from .prompt import admitted_prompt_tools, render_effective_prompt
 from .prompt_cache import _PROMPT_CACHE_CONTEXT, prompt_cache_context
 from .regex_execution import async_process_speech_text
 from .request import assemble_integration_function_tools, ha_tool_discovery_references
@@ -293,6 +293,7 @@ from .scope import (
     memory_scope_id,
     resolve_data_scope,
 )
+from .skill_availability import is_canonical_skill_loader
 from .skill_runtime_availability import effective_tool_runtime_scope
 from .skills import Skill, SkillManager
 from .speech import (
@@ -1771,26 +1772,27 @@ class ExtendedOpenAIAgentEntity(
             )
         )
 
-        # Build custom prompt with exposed entities
         record_debug_phase("prompt_preparation")
-        system_prompt = self._build_system_prompt(
-            exposed_entities,
-            llm_context,
-            user_input,
-            retrieved_memories,
-            temporary_memories,
-        )
-        last_prompt_variant = (True, True)
+        system_prompt = ""
+        last_prompt_variant: tuple[frozenset[str], bool, bool, bool] | None = None
 
         def prompt_for_admitted_tools(
-            tools: list[dict[str, Any]], admission: FunctionToolAdmission
+            tools: list[dict[str, Any]],
+            admission: FunctionToolAdmission,
+            finalizer_only: bool,
         ) -> str:
             nonlocal last_prompt_variant, system_prompt
-            includes_skills = current_snapshot().require_positive_delay or (
-                not getattr(self, "skills", None)
+            has_skills = bool(getattr(self, "skills", None))
+            has_direct_skill_loader = has_skills and any(
+                map(is_canonical_skill_loader, tools)
+            )
+            includes_skills = has_skills and (
+                has_direct_skill_loader
                 or self._skill_loader_reachable(tools, admission)
             )
-            key = (includes_skills, admission.function_calls_available)
+            tool_names = admitted_prompt_tools(tools)
+            skills_via_group = includes_skills and not has_direct_skill_loader
+            key = (tool_names, includes_skills, skills_via_group, finalizer_only)
             if key != last_prompt_variant:
                 system_prompt = self._build_system_prompt(
                     exposed_entities,
@@ -1799,13 +1801,12 @@ class ExtendedOpenAIAgentEntity(
                     retrieved_memories,
                     temporary_memories,
                     include_skills=includes_skills,
-                    function_calls_available=admission.function_calls_available,
+                    admitted_tool_names=tool_names,
+                    skills_via_group=skills_via_group,
+                    finalizer_only=finalizer_only,
                 )
                 last_prompt_variant = key
             return system_prompt
-
-        # Set system prompt in chat log
-        chat_log.content[0] = conversation.SystemContent(content=system_prompt)
 
         # Call the LLM
 
@@ -2181,6 +2182,9 @@ class ExtendedOpenAIAgentEntity(
         *,
         include_skills: bool = True,
         function_calls_available: bool = True,
+        admitted_tool_names: frozenset[str] | None = None,
+        skills_via_group: bool = False,
+        finalizer_only: bool = False,
     ) -> str:
         """Build system prompt with exposed entities and skills."""
         started = time.monotonic()
@@ -2215,6 +2219,9 @@ class ExtendedOpenAIAgentEntity(
             and (scope is None or scope.allows_retention),
             archive_session_available=self._archive_session_available,
             function_calls_available=function_calls_available,
+            admitted_tool_names=admitted_tool_names,
+            skills_via_group=skills_via_group,
+            finalizer_only=finalizer_only,
         )
         record_prompt_render(effective, render_started)
         _PROMPT_CACHE_CONTEXT.set(prompt_cache_context(effective, self.subentry.data))

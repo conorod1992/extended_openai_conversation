@@ -490,11 +490,12 @@ def test_live_persistent_memory_guidance_and_tools_require_manager(hass, loaded)
     assert ("memory_search" in tools) is loaded
 
 
-def test_zero_budget_omits_tool_guidance_but_keeps_memory_context(hass):
+@pytest.mark.parametrize("admitted_tool_names", [None, frozenset()], ids=["configured-budget", "round-admission"])
+def test_zero_budget_omits_tool_guidance_but_keeps_memory_context(hass, admitted_tool_names):
     result = render_effective_prompt(
         hass, {
             CONF_PROMPT: "BASE",
-            CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION: 0,
+            CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION: 0 if admitted_tool_names is None else 5,
             CONF_MEMORY_MODE: MEMORY_MODE_AUTOMATIC,
             CONF_TEMPORARY_MEMORY: TEMPORARY_MEMORY_BALANCED,
             CONF_ARCHIVE_ENABLED: True,
@@ -503,6 +504,7 @@ def test_zero_budget_omits_tool_guidance_but_keeps_memory_context(hass):
         },
         exposed_entities=[], current_device_id=None, user_input=None, skills=[],
         memories=[_memory()], temporary_memories=[_temporary()], knowledge_available=True,
+        admitted_tool_names=admitted_tool_names,
     )
     keys = {section.key for section in result.sections}
     assert {"persistent_memory_context", "temporary_memory_context"} <= keys

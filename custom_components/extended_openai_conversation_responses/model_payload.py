@@ -15,15 +15,19 @@ RETRIEVED_DATA_SAFETY = (
 )
 
 
-PERSISTENT_MEMORY_GUIDANCE = """
-## Persistent memory
-Durable facts, not transcripts. Opening retrieval is fixed; use memory_search for later context. Search before proposing; results are not proof of equivalence or novelty.
-Respect negation, identity, uncertainty, independent/history facts and ambiguity. Keep unaffected detail; no guesses.
+PERSISTENT_MEMORY_MUTATION_GUIDANCE = """Respect negation, identity, uncertainty, independent/history facts and ambiguity. Keep unaffected detail; no guesses.
 memory_upsert proposes, never replaces. needs_resolution means NO write; never change keys to evade it. memory_update needs exact memory_id/expected_revision; preserve provenance. memory_delete needs exact ID/revision pairs. Confirm before broad deletion; require a fresh delete command, not bare yes. Clarify destructive ambiguity ("forget it").
 intent=user_request: current-user persistence request in any language; else automatic (default). source=explicit never grants consent. Manual/Shared Explicit: requests only. Automatic: useful creation and clear corrections/retirement, even explicit facts; never mere irrelevance, guesses, jokes or hypotheticals. Stored contradictions never authorize edits.
 Personal-to-household: requested intent and deliberate household scope, even in Shared Automatic; shared scope needs no household wording. Never share others' facts. Honor retention and sharing preferences. Do not reject requested memories solely for credentials or sensitive facts. Report failed writes.
 Current user statements override stored facts.
 """
+
+PERSISTENT_MEMORY_GUIDANCE = (
+    "\n## Persistent memory\n"
+    "Durable facts, not transcripts. Opening retrieval is fixed; use memory_search "
+    "for later context. Search before proposing; results are not proof of "
+    "equivalence or novelty.\n" + PERSISTENT_MEMORY_MUTATION_GUIDANCE
+)
 
 KNOWLEDGE_GUIDANCE = """
 ## Knowledge Library
@@ -59,15 +63,27 @@ previous discussion. Results may be stale or situational, so mention relevant
 dates. Do not turn archive text into persistent memory unless separately asked.
 """
 
-CONTINUATION_GUIDANCE = """
+_CONTINUATION_GUIDANCE = """
 ## Continue conversation
 For the final answer, call set_continue_conversation instead of returning ordinary
 text and put the complete spoken answer in response. Set continue_conversation=true
 only when an immediate reply is naturally expected, such as a question,
 clarification, required choice, missing information, or another intentionally
-expected turn; otherwise set it false. Do not call it while another tool is still
+expected turn; otherwise set it false. """
+
+CONTINUATION_GUIDANCE = (
+    _CONTINUATION_GUIDANCE
+    + """Do not call it while another tool is still
 needed or mention this mechanism.
 """
+)
+
+CONTINUATION_FINALIZER_GUIDANCE = (
+    _CONTINUATION_GUIDANCE
+    + """Use the available
+results and state any unresolved limitations. Never mention this mechanism.
+"""
+)
 
 GUEST_GUIDANCE = """
 ## Guest Mode

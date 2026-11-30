@@ -44,7 +44,7 @@ from .ha_llm_tools import ToolSnapshot, async_discover, preview_context
 from .helpers import get_exposed_entities
 from .knowledge import get_loaded_knowledge
 from .memory import get_loaded_memory, memory_enabled
-from .prompt import render_effective_prompt
+from .prompt import admitted_prompt_tools, render_effective_prompt
 from .request import (
     assemble_integration_function_tools,
     build_provider_request_snapshot,
@@ -55,6 +55,7 @@ from .request import (
     request_function_tools,
     validate_provider_tool_count,
 )
+from .skill_availability import is_canonical_skill_loader
 from .skill_runtime_availability import effective_tool_runtime_scope
 from .skills import SkillManager
 from .temporary_memory import (
@@ -307,6 +308,9 @@ async def async_preview_effective_request(
             temporary_scope_available=temporary_available,
             archive_available=archive_available,
             archive_session_available=archive_session_available,
+            admitted_tool_names=admitted_prompt_tools(admitted_tools),
+            skills_via_group=reachable
+            and not any(map(is_canonical_skill_loader, admitted_tools)),
         )
         admitted_ids = {id(tool) for tool in admitted_tools}
         if any(id(tool) not in admitted_ids for tool in integration_tools):

@@ -1,11 +1,18 @@
 """Effective tool contracts through the real conversation group's loader."""
 
 import json
+from pathlib import Path
 
 import pytest
 
 from custom_components.extended_openai_conversation_responses.const import (
+    CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION,
+    DEFAULT_CONF_FUNCTION_TOOLS,
+    DEFAULT_WORKING_DIRECTORY,
     FUNCTION_GROUP_LOADER_TOOL_NAME,
+)
+from custom_components.extended_openai_conversation_responses.request import (
+    CONTINUE_CONVERSATION_TOOL_NAME,
 )
 from homeassistant.components import conversation
 from homeassistant.core import Context
@@ -20,6 +27,7 @@ from tests_real_ha.test_provider_wire_e2e import (
     _chat_sse_text,
     _chat_sse_tool_call,
     _install_wire,
+    _prepare_service,
     _responses_sse_text,
     _responses_sse_tool_call,
     _say,
@@ -172,6 +180,111 @@ async def test_compatible_chat_can_save_preview_and_send_129_tools(
     assert _speech(await _say(hass, agent)) == "Accepted"
     [request] = wire.requests
     assert len(request["body"]["tools"]) == 129
+
+
+@pytest.mark.parametrize("mode", ["chat_completions", "responses"])
+async def test_finalizer_retry_drops_knowledge_instructions(hass, monkeypatch, mode):
+    entry = _make_entry(
+        include_ai_task=False,
+        conversation_options={
+            "chat_model": "gpt-4o",
+            "api_mode": mode,
+            "continue_conversation": "conditional",
+            "knowledge_enabled": True,
+        },
+    )
+    await _setup_entry(hass, entry)
+    agent = conversation.async_get_agent(hass, entry.entry_id)
+    await agent._knowledge.async_create("Manual", "Test source", "Known facts.")
+    if mode == "responses":
+        first = _responses_sse_text("Superseded draft")
+        make_call = _responses_sse_tool_call
+        messages_key = "input"
+    else:
+        first = _chat_sse_text("Superseded draft")
+        make_call = _chat_sse_tool_call
+        messages_key = "messages"
+    final = make_call(
+        "final", CONTINUE_CONVERSATION_TOOL_NAME,
+        {"response": "Final answer", "continue_conversation": True},
+    )
+    wire = _install_wire(monkeypatch, agent, [first, final])
+    result = await _say(hass, agent)
+    assert _speech(result) == "Final answer"
+    assert result.continue_conversation is True
+    before, retry = (request["body"] for request in wire.requests)
+    assert "Use knowledge_search" in before[messages_key][0]["content"]
+    assert "Use knowledge_search" not in retry[messages_key][0]["content"]
+    assert "set_continue_conversation" in retry[messages_key][0]["content"]
+    assert len(retry["tools"]) == 1
+
+
+async def test_skill_prompt_tracks_on_demand_group_activation(hass, monkeypatch):
+    skill = Path(hass.config.config_dir) / DEFAULT_WORKING_DIRECTORY / "skills" / "review"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\ndescription: Review checklist\n---\nReview notes.\n", encoding="utf-8"
+    )
+    loader = next(
+        tool for tool in DEFAULT_CONF_FUNCTION_TOOLS if tool["spec"]["name"] == "load_skill"
+    )
+    entry = _make_entry(
+        include_ai_task=False,
+        conversation_options={
+            "chat_model": "gpt-4o",
+            "api_mode": "chat_completions",
+            "functions": [loader],
+            "skills": ["review"],
+            "function_groups": [_group("review_tools", ["load_skill"])],
+        },
+    )
+    await _setup_entry(hass, entry)
+    agent = conversation.async_get_agent(hass, entry.entry_id)
+    wire = _install_wire(monkeypatch, agent, [
+        _chat_sse_tool_call(
+            "group-call", FUNCTION_GROUP_LOADER_TOOL_NAME, {"groups": ["review_tools"]}
+        ),
+        _chat_sse_text("Ready"),
+    ])
+    assert _speech(await _say(hass, agent)) == "Ready"
+
+    before, after = (request["body"] for request in wire.requests)
+    assert "First use load_function_groups" in before["messages"][0]["content"]
+    assert "First use load_function_groups" not in after["messages"][0]["content"]
+    assert "Review checklist" in before["messages"][0]["content"]
+    assert "Review checklist" in after["messages"][0]["content"]
+    before_names = {tool["function"]["name"] for tool in before["tools"]}
+    after_names = {tool["function"]["name"] for tool in after["tools"]}
+    assert "load_skill" not in before_names and "load_skill" in after_names
+
+
+@pytest.mark.parametrize("mode", ["chat_completions", "responses"])
+async def test_exhausted_call_budget_removes_tool_instructions_after_effect(hass, monkeypatch, mode):
+    entry = _make_entry(
+        include_ai_task=False,
+        conversation_options={
+            "chat_model": "gpt-4o",
+            "api_mode": mode,
+            "knowledge_enabled": True,
+            CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION: 1,
+        },
+    )
+    await _setup_entry(hass, entry)
+    agent = conversation.async_get_agent(hass, entry.entry_id)
+    await agent._knowledge.async_create("Manual", "Test source", "Known facts.")
+    calls = await _prepare_service(hass)
+    if mode == "responses":
+        first, final, key = _responses_sse_tool_call(), _responses_sse_text("Done"), "input"
+    else:
+        first, final, key = _chat_sse_tool_call(), _chat_sse_text("Done"), "messages"
+    wire = _install_wire(monkeypatch, agent, [first, final])
+    assert _speech(await _say(hass, agent)) == "Done"
+    assert len(calls) == 1
+
+    before, after = (request["body"] for request in wire.requests)
+    assert "Use knowledge_search" in before[key][0]["content"]
+    assert "Use knowledge_search" not in after[key][0]["content"]
+    assert "tools" not in after
 
 
 @pytest.mark.parametrize(

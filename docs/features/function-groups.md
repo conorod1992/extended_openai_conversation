@@ -31,6 +31,8 @@ Availability is resolved from the effective runtime state, not merely from saved
 
 This also applies to the built-in `load_skill` Function Tool. If it is grouped, the Skills group is loadable only while at least one selected installed Skill can actually be loaded. The live conversation path and the management **Preview** use the same effective availability rules.
 
+When the Skill loader is reachable through an on-demand group, the generated prompt tells the model to load that group first. Tool instructions follow each request's admitted tools. Facts already retrieved remain available when a later round has no calls left or sends only the conversation finalizer.
+
 Existing groups that were saved before the group enabled switch existed are treated as enabled, so no migration step is required from the user.
 
 A function belongs to at most one group. Group membership is stored separately from the function YAML, so the existing `spec` and `function` format does not change.

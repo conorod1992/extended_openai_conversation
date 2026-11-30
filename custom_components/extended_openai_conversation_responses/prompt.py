@@ -36,6 +36,7 @@ from .const import (
     DEFAULT_PROMPT,
     DEFAULT_SHARED_MEMORY_MODE,
     DEFAULT_TEMPORARY_MEMORY,
+    FUNCTION_GROUP_LOADER_TOOL_NAME,
     LEGACY_DEFAULT_PROMPTS,
     SHARED_MEMORY_AUTOMATIC,
     SHARED_MEMORY_DISABLED,
@@ -54,10 +55,12 @@ from .model_payload import (
     ARCHIVE_GUIDANCE,
     ARCHIVE_PRIVACY_GUIDANCE,
     ARCHIVE_SEARCH_GUIDANCE,
+    CONTINUATION_FINALIZER_GUIDANCE,
     CONTINUATION_GUIDANCE,
     GUEST_GUIDANCE,
     KNOWLEDGE_GUIDANCE,
     PERSISTENT_MEMORY_GUIDANCE,
+    PERSISTENT_MEMORY_MUTATION_GUIDANCE,
     RETRIEVED_DATA_SAFETY,
     temporary_memory_guidance,
 )
@@ -72,6 +75,23 @@ _DEFAULT_CURRENT_DATETIME_CONTEXT = """## Current date and time
 """
 
 _DEFAULT_PROMPT_STABLE_PREFIX = DEFAULT_PROMPT.split("## Context", 1)[0].rstrip()
+_PROMPT_TOOL_NAMES = frozenset(
+    {
+        "memory_search",
+        "memory_upsert",
+        "temporary_memory_add",
+        "knowledge_search",
+        "conversation_search",
+        "conversation_private",
+    }
+)
+
+
+def admitted_prompt_tools(tools: list[dict[str, Any]]) -> frozenset[str]:
+    """Project provider-round admission onto sections that name integration tools."""
+    return frozenset(
+        name for tool in tools if (name := tool["spec"]["name"]) in _PROMPT_TOOL_NAMES
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,7 +214,7 @@ def _default_exposed_entities_context(
     )
 
 
-def _skills_instructions(skills: list[Any]) -> str:
+def _skills_instructions(skills: list[Any], *, via_group: bool) -> str:
     """Return integration-owned guidance for configured Skills."""
     lines = [
         "## Skills",
@@ -204,6 +224,12 @@ def _skills_instructions(skills: list[Any]) -> str:
         "Resolve relative script paths from the Skill directory listed below, "
         "rather than from the current working directory.",
     ]
+    if via_group:
+        lines.insert(
+            1,
+            f"First use {FUNCTION_GROUP_LOADER_TOOL_NAME} to load the group that "
+            "provides load_skill. Then follow these instructions:",
+        )
     for skill in skills:
         location = (
             f" (directory: {skill.path.parent})" if getattr(skill, "path", None) else ""
@@ -212,8 +238,22 @@ def _skills_instructions(skills: list[Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _persistent_memory_instructions(options: Any) -> str:
-    text = PERSISTENT_MEMORY_GUIDANCE
+def _persistent_memory_instructions(
+    options: Any, *, can_read: bool, can_write: bool
+) -> str:
+    if not can_write:
+        return (
+            "\n## Persistent memory\n"
+            "Durable facts, not transcripts. Opening retrieval is fixed; use "
+            "memory_search for later context. Current user statements override "
+            "stored facts.\n"
+        )
+    text = (
+        PERSISTENT_MEMORY_GUIDANCE
+        if can_read
+        else "\n## Persistent memory\nDurable facts, not transcripts.\n"
+        + PERSISTENT_MEMORY_MUTATION_GUIDANCE
+    )
     if not automatic_memory_enabled(options):
         text += (
             "\nPersonal mode: Manual. All mutations need intent=user_request; "
@@ -335,6 +375,9 @@ def render_effective_prompt(
     archive_available: bool = True,
     archive_session_available: bool = True,
     function_calls_available: bool = True,
+    admitted_tool_names: frozenset[str] | None = None,
+    skills_via_group: bool = False,
+    finalizer_only: bool = False,
 ) -> EffectivePrompt:
     """Render and assemble the production system prompt in deterministic order."""
     if guest_policy is not None and guest_policy.guest_active:
@@ -376,6 +419,11 @@ def render_effective_prompt(
         function_calls_available and function_call_budget_available(options)
     )
 
+    def admitted(name: str) -> bool:
+        if admitted_tool_names is None:
+            return function_tools_available
+        return name in admitted_tool_names
+
     if policy.guest_active:
         sections.append(
             PromptSection(
@@ -386,13 +434,17 @@ def render_effective_prompt(
             )
         )
 
-    if function_tools_available and capabilities.persistent_memory:
+    memory_reads = admitted("memory_search")
+    memory_writes = admitted("memory_upsert")
+    if capabilities.persistent_memory and (memory_reads or memory_writes):
         sections.append(
             PromptSection(
                 "persistent_memory_instructions",
                 "Persistent-memory instructions",
                 _with_retrieved_data_safety(
-                    _persistent_memory_instructions(options),
+                    _persistent_memory_instructions(
+                        options, can_read=memory_reads, can_write=memory_writes
+                    ),
                     not retrieval_safety_added,
                 ),
                 "stable",
@@ -406,7 +458,7 @@ def render_effective_prompt(
         and temporary_mode != TEMPORARY_MEMORY_OFF
         and policy.temporary_memory
     )
-    if function_tools_available and temporary_available:
+    if admitted("temporary_memory_add") and temporary_available:
         sections.append(
             PromptSection(
                 "temporary_memory_instructions",
@@ -422,7 +474,7 @@ def render_effective_prompt(
         )
         retrieval_safety_added = True
 
-    if function_tools_available and knowledge_available and policy.knowledge_access:
+    if admitted("knowledge_search") and knowledge_available and policy.knowledge_access:
         sections.append(
             PromptSection(
                 "knowledge_instructions",
@@ -436,18 +488,20 @@ def render_effective_prompt(
         )
         retrieval_safety_added = True
 
-    archive_search_available = options.get(
+    archive_search_available = admitted("conversation_search") and options.get(
         CONF_ARCHIVE_MODEL_SEARCH_ENABLED, DEFAULT_ARCHIVE_MODEL_SEARCH_ENABLED
     )
+    archive_session_tools = archive_session_available and admitted(
+        "conversation_private"
+    )
     if (
-        function_tools_available
-        and archive_available
-        and (archive_session_available or archive_search_available)
+        archive_available
+        and (archive_session_tools or archive_search_available)
         and options.get(CONF_ARCHIVE_ENABLED, DEFAULT_ARCHIVE_ENABLED)
         and policy.archive_access
     ):
         archive_guidance = ARCHIVE_GUIDANCE + (
-            ARCHIVE_PRIVACY_GUIDANCE if archive_session_available else "\n"
+            ARCHIVE_PRIVACY_GUIDANCE if archive_session_tools else "\n"
         )
         if archive_search_available:
             archive_guidance = _with_retrieved_data_safety(
@@ -472,7 +526,9 @@ def render_effective_prompt(
             PromptSection(
                 "conditional_continuation_instructions",
                 "Conditional-continuation instructions",
-                CONTINUATION_GUIDANCE,
+                CONTINUATION_FINALIZER_GUIDANCE
+                if finalizer_only
+                else CONTINUATION_GUIDANCE,
                 "stable",
             )
         )
@@ -482,7 +538,7 @@ def render_effective_prompt(
             PromptSection(
                 "skills_instructions",
                 "Skills instructions",
-                _skills_instructions(skills),
+                _skills_instructions(skills, via_group=skills_via_group),
                 "stable",
             )
         )

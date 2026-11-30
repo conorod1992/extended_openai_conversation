@@ -12,6 +12,7 @@ from homeassistant.components import conversation
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 
+from .assistant_response import classify_provider_output
 from .context import replace_chat_log_content
 from .exceptions import EffectOutcomeUnknown, FunctionNotFound
 from .function_call_budget import FunctionCallBudget, FunctionCallLimitReached
@@ -126,7 +127,14 @@ def downgrade_native_response_output(
             and content.native is not None
         ):
             if content.tool_calls or content.content:
-                retained.append(replace(content, native=None))
+                # Keep the local presentation phase, without replaying a native
+                # item ID from a provider response that never completed.
+                native = (
+                    {"type": "message", "phase": "commentary"}
+                    if classify_provider_output(content.native) == "commentary"
+                    else None
+                )
+                retained.append(replace(content, native=native))
         else:
             retained.append(content)
     replace_chat_log_content(chat_log, retained)

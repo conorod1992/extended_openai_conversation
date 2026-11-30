@@ -253,6 +253,49 @@ async def test_transport_failure_and_cancellation_do_not_retry(mode, cancelled):
     assert entity._usage.async_record_request.await_args.kwargs["successful"] is False
 
 
+@pytest.mark.parametrize("mode", ["responses", "chat_completions"])
+@pytest.mark.parametrize("caller_cancelled", [False, True])
+async def test_synchronous_summary_retry_shares_deadline_and_preserves_cancellation(
+    monkeypatch, mode, caller_cancelled
+):
+    monkeypatch.setattr(entity_module, "CONTEXT_SUMMARY_TIMEOUT", 10 if caller_cancelled else 0.2)
+    entity, create = _entity(mode, _response(mode))
+    entered_retry = asyncio.Event()
+    attempts = 0
+
+    async def reply(**_kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return _response(mode, exhausted=True)
+        entered_retry.set()
+        await asyncio.Future()
+
+    async def record(**kwargs):
+        if kwargs["error_type"] == "CancelledError":
+            # Usage persistence can be waiting for its storage lock.
+            await asyncio.Future()
+
+    create.side_effect = reply
+    entity._usage.async_record_request.side_effect = record
+    original = _normal_history()
+    log = SimpleNamespace(content=list(original))
+    async with asyncio.timeout(2):
+        task = asyncio.create_task(entity._truncate_message_history(
+            log, observed_input_tokens=1000, model="gpt-4.1", api_mode=mode
+        ))
+        await entered_retry.wait()
+        if caller_cancelled:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert log.content == original
+        else:
+            await task
+            assert log.content == [original[0], *original[-2:]]
+    assert attempts == 2
+
+
 @pytest.mark.parametrize(
     "mode,field", [("responses", "output"), ("chat_completions", "choices")]
 )
