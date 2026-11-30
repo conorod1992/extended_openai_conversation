@@ -104,6 +104,23 @@ async def test_item_opener_and_completion_can_mix_indexing(opening_indexed):
     assert [frame.type for frame in result] == [added.type, done.type, terminal.type]
 
 
+@pytest.mark.parametrize("opening_name", [None, "different"])
+async def test_indexed_completion_may_fill_missing_legacy_tool_identity(opening_name):
+    opener = SimpleNamespace(type="function_call", id="tool-item", name=opening_name)
+    finished = SimpleNamespace(
+        type="function_call", id="tool-item", call_id="call", name="test", arguments="{}"
+    )
+    added = event("response.output_item.added", item=opener)
+    done = event("response.output_item.done", item=finished, output_index=0)
+    terminal = event("response.completed", response=SimpleNamespace(output=[finished]))
+    frames = ordered_output_events(stream([added, done, terminal]))
+    if opening_name is None:
+        assert [frame async for frame in frames] == [added, done, terminal]
+    else:
+        with pytest.raises(ProviderStreamError, match="conflicting output item"):
+            _ = [frame async for frame in frames]
+
+
 @pytest.mark.parametrize("fields", [{}, {"output_index": 0}])
 async def test_terminal_function_item_cannot_contradict_completed_status(fields):
     item = SimpleNamespace(

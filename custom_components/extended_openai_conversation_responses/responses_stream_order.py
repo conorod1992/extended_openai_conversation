@@ -198,7 +198,10 @@ class _OutputItem:
             signature = tuple(
                 getattr(item, field, None) for field in ("type", "call_id", "name")
             )
-            if self.signature is not None and self.signature != signature:
+            if self.signature is not None and any(
+                before is not None and before != after
+                for before, after in zip(self.signature, signature, strict=True)
+            ):
                 raise _malformed("conflicting output item")
             self.signature = signature
             if kind == _ADDED:
