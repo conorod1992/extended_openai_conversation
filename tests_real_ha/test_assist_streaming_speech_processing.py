@@ -9,6 +9,7 @@ import json
 import threading
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -29,11 +30,18 @@ from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
 from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
 from tests_real_ha.test_provider_wire_e2e import (
+    _chat_sse_text,
     _chat_sse_tool_call,
     _install_wire,
+    _prepare_service,
     _response_object,
     _response_text_item,
     _responses_sse_text,
+    _responses_sse_tool_call,
+    _say,
+    _speech,
+    _tool_result_from_chat_request,
+    _tool_result_from_responses_request,
 )
 
 _RAW_RESPONSE = (
@@ -41,6 +49,114 @@ _RAW_RESPONSE = (
     "[docs](https://example.org/help) done."
 )
 _SPOKEN_RESPONSE = "Hello see and docs done."
+
+
+def _speech_wire_reply(body: bytes, api_mode: str, streaming: bool):
+    if streaming:
+        return body
+    frames = [
+        json.loads(line.removeprefix("data: "))
+        for line in body.decode().splitlines()
+        if line.startswith("data: {")
+    ]
+    if api_mode == API_MODE_RESPONSES:
+        return 200, frames[-1]["response"]
+    response = frames[-1]
+    response["object"] = "chat.completion"
+    for choice in response["choices"]:
+        choice["message"] = choice.pop("delta")
+    return 200, response
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("async_cleanup", [False, True])
+async def test_optional_speech_failure_preserves_effect_and_success(
+    hass, monkeypatch, api_mode, streaming, async_cleanup
+):
+    from custom_components.extended_openai_conversation_responses import (
+        conversation as agent_module,
+        request,
+    )
+    from homeassistant.components.conversation.chat_log import DATA_CHAT_LOGS
+
+    agent = await _speech_agent(hass, **{
+        CONF_API_MODE: api_mode,
+        "continue_conversation": "always",
+        CONF_SPEECH_REGEX_REPLACEMENTS: (
+            [{"pattern": "light", "replacement": "lamp"}] if async_cleanup else []
+        ),
+    })
+    calls = await _prepare_service(hass)
+    if not streaming:
+        capabilities = request.request_model_capabilities
+        monkeypatch.setattr(
+            request, "request_model_capabilities",
+            lambda *args, **kwargs: {**capabilities(*args, **kwargs), "streaming": False},
+        )
+    cleanup = "async_process_speech_text" if async_cleanup else "process_speech_text"
+    failed_cleanup = AsyncMock(side_effect=RuntimeError("optional cleanup fault")) if async_cleanup else Mock(side_effect=RuntimeError("optional cleanup fault"))
+    monkeypatch.setattr(agent_module, cleanup, failed_cleanup)
+    raw = "**The light is on.**"
+    if api_mode == API_MODE_RESPONSES:
+        replies = [_responses_sse_tool_call(), _responses_sse_text(raw)]
+        read_result = _tool_result_from_responses_request
+    else:
+        replies = [_chat_sse_tool_call(), _chat_sse_text(raw)]
+        read_result = _tool_result_from_chat_request
+    wire = _install_wire(monkeypatch, agent, [
+        _speech_wire_reply(reply, api_mode, streaming) for reply in replies
+    ])
+
+    result = await _say(hass, agent)
+
+    assert _speech(result) == raw
+    assert result.continue_conversation
+    assert len(calls) == 1
+    assert agent._usage.runs[-1].successful
+    failed_cleanup.assert_called_once()
+    assert [record["body"]["stream"] for record in wire.requests] == [streaming, streaming]
+    assert read_result(wire.requests[-1]["body"])["result"][0]["success"] is True
+    assert any(
+        item.content == raw
+        for log in hass.data[DATA_CHAT_LOGS].values()
+        for item in log.content
+        if isinstance(item, conversation.AssistantContent)
+    )
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+async def test_failed_provider_stream_does_not_publish_pending_speech(
+    hass, hass_ws_client, monkeypatch, api_mode
+):
+    agent = await _speech_agent(hass, **{CONF_API_MODE: api_mode})
+    assert await async_setup_component(hass, "assist_pipeline", {})
+    raw = "Already heard http:"
+    if api_mode == API_MODE_CHAT_COMPLETIONS:
+        body = _chat_sse_deltas([raw]).replace(b'"finish_reason": "stop"', b'"finish_reason": null')
+    else:
+        frames = [
+            json.loads(line.removeprefix("data: "))
+            for line in _responses_sse_text(raw).decode().splitlines()
+            if line
+        ]
+        pending = []
+        for frame in frames:
+            if frame["type"] == "response.output_item.added":
+                frame["item"]["phase"] = "final_answer"
+                pending.append(frame)
+            elif frame["type"] == "response.output_text.delta":
+                pending.append(frame)
+        body = "".join(f"data: {json.dumps(frame)}\n\n" for frame in pending).encode()
+    wire = _install_wire(monkeypatch, agent, [body])
+    events = await _run_assist(
+        await hass_ws_client(hass), pipeline_id=agent.entity_id,
+        conversation_id=f"failed-speech-{api_mode}",
+    )
+    assert _progressive_text(events).rstrip() == "Already heard"
+    assert "http:" not in _final_speech(events)
+    assert len(wire.requests) == 1
+    assert not agent._usage.runs[-1].successful
 
 
 @pytest.mark.parametrize("raw,expected,progressive_expected", [

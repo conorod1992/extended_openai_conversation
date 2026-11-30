@@ -1728,13 +1728,19 @@ class ExtendedOpenAIAgentEntity(
                 )
             if deferred_speech:
                 record_debug_phase("speech_processing")
-                result.response.async_set_speech(
-                    await async_process_speech_text(
-                        self.hass,
-                        *deferred_speech[0],
-                        assistant=getattr(self, "entity_id", None),
+                try:
+                    result.response.async_set_speech(
+                        await async_process_speech_text(
+                            self.hass,
+                            *deferred_speech[0],
+                            assistant=getattr(self, "entity_id", None),
+                        )
                     )
-                )
+                except Exception as err:
+                    _LOGGER.warning(
+                        "Spoken-text cleanup failed; preserving original reply (%s)",
+                        type(err).__name__,
+                    )
             record_debug_answer(result)
             return result
         except (OpenAIError, HomeAssistantError, httpx.RequestError) as err:
@@ -1877,11 +1883,17 @@ class ExtendedOpenAIAgentEntity(
 
         record_debug_phase("speech_processing")
         original_text = final_assistant_text(chat_log.content)
-        if needs_async_speech_cleanup(original_text, self.subentry.data):
-            deferred_speech.append((original_text, self.subentry.data))
-            speech_text = original_text
-        else:
-            speech_text = process_speech_text(original_text, self.subentry.data)
+        speech_text = original_text
+        try:
+            if needs_async_speech_cleanup(original_text, self.subentry.data):
+                deferred_speech.append((original_text, self.subentry.data))
+            else:
+                speech_text = process_speech_text(original_text, self.subentry.data)
+        except Exception as err:
+            _LOGGER.warning(
+                "Spoken-text cleanup failed; preserving original reply (%s)",
+                type(err).__name__,
+            )
         intent_response.async_set_speech(speech_text)
 
         return ConversationResult(

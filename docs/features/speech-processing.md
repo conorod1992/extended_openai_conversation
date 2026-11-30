@@ -69,7 +69,9 @@ Because a custom regular expression may depend on text that has not arrived yet,
 
 Custom processing has safety limits. If a saved rule is invalid, takes too long, fails, receives too much input, or produces excessive output, Extended OpenAI falls back to the cleaned speech text from before the custom replacements. It will not speak a partially modified result.
 
-Use **Preview spoken text** in the Speech section to check the completed-response pipeline without making a provider request.
+Up to four asynchronous replacement workers can run at once. When all are busy, a reply waits up to 100 milliseconds for a slot before using the cleaned text. If completed speech cleanup itself fails, the original reply is preserved. A failed or cancelled provider stream discards any text still buffered by the speech cleaner.
+
+Use **Preview spoken text** in the Speech section to check the same completed-response pipeline without making a provider request. When speech processing is off, Preview returns the sample unchanged.
 
 ## What speech processing does not change
 

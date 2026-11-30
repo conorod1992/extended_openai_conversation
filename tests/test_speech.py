@@ -1,5 +1,6 @@
 """Tests for TTS-only assistant response processing."""
 
+import asyncio
 import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -718,6 +719,57 @@ def test_streaming_cleanup_restores_listener_after_exception() -> None:
             raise RuntimeError("boom")
 
     assert chat_log.delta_listener is original
+
+
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
+def test_failed_stream_discards_tail_without_masking_failure(failure):
+    heard = []
+
+    def listener(_log, delta):
+        heard.append(delta.get("content", ""))
+        if "http:" in heard[-1]:
+            raise ValueError("listener rejected stale tail")
+
+    log = SimpleNamespace(delta_listener=listener)
+    original_error = failure("provider ended")
+    with pytest.raises(failure) as caught:
+        with async_streaming_speech_cleanup(log, _config()):
+            log.delta_listener(log, {"content": "Already heard http:"})
+            raise original_error
+    assert caught.value is original_error
+    assert "".join(heard).rstrip() == "Already heard"
+    assert log.delta_listener is listener
+
+
+async def test_completed_listener_cleanup_uses_raw_deltas_if_executor_fails(hass):
+    heard = []
+    listener = lambda _log, delta: heard.append(delta)
+    log = SimpleNamespace(delta_listener=listener)
+    hass.async_add_executor_job = AsyncMock(side_effect=RuntimeError("executor unavailable"))
+    deltas = [{"role": "assistant", "content": "**Keep me.**"}, {"content": " "}]
+    with async_streaming_speech_cleanup(log, _config(), completed=True) as wrapper:
+        for delta in deltas:
+            log.delta_listener(log, delta)
+        assert heard == []
+        await wrapper.async_flush_completed(hass, log)
+    assert heard == deltas
+    assert log.delta_listener is listener
+
+
+def test_progressive_cleanup_failure_forwards_the_current_and_next_deltas(monkeypatch):
+    heard = []
+    listener = lambda _log, delta: heard.append(delta)
+    log = SimpleNamespace(delta_listener=listener)
+
+    def fail(_self, _text):
+        raise RuntimeError("sanitizer fault")
+
+    monkeypatch.setattr(StreamingSpeechSanitizer, "feed", fail)
+    deltas = [{"content": "**Keep me.**"}, {"content": " And me."}]
+    with async_streaming_speech_cleanup(log, _config()):
+        for delta in deltas:
+            log.delta_listener(log, delta)
+    assert heard == deltas
 
 
 def test_process_speech_text_skips_non_mapping_and_missing_key_rules(caplog) -> None:

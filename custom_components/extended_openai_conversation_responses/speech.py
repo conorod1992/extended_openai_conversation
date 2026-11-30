@@ -3040,18 +3040,29 @@ class _SpeechDeltaListener:
         self._listener = listener
         self._agent_config = agent_config
         self._sanitize = sanitize
-        self._sanitizer = self._new_sanitizer()
+        self._sanitizer = self._new_sanitizer() if sanitize and not completed else None
         self._completed = completed
         self._completed_deltas: list[dict[str, Any]] = []
 
-    def _new_sanitizer(self) -> StreamingSpeechSanitizer:
-        return StreamingSpeechSanitizer(
-            markdown=self._agent_config.get(
-                CONF_SPEECH_STRIP_MARKDOWN, DEFAULT_SPEECH_STRIP_MARKDOWN
-            ),
-            urls=self._agent_config.get(
-                CONF_SPEECH_STRIP_URLS, DEFAULT_SPEECH_STRIP_URLS
-            ),
+    def _new_sanitizer(self) -> StreamingSpeechSanitizer | None:
+        try:
+            return StreamingSpeechSanitizer(
+                markdown=self._agent_config.get(
+                    CONF_SPEECH_STRIP_MARKDOWN, DEFAULT_SPEECH_STRIP_MARKDOWN
+                ),
+                urls=self._agent_config.get(
+                    CONF_SPEECH_STRIP_URLS, DEFAULT_SPEECH_STRIP_URLS
+                ),
+            )
+        except Exception as err:
+            self._disable_sanitizer(err)
+            return None
+
+    def _disable_sanitizer(self, err: Exception) -> None:
+        self._sanitizer = None
+        _LOGGER.warning(
+            "Progressive speech cleanup failed; forwarding remaining deltas (%s)",
+            type(err).__name__,
         )
 
     def __call__(self, chat_log: Any, delta: dict[str, Any]) -> None:
@@ -3060,14 +3071,20 @@ class _SpeechDeltaListener:
             # the presentation deltas, never ChatLog's retained source content.
             self._completed_deltas.append(dict(delta))
             return
-        if "role" in delta:
+        if "role" in delta and self._sanitizer is not None:
             self.flush(chat_log)
-            self._sanitizer = self._new_sanitizer()
+            if self._sanitizer is not None:
+                self._sanitizer = self._new_sanitizer()
         content = delta.get("content")
-        if not isinstance(content, str):
+        if not isinstance(content, str) or self._sanitizer is None:
             self._listener(chat_log, delta)
             return
-        safe = self._sanitizer.feed(content)
+        try:
+            safe = self._sanitizer.feed(content)
+        except Exception as err:
+            self._disable_sanitizer(err)
+            self._listener(chat_log, delta)
+            return
         filtered = dict(delta)
         if safe:
             filtered["content"] = safe
@@ -3107,24 +3124,33 @@ class _SpeechDeltaListener:
                 for delta in group
                 if isinstance(delta.get("content"), str)
             )
-            cleaned = (
-                await hass.async_add_executor_job(
-                    partial(
-                        _built_in_cleanup,
-                        text,
-                        markdown=self._agent_config.get(
-                            CONF_SPEECH_STRIP_MARKDOWN,
-                            DEFAULT_SPEECH_STRIP_MARKDOWN,
-                        ),
-                        urls=self._agent_config.get(
-                            CONF_SPEECH_STRIP_URLS,
-                            DEFAULT_SPEECH_STRIP_URLS,
-                        ),
+            try:
+                cleaned = (
+                    await hass.async_add_executor_job(
+                        partial(
+                            _built_in_cleanup,
+                            text,
+                            markdown=self._agent_config.get(
+                                CONF_SPEECH_STRIP_MARKDOWN,
+                                DEFAULT_SPEECH_STRIP_MARKDOWN,
+                            ),
+                            urls=self._agent_config.get(
+                                CONF_SPEECH_STRIP_URLS,
+                                DEFAULT_SPEECH_STRIP_URLS,
+                            ),
+                        )
                     )
+                    if text
+                    else ""
                 )
-                if text
-                else ""
-            )
+            except Exception as err:
+                _LOGGER.warning(
+                    "Completed speech cleanup failed; preserving original text (%s)",
+                    type(err).__name__,
+                )
+                for delta in group:
+                    self._listener(chat_log, delta)
+                continue
             emitted_content = False
             for delta in group:
                 presented = dict(delta)
@@ -3145,19 +3171,32 @@ class _SpeechDeltaListener:
             # potentially enormous, partially interpreted response on-loop.
             self._completed_deltas.clear()
             return
-        if tail := self._sanitizer.finish():
+        if self._sanitizer is None:
+            return
+        try:
+            tail = self._sanitizer.finish()
+        except Exception as err:
+            self._disable_sanitizer(err)
+            return
+        if tail:
             self._listener(chat_log, {"content": tail})
+
+    def discard(self) -> None:
+        """Release unsent output when the stream exits."""
+        self._completed_deltas.clear()
+        self._sanitizer = None
 
     def log_summary(self) -> None:
         """Log non-sensitive speech diagnostics."""
         if self._completed:
             _LOGGER.debug("Completed-response speech cleanup applied")
             return
-        _LOGGER.debug(
-            "Streaming speech cleanup suppressed %d constructs; maximum buffered chars: %d",
-            self._sanitizer.suppressed_constructs,
-            self._sanitizer.max_buffered_chars,
-        )
+        if self._sanitizer is not None:
+            _LOGGER.debug(
+                "Streaming speech cleanup suppressed %d constructs; maximum buffered chars: %d",
+                self._sanitizer.suppressed_constructs,
+                self._sanitizer.max_buffered_chars,
+            )
 
 
 @contextmanager
@@ -3182,7 +3221,8 @@ def defer_assistant_presentation(chat_log: Any, agent_config: Mapping[str, Any])
     try:
         yield
     finally:
-        chat_log.delta_listener = listener
+        if chat_log.delta_listener is guarded:
+            chat_log.delta_listener = listener
 
 
 @contextmanager
@@ -3206,12 +3246,12 @@ def async_streaming_speech_cleanup(
         _LOGGER.debug("Streaming speech sanitizer enabled")
     try:
         yield wrapper
+        wrapper.flush(chat_log)
+        if sanitize:
+            wrapper.log_summary()
     finally:
-        try:
-            wrapper.flush(chat_log)
-            if sanitize:
-                wrapper.log_summary()
-        finally:
+        wrapper.discard()
+        if chat_log.delta_listener is wrapper:
             chat_log.delta_listener = listener
 
 

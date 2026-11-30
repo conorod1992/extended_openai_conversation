@@ -13,14 +13,17 @@ import re
 import subprocess
 import sys
 from typing import Any
+from weakref import WeakValueDictionary
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import (
+    CONF_SPEECH_PROCESSING_ENABLED,
     CONF_SPEECH_REGEX_REPLACEMENTS,
     CONF_SPEECH_STRIP_MARKDOWN,
     CONF_SPEECH_STRIP_URLS,
+    DEFAULT_SPEECH_PROCESSING_ENABLED,
     DEFAULT_SPEECH_REGEX_REPLACEMENTS,
     DEFAULT_SPEECH_STRIP_MARKDOWN,
     DEFAULT_SPEECH_STRIP_URLS,
@@ -28,15 +31,22 @@ from .const import (
     MAX_SPEECH_REGEX_REPLACEMENT_LENGTH,
     MAX_SPEECH_REGEX_RULES,
 )
+from .operation_settlement import async_wait_owned_cleanup
 from .speech import (
     _built_in_cleanup,
     _final_whitespace_cleanup,
     _LiteralSpan,
     _SpeechText,
 )
+from .strict_json import has_surrogate
 
 _LOGGER = logging.getLogger(__name__)
 _CONFIGURED_REGEX_TIMEOUT_SECONDS = 1.0
+_SPEECH_REGEX_WORKERS = 4
+_SPEECH_REGEX_SLOT_TIMEOUT_SECONDS = 0.1
+_SPEECH_REGEX_SLOTS: WeakValueDictionary[
+    asyncio.AbstractEventLoop, asyncio.BoundedSemaphore
+] = WeakValueDictionary()
 # This exact integration-owned revision expression has bounded work: the start
 # anchor and fixed 64-character class cannot backtrack catastrophically. Never
 # compile caller-supplied expressions in the parent. Matching the exact spelling
@@ -46,6 +56,11 @@ MAX_SPEECH_REPLACEMENT_INPUT_CHARS = 32_768
 MAX_SPEECH_REPLACEMENT_OUTPUT_CHARS = 65_536
 MAX_SPEECH_REPLACEMENT_EXPANSION = 4
 MIN_SPEECH_REPLACEMENT_OUTPUT_ALLOWANCE = 4_096
+
+
+class _SpeechRegexWorkerBusy(HomeAssistantError):
+    """Speech replacement capacity was unavailable within its wait budget."""
+
 
 # Keep the child interpreter deliberately tiny: it imports only stdlib modules and
 # receives data over stdin. A catastrophic Python ``re`` match can therefore hold
@@ -243,7 +258,29 @@ async def _async_stop_regex_worker(process: asyncio.subprocess.Process) -> None:
 
 
 async def _async_run_regex_worker(payload: dict[str, Any]) -> dict[str, Any]:
+    """Bound concurrent speech replacements without delaying unconfigured speech."""
+    loop = asyncio.get_running_loop()
+    slots = _SPEECH_REGEX_SLOTS.get(loop)
+    if slots is None:
+        slots = _SPEECH_REGEX_SLOTS[loop] = asyncio.BoundedSemaphore(
+            _SPEECH_REGEX_WORKERS
+        )
+    try:
+        async with asyncio.timeout(_SPEECH_REGEX_SLOT_TIMEOUT_SECONDS):
+            await slots.acquire()
+    except TimeoutError as err:
+        raise _SpeechRegexWorkerBusy("No speech regex worker became available") from err
+    try:
+        return await _async_communicate_with_regex_worker(payload)
+    finally:
+        slots.release()
+
+
+async def _async_communicate_with_regex_worker(
+    payload: dict[str, Any],
+) -> dict[str, Any]:
     """Run a killable regex worker whose lifetime follows async cancellation."""
+    encoded = json.dumps(payload).encode()
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-I",
@@ -253,18 +290,31 @@ async def _async_run_regex_worker(payload: dict[str, Any]) -> dict[str, Any]:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    encoded = json.dumps(payload).encode()
+    communication = asyncio.create_task(process.communicate(encoded))
+
+    async def stop_and_drain() -> None:
+        try:
+            # Keep the pipe readers alive until the killed process is reaped.
+            # Waiting after cancelling communicate can leave a paused pipe full.
+            await _async_stop_regex_worker(process)
+        finally:
+            communication.cancel()
+            await asyncio.gather(communication, return_exceptions=True)
+
     try:
-        stdout, stderr = await asyncio.wait_for(
-            process.communicate(encoded), timeout=_CONFIGURED_REGEX_TIMEOUT_SECONDS
-        )
-    except TimeoutError as err:
-        await _async_stop_regex_worker(process)
-        raise HomeAssistantError(
-            "Configured regular expression exceeded the 1 second execution limit"
-        ) from err
-    except BaseException:
-        await _async_stop_regex_worker(process)
+        async with asyncio.timeout(_CONFIGURED_REGEX_TIMEOUT_SECONDS):
+            stdout, stderr = await asyncio.shield(communication)
+    except BaseException as err:
+        cleanup = asyncio.create_task(stop_and_drain())
+        cancellation = await async_wait_owned_cleanup(cleanup)
+        with suppress(Exception, asyncio.CancelledError):
+            cleanup.result()
+        if cancellation is not None:
+            raise cancellation from None
+        if isinstance(err, TimeoutError):
+            raise HomeAssistantError(
+                "Configured regular expression exceeded the 1 second execution limit"
+            ) from err
         raise
     return _decode_regex_worker_result(
         stdout.decode(errors="replace"),
@@ -413,6 +463,9 @@ async def _async_apply_speech_replacements(
                 "max_output_chars": _speech_output_limit(len(text)),
             }
         )
+    except _SpeechRegexWorkerBusy:
+        report("Speech regex workers are busy")
+        return text
     except HomeAssistantError as err:
         report(
             "Speech regex replacements exceeded the execution time limit"
@@ -443,7 +496,7 @@ async def _async_apply_speech_replacements(
         report("Speech regex replacements exceeded the output growth limit")
         return text
     value = result.get("text")
-    if not isinstance(value, str):
+    if not isinstance(value, str) or has_surrogate(value):
         report("Speech regex worker returned invalid text")
         return text
     if len(value) > _speech_output_limit(len(text)):
@@ -510,25 +563,38 @@ async def async_process_speech_text(
     assistant: str | None = None,
 ) -> str:
     """Run the bounded completed-response speech pipeline used by live and Preview."""
-    text = await hass.async_add_executor_job(
-        partial(
-            _built_in_cleanup,
-            original_text,
-            markdown=agent_config.get(
-                CONF_SPEECH_STRIP_MARKDOWN, DEFAULT_SPEECH_STRIP_MARKDOWN
+    if not agent_config.get(
+        CONF_SPEECH_PROCESSING_ENABLED, DEFAULT_SPEECH_PROCESSING_ENABLED
+    ):
+        return original_text
+    try:
+        text = await hass.async_add_executor_job(
+            partial(
+                _built_in_cleanup,
+                original_text,
+                markdown=agent_config.get(
+                    CONF_SPEECH_STRIP_MARKDOWN, DEFAULT_SPEECH_STRIP_MARKDOWN
+                ),
+                urls=agent_config.get(
+                    CONF_SPEECH_STRIP_URLS, DEFAULT_SPEECH_STRIP_URLS
+                ),
             ),
-            urls=agent_config.get(CONF_SPEECH_STRIP_URLS, DEFAULT_SPEECH_STRIP_URLS),
         )
-    )
-    text = await _async_apply_speech_replacements(
-        text,
-        agent_config.get(
-            CONF_SPEECH_REGEX_REPLACEMENTS, DEFAULT_SPEECH_REGEX_REPLACEMENTS
-        ),
-        warnings=warnings,
-        assistant=assistant,
-    )
-    return await hass.async_add_executor_job(_final_whitespace_cleanup, text)
+        text = await _async_apply_speech_replacements(
+            text,
+            agent_config.get(
+                CONF_SPEECH_REGEX_REPLACEMENTS, DEFAULT_SPEECH_REGEX_REPLACEMENTS
+            ),
+            warnings=warnings,
+            assistant=assistant,
+        )
+        return await hass.async_add_executor_job(_final_whitespace_cleanup, text)
+    except Exception as err:
+        message = "Speech cleanup failed, preserving the original reply."
+        if warnings is not None:
+            warnings.append(message)
+        _LOGGER.warning("%s (%s)", message, type(err).__name__)
+        return original_text
 
 
 def apply_speech_replacements(text: str, rules: object) -> str:
@@ -569,6 +635,10 @@ def apply_speech_replacements(text: str, rules: object) -> str:
     for invalid in result.get("invalid", []):
         _LOGGER.warning("Skipping invalid speech regex replacement %s", invalid[0])
     value = result.get("text")
-    if not isinstance(value, str) or len(value) > _speech_output_limit(len(text)):
+    if (
+        not isinstance(value, str)
+        or len(value) > _speech_output_limit(len(text))
+        or has_surrogate(value)
+    ):
         return text
     return _speech_replacement_text(text, value, result)

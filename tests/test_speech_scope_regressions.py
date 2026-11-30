@@ -108,6 +108,41 @@ def test_supported_scopes_are_chunk_invariant(prefix, wrapper, width, markdown, 
         assert expected == clean(source)
 
 
+@settings(max_examples=180, deadline=None, derandomize=True)
+@given(
+    sentences=st.lists(st.sampled_from([
+        ("**Never** press Reset after https://example.test/guide.", "Never press Reset"),
+        ("At -0.75 °C, use [the manual](https://example.test).", "-0.75 °C"),
+        ("Energy is 8.25 kWh; do not round.", "8.25 kWh; do not round"),
+        ("Read `a  !=  b` literally.", "a  !=  b"),
+        ("Use ~~old~~ **new** value, exactly 12.5 m/s.", "12.5 m/s"),
+        ("Example: ![diagram](https://example.test/image.png) then wait.", "then wait"),
+    ]), min_size=1, max_size=8),
+    tail=st.sampled_from(["", " [unfinished", " *unterminated", " http:", " `open"]),
+    data=st.data(),
+)
+def test_mixed_speech_preserves_semantics_under_arbitrary_fragmentation(sentences, tail, data):
+    source = "\n\n".join(sentence for sentence, _ in sentences) + tail
+    bounds = sorted(data.draw(
+        st.sets(st.integers(min_value=1, max_value=len(source) - 1), max_size=35)
+    ))
+    sanitizer = Sanitizer(max_buffer_chars=64)
+    parts = []
+    start = 0
+    for end in [*bounds, len(source)]:
+        parts.append(sanitizer.feed(source[start:end]))
+        assert sanitizer.buffered_chars <= 128
+        start = end
+    parts.append(sanitizer.finish())
+    completed = clean(Sanitizer(max_buffer_chars=64).process_complete(source))
+    assert clean(_join_speech(parts, {})) == completed
+    position = 0
+    for _, anchor in sentences:
+        position = completed.index(anchor, position) + len(anchor)
+    assert "https://example.test" not in completed
+    assert sanitizer.buffered_chars == 0
+
+
 def test_scope_memory_is_bounded_for_adversarial_unmatched_input():
     z = Sanitizer(max_buffer_chars=64)
     for _ in range(2000):
