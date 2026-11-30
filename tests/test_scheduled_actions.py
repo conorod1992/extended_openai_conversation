@@ -1268,3 +1268,51 @@ async def test_unknown_cancel_does_not_interrupt_another_executing_waiter(
     finally:
         waiter.cancel()
         await asyncio.gather(waiter, return_exceptions=True)
+async def test_default_native_scheduled_summary_uses_runtime_resolution(
+    manager, hass, owner, agent, monkeypatch
+):
+    from custom_components.extended_openai_conversation_responses.functions.native import (
+        NativeFunction,
+    )
+
+    monkeypatch.setattr(
+        NativeFunction, "async_authorize_scheduled_services", AsyncMock()
+    )
+    default = next(
+        tool
+        for tool in _runtime_configured_function_tools({})
+        if tool["function"].get("name") == "execute_service"
+    )
+    hass.services.async_register("light", "turn_on", lambda _call: None)
+    hass.states.get.side_effect = lambda entity_id: (
+        object() if entity_id == "light.living_room" else None
+    )
+    await _schedule(
+        manager,
+        agent,
+        tool=default,
+        arguments={
+            "list": [
+                {
+                    "domain": "light",
+                    "service": "turn_on",
+                    "service_data": {
+                        "entity_id": ["light.living_room", "secret.private"],
+                        "extra": "marker",
+                    },
+                }
+            ]
+        },
+    )
+    admin = replace(owner, administrator=True)
+    visible = await manager.async_list_scheduled_actions(admin)
+    assert visible["actions"][0]["description"] == (
+        "light.turn_on (light.living_room, additional targets omitted)"
+    )
+    assert "secret.private" not in str(visible) and "marker" not in str(visible)
+    agent.subentry.data = {"functions": "[]"}
+    empty = await manager.async_list_scheduled_actions(admin)
+    assert (
+        empty["actions"][0]["description"]
+        == f"Function Tool: {default['spec']['name']}"
+    )

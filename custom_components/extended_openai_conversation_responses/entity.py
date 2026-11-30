@@ -1129,6 +1129,10 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         | None = None,
         before_provider_request: Callable[[], None] | None = None,
         request_purpose: str = "conversation",
+        function_group_catalogue: Callable[
+            [FunctionToolAdmission], dict[str, Any] | None
+        ]
+        | None = None,
     ) -> bool | None:
         """Generate an answer for the chat log with streaming support."""
         from .provider_credentials import require_provider_restore_complete
@@ -1434,7 +1438,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 candidates: list[dict[str, Any]],
                 admission: FunctionToolAdmission,
             ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-                candidates = admission.admit(candidates)
+                candidates = admission.admit_with_group_catalogue(
+                    candidates, function_group_catalogue
+                )
                 return candidates, _format_tools(
                     provider_request_function_tools(
                         candidates, conditional_continue=conditional_continue

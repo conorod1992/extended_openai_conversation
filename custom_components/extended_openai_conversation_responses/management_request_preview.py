@@ -267,21 +267,35 @@ async def async_preview_effective_request(
             extra_tool_count=int(conditional_continue) + len(formatted_provider),
             function_calls_available=budget_available,
         )
-        admitted_tools = admission.admit([*grouped.tools, *integration_tools])
 
-        def can_load_skill_group(group_id: str) -> bool:
+        def preview_group_load(
+            requested: list[str] | None,
+            admission: FunctionToolAdmission,
+            *,
+            catalogue_only: bool = False,
+        ) -> dict[str, Any]:
             with effective_tool_runtime_scope(
                 options, availability_tools, skill_manager, availability_groups
             ):
-                result = load_function_groups(
+                return load_function_groups(
                     FunctionGroupSession("preview", 0),
-                    [group_id],
+                    requested,
                     groups,
                     configured_tools,
                     admission=admission,
                     integration_tools=integration_tools,
+                    catalogue_only=catalogue_only,
                 )
-            return result.get("status") == "success"
+
+        admitted_tools = admission.admit_with_group_catalogue(
+            [*grouped.tools, *integration_tools],
+            lambda admission: preview_group_load(
+                None, admission, catalogue_only=True
+            ).get("catalogue"),
+        )
+
+        def can_load_skill_group(group_id: str) -> bool:
+            return preview_group_load([group_id], admission).get("status") == "success"
 
         reachable = bool(
             skills
@@ -317,12 +331,15 @@ async def async_preview_effective_request(
             notes.append(
                 "The provider tool limit leaves no room for the Scheduled Actions tools."
             )
+        grouped_ids = {id(tool) for tool in grouped.tools}
         admitted_grouped_tools = [
-            tool for tool in grouped.tools if id(tool) in admitted_ids
+            tool
+            for tool in admitted_tools
+            if id(tool) in grouped_ids or is_function_group_loader(tool)
         ]
         if len(admitted_grouped_tools) < len(grouped.tools):
             notes.append(
-                "The provider tool limit leaves no slot for the Function Group loader."
+                "The provider tool limit leaves no Function Groups available to load."
             )
         custom_tools = [
             tool

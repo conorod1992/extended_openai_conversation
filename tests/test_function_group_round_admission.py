@@ -161,6 +161,7 @@ async def test_live_group_load_and_preview_fit_the_actual_provider_round(
                 conditional_continue=True,
                 function_tools_factory=agent._get_function_tools,
                 function_group_loader=agent._load_function_groups,
+                function_group_catalogue=agent._preview_function_group_catalogue,
             )
     finally:
         end_conversation_lifecycle(lifecycle)
@@ -175,11 +176,11 @@ async def test_live_group_load_and_preview_fit_the_actual_provider_round(
     first_loader = next(
         tool for tool in first if tool.get("name") == FUNCTION_GROUP_LOADER_TOOL_NAME
     )
-    assert first_loader["parameters"]["properties"]["groups"]["items"]["enum"] == (
-        ["wanted", "later"]
-        if recognized_delayed
-        else ["wanted", "later", "immediate_only"]
-    )
+    expected_groups = (["wanted"] if offset <= 0 else []) + ["later"]
+    if not recognized_delayed:
+        expected_groups.append("immediate_only")
+    assert first_loader["parameters"]["properties"]["groups"]["items"]["enum"] == expected_groups
+    assert ("Wanted" in first_loader["description"]) is (offset <= 0)
     response = next(
         content
         for content in log.content
@@ -230,6 +231,9 @@ async def test_live_group_load_and_preview_fit_the_actual_provider_round(
         assert {tool.get("name", tool["type"]) for tool in preview_tools} == {
             tool.get("name", tool["type"]) for tool in first
         }
+        assert next(
+            tool for tool in preview_tools if tool.get("name") == FUNCTION_GROUP_LOADER_TOOL_NAME
+        ) == first_loader
 
 
 def test_remaining_groups_must_fit_and_offered_loader_uses_its_reserved_slot():
@@ -399,3 +403,31 @@ async def test_delayed_turn_preserves_loaded_ha_groups_for_next_turn(hass, monke
         assert session.loaded_group_ids == {"ha_only", "mixed"}
     finally:
         conversation._ACTIVE_TURN.reset(token)
+def test_empty_capacity_catalogue_releases_slot_to_scheduled_action_tools():
+    configured = [_tool(name) for name in ("first", "second", "third")]
+    groups = [_group("large", [tool["spec"]["name"] for tool in configured])]
+    session = FunctionGroupRuntime().begin("conversation", 30)
+    admission = FunctionToolAdmission(max_tools=2)
+    scheduled = scheduled_action_tools()
+    tools = assemble_function_tools(configured, groups, session.loaded_group_ids).tools
+
+    def catalogue(policy):
+        return load_function_groups(
+            session,
+            None,
+            groups,
+            configured,
+            admission=policy,
+            integration_tools=scheduled,
+            catalogue_only=True,
+        )["catalogue"]
+
+    assert any(
+        tool["spec"]["name"] == FUNCTION_GROUP_LOADER_TOOL_NAME
+        for tool in admission.admit([*tools, *scheduled])
+    )
+    assert (
+        admission.admit_with_group_catalogue([*tools, *scheduled], catalogue)
+        == scheduled
+    )
+    assert not session.loaded_group_ids

@@ -1840,6 +1840,11 @@ class ExtendedOpenAIAgentEntity(
                 function_group_loader=(
                     self._load_function_groups if group_session_active else None
                 ),
+                function_group_catalogue=(
+                    self._preview_function_group_catalogue
+                    if group_session_active
+                    else None
+                ),
                 reset_loaded_function_groups=(
                     self._reset_loaded_function_groups if group_session_active else None
                 ),
@@ -2805,8 +2810,9 @@ class ExtendedOpenAIAgentEntity(
         admission: FunctionToolAdmission,
         *,
         preview: bool = False,
+        catalogue_only: bool = False,
     ) -> dict[str, Any]:
-        """Apply an integration-owned loader call to the active conversation."""
+        """Resolve the loader against the active conversation's current tools."""
         session = _ACTIVE_TURN.get().function_group_session
         if session is None:
             return {
@@ -2836,6 +2842,7 @@ class ExtendedOpenAIAgentEntity(
                 groups,
                 available_tools,
                 admission=admission,
+                catalogue_only=catalogue_only,
                 integration_tools=(
                     ExtendedOpenAIAgentEntity._get_integration_function_tools(
                         self, configured_tools, policy
@@ -2844,6 +2851,14 @@ class ExtendedOpenAIAgentEntity(
                     else None
                 ),
             )
+
+    def _preview_function_group_catalogue(
+        self, admission: FunctionToolAdmission
+    ) -> dict[str, Any] | None:
+        catalogue: dict[str, Any] | None = self._load_function_groups(
+            None, admission, preview=True, catalogue_only=True
+        ).get("catalogue")
+        return catalogue
 
     @staticmethod
     def _reset_loaded_function_groups() -> bool:

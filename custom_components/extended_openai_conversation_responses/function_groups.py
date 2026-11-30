@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from heapq import nsmallest
 import json
 import time
 from typing import Any, cast
@@ -24,6 +25,7 @@ from .model_payload import count_model_function_tools
 from .skill_availability import function_group_enabled
 
 _RUNTIMES = "extended_openai_conversation_responses.function_group_runtimes"
+_MAX_INACTIVE_SESSIONS = 512
 type ToolAvailabilityPredicate = Callable[[dict[str, Any]], bool]
 
 
@@ -110,6 +112,7 @@ class FunctionGroupRuntime:
         else:
             session.last_active = now
             session.timeout_minutes = max(1, timeout_minutes)
+        self._limit_inactive_sessions(protected=session_key)
         return session
 
     def begin_request(self, session: FunctionGroupSession) -> object:
@@ -123,6 +126,27 @@ class FunctionGroupRuntime:
         )
         if session is not None:
             session.last_active = time.monotonic()
+        self._limit_inactive_sessions()
+
+    def _limit_inactive_sessions(self, *, protected: str | None = None) -> None:
+        """Evict the least recently active idle states, without ending requests."""
+        if len(self._sessions) <= _MAX_INACTIVE_SESSIONS:
+            return
+        active = self._requests.owners
+        excess = (
+            len(self._sessions)
+            - len(active & self._sessions.keys())
+            - _MAX_INACTIVE_SESSIONS
+        )
+        if excess <= 0:
+            return
+        inactive = (
+            session
+            for key, session in self._sessions.items()
+            if key != protected and key not in active
+        )
+        for session in nsmallest(excess, inactive, key=lambda item: item.last_active):
+            self._sessions.pop(session.session_key)
 
     def record_request(self, assembly: FunctionToolAssembly) -> None:
         """Retain only non-sensitive schema counts for diagnostics."""
@@ -399,32 +423,17 @@ def build_loader_tool(groups: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def assemble_function_tools(
+def _select_function_tools(
     configured_tools: list[dict[str, Any]],
     groups: list[dict[str, Any]],
     loaded_group_ids: set[str],
-    *,
-    function_tools_supported: bool = True,
-    group_loader_supported: bool = True,
-    tool_available: ToolAvailabilityPredicate | None = None,
-    runtime: ToolRuntimeAvailability | None = None,
-    request_tool_available: ToolAvailabilityPredicate | None = None,
-) -> FunctionToolAssembly:
-    """Centralize the effective configured tool set for one provider request."""
+    available_names: set[str],
+    on_demand: dict[str, dict[str, Any]],
+) -> tuple[list[dict[str, Any]], int]:
+    """Assemble a tool list from one availability snapshot and selected groups."""
     membership = {
         function_name: group for group in groups for function_name in group["functions"]
     }
-    available_names, on_demand, _always = _available_group_sets(
-        configured_tools,
-        groups,
-        loaded_group_ids,
-        function_tools_supported=function_tools_supported,
-        group_loader_supported=group_loader_supported,
-        tool_available=tool_available,
-        runtime=runtime,
-        request_tool_available=request_tool_available,
-    )
-
     effective: list[dict[str, Any]] = []
     for tool in configured_tools:
         tool_name = tool["spec"]["name"]
@@ -447,7 +456,34 @@ def assemble_function_tools(
     ]
     if unloaded:
         effective.append(build_loader_tool(unloaded))
+    return effective, len(unloaded)
 
+
+def assemble_function_tools(
+    configured_tools: list[dict[str, Any]],
+    groups: list[dict[str, Any]],
+    loaded_group_ids: set[str],
+    *,
+    function_tools_supported: bool = True,
+    group_loader_supported: bool = True,
+    tool_available: ToolAvailabilityPredicate | None = None,
+    runtime: ToolRuntimeAvailability | None = None,
+    request_tool_available: ToolAvailabilityPredicate | None = None,
+) -> FunctionToolAssembly:
+    """Centralize the effective configured tool set for one provider request."""
+    available_names, on_demand, _always = _available_group_sets(
+        configured_tools,
+        groups,
+        loaded_group_ids,
+        function_tools_supported=function_tools_supported,
+        group_loader_supported=group_loader_supported,
+        tool_available=tool_available,
+        runtime=runtime,
+        request_tool_available=request_tool_available,
+    )
+    effective, unloaded_count = _select_function_tools(
+        configured_tools, groups, loaded_group_ids, available_names, on_demand
+    )
     serialized_characters = sum(
         len(json.dumps(tool["spec"], ensure_ascii=False, separators=(",", ":")))
         for tool in effective
@@ -460,7 +496,7 @@ def assemble_function_tools(
         tools=effective,
         configured_count=len(configured_tools),
         configured_schemas_sent=sent_configured,
-        available_on_demand_groups=len(unloaded),
+        available_on_demand_groups=unloaded_count,
         loaded_group_ids=sorted(loaded_group_ids),
         serialized_configured_schema_characters=serialized_characters,
     )
@@ -501,6 +537,25 @@ class FunctionToolAdmission:
         ):
             tools = [tool for tool in tools if not is_function_group_loader(tool)]
         return tools
+
+    def admit_with_group_catalogue(
+        self,
+        tools: list[dict[str, Any]],
+        catalogue: Callable[[FunctionToolAdmission], dict[str, Any] | None] | None,
+    ) -> list[dict[str, Any]]:
+        """Advertise only reachable groups, reclaiming an unused loader slot."""
+        admitted = self.admit(tools)
+        if self.max_tools is None or catalogue is None:
+            return admitted
+        loader = next(
+            (tool for tool in admitted if is_function_group_loader(tool)), None
+        )
+        if loader is None:
+            return admitted
+        projected = catalogue(self)
+        if projected is None:
+            return self.admit([tool for tool in tools if tool is not loader])
+        return [projected if tool is loader else tool for tool in admitted]
 
     def fits(self, tools: list[dict[str, Any]]) -> bool:
         """Check the admitted schemas and reserved provider slots."""
@@ -551,8 +606,9 @@ def load_function_groups(
     tool_available: ToolAvailabilityPredicate | None = None,
     admission: FunctionToolAdmission = FunctionToolAdmission(),
     integration_tools: list[dict[str, Any]] | None = None,
+    catalogue_only: bool = False,
 ) -> dict[str, Any]:
-    """Validate and apply one model-requested group load operation."""
+    """Validate a group load or build a capacity-aware catalogue without loading."""
     available_names, on_demand, always = _available_group_sets(
         configured_tools,
         groups,
@@ -566,16 +622,10 @@ def load_function_groups(
     def prospective_tools(loaded_ids: set[str]) -> list[dict[str, Any]]:
         if admission.max_tools is None or configured_tools is None:
             return []
-        effective = assemble_function_tools(
-            configured_tools,
-            groups,
-            loaded_ids.copy(),
-            function_tools_supported=function_tools_supported,
-            group_loader_supported=group_loader_supported,
-            tool_available=tool_available,
-            request_tool_available=admission.request_tool_available,
+        effective, _ = _select_function_tools(
+            configured_tools, groups, loaded_ids, available_names, on_demand
         )
-        return admission.admit([*effective.tools, *(integration_tools or ())])
+        return admission.admit([*effective, *(integration_tools or ())])
 
     def loadable_groups(
         loaded_ids: set[str], admitted: list[dict[str, Any]]
@@ -587,27 +637,22 @@ def load_function_groups(
             return sorted(remaining)
         if not any(map(is_function_group_loader, admitted)):
             return []
-        by_name = {
-            tool["spec"]["name"]: tool
-            for tool in configured_tools
-            if tool["spec"]["name"] in available_names
-        }
         return sorted(
             group_id
             for group_id in remaining
-            if admission.fits(
-                admission.admit(
-                    [
-                        *admitted,
-                        *(
-                            by_name[name]
-                            for name in on_demand[group_id]["functions"]
-                            if name in by_name
-                        ),
-                    ]
-                )
-            )
+            if admission.fits(prospective_tools(loaded_ids | {group_id}))
         )
+
+    if catalogue_only:
+        current_ids = session.loaded_group_ids
+        eligible = set(loadable_groups(current_ids, prospective_tools(current_ids)))
+        return {
+            "catalogue": build_loader_tool(
+                [group for group in groups if group["id"] in eligible]
+            )
+            if eligible
+            else None
+        }
 
     if (
         not isinstance(requested, list)

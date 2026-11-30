@@ -807,3 +807,160 @@ async def test_typed_and_exact_text_results_survive_local_and_provider_consumers
     assert is_text is isinstance(value, str)
     assert type(actual) is type(value) and actual == value
     assert execute.await_count == 2
+async def _rest_effect_tool(aiohttp_server, failure):
+    from aiohttp import web
+
+    effects = []
+
+    async def remote_action(request):
+        effects.append(request.path)
+        if request.path == "/sibling":
+            return web.Response(status=204)
+        if failure == "disconnect":
+            request.transport.close()
+            return web.Response()
+        return web.Response(text="<unclosed>", content_type="application/xml")
+
+    app = web.Application()
+    app.router.add_post("/first", remote_action)
+    app.router.add_post("/sibling", remote_action)
+    server = await aiohttp_server(app)
+    return _tool(
+        {
+            "type": "composite",
+            "sequence": [
+                {
+                    "type": "rest",
+                    "method": "POST",
+                    "resource": str(server.make_url(path)),
+                }
+                for path in ("/first", "/sibling")
+            ],
+        }
+    ), effects
+
+
+def _rest_provider_call(mode, streaming, call_id):
+    if streaming:
+        frame = (
+            _chat_sse_tool_call
+            if mode == "chat_completions"
+            else _responses_sse_tool_call
+        )
+        return frame(call_id, "effect", {})
+    if mode == "responses":
+        from tests_real_ha.test_provider_wire_e2e import _response_object
+
+        return 200, _response_object(
+            f"resp_{call_id}",
+            [
+                {
+                    "id": f"fc_{call_id}",
+                    "type": "function_call",
+                    "call_id": call_id,
+                    "name": "effect",
+                    "arguments": "{}",
+                    "status": "completed",
+                }
+            ],
+        )
+    return 200, {
+        "id": f"chatcmpl_{call_id}",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "gpt-4o-mini",
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {"name": "effect", "arguments": "{}"},
+                        }
+                    ],
+                },
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize("mode", ["chat_completions", "responses"])
+@pytest.mark.parametrize("streaming", [True, False], ids=["streamed", "completed"])
+@pytest.mark.parametrize("failure", ["disconnect", "xml"])
+async def test_rest_effect_failure_stops_composite_and_blocks_replay(
+    hass, monkeypatch, aiohttp_server, socket_enabled, mode, streaming, failure
+):
+    from dataclasses import replace
+
+    tool, effects = await _rest_effect_tool(aiohttp_server, failure)
+    agent = await _agent(hass, api_mode=mode, **{CONF_FUNCTION_TOOLS: [tool]})
+    text = _chat_sse_text if mode == "chat_completions" else _responses_sse_text
+    _install_wire(monkeypatch, agent, [text("Ready")])
+    seed = await _say(hass, agent, "hello")
+    assert _speech(seed) == "Ready"
+
+    original = entity_module.build_provider_request_snapshot
+
+    def snapshot(*args, **kwargs):
+        provider = original(*args, **kwargs)
+        return replace(
+            provider, api_kwargs={**provider.api_kwargs, "stream": streaming}
+        )
+
+    monkeypatch.setattr(entity_module, "build_provider_request_snapshot", snapshot)
+    for call_id in ("first", "retry"):
+        wire = _install_wire(
+            monkeypatch, agent, [_rest_provider_call(mode, streaming, call_id)]
+        )
+        result = await _say(hass, agent, "run action", seed.conversation_id)
+        speech = _speech(result, successful=False)
+        if call_id == "first":
+            assert (
+                "may have taken effect"
+                if failure == "disconnect"
+                else "acknowledged the request"
+            ) in speech
+        else:
+            assert "not acknowledged" in speech
+        assert wire.requests[0]["body"]["stream"] is streaming
+        assert len(wire.requests) == 1
+        assert effects == ["/first"]
+
+
+@pytest.mark.parametrize(
+    ("failure", "outcome"), [("disconnect", "indeterminate"), ("xml", "partial")]
+)
+async def test_detached_rest_failure_settles_without_running_sibling(
+    hass, aiohttp_server, socket_enabled, freezer, caplog, failure, outcome
+):
+    import logging
+    from types import SimpleNamespace
+
+    from custom_components.extended_openai_conversation_responses.delayed_tools import (
+        DATA_DELAYED_TOOL_MANAGER,
+    )
+    from homeassistant.core import Context
+    from tests_real_ha.test_delayed_tool_due_reauthorization import _execute_now
+
+    tool, effects = await _rest_effect_tool(aiohttp_server, failure)
+    agent = await _agent(hass, **{CONF_FUNCTION_TOOLS: [tool]})
+    configured = agent._configured_function_tools_from_data(agent.subentry.data)[0]
+    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    action = await manager.async_schedule(
+        agent,
+        "effect",
+        {"delay": {"seconds": 30}},
+        SimpleNamespace(context=Context(), device_id=None),
+        function_tool=configured,
+        execution_delay={"seconds": 30},
+    )
+    assert effects == []
+    with caplog.at_level(logging.INFO):
+        await _execute_now(hass, manager, action.call_id, freezer)
+    assert effects == ["/first"]
+    assert f"outcome={outcome}" in caplog.text

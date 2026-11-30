@@ -1000,9 +1000,7 @@ class DelayedToolManager:
                 entry.subentries.get(owner.subentry_id) if entry is not None else None
             )
             if subentry is not None:
-                from .function_configuration_repair import isolated_function_tools
-
-                tools, _, _ = isolated_function_tools(dict(subentry.data))
+                tools = configured_function_tools_from_data(subentry.data)
                 return {
                     tool["spec"]["name"]: tool
                     for tool in tools
