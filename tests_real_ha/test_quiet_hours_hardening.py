@@ -112,9 +112,11 @@ async def test_corrupt_receipt_survives_failed_write_and_fresh_reader(
     assert hass.states.get(sensor).state == "on"
     damaged = json.dumps(envelope).encode()
     await hass.async_add_executor_job(path.write_bytes, damaged)
-    replacement = quiet_hours.QuietHoursManager(hass)
+    hass.data[DOMAIN].pop("quiet_hours_manager")
+    initialize_global_runtime(hass).add("loaded-provider")
+    replacement = await quiet_hours.async_get_quiet_hours(hass)
     try:
-        await replacement.async_setup()
+        assert await quiet_hours.async_get_quiet_hours(hass) is replacement
         assert replacement.snapshot()["available"] is False
         assert hass.states.get(sensor) is None
         assert replacement._registry_unsubscribe is None
@@ -287,6 +289,83 @@ async def test_absent_satellite_observes_independent_adjustment_across_reload(ha
         await manager.async_shutdown()
 
 
+@pytest.mark.parametrize(
+    "first_report", ["changed-first", "retained-first", "delayed-feedback"]
+)
+async def test_absent_satellite_observes_carry_forward_in_new_period(
+    hass, freezer, first_report
+):
+    freezer.move_to(QUIET)
+    await hass.config.async_set_time_zone("UTC")
+    satellite, media, _ = _install_satellite_entities(hass, volume=0.8)
+    commands = []
+    feedback_context = None
+
+    def report(volume, context=None):
+        hass.states.async_set(media, "idle", {"volume_level": volume}, context=context)
+
+    async def volume_set(call):
+        nonlocal feedback_context
+        assert call.data["entity_id"] == media
+        level = call.data["volume_level"]
+        commands.append(level)
+        if first_report == "delayed-feedback" and len(commands) == 1:
+            feedback_context = call.context
+        else:
+            report(level, call.context)
+
+    hass.services.async_register("media_player", "volume_set", volume_set)
+    manager = await quiet_hours.async_get_quiet_hours(hass)
+    changed_first = first_report == "changed-first"
+    try:
+        await manager.async_update_config(
+            {
+                "enabled": True,
+                "start": "22:00",
+                "end": "00:00",
+                "max_volume": 0.2,
+                "wake_sound": "unchanged",
+            }
+        )
+        hass.states.async_remove(satellite)
+        next_period = QUIET + timedelta(days=1)
+        if changed_first:
+            report(0.43)
+        elif first_report == "delayed-feedback":
+            assert feedback_context is not None
+            assert hass.states.get(media).attributes["volume_level"] == 0.8
+            report(0.2, feedback_context)
+        await manager.async_reconcile(now=next_period)
+        assert commands == [0.2]
+        assert hass.states.get(media).attributes["volume_level"] == (
+            0.43 if changed_first else 0.2
+        )
+
+        await manager.async_suspend()
+        freezer.move_to(next_period)
+        if not changed_first:
+            report(0.43)
+        manager = quiet_hours.QuietHoursManager(hass)
+        await manager.async_setup()
+        await manager.async_reconcile()
+        assert commands == [0.2]
+        assert hass.states.get(media).attributes["volume_level"] == 0.43
+
+        hass.states.async_set(satellite, "idle")
+        await manager.async_reconcile()
+        assert commands == ([0.2, 0.2] if changed_first else [0.2])
+        assert hass.states.get(media).attributes["volume_level"] == (
+            0.2 if changed_first else 0.43
+        )
+
+        freezer.move_to(next_period + timedelta(hours=2))
+        await manager.async_reconcile()
+        assert commands == ([0.2, 0.2, 0.43] if changed_first else [0.2])
+        assert hass.states.get(media).attributes["volume_level"] == 0.43
+    finally:
+        await manager.async_shutdown()
+
+
 async def test_absent_satellite_settles_late_feedback_and_retries_rejected_correction(
     hass, monkeypatch
 ):
@@ -378,7 +457,7 @@ async def test_bounded_fresh_recovery_pass_advances_after_stalled_control(
     assert set(stored["active"]["controls"]) == {faulty}
 
 
-@pytest.mark.parametrize("failure", ["timer", "store_read"])
+@pytest.mark.parametrize("failure", ["timer", "store_read", "retry_registration"])
 async def test_operational_startup_failure_retries_restoration_with_loaded_owner(
     hass, monkeypatch, freezer, failure
 ):
@@ -395,8 +474,22 @@ async def test_operational_startup_failure_retries_restoration_with_loaded_owner
     def fail_timers(*_args):
         raise RuntimeError("schedule setup failed")
 
-    if failure == "timer":
+    retry_registrations = 0
+    track_interval = quiet_hours.async_track_time_interval
+
+    def fail_retry_registration_once(*args):
+        nonlocal retry_registrations
+        retry_registrations += 1
+        if retry_registrations == 1:
+            raise RuntimeError("restoration timer registration failed")
+        return track_interval(*args)
+
+    if failure in {"timer", "retry_registration"}:
         monkeypatch.setattr(quiet_hours.QuietHoursManager, "_reschedule", fail_timers)
+        if failure == "retry_registration":
+            monkeypatch.setattr(
+                quiet_hours, "async_track_time_interval", fail_retry_registration_once
+            )
     else:
         load = runtime._QuietHoursStore.async_load
         first_read = True
@@ -413,6 +506,15 @@ async def test_operational_startup_failure_retries_restoration_with_loaded_owner
     assert replacement.startup_unavailable
     assert hass.states.get(sensor) is None
     assert calls == [("volume_set", media)]
+    if failure == "retry_registration":
+        assert retry_registrations == 1
+        first, second = await asyncio.gather(
+            quiet_hours.async_get_quiet_hours(hass),
+            quiet_hours.async_get_quiet_hours(hass),
+        )
+        assert first is second is replacement
+        assert retry_registrations == 2
+        assert calls == [("volume_set", media)]
     hass.states.async_set(media, "idle", {"volume_level": 0.2}, context=Context())
     due = QUIET + timedelta(minutes=6)
     freezer.move_to(due)
@@ -424,6 +526,9 @@ async def test_operational_startup_failure_retries_restoration_with_loaded_owner
     assert hass.states.get(sensor) is None
     assert replacement._startup_restore_unsubscribe is None
     assert replacement._startup_restoration_pending is False
+    if failure == "retry_registration":
+        assert await quiet_hours.async_get_quiet_hours(hass) is replacement
+        assert retry_registrations == 2
 
 
 async def test_queued_startup_retry_cannot_restore_under_replacement_policy(
@@ -448,6 +553,8 @@ async def test_queued_startup_retry_cannot_restore_under_replacement_policy(
     hass.states.async_set(media, "idle", {"volume_level": 0.2})
     current = await quiet_hours.async_get_quiet_hours(hass)
     try:
+        await failed.async_setup()
+        assert failed._startup_restore_unsubscribe is None
         await failed._async_retry_startup_restoration(runtime.dt_util.utcnow())
         assert hass.states.get(media).attributes["volume_level"] == 0.2
         assert calls == [("volume_set", media)]

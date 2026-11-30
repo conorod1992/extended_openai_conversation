@@ -107,13 +107,14 @@ class QuietHoursManager(_RuntimeQuietHoursManager):
                 and self.hass.is_stopping is not True
             ):
                 await self._async_restore_after_setup_failure()
-                if (
-                    self._startup_restoration_pending
-                    and self._owns_startup_restoration()
-                ):
-                    self._startup_restore_unsubscribe = _track_restoration_retry(
-                        self.hass, self._async_retry_startup_restoration
-                    )
+            if (
+                self._startup_restoration_pending
+                and self._startup_restore_unsubscribe is None
+                and self._owns_startup_restoration()
+            ):
+                self._startup_restore_unsubscribe = _track_restoration_retry(
+                    self.hass, self._async_retry_startup_restoration
+                )
 
     def _owns_startup_restoration(self) -> bool:
         return (

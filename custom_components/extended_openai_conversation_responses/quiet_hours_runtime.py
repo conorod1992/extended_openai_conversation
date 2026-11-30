@@ -2447,9 +2447,17 @@ class QuietHoursManager:
                     controls.pop(entity_id)
                 await self._async_save_control_state_locked()
                 continue
-            if observe_only or (
-                kind == "volume" and not _supports_volume_set(self.hass, entity_id)
-            ):
+            if observe_only:
+                if control.get("restore_before_apply") and not control.get(
+                    "restoration_context_id"
+                ):
+                    # The existing effect is still attained in this occurrence.
+                    # A later independent adjustment must retain the observation.
+                    control.pop("restore_before_apply")
+                    control.pop("restoration_pending", None)
+                    await self._async_save_control_state_locked()
+                continue
+            if kind == "volume" and not _supports_volume_set(self.hass, entity_id):
                 continue
             if control.get("retarget_awaiting_feedback"):
                 if (

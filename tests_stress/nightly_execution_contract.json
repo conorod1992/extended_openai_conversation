@@ -3,6 +3,9 @@
   "pytest": [
     "tests_real_ha/test_global_runtime_suspension.py::test_last_entry_unavailable_after_reload_restores_effect[disable]",
     "tests_real_ha/test_global_runtime_suspension.py::test_last_entry_unavailable_after_reload_restores_effect[setup_failure]",
+    "tests_real_ha/test_quiet_hours_hardening.py::test_absent_satellite_observes_carry_forward_in_new_period[changed-first]",
+    "tests_real_ha/test_quiet_hours_hardening.py::test_absent_satellite_observes_carry_forward_in_new_period[delayed-feedback]",
+    "tests_real_ha/test_quiet_hours_hardening.py::test_absent_satellite_observes_carry_forward_in_new_period[retained-first]",
     "tests_real_ha/test_quiet_hours_hardening.py::test_absent_satellite_observes_independent_adjustment_across_reload",
     "tests_real_ha/test_quiet_hours_hardening.py::test_absent_satellite_settles_late_feedback_and_retries_rejected_correction",
     "tests_real_ha/test_quiet_hours_hardening.py::test_bounded_fresh_recovery_pass_advances_after_stalled_control",
@@ -11,6 +14,7 @@
     "tests_real_ha/test_quiet_hours_hardening.py::test_corrupt_receipt_survives_failed_write_and_fresh_reader[restoration_awaiting_feedback-True-restoration_awaiting_feedback]",
     "tests_real_ha/test_quiet_hours_hardening.py::test_corrupt_receipt_survives_failed_write_and_fresh_reader[retarget_feedback_until-2026-11-01T23:22:00-retarget_feedback_until]",
     "tests_real_ha/test_quiet_hours_hardening.py::test_corrupt_receipt_survives_failed_write_and_fresh_reader[satellite_registry_identity-value3-satellite identity]",
+    "tests_real_ha/test_quiet_hours_hardening.py::test_operational_startup_failure_retries_restoration_with_loaded_owner[retry_registration]",
     "tests_real_ha/test_quiet_hours_hardening.py::test_operational_startup_failure_retries_restoration_with_loaded_owner[store_read]",
     "tests_real_ha/test_quiet_hours_hardening.py::test_operational_startup_failure_retries_restoration_with_loaded_owner[timer]",
     "tests_real_ha/test_quiet_hours_hardening.py::test_queued_startup_retry_cannot_restore_under_replacement_policy",
