@@ -91,6 +91,34 @@ def test_delay_normalization_accepts_ha_time_period_shapes() -> None:
         _delay_as_timedelta("not-a-duration")
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        True,
+        False,
+        {"seconds": False},
+        {"fortnights": 0},
+        float("inf"),
+        {"seconds": float("nan")},
+        "00:00:0.0000001",
+        {"milliseconds": 0.0001},
+        "1e-999",
+        {"minutes": 1, "seconds": -60},
+    ],
+)
+def test_invalid_or_unrepresentable_duration_never_normalizes_to_zero(value):
+    with pytest.raises(HomeAssistantError, match="Invalid Function Tool delay"):
+        _delay_as_timedelta(value)
+
+
+def test_retry_counter_rejects_boolean_but_preserves_missing_legacy_default():
+    raw = _record().as_dict()
+    raw.pop("retry_count")
+    assert DelayedToolCall.from_dict(raw).retry_count == 0
+    with pytest.raises(ValueError, match="retry_count"):
+        DelayedToolCall.from_dict({**raw, "retry_count": True})
+
+
 async def test_explicit_null_queue_is_quarantined_and_preserved(hass) -> None:
     from custom_components.extended_openai_conversation_responses import delayed_tools
 
@@ -420,9 +448,15 @@ async def test_delayed_state_transitions_reconcile_after_lost_acknowledgement(
 
     persisted["calls"] = [pending.as_dict()]
     manager._records = {pending.call_id: pending}
-    assert await manager._async_discard(pending.call_id, "test cancellation")
+    assert not await manager._async_discard(pending.call_id, "test cancellation")
     assert manager._records == {}
     assert persisted["calls"] == []
+    assert pending.call_id in manager._cleanup
+
+    manager._store.async_save = AsyncMock()
+    assert await manager._async_discard(pending.call_id, "test cancellation")
+    manager._store.async_save.assert_awaited_once_with({"calls": []})
+    assert not manager._cleanup
 
 
 @pytest.mark.parametrize("lost_claim_ack", [False, True])
@@ -759,7 +793,7 @@ async def test_execution_boundary_failure_never_runs_tool(hass, monkeypatch) -> 
     agent = SimpleNamespace(_execute_function_tool=AsyncMock())
     monkeypatch.setattr(manager, "_resolve_agent", lambda *_args: agent)
 
-    assert await manager._async_execute_due(record.call_id) is True
+    assert await manager._async_execute_due(record.call_id) is False
     agent._execute_function_tool.assert_not_awaited()
     assert record.call_id not in manager._records
     assert not manager._setup_complete

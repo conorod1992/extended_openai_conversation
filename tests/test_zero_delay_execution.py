@@ -86,7 +86,8 @@ def _agent(hass, tool, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "delay", [None, {}, {"seconds": 0}, {"hours": 0, "minutes": None, "seconds": 0.0}]
+    "delay",
+    [None, {}, {"seconds": 0}, {"seconds": "0"}, {"hours": 0, "minutes": None, "seconds": 0.0}],
 )
 @pytest.mark.parametrize("failure", [False, True])
 async def test_zero_delay_returns_actual_result_or_error(
@@ -159,9 +160,9 @@ async def test_positive_delay_remains_durably_scheduled(
     ("delay", "error", "read_only"),
     [
         ({"seconds": 0}, "requires a positive", False),
-        ({"hours": 1, "minutes": -60}, "requires a positive", False),
-        ({"seconds": 0.0000001}, "requires a positive", False),
-        ({"seconds": 0.0000001}, "requires a positive", True),
+        ({"hours": 1, "minutes": -60}, "rounds to zero", False),
+        ({"seconds": 0.0000001}, "rounds to zero", False),
+        ({"seconds": 0.0000001}, "rounds to zero", True),
         ({"hours": 1, "minutes": -61}, "cannot be negative", False),
         ({"hours": 10**20}, "Invalid Function Tool delay", False),
     ],
@@ -245,7 +246,6 @@ async def test_immediate_read_only_tool_is_available_during_strict_delayed_turn(
         {"seconds": "0"},
         {"seconds": False},
         {"seconds": float("nan")},
-        {"other": 0},
     ],
 )
 def test_only_individually_numeric_zero_duration_fields_are_normalized(hass, delay):
@@ -253,6 +253,13 @@ def test_only_individually_numeric_zero_duration_fields_are_normalized(hass, del
         {},
         delay,
     )
+
+
+@pytest.mark.parametrize("unit", ["other", "days", "milliseconds"])
+@pytest.mark.parametrize("value", [0, None])
+def test_legacy_scheduler_rejects_unsupported_units_even_when_empty(hass, unit, value):
+    with pytest.raises(HomeAssistantError, match="unsupported time period units"):
+        split_legacy_execution_delay(_tool(hass)["spec"], {"delay": {unit: value}})
 
 
 async def test_unrelated_delay_parameter_remains_backend_input(hass, monkeypatch):
@@ -278,6 +285,8 @@ async def test_unrelated_delay_parameter_remains_backend_input(hass, monkeypatch
         {"minutes": 1, "seconds": -60},
         {"seconds": "invalid"},
         {"seconds": False},
+        {"seconds": 0.0000001},
+        {"seconds": "1e-999"},
         {"unknown": 0},
     ],
 )

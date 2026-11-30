@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
+from decimal import Decimal
 import logging
 import math
 import re
@@ -531,6 +532,19 @@ def validate_function_arguments(
     result = _validate_value("", dict(arguments), schema)
     if not isinstance(result, Mapping):
         raise HomeAssistantError("Function input schema must describe an object")
+    if (
+        isinstance(original_delay := arguments.get("delay"), Mapping)
+        and isinstance(validated_delay := result.get("delay"), Mapping)
+        and supports_function_tool_delay(spec)
+        and any(
+            unit in _LEGACY_DELAY_FIELDS
+            and isinstance(value, str)
+            and validated_delay.get(unit) == 0
+            and Decimal(value)
+            for unit, value in original_delay.items()
+        )
+    ):
+        raise HomeAssistantError("Invalid Function Tool delay: duration rounds to zero")
     return dict(result)
 
 
@@ -729,6 +743,10 @@ def split_legacy_execution_delay(
         return execution_arguments, None
     if delay_value is not None and not isinstance(delay_value, Mapping):
         return execution_arguments, None
+    if delay_value and delay_value.keys() - _LEGACY_DELAY_FIELDS:
+        raise HomeAssistantError(
+            "Invalid Function Tool delay: unsupported time period units"
+        )
 
     execution_arguments.pop("delay", None)
     # Nullable units mean omitted scheduling metadata, not zero-valued invalid HA
@@ -739,11 +757,8 @@ def split_legacy_execution_delay(
     # Only an explicit numeric zero is treated as immediate here. The caller
     # validates mixed or malformed units and checks the normalized duration.
     if all(
-        key in _LEGACY_DELAY_FIELDS
-        and isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and value == 0
-        for key, value in delay.items()
+        isinstance(value, (int, float)) and not isinstance(value, bool) and value == 0
+        for value in delay.values()
     ):
         return execution_arguments, None
     return execution_arguments, delay or None

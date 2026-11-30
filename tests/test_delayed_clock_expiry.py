@@ -16,6 +16,7 @@ from custom_components.extended_openai_conversation_responses.agent_config impor
     validate_function_tools,
 )
 from homeassistant.core import CoreState
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 from tests.test_delayed_tools import _entity, _record, _valid_tool
 
@@ -149,15 +150,108 @@ async def test_legacy_jobs_keep_eventual_execution(hass, monkeypatch):
 async def test_failed_expiry_removal_never_executes_and_reconciles(
     hass, monkeypatch, failure
 ):
-    record = replace(_record(), expires_at=dt_util.utcnow().isoformat())
+    now = dt_util.utcnow()
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    record = replace(_record(), expires_at=now.isoformat())
     manager, execute = _manager(hass, monkeypatch, record)
     manager._store.fail = failure
-    assert await manager._async_execute_due(record.call_id) is (failure == "before")
+    assert await manager._async_execute_due(record.call_id) is True
     execute.assert_not_awaited()
     assert (record.call_id in manager._records) is (failure == "before")
+    assert record.call_id in manager._cleanup
+    assert len(manager._store.writes) == (1 if failure == "before" else 2)
+    # Readback can show removal before it is durable. A later rollback and
+    # backward clock correction must never restore execution eligibility.
+    manager._store.payload = {"calls": [record.as_dict()]}
+    await manager._async_reconcile_failed_save()
+    now -= timedelta(milliseconds=500)
     manager._store.fail = None
     assert await manager._async_execute_due(record.call_id) is False
     assert manager._store.payload == {"calls": []}
+    assert not manager._cleanup
+    execute.assert_not_awaited()
+
+
+async def test_rejection_remains_terminal_when_originating_user_recovers(hass, monkeypatch):
+    record = _record()
+    manager, execute = _manager(hass, monkeypatch, record)
+    hass.auth.async_get_user.return_value = None
+    manager._store.fail = "before"
+
+    assert await manager._async_execute_due(record.call_id)
+    assert manager._store.payload == {"calls": [record.as_dict()]}
+    assert await manager._async_claim_due(record.call_id) == (False, False)
+
+    hass.auth.async_get_user.return_value = SimpleNamespace(is_active=True)
+    manager._store.fail = None
+    hass.auth.async_get_user.reset_mock()
+    assert not await manager._async_execute_due(record.call_id)
+    assert manager._store.payload == {"calls": []}
+    assert not manager._cleanup
+    hass.auth.async_get_user.assert_not_awaited()
+    execute.assert_not_awaited()
+
+
+@pytest.mark.parametrize("failure", ["before", "after"])
+async def test_failed_finalization_remains_accounted_for_until_assistant_removal(
+    hass, monkeypatch, failure
+):
+    record = _record()
+    manager, execute = _manager(hass, monkeypatch, record)
+
+    async def perform_effect(*_args):
+        manager._store.fail = failure
+
+    execute.side_effect = perform_effect
+    assert await manager._async_execute_due(record.call_id)
+    assert record.call_id in manager._cleanup
+    assert await manager._async_claim_due(record.call_id) == (False, False)
+
+    manager._store.fail = None
+    await manager.async_remove_agent(record.entry_id, record.subentry_id)
+    assert manager._store.payload == {"calls": []}
+    assert not manager._cleanup
+    assert not manager._records
+    execute.assert_awaited_once()
+
+
+async def test_unexpected_claim_failure_exhausts_only_pre_execution_budget(hass, monkeypatch):
+    record = _record()
+    manager, execute = _manager(hass, monkeypatch, record)
+    error = AsyncMock(side_effect=TypeError("unsupported storage API"))
+    monkeypatch.setattr(manager, "_async_claim_due", error)
+    monkeypatch.setattr(delayed_tools, "_AGENT_RETRY_SECONDS", 0)
+    manager._started = True
+    manager._arm(record.call_id)
+    await manager._tasks[record.call_id]
+
+    assert error.await_count == delayed_tools._MAX_UNEXPECTED_DUE_FAILURES
+    execute.assert_not_awaited()
+    assert manager._store.payload == {"calls": []}
+    assert not manager._tasks and not manager._cleanup
+
+
+async def test_unconfirmed_cleanup_debt_cannot_grow_with_new_admissions(hass, monkeypatch):
+    record = _record()
+    manager, execute = _manager(hass, monkeypatch, record)
+    monkeypatch.setattr(delayed_tools, "MAX_DELAYED_CALLS", 1)
+    hass.auth.async_get_user.return_value = None
+    manager._store.fail = "after"
+    assert await manager._async_execute_due(record.call_id)
+    assert not manager._records and record.call_id in manager._cleanup
+
+    with pytest.raises(HomeAssistantError, match="cleanup could not be confirmed"):
+        await manager.async_schedule(
+            _entity(hass), "test", {}, None, execution_delay={"seconds": 1}
+        )
+    assert manager._store.payload == {"calls": []}
+
+    manager._store.fail = None
+    new = await manager.async_schedule(
+        _entity(hass), "test", {}, None, execution_delay={"seconds": 1}
+    )
+    assert not manager._cleanup
+    assert manager._store.payload == {"calls": [new.as_dict()]}
     execute.assert_not_awaited()
 
 
