@@ -317,15 +317,14 @@ def test_model_lifecycle_override_lookup_handles_unloaded_and_routed_rules(
     subentry = SimpleNamespace(subentry_id="agent")
     hass = SimpleNamespace(data={})
 
-    assert model_lifecycle._override_model_is_still_configured(
-        hass, entry, subentry, "gpt-old"
-    )
+    assert model_lifecycle._configured_rule_routes(hass, entry, subentry) is None
 
     manager = SimpleNamespace(
         _initialized=True,
         snapshot=lambda: {
             "rules": [
                 {
+                    "id": "route",
                     "enabled": True,
                     "action_type": "model_routing",
                     "action": {
@@ -337,9 +336,7 @@ def test_model_lifecycle_override_lookup_handles_unloaded_and_routed_rules(
         },
     )
     hass.data[request_rules._MANAGERS] = {("entry", "agent"): manager}
-    assert model_lifecycle._override_model_is_still_configured(
-        hass, entry, subentry, "gpt-old"
-    )
+    assert model_lifecycle._configured_rule_routes(hass, entry, subentry) == {"route": "gpt-old"}
 
     manager.snapshot = lambda: {
         "rules": [
@@ -350,9 +347,7 @@ def test_model_lifecycle_override_lookup_handles_unloaded_and_routed_rules(
             }
         ]
     }
-    assert not model_lifecycle._override_model_is_still_configured(
-        hass, entry, subentry, "gpt-old"
-    )
+    assert model_lifecycle._configured_rule_routes(hass, entry, subentry) == {}
 
 
 def test_entity_request_model_prefers_current_run_override() -> None:
@@ -429,6 +424,7 @@ def test_entity_retirement_wrappers_use_active_request_model(monkeypatch) -> Non
 def test_sync_all_model_lifecycles_visits_every_entry(monkeypatch) -> None:
     entries = [SimpleNamespace(entry_id="one"), SimpleNamespace(entry_id="two")]
     hass = SimpleNamespace(
+        data={},
         config_entries=SimpleNamespace(async_entries=lambda _domain: entries)
     )
     sync = Mock()

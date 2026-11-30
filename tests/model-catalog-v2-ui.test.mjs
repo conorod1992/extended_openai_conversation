@@ -8,6 +8,20 @@ import {
 import {modelFieldPresentation, resetReasoningEffort, webSearchControlState} from "../custom_components/extended_openai_conversation_responses/frontend/agent-config-model-presentation.js";
 
 {
+  const metadata = {
+    api: {responses: true, chat_completions: true},
+    evaluations: {responses: {low: {reasoning: true, function: true, web_search: true}}},
+    auto_paths: {"low:1:1": "responses"},
+    function_calling: {responses: true, chat_completions: true},
+  };
+  assert.equal(apiPathSelectable(metadata, "responses", true, "low", true), true);
+  assert.equal(apiPathSelectable(metadata, "chat_completions", true, "low"), false);
+  assert.equal(apiPathSelectable(metadata, "responses", false, "removed-effort"), false);
+  assert.equal(apiPathSelectable(metadata, "auto", true, "low", true), true);
+  assert.equal(apiPathSelectable(metadata, "auto", false, "removed-effort"), false);
+}
+
+{
   const panel = {_result:{model_capabilities:{service_tier_options:[]}}};
   assert.deepEqual(modelFieldPresentation(panel,"service_tier","default").options.map(({value})=>value),["default"]);
   const stale = modelFieldPresentation(panel,"service_tier","priority");

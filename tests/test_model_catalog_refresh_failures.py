@@ -449,10 +449,11 @@ async def test_failed_check_never_replaces_current_data(
         ),
     )
     result = await check_manager.async_check(force=True)
-    assert (
-        result["last_error"]
-        == "Model data check failed; the current catalogue was kept."
-    )
+    if failure == "storage":
+        assert result["storage_error_code"] == "eoai_mutation_rejected"
+        assert "Check Home Assistant storage and retry" in result["last_error"]
+    else:
+        assert result["last_error"] == "Model data check failed; the current catalogue was kept."
     assert check_manager.etag == previous_etag
     assert check_manager.catalog == previous
     assert check_manager.available_catalog is None
@@ -484,6 +485,56 @@ async def test_migrated_load_survives_rewrite_failure(hass, monkeypatch) -> None
     assert data.model_metadata(candidate["models"][0]["id"])["display_name"] == (
         "Downloaded catalogue"
     )
+
+
+async def test_load_rejects_same_version_conflict_and_keeps_independent_update(hass):
+    manager = _stored_manager(hass)
+    conflicting = deepcopy(data.BUNDLED_CATALOG)
+    conflicting["models"][0]["display_name"] = "Conflicting same version"
+    pending = _downloaded_candidate()
+    manager.store = MemoryStore({
+        "catalog": conflicting,
+        "available_catalog": pending,
+        "etag": '"checked"',
+        "last_checked": 12,
+    })
+
+    await manager.async_load()
+
+    assert manager.status()["source"] == "bundled"
+    assert manager.available_catalog == pending
+    assert manager.last_checked == 0
+    assert manager.etag is None
+    assert "using bundled data" in manager.last_error
+    assert manager.store.saved["catalog"] == conflicting
+
+
+async def test_load_rejects_same_version_staging_conflict_but_keeps_active(hass):
+    manager = _stored_manager(hass)
+    active = _downloaded_candidate()
+    conflicting = deepcopy(active)
+    conflicting["models"][0]["display_name"] = "Conflicting staged version"
+    manager.store = MemoryStore({
+        "catalog": active,
+        "available_catalog": conflicting,
+        "etag": '"checked"',
+        "last_checked": 12,
+    })
+
+    await manager.async_load()
+
+    assert manager.catalog == active
+    assert manager.available_catalog is None
+    assert manager.etag is None
+    assert "Stored model update could not be loaded" in manager.last_error
+
+
+async def test_v1_replacement_at_bundled_version_remains_a_valid_migration(hass):
+    manager = _stored_manager(hass)
+    manager.store = MemoryStore({"catalog": {"schema_version": 1, "catalog_version": 1}})
+    await manager.async_load()
+    assert manager.catalog == manager.store.saved["catalog"] == data.BUNDLED_CATALOG
+    assert manager.last_error is None
 
 
 async def test_unsolicited_not_modified_is_rejected(hass, monkeypatch) -> None:
@@ -684,8 +735,8 @@ async def test_reset_persistence_failure_keeps_published_catalog_and_can_retry(
     failed = await manager.async_reset()
 
     assert failed["source"] == "downloaded"
-    assert "reset failed" in failed["last_error"]
     assert failed["storage_error_code"] == "eoai_mutation_rejected"
+    assert "Check Home Assistant storage and retry" in failed["last_error"]
     assert manager.catalog == downloaded
     assert manager.etag == '"v2"'
     assert manager.store.saved["catalog"] == downloaded

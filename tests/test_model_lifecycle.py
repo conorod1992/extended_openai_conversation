@@ -14,6 +14,74 @@ from custom_components.extended_openai_conversation_responses.provider_errors im
 )
 
 
+def test_catalogue_reconciles_legacy_and_enabled_rule_warnings(monkeypatch, caplog):
+    from copy import deepcopy
+
+    from custom_components.extended_openai_conversation_responses import model_catalog, request_rules
+
+    hass = _hass()
+    assistant = SimpleNamespace(subentry_id="agent", subentry_type="conversation", title="Kitchen", data={})
+    entry = SimpleNamespace(entry_id="entry", subentries={"agent": assistant}, data={})
+    registry = SimpleNamespace(async_get_issue=lambda *_: None)
+    monkeypatch.setattr(model_lifecycle.ir, "async_get", lambda _: registry)
+    rules = [
+        {"id": "enabled-rule", "action_type": "model_routing", "action": {"model": "gpt-4.1"}},
+        {"id": "disabled-rule", "enabled": False, "action_type": "model_routing", "action": {"model": "gpt-4.1-mini"}},
+        {"id": "reset-rule", "action_type": "model_routing", "action": {"model": "gpt-4o", "reset": True}},
+    ]
+    hass.data[request_rules._MANAGERS] = {
+        ("entry", "agent"): SimpleNamespace(routing_available=True, _committed_state={"rules": rules}),
+    }
+    model_catalog.activate_catalog(None)
+    try:
+        model_lifecycle.sync_entry_model_lifecycle(hass, entry)
+        model_lifecycle.sync_entry_model_lifecycle(hass, entry)
+        assert caplog.text.count("uses deprecated model gpt-5-mini") == 1
+        assert caplog.text.count("Request Rule enabled-rule") == 1
+        assert "disabled-rule" not in caplog.text
+        assert "reset-rule" not in caplog.text
+
+        candidate = deepcopy(model_catalog.BUNDLED_CATALOG)
+        row = next(item for item in candidate["models"] if item["id"] == "gpt-4.1")
+        row["status"] = "current"
+        row.pop("deprecated_at")
+        row.pop("shutdown_at")
+        model_catalog.activate_catalog(candidate)
+        model_lifecycle.sync_entry_model_lifecycle(hass, entry)
+        model_catalog.activate_catalog(None)
+        model_lifecycle.sync_entry_model_lifecycle(hass, entry)
+        assert caplog.text.count("Request Rule enabled-rule") == 2
+        assert assistant.data == {}
+    finally:
+        model_catalog.activate_catalog(None)
+
+
+def test_catalogue_lifecycle_isolates_providers_and_warns_on_fresh_default(hass, monkeypatch, caplog):
+    from copy import deepcopy
+
+    from custom_components.extended_openai_conversation_responses import model_catalog
+    from custom_components.extended_openai_conversation_responses.helpers import DEFAULT_OPENAI_SETUP_MODEL
+
+    candidate = deepcopy(model_catalog.BUNDLED_CATALOG)
+    row = next(item for item in candidate["models"] if item["id"] == DEFAULT_OPENAI_SETUP_MODEL)
+    row["status"] = "deprecated"
+    broken, healthy = object(), object()
+    sync = Mock(side_effect=[ValueError("broken entry"), None, None, None])
+    hass.config_entries.async_entries.return_value = [broken, healthy]
+    monkeypatch.setattr(model_lifecycle, "sync_entry_model_lifecycle", sync)
+    model_catalog.activate_catalog(candidate)
+    try:
+        model_lifecycle.sync_all_model_lifecycles(hass)
+        model_lifecycle.sync_all_model_lifecycles(hass)
+        assert [call.args for call in sync.call_args_list] == [(hass, broken), (hass, healthy)] * 2
+        assert caplog.text.count("New direct OpenAI assistants default to deprecated model") == 1
+        assert "Unable to refresh model lifecycle for a provider entry" in caplog.text
+    finally:
+        model_catalog.activate_catalog(None)
+    model_lifecycle.sync_fresh_model_default(hass)
+    assert model_lifecycle._DATA_FRESH_DEFAULT not in hass.data
+
+
 def _hass():
     return SimpleNamespace(data={})
 

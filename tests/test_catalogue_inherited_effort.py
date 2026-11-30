@@ -202,7 +202,9 @@ async def test_apply_checks_inherited_effort_without_overriding_explicit_route_e
     data.validate_catalog(candidate)
     original = deepcopy(options), deepcopy(rule)
     before = data.catalog_generation()
+    assert await manager._candidate_preserves_saved_requests(candidate) is explicit
     result = await manager.async_apply_update()
-    assert result["source"] == ("downloaded" if explicit else "bundled")
-    assert (data.catalog_generation() != before) == explicit
+    assert result["source"] == "bundled"
+    assert data.catalog_generation() == before
+    assert manager.available_catalog is candidate
     assert (options, rule) == original

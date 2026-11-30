@@ -43,7 +43,7 @@ def isolate_catalogue():
     ("medium", "responses", True),
     ("low", "chat_completions", True),
 ])
-async def test_catalogue_apply_preserves_usable_fixed_reasoning(
+async def test_catalogue_checks_fixed_reasoning_and_blocks_api_narrowing(
     hass, monkeypatch, effort, api_mode, allowed
 ):
     raw = deepcopy(dict(data.BUNDLED_CATALOG))
@@ -72,10 +72,12 @@ async def test_catalogue_apply_preserves_usable_fixed_reasoning(
         },
     })
     monkeypatch.setattr(runtime, "async_get_request_rules", AsyncMock(return_value=rules))
+    assert await manager._candidate_preserves_saved_requests(candidate) is allowed
     status = await manager.async_apply_update()
-    assert (status["last_error"] is None) is allowed
-    assert manager.store.save_calls == int(allowed)
-    assert manager.catalog == (candidate if allowed else None)
+    assert status["last_error"]
+    assert manager.store.save_calls == 0
+    assert manager.catalog is None
+    assert manager.available_catalog is candidate
 
 
 @pytest.mark.parametrize("route", ["apply", "reset"])

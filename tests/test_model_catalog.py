@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import inspect
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -145,6 +146,35 @@ def test_tool_and_api_reasoning_conditions_must_be_supported(mutate):
 def test_catalog_parser_rejects_ambiguous_or_oversized_documents(raw):
     with pytest.raises(ValueError):
         data.parse_catalog(raw)
+
+
+@pytest.mark.parametrize("value", ["\ud800", "\udfff"])
+def test_catalog_rejects_invalid_unicode_before_wire_or_cache_publication(value):
+    candidate = _catalog()
+    candidate["models"][0]["display_name"] = value
+    with pytest.raises(ValueError, match="malformed Unicode"):
+        data.parse_catalog(json.dumps(candidate).encode())
+    with pytest.raises(ValueError, match="malformed Unicode"):
+        data.validate_or_migrate_catalog(candidate)
+
+
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity", "1e400"])
+def test_catalog_rejects_nonfinite_numbers_even_in_a_future_envelope(token):
+    candidate = _catalog()
+    candidate["schema_version"] = 999
+    candidate["extra_future_field"] = float(token)
+    with pytest.raises(ValueError, match="Non-finite"):
+        data.validate_or_migrate_catalog(candidate)
+    candidate["extra_future_field"] = "replace with numeric token"
+    wire = json.dumps(candidate).replace('"replace with numeric token"', token)
+    with pytest.raises(ValueError, match="Non-finite"):
+        data.parse_catalog(wire.encode())
+
+
+def test_catalog_accepts_a_valid_unicode_pair():
+    candidate = _catalog()
+    candidate["models"][0]["display_name"] = "Assistant 🌙"
+    assert data.parse_catalog(json.dumps(candidate).encode()) == candidate
 
 
 def test_compatible_envelope_and_snapshot_inherit_from_bundled_model():

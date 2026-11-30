@@ -6,6 +6,7 @@ import codecs
 from collections.abc import Iterator, Mapping, Set
 from itertools import chain
 import json
+import math
 import re
 import sys
 from typing import Any
@@ -224,7 +225,7 @@ def bounded_legacy_json_text(value: bytes, max_text_bytes: int) -> str:
     return "".join(fragments)
 
 
-def check_decoded_structure(value: Any) -> None:
+def check_decoded_structure(value: Any, *, reject_nonfinite: bool = False) -> None:
     """Bound an already decoded document before validation or deep copies."""
     budget = JSONInputBudget()
     stack: list[tuple[int, Iterator[Any]]] = [(0, iter((value,)))]
@@ -255,6 +256,12 @@ def check_decoded_structure(value: Any) -> None:
                     )
                 budget.charge(max(_STRING_COST, size))
             else:
+                if (
+                    reject_nonfinite
+                    and isinstance(item, float)
+                    and not math.isfinite(item)
+                ):
+                    raise ValueError("Non-finite number in JSON")
                 if isinstance(item, int) and item.bit_length() > _MAX_ATOM_BYTES * 4:
                     raise BackupInputLimit(
                         "The backup contains an oversized JSON token"

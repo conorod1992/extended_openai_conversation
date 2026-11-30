@@ -11,13 +11,15 @@ from typing import Any
 from homeassistant.helpers import issue_registry as ir
 
 from .const import CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL, DOMAIN
-from .helpers import is_native_openai_connection
+from .helpers import DEFAULT_OPENAI_SETUP_MODEL, is_native_openai_connection
 from .model_catalog import model_metadata
+from .operational_errors import log_handled_failure
 from .provider_errors import log_provider_failure, provider_error_metadata
 
 _LOGGER = logging.getLogger(__name__)
 _DATA_FAILURES = f"{DOMAIN}.model_lifecycle_failures"
 _DATA_LOGGED = f"{DOMAIN}.model_lifecycle_logged"
+_DATA_FRESH_DEFAULT = f"{DOMAIN}.model_lifecycle_fresh_default"
 
 
 def _parse_date(value: object | None) -> date | None:
@@ -272,55 +274,96 @@ def log_deprecation_once(
     subentry_id: str,
     title: str,
     lifecycle: dict[str, Any],
+    rule_id: str | None = None,
 ) -> None:
-    """Log one warning per HA runtime for each configured deprecation state."""
+    """Log once when a configured route enters a deprecation state."""
+    logged = hass.data.setdefault(_DATA_LOGGED, {}).setdefault(entry_id, {})
+    route = (subentry_id, rule_id)
     if lifecycle.get("status") != "deprecated":
+        logged.pop(route, None)
         return
-    token = (
-        entry_id,
-        subentry_id,
+    state = (
         lifecycle.get("model"),
         lifecycle.get("shutdown_at"),
+        lifecycle.get("shutdown_reached", False),
     )
-    logged = hass.data.setdefault(_DATA_LOGGED, set())
-    if token in logged:
+    if logged.get(route) == state:
         return
-    logged.add(token)
+    logged[route] = state
     shutdown = lifecycle.get("shutdown_at")
     suffix = f"; scheduled API shutdown {shutdown}" if shutdown else ""
+    replacement = "Select a replacement before shutdown."
+    if lifecycle.get("shutdown_reached"):
+        suffix = f"; the announced API shutdown date was {shutdown}"
+        replacement = "Select a current model in Model & responses."
+    if rule_id is not None:
+        _LOGGER.warning(
+            'Request Rule %s for assistant "%s" routes to deprecated model %s%s. Update or disable the model override in Request Rules.',
+            rule_id,
+            title or subentry_id,
+            lifecycle.get("model"),
+            suffix,
+        )
+        return
     _LOGGER.warning(
-        'Assistant "%s" uses deprecated model %s%s. Select a replacement before shutdown.',
+        'Assistant "%s" uses deprecated model %s%s. %s',
         title or subentry_id,
         lifecycle.get("model"),
         suffix,
+        replacement,
     )
 
 
-def _override_model_is_still_configured(
-    hass: Any, entry: Any, subentry: Any, model: str
-) -> bool:
-    """Keep rule-selected retirement failures only while a route can select them."""
+def _configured_rule_routes(
+    hass: Any, entry: Any, subentry: Any
+) -> dict[str, str] | None:
+    """Use committed routing data without opening a Request Rules store."""
     from .request_rules import _MANAGERS, request_rule_repair
 
     manager = hass.data.get(_MANAGERS, {}).get((entry.entry_id, subentry.subentry_id))
     if manager is None or not getattr(
         manager, "routing_available", getattr(manager, "_initialized", False)
     ):
-        return True  # Reconcile after rules have been loaded, never guess from absence.
+        return None  # Preserve existing evidence until rules can be inspected.
     committed = getattr(manager, "_committed_state", None) or manager.snapshot()
-    return any(
-        rule.get("enabled", True)
-        and rule.get("action_type") == "model_routing"
-        and not rule["action"].get("reset")
-        and not request_rule_repair(rule)
-        and rule["action"].get("model") == model
+    return {
+        rule.get("id", model): model
         for rule in committed["rules"]
+        if rule.get("enabled", True)
+        and rule.get("action_type") == "model_routing"
+        and not request_rule_repair(rule)
+        and not (action := rule["action"]).get("reset")
+        and isinstance(model := action.get("model"), str)
+        and model
+    }
+
+
+def sync_fresh_model_default(hass: Any) -> None:
+    """Warn when the integration's direct OpenAI creation default is deprecated."""
+    lifecycle = lifecycle_snapshot(DEFAULT_OPENAI_SETUP_MODEL)
+    if lifecycle["status"] != "deprecated":
+        hass.data.pop(_DATA_FRESH_DEFAULT, None)
+        return
+    state = (
+        lifecycle["model"],
+        lifecycle["shutdown_at"],
+        lifecycle["shutdown_reached"],
+    )
+    if hass.data.get(_DATA_FRESH_DEFAULT) == state:
+        return
+    hass.data[_DATA_FRESH_DEFAULT] = state
+    _LOGGER.warning(
+        "New direct OpenAI assistants default to deprecated model %s%s. Select a current model when creating an assistant.",
+        state[0],
+        f" (announced API shutdown {state[1]})" if state[1] else "",
     )
 
 
 def sync_entry_model_lifecycle(hass: Any, entry: Any) -> None:
     """Refresh one entry's deprecation logging and stale retirement Repairs."""
     active_subentries: set[str] = set()
+    active_routes: set[tuple[str, str | None]] = set()
+    unresolved_rules: set[str] = set()
     entry_data = getattr(entry, "data", {})
     client = getattr(entry, "runtime_data", None)
     native_openai = is_native_openai_connection(entry_data, client=client)
@@ -337,6 +380,7 @@ def sync_entry_model_lifecycle(hass: Any, entry: Any) -> None:
                 ir.async_delete_issue(hass, DOMAIN, issue_id)
             continue
         lifecycle = configured_lifecycle(subentry, entry_data=entry_data, client=client)
+        active_routes.add((subentry.subentry_id, None))
         log_deprecation_once(
             hass,
             entry_id=entry.entry_id,
@@ -344,6 +388,21 @@ def sync_entry_model_lifecycle(hass: Any, entry: Any) -> None:
             title=subentry.title,
             lifecycle=lifecycle,
         )
+        routes: dict[str, str] | None = {}
+        if subentry.subentry_type == "conversation":
+            routes = _configured_rule_routes(hass, entry, subentry)
+            if routes is None:
+                unresolved_rules.add(subentry.subentry_id)
+        for rule_id, model in (routes or {}).items():
+            active_routes.add((subentry.subentry_id, rule_id))
+            log_deprecation_once(
+                hass,
+                entry_id=entry.entry_id,
+                subentry_id=subentry.subentry_id,
+                title=subentry.title,
+                lifecycle=lifecycle_snapshot(model),
+                rule_id=rule_id,
+            )
         key = _failure_key(entry.entry_id, subentry.subentry_id)
         failures = hass.data.setdefault(_DATA_FAILURES, {})
         failure = failures.get(key)
@@ -357,22 +416,22 @@ def sync_entry_model_lifecycle(hass: Any, entry: Any) -> None:
                 failures[key] = failure
         records = _failure_records(failure)
         remaining = {}
+        selected = set(routes.values()) if routes is not None else None
         for model, record in records.items():
             retired = lifecycle_snapshot(model)
             if (
                 retired["status"] == "deprecated"
                 and retired["shutdown_reached"]
                 and (
-                    model == lifecycle["model"]
-                    or (
-                        subentry.subentry_type == "conversation"
-                        and _override_model_is_still_configured(
-                            hass, entry, subentry, model
-                        )
-                    )
+                    model == lifecycle["model"] or selected is None or model in selected
                 )
             ):
-                remaining[model] = record
+                shutdown = retired.get("shutdown_at")
+                remaining[model] = (
+                    {**record, "shutdown_at": shutdown}
+                    if shutdown and record.get("shutdown_at")
+                    else record
+                )
         if records and not remaining:
             clear_retirement_failure(
                 hass, entry_id=entry.entry_id, subentry_id=subentry.subentry_id
@@ -398,12 +457,25 @@ def sync_entry_model_lifecycle(hass: Any, entry: Any) -> None:
             clear_retirement_failure(
                 hass, entry_id=stored_entry_id, subentry_id=stored_subentry_id
             )
+    warnings = hass.data.get(_DATA_LOGGED, {})
+    if (logged := warnings.get(entry.entry_id)) is not None:
+        for route in logged.keys() - active_routes:
+            if route[1] is None or route[0] not in unresolved_rules:
+                del logged[route]
+        if not logged:
+            warnings.pop(entry.entry_id, None)
 
 
 def sync_all_model_lifecycles(hass: Any) -> None:
     """Refresh lifecycle state after catalogue activation."""
+    sync_fresh_model_default(hass)
     for entry in hass.config_entries.async_entries(DOMAIN):
-        sync_entry_model_lifecycle(hass, entry)
+        try:
+            sync_entry_model_lifecycle(hass, entry)
+        except Exception as err:
+            log_handled_failure(
+                _LOGGER, "Unable to refresh model lifecycle for a provider entry", err
+            )
 
 
 def _entity_request_model(entity: Any) -> str:

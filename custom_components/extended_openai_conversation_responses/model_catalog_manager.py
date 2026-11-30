@@ -12,7 +12,7 @@ import math
 from pathlib import Path
 import time
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import ClientError
 import voluptuous as vol
@@ -55,7 +55,7 @@ from .model_catalog import (
     validate_catalog_transition,
     validate_or_migrate_catalog,
 )
-from .model_lifecycle import sync_all_model_lifecycles
+from .model_lifecycle import sync_all_model_lifecycles, sync_fresh_model_default
 from .model_routing import routed_model_override
 from .mutation_outcomes import (
     mark_mutation_failure,
@@ -72,7 +72,11 @@ from .request_rules import (
     request_rule_repair,
 )
 from .restore_disk import write_verified_store
+from .strict_json import check_document_unicode
 from .strict_store import PropagatingWriteStore
+
+if TYPE_CHECKING:
+    from .request import ProviderRequestSnapshot
 
 CATALOG_URL = (
     "https://raw.githubusercontent.com/conorod1992/extended_openai_conversation/"
@@ -102,6 +106,7 @@ _PENDING_MESSAGE = "Model data write outcome is uncertain. Restore access to Hom
 _COMMITTED_MESSAGE = (
     "Model data was saved but could not be activated. Retry to finish publication."
 )
+_STORAGE_MESSAGE = "Unable to save model data. Check Home Assistant storage and retry."
 WS_CATALOG = f"{DOMAIN}/model_catalog"
 _LOGGER = logging.getLogger(__name__)
 
@@ -166,6 +171,21 @@ class _TransientCatalogUpdateError(_CatalogHTTPError):
     """Remote catalogue refresh failed for an ordinary transient reason."""
 
 
+def _preserve_recognized_request(
+    previous: ProviderRequestSnapshot, updated: ProviderRequestSnapshot
+) -> None:
+    """Preserve the wire route of an already working, newly catalogued model."""
+    output_fields = {"max_output_tokens", "max_tokens", "max_completion_tokens"}
+    if (
+        previous.api_mode != updated.api_mode
+        or previous.api_kwargs.keys() & output_fields
+        != updated.api_kwargs.keys() & output_fields
+    ):
+        raise ValueError(
+            "New model recognition changes a previously usable API or output-token parameter"
+        )
+
+
 def _stored_refresh_metadata(
     saved: Mapping[str, Any],
 ) -> tuple[str | None, float, dict[str, Any] | None]:
@@ -188,6 +208,7 @@ def _stored_refresh_metadata(
         not isinstance(etag, str) or len(etag) > 256 or "\n" in etag or "\r" in etag
     ):
         raise ValueError("Invalid catalogue ETag")
+    check_document_unicode((etag, incompatible))
     # A wall-clock rollback marks the cache unchecked without losing catalogue data.
     return etag, checked if checked <= time.time() else 0.0, incompatible
 
@@ -235,15 +256,21 @@ class ModelCatalogManager:
             if saved:
                 await self._async_load_saved(saved)
         activate_catalog(self.catalog)
+        sync_fresh_model_default(self.hass)
 
     async def _async_load_saved(self, saved: Mapping[str, Any]) -> None:
         migrated = stale = invalid_active = invalid_pending = False
         if (raw := saved.get("catalog")) is not None:
             try:
                 candidate, migrated = validate_or_migrate_catalog(raw)
-                stale = (
-                    candidate["catalog_version"] < BUNDLED_CATALOG["catalog_version"]
-                )
+                version = candidate["catalog_version"]
+                bundled_version = BUNDLED_CATALOG["catalog_version"]
+                stale = version < bundled_version
+                # v1 legitimately migrates to an exact copy of the bundled data.
+                if version == bundled_version and candidate != BUNDLED_CATALOG:
+                    raise ValueError(
+                        "Stored and bundled catalogue contents conflict at the same version"
+                    )
                 if not stale:
                     validate_catalog_transition(None, candidate)
                     self.catalog = candidate
@@ -256,10 +283,15 @@ class ModelCatalogManager:
         if (raw := saved.get("available_catalog")) is not None:
             try:
                 available = validate_catalog(raw)
+                active = self.catalog or BUNDLED_CATALOG
                 if (
-                    available["catalog_version"]
-                    > (self.catalog or BUNDLED_CATALOG)["catalog_version"]
+                    available["catalog_version"] == active["catalog_version"]
+                    and available != active
                 ):
+                    raise ValueError(
+                        "Staged and active catalogue contents conflict at the same version"
+                    )
+                if available["catalog_version"] > active["catalog_version"]:
                     validate_catalog_transition(self.catalog, available)
                     self.available_catalog = available
             except _INVALID_CACHE as err:
@@ -292,7 +324,12 @@ class ModelCatalogManager:
             and (affected[1] is None or isinstance(affected[1], str))
             and all(len(item or "") <= 128 for item in affected)
         ):
-            self._last_check_route = (affected[0], affected[1])
+            try:
+                check_document_unicode(affected)
+            except ValueError:
+                pass
+            else:
+                self._last_check_route = (affected[0], affected[1])
         if invalid_active or invalid_pending:
             self.last_checked = 0.0
         if (
@@ -334,7 +371,7 @@ class ModelCatalogManager:
             "last_error": self.last_error,
             "check_outcome": self.check_outcome,
             "last_check_error": self._check_failure_message(),
-            "incompatible_catalog": self.incompatible_catalog,
+            "incompatible_catalog": deepcopy(self.incompatible_catalog),
             **(
                 {"storage_error_code": self._storage_error_code}
                 if self._storage_error_code
@@ -540,8 +577,11 @@ class ModelCatalogManager:
             level=logging.DEBUG if transient else logging.WARNING,
         )
         if stage == "persistence":
-            if self._pending_payload is not None:
-                self.last_error = _PENDING_MESSAGE
+            self.last_error = (
+                _PENDING_MESSAGE
+                if self._pending_payload is not None
+                else _CHECK_MESSAGES[stage]
+            )
             return
         try:
             await self._save(
@@ -557,6 +597,8 @@ class ModelCatalogManager:
             )
             if self._pending_payload is not None:
                 self.last_error = _PENDING_MESSAGE
+            elif self._storage_error_code:
+                self.last_error = _STORAGE_MESSAGE
 
     def _capture_saved_connections(self) -> _SavedInventory:
         connections = []
@@ -678,24 +720,45 @@ class ModelCatalogManager:
         connection: _SavedConnection,
         metadata: Mapping[str, Any],
     ) -> None:
-        from .request import capability_model_identity, validate_runtime_readiness
+        from .request import (
+            build_provider_request_snapshot,
+            capability_model_identity,
+            conversation_tools_required,
+            validate_runtime_readiness,
+        )
 
         current = catalog_model_metadata(
             self.catalog,
             capability_model_identity(options, connection.entry_data),
             provider=connection.provider,
         )
-        validate_runtime_readiness(
+        newly_recognized = (
+            current["status"] == "unknown" and metadata["status"] != "unknown"
+        )
+        updated = validate_runtime_readiness(
             options,
             connection.entry_data,
             model_capabilities=metadata,
             client=connection.client,
             previous_model_capabilities=current,
         )
+        if newly_recognized:
+            try:
+                previous = build_provider_request_snapshot(
+                    options,
+                    connection.entry_data,
+                    tools_required=conversation_tools_required(options),
+                    model_capabilities=current,
+                    client=connection.client,
+                )
+            except HomeAssistantError:
+                pass  # Newly recognized metadata can repair an unsupported route.
+            else:
+                _preserve_recognized_request(previous, updated)
         if options.get(CONF_API_MODE, DEFAULT_API_MODE) != API_MODE_AUTO:
             return
         try:
-            validate_runtime_readiness(
+            previous_pdf = validate_runtime_readiness(
                 options,
                 connection.entry_data,
                 model_capabilities=current,
@@ -704,7 +767,7 @@ class ModelCatalogManager:
             )
         except HomeAssistantError:
             return  # There was no usable PDF-forced route to preserve.
-        validate_runtime_readiness(
+        updated_pdf = validate_runtime_readiness(
             options,
             connection.entry_data,
             model_capabilities=metadata,
@@ -712,6 +775,8 @@ class ModelCatalogManager:
             previous_model_capabilities=current,
             responses_required=True,
         )
+        if newly_recognized:
+            _preserve_recognized_request(previous_pdf, updated_pdf)
 
     def _candidate_preserves_saved_defaults(
         self, candidate: dict[str, Any], inventory: _SavedInventory
@@ -752,6 +817,9 @@ class ModelCatalogManager:
         active = catalog_model_metadata(
             self.catalog, model, provider=connection.provider
         )
+        newly_recognized = (
+            active["status"] == "unknown" and candidate["status"] != "unknown"
+        )
 
         def snapshot(metadata: Mapping[str, Any], tools: bool, pdf: bool):
             return build_provider_request_snapshot(
@@ -780,6 +848,8 @@ class ModelCatalogManager:
                 updated = (
                     snapshot(candidate, tools, pdf) if tools or pdf else text_request
                 )
+                if newly_recognized:
+                    _preserve_recognized_request(previous, updated)
                 if previous.structured_outputs and not updated.structured_outputs:
                     return False
                 if (
@@ -1190,6 +1260,8 @@ class ModelCatalogManager:
                     and failure.outcome == "committed"
                     else _PENDING_MESSAGE
                     if self._pending_payload is not None
+                    else _STORAGE_MESSAGE
+                    if self._storage_error_code
                     else "Model data update could not be applied; the current catalogue was kept."
                 )
                 log_handled_failure(_LOGGER, self.last_error + " operation=apply", err)
@@ -1381,6 +1453,8 @@ class ModelCatalogManager:
                     and failure.outcome == "committed"
                     else _PENDING_MESSAGE
                     if self._pending_payload is not None
+                    else _STORAGE_MESSAGE
+                    if self._storage_error_code
                     else "Model data reset failed; the current catalogue was kept."
                 )
                 log_handled_failure(_LOGGER, self.last_error + " operation=reset", err)

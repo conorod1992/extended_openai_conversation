@@ -11,6 +11,7 @@ from .const import API_MODE_AUTO, API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES
 from .model_catalog import (
     compatibility_capabilities,
     evaluate_tool_rule,
+    function_calling_allowed,
     model_metadata,
 )
 
@@ -98,12 +99,7 @@ def capability_allowed(
             return api == API_MODE_RESPONSES and bool(
                 capabilities.get("responses_web_search")
             )
-        legacy = capabilities["function_calling"][api]
-        return (
-            legacy
-            if type(legacy) is bool
-            else effort in legacy["allowed_reasoning_efforts"]
-        )
+        return function_calling_allowed(capabilities["function_calling"][api], effort)
     return evaluate_tool_rule(
         capabilities["tools"][tool][api],
         effort=effort,

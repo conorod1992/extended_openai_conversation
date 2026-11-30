@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import date
+from itertools import product
 import json
 from pathlib import Path
 import re
@@ -12,6 +13,7 @@ from typing import Any, cast
 from packaging.version import InvalidVersion, Version
 
 from .backup_input import check_decoded_structure
+from .strict_json import check_document_unicode, strict_json_loads
 
 EOAI_VERSION = Version(
     json.loads((Path(__file__).parent / "manifest.json").read_text("utf-8"))["version"]
@@ -49,6 +51,8 @@ _SUPPORT = {"always", "conditional", "never", "undocumented"}
 _SEND_POLICIES = {"omit", "omit_unless_configured"}
 _STATUSES = {"current", "deprecated", "unknown"}
 _APIS = {"responses", "chat_completions"}
+_O3_PRO_SNAPSHOT = "o3-pro-2025-06-10"
+_O3_PRO_IDS = ("o3-pro", _O3_PRO_SNAPSHOT)
 _METADATA_REQUIRED = {
     "status",
     "api",
@@ -110,7 +114,12 @@ def _validate_sampling(value: Any, efforts: list[str], label: str) -> None:
     _keys(value, {"support", "allowed_reasoning_efforts", "send_policy"})
     support = value["support"]
     allowed = value["allowed_reasoning_efforts"]
-    if support not in _SUPPORT or value["send_policy"] not in _SEND_POLICIES:
+    if (
+        not isinstance(support, str)
+        or support not in _SUPPORT
+        or not isinstance(value["send_policy"], str)
+        or value["send_policy"] not in _SEND_POLICIES
+    ):
         raise ValueError(f"Invalid {label} capability")
     if support == "conditional":
         if (
@@ -129,7 +138,11 @@ def _validate_sampling(value: Any, efforts: list[str], label: str) -> None:
 
 def _validate_tool_rule(rule: Any, efforts: list[str]) -> None:
     _keys(rule, {"support"}, {"requires", "excludes"})
-    if rule["support"] not in {"always", "conditional", "never"}:
+    if not isinstance(rule["support"], str) or rule["support"] not in {
+        "always",
+        "conditional",
+        "never",
+    }:
         raise ValueError("Invalid tool support")
     conditions = 0
     for operator in ("requires", "excludes"):
@@ -163,7 +176,7 @@ def _validate_metadata(value: dict[str, Any], *, model_entry: bool = False) -> N
     if model_entry:
         optional |= _MODEL_WRAPPER_KEYS
     _keys(value, _METADATA_REQUIRED, optional)
-    if value["status"] not in _STATUSES:
+    if not isinstance(value["status"], str) or value["status"] not in _STATUSES:
         raise ValueError("Invalid model lifecycle status")
 
     _bool_map(
@@ -172,13 +185,18 @@ def _validate_metadata(value: dict[str, Any], *, model_entry: bool = False) -> N
         "API capability",
     )
     auto_api = value.get("auto_api")
-    if auto_api is not None and (auto_api not in _APIS or not value["api"][auto_api]):
+    if auto_api is not None and (
+        not isinstance(auto_api, str)
+        or auto_api not in _APIS
+        or not value["api"][auto_api]
+    ):
         raise ValueError("Invalid Auto API preference")
 
     functions = value["function_calling"]
     _keys(functions, {"responses", "chat_completions", "preferred_api"})
     if (
-        functions["preferred_api"] not in _APIS
+        not isinstance(functions["preferred_api"], str)
+        or functions["preferred_api"] not in _APIS
         or not value["api"][functions["preferred_api"]]
     ):
         raise ValueError("Invalid preferred function-calling API")
@@ -190,8 +208,8 @@ def _validate_metadata(value: dict[str, Any], *, model_entry: bool = False) -> N
         raise ValueError("Invalid reasoning capability")
     if (
         len(efforts) > len(_EFFORTS)
-        or len(set(efforts)) != len(efforts)
         or any(not isinstance(item, str) or item not in _EFFORTS for item in efforts)
+        or len(set(efforts)) != len(efforts)
         or reasoning["supported"] != bool(efforts)
     ):
         raise ValueError("Invalid reasoning efforts")
@@ -266,6 +284,7 @@ def _validate_metadata(value: dict[str, Any], *, model_entry: bool = False) -> N
     chat_field = output_tokens["chat_completions"]
     if (
         output_tokens["responses"] != "max_output_tokens"
+        or not isinstance(chat_field, str)
         or chat_field not in {"max_tokens", "max_completion_tokens"}
         or output_tokens["legacy_max_tokens"]
         != ("chat_completions_only" if chat_field == "max_tokens" else "never_send")
@@ -274,7 +293,11 @@ def _validate_metadata(value: dict[str, Any], *, model_entry: bool = False) -> N
 
     profile = value["recommended_profile"]
     _keys(profile, {"api", "reasoning_effort", "temperature", "top_p"})
-    if profile["api"] not in _APIS or not value["api"][profile["api"]]:
+    if (
+        not isinstance(profile["api"], str)
+        or profile["api"] not in _APIS
+        or not value["api"][profile["api"]]
+    ):
         raise ValueError("Invalid recommended API")
     if (
         profile["reasoning_effort"] is not None
@@ -293,11 +316,11 @@ def _validate_metadata(value: dict[str, Any], *, model_entry: bool = False) -> N
     allowed_tiers = {"auto", "default", "flex", "fast", "priority", "ultrafast"}
     if (
         not isinstance(service_tiers, list)
-        or len(set(service_tiers)) != len(service_tiers)
         or any(
             not isinstance(item, str) or item not in allowed_tiers
             for item in service_tiers
         )
+        or len(set(service_tiers)) != len(service_tiers)
         or type(value["explicit_prompt_cache"]) is not bool
         or type(value["structured_outputs"]) is not bool
         or type(value["responses_web_search"]) is not bool
@@ -346,7 +369,8 @@ def _merge_snapshot(parent: dict[str, Any], snapshot: dict[str, Any]) -> dict[st
 
 def validate_catalog(value: Any) -> _PreparedCatalog:
     """Validate raw catalogue data and prepare exact snapshot capabilities."""
-    check_decoded_structure(value)
+    check_decoded_structure(value, reject_nonfinite=True)
+    check_document_unicode(value)
     if not isinstance(value, dict):
         raise ValueError("Invalid model catalogue envelope")
     schema = value.get("schema_version")
@@ -410,7 +434,10 @@ def validate_catalog(value: Any) -> _PreparedCatalog:
             or not 1 <= len(model["display_name"]) <= 128
         ):
             raise ValueError("Invalid display name")
-        if model["kind"] not in {"alias", "snapshot"}:
+        if not isinstance(model["kind"], str) or model["kind"] not in {
+            "alias",
+            "snapshot",
+        }:
             raise ValueError("Invalid model kind")
         if model["kind"] != "snapshot" or "alias_of" not in model:
             _keys(model, _MODEL_WRAPPER_KEYS | _METADATA_REQUIRED, _METADATA_OPTIONAL)
@@ -463,19 +490,14 @@ def validate_catalog(value: Any) -> _PreparedCatalog:
     return _PreparedCatalog(deepcopy(dict(value)), resolved)
 
 
-def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("Duplicate JSON key")
-        result[key] = value
-    return result
-
-
 def parse_catalog(raw: bytes) -> _PreparedCatalog:
     if len(raw) > MAX_CATALOG_BYTES:
         raise ValueError("Model catalogue too large")
-    return validate_catalog(json.loads(raw, object_pairs_hook=_unique_object))
+    try:
+        value = strict_json_loads(raw.decode("utf-8-sig"), reject_duplicate_keys=True)
+    except RecursionError as err:
+        raise ValueError("Model catalogue nesting exceeds the safety limit") from err
+    return validate_catalog(value)
 
 
 BUNDLED_CATALOG = parse_catalog(Path(__file__).with_suffix(".json").read_bytes())
@@ -582,16 +604,17 @@ def _legacy_tool_rule(value: Any) -> dict[str, Any]:
 
 
 def validate_or_migrate_catalog(value: Any) -> tuple[dict[str, Any], bool]:
-    if isinstance(value, dict) and value.get("schema_version") in (1, 2, 3, 4):
-        check_decoded_structure(value)
-    if isinstance(value, dict) and value.get("schema_version") == 1:
-        return migrate_catalog_v1(value), True
-    if isinstance(value, dict) and value.get("schema_version") == 2:
-        return migrate_catalog_v2(value), True
-    if isinstance(value, dict) and value.get("schema_version") == 3:
-        return migrate_catalog_v3(value), True
-    if isinstance(value, dict) and value.get("schema_version") == 4:
-        return migrate_catalog_v4(value), True
+    schema = value.get("schema_version") if isinstance(value, dict) else None
+    if type(schema) is int and 1 <= schema <= 4:
+        check_decoded_structure(value, reject_nonfinite=True)
+        check_document_unicode(value)
+        migrate = (
+            migrate_catalog_v1,
+            migrate_catalog_v2,
+            migrate_catalog_v3,
+            migrate_catalog_v4,
+        )
+        return migrate[schema - 1](value), True
     return validate_catalog(value), False
 
 
@@ -616,7 +639,7 @@ def _effective_catalog(catalog: dict[str, Any] | None) -> dict[str, Any]:
 def _model_metadata_from(catalog: dict[str, Any], model: str) -> dict[str, Any]:
     model_id = str(model or "").lower()
     item = next((item for item in catalog["models"] if item["id"] == model_id), None)
-    if item is None and model_id == "o3-pro-2025-06-10":
+    if item is None and model_id == _O3_PRO_SNAPSHOT:
         item = next(
             (item for item in catalog["models"] if item["id"] == "o3-pro"), None
         )
@@ -634,7 +657,7 @@ def _provider_model_metadata(
     # Adjustable effort and reasoning-token consumption are different contracts.
     # OpenAI documents o3-pro's token use without an adjustable-effort enum;
     # Azure explicitly documents the o-series low/medium/high parameter.
-    o3_pro = model_id in {"o3-pro", "o3-pro-2025-06-10"}
+    o3_pro = model_id in _O3_PRO_IDS
     result["uses_reasoning_tokens"] = bool(result["reasoning"]["supported"] or o3_pro)
     if provider == "azure" and o3_pro:
         efforts = ["low", "medium", "high"]
@@ -649,8 +672,35 @@ def _provider_model_metadata(
         }
         result["recommended_profile"] = {
             **result["recommended_profile"],
+            "api": "responses",
             "reasoning_effort": "low",
         }
+    # Keep the raw legacy fields readable by older consumers. All live and
+    # frontend projections follow the rules and this provider's effort domain.
+    for api in _APIS:
+        api_efforts = (None, *result["reasoning"]["by_api"][api]["efforts"])
+        allowed = [
+            effort
+            for effort in api_efforts
+            if result["api"][api]
+            and evaluate_tool_rule(result["tools"]["function"][api], effort=effort)
+        ]
+        if not allowed or len(allowed) == len(api_efforts):
+            result["function_calling"][api] = bool(allowed)
+        else:
+            result["function_calling"][api] = {
+                "support": "conditional",
+                "allowed_reasoning_efforts": allowed,
+            }
+    result["responses_web_search"] = bool(
+        result["api"]["responses"]
+        and any(
+            evaluate_tool_rule(
+                result["tools"]["web_search"]["responses"], effort=effort
+            )
+            for effort in (None, *result["reasoning"]["by_api"]["responses"]["efforts"])
+        )
+    )
     return result
 
 
@@ -747,66 +797,168 @@ def evaluate_tool_rule(
     )
 
 
-def _function_support_set(support: bool | dict[str, Any]) -> frozenset[str] | None:
-    if support is True:
-        return None  # All efforts.
-    if support is False:
-        return frozenset()
-    return frozenset(support["allowed_reasoning_efforts"])
-
-
 def validate_catalog_transition(
     current: dict[str, Any] | None, candidate: dict[str, Any]
 ) -> None:
     """Prevent downloaded metadata from silently narrowing durable capabilities."""
     before = _effective_catalog(current)
     after = _effective_catalog(candidate)
-    ids = {item["id"] for item in before["models"]} | {
-        item["id"] for item in after["models"]
-    }
-    for model_id in ids:
+    new_models = {item["id"]: item for item in after["models"]}
+    _validate_model_transition(
+        "custom model defaults", before["defaults"], after["defaults"]
+    )
+    for old in before["models"]:
+        model_id = old["id"]
+        new = new_models.get(model_id)
+        if new is None or (old["status"] != "unknown" and new["status"] == "unknown"):
+            raise ValueError(
+                f"Catalogue update cannot remove model recognition for {model_id}"
+            )
+        if old["status"] != "unknown" or new["status"] == "unknown":
+            _validate_model_transition(model_id, old, new)
+    # The exact historical o3-pro snapshot may be recognized through a fallback
+    # instead of a distributed record. Azure also projects a different domain.
+    old_snapshot = _model_metadata_from(before, _O3_PRO_SNAPSHOT)
+    new_snapshot = _model_metadata_from(after, _O3_PRO_SNAPSHOT)
+    if old_snapshot["status"] != "unknown":
+        if new_snapshot["status"] == "unknown":
+            raise ValueError(
+                f"Catalogue update cannot remove model recognition for {_O3_PRO_SNAPSHOT}"
+            )
+        _validate_model_transition(_O3_PRO_SNAPSHOT, old_snapshot, new_snapshot)
+    for model_id in _O3_PRO_IDS:
         old = _model_metadata_from(before, model_id)
         new = _model_metadata_from(after, model_id)
-        if old["status"] == "unknown":
-            # Newly documented models may legitimately be narrower than the
-            # conservative unknown defaults. The manager checks saved choices.
-            continue
-        if not set(old["reasoning"]["efforts"]).issubset(new["reasoning"]["efforts"]):
-            raise ValueError("Catalogue update cannot remove reasoning effort choices")
-        for api in _APIS:
-            if old["api"][api] and not new["api"][api]:
-                raise ValueError("Catalogue update cannot remove an API path")
-            old_allowed = _function_support_set(old["function_calling"][api])
-            new_allowed = _function_support_set(new["function_calling"][api])
-            if old_allowed != frozenset() and new_allowed == frozenset():
-                raise ValueError(
-                    "Catalogue update cannot remove function-calling support"
-                )
-            for tool in ("function", "web_search"):
-                if (
-                    old["tools"][tool][api]["support"] != "never"
-                    and new["tools"][tool][api]["support"] == "never"
-                ):
-                    raise ValueError("Catalogue update cannot remove tool support")
-        for capability in ("structured_outputs", "responses_web_search", "streaming"):
-            if old[capability] and not new[capability]:
-                raise ValueError(f"Catalogue update cannot remove {capability} support")
-        if old["limits"]["max_output_tokens"] > new["limits"]["max_output_tokens"]:
-            raise ValueError(
-                "Catalogue update cannot lower max output without migration"
+        if old != new and old["status"] != "unknown":
+            _validate_model_transition(
+                model_id,
+                _provider_model_metadata(old, model_id, "azure"),
+                _provider_model_metadata(new, model_id, "azure"),
             )
-        if not set(old["service_tiers"]).issubset(new["service_tiers"]):
-            raise ValueError("Catalogue update cannot remove service-tier choices")
-        for name in ("temperature", "top_p"):
-            old_rank, old_allowed = _sampling_rank(old[name])
-            new_rank, new_allowed = _sampling_rank(new[name])
-            if old_rank > new_rank or (
-                old[name]["support"] == new[name]["support"] == "conditional"
-                and not old_allowed.issubset(new_allowed)
+
+
+def _validate_model_transition(
+    model: str, old: dict[str, Any], new: dict[str, Any]
+) -> None:
+    """Preserve previously usable wire paths for an exact effective record."""
+    if old == new:
+        return
+    from .model_capabilities import (
+        ModelCapabilityError,
+        model_capability_snapshot,
+        select_api_path,
+    )
+
+    for api in ("responses", "chat_completions"):
+        if not old["api"][api]:
+            continue
+        if not new["api"][api]:
+            raise ValueError(
+                f"Catalogue update cannot remove an API path for {model}: {api}"
+            )
+        old_efforts = old["reasoning"]["by_api"][api]["efforts"]
+        if not set(old_efforts).issubset(new["reasoning"]["by_api"][api]["efforts"]):
+            raise ValueError(
+                f"Catalogue update cannot remove reasoning effort choices for {model}: {api}"
+            )
+        for effort, tool in product((None, *old_efforts), ("function", "web_search")):
+            if evaluate_tool_rule(
+                old["tools"][tool][api], effort=effort
+            ) and not evaluate_tool_rule(new["tools"][tool][api], effort=effort):
+                label = (
+                    "function-calling support"
+                    if tool == "function"
+                    else "tool support (Web Search)"
+                )
+                raise ValueError(
+                    f"Catalogue update cannot remove {label} for {model}: {api}, effort={effort}"
+                )
+        if old["output_tokens"][api] != new["output_tokens"][api]:
+            raise ValueError(
+                f"Catalogue update cannot change the output-token parameter for {model}: {api}"
+            )
+
+    def path_for(
+        metadata: dict[str, Any],
+        api: str,
+        effort: str | None,
+        functions: bool,
+        web_search: bool,
+    ) -> str | None:
+        with model_capability_snapshot(model, metadata):
+            try:
+                return select_api_path(model, api, functions, effort, web_search)
+            except ModelCapabilityError:
+                return None
+
+    # Explicit effort choices keep their Auto path. Individual checks above
+    # preserve combined support since both tool requirements must pass.
+    for effort, functions, web_search in product(
+        (None, *old["reasoning"]["efforts"]), (False, True), (False, True)
+    ):
+        path = path_for(old, "auto", effort, functions, web_search)
+        if (
+            path is not None
+            and path_for(new, "auto", effort, functions, web_search) != path
+        ):
+            raise ValueError(
+                f"Catalogue update cannot change a preferred API path for {model} at effort={effort}"
+            )
+
+    old_profile, new_profile = old["recommended_profile"], new["recommended_profile"]
+    if old_profile["api"] != new_profile["api"]:
+        raise ValueError(
+            f"Catalogue update cannot change the recommended API for {model}"
+        )
+    old_effort, new_effort = (
+        old_profile["reasoning_effort"],
+        new_profile["reasoning_effort"],
+    )
+    if old_effort != new_effort:
+        # Omitted settings follow the recommendation. It can evolve as long as
+        # every previously usable default request keeps its route and features.
+        for api, functions, web_search in product(
+            ("auto", *_APIS), (False, True), (False, True)
+        ):
+            path = path_for(old, api, old_effort, functions, web_search)
+            if (
+                path is not None
+                and path_for(new, api, new_effort, functions, web_search) != path
             ):
                 raise ValueError(
-                    f"Catalogue update cannot narrow {name} without migration"
+                    f"Catalogue update cannot change the recommended reasoning effort for {model} without preserving default request paths"
                 )
+    for capability in ("structured_outputs", "streaming", "explicit_prompt_cache"):
+        if old[capability] and not new[capability]:
+            raise ValueError(
+                f"Catalogue update cannot remove {capability} support for {model}"
+            )
+    if old["limits"]["max_output_tokens"] > new["limits"]["max_output_tokens"]:
+        raise ValueError(
+            f"Catalogue update cannot lower max output without migration for {model}"
+        )
+    if not set(old["service_tiers"]).issubset(new["service_tiers"]):
+        raise ValueError(
+            f"Catalogue update cannot remove service-tier choices for {model}"
+        )
+    for name in ("temperature", "top_p"):
+        old_rank, old_allowed = _sampling_rank(old[name])
+        new_rank, new_allowed = _sampling_rank(new[name])
+        if (
+            old_rank > new_rank
+            or (
+                old[name]["support"] == new[name]["support"] == "conditional"
+                and not old_allowed.issubset(new_allowed)
+            )
+            or (
+                old_effort in old_allowed
+                and new_effort not in new_allowed
+                and new_rank != 3
+            )
+        ):
+            raise ValueError(
+                f"Catalogue update cannot narrow {name} without migration for {model}"
+            )
 
 
 def activate_catalog(catalog: dict[str, Any] | None) -> None:
@@ -839,7 +991,7 @@ def model_metadata(model: str, *, provider: str | None = None) -> dict[str, Any]
     """Return exact-ID metadata; unknown IDs receive conservative capabilities."""
     model_id = str(model or "").lower()
     item = _active_by_id.get(model_id)
-    if item is None and model_id == "o3-pro-2025-06-10":
+    if item is None and model_id == _O3_PRO_SNAPSHOT:
         item = _active_by_id.get("o3-pro")
     if item is not None:
         result = deepcopy(item)
@@ -859,26 +1011,25 @@ def compatibility_capabilities(
     """Expose legacy projections without making them authoritative."""
     del effort
     metadata = metadata if metadata is not None else model_metadata(model)
-    evaluations = {
-        api: {
-            (candidate if candidate is not None else "null"): {
-                "reasoning": candidate is None
-                or candidate in metadata["reasoning"]["by_api"][api]["efforts"],
-                "function": evaluate_tool_rule(
-                    metadata["tools"]["function"][api],
-                    effort=candidate,
-                    streaming=metadata["streaming"],
-                ),
-                "web_search": evaluate_tool_rule(
-                    metadata["tools"]["web_search"][api],
-                    effort=candidate,
-                    streaming=metadata["streaming"],
-                ),
+    evaluations: dict[str, dict[str, dict[str, bool]]] = {}
+    for api in _APIS:
+        api_evaluations: dict[str, dict[str, bool]] = {}
+        api_efforts = metadata["reasoning"]["by_api"][api]["efforts"]
+        for candidate in (None, *metadata["reasoning"]["efforts"]):
+            available = bool(
+                metadata["api"][api] and (candidate is None or candidate in api_efforts)
+            )
+            api_evaluations[candidate if candidate is not None else "null"] = {
+                "reasoning": available,
+                **{
+                    tool: available
+                    and evaluate_tool_rule(
+                        metadata["tools"][tool][api], effort=candidate
+                    )
+                    for tool in ("function", "web_search")
+                },
             }
-            for candidate in (None, *metadata["reasoning"]["efforts"])
-        }
-        for api in _APIS
-    }
+        evaluations[api] = api_evaluations
     return {
         "supports_top_p": metadata["top_p"]["support"] in {"always", "conditional"},
         "supports_temperature": metadata["temperature"]["support"]

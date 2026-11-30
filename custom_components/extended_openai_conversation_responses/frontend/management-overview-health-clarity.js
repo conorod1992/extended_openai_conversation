@@ -5,11 +5,13 @@ import {enhancementChanged} from "./management-enhancement-state.js";
 function modelDataCardState(panel) {
   const data = panel?._modelCatalogData;
   const failed = ["download", "validation", "saved_requests", "persistence"].includes(data?.check_outcome);
-  const error = panel?._eocOverviewModelDataError || data?.last_check_error || failed;
+  const lookupError = panel?._eocOverviewModelDataError;
+  const error = lookupError || data?.last_error || data?.last_check_error || failed;
   if (error) {
     return {
       status: "Check failed",
-      detail: data?.last_check_error ? modelDataStatusText(data) : "The current catalogue is still in use. Open Model Parameters to retry the check.",
+      detail: lookupError || (data?.last_error || data?.last_check_error ? modelDataStatusText(data)
+        : "The current catalogue is still in use. Open Model Parameters to retry the check."),
       tone: "warning",
       action: "Review",
       mode: "navigate",
@@ -44,15 +46,6 @@ function modelDataCardState(panel) {
       tone: "warning",
       action: Number.isInteger(available) ? `Apply v${available}` : "Apply update",
       mode: "apply",
-    };
-  }
-  if (data.last_error) {
-    return {
-      status: "Check failed",
-      detail: data.last_error,
-      tone: "warning",
-      action: "Review",
-      mode: "navigate",
     };
   }
   if (data.check_outcome === "unchecked" && data.source !== "bundled") {

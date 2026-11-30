@@ -93,14 +93,15 @@ export function parameterControlState(capability = {}, effort = null, configured
 export function apiPathSelectable(metadata = {}, api, toolsRequired = false, effort = null, webSearch = false) {
   if (api === "auto") {
     const key = `${effort == null ? "null" : effort}:${Number(Boolean(toolsRequired))}:${Number(Boolean(webSearch))}`;
-    return metadata?.auto_paths && Object.hasOwn(metadata.auto_paths, key)
-      ? Boolean(metadata.auto_paths[key])
-      : true;
+    return metadata?.auto_paths ? Boolean(metadata.auto_paths[key]) : true;
   }
   if (!metadata?.api?.[api]) return false;
-  const evaluated = metadata?.evaluations?.[api]?.[String(effort)];
-  if (evaluated) return evaluated.reasoning && (!toolsRequired || evaluated.function) && (!webSearch || evaluated.web_search);
+  if (metadata?.evaluations) {
+    const evaluated = metadata.evaluations[api]?.[String(effort ?? null)];
+    return Boolean(evaluated?.reasoning && (!toolsRequired || evaluated.function) && (!webSearch || evaluated.web_search));
+  }
   // Older fixtures and cached catalogue responses retain the v4 projection.
+  if (webSearch && (api !== "responses" || !metadata.responses_web_search)) return false;
   if (!toolsRequired) return true;
   const support = metadata?.function_calling?.[api];
   return typeof support === "boolean" ? support : support?.allowed_reasoning_efforts?.includes(effort) || false;
@@ -113,14 +114,15 @@ export function pickerModels(result = {}, selectedModel = "") {
 }
 
 export function modelDataStatusText(result = {}) {
+  if (result.storage_error_code && result.last_error) return result.last_error;
   if (result.last_check_error) return result.last_check_error;
+  if (result.last_error) return result.last_error;
   if (result.incompatible_catalog) {
     return "A newer model catalogue is available, but it requires a newer version of Extended OpenAI Conversation.";
   }
   const active = Number(result.catalog_version);
   const available = Number(result.available_catalog_version);
   const activeLabel = Number.isInteger(active) ? `v${active}` : "the current version";
-  if (result.last_error) return result.last_error;
   if (result.update_available && Number.isInteger(available)) {
     return `Update available: ${activeLabel} → v${available}. The newer catalogue will not be used until you apply it.`;
   }
@@ -208,8 +210,9 @@ export function bindModelDataControls(panel, onUpdated = () => {}) {
         status.textContent = `Model data updated, but assistant settings could not be refreshed: ${err.message || String(err)}. Your unsaved edits are retained. Leave this section and return to retry loading the settings.`;
         panel._toast?.(status.textContent, true);
       } else if (button.dataset.modelData === "check") {
-        status.textContent = err?.code === "model_catalog_check_failed" ? err.message
-          : "Unable to check for model data updates. The existing model data is still in use. Check Home Assistant's internet connection and try again.";
+        const actionable = err?.code === "model_catalog_check_failed" || err?.code?.startsWith?.("eoai_mutation_");
+        status.textContent = actionable && err.message ? err.message
+          : "Unable to check for model data updates. The existing model data is still in use. Try again from Model & responses.";
       } else if (button.dataset.modelData === "apply") {
         status.textContent = `Unable to apply the model data update: ${err.message || String(err)}`;
       } else {
