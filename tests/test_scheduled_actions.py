@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 import errno
 import json
 from pathlib import Path
@@ -144,6 +144,10 @@ async def test_scheduled_actions_list_cancel_and_restart(manager, owner, agent, 
         {
             "action_id": record.call_id,
             "scheduled_at": record.due_at,
+            "reference": record.call_id[:12],
+            "scheduled_at_local": record.due_at,
+            "created_at": record.created_at,
+            "created_at_local": record.created_at,
             "description": "Function Tool: custom_function",
         }
         for record in (early, slow)
@@ -856,6 +860,88 @@ async def test_management_list_cancel_requires_admin_without_loaded_entity(
         hass, "admin", True, {**request, "action": "cancel", "action_id": job.call_id}
     )
     assert result["status"] == "cancelled"
+
+
+async def test_management_cleanup_only_removes_nonexecutable_records_for_selected_assistant(
+    manager, owner, agent, hass
+):
+    pending = await _schedule(manager, agent)
+    expired = await _schedule(manager, agent)
+    running = await _schedule(manager, agent)
+    sibling = await _schedule(manager, agent)
+    now = dt_util.utcnow()
+    before = (now - timedelta(seconds=2)).isoformat()
+    expiry = (now - timedelta(seconds=1)).isoformat()
+    async with manager._lock:
+        await manager._async_save_records_transactionally(
+            {
+                pending.call_id: pending,
+                expired.call_id: replace(expired, due_at=before, expires_at=expiry),
+                running.call_id: replace(running, status="executing"),
+                sibling.call_id: replace(
+                    sibling,
+                    subentry_id="different-assistant",
+                    due_at=before,
+                    expires_at=expiry,
+                ),
+            }
+        )
+    manager._active_executions[running.call_id] = float("-inf")
+    request = {
+        "section": "scheduled_actions",
+        "entry_id": owner.entry_id,
+        "subentry_id": owner.subentry_id,
+    }
+    with pytest.raises(HomeAssistantError, match=r"[Aa]dmin"):
+        await async_management_command(
+            hass, "viewer", False, {**request, "action": "cleanup"}
+        )
+    assert "health" not in await manager.async_list_scheduled_actions(owner)
+    listed = await async_management_command(
+        hass, "admin", True, {**request, "action": "list"}
+    )
+    assert [action["action_id"] for action in listed["actions"]] == [pending.call_id]
+    assert listed["health"] == {
+        "state": "available",
+        "pending": 1,
+        "expired": 1,
+        "cleanup": 0,
+        "executing": 1,
+        "long_running": 1,
+        "without_waiter": 0,
+    }
+    assert await async_management_command(
+        hass, "admin", True, {**request, "action": "cleanup"}
+    ) == {"status": "cleaned", "count": 1}
+    assert expired.call_id not in manager._tasks
+    saved = await manager._store.async_load()
+    assert {item["call_id"] for item in saved["calls"]} == {
+        pending.call_id,
+        running.call_id,
+        sibling.call_id,
+    }
+
+
+async def test_list_identical_actions_with_both_sides_of_ha_local_dst_fold(
+    manager, owner, agent, hass, monkeypatch
+):
+    hass.config.time_zone = "Europe/Dublin"
+    now = datetime.fromisoformat("2026-10-25T00:00:00+00:00")
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    first = await _schedule(manager, agent, seconds=1800)
+    second = await _schedule(manager, agent, seconds=5400)
+    listed = (await manager.async_list_scheduled_actions(owner))["actions"]
+    assert [a["action_id"] for a in listed] == [first.call_id, second.call_id]
+    assert listed[0]["description"] == listed[1]["description"]
+    assert listed[0]["reference"] != listed[1]["reference"]
+    assert [a["scheduled_at_local"] for a in listed] == [
+        "2026-10-25T01:30:00+01:00",
+        "2026-10-25T01:30:00+00:00",
+    ]
+    assert [a["scheduled_at"] for a in listed] == [first.due_at, second.due_at]
+    assert listed[0]["created_at_local"] == "2026-10-25T01:00:00+01:00"
+    with pytest.raises(HomeAssistantError, match="complete scheduled action ID"):
+        await manager.async_cancel_scheduled_action(owner, listed[0]["reference"])
 
 
 async def test_execution_rechecks_guest_and_uses_physical_origin(

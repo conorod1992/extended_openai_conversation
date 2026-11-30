@@ -15,6 +15,12 @@ test("Scheduled Actions cancellation survives a fresh page against genuine HA", 
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.getByRole("heading", {name: "Function Tool: browser_scheduled_probe"})).toBeVisible();
   await expect(panel.getByText("must stay in storage")).toHaveCount(0);
+  await expect(panel.getByText("expired private arguments")).toHaveCount(0);
+  await expect(panel.getByRole("status").filter({hasText: "1 expired"})).toBeVisible();
+  await panel.getByRole("button", {name: "Clean up non-executable actions"}).click();
+  await expect(panel.getByText("Non-executable actions cleaned up", {exact: true})).toBeVisible();
+  await expect(panel.getByRole("button", {name: "Clean up non-executable actions"})).toHaveCount(0);
+  await expect(panel.getByRole("heading", {name: "Function Tool: browser_scheduled_probe"})).toBeVisible();
   await panel.getByRole("button", {name: /Cancel Function Tool: browser_scheduled_probe/}).click();
   await expect(panel.getByText("Scheduled action cancelled", {exact: true})).toBeVisible();
   await expectContractCalls(page, "scheduled_actions");

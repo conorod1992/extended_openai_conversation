@@ -32,7 +32,11 @@ async function openScheduledActions(page) {
           await oldRead;
         }
         if (fixture.unavailable) return {status: "unavailable"};
-        return {status: "ok", actions};
+        return {status: "ok", actions: fixture.duplicate ? [first, fixture.duplicate] : actions, health: fixture.health};
+      }
+      if (request.action === "cleanup") {
+        fixture.health.expired = 0;
+        return {status: "cleaned", count: 1};
       }
       const {action_id, subentry_id} = request;
       if (fixture.cancelStatus === "uncertain") throw new Error("reply lost");
@@ -131,4 +135,29 @@ test("Scheduled Actions refresh after an unconfirmed or already settled cancella
   await page.evaluate(() => { scheduledFixture.unavailable = true; });
   await panel.getByRole("button", {name: "Refresh", exact: true}).click();
   await expect(panel.getByText("The scheduled action queue is unavailable.")).toBeVisible();
+});
+
+test("Scheduled Actions displays server offsets, safe references, and a separate cleanup control", async ({page}) => {
+  const panel = await openScheduledActions(page);
+  await page.evaluate(() => {
+    scheduledFixture.health = {state: "available", expired: 1};
+    scheduledFixture.duplicate = {
+      action_id: "3".repeat(32),
+      description: "Primary lights",
+      scheduled_at: "2026-10-25T01:30:00+00:00",
+      scheduled_at_local: "2026-10-25T01:30:00+00:00",
+      created_at: "2026-10-25T00:01:00+00:00",
+      created_at_local: "2026-10-25T01:01:00+01:00",
+      reference: "333333333333",
+    };
+  });
+  await panel.getByRole("button", {name: "Refresh", exact: true}).click();
+  await expect(panel.getByRole("heading", {name: "Primary lights"})).toHaveCount(2);
+  const card = panel.locator("article").filter({hasText: "333333333333"});
+  await expect(card.locator('time[title="UTC 2026-10-25T01:30:00+00:00"]')).toHaveText("2026-10-25 01:30:00+00:00");
+  await expect(card.getByRole("button", {name: /Cancel Primary lights.*333333333333/})).toBeVisible();
+  await panel.getByRole("button", {name: "Clean up non-executable actions"}).click();
+  await expect(panel.getByText("Non-executable actions cleaned up", {exact: true})).toBeVisible();
+  await expect(panel.getByRole("button", {name: "Clean up non-executable actions"})).toHaveCount(0);
+  await expect(panel.getByRole("heading", {name: "Primary lights"})).toHaveCount(2);
 });

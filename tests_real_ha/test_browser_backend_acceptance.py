@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
+from datetime import timedelta
 import json
 import os
 from pathlib import Path
@@ -37,6 +39,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.storage import Store
 from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
 from tests_real_ha.test_acceptance_lifecycle import _make_entry
 from tests_real_ha.test_management_backend_acceptance import (
     ADMIN_ID,
@@ -201,6 +204,24 @@ async def test_shipped_browser_frontend_talks_to_real_management_websocket(
         None,
         execution_delay={"hours": 1},
     )
+    expired = await scheduler.async_schedule(
+        SimpleNamespace(entry=entry, subentry=_conversation_subentry(entry)),
+        "browser_expired_probe",
+        {"private": "expired private arguments"},
+        None,
+        execution_delay={"hours": 1},
+    )
+    if (waiter := scheduler._tasks.pop(expired.call_id, None)) is not None:
+        waiter.cancel()
+        await asyncio.gather(waiter, return_exceptions=True)
+    now = dt_util.utcnow()
+    await scheduler._async_replace_record(
+        replace(
+            expired,
+            due_at=(now - timedelta(minutes=16)).isoformat(),
+            expires_at=(now - timedelta(minutes=1)).isoformat(),
+        )
+    )
     archive = await async_get_archive(
         hass, entry.entry_id, _conversation_subentry(entry).subentry_id
     )
@@ -238,6 +259,8 @@ async def test_shipped_browser_frontend_talks_to_real_management_websocket(
             failure_label="Playwright genuine-HA backend acceptance failed",
         )
         assert scheduled.call_id not in scheduler._records
+        assert expired.call_id not in scheduler._records
+        assert (await scheduler._store.async_load())["calls"] == []
     finally:
         await runner.cleanup()
 

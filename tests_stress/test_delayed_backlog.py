@@ -37,7 +37,11 @@ async def schedule_backlog(hass, agent, user, function_tool):
     options = dict(subentry.data)
     options[const.CONF_API_MODE] = "responses"
     options[const.CONF_CHAT_MODEL] = "gpt-5.6"
-    options[const.CONF_FUNCTION_TOOLS] = yaml.safe_dump([base._tool_config(), disabled])
+    # Keep authored key order so adding a sibling leaves the first action's
+    # definition fingerprint unchanged.
+    options[const.CONF_FUNCTION_TOOLS] = yaml.safe_dump(
+        [base._tool_config(), disabled], sort_keys=False
+    )
     hass.config_entries.async_update_subentry(agent.entry, subentry, data=options)
     agent_config = importlib.import_module(
         f"custom_components.{base.DOMAIN}.agent_config"
@@ -79,7 +83,9 @@ async def schedule_backlog(hass, agent, user, function_tool):
     # HA retains a view of the supplied mapping. Mutating it in place makes its
     # equality check miss the update and can leave the saved tool enabled.
     options = dict(agent.subentry.data)
-    options[const.CONF_FUNCTION_TOOLS] = yaml.safe_dump([base._tool_config(), disabled])
+    options[const.CONF_FUNCTION_TOOLS] = yaml.safe_dump(
+        [base._tool_config(), disabled], sort_keys=False
+    )
     hass.config_entries.async_update_subentry(agent.entry, agent.subentry, data=options)
     assert len(manager._records) == count
     root = Path(os.environ[ROOT_ENV])
@@ -240,6 +246,8 @@ async def recover(root):
             for item in base._read_executions(root)
         )
         assert base._read_store(root)["data"]["calls"] == []
+        assert not manager._cleanup and not manager._active_executions
+        assert not manager._invalidated_tasks
         await asyncio.sleep(0.1)
         assert lags and max(lags) < 5, lags
         (root / f"backlog-health-{os.environ[PHASE]}.json").write_text(

@@ -722,6 +722,7 @@
     "scheduled_actions": {
       "actions": [
         "cancel",
+        "cleanup",
         "list"
       ],
       "evidence": [
@@ -730,14 +731,17 @@
       ],
       "semantic_classes": {
         "cancel": "destructive_mutation",
+        "cleanup": "destructive_mutation",
         "list": "read_only"
       },
       "authorization_classes": {
         "cancel": "admin_only",
+        "cleanup": "admin_only",
         "list": "admin_only"
       },
       "behavioral_evidence": {
         "cancel": "tests/test_scheduled_actions.py::test_management_list_cancel_requires_admin_without_loaded_entity",
+        "cleanup": "tests/test_scheduled_actions.py::test_management_cleanup_only_removes_nonexecutable_records_for_selected_assistant",
         "list": "tests/test_scheduled_actions.py::test_management_list_cancel_requires_admin_without_loaded_entity"
       },
       "durability_evidence": {
@@ -745,6 +749,11 @@
           "boundary": "fresh_manager",
           "evidence": "tests/test_scheduled_actions.py::test_scheduled_actions_list_cancel_and_restart",
           "outcome": "A fresh scheduler recovers the other job and omits the durably cancelled action."
+        },
+        "cleanup": {
+          "boundary": "authoritative_readback",
+          "evidence": "tests/test_scheduled_actions.py::test_management_cleanup_only_removes_nonexecutable_records_for_selected_assistant",
+          "outcome": "Authoritative storage retains the pending, active and sibling records and omits the expired action."
         }
       }
     },

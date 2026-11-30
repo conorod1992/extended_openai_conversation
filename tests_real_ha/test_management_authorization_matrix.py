@@ -44,7 +44,7 @@ ADMIN_REPRESENTATIVES = {
     "quiet_hours": "get",
     "request_rules": "list",
     "service_catalog": "get",
-    "scheduled_actions": "list",
+    "scheduled_actions": "cleanup",
     "settings": "update",
     "tools": "starter",
     "usage": "runs",

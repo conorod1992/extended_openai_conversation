@@ -15,6 +15,16 @@ from custom_components.extended_openai_conversation_responses.agent_config impor
     AgentConfigError,
     validate_function_tools,
 )
+from custom_components.extended_openai_conversation_responses.execution_outcomes import (
+    execute_backend,
+    execution_completed,
+    execution_refused,
+    execution_started,
+    owns_read_only_execution_receipts,
+)
+from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
+    ExecutionFailure,
+)
 from homeassistant.core import CoreState
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
@@ -334,6 +344,70 @@ async def test_shutdown_window_does_not_cancel_or_wait_indefinitely_for_claimed_
     release.set()
     await waiter
     assert not manager._store.payload["calls"]
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("business-fields", "successful"),
+        ("producer-marker", "rejected"),
+        ("earlier-producer-marker", "partial"),
+        ("refused", "rejected"),
+        ("mixed", "partial"),
+        ("unknown-dispatch", "indeterminate"),
+    ],
+)
+async def test_detached_outcomes_use_owned_evidence_and_sanitize_errors(
+    hass, monkeypatch, caplog, case, expected
+):
+    record = replace(_record(), arguments={"private": "do-not-log-this-payload"})
+    manager, execute = _manager(hass, monkeypatch, record)
+    caplog.set_level("INFO", logger=delayed_tools.__name__)
+    effects = []
+
+    @owns_read_only_execution_receipts
+    async def read_only_failure(*_args):
+        return ExecutionFailure({"error": "do-not-log-this-payload"})
+
+    async def execute_action(*_args):
+        if case == "earlier-producer-marker":
+            await execute_backend(
+                SimpleNamespace(execute=read_only_failure), hass, {}, {}, None, []
+            )
+        if case in {
+            "business-fields",
+            "mixed",
+            "unknown-dispatch",
+            "earlier-producer-marker",
+        }:
+            receipt = execution_started(kind="ha_service")
+            effects.append("service applied")
+            if case == "unknown-dispatch":
+                raise RuntimeError("do-not-log-this-payload")
+            execution_completed(receipt)
+        if case in {"refused", "mixed"}:
+            execution_refused()
+        payload = {
+            "status": "error",
+            "success": False,
+            "error": "do-not-log-this-payload",
+        }
+        if case == "producer-marker":
+            payload = ExecutionFailure(payload)
+        return SimpleNamespace(tool_result={"result": payload})
+
+    execute.side_effect = execute_action
+    assert not await manager._async_execute_due(record.call_id)
+    assert effects == (
+        ["service applied"]
+        if case
+        in {"business-fields", "mixed", "unknown-dispatch", "earlier-producer-marker"}
+        else []
+    )
+    assert f"outcome={expected}" in caplog.text
+    assert "do-not-log-this-payload" not in caplog.text
+    assert not manager._active_executions
+    assert manager._store.payload == {"calls": []}
 
 
 @pytest.mark.parametrize("phase", ["gate", "auth", "storage"])

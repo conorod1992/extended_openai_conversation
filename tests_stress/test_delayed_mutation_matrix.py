@@ -80,6 +80,7 @@ async def test_delayed_tool_uses_live_state_at_due_time(
 
     async def turn_off(call: Any) -> None:
         calls.append(call)
+        hass.states.async_set(_ENTITY_ID, "off")
 
     await install_lights(hass, [_ENTITY_ID], turn_off)
     hass.states.async_set(_ENTITY_ID, "on")
@@ -207,7 +208,11 @@ async def test_delayed_tool_uses_live_state_at_due_time(
 
     await _execute_now(hass, manager, call_id, freezer)
     assert len(calls) == (1 if mutation in SURVIVES else 0), mutation
+    state = hass.states.get(_ENTITY_ID)
+    assert (state is not None and state.state == "off") is (mutation in SURVIVES), mutation
     assert manager._records == {}
+    assert manager._tasks == {}
+    assert (await manager._store.async_load())["calls"] == []
     record(
         stress_trace,
         "summary",

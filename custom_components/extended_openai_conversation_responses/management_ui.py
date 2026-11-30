@@ -3463,7 +3463,7 @@ async def async_scheduled_actions_command(
 
     _require_admin(request.is_admin)
     action = request.message["action"]
-    if action not in {"list", "cancel"}:
+    if action not in {"list", "cancel", "cleanup"}:
         return _unknown_management_action(request)
     manager = delayed_tool_manager(request.hass)
     if manager is None:
@@ -3473,6 +3473,8 @@ async def async_scheduled_actions_command(
     )
     if action == "list":
         return await manager.async_list_scheduled_actions(owner)
+    if action == "cleanup":
+        return await manager.async_cleanup_scheduled_actions(owner)
     action_id = request.message.get("action_id")
     if not isinstance(action_id, str):
         raise HomeAssistantError("A complete scheduled action ID is required")
@@ -3564,6 +3566,8 @@ def _acknowledged_management_write(
             return result.get("status") in ("created", "updated")
         case "scheduled_actions", "cancel":
             return result.get("status") == "cancelled"
+        case "scheduled_actions", "cleanup":
+            return result.get("status") == "cleaned" and bool(result.get("count"))
         case "settings", "update":
             return isinstance(result.get("revision"), str)
         case "request_rules", "create" | "update" | "duplicate" | "move":

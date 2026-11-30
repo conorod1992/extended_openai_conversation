@@ -43,7 +43,8 @@ def scheduled_action_tools() -> list[dict[str, Any]]:
             (
                 "list",
                 "List pending EOAI scheduled actions for this assistant and caller. "
-                "Use the returned descriptions and times to resolve references to scheduled "
+                "Describe times using the Home Assistant local time with its offset when "
+                "available. Use creation times and short references to distinguish similar "
                 "actions. Ask which action the user means if multiple actions could match.",
                 {},
             ),

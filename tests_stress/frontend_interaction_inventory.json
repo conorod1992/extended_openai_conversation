@@ -81,7 +81,8 @@
     "capabilities/scheduled-actions": {
       "interactions": [
         {"id":"list_refresh","kind":"collection","risk":"medium","backend_actions":["scheduled_actions/list"],"source_markers":["refresh-scheduled-actions"],"coverage":{"unit":{"status":"covered","evidence":["tests/test_scheduled_actions.py"]},"browser":{"status":"covered","evidence":["tests_browser/scheduled-actions.spec.mjs"]},"nightly":{"status":"covered","evidence":["tests_browser/route-inventory.stress.mjs","tests_browser/real-ha-backend.spec.mjs"]}}},
-        {"id":"cancel_pending_action","kind":"destructive_action","risk":"high","backend_actions":["scheduled_actions/cancel"],"source_markers":["data-cancel-action"],"coverage":{"unit":{"status":"covered","evidence":["tests/test_scheduled_actions.py"]},"browser":{"status":"covered","evidence":["tests_browser/scheduled-actions.spec.mjs"]},"nightly":{"status":"covered","evidence":["tests_browser/real-ha-backend.spec.mjs"]}}}
+        {"id":"cancel_pending_action","kind":"destructive_action","risk":"high","backend_actions":["scheduled_actions/cancel"],"source_markers":["data-cancel-action"],"coverage":{"unit":{"status":"covered","evidence":["tests/test_scheduled_actions.py"]},"browser":{"status":"covered","evidence":["tests_browser/scheduled-actions.spec.mjs"]},"nightly":{"status":"covered","evidence":["tests_browser/real-ha-backend.spec.mjs"]}}},
+        {"id":"cleanup_nonexecutable_actions","kind":"destructive_action","risk":"high","backend_actions":["scheduled_actions/cleanup"],"source_markers":["cleanup-scheduled-actions"],"coverage":{"unit":{"status":"covered","evidence":["tests/test_scheduled_actions.py"]},"browser":{"status":"covered","evidence":["tests_browser/scheduled-actions.spec.mjs"]},"nightly":{"status":"covered","evidence":["tests_browser/real-ha-backend.spec.mjs"]}}}
       ]
     },
     "capabilities/quiet-hours": {

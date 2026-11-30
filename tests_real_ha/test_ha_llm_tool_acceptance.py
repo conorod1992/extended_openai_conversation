@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -15,7 +16,7 @@ from custom_components.extended_openai_conversation_responses.ha_llm_tools impor
 )
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import llm
+from homeassistant.helpers import intent, llm
 from tests_real_ha.test_management_backend_acceptance import (
     ADMIN_ID,
     _admin_client,
@@ -285,7 +286,7 @@ async def test_public_assist_stops_after_ha_tool_loses_acknowledgement(
 
 @pytest.mark.parametrize("prefer_eoai", [False, True])
 async def test_real_ha_assist_timer_schema_and_dispatch_preserve_ordinary_timers(
-    hass, prefer_eoai
+    hass, prefer_eoai, monkeypatch
 ):
     """Use the supported HA version's actual Assist tool and timer manager."""
     from unittest.mock import Mock
@@ -296,12 +297,26 @@ async def test_real_ha_assist_timer_schema_and_dispatch_preserve_ordinary_timers
     from custom_components.extended_openai_conversation_responses.local_intents import (
         CONF_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI,
     )
+    from homeassistant.components import conversation
     from homeassistant.components.intent import timers
     from homeassistant.setup import async_setup_component
 
     assert await async_setup_component(hass, "conversation", {})
     assert await async_setup_component(hass, "intent", {})
     event = Mock()
+    dispatched = asyncio.Event()
+    light = "light.native_delayed_routing"
+    hass.states.async_set(light, "on")
+
+    async def apply_scheduled_command(_hass, text, **_kwargs):
+        assert text == "turn the light off"
+        hass.states.async_set(light, "off")
+        dispatched.set()
+        return conversation.ConversationResult(
+            response=intent.IntentResponse(language="en"), conversation_id=None
+        )
+
+    monkeypatch.setattr(conversation, "async_converse", apply_scheduled_command)
     device_id = "test-timer-device"
     unregister = timers.async_register_timer_handler(hass, device_id, event)
     manager = hass.data[timers.TIMER_DATA]
@@ -313,7 +328,8 @@ async def test_real_ha_assist_timer_schema_and_dispatch_preserve_ordinary_timers
             (key, live)
             for key, live in source.tools.items()
             if live.reference["api_id"] == llm.LLM_API_ASSIST
-            and live.reference["tool_name"] in {"HassStartTimer", "intent__HassStartTimer"}
+            and live.reference["tool_name"]
+            in {"HassStartTimer", "intent__HassStartTimer"}
         )
         saved = new_reference_tool(native.reference, set())
         assert saved["spec"]["name"] != native.tool.name
@@ -342,10 +358,21 @@ async def test_real_ha_assist_timer_schema_and_dispatch_preserve_ordinary_timers
 
         if prefer_eoai:
             with pytest.raises(HomeAssistantError, match="ordinary timers"):
-                await live.async_call(timer_call(conversation_command="turn the light off"))
+                await live.async_call(
+                    timer_call(conversation_command="turn the light off")
+                )
             assert not manager.timers
         elif "conversation_command" in native_properties:
-            await live.async_call(timer_call(conversation_command="turn the light off"))
+            await live.async_call(
+                llm.ToolInput(
+                    id="delayed-timer",
+                    tool_name=saved["spec"]["name"],
+                    tool_args={
+                        "seconds": 1,
+                        "conversation_command": "turn the light off",
+                    },
+                )
+            )
 
         if "conversation_command" not in native_properties:
             schedule_key, schedule_tool = next(
@@ -357,7 +384,7 @@ async def test_real_ha_assist_timer_schema_and_dispatch_preserve_ordinary_timers
             command_call = llm.ToolInput(
                 id="schedule",
                 tool_name=saved_schedule["spec"]["name"],
-                tool_args={"minutes": 1, "command": "turn the light off"},
+                tool_args={"seconds": 1, "command": "turn the light off"},
             )
             assert command_call.tool_name != schedule_tool.tool.name
             assert (
@@ -383,6 +410,10 @@ async def test_real_ha_assist_timer_schema_and_dispatch_preserve_ordinary_timers
         await live.async_call(timer_call())
         event.assert_called_once()
         assert event.call_args.args[0] == timers.TimerEventType.STARTED
+        if not prefer_eoai:
+            await asyncio.wait_for(dispatched.wait(), 5)
+        assert hass.states.get(light).state == ("on" if prefer_eoai else "off")
+        assert all(not timer.conversation_command for timer in manager.timers.values())
     finally:
         try:
             async_cancel_timer = getattr(manager, "async_cancel_timer", None)

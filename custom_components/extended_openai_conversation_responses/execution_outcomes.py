@@ -68,6 +68,9 @@ class ExecutionAttempt:
     invocation_id: str = field(default_factory=lambda: uuid4().hex)
     receipts: list[EffectReceipt] = field(default_factory=list)
     dispatch_recorded: bool = False
+    # Opt-in observation for scheduled execution, including a composite child
+    # whose result is replaced by a later child.
+    producer_failed: bool | None = None
 
     @property
     def outcome(self) -> str:
@@ -117,7 +120,11 @@ def execution_operation(kind: str, prepared: Any) -> Iterator[EffectOperation]:
 
 @contextmanager
 def execution_attempt(
-    entity: Any, call: Any, tool: dict[str, Any]
+    entity: Any,
+    call: Any,
+    tool: dict[str, Any],
+    *,
+    observe_producer_failures: bool = False,
 ) -> Iterator[ExecutionAttempt]:
     current = _ATTEMPT.get()
     if (
@@ -129,7 +136,9 @@ def execution_attempt(
         # Conversation and shared entity seams may wrap the same invocation.
         yield current
         return
-    attempt = ExecutionAttempt(entity, call, tool)
+    attempt = ExecutionAttempt(
+        entity, call, tool, producer_failed=False if observe_producer_failures else None
+    )
     token = _ATTEMPT.set(attempt)
     path_token = _CHILD_PATH.set(())
     operation_token = _OPERATION.set(None)
@@ -454,4 +463,8 @@ async def execute_backend(
             raise
         if not owns_receipts:
             execution_completed(receipt)
+        if attempt is not None and attempt.producer_failed is False:
+            from .ha_tool_result_compat import is_execution_failure
+
+            attempt.producer_failed = is_execution_failure(result)
         return result

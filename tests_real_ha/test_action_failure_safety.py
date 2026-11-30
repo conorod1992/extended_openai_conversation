@@ -15,6 +15,7 @@ import voluptuous as vol
 from custom_components.extended_openai_conversation_responses import (
     conversation as conversation_owner,
 )
+from custom_components.extended_openai_conversation_responses.delayed_tools import scheduled_action_local_time
 from custom_components.extended_openai_conversation_responses.const import (
     CONF_ARCHIVE_ENABLED,
     CONF_FUNCTION_TOOLS,
@@ -839,6 +840,10 @@ async def test_scheduled_action_followup_through_real_ha_and_provider_wire(
             {
                 "action_id": record.call_id,
                 "scheduled_at": record.due_at,
+                "reference": record.call_id[:12],
+                "scheduled_at_local": scheduled_action_local_time(hass, record.due_at),
+                "created_at": record.created_at,
+                "created_at_local": scheduled_action_local_time(hass, record.created_at),
                 "description": "Function Tool: retired_function",
             }
         ],

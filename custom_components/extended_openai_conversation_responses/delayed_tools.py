@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from types import SimpleNamespace
 from typing import Any, cast
 from uuid import uuid4
@@ -34,6 +35,7 @@ from .agent_config import function_tool_enabled
 from .agent_maintenance import AgentRestoreRecoveryRequired, get_agent_maintenance_gate
 from .const import DOMAIN
 from .exceptions import EffectOutcomeUnknown, EffectReplayBlocked
+from .execution_outcomes import ExecutionAttempt, execution_attempt
 from .function_tool_quarantine import (
     _runtime_configured_function_tools as configured_function_tools_from_data,
 )
@@ -45,7 +47,7 @@ from .ha_permissions import (
     get_active_ha_context,
     require_active_ha_context,
 )
-from .ha_tool_result_compat import ExecutionFailure, tool_result_data
+from .ha_tool_result_compat import tool_result_has_execution_error
 from .helpers import get_exposed_entities
 from .model_tool_results import local_function_results
 from .mutation_outcomes import mark_mutation_failure, mutation_failure
@@ -80,6 +82,7 @@ _MAX_AGENT_RETRIES = 10
 _MAX_UNEXPECTED_DUE_FAILURES = 3
 _STORAGE_RECOVERY_DELAYS = (1, 5, 30)
 _STOP_SETTLEMENT_SECONDS = 5
+_LONG_EXECUTION_SECONDS = 5 * 60
 _PENDING = "pending"
 _EXECUTING = "executing"
 _DELAYED_EXECUTION_MARKER = "_extended_openai_delayed_execution"
@@ -130,6 +133,49 @@ def _public_action_id(call_id: str) -> str:
     return (
         "legacy_" + hashlib.sha256(call_id.encode("utf-8", "surrogatepass")).hexdigest()
     )
+
+
+def scheduled_action_reference(call_id: str) -> str:
+    """Return a short reference safe to speak, display and log."""
+    return _public_action_id(call_id).removeprefix("legacy_")[:12]
+
+
+def scheduled_action_local_time(hass: HomeAssistant, value: str) -> str | None:
+    """Project UTC into HA's timezone without losing the offset in a DST fold."""
+    instant = _parse_scheduled_utc(value)
+    zone = dt_util.get_time_zone(hass.config.time_zone)
+    if instant is None or zone is None:
+        return None
+    try:
+        return instant.astimezone(zone).isoformat()
+    except OverflowError:
+        return None
+
+
+def _execution_outcome(
+    attempt: ExecutionAttempt | None, result: Any, error: BaseException | None
+) -> str:
+    """Classify the detached invocation using owned receipts and failure markers."""
+    if isinstance(error, (EffectOutcomeUnknown, asyncio.CancelledError)):
+        return "indeterminate"
+    receipts = attempt.receipts if attempt is not None else ()
+    outcomes = {receipt.outcome for receipt in receipts}
+    if "uncertain" in outcomes:
+        return "indeterminate"
+    marked_failure = (
+        attempt is not None and attempt.producer_failed is True
+    ) or tool_result_has_execution_error(result)
+    if marked_failure or error is not None or "rejected" in outcomes:
+        if "completed" in outcomes:
+            return "partial"
+        if (
+            marked_failure
+            or "rejected" in outcomes
+            or isinstance(error, HomeAssistantError)
+        ):
+            return "rejected"
+        return "indeterminate"
+    return "successful"
 
 
 def valid_scheduled_action_id(value: Any) -> bool:
@@ -493,6 +539,7 @@ class DelayedToolManager:
         # recovery. Only an acknowledged full-queue write releases this fence.
         self._cleanup: dict[str, DelayedToolCall] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._active_executions: dict[str, float] = {}
         self._rearmed_waiters: set[str] = set()
         self._invalidated_tasks: set[asyncio.Task[None]] = set()
         self._lock = _delayed_store_lock(hass)
@@ -538,12 +585,14 @@ class DelayedToolManager:
                 except _DelayedQueueLimitError as err:
                     # Valid but oversized queues retain the existing repair policy.
                     self._quarantine("saved queue exceeds its limits")
-                    _LOGGER.error(
-                        "Delayed Function Tool scheduler disabled: %s. Saved jobs "
-                        "are preserved; remove affected agents in Management or "
+                    log_handled_failure(
+                        _LOGGER,
+                        "Scheduled Action queue exceeds its limits. Saved jobs are preserved. "
+                        "Remove affected agents in Management or "
                         "reduce the saved queue while Home Assistant is stopped, "
                         "then restart Home Assistant to retry recovery",
                         err,
+                        level=logging.ERROR,
                     )
                 except (HomeAssistantError, OSError, ValueError, TypeError) as err:
                     if self._runtime_invalidated and isinstance(err, OSError):
@@ -556,11 +605,12 @@ class DelayedToolManager:
                     # Do not interpret unreadable jobs as an empty queue or arm any
                     # previously saved work. A later setup call must not retry.
                     self._quarantine("saved storage is unreadable or malformed")
-                    _LOGGER.error(
-                        "Delayed Function Tool scheduler disabled: saved storage "
-                        "needs repair (%s). Jobs are preserved; repair the storage "
+                    log_handled_failure(
+                        _LOGGER,
+                        "Scheduled Action storage needs repair. Repair the storage "
                         "while Home Assistant is stopped, then restart to retry",
-                        type(err).__name__,
+                        err,
+                        level=logging.ERROR,
                     )
 
     def _quarantine(self, reason: str) -> None:
@@ -596,8 +646,8 @@ class DelayedToolManager:
                 if verify:
                     raise
                 dirty = True
-                _LOGGER.warning(
-                    "Ignoring invalid persisted delayed Function Tool: %s", err
+                log_handled_failure(
+                    _LOGGER, "Ignoring invalid persisted Scheduled Action", err
                 )
                 continue
             if record.call_id in self._cleanup:
@@ -607,9 +657,8 @@ class DelayedToolManager:
                 # invoking the tool. Replaying it could duplicate a side effect.
                 dirty = True
                 _LOGGER.warning(
-                    "Not replaying interrupted delayed Function Tool `%s`; its "
-                    "prior execution outcome is indeterminate",
-                    record.tool_name,
+                    "Scheduled Action %s outcome=indeterminate; interrupted before cleanup",
+                    scheduled_action_reference(record.call_id),
                 )
             if verify or (
                 record.call_id not in self._cleanup and record.status != _EXECUTING
@@ -802,9 +851,14 @@ class DelayedToolManager:
         async with self._lock:
             if authorized is not None and not authorized():
                 return {"status": "denied"}
-            if not self.available:
-                return {"status": "unavailable"}
             now = dt_util.utcnow()
+            health = (
+                {"health": self._queue_health(owner, now)}
+                if owner.administrator
+                else {}
+            )
+            if not self.available:
+                return {"status": "unavailable", **health}
             pending = [
                 (due, record)
                 for record in self._records.values()
@@ -820,10 +874,21 @@ class DelayedToolManager:
         fingerprints: dict[str, str | None] = {}
         return {
             "status": "ok",
+            **health,
             "actions": [
                 {
                     "action_id": _public_action_id(record.call_id),
+                    "reference": scheduled_action_reference(record.call_id),
                     "scheduled_at": due.isoformat(),
+                    "scheduled_at_local": scheduled_action_local_time(
+                        self.hass, record.due_at
+                    ),
+                    "created_at": created.isoformat()
+                    if (created := _parse_scheduled_utc(record.created_at))
+                    else None,
+                    "created_at_local": scheduled_action_local_time(
+                        self.hass, record.created_at
+                    ),
                     "description": self._action_description(
                         record, native_tools.get(record.tool_name), owner, fingerprints
                     ),
@@ -833,6 +898,79 @@ class DelayedToolManager:
                 )
             ],
         }
+
+    def _queue_health(
+        self, owner: ScheduledActionOwner, now: datetime
+    ) -> dict[str, Any]:
+        if self._quarantined:
+            return {"state": "quarantined"}
+        if not self.available:
+            recovering = (
+                self._recovery_task is not None and not self._recovery_task.done()
+            )
+            return {"state": "recovering" if recovering else "unavailable"}
+        pending = expired = cleanup = executing = long_running = without_waiter = 0
+        monotonic_now = time.monotonic()
+        for call_id, record in (self._records | self._cleanup).items():
+            if not owner.allows(record):
+                continue
+            if record.status == _PENDING and self._execution_grace_expired(record, now):
+                expired += 1
+            elif call_id in self._cleanup:
+                cleanup += 1
+            elif record.status == _EXECUTING:
+                executing += 1
+                started = self._active_executions.get(call_id)
+                if (
+                    started is not None
+                    and monotonic_now - started >= _LONG_EXECUTION_SECONDS
+                ):
+                    long_running += 1
+            else:
+                pending += 1
+                task = self._tasks.get(call_id)
+                if self._started and (task is None or task.done()):
+                    without_waiter += 1
+        return {
+            "state": "stopping" if self._stopping else "available",
+            "pending": pending,
+            "expired": expired,
+            "cleanup": cleanup,
+            "executing": executing,
+            "long_running": long_running,
+            "without_waiter": without_waiter,
+        }
+
+    async def async_cleanup_scheduled_actions(
+        self, owner: ScheduledActionOwner
+    ) -> dict[str, Any]:
+        """Confirm removal of only non-executable work for an administrator."""
+        if not owner.administrator:
+            return {"status": "denied"}
+        async with self._lock:
+            if not self.available or self._stopping:
+                return {"status": "unavailable"}
+            now = dt_util.utcnow()
+            cleanup = [
+                call_id
+                for call_id, record in self._cleanup.items()
+                if owner.allows(record)
+            ]
+            for record in self._records.values():
+                if (
+                    record.status == _PENDING
+                    and record.call_id not in self._cleanup
+                    and owner.allows(record)
+                    and self._execution_grace_expired(record, now)
+                ):
+                    self._mark_terminal(record, "execution grace period expired")
+                    cleanup.append(record.call_id)
+            if cleanup and not await self._async_cleanup_locked(cleanup[0]):
+                return {"status": "unconfirmed"}
+            for call_id in cleanup:
+                if (task := self._tasks.pop(call_id, None)) is not None:
+                    task.cancel()
+            return {"status": "cleaned", "count": len(cleanup)}
 
     def _summary_tools(self, owner: ScheduledActionOwner) -> dict[str, dict[str, Any]]:
         """Read tool definitions for display, independently of the live tool scope."""
@@ -1093,8 +1231,8 @@ class DelayedToolManager:
                 self._cleanup.setdefault(call_id, record)
         for call_id, task in self._tasks.items():
             self._invalidated_tasks.add(task)
-            record = self._records.get(call_id)
-            if record is None or record.status != _EXECUTING:
+            current = self._records.get(call_id)
+            if current is None or current.status != _EXECUTING:
                 task.cancel()
         self._records.clear()
         self._tasks.clear()
@@ -1313,7 +1451,7 @@ class DelayedToolManager:
             return
         task = self._tasks[call_id] = asyncio.create_task(
             self._async_wait_and_execute(call_id),
-            name=f"{DOMAIN}-delayed-{call_id[:8]}",
+            name=f"{DOMAIN}-delayed-{scheduled_action_reference(call_id)}",
             context=TaskContext(),
         )
         task.add_done_callback(
@@ -1486,10 +1624,11 @@ class DelayedToolManager:
 
             try:
                 current_tools = configured_function_tools_from_data(subentry.data)
-            except Exception:
-                _LOGGER.exception(
-                    "Unable to validate live Function Tools for delayed `%s`",
-                    record.tool_name,
+            except Exception as err:
+                log_handled_failure(
+                    _LOGGER,
+                    "Unable to validate live Function Tools for a Scheduled Action",
+                    err,
                 )
                 return not await self._async_discard(
                     call_id, "live Function Tool configuration is invalid"
@@ -1555,6 +1694,8 @@ class DelayedToolManager:
             if not claimed:
                 return retry
 
+            started = self._active_executions[call_id] = time.monotonic()
+            attempt = error = tool_result = None
             try:
                 execution_context = Context(user_id=record.user_id)
                 delayed_context = SimpleNamespace(
@@ -1579,51 +1720,47 @@ class DelayedToolManager:
                     if scheduled_utc is not None:
                         lateness = (dt_util.utcnow() - scheduled_utc).total_seconds()
                         if lateness > 300:
-                            # Persisted IDs need not be UUIDs. Hash rather than
-                            # logging an arbitrary stored identifier or tool data.
-                            safe_id = hashlib.sha256(
-                                record.call_id.encode()
-                            ).hexdigest()[:12]
                             _LOGGER.warning(
                                 "Delayed job %s is starting %.1f seconds late (scheduled UTC: %s)",
-                                safe_id,
+                                scheduled_action_reference(call_id),
                                 lateness,
                                 scheduled_utc.isoformat(),
                             )
-                    tool_result = await agent._execute_function_tool(
-                        current_tool,
-                        llm.ToolInput(
-                            id=record.call_id,
-                            tool_name=record.tool_name,
-                            tool_args=deepcopy(record.arguments),
-                            external=True,
-                        ),
-                        delayed_context,
-                        exposed_entities,
+                    tool_input = llm.ToolInput(
+                        id=record.call_id,
+                        tool_name=record.tool_name,
+                        tool_args=deepcopy(record.arguments),
+                        external=True,
                     )
-            except Exception:
-                _LOGGER.exception(
-                    "Delayed Function Tool `%s` failed during execution",
-                    record.tool_name,
+                    with execution_attempt(
+                        agent, tool_input, current_tool, observe_producer_failures=True
+                    ) as attempt:
+                        tool_result = await agent._execute_function_tool(
+                            current_tool, tool_input, delayed_context, exposed_entities
+                        )
+            except BaseException as err:
+                error = err
+                if not isinstance(err, Exception):
+                    raise
+                log_handled_failure(
+                    _LOGGER, "Scheduled Action execution reported an error", err
                 )
-            else:
-                payload = tool_result_data(tool_result)
-                outcome = payload.get("result") if isinstance(payload, dict) else None
-                results = outcome if isinstance(outcome, list) else [outcome]
-                failed = sum(isinstance(item, ExecutionFailure) for item in results)
-                if failed:
-                    _LOGGER.warning(
-                        "Delayed Function Tool `%s` reported %d failed result(s) out of %d",
-                        record.tool_name,
-                        failed,
-                        len(results),
-                    )
-                else:
-                    _LOGGER.info(
-                        "Executed delayed Function Tool `%s`", record.tool_name
-                    )
             finally:
-                await self._async_finalize(call_id)
+                self._active_executions.pop(call_id, None)
+                try:
+                    outcome = _execution_outcome(attempt, tool_result, error)
+                    elapsed = time.monotonic() - started
+                    _LOGGER.log(
+                        logging.INFO
+                        if outcome == "successful" and elapsed < _LONG_EXECUTION_SECONDS
+                        else logging.WARNING,
+                        "Scheduled Action %s outcome=%s duration_seconds=%.1f",
+                        scheduled_action_reference(call_id),
+                        outcome,
+                        elapsed,
+                    )
+                finally:
+                    await self._async_finalize(call_id)
             return self.available and call_id in self._cleanup
 
     async def _async_claim_due(self, call_id: str) -> tuple[bool, bool]:
@@ -1717,10 +1854,9 @@ class DelayedToolManager:
             )
             try:
                 await self._async_save_records_transactionally(dict(self._records))
-            except Exception:
-                _LOGGER.exception(
-                    "Unable to persist retry state for delayed Function Tool `%s`",
-                    record.tool_name,
+            except Exception as err:
+                log_handled_failure(
+                    _LOGGER, "Unable to persist Scheduled Action retry state", err
                 )
             return record.call_id in self._records
 
@@ -1784,16 +1920,9 @@ class DelayedToolManager:
 
     @staticmethod
     def _log_abandoned(record: DelayedToolCall, reason: str) -> None:
-        due = _parse_scheduled_utc(record.due_at)
         _LOGGER.warning(
-            "Scheduled Action %s did not execute; entry=%s assistant=%s tool=%s scheduled_utc=%s reason=%s",
-            hashlib.sha256(record.call_id.encode(errors="surrogatepass")).hexdigest()[
-                :12
-            ],
-            record.entry_id,
-            record.subentry_id,
-            record.tool_name,
-            due.isoformat() if due is not None else "unavailable",
+            "Scheduled Action %s outcome=rejected; %s",
+            scheduled_action_reference(record.call_id),
             reason,
         )
 
