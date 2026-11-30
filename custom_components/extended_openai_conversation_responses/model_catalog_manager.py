@@ -176,19 +176,16 @@ class _TransientCatalogUpdateError(_CatalogHTTPError):
     """Remote catalogue refresh failed for an ordinary transient reason."""
 
 
-def _preserve_saved_wire_route(
+def _saved_wire_route_changed(
     previous: ProviderRequestSnapshot, updated: ProviderRequestSnapshot
-) -> None:
-    """Preserve the API and token field of an already usable saved request."""
+) -> bool:
+    """Compare the API and token field of two usable saved requests."""
     output_fields = {"max_output_tokens", "max_tokens", "max_completion_tokens"}
-    if (
+    return (
         previous.api_mode != updated.api_mode
         or previous.api_kwargs.keys() & output_fields
         != updated.api_kwargs.keys() & output_fields
-    ):
-        raise ValueError(
-            "Model data changes a previously usable API or output-token parameter"
-        )
+    )
 
 
 def _validated_etag(value: Any) -> str | None:
@@ -444,33 +441,60 @@ class ModelCatalogManager:
             conversation_tools_required,
         )
 
-        for connection in self._capture_saved_connections():
+        for connection in self._capture_saved_connections(snapshot_options=False):
             for assistant in connection.assistants:
                 options = assistant.options
-                model = capability_model_identity(options, connection.entry_data)
                 try:
-                    tools = (
-                        assistant.subentry.subentry_type == "conversation"
-                        and conversation_tools_required(options)
+                    model = capability_model_identity(options, connection.entry_data)
+                    active = catalog_model_metadata(
+                        candidate, model, provider=connection.provider
                     )
-                except HomeAssistantError:
-                    continue
-
-                for catalogue in (candidate, None):
+                    bundled = catalog_model_metadata(
+                        None, model, provider=connection.provider
+                    )
+                    if active == bundled:
+                        continue
+                    conversation = assistant.subentry.subentry_type == "conversation"
+                    tools = conversation and conversation_tools_required(options)
+                    # Prove the stored catalogue supplies a working default before
+                    # treating a bundled failure as a dependency.
+                    previous = build_provider_request_snapshot(
+                        options,
+                        connection.entry_data,
+                        tools_required=tools,
+                        model_capabilities=active,
+                        client=connection.client,
+                    )
                     try:
-                        build_provider_request_snapshot(
+                        if conversation:
+                            updated = build_provider_request_snapshot(
+                                options,
+                                connection.entry_data,
+                                tools_required=tools,
+                                model_capabilities=bundled,
+                                client=connection.client,
+                            )
+                            if _saved_wire_route_changed(previous, updated):
+                                return True
+                        elif not self._candidate_preserves_task_capabilities(
                             options,
-                            connection.entry_data,
-                            tools_required=tools,
-                            model_capabilities=catalog_model_metadata(
-                                catalogue, model, provider=connection.provider
-                            ),
-                            client=connection.client,
-                        )
-                    except HomeAssistantError:
-                        if catalogue is None:
+                            connection,
+                            active,
+                            bundled,
+                            restoring_bundled=True,
+                        ):
                             return True
-                        break  # An already unusable configuration proves no dependency.
+                    except HomeAssistantError:
+                        return True
+                except HomeAssistantError:
+                    continue  # An already unusable configuration proves no dependency.
+                except Exception as err:
+                    log_handled_failure(
+                        _LOGGER,
+                        "Skipping invalid assistant settings during catalogue recovery",
+                        err,
+                        level=logging.DEBUG,
+                    )
         return False
 
     def _check_failure_message(self) -> str | None:
@@ -700,21 +724,29 @@ class ModelCatalogManager:
             elif self._storage_error_code:
                 self.last_error = _STORAGE_MESSAGE
 
-    def _capture_saved_connections(self) -> _SavedInventory:
+    def _capture_saved_connections(
+        self, *, snapshot_options: bool = True
+    ) -> _SavedInventory:
+        # Publication needs owned snapshots across awaits. Synchronous startup
+        # only reads HA's mappings, including potentially damaged legacy options.
         connections = []
         for entry in self.hass.config_entries.async_entries(DOMAIN):
             assistants = tuple(
                 _SavedAssistant(
                     subentry,
                     subentry.data,
-                    MappingProxyType(deepcopy(dict(subentry.data))),
+                    MappingProxyType(deepcopy(dict(subentry.data)))
+                    if snapshot_options
+                    else subentry.data,
                 )
                 for subentry in entry.subentries.values()
                 if subentry.subentry_type in {"conversation", "ai_task_data"}
             )
             if assistants:
                 source = getattr(entry, "data", None)
-                entry_data = MappingProxyType(deepcopy(dict(source or {})))
+                entry_data = source or {}
+                if snapshot_options:
+                    entry_data = MappingProxyType(deepcopy(dict(entry_data)))
                 connections.append(
                     _SavedConnection(
                         entry,
@@ -867,8 +899,14 @@ class ModelCatalogManager:
                 previous_model_capabilities=current,
                 responses_required=pdf,
             )
-            if compare_wire and previous is not None:
-                _preserve_saved_wire_route(previous, updated)
+            if (
+                compare_wire
+                and previous is not None
+                and _saved_wire_route_changed(previous, updated)
+            ):
+                raise ValueError(
+                    "Model data changes a previously usable API or output-token parameter"
+                )
 
     def _candidate_preserves_saved_defaults(
         self, candidate: dict[str, Any], inventory: _SavedInventory
@@ -894,7 +932,7 @@ class ModelCatalogManager:
                     elif not self._candidate_preserves_task_capabilities(
                         options,
                         connection,
-                        model,
+                        catalog_model_metadata(self.catalog, model, provider=provider),
                         metadata,
                         restoring_bundled=candidate is BUNDLED_CATALOG,
                     ):
@@ -905,11 +943,11 @@ class ModelCatalogManager:
                     return False
         return True
 
+    @staticmethod
     def _candidate_preserves_task_capabilities(
-        self,
         options: Mapping[str, Any],
         connection: _SavedConnection,
-        model: str,
+        active: Mapping[str, Any],
         candidate: Mapping[str, Any],
         *,
         restoring_bundled: bool = False,
@@ -917,9 +955,6 @@ class ModelCatalogManager:
         """Protect caller-supplied tools and structures on configured task agents."""
         from .request import build_provider_request_snapshot
 
-        active = catalog_model_metadata(
-            self.catalog, model, provider=connection.provider
-        )
         compare_wire = restoring_bundled or (active["status"] == "unknown") != (
             candidate["status"] == "unknown"
         )
@@ -951,8 +986,8 @@ class ModelCatalogManager:
                 updated = (
                     snapshot(candidate, tools, pdf) if tools or pdf else text_request
                 )
-                if compare_wire:
-                    _preserve_saved_wire_route(previous, updated)
+                if compare_wire and _saved_wire_route_changed(previous, updated):
+                    return False
                 if previous.structured_outputs and not updated.structured_outputs:
                     return False
                 if (

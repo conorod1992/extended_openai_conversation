@@ -9,6 +9,7 @@ import pytest
 from custom_components.extended_openai_conversation_responses import (
     model_catalog as data,
     model_catalog_manager as runtime,
+    request,
 )
 from tests.test_model_catalog_transitions import (
     MemoryStore,
@@ -30,6 +31,17 @@ def _add_model(catalogue, model_id):
     model.update(id=model_id, display_name=model_id, status="current", kind="alias")
     catalogue["models"].append(model)
     return model
+
+
+def _legacy_candidate():
+    candidate = _downloaded_candidate()
+    # Earlier consumers compared the model-wide union and admitted this narrowing.
+    candidate["models"][0]["reasoning"]["by_api"]["chat_completions"]["efforts"].remove(
+        "max"
+    )
+    with pytest.raises(ValueError, match="reasoning effort choices"):
+        data.validate_catalog_transition(None, candidate)
+    return candidate
 
 
 @pytest.mark.parametrize("route", ["conversation", "ai_task_data", "rule"])
@@ -146,15 +158,9 @@ async def test_committed_active_catalogue_survives_a_changed_upgrade_comparator(
 async def test_legacy_active_catalogue_retains_a_demonstrably_dependent_saved_assistant(
     hass, saved_as
 ):
-    candidate = _downloaded_candidate()
-    # Earlier consumers compared the model-wide union and admitted this narrowing.
-    candidate["models"][0]["reasoning"]["by_api"]["chat_completions"]["efforts"].remove(
-        "max"
-    )
+    candidate = _legacy_candidate()
     model = _add_model(candidate, "saved-target")
     model["limits"]["max_output_tokens"] = 40000
-    with pytest.raises(ValueError, match="reasoning effort choices"):
-        data.validate_catalog_transition(None, candidate)
     if saved_as == "malformed":
         model["display_name"] = "\ud800"
     assistant = _subentry(model="saved-target")
@@ -176,3 +182,140 @@ async def test_legacy_active_catalogue_retains_a_demonstrably_dependent_saved_as
     assert data.model_metadata("saved-target")["limits"]["max_output_tokens"] == (
         40000 if saved_as == "catalog" else 16384
     )
+
+
+@pytest.mark.parametrize("contract", ["api", "token_keyword"])
+@pytest.mark.parametrize(
+    "saved_as", ["active", "staged", "tampered", "stale", "conflict"]
+)
+async def test_legacy_wire_dependency_only_recovers_an_eligible_active_catalogue(
+    hass, contract, saved_as
+):
+    candidate = _legacy_candidate()
+    model = _add_model(candidate, "saved-target")
+    assistant = _subentry(model="saved-target")
+    assistant.data["max_function_calls_per_conversation"] = 0
+    if contract == "token_keyword":
+        assistant.data["api_mode"] = "chat_completions"
+        model["output_tokens"].update(
+            chat_completions="max_tokens", legacy_max_tokens="chat_completions_only"
+        )
+    if saved_as in {"stale", "conflict"}:
+        candidate["catalog_version"] = data.BUNDLED_CATALOG["catalog_version"] - (
+            saved_as == "stale"
+        )
+    active, bundled = (
+        request.build_provider_request_snapshot(
+            assistant.data,
+            {},
+            tools_required=False,
+            model_capabilities=data.catalog_model_metadata(catalogue, "saved-target"),
+        )
+        for catalogue in (candidate, None)
+    )
+    if contract == "api":
+        assert active.api_mode == "chat_completions"
+        assert bundled.api_mode == "responses"
+    else:
+        assert active.api_mode == bundled.api_mode == "chat_completions"
+        assert "max_tokens" in active.api_kwargs
+        assert "max_completion_tokens" in bundled.api_kwargs
+
+    hass.config_entries.async_entries.return_value = [_entry(assistant)]
+    manager = runtime.ModelCatalogManager(hass)
+    saved = {("available_catalog" if saved_as == "staged" else "catalog"): candidate}
+    if saved_as == "tampered":
+        saved["active_catalog_fingerprint"] = "0" * 64
+    manager.store = MemoryStore(saved)
+    await manager.async_load()
+
+    assert manager.catalog == (candidate if saved_as == "active" else None)
+    assert manager.available_catalog is None
+    assert not manager.store.save_calls
+
+
+@pytest.mark.parametrize("genuine_dependency", [False, True])
+@pytest.mark.parametrize("nested_options", [False, True])
+async def test_legacy_dependency_discovery_isolates_malformed_saved_options(
+    hass, genuine_dependency, nested_options
+):
+    candidate = _legacy_candidate()
+    model = _add_model(candidate, "saved-target")
+    model["limits"]["max_output_tokens"] = 40000
+    broken = _subentry(model="saved-target", effort=[])
+    broken.data["max_function_calls_per_conversation"] = 0
+    if nested_options:
+        # HA can decode this historical option, but copying it recursively
+        # can fail before request construction reaches the malformed effort.
+        nested = []
+        for _ in range(600):
+            nested = [nested]
+        broken.data["legacy_option"] = nested
+    assistant = _subentry(model="saved-target")
+    assistant.subentry_id = "second-assistant"
+    assistant.data.update(
+        api_mode="responses",
+        max_tokens=25000 if genuine_dependency else 1000,
+        max_function_calls_per_conversation=0,
+    )
+    entry = _entry(broken)
+    entry.subentries[assistant.subentry_id] = assistant
+    hass.config_entries.async_entries.return_value = [entry]
+    with pytest.raises(TypeError, match="unhashable type"):
+        request.build_provider_request_snapshot(broken.data, {}, tools_required=False)
+
+    manager = runtime.ModelCatalogManager(hass)
+    manager.store = MemoryStore({"catalog": candidate})
+    await manager.async_load()
+
+    assert manager.catalog == (candidate if genuine_dependency else None)
+
+
+@pytest.mark.parametrize("capability", ["tools", "structured_outputs", "pdf", "none"])
+@pytest.mark.parametrize("usable_text", [False, True])
+async def test_legacy_task_dependency_considers_caller_capabilities(
+    hass, monkeypatch, capability, usable_text
+):
+    model_id = "saved-task-model"
+    if capability == "pdf":
+        upgrade = deepcopy(data.BUNDLED_CATALOG)
+        model = _add_model(upgrade, model_id)
+        model["api"]["responses"] = False
+        model["function_calling"]["preferred_api"] = "chat_completions"
+        model["recommended_profile"]["api"] = "chat_completions"
+        bundled = data.validate_catalog(upgrade)
+        monkeypatch.setattr(runtime, "BUNDLED_CATALOG", bundled)
+        monkeypatch.setattr(data, "BUNDLED_CATALOG", bundled)
+        monkeypatch.setattr(
+            data,
+            "_bundled_effective",
+            {**bundled, "models": list(bundled.resolved.values())},
+        )
+
+    candidate = _legacy_candidate()
+    if capability == "pdf":
+        candidate["models"][-1]["api"]["responses"] = True
+    else:
+        model = _add_model(candidate, model_id)
+        model["auto_api"] = "responses"
+        if capability == "tools":
+            model["function_calling"]["responses"] = True
+            model["tools"]["function"]["responses"]["support"] = "always"
+        elif capability == "structured_outputs":
+            model["structured_outputs"] = True
+    assistant = _subentry(model=model_id)
+    assistant.subentry_type = "ai_task_data"
+    if not usable_text:
+        assistant.data["max_tokens"] = -1
+    hass.config_entries.async_entries.return_value = [_entry(assistant)]
+    read_rules = AsyncMock()
+    monkeypatch.setattr(runtime, "async_get_request_rules", read_rules)
+    manager = runtime.ModelCatalogManager(hass)
+    manager.store = MemoryStore({"catalog": candidate})
+    await manager.async_load()
+
+    assert manager.catalog == (
+        candidate if usable_text and capability != "none" else None
+    )
+    assert not manager.store.save_calls
+    read_rules.assert_not_called()
