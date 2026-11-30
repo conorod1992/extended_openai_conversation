@@ -33,6 +33,7 @@ from custom_components.extended_openai_conversation_responses.ha_tool_result_com
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 from homeassistant.helpers.template import Template
+from homeassistant.util import dt as dt_util
 
 
 def _tool(hass, *, failure=False):
@@ -120,11 +121,37 @@ async def test_zero_delay_returns_actual_result_or_error(
 
 
 @pytest.mark.parametrize(
-    ("strict", "seconds"), [(False, 5), (True, 5), (True, 0.000001)]
+    ("strict", "seconds", "now", "zone", "local"),
+    [
+        (
+            False,
+            5,
+            "2026-10-25T00:29:55+00:00",
+            "Europe/Dublin",
+            "2026-10-25T01:30:00+01:00",
+        ),
+        (
+            True,
+            5,
+            "2026-10-25T01:29:55+00:00",
+            "Europe/Dublin",
+            "2026-10-25T01:30:00+00:00",
+        ),
+        (
+            True,
+            0.000001,
+            "2026-10-25T01:29:59.999999+00:00",
+            "Europe/Dublin",
+            "2026-10-25T01:30:00+00:00",
+        ),
+        (False, 5, "9999-12-31T12:00:00+00:00", "Pacific/Kiritimati", None),
+    ],
 )
 async def test_positive_delay_remains_durably_scheduled(
-    hass, monkeypatch, strict, seconds
+    hass, monkeypatch, strict, seconds, now, zone, local
 ):
+    hass.config.time_zone = zone
+    monkeypatch.setattr(dt_util, "utcnow", lambda: datetime.fromisoformat(now))
     tool = _tool(hass)
     tool["function"]["value_template"] = "{{ value + 1 }}"
     manager = DelayedToolManager(hass)
@@ -149,6 +176,7 @@ async def test_positive_delay_remains_durably_scheduled(
         "result": "Scheduled",
         "action_id": record.call_id,
         "scheduled_at": record.due_at,
+        "scheduled_at_local": local,
     }
     assert datetime.fromisoformat(record.due_at) - datetime.fromisoformat(
         record.created_at
@@ -287,6 +315,9 @@ async def test_unrelated_delay_parameter_remains_backend_input(hass, monkeypatch
         {"seconds": False},
         {"seconds": 0.0000001},
         {"seconds": "1e-999"},
+        {"seconds": "1e-9999999999999999999999999999999"},
+        {"seconds": "-1e-9999999999999999999999999999999"},
+        {"seconds": "0e-9999999999999999999999999999999"},
         {"unknown": 0},
     ],
 )

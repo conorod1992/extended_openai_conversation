@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from datetime import timedelta
+from json import JSONDecodeError
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -16,8 +17,21 @@ from custom_components.extended_openai_conversation_responses.delayed_tools impo
 )
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import CoreState
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 from tests.test_delayed_tools import _entity, _record
+
+
+def test_storage_error_cause_distinguishes_io_from_failed_corruption_handling():
+    read_error = HomeAssistantError("native read error")
+    read_error.__cause__ = OSError("filesystem unavailable")
+    assert delayed_tools._is_recoverable_storage_failure(read_error)
+
+    corrupt_error = HomeAssistantError("native JSON error")
+    corrupt_error.__cause__ = JSONDecodeError("invalid", "{", 1)
+    rename_error = PermissionError("could not move corrupt file")
+    rename_error.__context__ = corrupt_error
+    assert not delayed_tools._is_recoverable_storage_failure(rename_error)
 
 
 async def test_initial_store_load_failure_quarantines_until_fresh_manager(hass) -> None:
@@ -176,13 +190,23 @@ async def test_unexpected_waiter_cancellation_rearms_pending_work_once(
     assert manager._records == {record.call_id: record}
 
 
-async def test_runtime_recovery_excludes_previously_claimed_work_from_an_older_generation(
-    hass, monkeypatch
+@pytest.mark.parametrize("stop", [False, True])
+async def test_automatic_recovery_waits_for_claimed_worker_before_using_budget(
+    hass, monkeypatch, stop
 ):
     manager = DelayedToolManager(hass)
     record = _record()
+    manager._store = SimpleNamespace(
+        async_load=AsyncMock(return_value={"calls": []}),
+        async_save=AsyncMock(),
+    )
+    hass.state = CoreState.running
+    arm = MagicMock()
+    monkeypatch.setattr(manager, "_arm", arm)
+    monkeypatch.setattr(delayed_tools, "_STORAGE_RECOVERY_DELAYS", (0, 0, 0))
+    monkeypatch.setattr(delayed_tools, "_STOP_SETTLEMENT_SECONDS", 0)
+    await manager.async_setup()
     manager._records = {record.call_id: replace(record, status="executing")}
-    manager._started = manager._setup_complete = True
     active, release = asyncio.Event(), asyncio.Event()
 
     async def claimed_worker() -> None:
@@ -192,20 +216,40 @@ async def test_runtime_recovery_excludes_previously_claimed_work_from_an_older_g
     worker = asyncio.create_task(claimed_worker())
     manager._tasks[record.call_id] = worker
     await active.wait()
-    manager._invalidate_after_unreadable_store(OSError("readback unavailable"))
-    manager._store = SimpleNamespace(
-        async_load=AsyncMock(return_value={"calls": [record.as_dict()]}),
-        async_save=AsyncMock(),
-    )
-    hass.state = CoreState.running
-    arm = MagicMock()
-    monkeypatch.setattr(manager, "_arm", arm)
-    recovery = asyncio.create_task(manager.async_setup())
-    await asyncio.sleep(0)
-    manager._store.async_load.assert_not_awaited()
-    assert not worker.cancelling()
-    release.set()
-    await recovery
+    manager._invalidate_after_unreadable_store()
+    manager._store.async_load.reset_mock()
+    manager._store.async_load.side_effect = [
+        OSError("first recovery read unavailable"),
+        {"calls": [record.as_dict()]},
+    ]
+    recovery = manager._recovery_task
+    assert recovery is not None
+    try:
+        # Outlast all three zero-delay retry intervals, then request recovery
+        # again while the old generation still owns the effect.
+        for _ in range(6):
+            await asyncio.sleep(0)
+        assert not recovery.done()
+        manager._request_storage_recovery()
+        assert manager._recovery_task is recovery
+        manager._store.async_load.assert_not_awaited()
+        assert not worker.cancelling() and not manager.available
+        if stop:
+            await manager._async_stop(None)
+            with pytest.raises(asyncio.CancelledError):
+                await recovery
+            assert not worker.cancelling() and not worker.done()
+            manager._store.async_load.assert_not_awaited()
+            manager._store.async_save.assert_not_awaited()
+    finally:
+        release.set()
+        await worker
+    if stop:
+        assert not manager.available
+        arm.assert_not_called()
+        return
+    await asyncio.wait_for(recovery, timeout=1)
+    assert manager._store.async_load.await_count == 2
     manager._store.async_save.assert_awaited_once_with({"calls": []})
     assert manager.available and not manager._records and not manager._cleanup
     arm.assert_not_called()

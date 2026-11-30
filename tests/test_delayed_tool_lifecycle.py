@@ -180,7 +180,10 @@ async def test_legacy_delay_object_is_scheduled_durably(hass, monkeypatch) -> No
         exposed_entities=[],
     )
     assert tool_result_data(result) == {
-        "result": "Scheduled", "action_id": "a" * 32, "scheduled_at": "2026-11-25T14:00:00+00:00",
+        "result": "Scheduled",
+        "action_id": "a" * 32,
+        "scheduled_at": "2026-11-25T14:00:00+00:00",
+        "scheduled_at_local": "2026-11-25T14:00:00+00:00",
     }
 
 

@@ -103,6 +103,7 @@ from .delayed_tools import (
     DATA_DELAYED_TOOL_MANAGER,
     DelayedToolManager,
     _delay_as_timedelta,
+    scheduled_action_local_time,
 )
 from .exceptions import (
     EffectOutcomeUnknown,
@@ -3160,6 +3161,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         result="Scheduled",
                         action_id=record.call_id,
                         scheduled_at=record.due_at,
+                        scheduled_at_local=scheduled_action_local_time(
+                            self.hass, record.due_at
+                        ),
                     ),
                 )
         execution_error = False

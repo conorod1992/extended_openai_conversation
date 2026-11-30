@@ -27,7 +27,7 @@ from homeassistant.components.homeassistant.exposed_entities import (
 )
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Context, CoreState, HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, UnsupportedStorageVersionError
 from homeassistant.helpers import config_validation as cv, entity_registry as er, llm
 from homeassistant.util import dt as dt_util
 
@@ -52,7 +52,11 @@ from .helpers import get_exposed_entities
 from .model_tool_results import local_function_results
 from .mutation_outcomes import mark_mutation_failure, mutation_failure
 from .operation_settlement import async_wait_owned_cleanup
-from .operational_errors import log_handled_failure
+from .operational_errors import (
+    StorageSerializationFailure,
+    failure_causes,
+    log_handled_failure,
+)
 from .persistence_hardening import (
     _async_repair_private_store_mode,
     _async_settle_transactional_save,
@@ -471,6 +475,20 @@ async def _async_load_delayed_queue_store(
         raise ValueError("Persisted delayed Function Tool Store is malformed") from err
 
 
+def _is_recoverable_storage_failure(error: BaseException) -> bool:
+    """Recognize filesystem failures, including HA's native JSON read wrapper."""
+    filesystem_error = error.__cause__ if type(error) is HomeAssistantError else error
+    # A filesystem error can itself arise during corruption handling, e.g.
+    # when HA cannot move an invalid JSON file out of the way.
+    return isinstance(filesystem_error, OSError) and not any(
+        isinstance(
+            cause,
+            (ValueError, UnsupportedStorageVersionError, StorageSerializationFailure),
+        )
+        for cause in failure_causes(error)
+    )
+
+
 class _ScheduledActionStore(PropagatingWriteStore):
     """Preserve malformed native queue envelopes for repair."""
 
@@ -563,18 +581,7 @@ class DelayedToolManager:
                 return
             self._register_lifecycle()
 
-            # Cancellation can leave an executor-backed tool or write settling.
-            # Do not load/rearm the next generation while those workers still own it.
-            settling = tuple(self._invalidated_tasks)
-            try:
-                if settling:
-                    await asyncio.shield(
-                        asyncio.gather(*settling, return_exceptions=True)
-                    )
-            finally:
-                self._invalidated_tasks.difference_update(
-                    task for task in settling if task.done()
-                )
+            await self._async_wait_for_invalidated_workers()
 
             async with self._lock:
                 if self._stopping:
@@ -595,7 +602,9 @@ class DelayedToolManager:
                         level=logging.ERROR,
                     )
                 except (HomeAssistantError, OSError, ValueError, TypeError) as err:
-                    if self._runtime_invalidated and isinstance(err, OSError):
+                    if self._runtime_invalidated and _is_recoverable_storage_failure(
+                        err
+                    ):
                         log_handled_failure(
                             _LOGGER,
                             "Scheduled Action storage recovery could not be confirmed",
@@ -612,6 +621,17 @@ class DelayedToolManager:
                         err,
                         level=logging.ERROR,
                     )
+
+    async def _async_wait_for_invalidated_workers(self) -> None:
+        """Wait for the old generation without forwarding caller cancellation."""
+        settling = tuple(self._invalidated_tasks)
+        try:
+            if settling:
+                await asyncio.shield(asyncio.gather(*settling, return_exceptions=True))
+        finally:
+            self._invalidated_tasks.difference_update(
+                task for task in settling if task.done()
+            )
 
     def _quarantine(self, reason: str) -> None:
         self._records.clear()
@@ -1219,7 +1239,7 @@ class DelayedToolManager:
         self._records = records
 
     def _invalidate_after_unreadable_store(
-        self, error: BaseException | None = None
+        self, *, permanent_error: BaseException | None = None
     ) -> None:
         """Stop the scheduler rather than execute from unverified in-memory data."""
         self._setup_complete = False
@@ -1236,12 +1256,14 @@ class DelayedToolManager:
                 task.cancel()
         self._records.clear()
         self._tasks.clear()
-        if error is not None and not isinstance(error, OSError):
+        if permanent_error is not None:
             self._quarantine(
                 "saved storage is unreadable, malformed or exceeds its limits"
             )
             log_handled_failure(
-                _LOGGER, "Scheduled Action storage needs repair before restart", error
+                _LOGGER,
+                "Scheduled Action storage needs repair before restart",
+                permanent_error,
             )
             return
         self._runtime_invalidated = True
@@ -1263,12 +1285,11 @@ class DelayedToolManager:
 
     async def _async_recover_storage(self) -> None:
         """Bound automatic attempts and never overlap an old generation."""
+        await self._async_wait_for_invalidated_workers()
         for delay in _STORAGE_RECOVERY_DELAYS:
             await asyncio.sleep(delay)
             if self._setup_complete or self._stopping:
                 return
-            if any(not task.done() for task in self._invalidated_tasks):
-                continue
             try:
                 await self.async_setup()
             except Exception as err:
@@ -1306,14 +1327,17 @@ class DelayedToolManager:
             for call_id in removing:
                 self._cleanup.pop(call_id, None)
 
-        read_error: BaseException | None = None
+        permanent_error: BaseException | None = None
 
         async def reconcile() -> None:
-            nonlocal read_error
+            nonlocal permanent_error
             try:
                 await self._async_reconcile_failed_save(claim)
             except BaseException as err:
-                read_error = err
+                # The transaction re-raises this while handling the failed
+                # write, which can replace the read error's implicit context.
+                if not _is_recoverable_storage_failure(err):
+                    permanent_error = err
                 raise
 
         await _async_settle_transactional_save(
@@ -1321,7 +1345,9 @@ class DelayedToolManager:
             lambda: None,
             remember,
             reconcile,
-            lambda: self._invalidate_after_unreadable_store(read_error),
+            lambda: self._invalidate_after_unreadable_store(
+                permanent_error=permanent_error
+            ),
             record_execution=record_execution,
         )
 

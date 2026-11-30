@@ -15,7 +15,6 @@ import voluptuous as vol
 from custom_components.extended_openai_conversation_responses import (
     conversation as conversation_owner,
 )
-from custom_components.extended_openai_conversation_responses.delayed_tools import scheduled_action_local_time
 from custom_components.extended_openai_conversation_responses.const import (
     CONF_ARCHIVE_ENABLED,
     CONF_FUNCTION_TOOLS,
@@ -25,6 +24,7 @@ from custom_components.extended_openai_conversation_responses.const import (
 )
 from custom_components.extended_openai_conversation_responses.delayed_tools import (
     DATA_DELAYED_TOOL_MANAGER,
+    scheduled_action_local_time,
 )
 from custom_components.extended_openai_conversation_responses.functions import (
     BashFunction,
@@ -435,6 +435,9 @@ async def test_assist_reports_lost_effect_acknowledgements(
                 "result": "Scheduled",
                 "action_id": stored["calls"][0]["call_id"],
                 "scheduled_at": stored["calls"][0]["due_at"],
+                "scheduled_at_local": scheduled_action_local_time(
+                    hass, stored["calls"][0]["due_at"]
+                ),
             }
         else:
             assert "may have taken effect" in _speech(result, successful=False)
@@ -713,6 +716,78 @@ async def test_public_rest_default_retry_does_not_repeat_completed_post(hass, mo
         spec=wire.requests[0]["body"]["tools"][0]["function"]
         assert spec["strict"] is False
         wire.assert_complete(3)
+
+
+@pytest.mark.parametrize("api_mode", ["chat_completions", "responses"])
+async def test_extreme_delay_is_correctable_on_the_provider_wire(hass, api_mode):
+    """The failed validation yields model feedback and a corrected call can save."""
+    tool = {
+        "spec": {
+            "name": "delayed_probe",
+            "description": "Run a delayed acceptance probe.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "delay": {
+                        "type": "object",
+                        "properties": {"seconds": {"type": "number"}},
+                    }
+                },
+            },
+        },
+        "function": {"type": "template", "value_template": "{{ 'done' }}"},
+    }
+    agent = await _contract_agent(
+        hass, api_mode=api_mode, functions=[tool], function_tool_error_recovery=True
+    )
+    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    responses = api_mode == "responses"
+    tool_frame = _responses_sse_tool_call if responses else _chat_sse_tool_call
+    text_frame = _responses_sse_text if responses else _chat_sse_text
+    async with _transport(
+        agent.entry,
+        [
+            tool_frame(
+                "extreme",
+                "delayed_probe",
+                {"delay": {"seconds": "1e-9999999999999999999999999999999"}},
+            ),
+            tool_frame("corrected", "delayed_probe", {"delay": {"seconds": 900}}),
+            text_frame("Scheduled the probe."),
+        ],
+    ) as wire:
+        result = await conversation.async_converse(
+            hass=hass,
+            text="Schedule the probe.",
+            conversation_id=None,
+            context=Context(),
+            language="en",
+            agent_id=agent.entry.entry_id,
+        )
+        assert _speech(result) == "Scheduled the probe."
+        wire.assert_complete(3)
+
+    def payload(index, call_id):
+        body = wire.requests[index]["body"]
+        return next(
+            json.loads(item["output" if responses else "content"])
+            for item in body["input" if responses else "messages"]
+            if item.get("call_id" if responses else "tool_call_id") == call_id
+            and (not responses or item["type"] == "function_call_output")
+        )
+
+    feedback = payload(1, "extreme")["result"]
+    assert feedback["code"] == "invalid_arguments"
+    assert feedback["stage"] == "pre_dispatch_validation"
+    assert feedback["error"].startswith("Invalid Function Tool delay")
+    [record] = manager._records.values()
+    assert record.arguments == {"delay": {"seconds": 900}}
+    assert payload(2, "corrected") == {
+        "result": "Scheduled",
+        "action_id": record.call_id,
+        "scheduled_at": record.due_at,
+        "scheduled_at_local": scheduled_action_local_time(hass, record.due_at),
+    }
 
 
 @pytest.mark.parametrize(

@@ -27,6 +27,7 @@ from custom_components.extended_openai_conversation_responses.const import (
 from custom_components.extended_openai_conversation_responses.delayed_tools import (
     DATA_DELAYED_TOOL_MANAGER,
     DelayedToolManager,
+    scheduled_action_local_time,
 )
 from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
     tool_result_data,
@@ -169,7 +170,10 @@ async def _schedule_delayed_call(
     delayed_call_id = created.pop()
     record = manager._records[delayed_call_id]
     assert tool_result_data(result) == {
-        "result": "Scheduled", "action_id": record.call_id, "scheduled_at": record.due_at,
+        "result": "Scheduled",
+        "action_id": record.call_id,
+        "scheduled_at": record.due_at,
+        "scheduled_at_local": scheduled_action_local_time(agent.hass, record.due_at),
     }
     assert record.status == "pending"
     assert record.user_id == user.id

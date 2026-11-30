@@ -14,6 +14,7 @@ from custom_components.extended_openai_conversation_responses.const import (
 )
 from custom_components.extended_openai_conversation_responses.delayed_tools import (
     DATA_DELAYED_TOOL_MANAGER,
+    scheduled_action_local_time,
 )
 from custom_components.extended_openai_conversation_responses.local_intents import (
     CONF_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI,
@@ -400,6 +401,7 @@ async def test_exhausted_budget_preserves_saved_delayed_action_guidance(
             "result": "Scheduled",
             "action_id": saved.call_id,
             "scheduled_at": saved.due_at,
+            "scheduled_at_local": scheduled_action_local_time(hass, saved.due_at),
         }
 
 

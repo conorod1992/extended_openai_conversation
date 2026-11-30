@@ -366,7 +366,7 @@ async def test_truncation_fallback_and_summary_success(monkeypatch) -> None:
 async def test_tool_execution_error_and_background_branches(monkeypatch) -> None:
     """HA-tool failures and explicit legacy scheduling take bounded paths."""
     entity = _entity()
-    entity.hass = SimpleNamespace()
+    entity.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
     entity.entity_id = "conversation.test"
     tool_input = llm.ToolInput(id="call", tool_name="tool", tool_args={})
     ha_tool = {"function": {"reference": "missing"}}
@@ -429,7 +429,10 @@ async def test_tool_execution_error_and_background_branches(monkeypatch) -> None
         [],
     )
     assert tool_result_data(scheduled) == {
-        "result": "Scheduled", "action_id": "a" * 32, "scheduled_at": "2026-11-25T14:00:00+00:00",
+        "result": "Scheduled",
+        "action_id": "a" * 32,
+        "scheduled_at": "2026-11-25T14:00:00+00:00",
+        "scheduled_at_local": "2026-11-25T14:00:00+00:00",
     }
 
     monkeypatch.setattr(

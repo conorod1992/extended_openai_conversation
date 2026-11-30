@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import logging
 import math
 import re
@@ -536,15 +536,23 @@ def validate_function_arguments(
         isinstance(original_delay := arguments.get("delay"), Mapping)
         and isinstance(validated_delay := result.get("delay"), Mapping)
         and supports_function_tool_delay(spec)
-        and any(
-            unit in _LEGACY_DELAY_FIELDS
-            and isinstance(value, str)
-            and validated_delay.get(unit) == 0
-            and Decimal(value)
-            for unit, value in original_delay.items()
-        )
     ):
-        raise HomeAssistantError("Invalid Function Tool delay: duration rounds to zero")
+        try:
+            rounded_to_zero = any(
+                unit in _LEGACY_DELAY_FIELDS
+                and isinstance(value, str)
+                and validated_delay.get(unit) == 0
+                and Decimal(value)
+                for unit, value in original_delay.items()
+            )
+        except InvalidOperation:
+            raise HomeAssistantError(
+                "Invalid Function Tool delay: expected a supported duration"
+            ) from None
+        if rounded_to_zero:
+            raise HomeAssistantError(
+                "Invalid Function Tool delay: duration rounds to zero"
+            )
     return dict(result)
 
 

@@ -1693,6 +1693,7 @@ async def test_owned_executor_schedules_background_call_and_returns_receipt(
         "result": "Scheduled",
         "action_id": manager.async_schedule.return_value.call_id,
         "scheduled_at": manager.async_schedule.return_value.due_at,
+        "scheduled_at_local": manager.async_schedule.return_value.due_at,
     }
 
 
