@@ -195,7 +195,7 @@ async def test_embedding_and_temporary_retrieval_success_paths() -> None:
         create=AsyncMock(
             return_value=SimpleNamespace(
                 data=[
-                    SimpleNamespace(index=1, embedding=[0.3]),
+                    SimpleNamespace(index=1, embedding=[0.3, 0.4]),
                     SimpleNamespace(index=0, embedding=(0.1, 0.2)),
                 ]
             )
@@ -207,7 +207,7 @@ async def test_embedding_and_temporary_retrieval_success_paths() -> None:
 
     assert (await Agent._async_create_embeddings(agent, ["one", "two"])).vectors == [
         [0.1, 0.2],
-        [0.3],
+        [0.3, 0.4],
     ]
     embeddings.create.assert_awaited_once_with(model="embed-v1", input=["one", "two"])
 

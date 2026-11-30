@@ -1727,6 +1727,7 @@ class DebugProviderAttempt:
         self.request: DebugProviderRequest | None = None
         self.purpose = purpose
         self.prompt_lengths = prompt_lengths
+        self.raw_embedding_usage: Any = None
         self._omitted_trace: DebugTrace | None = None
         self._surface = ""
         self._settled = False
@@ -1961,6 +1962,8 @@ class _DebugEndpointProxy:
                 # Inspect it before parsing, while retaining SDK base64 support.
                 raw = await self._delegate.with_raw_response.create(*args, **kwargs)
                 payload = raw.http_response.json()
+                if attempt is not None and isinstance(payload, dict):
+                    attempt.raw_embedding_usage = payload.get("usage")
                 entries = payload.get("data") if isinstance(payload, dict) else None
                 if not isinstance(entries, list):
                     raise ValueError("embedding response returned invalid entries")

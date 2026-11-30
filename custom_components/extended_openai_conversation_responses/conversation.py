@@ -232,6 +232,7 @@ from .memory import (
     PersistentMemory,
     async_get_memory,
     automatic_memory_enabled,
+    clean_embedding_vectors,
     memory_enabled,
     memory_user_id,
 )
@@ -2428,7 +2429,7 @@ class ExtendedOpenAIAgentEntity(
                 raise ValueError(
                     "embedding response returned the wrong number of entries"
                 )
-            ordered: dict[int, list[float]] = {}
+            ordered: dict[int, list[float] | tuple[float, ...]] = {}
             for item in entries:
                 index = getattr(item, "index", None)
                 if (
@@ -2442,22 +2443,21 @@ class ExtendedOpenAIAgentEntity(
                 embedding = getattr(item, "embedding", None)
                 if not isinstance(embedding, (list, tuple)):
                     raise ValueError("embedding response returned an invalid vector")
-                ordered[index] = (
-                    embedding if isinstance(embedding, list) else list(embedding)
-                )
+                ordered[index] = embedding
             returned_model = getattr(response, "model", None)
             if returned_model is not None and not isinstance(returned_model, str):
                 raise ValueError(
                     "embedding response returned an invalid model identity"
                 )
             return EmbeddingBatch(
-                [ordered[index] for index in range(len(inputs))],
+                clean_embedding_vectors(ordered[index] for index in range(len(inputs))),
                 returned_model.strip() or None
                 if isinstance(returned_model, str)
                 else None,
             )
         except BaseException as err:
             request_error = err
+            _capture_provider_usage(measurements, debug_attempt.raw_embedding_usage)
             raise
         finally:
             duration_ms = int((time.monotonic() - started) * 1000)

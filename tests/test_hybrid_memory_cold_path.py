@@ -653,6 +653,118 @@ async def test_full_embedding_cache_reserves_each_owner_and_admits_later_facts(m
     assert {entry.model for entry in memory._embedding_cache.values()} == {"new"}
 
 
+async def test_legacy_anonymous_facts_and_cached_vectors_do_not_reserve_embedding_slots(monkeypatch):
+    from custom_components.extended_openai_conversation_responses import memory as module
+
+    monkeypatch.setattr(module, "MAX_CACHED_EMBEDDING_VALUES", 4)
+    facts, cache = FakeStorage(), FakeStorage()
+    memory = PersistentMemory(facts, cache)
+    await memory.async_initialize()
+    for owner in ("alice", "bob", module.ANONYMOUS_USER_ID):
+        await memory.async_add(owner, f"Fact for {owner}", "general", "explicit")
+    (legacy,) = await memory.async_list(module.ANONYMOUS_USER_ID)
+    cache.data = {"embeddings": {legacy.memory_id: {
+        "model": "model", "fingerprint": module._embedding_fingerprint(legacy),
+        "vector": [1.0, 0.0],
+    }}}
+    memory = PersistentMemory(facts, cache)
+    await memory.async_initialize()
+    assert cache.data == {"embeddings": {}}
+    calls = []
+
+    async def provider(inputs):
+        calls.extend(inputs)
+        return [[1.0, 0.0] for _ in inputs]
+
+    memory.set_embedding_provider(provider, "model")
+    assert await memory.async_prepare_hybrid([module.ANONYMOUS_USER_ID], "legacy") is None
+    assert calls == []
+    assert await memory.async_prepare_hybrid(
+        ["alice", "bob", module.ANONYMOUS_USER_ID], "fact"
+    ) == [1.0, 0.0]
+    assert calls == ["general | Fact for bob", "general | Fact for alice", "fact"]
+    assert len(cache.data["embeddings"]) == 2
+    assert "capacity_limited" not in memory.hybrid_status()
+    assert await memory.async_list(module.ANONYMOUS_USER_ID) == [legacy]
+    assert len((await memory.async_backup_data())["memories"]) == 3
+
+
+@pytest.mark.parametrize("automatic", [True, False])
+@pytest.mark.parametrize("warm", [True, False])
+async def test_repeated_deadlines_without_progress_cool_only_the_affected_mode(
+    monkeypatch, automatic, warm
+):
+    from custom_components.extended_openai_conversation_responses import memory as module
+
+    monkeypatch.setattr(module, "AUTO_RECALL_EMBEDDING_SECONDS", 0.03)
+    monkeypatch.setattr(module, "INTERACTIVE_SEARCH_EMBEDDING_SECONDS", 0.03)
+    now = 100.0
+    monkeypatch.setattr(module, "monotonic", lambda: now)
+    memory = await _memory()
+    await memory.async_add("alice", "Keep this fact", "general", "explicit")
+    calls = []
+    stalled = not warm
+
+    async def provider(inputs):
+        calls.append(inputs)
+        if stalled:
+            await asyncio.Future()
+        return [[1.0, 0.0] for _ in inputs]
+
+    memory.set_embedding_provider(provider, "model")
+    if warm:
+        assert await memory.async_prepare_hybrid(["alice"], "prime")
+    calls.clear()
+    stalled = True
+    key = f"{'automatic' if automatic else 'interactive'}_preparation_retry_after_seconds"
+    for _ in range(2):
+        assert await memory.async_prepare_hybrid(["alice"], "fact", automatic_recall=automatic) is None
+    assert len(calls) == 2
+    assert memory.hybrid_status()[key] == module.HYBRID_RETRY_INITIAL_SECONDS
+    assert await memory.async_prepare_hybrid(["alice"], "fact", automatic_recall=automatic) is None
+    assert len(calls) == 2
+
+    stalled = False
+    assert await memory.async_prepare_hybrid(["alice"], "fact", automatic_recall=not automatic)
+    before = len(calls)
+    assert await memory.async_prepare_hybrid(["alice"], "fact", automatic_recall=automatic) is None
+    assert len(calls) == before
+    now += module.HYBRID_RETRY_INITIAL_SECONDS
+    assert await memory.async_prepare_hybrid(["alice"], "fact", automatic_recall=automatic)
+    assert key not in memory.hybrid_status()
+
+
+async def test_repeated_deadlines_with_new_vectors_keep_warming_without_cooldown(monkeypatch):
+    from custom_components.extended_openai_conversation_responses import memory as module
+
+    monkeypatch.setattr(module, "EMBEDDING_CACHE_BATCH_SIZE", 1)
+    monkeypatch.setattr(module, "AUTO_RECALL_EMBEDDING_SECONDS", 0.03)
+    cache = CountingCacheStorage()
+    memory = await _memory(cache)
+    for number in range(3):
+        await memory.async_add("alice", f"Fact {number}", "general", "explicit")
+    calls = []
+    attempt_calls = 0
+
+    async def provider(inputs):
+        nonlocal attempt_calls
+        attempt_calls += 1
+        calls.extend(inputs)
+        if attempt_calls > 1:
+            await asyncio.Future()
+        return [[1.0, 0.0] for _ in inputs]
+
+    memory.set_embedding_provider(provider, "model")
+    for count in range(1, 4):
+        attempt_calls = 0
+        assert await memory.async_prepare_hybrid(["alice"], "fact", automatic_recall=True) is None
+        assert len(cache.data["embeddings"]) == count
+        assert "automatic_preparation_retry_after_seconds" not in memory.hybrid_status()
+    attempt_calls = 0
+    assert await memory.async_prepare_hybrid(["alice"], "fact", automatic_recall=True)
+    assert calls[-1] == "fact"
+
+
 async def test_preparation_deadline_preserves_completed_batch(monkeypatch):
     from custom_components.extended_openai_conversation_responses import memory as module
 

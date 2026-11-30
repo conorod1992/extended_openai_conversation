@@ -2868,15 +2868,15 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         return;
       }
       const savedScope = response?.scope_id ?? (temporary && editing ? sourceScope : null);
-      const message = temporary ? (response?.status === "unchanged" ? "Memory already exists; no changes made"
+      const noChanges = "Memory already exists; no changes made";
+      const message = temporary ? (response?.status === "unchanged" ? noChanges
         : editing || response?.status === "updated" ? "Memory updated" : "Memory added")
         : feature.persistentMemorySaveAcknowledgement(response, values, this._editingMemory);
       if (!temporary && !editing && response?.status === "duplicate") {
         // A confirmed no-op owns no saved edit. Preserve the Add draft and its
         // baseline, counts, and identity, including fields changed while waiting.
         // Incomplete duplicate details cannot make that no-op an uncertain write.
-        const acknowledgement = message || "Memory already exists; no changes made";
-        return await presentAcknowledgedMutation(this, submission, acknowledgement, () => {
+        return await presentAcknowledgedMutation(this, submission, message || noChanges, () => {
           if (current()) this._setDialogError("memory", message
             ? `${message}. Your draft is preserved; close it and open the existing memory to edit.`
             : "The server confirmed no changes, but existing memory details were incomplete or did not match this request. Your draft is preserved; refresh the list before editing the existing memory.");

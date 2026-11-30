@@ -29,6 +29,10 @@ from custom_components.extended_openai_conversation_responses.const import (
     SHARED_MEMORY_EXPLICIT,
     TEMPORARY_MEMORY_BALANCED,
 )
+from custom_components.extended_openai_conversation_responses.debug import (
+    get_debug_manager,
+    request_debug_trace,
+)
 from custom_components.extended_openai_conversation_responses.memory import memory_revision
 from custom_components.extended_openai_conversation_responses.temporary_memory import (
     MAX_INJECT_RECORDS,
@@ -151,6 +155,9 @@ async def test_embedding_wire_validates_before_sdk_numeric_coercion(
     hass, monkeypatch, api_mode, component
 ):
     _, agent = await _memory_agent(hass, api_mode)
+    get_debug_manager(hass, agent.entry.entry_id, agent.subentry.subentry_id).configure(
+        enabled=True
+    )
     body = {
         "object": "list",
         "data": [{"object": "embedding", "index": 0, "embedding": [component, 1.0]}],
@@ -158,12 +165,18 @@ async def test_embedding_wire_validates_before_sdk_numeric_coercion(
         "usage": {"prompt_tokens": 1, "total_tokens": 1},
     }
     wire = _install_wire(monkeypatch, agent, [(200, body)])
-    if type(component) is float:
-        batch = await agent._async_create_embeddings(["query"], model="embedding-test")
-        assert batch.vectors == [[1.0, 1.0]]
-    else:
-        with pytest.raises(ValueError, match="real numbers"):
-            await agent._async_create_embeddings(["query"], model="embedding-test")
+    valid = type(component) is float
+    with request_debug_trace(agent, {"text": "query"}, None) as trace:
+        if valid:
+            batch = await agent._async_create_embeddings(["query"], model="embedding-test")
+            assert batch.vectors == [[1.0, 1.0]]
+        else:
+            with pytest.raises(ValueError, match="real numbers"):
+                await agent._async_create_embeddings(["query"], model="embedding-test")
+    (usage,) = agent._usage.requests
+    (debug,) = trace.provider_requests
+    assert usage.successful is debug.successful is valid
+    assert usage.total_tokens == debug.usage["total_tokens"] == 1
     assert len(wire.requests) == 1
     assert wire.requests[0]["path"].endswith("/embeddings")
 

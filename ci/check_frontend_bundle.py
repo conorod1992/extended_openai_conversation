@@ -95,7 +95,9 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # The Request Debugging session and cache labels add 120 lazy JS bytes.
 # Broadcast monitoring, saved settings reconciliation and delivery explanations
 # bring total JS to 929,572 bytes. Keep 48 bytes of total headroom.
-CEILINGS = {"javascript": 929_620, "css": 65_000, "management_entry": 121_285}
+# Memory diagnostics and bounded search retention total 930,922 bytes after
+# deduplication. Keep 53 bytes of total headroom and the existing CSS and entry limits.
+CEILINGS = {"javascript": 930_975, "css": 65_000, "management_entry": 121_285}
 
 
 def measure(dist: Path) -> dict[str, int]:

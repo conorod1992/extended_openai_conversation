@@ -49,14 +49,28 @@ async def test_disabled_archive_still_prunes_existing_storage(monkeypatch):
 
 
 @pytest.mark.parametrize("debugging", [False, True])
-@pytest.mark.parametrize("outcome", ["success", "transport", "malformed", "cancelled"])
+@pytest.mark.parametrize(
+    "outcome",
+    ["success", "transport", "malformed", "cancelled", "boolean", "string",
+     "nonfinite", "zero", "empty", "mixed_width"],
+)
 async def test_embedding_requests_account_for_usage_and_failures(debugging, outcome):
     usage = _manager(DetailStorage())
     await usage.async_initialize()
+    vectors = {
+        "boolean": [[True, 1.0]],
+        "string": [["1.0", 1.0]],
+        "nonfinite": [[float("inf"), 1.0]],
+        "zero": [[0.0, 0.0]],
+        "empty": [[]],
+        "mixed_width": [[1.0], [1.0, 0.0]],
+    }.get(outcome, [[1.0, 0.0]])
+    inputs = ["tea", "coffee"] if len(vectors) == 2 else ["tea"]
     create = AsyncMock(
         return_value=SimpleNamespace(
             data=[
-                SimpleNamespace(index=int(outcome == "malformed"), embedding=[1.0, 0.0])
+                SimpleNamespace(index=index + int(outcome == "malformed"), embedding=vector)
+                for index, vector in enumerate(vectors)
             ],
             usage=SimpleNamespace(prompt_tokens=123, total_tokens=123),
         )
@@ -80,30 +94,30 @@ async def test_embedding_requests_account_for_usage_and_failures(debugging, outc
     get_debug_manager(entity.hass, "entry", "agent").configure(enabled=debugging)
     error = {
         "transport": RuntimeError,
-        "malformed": ValueError,
+        "success": None,
         "cancelled": asyncio.CancelledError,
-    }.get(outcome)
+    }.get(outcome, ValueError)
 
     with request_debug_trace(entity, {"text": "tea"}, None) as trace:
         async with usage.async_run():
             if error is None:
                 result = await entity._async_create_embeddings(
-                    ["tea"], model="embedding-test"
+                    inputs, model="embedding-test"
                 )
                 assert result.vectors == [[1.0, 0.0]]
             else:
                 with pytest.raises(error) as caught:
                     await entity._async_create_embeddings(
-                        ["tea"], model="embedding-test"
+                        inputs, model="embedding-test"
                     )
                 if outcome == "cancelled":
                     assert caught.value is create.side_effect
 
-    create.assert_awaited_once_with(input=["tea"], model="embedding-test")
+    create.assert_awaited_once_with(input=inputs, model="embedding-test")
     assert usage.as_dict()["api_request_count"] == 1
     assert usage.latest_run.request_count == 1
     assert usage.latest_run.successful
-    total_tokens = 123 if outcome in {"success", "malformed"} else 0
+    total_tokens = 0 if outcome in {"transport", "cancelled"} else 123
     assert (
         usage.as_dict()["total_tokens"] == usage.latest_run.total_tokens == total_tokens
     )

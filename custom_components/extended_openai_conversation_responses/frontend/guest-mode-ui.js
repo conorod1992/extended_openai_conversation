@@ -36,6 +36,7 @@ export function memorySearchProjection(memory) {
 }
 
 const memoryCollections = new WeakMap();
+const memoryEntries = records => records.map(memory => [String(memory.memory_id), memory]);
 
 function collectionState(panel) {
   const identity = memoryCollectionIdentity(panel);
@@ -46,7 +47,7 @@ function collectionState(panel) {
   }
   if (state.result !== panel._result) {
     // Keep the first browse page available for immediate local filtering.
-    state.items = new Map((panel._result?.memories || []).map(memory => [String(memory.memory_id), memory]));
+    state.items = new Map(memoryEntries(panel._result?.memories || []));
     state.browseItems = new Map([...state.items].slice(0, MEMORY_PAGE_SIZE));
     state.result = panel._result;
     state.searchPending = false;
@@ -117,7 +118,7 @@ export async function applyPersistentMemoryMutation(panel, response, {deletedId 
   };
   collection.result = panel._result;
   if (!query) {
-    collection.browseItems = new Map(page.slice(0, MEMORY_PAGE_SIZE).map(item => [String(item.memory_id), item]));
+    collection.browseItems = new Map(memoryEntries(page.slice(0, MEMORY_PAGE_SIZE)));
   }
   // The backend owns Unicode casefold matching; JS lowercasing is insufficient.
   if (query && panel._query.trim() === query) {
@@ -155,13 +156,18 @@ function applySearchResult(panel, result, query) {
   collection.searchPending = false;
   collection.searchError = null;
   const page = result.memories || [];
+  const entries = memoryEntries(page);
   if (!query) {
-    collection.browseItems = new Map(page.slice(0, MEMORY_PAGE_SIZE).map(memory => [String(memory.memory_id), memory]));
+    collection.browseItems = new Map(entries.slice(0, MEMORY_PAGE_SIZE));
+  } else {
+    // Authoritative search results also refresh any corresponding browse row.
+    for (const [id, memory] of entries) {
+      if (collection.browseItems.has(id)) collection.browseItems.set(id, memory);
+    }
   }
   // Keep the current result (including explicitly loaded pages) and the first
   // browse page. Superseded search cards are released by keyed reconciliation.
-  collection.items = new Map(collection.browseItems);
-  for (const memory of page) collection.items.set(String(memory.memory_id), memory);
+  collection.items = new Map([...collection.browseItems, ...entries]);
   panel._result = result;
   collection.result = result;
   browserState(panel).memoryQuery = query;
@@ -235,7 +241,7 @@ async function loadMoreMemories(panel, button) {
       scope_id: panel._scopeId, query, limit: MEMORY_PAGE_SIZE, offset: current.length,
     });
     if (!currentSearch(panel, identity, sequence, query)) return;
-    const memories = [...new Map([...current, ...(result.memories || [])].map(memory => [String(memory.memory_id), memory])).values()];
+    const memories = [...new Map(memoryEntries([...current, ...(result.memories || [])])).values()];
     applySearchResult(panel, {...result, memories}, query);
   } catch (err) {
     if (currentSearch(panel, identity, sequence, query)) panel._toast(`Unable to load more memories: ${err.message || String(err)}`, true);

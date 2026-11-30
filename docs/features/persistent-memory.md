@@ -24,7 +24,11 @@ Hybrid uses embeddings, not another LLM, classifier, or reranker call. No vector
 
 Each search prepares at most two batches for automatic recall or four for interactive search, with up to 64 records per batch. The overall provider preparation deadline is 1.5 seconds for automatic recall and 6 seconds for interactive search, including query embedding and any model-identity refresh. If a limit is reached, the search uses keyword ranking and settles any completed cache writes before returning. There is no background refill task.
 
+Repeated preparation deadlines without any new cached vectors trigger a 30-second cooldown for that search mode. Automatic recall and interactive searches track these deadlines separately. Preparation can continue warming the cache on successive searches while it adds new vectors.
+
 The cache has a fixed vector budget. When the collection exceeds it, slots are allocated across owners and favour recent additions within each owner. A search sends document text only from its readable owners and requested category. When capacity limits coverage, strong semantic evidence can improve a match while keyword evidence retains its original score. Management distinguishes capacity, incomplete coverage, preparation limits, provider timeouts and cache-save failures.
+
+Legacy anonymous facts remain available for authorized Management and reassignment. Their derived vectors are excluded from the embedding cache.
 
 Semantic matching remains probabilistic and should not be treated as perfect. Choose lightweight lexical matching if you want memory ranking to remain entirely local.
 
