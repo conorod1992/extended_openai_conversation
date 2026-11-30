@@ -998,3 +998,43 @@ async def test_rendered_bash_default_is_one_effect_during_recovery(tmp_path):
         ] == ["1", "2", "1"]
     finally:
         await hass.async_stop(force=True)
+def test_call_signature_keeps_ha_normalized_mapping_keys_and_types():
+    from homeassistant.helpers import llm
+
+    from custom_components.extended_openai_conversation_responses.tool_replay_guard import (
+        _signature,
+    )
+
+    def signature(value):
+        return _signature(
+            llm.ToolInput(id="call", tool_name="tool", tool_args={"value": value})
+        )
+
+    assert signature({1: "int", "1": "text"}) == signature({"1": "text", 1: "int"})
+    assert signature({1: "int"}) != signature({"1": "int"})
+    assert signature((1, 2)) != signature([1, 2])
+
+
+def test_dispatch_bookkeeping_failure_does_not_create_effect_provenance(monkeypatch):
+    from homeassistant.helpers import llm
+
+    from types import SimpleNamespace
+
+    from custom_components.extended_openai_conversation_responses import (
+        execution_outcomes,
+        tool_replay_guard,
+    )
+
+    def broken_bookkeeping(*args, **kwargs):
+        raise RuntimeError("bookkeeping failed")
+
+    monkeypatch.setattr(tool_replay_guard, "record_dispatch", broken_bookkeeping)
+    entity = SimpleNamespace()
+    call = llm.ToolInput(id="never-started", tool_name="tool", tool_args={})
+    with execution_outcomes.execution_attempt(entity, call, {}) as attempt:
+        with pytest.raises(RuntimeError, match="bookkeeping failed"):
+            execution_outcomes.execution_started(kind="ha_service", prepared={})
+        assert attempt.receipts == []
+        assert not attempt.dispatch_recorded
+    assert entity._execution_tool_outcomes[id(call)] == "rejected"
+    assert id(call) not in getattr(entity, "_dispatched_tool_inputs", {})

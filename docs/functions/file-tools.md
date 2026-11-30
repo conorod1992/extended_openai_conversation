@@ -49,7 +49,7 @@ function:
   content: "{{ content }}"
 ```
 
-`path` and `content` are required templates. Writes use an atomic replacement, preserve the existing file mode where possible, and are rejected if the output exceeds the file-size limit. Prefer a fixed filename as shown, or validate any filename the model supplies against an explicit list. For write and edit tools, `allow_dir` adds allowed locations alongside the default integration workspace. The `restrict_to_allow_dir` option is available for reads only.
+`path` and `content` are required templates. Writes use an atomic replacement, preserve the existing file mode where possible, and are rejected if the output exceeds the file-size limit. Prefer a fixed filename as shown, or validate any filename the model supplies against an explicit list. For write and edit tools, `allow_dir` adds allowed locations alongside the default integration workspace. Set `restrict_to_allow_dir: true` to use only the explicit directories. This requires at least one entry, and each directory template must render a nonempty path.
 
 ## Edit a file
 

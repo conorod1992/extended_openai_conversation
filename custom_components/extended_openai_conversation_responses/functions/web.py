@@ -32,7 +32,7 @@ from homeassistant.const import (
     CONF_VERIFY_SSL,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, TemplateError
 from homeassistant.helpers import config_validation as cv, llm
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.json import json_dumps
@@ -40,7 +40,11 @@ from homeassistant.helpers.template import Template, render_complex
 from homeassistant.util.json import JSON_DECODE_EXCEPTIONS, json_loads
 
 from ..const import CONF_PAYLOAD_TEMPLATE
-from ..exceptions import FunctionResponseParseError
+from ..exceptions import (
+    EffectOutcomeUnknown,
+    EffectResultUnavailable,
+    FunctionResponseParseError,
+)
 from ..execution_outcomes import (
     execution_completed,
     execution_started,
@@ -80,8 +84,12 @@ def _check_compressed_members(count: int) -> None:
         raise aiohttp.ClientPayloadError("Too many compressed response members")
 
 
+class _ResponseBodyError(HomeAssistantError):
+    """Fixed diagnostic for bounded response processing."""
+
+
 def _response_limit_error(max_bytes: int) -> HomeAssistantError:
-    return HomeAssistantError(
+    return _ResponseBodyError(
         f"Remote response exceeds the configured safety limit of {max_bytes} bytes"
     )
 
@@ -294,10 +302,7 @@ class _BoundedResponse:
 
         content_length = self._response.content_length
         if content_length is not None and content_length > self._max_bytes:
-            raise HomeAssistantError(
-                "Remote response exceeds the configured safety limit of "
-                f"{self._max_bytes} bytes"
-            )
+            raise _response_limit_error(self._max_bytes)
 
         try:
             body = await self._response.content.readexactly(self._max_bytes + 1)
@@ -305,10 +310,7 @@ class _BoundedResponse:
             body = err.partial
 
         if len(body) > self._max_bytes:
-            raise HomeAssistantError(
-                "Remote response exceeds the configured safety limit of "
-                f"{self._max_bytes} bytes"
-            )
+            raise _response_limit_error(self._max_bytes)
 
         # Multi-valued headers preserve wire order; every field contributes codings.
         encoding = ",".join(
@@ -336,7 +338,7 @@ class _BoundedResponse:
                 # RestData retries the same cached body with its configured
                 # encoding when the server's advertised charset is incorrect.
                 raise
-            raise HomeAssistantError(
+            raise _ResponseBodyError(
                 "Remote response cannot be decoded with the configured encoding"
             ) from err
 
@@ -409,6 +411,9 @@ async def _private_rest_update(data: rest.data.RestData) -> None:
     The request URL is unchanged. No process-global logger state is modified.
     Keep this narrow adapter covered against supported HA dependency versions.
     """
+    data.last_exception = None
+    cast(Any, data)._eoai_no_content = False
+    cast(Any, data)._eoai_request_phase = "pre_dispatch"
     headers = render_complex(data._headers, parse_result=False)
     params = render_complex(data._params)
     if params:
@@ -444,8 +449,6 @@ async def _private_rest_update(data: rest.data.RestData) -> None:
         kwargs["middlewares"] = (legacy_auth,)
     if data._request_data:
         kwargs["data"] = data._request_data
-    data.last_exception = None
-    cast(Any, data)._eoai_no_content = False
     session = data._session
     if session is None:
         raise HomeAssistantError("REST session is unavailable")
@@ -457,13 +460,14 @@ async def _private_rest_update(data: rest.data.RestData) -> None:
     normalized_headers: dict[str, list[str]] = {}
     for name, value in headers.items():
         normalized_headers.setdefault(name.casefold(), []).append(value)
+    resource = URL(data._resource)
+    if resource.scheme not in {"http", "https"} or not resource.host:
+        raise HomeAssistantError("REST requires a valid HTTP or HTTPS endpoint")
     receipt = execution_started(
         kind="rest",
         prepared={
             "method": data._method.upper(),
-            "resource": str(
-                URL(data._resource).extend_query(params or {}).with_fragment(None)
-            ),
+            "resource": str(resource.extend_query(params or {}).with_fragment(None)),
             "headers": sorted(normalized_headers.items()),
             "payload": kwargs.get("data", ""),
             # An opaque authentication middleware deliberately produces a
@@ -471,8 +475,13 @@ async def _private_rest_update(data: rest.data.RestData) -> None:
             "authentication": kwargs.get("middlewares"),
         },
     )
+    # The server may apply a request before it sends headers or an error status.
+    cast(Any, data)._eoai_request_phase = "dispatched"
     try:
         async with session.request(data._method, data._resource, **kwargs) as response:
+            if 200 <= response.status < 300:
+                cast(Any, data)._eoai_request_phase = "acknowledged"
+                execution_completed(receipt)
             cast(Any, data)._eoai_no_content = response.status == 204
             content_type = response.headers.get("Content-Type", "")
             media_type = content_type.partition(";")[0].strip().lower()
@@ -494,8 +503,6 @@ async def _private_rest_update(data: rest.data.RestData) -> None:
                 response.status,
                 len(data.data or ""),
             )
-        if receipt is not None:
-            execution_completed(receipt)
     except (aiohttp.ClientError, TimeoutError) as error:
         data.last_exception = error
         data.data = None
@@ -608,29 +615,57 @@ class RestFunction(Function):
 
         try:
             await rest_data.async_update(log_errors=False)
-        except (aiohttp.ClientError, TimeoutError) as transport_error:
-            raise HomeAssistantError(
-                f"REST request failed: {type(transport_error).__name__}"
-            ) from transport_error
-        if (error := getattr(rest_data, "last_exception", None)) is not None:
-            # Transport exceptions can contain private endpoint URLs/credentials.
-            raise HomeAssistantError(
-                f"REST request failed: {type(error).__name__}"
-            ) from error
-        try:
+            if (error := getattr(rest_data, "last_exception", None)) is not None:
+                raise error
             value = await hass.async_add_executor_job(rest_data.data_without_xml)
-        except ExpatError as parse_error:
-            # Response content is untrusted. Keep parser diagnostics (which can
-            # include response text) out of the public Function error.
-            raise FunctionResponseParseError(
-                "REST response parsing failed: ExpatError"
-            ) from parse_error
-        value_template = function_config.get(CONF_VALUE_TEMPLATE)
+            value_template = function_config.get(CONF_VALUE_TEMPLATE)
+            if value is not None and value_template is not None:
+                value = _render_value(value_template, value, arguments)
+            return value
+        except Exception as error:
+            phase = getattr(rest_data, "_eoai_request_phase", None)
+            if phase == "dispatched":
+                detail = (
+                    str(error).removesuffix(".")
+                    if isinstance(
+                        error, (SanitizedRequestError, CrossOriginRedirectBlocked)
+                    )
+                    else "REST request completion could not be confirmed"
+                )
+                raise EffectOutcomeUnknown(detail) from None
+            if phase == "acknowledged":
+                if isinstance(error, ExpatError):
+                    detail = "REST response parsing failed: ExpatError"
+                elif isinstance(error, TemplateError):
+                    detail = "Template rendering failed"
+                elif isinstance(error, _ResponseBodyError):
+                    detail = str(error)
+                else:
+                    detail = "REST response processing failed"
+                raise EffectResultUnavailable(
+                    f"{detail}. The server acknowledged the request"
+                ) from None
+            if isinstance(error, (aiohttp.ClientError, TimeoutError)):
+                raise HomeAssistantError(
+                    f"REST request failed: {type(error).__name__}"
+                ) from error
+            if isinstance(error, ExpatError):
+                raise FunctionResponseParseError(
+                    "REST response parsing failed: ExpatError"
+                ) from error
+            raise
 
-        if value is not None and value_template is not None:
-            value = _render_value(value_template, value, arguments)
 
-        return value
+def _check_scrape_names(names: list[str]) -> None:
+    seen = {"value", "value_json"}
+    for index, name in enumerate(names, start=1):
+        if not name:
+            continue
+        if name in seen:
+            raise vol.Invalid(
+                f"Scrape extraction name at position {index} is duplicate or reserved"
+            )
+        seen.add(name)
 
 
 class ScrapeFunction(Function):
@@ -643,6 +678,17 @@ class ScrapeFunction(Function):
         validated = super().validate_schema(function_config)
         if not isinstance(validated.get("sensor"), list) or not validated["sensor"]:
             raise InvalidFunction("scrape")
+        try:
+            _check_scrape_names(
+                [
+                    name.template
+                    if (name := sensor.get(CONF_NAME)) and name.is_static
+                    else ""
+                    for sensor in validated["sensor"]
+                ]
+            )
+        except vol.Invalid as err:
+            raise InvalidFunction("scrape") from err
         return validated
 
     def __init__(self) -> None:
@@ -666,6 +712,17 @@ class ScrapeFunction(Function):
         exposed_entities: list[dict[str, Any]],
     ) -> Any:
         """Execute web scraping."""
+        sensors = function_config["sensor"]
+        names = [
+            name.async_render(arguments, parse_result=False)
+            if (name := sensor.get(CONF_NAME))
+            else ""
+            for sensor in sensors
+        ]
+        try:
+            _check_scrape_names(names)
+        except vol.Invalid as err:
+            raise HomeAssistantError(str(err)) from None
         rest_data = get_rest_data(hass, function_config, arguments)
         coordinator = scrape.coordinator.ScrapeCoordinator(
             hass,
@@ -691,14 +748,15 @@ class ScrapeFunction(Function):
 
         new_arguments = dict(arguments)
 
-        for extraction_index, sensor_config in enumerate(function_config["sensor"]):
-            name: Template = sensor_config.get(CONF_NAME)
+        for extraction_index, (sensor_config, name) in enumerate(
+            zip(sensors, names, strict=True)
+        ):
             value = await self._async_update_from_rest_data(
                 hass, coordinator.data, sensor_config, arguments, extraction_index
             )
             new_arguments["value"] = value
             if name:
-                new_arguments[name.async_render(arguments, parse_result=False)] = value
+                new_arguments[name] = value
 
         result = new_arguments["value"]
         value_template = function_config.get(CONF_VALUE_TEMPLATE)

@@ -132,6 +132,20 @@ class FunctionResponseParseError(HomeAssistantError):
     """A backend response cannot be safely interpreted as a Function result."""
 
 
+class EffectResultUnavailable(FunctionResponseParseError):
+    """The producer confirmed completion before result processing failed."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(f"{detail}. Check the actual result before retrying.")
+
+
+class SQLiteResultValueError(HomeAssistantError):
+    """A read-only SQLite result cannot be represented faithfully in JSON."""
+
+    def __init__(self) -> None:
+        super().__init__("SQLite result contains a non-finite number")
+
+
 class SQLiteDeadlineExceeded(HomeAssistantError):
     """A read-only SQLite query exceeded its configured execution deadline."""
 
@@ -177,10 +191,9 @@ class NestedConversationRejected(HomeAssistantError):
 class EffectOutcomeUnknown(HomeAssistantError):
     """An attempted effect could not be confirmed."""
 
-    def __init__(self) -> None:
-        super().__init__(
-            "The action may have taken effect. Check the result before retrying."
-        )
+    def __init__(self, detail: str = "") -> None:
+        message = "The action may have taken effect. Check the result before retrying."
+        super().__init__(f"{detail}. {message}" if detail else message)
 
 
 class InvalidFunction(HomeAssistantError):

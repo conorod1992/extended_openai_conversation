@@ -129,3 +129,17 @@ async def test_integer_limits_keep_legacy_exact_numeric_values(hass, temp_db_pat
     }
     function.validate_schema(config)
     assert await function.execute(hass, config, {}, None, []) == [{"value": 1}]
+@pytest.mark.parametrize("literal", ["1e999", "-1e999"])
+async def test_sqlite_rejects_nonfinite_result_instead_of_json_null(
+    hass, temp_db_path, literal
+):
+    from homeassistant.exceptions import HomeAssistantError
+
+    with pytest.raises(HomeAssistantError, match="non-finite"):
+        await SqliteFunction().execute(
+            hass,
+            {"db_url": f"file:{temp_db_path}", "query": f"SELECT {literal} AS value"},
+            {},
+            None,
+            [],
+        )

@@ -317,7 +317,7 @@ async def _async_validate_static_descendants(
         return
     dynamic = _contains_template(value)
     if not dynamic or check_structure:
-        item_schema = (
+        masked_schema = (
             await hass.async_add_executor_job(_mask_dynamic_schema, value, schema)
             if dynamic
             else schema
@@ -325,7 +325,7 @@ async def _async_validate_static_descendants(
         wrapped_spec = {
             "parameters": {
                 "type": "object",
-                "properties": {"value": item_schema},
+                "properties": {"value": masked_schema},
                 "required": ["value"],
                 "additionalProperties": False,
             }

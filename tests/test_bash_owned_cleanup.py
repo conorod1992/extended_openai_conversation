@@ -113,14 +113,9 @@ async def test_repeated_shell_cancellation_waits_for_owned_cleanup(
         assert cleanups == [True]
         assert spawn.await_count == 1
         release.set()
-        if cleanup_fails:
-            with pytest.raises(HomeAssistantError) as caught:
-                await owner
-            assert caught.value is failure
-        else:
-            with pytest.raises(asyncio.CancelledError) as caught:
-                await owner
-            assert caught.value.args == ("original shell cancellation",)
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await owner
+        assert caught.value.args == ("original shell cancellation",)
         assert completed == [True]
         assert cleanups == [True]
         assert spawn.await_count == 1
@@ -135,7 +130,7 @@ async def test_repeated_shell_cancellation_waits_for_owned_cleanup(
         await asyncio.gather(owner, *cleanup_tasks, return_exceptions=True)
 
 
-async def test_cleanup_failure_keeps_legacy_backend_failure_result(
+async def test_cleanup_failure_preserves_cancellation_without_strict_mode(
     monkeypatch, tmp_path
 ):
     function, config = _function(monkeypatch, tmp_path)
@@ -155,8 +150,8 @@ async def test_cleanup_failure_keeps_legacy_backend_failure_result(
     try:
         await asyncio.wait_for(process.entered.wait(), 1)
         owner.cancel("original shell cancellation")
-        result = await owner
-        assert result["error"] == "controlled legacy cleanup failure"
+        with pytest.raises(asyncio.CancelledError, match="original shell cancellation"):
+            await owner
         assert entity._execution_effect_receipts[id(call)][0].outcome == "uncertain"
     finally:
         process.finish(-15)
@@ -213,11 +208,7 @@ async def test_timeout_retains_forced_cleanup_through_cancellation(
         assert completed == []
         assert spawn.await_count == 1
         release.set()
-        if cleanup_fails:
-            with pytest.raises(HomeAssistantError) as caught:
-                await owner
-            assert caught.value is failure
-        elif cancels:
+        if cancels:
             with pytest.raises(asyncio.CancelledError) as caught:
                 await owner
             assert caught.value.args == ("cancel during forced cleanup 0",)

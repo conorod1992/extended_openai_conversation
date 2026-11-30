@@ -7,10 +7,12 @@ from homeassistant.exceptions import HomeAssistantError, TemplateError
 from .exceptions import (
     EffectOutcomeUnknown,
     EffectReplayBlocked,
+    EffectResultUnavailable,
     EntityNotExposed,
     FunctionResponseParseError,
     SQLiteDeadlineExceeded,
     SQLiteResultLimitExceeded,
+    SQLiteResultValueError,
     TokenLengthExceededError,
 )
 
@@ -107,6 +109,10 @@ def safe_operational_explanation(error: BaseException) -> str | None:
         return str(InvalidScrapeSelector())
     if type(error) is CrossOriginRedirectBlocked:
         return str(CrossOriginRedirectBlocked())
+    if type(error) is EffectResultUnavailable:
+        return "The action was acknowledged, but its result was unavailable. Check the actual result before retrying."
+    if type(error) is SQLiteResultValueError:
+        return "The SQLite result contains a non-finite number. Return a finite number or explicit SQL NULL."
     if type(error) is FunctionResponseParseError:
         return (
             "The REST response could not be parsed. Check the endpoint response format."
@@ -143,6 +149,8 @@ def safe_operational_explanation(error: BaseException) -> str | None:
 
 
 def sanitize_backend_error(error: BaseException) -> BaseException:
+    if isinstance(error, (EffectResultUnavailable, SQLiteResultValueError)):
+        return error
     public = sanitize_template_error(error)
     if public is not error or isinstance(
         error,
@@ -179,7 +187,7 @@ def sanitize_template_error(error: BaseException) -> BaseException:
     seen: set[int] = set()
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        if isinstance(current, EffectOutcomeUnknown):
+        if isinstance(current, (EffectOutcomeUnknown, EffectResultUnavailable)):
             return error
         if isinstance(current, TemplateError):
             return SanitizedTemplateError()

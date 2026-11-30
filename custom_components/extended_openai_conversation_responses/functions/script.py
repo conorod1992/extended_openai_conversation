@@ -191,7 +191,7 @@ class ScriptFunction(Function):
         )
 
         context = llm_context.context if llm_context else None
-        cancelled = False
+        cancelled = failed = False
         try:
             # Own the transient runner's outcome without overwriting an enclosing
             # Request Rule's trace, stop reason, variables, or breakpoint identity.
@@ -245,11 +245,14 @@ class ScriptFunction(Function):
         except asyncio.CancelledError:
             cancelled = True
             raise
-        except EffectOutcomeUnknown:
-            raise
-        except Exception:
-            if script_hass.services.effect_outcome_unknown:
+        except BaseException as error:
+            failed = True
+            if (
+                isinstance(error, Exception)
+                and not isinstance(error, EffectOutcomeUnknown)
+                and script_hass.services.effect_outcome_unknown
+            ):
                 raise EffectOutcomeUnknown() from None
             raise
         finally:
-            await async_cleanup_script(script, cancelled=cancelled)
+            await async_cleanup_script(script, cancelled=cancelled, failed=failed)

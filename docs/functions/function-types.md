@@ -84,7 +84,7 @@ Template functions are useful for small calculated or combined values that do no
 
 ## `rest`
 
-REST functions request an HTTP endpoint and can process the response with templates.
+REST functions request an HTTP endpoint and can process the response with templates. A successful HTTP status acknowledges the request even if reading or processing the response fails. If the connection ends before acknowledgement or the server returns an error, the request may already have taken effect. Check the endpoint state before repeating an action.
 
 Use this when the assistant needs data from an API that Home Assistant does not already expose cleanly.
 

@@ -46,6 +46,7 @@ from .const import (
     SERVICE_CALL_FUNCTION,
 )
 from .conversation_requests import ConversationRequests, ConversationRequestToken
+from .exceptions import EffectOutcomeUnknown, EffectResultUnavailable
 from .functions.script import _AuthorizedScriptHass
 from .guest_mode import (
     GUEST_MODE_UNAVAILABLE,
@@ -154,12 +155,13 @@ class _NativeActionDenied(GuestModeDenied, TemplateError):
     """
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class RuleActionExecution:
     """One native script's callbacks, inherited by its child script tasks."""
 
     function_executor: RequestRuleFunctionExecutor | None = None
     authorize_action: Callable[[Mapping[str, Any]], None] | None = None
+    effect_error: EffectOutcomeUnknown | EffectResultUnavailable | None = None
 
 
 _NO_RULE_ACTION = RuleActionExecution()
@@ -2882,14 +2884,25 @@ def rule_has_sensitive_actions(rule: Mapping[str, Any]) -> bool:
 
 async def async_call_active_function(function: str, arguments: Any) -> Any:
     """Execute an integration function in the active Request Rule context."""
-    executor = _ACTIVE_RULE_ACTION.get().function_executor
+    execution = _ACTIVE_RULE_ACTION.get()
+    executor = execution.function_executor
     if executor is None:
         raise HomeAssistantError(
             "This action is only available while a Request Rule is running"
         )
     if not isinstance(arguments, Mapping):
         raise HomeAssistantError("Function arguments must be an object")
-    return await executor(function, dict(arguments))
+    try:
+        return await executor(function, dict(arguments))
+    except (EffectOutcomeUnknown, EffectResultUnavailable) as err:
+        # HA may consume a recoverable service failure. Retain the producer's
+        # outcome in the owning rule even if native execution goes on.
+        if execution.effect_error is None or (
+            isinstance(err, EffectOutcomeUnknown)
+            and not isinstance(execution.effect_error, EffectOutcomeUnknown)
+        ):
+            execution.effect_error = err
+        raise
 
 
 def _require_exact_integer_update(previous: Any, updated: Any) -> None:
@@ -3700,18 +3713,21 @@ async def _async_evaluate_matched_rule(
                 log_exceptions=False,
             )
 
-            action_token = _ACTIVE_RULE_ACTION.set(
-                RuleActionExecution(function_executor, authorize_prepared)
+            action_execution = RuleActionExecution(
+                function_executor, authorize_prepared
             )
+            action_token = _ACTIVE_RULE_ACTION.set(action_execution)
             execution = StopReason()
             execution_token = script_execution_cv.set(execution)
-            cancelled = False
+            cancelled = failed = False
             try:
                 run_result = await async_run_script(
                     script,
                     {**match.slots, "request": {"slots": dict(match.slots)}},
                     context,
                 )
+                if action_execution.effect_error is not None:
+                    raise action_execution.effect_error
                 variables = run_result.variables if run_result is not None else {}
                 if (
                     execution.script_execution in {"aborted", "error", "cancelled"}
@@ -3740,13 +3756,26 @@ async def _async_evaluate_matched_rule(
             except asyncio.CancelledError:
                 cancelled = True
                 raise
+            except BaseException as error:
+                failed = True
+                if (
+                    isinstance(error, Exception)
+                    and action_execution.effect_error is not None
+                    and error is not action_execution.effect_error
+                ):
+                    raise action_execution.effect_error from None
+                raise
             finally:
                 script_execution_cv.reset(execution_token)
                 _ACTIVE_RULE_ACTION.reset(action_token)
                 # Script.async_unload was added after our minimum supported HA.
                 # Older Script releases expose async_stop for the same final
                 # run cleanup; keep using async_unload where it is available.
-                await async_cleanup_script(script, cancelled=cancelled)
+                await async_cleanup_script(script, cancelled=cancelled, failed=failed)
+        except (EffectOutcomeUnknown, EffectResultUnavailable) as err:
+            return RuleEvaluation(
+                match, True, str(err), successful=False, terminal=True
+            )
         except GuestModeDenied, _GuestTemplateDenied:
             return RuleEvaluation(match, True, GUEST_MODE_UNAVAILABLE, successful=False)
         except Exception as err:

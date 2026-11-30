@@ -310,9 +310,6 @@ def execution_started(
             signature,
             recovery_alias=recovery_alias,
         )
-        attempt.receipts.append(receipt)
-        if operation is not None:
-            operation.receipt = receipt
         if not attempt.dispatch_recorded:
             record_dispatch(
                 attempt.entity,
@@ -322,11 +319,16 @@ def execution_started(
                 ha_parameters=attempt.ha_parameters,
             )
             attempt.dispatch_recorded = True
+        attempt.receipts.append(receipt)
+        if operation is not None:
+            operation.receipt = receipt
         return receipt
     return None
 
 
-def execution_completed(receipt: EffectReceipt | None) -> None:
+def execution_completed(
+    receipt: EffectReceipt | None, *, producer_failed: bool = False
+) -> None:
     if (
         (attempt := _ATTEMPT.get())
         and attempt.active
@@ -335,6 +337,8 @@ def execution_completed(receipt: EffectReceipt | None) -> None:
         and receipt.outcome == "uncertain"
     ):
         receipt.outcome = "completed"
+        if producer_failed and attempt.producer_failed is not None:
+            attempt.producer_failed = True
 
 
 def execution_rejected(receipt: EffectReceipt | None) -> None:

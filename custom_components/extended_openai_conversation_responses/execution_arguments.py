@@ -100,7 +100,12 @@ def execution_identity(
                 )
                 if isinstance(mapping, _ResponseIdentity):
                     return deepcopy(dict(inputs))
-            return prepare_execution_arguments(config, inputs)
+            try:
+                return prepare_execution_arguments(config, inputs)
+            except HomeAssistantError:
+                # Replay comparison cannot prevalidate a later Composite child.
+                # Preserve invalid inputs exactly so dispatch rejects at its own step.
+                return deepcopy(dict(inputs))
         shared = deepcopy(dict(inputs))
         identities = []
         for index, child in enumerate(config.get("sequence", [])):

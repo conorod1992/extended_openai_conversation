@@ -26,6 +26,9 @@ from custom_components.extended_openai_conversation_responses.delayed_tools impo
     DATA_DELAYED_TOOL_MANAGER,
     scheduled_action_local_time,
 )
+from custom_components.extended_openai_conversation_responses.exceptions import (
+    EffectOutcomeUnknown,
+)
 from custom_components.extended_openai_conversation_responses.functions import (
     BashFunction,
 )
@@ -79,7 +82,10 @@ def _bash_step(directory, code):
 def _bash_workflow(directory, outcome):
     first = _bash_step(directory, "print('prepared')")
     if outcome == "timeout":
-        first = _bash_step(directory, "import time; time.sleep(5)")
+        first = _bash_step(
+            directory,
+            "from pathlib import Path; Path('first.txt').write_text('applied'); import time; time.sleep(5)",
+        )
     elif outcome == "launch":
         first["cwd"] = str(directory / "missing-directory")
     elif outcome == "nonzero":
@@ -156,13 +162,18 @@ async def test_saved_bash_composite_stops_later_step_only_on_execution_failure(
     else:
         replies = [
             _chat_sse_tool_call("bash-workflow-call", "bash_workflow", {"timeout": 1}),
-            _chat_sse_text("Stopped" if failed else "Published"),
         ]
+        if outcome != "timeout":
+            replies.append(_chat_sse_text("Stopped" if failed else "Published"))
     async with _transport(agent.entry, replies) as wire:
         result = await _authenticated_say(hass, agent, "run workflow", is_admin=True)
         wire.assert_complete(len(replies))
     assert (tmp_path / "later.txt").exists() is (not failed)
-    if route == "rule":
+    if outcome == "timeout":
+        assert (tmp_path / "first.txt").read_text() == "applied"
+        assert "may have taken effect" in _speech(result, successful=False)
+        assert not agent._usage.runs[-1].successful
+    elif route == "rule":
         assert _speech(result, successful=not failed) == (
             "Preparation failed" if failed else "Published"
         )
@@ -191,11 +202,13 @@ async def test_direct_bash_execution_failure_keeps_legacy_error_response(
 ):
     function = BashFunction()
     config = function.validate_schema(_bash_workflow(tmp_path, outcome)["sequence"][0])
-    result = await function.execute(hass, config, {"timeout": 1}, None, [])
-    assert set(result) == {"error"}
     if outcome == "timeout":
-        assert result["error"] == "Command timed out after 1 seconds"
+        with pytest.raises(EffectOutcomeUnknown, match="may have taken effect"):
+            await function.execute(hass, config, {"timeout": 1}, None, [])
+        assert (tmp_path / "first.txt").read_text() == "applied"
     else:
+        result = await function.execute(hass, config, {"timeout": 1}, None, [])
+        assert set(result) == {"error"}
         assert "missing-directory" in result["error"]
 
 

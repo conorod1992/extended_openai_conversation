@@ -24,7 +24,11 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, llm, recorder
 from homeassistant.helpers.template import Template
 
-from ..exceptions import SQLiteDeadlineExceeded, SQLiteResultLimitExceeded
+from ..exceptions import (
+    SQLiteDeadlineExceeded,
+    SQLiteResultLimitExceeded,
+    SQLiteResultValueError,
+)
 from ..execution_outcomes import owns_read_only_execution_receipts
 from .base import Function
 from .exact_text import ExactTextTemplate, render_exact_text
@@ -173,7 +177,9 @@ def _unique_column_names(names: list[str]) -> list[str]:
 
 
 def _json_safe_sqlite_value(value: Any) -> Any:
-    """Represent SQLite BLOBs as explicitly tagged Base64 JSON values."""
+    """Convert BLOBs and reject numbers the JSON encoder would turn into null."""
+    if isinstance(value, float) and not math.isfinite(value):
+        raise SQLiteResultValueError()
     if isinstance(value, bytes):
         return {"type": "base64", "data": base64.b64encode(value).decode("ascii")}
     return value

@@ -23,8 +23,11 @@ from ..const import (
     SHELL_OUTPUT_LIMIT,
     SHELL_TIMEOUT,
 )
+from ..exceptions import EffectOutcomeUnknown, EffectResultUnavailable
 from ..execution_outcomes import (
     execution_completed,
+    execution_is_detached,
+    execution_rejected,
     execution_started,
     owns_execution_receipts,
 )
@@ -464,7 +467,12 @@ async def _async_settle_process_cleanup(
         _async_cleanup_process(process, stdout_task, stderr_task, graceful=graceful)
     )
     cancellation = await async_wait_owned_cleanup(task)
-    task.result()
+    try:
+        task.result()
+    except (asyncio.CancelledError, Exception) as err:
+        if cancellation is None:
+            raise
+        log_handled_failure(_LOGGER, "Shell cleanup failed during cancellation", err)
     if cancellation is not None:
         raise cancellation
 
@@ -715,6 +723,8 @@ class BashFunction(Function):
         restrict_to_workspace = function_config.get("restrict_to_workspace", True)
 
         raw_timeout = arguments.get("timeout", SHELL_TIMEOUT)
+        if isinstance(raw_timeout, bool):
+            return backend_failure("Timeout must be a number")
         try:
             timeout = float(raw_timeout)
         except TypeError, ValueError, OverflowError:
@@ -760,62 +770,76 @@ class BashFunction(Function):
                 stderr=asyncio.subprocess.PIPE,
                 start_new_session=os.name == "posix",
             )
-            stdout_task = asyncio.create_task(_read_bounded_stream(process.stdout))
-            stderr_task = asyncio.create_task(_read_bounded_stream(process.stderr))
+        except (OSError, ValueError, NotImplementedError) as err:
+            execution_rejected(receipt)
+            log_handled_failure(_LOGGER, "Function Tool shell launch failed", err)
+            return backend_failure(str(err), err)
+        except Exception as err:
+            log_handled_failure(
+                _LOGGER, "Function Tool shell launch could not be confirmed", err
+            )
+            raise EffectOutcomeUnknown(
+                "Command launch could not be confirmed"
+            ) from None
 
+        stdout_task = asyncio.create_task(_read_bounded_stream(process.stdout))
+        stderr_task = asyncio.create_task(_read_bounded_stream(process.stderr))
+        try:
+            # An exited shell can leave descendants holding its pipes open.
+            # The command deadline includes draining those owned pipes.
+            async with asyncio.timeout(timeout):
+                await process.wait()
+                (
+                    (stdout, stdout_truncated),
+                    (stderr, stderr_truncated),
+                ) = await asyncio.gather(stdout_task, stderr_task)
+        except BaseException as err:
+            # Take evidence before cleanup can terminate a still-running process.
+            exit_code = process.returncode
+            if exit_code is not None:
+                execution_completed(receipt, producer_failed=exit_code != 0)
+            cancelled = isinstance(err, asyncio.CancelledError)
             try:
-                # An exited shell can leave descendants holding its pipes open.
-                # The command deadline includes draining those owned pipes.
-                async with asyncio.timeout(timeout):
-                    await process.wait()
-                    (
-                        (stdout, stdout_truncated),
-                        (stderr, stderr_truncated),
-                    ) = await asyncio.gather(stdout_task, stderr_task)
-            except TimeoutError as err:
                 await _async_settle_process_cleanup(
                     process,
                     stdout_task,
                     stderr_task,
-                    graceful=False,
+                    graceful=cancelled,
                 )
-                # Settle through the outer failure handler after process cleanup.
-                # Its backend_failure call can then propagate outside this try.
-                raise TimeoutError(
-                    f"Command timed out after {timeout:g} seconds"
-                ) from err
             except asyncio.CancelledError:
-                # A second cancellation cannot abandon process/pipe ownership.
-                # Preserve the original cancellation after successful teardown;
-                # an underlying cleanup failure keeps its established priority.
-                with suppress(asyncio.CancelledError):
-                    await _async_settle_process_cleanup(
-                        process,
-                        stdout_task,
-                        stderr_task,
-                        graceful=True,
-                    )
-                raise
-
-            execution_completed(receipt)
-            if process.returncode:
-                _LOGGER.debug(
-                    "Function Tool shell command exited with code %d",
-                    process.returncode,
+                if not cancelled:
+                    raise
+            except Exception as cleanup_error:
+                log_handled_failure(
+                    _LOGGER, "Function Tool shell cleanup failed", cleanup_error
                 )
+            if not isinstance(err, Exception):
+                raise
+            detail = (
+                f"Command timed out after {timeout:g} seconds"
+                if isinstance(err, TimeoutError)
+                else "Command result could not be collected"
+            )
+            if exit_code is not None:
+                raise EffectResultUnavailable(f"{detail}. The command exited") from None
+            raise EffectOutcomeUnknown(detail) from None
+
+        exit_code = process.returncode
+        execution_completed(receipt, producer_failed=bool(exit_code))
+        if exit_code:
+            _LOGGER.log(
+                logging.WARNING if execution_is_detached() else logging.DEBUG,
+                "Function Tool shell command exited with code %d",
+                exit_code,
+            )
+        try:
             stdout_text = _decode_bounded_output(stdout, stdout_truncated)
             stderr_text = _decode_bounded_output(stderr, stderr_truncated)
-
-            result = {
-                "exit_code": process.returncode,
-                "stdout": stdout_text,
-            }
-
-            if stderr_text:
-                result["stderr"] = stderr_text
-
-        except Exception as err:
-            log_handled_failure(_LOGGER, "Function Tool shell execution failed", err)
-            return backend_failure(str(err), err)
-
+        except Exception:
+            raise EffectResultUnavailable(
+                "The command exited, but its output could not be decoded"
+            ) from None
+        result = {"exit_code": exit_code, "stdout": stdout_text}
+        if stderr_text:
+            result["stderr"] = stderr_text
         return result

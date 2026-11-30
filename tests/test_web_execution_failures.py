@@ -543,3 +543,57 @@ async def test_scrape_transport_failure_retains_generic_public_error(hass, monke
         await web.ScrapeFunction().execute(
             hass, {"sensor": [{"select": "p"}]}, {}, None, []
         )
+@pytest.mark.parametrize("failure", ["disconnect", "status", "truncated", "xml"])
+async def test_rest_reports_effect_phase_after_remote_mutation(
+    hass, aiohttp_server, socket_enabled, monkeypatch, failure
+):
+    from types import SimpleNamespace
+
+    from custom_components.extended_openai_conversation_responses.execution_outcomes import (
+        execution_attempt,
+    )
+    from homeassistant.helpers import llm
+
+    remote_effects = []
+
+    async def mutate(request):
+        remote_effects.append(await request.text())
+        if failure == "status":
+            return http_web.Response(status=500)
+        if failure == "xml":
+            return http_web.Response(text="<unclosed>", content_type="application/xml")
+        if failure == "truncated":
+            response = http_web.StreamResponse(headers={"Content-Length": "50"})
+            await response.prepare(request)
+            await response.write(b"incomplete")
+        request.transport.close()
+        return http_web.Response()
+
+    app = http_web.Application()
+    app.router.add_post("/mutate", mutate)
+    server = await aiohttp_server(app)
+    config = {
+        **_rest_config(),
+        "type": "rest",
+        "method": "POST",
+        "resource": str(server.make_url("/mutate")),
+        "payload": "once",
+    }
+    call = llm.ToolInput(id="rest-effect", tool_name="mutate", tool_args={})
+    with execution_attempt(SimpleNamespace(), call, {"function": config}) as attempt:
+        async with aiohttp.ClientSession() as session:
+            monkeypatch.setattr(
+                web, "async_get_clientsession", lambda *_a, **_kw: session
+            )
+            completed = failure in {"truncated", "xml"}
+            with pytest.raises(
+                HomeAssistantError,
+                match="acknowledged the request"
+                if completed
+                else "may have taken effect",
+            ):
+                await web.RestFunction().execute(hass, config, {}, None, [])
+    assert remote_effects == ["once"]
+    assert [receipt.outcome for receipt in attempt.receipts] == [
+        "completed" if completed else "uncertain"
+    ]

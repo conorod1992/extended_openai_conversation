@@ -268,3 +268,33 @@ async def test_preexisting_stop_settles_then_unloads_even_on_stop_failure(
     finally:
         release.set()
         await asyncio.gather(task, pending_stop, return_exceptions=True)
+@pytest.mark.parametrize("cleanup_cancelled", [False, True])
+async def test_script_function_preserves_primary_effect_error(
+    hass, monkeypatch, cleanup_cancelled
+):
+    from unittest.mock import AsyncMock
+
+    from custom_components.extended_openai_conversation_responses.exceptions import (
+        EffectOutcomeUnknown,
+    )
+    from custom_components.extended_openai_conversation_responses.functions import (
+        script,
+    )
+
+    primary = EffectOutcomeUnknown()
+    cleanup = AsyncMock(
+        side_effect=asyncio.CancelledError()
+        if cleanup_cancelled
+        else RuntimeError("secondary")
+    )
+    monkeypatch.setattr(
+        script, "Script", lambda *a, **kw: SimpleNamespace(async_unload=cleanup)
+    )
+    monkeypatch.setattr(
+        script, "async_validate_actions_config", AsyncMock(return_value=[])
+    )
+    monkeypatch.setattr(script, "async_run_script", AsyncMock(side_effect=primary))
+    with pytest.raises(EffectOutcomeUnknown) as caught:
+        await script.ScriptFunction().execute(hass, {"sequence": []}, {}, None, [])
+    assert caught.value is primary
+    cleanup.assert_awaited_once()
