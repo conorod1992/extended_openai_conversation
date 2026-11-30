@@ -287,6 +287,15 @@ class MemoryStore(PropagatingWriteStore):
     """Versioned Home Assistant Store backend."""
 
     _null_payload_label = "Persistent Memory"
+    needs_format_upgrade = False
+    _migration_payload: dict[str, Any] | None = None
+
+    async def _async_load_data(self) -> Any:
+        self.needs_format_upgrade = False
+        try:
+            return await super()._async_load_data()
+        finally:
+            self._migration_payload = None
 
     async def _async_migrate_func(
         self, old_major_version: int, old_minor_version: int, old_data: Any
@@ -297,10 +306,17 @@ class MemoryStore(PropagatingWriteStore):
         if old_major_version == 0 and isinstance(old_data, list):
             old_data = {"memories": old_data}
         if old_major_version in {0, 1} and isinstance(old_data, dict):
-            # The shared record decoder already accepts legacy fields. Defer
-            # lossy cleanup until the manager has validated the whole generation.
-            return dict(old_data)
+            # Let the manager validate all records before rewriting the file.
+            self.needs_format_upgrade = True
+            self._migration_payload = dict(old_data)
+            return self._migration_payload
         raise NotImplementedError
+
+    async def _async_save_owned(self, data: dict[str, Any]) -> None:
+        if data is self._migration_payload:
+            return
+        await super()._async_save_owned(data)
+        self.needs_format_upgrade = False
 
 
 class HomeAssistantMemoryStorage:
@@ -325,6 +341,10 @@ class HomeAssistantMemoryStorage:
     async def async_save(self, data: dict[str, Any]) -> None:
         """Persist data."""
         await self._store.async_save(data)
+
+    @property
+    def needs_format_upgrade(self) -> bool:
+        return self._store.needs_format_upgrade
 
 
 class _EmbeddingCacheStore(AcknowledgedWriteStore):
@@ -443,8 +463,16 @@ class PersistentMemory:
                         getattr(self._storage, "key", "unknown"),
                         len(memories),
                     )
-                if persist_migrations and payload is not None:
-                    await self._storage.async_save(payload)
+                if persist_migrations and not repair_required:
+                    if (
+                        payload is None
+                        and isinstance(data, Mapping)
+                        and isinstance(self._storage, HomeAssistantMemoryStorage)
+                        and self._storage.needs_format_upgrade
+                    ):
+                        payload = dict(data)
+                    if payload is not None:
+                        await self._storage.async_save(payload)
                 self._memories = memories
                 self._key_index = key_index
                 await self._async_load_embedding_cache_locked(

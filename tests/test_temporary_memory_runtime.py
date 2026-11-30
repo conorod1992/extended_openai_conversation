@@ -311,7 +311,11 @@ class Manager(temporary.TemporaryMemory):
         # managers now reload their real store before publishing a generation.
         self._initialized = True
         self._remember_committed_state()
-        self._async_save_locked = save
+        async def housekeeping_save(*, housekeeping: bool) -> None:
+            assert housekeeping
+            await save()
+
+        self._async_save_locked = housekeeping_save
 
 
 @pytest.mark.asyncio

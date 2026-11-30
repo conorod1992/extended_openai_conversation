@@ -2950,7 +2950,11 @@ async def _async_temporary_memories_command(
                 for record in records
             ],
             "scope_id": owner,
-            "stats": manager.stats(),
+            "stats": (
+                manager.stats()
+                if is_admin
+                else {"active_temporary_memory_count": len(records)}
+            ),
         }
     if action == "temporary_add":
         target = owner

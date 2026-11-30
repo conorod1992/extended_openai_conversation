@@ -22,6 +22,12 @@ from custom_components.extended_openai_conversation_responses.conversation impor
 from custom_components.extended_openai_conversation_responses.exceptions import (
     DuplicateMemoryEdit,
 )
+from custom_components.extended_openai_conversation_responses.execution_outcomes import (
+    execution_attempt,
+)
+from custom_components.extended_openai_conversation_responses.mutation_outcomes import (
+    mutation_failure,
+)
 from custom_components.extended_openai_conversation_responses.scope import (
     unretained_scope,
 )
@@ -47,6 +53,41 @@ class Storage:
 
     async def async_save(self, data):
         self.data = data
+
+
+@pytest.mark.parametrize("failure", [None, "cleanup", "mutation"])
+async def test_expiry_persistence_never_owns_add_receipt(failure):
+    expired = _record("expired", expires_at=(dt_util.utcnow() - timedelta(seconds=1)).isoformat())
+
+    class FaultStorage(Storage):
+        async def async_save(self, data):
+            phase = "mutation" if data["records"] else "cleanup"
+            if phase == failure:
+                raise OSError(phase)
+            await super().async_save(data)
+
+    storage = FaultStorage({"records": [expired]})
+    manager = TemporaryMemory(storage)
+    entity = SimpleNamespace()
+    call = SimpleNamespace(tool_name="add_temporary_memory", tool_args={})
+    with execution_attempt(entity, call, {}) as attempt:
+        if failure:
+            with pytest.raises(OSError, match=failure) as error:
+                await manager.async_add("user:alice", "New fact", future(), owner_scope_id="user:alice")
+            if failure == "cleanup":
+                assert mutation_failure(error.value) is None
+                assert attempt.outcome == "rejected"
+                assert not attempt.receipts
+                assert storage.data == {"records": [expired]}
+            else:
+                assert mutation_failure(error.value).outcome == "uncertain"
+                assert attempt.outcome == "uncertain"
+                assert len(attempt.receipts) == 1
+        else:
+            result = await manager.async_add("user:alice", "New fact", future(), owner_scope_id="user:alice")
+            assert result["status"] == "created"
+            assert attempt.outcome == "completed"
+            assert len(attempt.receipts) == 1
 
 
 async def test_missing_records_cannot_be_interpreted_as_empty():

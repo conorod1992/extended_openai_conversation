@@ -174,6 +174,7 @@ async def test_management_contract_validates_and_enriches_owner_operations(
     )
     assert listed["scope_id"] == "user:alice"
     assert listed["memories"][0]["owner_scope_id"] == "user:alice"
+    assert listed["stats"] == {"active_temporary_memory_count": 1}
 
     with pytest.raises(HomeAssistantError, match="memory_id is required"):
         await management_ui.async_management_command(

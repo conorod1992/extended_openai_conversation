@@ -2305,7 +2305,8 @@ class ExtendedOpenAIAgentEntity(
                     [(memory.user_id, memory.memory_id) for memory in selected],
                     timeout_minutes,
                 )
-            return await self._memory.async_get_many(references, readable_scope_ids)
+            resolved = await self._memory.async_get_many(references, readable_scope_ids)
+            return resolved[:retrieve_limit]
         except Exception:
             _LOGGER.exception("Automatic memory retrieval failed; continuing")
             return []

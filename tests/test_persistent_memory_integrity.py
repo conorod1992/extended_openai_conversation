@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import UTC, datetime
+import json
+from pathlib import Path
 
 import pytest
 
@@ -11,8 +13,10 @@ from custom_components.extended_openai_conversation_responses import (
     memory as memory_module,
 )
 from custom_components.extended_openai_conversation_responses.memory import (
+    HomeAssistantMemoryStorage,
     PersistentMemory,
 )
+from homeassistant.helpers.storage import Store
 
 
 class FakeStorage:
@@ -34,6 +38,40 @@ async def _memory(data=None, cache=None) -> PersistentMemory:
     memory = PersistentMemory(FakeStorage(data), cache or FakeStorage())
     await memory.async_initialize()
     return memory
+
+
+@pytest.mark.parametrize("version", [0, 1])
+@pytest.mark.parametrize("damaged", [False, True])
+async def test_legacy_store_is_only_upgraded_after_full_validation(hass, version, damaged):
+    storage = HomeAssistantMemoryStorage(hass, "entry", "agent")
+    source = await _memory()
+    await source.async_add("alice", "Keep the original fact", "general", "explicit")
+    records = (await source.async_backup_data())["memories"]
+    if damaged:
+        records.append(dict(records[0]))  # The duplicate is only detected across rows.
+    legacy = Store(hass, version, storage._store.key, private=True)
+    await legacy.async_save(records if version == 0 else {"memories": records})
+    path = Path(legacy.path)
+    original = path.read_bytes()
+
+    snapshot = PersistentMemory(storage)
+    await snapshot.async_initialize(persist_migrations=False)
+    assert len(await snapshot.async_list("alice")) == 1
+    assert path.read_bytes() == original
+
+    manager = PersistentMemory(storage)
+    await manager.async_initialize()
+    assert len(await manager.async_list("alice")) == 1
+    if damaged:
+        with pytest.raises(ValueError, match="needs repair"):
+            await manager.async_add("alice", "Another fact", "general", "explicit")
+        assert path.read_bytes() == original
+    else:
+        assert json.loads(path.read_bytes())["version"] == memory_module.STORAGE_VERSION
+
+    restarted = PersistentMemory(HomeAssistantMemoryStorage(hass, "entry", "agent"))
+    await restarted.async_initialize()
+    assert len(await restarted.async_list("alice")) == 1
 
 
 @pytest.mark.parametrize(

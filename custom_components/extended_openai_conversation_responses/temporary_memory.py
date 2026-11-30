@@ -205,7 +205,9 @@ class TemporaryMemory:
                 self._normalization_pending = True
             self._initialized = True
             if self.expired_pruned:
-                await self._async_save_locked(reconcile_failure=False)
+                await self._async_save_locked(
+                    housekeeping=True, reconcile_failure=False
+                )
         except BaseException:
             # An acknowledged expiry cleanup already installed its snapshot.
             # A failed initial write can have no snapshot, even on cancellation.
@@ -591,11 +593,12 @@ class TemporaryMemory:
 
     async def _async_prune_locked(self) -> None:
         if self._prune_expired_locked():
-            await self._async_save_locked()
+            await self._async_save_locked(housekeeping=True)
 
     async def _async_save_locked(
         self,
         *,
+        housekeeping: bool = False,
         reconcile_failure: bool = True,
         on_commit: Callable[[], None] | None = None,
     ) -> None:
@@ -614,6 +617,8 @@ class TemporaryMemory:
             commit if on_commit is not None else self._remember_committed_state,
             self._async_reconcile_failed_save if reconcile_failure else None,
             self._invalidate_after_unreadable_store,
+            record_execution=not housekeeping,
+            record_failure=not housekeeping,
         )
 
     async def _async_reconcile_failed_save(self) -> None:
@@ -684,7 +689,9 @@ class TemporaryMemory:
                 )
 
         self._records = replacement
-        await self._async_save_locked(on_commit=publish_normalization)
+        await self._async_save_locked(
+            housekeeping=True, on_commit=publish_normalization
+        )
 
     async def async_add_owned(
         self,
@@ -766,7 +773,7 @@ class TemporaryMemory:
             for memory_id in owned:
                 del self._records[memory_id]
             if owned or pruned:
-                await self._async_save_locked()
+                await self._async_save_locked(housekeeping=not owned)
             return len(owned)
 
     def owner_counts(self) -> dict[str, int]:
@@ -828,7 +835,7 @@ class TemporaryMemory:
             try:
                 async with async_storage_lock(self, self._lock):
                     await self._async_initialize_locked()
-                    await self._async_save_locked()
+                    await self._async_save_locked(housekeeping=True)
             except Exception:
                 # Expired records remain invisible by timestamp even if persistence fails;
                 # the owner's transactional save restores the last committed state.

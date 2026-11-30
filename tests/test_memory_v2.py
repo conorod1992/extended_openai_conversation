@@ -708,7 +708,8 @@ async def test_conversation_bundle_selects_once_reuses_and_resets() -> None:
     first = MemoryRecord(
         "one", "alice", "Alice likes tea.", "preferences", "explicit", "a", "a"
     )
-    current = {"one": first}
+    other = replace(first, memory_id="two", content="Alice owns a kettle.")
+    current = {"one": first, "two": other}
 
     async def get_many(references, scopes):
         return [
@@ -716,7 +717,7 @@ async def test_conversation_bundle_selects_once_reuses_and_resets() -> None:
         ]
 
     memory = SimpleNamespace(
-        async_search=AsyncMock(return_value=[first]),
+        async_search=AsyncMock(return_value=[first, other]),
         async_get_many=AsyncMock(side_effect=get_many),
     )
     entity = ExtendedOpenAIAgentEntity.__new__(ExtendedOpenAIAgentEntity)
@@ -737,12 +738,16 @@ async def test_conversation_bundle_selects_once_reuses_and_resets() -> None:
         replace(_ACTIVE_TURN.get(), memory_session=("conversation:first", 5))
     )
     try:
-        assert await entity._async_retrieve_memories(context, "tea") == [first]
+        assert await entity._async_retrieve_memories(context, "tea") == [first, other]
+        entity.subentry.data[CONF_MEMORY_AUTO_RETRIEVE_LIMIT] = 1
         current["one"] = MemoryRecord(
             "one", "alice", "Alice likes coffee.", "preferences", "explicit", "a", "b"
         )
         second = await entity._async_retrieve_memories(context, "unrelated topic")
+        assert len(second) == 1
         assert second[0].content == "Alice likes coffee."
+        entity.subentry.data[CONF_MEMORY_AUTO_RETRIEVE_LIMIT] = 3
+        assert await entity._async_retrieve_memories(context, "tea") == [current["one"], other]
         assert memory.async_search.await_count == 1
         _ACTIVE_TURN.reset(session_token)
         session_token = _ACTIVE_TURN.set(

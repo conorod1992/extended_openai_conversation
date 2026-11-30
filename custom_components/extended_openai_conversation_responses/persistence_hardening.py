@@ -54,6 +54,7 @@ async def _async_settle_transactional_save(
     invalidate_state: Callable[[], None],
     *,
     record_execution: bool = True,
+    record_failure: bool = True,
     reconcile_committed_state: Callable[[], Awaitable[object]] | None = None,
 ) -> None:
     """Settle a write, its readback, and any required committed follow-up.
@@ -62,6 +63,7 @@ async def _async_settle_transactional_save(
     Committed follow-up runs after publication and receipt settlement.
     Set record_execution=False when an enclosing operation owns the receipt;
     internal persistence must not start or settle that enclosing operation.
+    Set record_failure=False for housekeeping unrelated to the requested write.
     """
     from .execution_outcomes import execution_completed, execution_started
 
@@ -102,7 +104,7 @@ async def _async_settle_transactional_save(
                 invalidate_state()
         if cancellation is not None:
             raise cancellation from err
-        if isinstance(err, Exception):
+        if record_failure and isinstance(err, Exception):
             # Reconciliation restores a usable generation, but does not certify
             # this write's durability or establish whether its candidate committed.
             mark_mutation_failure(err, "uncertain")
@@ -117,7 +119,7 @@ async def _async_settle_transactional_save(
         except BaseException as err:
             if cancellation is not None:
                 raise cancellation from err
-            if isinstance(err, Exception):
+            if record_failure and isinstance(err, Exception):
                 mark_mutation_failure(err, "committed")
             raise
     if cancellation is not None:
