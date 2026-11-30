@@ -152,6 +152,11 @@ def test_delayed_tool_handle_started_is_idempotent_and_arms_records(hass, monkey
     monkeypatch.setattr(manager, "_arm", arm)
 
     manager._handle_started()
+    arm.assert_not_called()
+    assert not manager._started
+
+    manager._setup_complete = True
+    manager._handle_started()
     manager._handle_started()
 
     assert manager._started is True

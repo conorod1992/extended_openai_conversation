@@ -734,10 +734,10 @@ class DelayedToolManager:
                 )
             # Unacknowledged writes can hide cleanup records from readback.
             # Bound that debt separately from the active execution queue.
-            if len(
+            if (
                 self._cleanup
-            ) >= MAX_DELAYED_CALLS and not await self._async_cleanup_locked(
-                next(iter(self._cleanup))
+                and len(self._cleanup) >= MAX_DELAYED_CALLS
+                and not await self._async_cleanup_locked(next(iter(self._cleanup)))
             ):
                 raise HomeAssistantError(
                     "Scheduled Action storage cleanup could not be confirmed"
