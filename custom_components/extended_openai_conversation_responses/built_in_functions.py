@@ -76,10 +76,10 @@ BUILT_IN_FUNCTION_PRESETS: tuple[dict[str, Any], ...] = (
         "Send broadcast",
         "send_broadcast",
         (
-            "Send a spoken Broadcast announcement to an Assist Satellite destination "
-            "or the whole home. Use a natural Home Assistant area, device, floor, "
-            "label, or satellite name as destination. Busy satellites are queued "
-            "rather than interrupted."
+            "Queue a spoken Broadcast announcement for an Assist Satellite destination "
+            "or the whole home. Use a Home Assistant area, device, floor, label, or "
+            "satellite name as destination. Busy satellites wait for idle. "
+            "A successful call confirms queue admission. Report delivery separately."
         ),
         {
             "message": {

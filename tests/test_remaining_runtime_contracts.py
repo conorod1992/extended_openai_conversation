@@ -232,7 +232,9 @@ async def test_broadcast_state_generation_change_restarts_stability_interval(
     entity_id = "assist_satellite.kitchen"
     message = _coverage_message(entity_id)
     manager._queues[entity_id] = deque([message])
-    hass.states.get.return_value = SimpleNamespace(state="idle")
+    hass.states.get.return_value = SimpleNamespace(
+        state="idle", attributes={"supported_features": intercom.ANNOUNCE_FEATURE}
+    )
     sleeps = []
 
     async def change_once(seconds):

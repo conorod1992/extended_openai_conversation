@@ -40,7 +40,7 @@ for (const admin of [true, false]) {
       const usage = dom(renderUsagePage(panel));
       const overview = await Promise.all([false, true].map(async enabled => {
         const root = dom(renderOverview(panel, panel._selectedAgent()));
-        const snapshot = {enabled, can_manage: panel._data.is_admin, catalog: {}, history: []};
+        const snapshot = {enabled, can_manage: panel._data.is_admin, catalog: {satellites: []}, history: []};
         await bindBroadcast(
           {shadowRoot: root, _e: panel._e, _titleCase: panel._titleCase.bind(panel), _viewKey: () => "overview", _hass: {callWS: async () => snapshot}},
           Promise.resolve(snapshot),

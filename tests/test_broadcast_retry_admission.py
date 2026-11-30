@@ -156,6 +156,28 @@ async def test_timer_failure_can_retry_without_duplicate(admission, monkeypatch)
     assert len(manager._queues["assist_satellite.kitchen"]) == 1
 
 
+async def test_receipt_retains_digest_and_snapshot_prunes_only_expired_attempts(admission, monkeypatch):
+    manager, *_ = admission
+    monkeypatch.setattr(intercom.time, "monotonic", lambda: 1000)
+    old_key = operation(manager)
+    original = await send(manager, old_key, text=" Family announcement ")
+    assert await send(manager, old_key, text="Family announcement",
+        entity_ids=[" ASSIST_SATELLITE.KITCHEN ", "assist_satellite.kitchen"]) == original
+    record = next(iter(manager._retry_admissions.values()))
+    assert len(record.payload_digest) == 32
+    assert "Family announcement" not in repr(record)
+
+    monkeypatch.setattr(intercom.time, "monotonic", lambda: 1100)
+    live_key = operation(manager, "b")
+    live = await send(manager, live_key)
+    monkeypatch.setattr(intercom.time, "monotonic", lambda: 1600)
+    manager.retry_token()
+    assert {key[1] for key in manager._retry_admissions} == {live_key}
+    assert await send(manager, live_key) == live
+    with pytest.raises(intercom.BroadcastRetryExpired):
+        await send(manager, old_key, text="Family announcement")
+
+
 @pytest.mark.parametrize("destinations", [["x" * 256], ["assist_satellite.kitchen"] * 33])
 async def test_retry_metadata_is_bounded_before_retention(admission, destinations):
     manager, *_ = admission

@@ -310,7 +310,7 @@ test("Broadcast pending history settles without device refresh or draft replacem
   await panel.locator("#broadcast-refresh").click();
   await expect(panel.locator(".broadcast-history")).toContainText("Waiting for idle");
   await panel.locator("#broadcast-message").fill("Keep this unsent draft");
-  await expect(panel.locator(".broadcast-history")).toContainText("Delivered");
+  await expect(panel.locator(".broadcast-history")).toContainText("Service completed");
   await expect(panel.locator("#broadcast-message")).toHaveValue("Keep this unsent draft");
   await expectHarnessClean(page,errors);
 });

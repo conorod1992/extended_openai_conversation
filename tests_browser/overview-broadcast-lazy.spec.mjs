@@ -176,13 +176,48 @@ test("reloading Overview restarts Broadcast polling without replacing the compos
   });
   await panel.locator('.top-nav button[data-page="overview"]').click();
   await composer.evaluate(node => { node.focus(); node.setSelectionRange(5, 5); });
-  await expect(history).toContainText("Delivered");
+  await expect(history).toContainText("Service completed");
   expect(await page.evaluate(() => window.broadcastReloadReads)).toBeGreaterThanOrEqual(2);
   expect(await original.evaluate(node => node.isConnected)).toBe(true);
   await expect(composer).toHaveValue("An unsent draft");
   await expect(composer).toBeFocused();
   expect(await composer.evaluate(node => node.selectionStart)).toBe(5);
   await expectHarnessClean(page, errors);
+});
+
+test("idle Broadcast watches discover external changes only when visible", async ({page}) => {
+  await page.clock.install();
+  await page.goto(fixtureUrl("assistant/basics"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.locator('[data-config="__title"]')).toBeVisible();
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    window.broadcastIdle = {reads:0, updated:false, hidden:false};
+    Object.defineProperty(document, "hidden", {configurable:true, get:() => broadcastIdle.hidden});
+    host.hass.callWS = async request => {
+      if (!request.type.endsWith("/broadcast") || request.action !== "snapshot") return call(request);
+      const state = window.broadcastIdle;
+      state.reads++;
+      return {enabled:state.updated, builtin_voice_command:!state.updated, can_manage:true,
+        catalog:{satellites:state.updated ? [{id:"assist_satellite.external", name:"External satellite"}] : []},
+        pending:state.updated ? [{id:"external", message:"External announcement",
+          created_at:new Date().toISOString(), deliveries:{"assist_satellite.external":{status:"queued_busy"}}}] : [],
+        history:[]};
+    };
+    return host._navigate("overview");
+  });
+  const enabled = panel.locator("#broadcast-enabled");
+  await expect(enabled).not.toBeChecked();
+  const reads = await page.evaluate(() => broadcastIdle.reads);
+  await page.evaluate(() => { broadcastIdle.hidden = true; broadcastIdle.updated = true; });
+  await page.clock.fastForward(21000);
+  expect(await page.evaluate(() => broadcastIdle.reads)).toBe(reads);
+  await page.evaluate(() => { broadcastIdle.hidden = false; });
+  await page.clock.fastForward(21000);
+  await expect(enabled).toBeChecked();
+  await expect(panel.locator("#broadcast-builtin-voice-command")).not.toBeChecked();
+  await expect(panel.locator(".broadcast-target")).toContainText("External satellite");
+  await expect(panel.locator(".broadcast-history")).toContainText("External announcement");
 });
 
 test("revisiting cached Overview retries a failed initial Broadcast snapshot", async ({page}) => {

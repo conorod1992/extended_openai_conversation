@@ -73,7 +73,7 @@ def test_nested_speech_sibling_constructs(text, expected):
         assert _stream([text[:split], text[split:]]).strip() == expected
 
 
-async def test_stalled_broadcast_fails_and_does_not_advance_busy_satellite(
+async def test_stalled_broadcast_is_uncertain_and_does_not_advance_busy_satellite(
     hass, monkeypatch
 ):
     manager = intercom.IntercomManager(hass)
@@ -83,7 +83,7 @@ async def test_stalled_broadcast_fails_and_does_not_advance_busy_satellite(
     second = _coverage_message(entity_id)
     second.id = "next"
     manager._queues[entity_id] = deque([first, second])
-    state = SimpleNamespace(state="idle")
+    state = SimpleNamespace(state="idle", attributes={"supported_features": intercom.ANNOUNCE_FEATURE})
     hass.states.get.return_value = state
     monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
     monkeypatch.setattr(intercom, "_announcement_timeout_seconds", lambda _: 0.01)
@@ -94,7 +94,8 @@ async def test_stalled_broadcast_fails_and_does_not_advance_busy_satellite(
 
     hass.services.async_call.side_effect = stalled
     await manager._async_drain(entity_id)
-    assert first.deliveries[entity_id].status == "failed"
+    assert first.deliveries[entity_id].status == "uncertain"
+    assert first.deliveries[entity_id].detail == "announce_timeout"
     assert second.deliveries[entity_id].status == "queued_busy"
     hass.services.async_call.assert_awaited_once()
 

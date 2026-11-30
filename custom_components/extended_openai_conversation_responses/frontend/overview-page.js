@@ -178,7 +178,9 @@ export function bindOverviewBroadcast(panel) {
   const token = panel._loadToken;
   if (broadcastVisits.has(card) && broadcastVisits.get(card) === token) return;
   broadcastVisits.set(card, token);
+  const settingsRevision = panel._eocBroadcastSettingsRevision;
   const current = () => panel.isConnected !== false && panel._viewKey?.() === "overview" && panel._loadToken === token
+    && panel._eocBroadcastSettingsRevision === settingsRevision
     && panel.shadowRoot.querySelector("#broadcast-card") === card;
   implementation.bindOverviewBroadcast(panel, startOverviewBroadcastSnapshot(panel), current);
 }

@@ -81,7 +81,7 @@ for (const bundle of [false, true]) {
     expect(await panel.evaluate(host => host._testBroadcastSends)).toBe(1);
     await panel.evaluate(host => host._testFailBroadcastRefresh = false);
     await panel.locator("#broadcast-refresh").click();
-    await expect(panel.locator(".broadcast-history")).toContainText("Delivered");
+    await expect(panel.locator(".broadcast-history")).toContainText("Service completed");
     await expect(panel.locator(".broadcast-history-item")).toHaveCount(Math.min(10, priorHistoryCount + 1));
     await expectHarnessClean(page, errors);
   });

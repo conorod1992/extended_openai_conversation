@@ -9,9 +9,12 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from hmac import compare_digest, digest
+import json
 import logging
 import math
 import re
+from secrets import token_bytes
 import time
 from typing import Any, TypedDict, cast
 from uuid import uuid4
@@ -118,7 +121,7 @@ class BroadcastRetryCapacity(BroadcastRetryError):
 @dataclass(slots=True)
 class _RetryAdmission:
     deadline: int
-    payload: tuple[str, bool, tuple[str, ...]]
+    payload_digest: bytes
     admission: BroadcastAdmission | None = None
     started: bool = False
 
@@ -234,6 +237,7 @@ class IntercomManager:
         self._settings_recovery_pending = False
         self._state_lock = asyncio.Lock()
         self._retry_epoch = uuid4().hex
+        self._retry_digest_key = token_bytes(32)
         self._retry_lock = asyncio.Lock()
         self._retry_admissions: dict[tuple[str, str], _RetryAdmission] = {}
         self._warned_reserved_alias = False
@@ -543,7 +547,16 @@ class IntercomManager:
 
     def retry_token(self) -> str:
         """Issue server-clock freshness; browser clocks never authorize retries."""
-        return f"{self._retry_epoch}:{int(time.monotonic()) + RETRY_WINDOW_SECONDS}"
+        now = time.monotonic()
+        self._prune_retry_admissions(now)
+        return f"{self._retry_epoch}:{int(now) + RETRY_WINDOW_SECONDS}"
+
+    def _prune_retry_admissions(self, now: float) -> None:
+        self._retry_admissions = {
+            key: record
+            for key, record in self._retry_admissions.items()
+            if record.deadline > now
+        }
 
     async def async_send_once(
         self,
@@ -585,11 +598,16 @@ class IntercomManager:
         request = validate_broadcast_input(
             message, whole_home=whole_home, entity_ids=entity_ids
         )
-        payload = (
-            request.message,
-            request.whole_home,
-            tuple(sorted(request.selectors.get("entity_ids", ()))),
-        )
+        payload = json.dumps(
+            (
+                request.message,
+                request.whole_home,
+                sorted(request.selectors.get("entity_ids", ())),
+            ),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        payload_digest = digest(self._retry_digest_key, payload, "sha256")
         key = (context.user_id, operation_id)
         async with self._retry_lock:
             now = time.monotonic()
@@ -597,14 +615,10 @@ class IntercomManager:
                 raise BroadcastRetryExpired(
                     "The Broadcast retry window is no longer available"
                 )
-            self._retry_admissions = {
-                key: record
-                for key, record in self._retry_admissions.items()
-                if record.deadline > now
-            }
+            self._prune_retry_admissions(now)
             record = self._retry_admissions.get(key)
             if record is not None:
-                if record.payload != payload:
+                if not compare_digest(record.payload_digest, payload_digest):
                     raise HomeAssistantError(
                         "Broadcast operation identifier was reused with different content or destinations"
                     )
@@ -642,7 +656,7 @@ class IntercomManager:
                     f"Retry in {wait} second{'s' if wait != 1 else ''}; "
                     "earlier attempts remain protected."
                 )
-            record = _RetryAdmission(deadline, payload)
+            record = _RetryAdmission(deadline, payload_digest)
             self._retry_admissions[key] = record
 
             def started() -> None:

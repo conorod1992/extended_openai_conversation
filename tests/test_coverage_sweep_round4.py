@@ -670,7 +670,8 @@ async def test_async_get_intercom_rejects_removed_integration(hass) -> None:
 async def test_async_get_intercom_creates_and_initializes_manager(hass, monkeypatch) -> None:
     from custom_components.extended_openai_conversation_responses import intercom
 
-    manager = SimpleNamespace(async_initialize=AsyncMock())
+    manager = intercom.IntercomManager(hass)
+    monkeypatch.setattr(manager, "async_initialize", AsyncMock())
     monkeypatch.setattr(intercom, "IntercomManager", Mock(return_value=manager))
 
     result = await intercom.async_get_intercom(hass)

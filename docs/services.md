@@ -7,7 +7,7 @@ Extended OpenAI exposes Home Assistant actions for explicit automations and inte
 | `process` | Send text through an agent's normal request pipeline without routing through `conversation.process` again. |
 | `query_image` | Send images and a prompt to a configured provider/model. |
 | `change_config` | Validate and update provider connection settings for an integration entry. |
-| `broadcast` | Queue or send a spoken announcement to selected Assist Satellites. |
+| `broadcast` | Queue a spoken announcement for selected Assist Satellites. |
 | `call_function` | Invoke an enabled configured Function Tool from a Request Rule action sequence. |
 | `reload_skills` | Rescan installed Skill files. |
 | `memory_list`, `memory_delete`, `memory_clear` | Inspect and manage persistent memories in the calling user's scope. Deletion and clearing are destructive. |
@@ -59,7 +59,7 @@ Use a provider and model that support vision, and replace the example entry ID a
 
 ## Broadcast
 
-`broadcast` sends a TTS announcement to announcement-capable Assist Satellites. Choose targets by entity, device, area, floor, or label, or set `whole_home`. Busy satellites can queue the message until its configured TTL expires. Broadcast must be enabled in the Extended OpenAI management UI.
+`broadcast` admits a TTS announcement for announcement-capable Assist Satellites. Choose targets by entity, device, area, floor, or label, or set the Boolean `whole_home` flag. Busy satellites wait until idle or the configured queue TTL expires. Broadcast must be enabled in the Extended OpenAI management UI. The action response confirms queue admission. Overview shows subsequent service outcomes.
 
 ## Reload skills
 

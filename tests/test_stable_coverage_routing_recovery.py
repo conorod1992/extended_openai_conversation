@@ -220,7 +220,8 @@ async def test_get_intercom_rejects_removed_integration(hass) -> None:
 
 @pytest.mark.asyncio
 async def test_get_intercom_reuses_existing_manager(hass, monkeypatch) -> None:
-    manager = SimpleNamespace(async_initialize=AsyncMock())
+    manager = intercom.IntercomManager(hass)
+    monkeypatch.setattr(manager, "async_initialize", AsyncMock())
     hass.data[intercom.DATA_KEY] = manager
 
     result = await intercom.async_get_intercom(hass)

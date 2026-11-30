@@ -1123,16 +1123,18 @@ async def test_broadcast_failure_after_queue_insertion_never_repeats_effect(hass
     manager = IntercomManager(hass)
     manager._enabled = True
     monkeypatch.setattr(manager, "resolve_targets", lambda **_: ["assist_satellite.kitchen"])
-    def fail_after_insertion(_entity_id):
-        raise HomeAssistantError("delivery setup failed after insertion")
-    monkeypatch.setattr(manager, "_schedule_drain", fail_after_insertion)
+    hass.async_create_task.side_effect = HomeAssistantError("delivery worker unavailable")
     monkeypatch.setattr(broadcast_command, "async_get_intercom", AsyncMock(return_value=manager))
     send = AsyncMock(wraps=manager.async_send)
     manager.async_send = send
     result = await process()
-    assert result.response.error_code is not None
+    assert result.response.speech["plain"]["speech"] == "Broadcast queued."
     send.assert_awaited_once()
-    assert len(manager.history()) == len(manager._queues["assist_satellite.kitchen"]) == 1
+    [item] = manager.history()
+    delivery = item["deliveries"]["assist_satellite.kitchen"]
+    assert (delivery["status"], delivery["detail"]) == ("failed", "worker_unavailable")
+    assert not manager.pending() and not manager._expiry_by_message
+    hass.services.async_call.assert_not_awaited()
     entity._async_handle_message_with_ha_tools.assert_not_awaited()
     assert entity.hass.bus.async_fire.call_args.args[1]["handled_locally"] is True
 

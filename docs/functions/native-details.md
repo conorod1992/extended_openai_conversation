@@ -7,7 +7,7 @@ Native Function Tools are implemented by Extended OpenAI. Open **Extended OpenAI
 | Function name | Purpose |
 |---|---|
 | `execute_service` | Run one or more Home Assistant service calls on Assist-exposed targets. The built-in schema caps each invocation at 20 calls. |
-| `send_broadcast` | Send a spoken message to a destination or, with `whole_home`, all eligible Assist Satellites except the origin. Busy satellites are queued. |
+| `send_broadcast` | Queue a spoken message for a destination or, with `whole_home`, all eligible Assist Satellites except the origin. |
 | `add_automation` | Register an automation from a complete YAML configuration. Review this permission carefully and monitor the integration's automation-registration event. |
 | `get_history` | Retrieve history for Assist-exposed entities over an optional ISO 8601 time range. |
 | `get_energy` | Read Home Assistant energy dashboard configuration and preferences. |
@@ -72,7 +72,7 @@ Oversized requests fail explicitly without returning a partial series. Reduce th
 
 Home Assistant resolves `!secret` values from the configured `automations.yaml` location. The written YAML and automation-registration event retain the references.
 
-`send_broadcast` takes `message` and may take `destination` or `whole_home`. A whole-home announcement excludes the originating satellite. The Broadcast shortcut passes the composed message literally: a leading word such as `that` is **not** removed automatically. Broadcast behavior and delivery targets are also available as a separate Home Assistant action; see [Services and actions](../services.md).
+`send_broadcast` takes a text `message` and requires either a named `destination` or `whole_home: true`. Broadcast excludes the originating satellite. A direct call confirms queue admission. A delayed call confirms scheduling and resolves and authorizes destinations when it runs. Overview shows subsequent delivery outcomes. The built-in shortcut passes the composed message literally, including a leading word such as `that`. Broadcast is also available as a Home Assistant action. [Services and actions](../services.md)
 
 ## Availability
 

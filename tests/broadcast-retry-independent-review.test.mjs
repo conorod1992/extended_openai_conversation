@@ -256,7 +256,7 @@ test("the first failed Broadcast read offers a working retry", async () => {
   await bindBroadcast(panel, Promise.reject(Error("connection failed")));
   assert.match(host.innerHTML, /id="broadcast-refresh"/);
   assert.match(notice.textContent, /connection failed/);
-  assert.equal(await retry.click(), true);
+  assert.equal(await retry.click(), snapshot);
   assert.match(host.innerHTML, /id="broadcast-message"/);
   assert.equal(panel._eocBroadcastSnapshot, snapshot);
 });

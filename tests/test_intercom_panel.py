@@ -221,6 +221,20 @@ async def test_websocket_broadcast_sends_to_whole_home_targets(
     connection.send_result.assert_called_once_with(7, {"id": "broadcast-1"})
 
 
+async def test_websocket_settings_failure_preserves_outcome_without_storage_details(hass, monkeypatch):
+    from custom_components.extended_openai_conversation_responses.mutation_outcomes import mark_mutation_failure
+
+    write_error = mark_mutation_failure(OSError("private storage path"), "uncertain")
+    manager = SimpleNamespace(async_set_enabled=AsyncMock(side_effect=write_error))
+    monkeypatch.setattr(intercom_panel, "async_get_intercom", AsyncMock(return_value=manager))
+    connection = _connection(is_admin=True)
+    await _call_handler(hass, connection, {"id": 1, "action": "set_enabled", "enabled": True})
+    connection.send_error.assert_called_once()
+    assert connection.send_error.call_args.args[:2] == (1, "eoai_mutation_uncertain")
+    assert "private storage path" not in connection.send_error.call_args.args[2]
+    connection.send_result.assert_not_called()
+
+
 @pytest.mark.parametrize("is_admin", [False, True])
 async def test_pending_snapshot_uses_same_privacy_boundary_as_history(
     hass, monkeypatch, is_admin

@@ -14,6 +14,7 @@ from homeassistant.exceptions import HomeAssistantError
 from .const import DOMAIN
 from .ha_schema import websocket_command as ha_websocket_command
 from .intercom import BroadcastMessageSnapshot, BroadcastRetryError, async_get_intercom
+from .mutation_outcomes import mutation_error_code, mutation_failure
 
 WS_BROADCAST = f"{DOMAIN}/broadcast"
 _SETUP_KEY = f"{DOMAIN}.broadcast_api_setup"
@@ -98,14 +99,27 @@ async def websocket_broadcast(
             enabled = msg.get("enabled")
             if not isinstance(enabled, bool):
                 raise HomeAssistantError("enabled must be true or false")
-            if msg["action"] == "set_builtin_voice_command":
-                await manager.async_set_builtin_voice_command(enabled)
-                settings_result = {
-                    "builtin_voice_command": manager.builtin_voice_command
-                }
-            else:
-                await manager.async_set_enabled(enabled)
-                settings_result = {"enabled": manager.enabled}
+            try:
+                if msg["action"] == "set_builtin_voice_command":
+                    await manager.async_set_builtin_voice_command(enabled)
+                    settings_result = {
+                        "builtin_voice_command": manager.builtin_voice_command
+                    }
+                else:
+                    await manager.async_set_enabled(enabled)
+                    settings_result = {"enabled": manager.enabled}
+            except Exception as err:
+                failure = mutation_failure(err)
+                if failure is None and isinstance(err, HomeAssistantError):
+                    raise
+                connection.send_error(
+                    msg["id"],
+                    mutation_error_code(err)
+                    if failure is not None
+                    else "eoai_mutation_uncertain",
+                    "Broadcast settings could not be confirmed. Refresh to check saved settings.",
+                )
+                return
             connection.send_result(msg["id"], settings_result)
             return
         message = msg.get("message", "")

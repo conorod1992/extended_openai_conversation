@@ -286,6 +286,7 @@ async def test_native_intercom_real_stability_expiry_and_playback_acknowledgemen
     )
     assert status(held["id"]) == status(healthy["id"]) == "delivered"
     assert satellite.state == AssistSatelliteState.IDLE
+    await hass.async_block_till_done()
     assert manager._queues == {} and not manager._workers
     await manager.async_set_enabled(False)
     record(

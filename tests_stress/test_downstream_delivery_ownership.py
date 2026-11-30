@@ -751,7 +751,8 @@ async def test_removed_satellite_during_announcement_never_redirects_delivery(
         assert hass.states.get(selected.entity_id) is None
 
         row = next(row for row in manager.history() if row["id"] == item["id"])
-        assert row["deliveries"][selected.entity_id]["status"] == "delivered"
+        delivery = row["deliveries"][selected.entity_id]
+        assert (delivery["status"], delivery["detail"]) == ("uncertain", "satellite_lost")
         assert peer.entity_id not in row["deliveries"]
         assert [announcement.message for announcement in selected.announcements] == [
             "Private selected target"
