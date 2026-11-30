@@ -314,8 +314,10 @@ async def test_rest_credentials_never_reach_actual_provider_wire(
     hass, socket_enabled, monkeypatch, mode
 ):
     app = web.Application()
+    received_credentials = []
 
     async def redirect(request):
+        received_credentials.append(request.query.get("api_key"))
         return web.Response(status=302, headers={"Location": str(request.rel_url)})
 
     app.router.add_get("/loop", redirect)
@@ -350,18 +352,24 @@ async def test_rest_credentials_never_reach_actual_provider_wire(
                 _responses_sse_tool_call(name="fetch_status", tool_arguments={})
                 if mode == "responses"
                 else _chat_sse_tool_call(name="fetch_status", arguments={}),
-                _responses_sse_text("The status endpoint failed.")
-                if mode == "responses"
-                else _chat_sse_text("The status endpoint failed."),
             ],
         )
         result = await _say(hass, agent, "Fetch status")
-        assert result.response.error_code is None
-        assert len(wire.requests) == 2
+        assert result.response.error_code is not None
+        speech = result.response.as_dict()["speech"]["plain"]["speech"]
+        assert "may have taken effect" in speech and canary not in speech
+        assert received_credentials and set(received_credentials) == {canary}
+        assert len(wire.requests) == 1
         assert canary not in json.dumps(wire.requests[0]["body"])
-        assert canary not in json.dumps(wire.requests[1]["body"]), (
-            "Credential leaked in model-facing REST tool result"
-        )
+
+        text = _responses_sse_text if mode == "responses" else _chat_sse_text
+        follow_up = _install_wire(monkeypatch, agent, [text("The status is uncertain.")])
+        response = await _say(hass, agent, "Explain the result", result.conversation_id)
+        assert response.response.error_code is None
+        assert len(follow_up.requests) == 1
+        retained = json.dumps(follow_up.requests[0]["body"])
+        assert "may have taken effect" in retained
+        assert canary not in retained, "Credential leaked in retained REST tool history"
     finally:
         await runner.cleanup()
 
