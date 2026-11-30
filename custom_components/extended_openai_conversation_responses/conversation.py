@@ -2440,9 +2440,11 @@ class ExtendedOpenAIAgentEntity(
                         "embedding response returned an invalid or duplicate index"
                     )
                 embedding = getattr(item, "embedding", None)
-                if not isinstance(embedding, list):
+                if not isinstance(embedding, (list, tuple)):
                     raise ValueError("embedding response returned an invalid vector")
-                ordered[index] = embedding
+                ordered[index] = (
+                    embedding if isinstance(embedding, list) else list(embedding)
+                )
             returned_model = getattr(response, "model", None)
             if returned_model is not None and not isinstance(returned_model, str):
                 raise ValueError(
@@ -3913,6 +3915,13 @@ class ExtendedOpenAIAgentEntity(
             scope_id = _ACTIVE_TURN.get().temporary_scope
             if scope_id is None:
                 raise RuntimeError("temporary memory is unavailable for this request")
+            if operation == "search":
+                records = await self._temporary_memory.async_search(
+                    arguments.get("query"), limit=arguments.get("limit", 5)
+                )
+                return {
+                    "memories": [temporary_memory_as_dict(record) for record in records]
+                }
             if operation == "add":
                 content = arguments.get("content")
                 expires_at = arguments.get("expires_at")
@@ -3932,6 +3941,11 @@ class ExtendedOpenAIAgentEntity(
                 memory_id = arguments.get("memory_id")
                 if not isinstance(memory_id, str):
                     raise ValueError("memory_id is required")
+                revision = arguments.get("expected_revision")
+                if revision is not None and (
+                    not isinstance(revision, str) or not revision
+                ):
+                    raise ValueError("expected_revision must be a non-empty string")
                 record = await self._temporary_memory.async_update(
                     scope_id,
                     memory_id,
@@ -3939,6 +3953,7 @@ class ExtendedOpenAIAgentEntity(
                     arguments.get("expires_at"),
                     arguments.get("category"),
                     source="automatic",
+                    expected_revision=revision,
                 )
                 return {
                     "status": "updated",

@@ -80,6 +80,7 @@ _PROMPT_TOOL_NAMES = frozenset(
         "memory_search",
         "memory_upsert",
         "temporary_memory_add",
+        "temporary_memory_search",
         "knowledge_search",
         "conversation_search",
         "conversation_private",
@@ -467,6 +468,22 @@ def render_effective_prompt(
                     _temporary_memory_instructions(
                         hass.config.time_zone, temporary_mode
                     ),
+                    not retrieval_safety_added,
+                ),
+                "stable",
+            )
+        )
+        retrieval_safety_added = True
+
+    if admitted("temporary_memory_search") and temporary_available:
+        sections.append(
+            PromptSection(
+                "temporary_memory_search_instructions",
+                "Temporary Memory search",
+                _with_retrieved_data_safety(
+                    "Use temporary_memory_search with specific keywords to find active "
+                    "short-term facts outside the opening context. If editing a result, "
+                    "use its updated_at as expected_revision.",
                     not retrieval_safety_added,
                 ),
                 "stable",

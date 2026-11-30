@@ -50,6 +50,25 @@ async def test_v1_snapshot_is_read_only_until_guarded_owner_migration(
     assert Path(store.path).read_bytes() == upgraded
 
 
+async def test_failed_upgrade_of_canonical_legacy_records_retries(hass, monkeypatch):
+    legacy = Store(hass, 1, "temporary.canonical-retry", private=True, atomic_writes=True)
+    await legacy.async_save({"records": [_record("canonical")]})
+    path = Path(legacy.path)
+    original = path.read_bytes()
+    store = TemporaryMemoryStore(hass, 2, legacy.key, private=True, atomic_writes=True)
+    manager = TemporaryMemory(store)
+    native_save = store.async_save
+    with monkeypatch.context() as fault:
+        fault.setattr(store, "async_save", AsyncMock(side_effect=OSError("write failed")))
+        with pytest.raises(OSError, match="write failed"):
+            await manager.async_initialize()
+        assert path.read_bytes() == original
+    assert store.async_save == native_save
+    await manager.async_initialize()
+    assert json.loads(path.read_bytes())["version"] == 2
+    assert [record.memory_id for record in await manager.async_list_owned("user:alice")] == ["canonical"]
+
+
 async def test_damaged_generation_never_attempts_a_content_purge(hass, monkeypatch):
     store = TemporaryMemoryStore(hass, 1, "temporary.no-purge", private=True, atomic_writes=True)
     payload = {"records": [None, {**_record(), "content": "password: synthetic-private-value"}]}

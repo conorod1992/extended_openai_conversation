@@ -364,7 +364,7 @@ class MemoryStore(PropagatingWriteStore):
         raise NotImplementedError
 
     async def _async_save_owned(self, data: dict[str, Any]) -> None:
-        if data is self._migration_payload:
+        if self._migration_payload is not None and data is self._migration_payload:
             return
         await super()._async_save_owned(data)
         self.needs_format_upgrade = False
@@ -1990,9 +1990,12 @@ class PersistentMemory:
                 # Preserve the normal first batch size while putting likely
                 # winners first when the document width is still unknown.
                 missing = list(eligible.values())
-                if targets:
-                    missing.sort(key=lambda memory: memory.memory_id not in targets)
-                elif targets is not None:
+                cold_targets = targets
+                if cold_targets:
+                    missing.sort(
+                        key=lambda memory: memory.memory_id not in cold_targets
+                    )
+                elif cold_targets is not None:
                     missing.reverse()
 
         def provider_is_current() -> bool:

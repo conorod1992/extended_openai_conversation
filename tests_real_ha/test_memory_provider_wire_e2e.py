@@ -31,6 +31,7 @@ from custom_components.extended_openai_conversation_responses.const import (
 )
 from custom_components.extended_openai_conversation_responses.memory import memory_revision
 from custom_components.extended_openai_conversation_responses.temporary_memory import (
+    MAX_INJECT_RECORDS,
     TemporaryMemoryRecord,
 )
 from homeassistant.components import conversation
@@ -430,6 +431,38 @@ async def test_memory_search_with_only_query_remains_optional_on_provider_wire(
     assert [item["content"] for item in returned["memories"]] == [
         "The lounge heating target is 19 C."
     ]
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+async def test_temporary_memory_search_reaches_beyond_injection_on_provider_wire(
+    hass, monkeypatch, api_mode
+):
+    MockUser(id=_USER_ID, name="Temporary Memory Wire User", is_owner=True).add_to_hass(hass)
+    _, agent = await _memory_agent(hass, api_mode)
+    temporary = agent._temporary_memory
+    expiry = (dt_util.utcnow() + timedelta(hours=1)).isoformat()
+    await temporary.async_add_owned(_TEMP_SCOPE, "Orchid label is forest-green", expiry)
+    for index in range(MAX_INJECT_RECORDS):
+        await temporary.async_add_owned(_TEMP_SCOPE, f"Recent note {index}", expiry)
+    await temporary.async_add_owned(_FOREIGN_TEMP_SCOPE, "Orchid label is winter-white", expiry)
+
+    arguments = {"query": "orchid"}
+    first = (
+        _chat_sse_tool_call(_TOOL_CALL_ID, "temporary_memory_search", arguments)
+        if api_mode == API_MODE_CHAT_COMPLETIONS
+        else _responses_sse_tool_call(_TOOL_CALL_ID, "temporary_memory_search", arguments)
+    )
+    final = (
+        _chat_sse_text("The label is forest-green.")
+        if api_mode == API_MODE_CHAT_COMPLETIONS
+        else _responses_sse_text("The label is forest-green.")
+    )
+    wire = _install_wire(monkeypatch, agent, [first, final])
+    assert _speech(await _say(hass, agent, "What color is my orchid label?")) == "The label is forest-green."
+    assert "forest-green" not in json.dumps(wire.requests[0]["body"])
+    returned = _memory_tool_result(wire.requests[1]["body"], api_mode)
+    assert [item["content"] for item in returned["memories"]] == ["Orchid label is forest-green"]
+    assert "updated_at" in returned["memories"][0]
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])

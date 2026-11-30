@@ -56,6 +56,7 @@ _RUNTIME_FUNCTION_TOOLS: dict[str, dict[str | None, _RuntimeFunctionTool]] = {
         "cancel": _RuntimeFunctionTool("cancel_scheduled_action"),
     },
     "temporary_memory": {
+        "search": _RuntimeFunctionTool("temporary_memory_search", read_only=True),
         "add": _RuntimeFunctionTool("temporary_memory_add"),
         "update": _RuntimeFunctionTool("temporary_memory_update"),
         "delete": _RuntimeFunctionTool("temporary_memory_delete"),
@@ -66,7 +67,7 @@ RUNTIME_FUNCTION_TOOL_TYPES = frozenset(_RUNTIME_FUNCTION_TOOLS)
 
 RETRIEVAL_FUNCTION_TOOL_NAMES = frozenset(
     tool.name
-    for function_type in ("archive", "knowledge", "memory")
+    for function_type in ("archive", "knowledge", "memory", "temporary_memory")
     for tool in _RUNTIME_FUNCTION_TOOLS[function_type].values()
     if tool.read_only
 )

@@ -193,6 +193,7 @@ async def test_temporary_memory_dispatcher_uses_request_scope_for_all_mutations(
                 "content": "The oven is ready.",
                 "expires_at": "2026-09-11T22:30:00+00:00",
                 "category": "activity",
+                "expected_revision": "reviewed-revision",
             },
         )
         deleted = await entity._async_execute_temporary_memory_tool(
@@ -215,6 +216,7 @@ async def test_temporary_memory_dispatcher_uses_request_scope_for_all_mutations(
         "2026-09-11T22:30:00+00:00",
         "activity",
         source="automatic",
+        expected_revision="reviewed-revision",
     )
     entity._temporary_memory.async_delete.assert_awaited_once_with(
         "conversation:test", ["temporary-1"]

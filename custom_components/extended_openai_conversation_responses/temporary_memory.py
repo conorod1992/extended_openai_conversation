@@ -10,7 +10,9 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 import logging
 from pathlib import Path
+import re
 from typing import Any, cast
+import unicodedata
 from uuid import uuid4
 
 from homeassistant.util import dt as dt_util
@@ -22,6 +24,7 @@ from .function_tool_policy import (
     runtime_function_tool_names,
 )
 from .memory_tool_arguments import nullable_memory_tool_arguments
+from .model_search_hardening import _require_nonblank_query
 from .persistence_hardening import (
     StorageRepairRequired,
     _async_settle_transactional_save,
@@ -45,6 +48,9 @@ MAX_CATEGORY_LENGTH = 64
 MAX_DELETE_RECORDS = 50
 MAX_INJECT_RECORDS = 30
 MAX_INJECT_CHARACTERS = 6_000
+MAX_TEMPORARY_SEARCH_QUERY = 512
+MAX_TEMPORARY_SEARCH_RESULTS = 10
+_SEARCH_WORDS = re.compile(r"\w+")
 
 TEMPORARY_MEMORY_TOOL_NAMES = runtime_function_tool_names("temporary_memory")
 
@@ -328,6 +334,18 @@ class TemporaryMemory:
                 if _matches_owner(record, scope_id, owner_scope_id)
                 and record.content == content
             ]
+            exact = [
+                record
+                for record in matches
+                if record.category == category
+                and record.source == source
+                and _parse_expiry(record.expires_at) == expiry
+            ]
+            if len(exact) == 1:
+                return {
+                    "status": "unchanged",
+                    "memory": temporary_memory_as_dict(exact[0]),
+                }
             if len(matches) > 1:
                 raise ValueError(
                     "Multiple matching temporary memories exist; edit the intended record"
@@ -419,11 +437,12 @@ class TemporaryMemory:
                 if category is not None
                 else current.category
             )
-            new_expiry = (
-                _parse_future_expiry(expires_at).isoformat()
-                if expires_at is not None and expires_at != current.expires_at
-                else current.expires_at
-            )
+            new_expiry = current.expires_at
+            if expires_at is not None and expires_at != new_expiry:
+                parsed_expiry = _parse_expiry(expires_at)
+                if parsed_expiry != _parse_expiry(new_expiry):
+                    _validate_future_expiry(parsed_expiry)
+                    new_expiry = parsed_expiry.isoformat()
             if (
                 new_content == current.content
                 and new_category == current.category
@@ -469,10 +488,13 @@ class TemporaryMemory:
         async with async_storage_lock(self, self._lock):
             await self._async_initialize_locked()
             deleted = 0
+            now = dt_util.utcnow()
             for memory_id in set(memory_ids):
                 record = self._records.get(memory_id)
-                if record is not None and _matches_owner(
-                    record, scope_id, owner_scope_id
+                if (
+                    record is not None
+                    and _matches_owner(record, scope_id, owner_scope_id)
+                    and _parse_expiry(record.expires_at) > now
                 ):
                     del self._records[memory_id]
                     deleted += 1
@@ -641,7 +663,14 @@ class TemporaryMemory:
         self.invalid_owners_pruned = invalid_owners
         self.overflow_pruned = overflow
         self._normalization_pending = bool(
-            invalid_owners or normalized_owners or overflow
+            invalid_owners
+            or normalized_owners
+            or overflow
+            or (
+                records
+                and isinstance(self._store, TemporaryMemoryStore)
+                and self._store.needs_format_upgrade
+            )
         )
         self._initialized = True
         self._remember_committed_state()
@@ -715,6 +744,36 @@ class TemporaryMemory:
             await self._async_initialize_locked()
             await self._async_prune_locked()
             return self._records_for_owner(owner_scope_id)
+
+    async def async_search(
+        self, query: object, *, limit: int = 5, owner_scope_id: str | None = None
+    ) -> list[TemporaryMemoryRecord]:
+        """Find active facts for the verified owner beyond the injection window."""
+        owner = _require_owner_scope_id(owner_scope_id)
+        validated_query = _require_nonblank_query(
+            {"query": query}, max_length=MAX_TEMPORARY_SEARCH_QUERY
+        )
+        if type(limit) is not int or not 1 <= limit <= MAX_TEMPORARY_SEARCH_RESULTS:
+            raise ValueError(f"limit must be 1 to {MAX_TEMPORARY_SEARCH_RESULTS}")
+        phrase = " ".join(
+            unicodedata.normalize("NFC", validated_query).casefold().split()
+        )
+        terms = set(_SEARCH_WORDS.findall(phrase))
+        if not terms:
+            return []
+        async with async_storage_lock(self, self._lock):
+            await self._async_initialize_locked()
+            records = self._records_for_owner(owner)
+        matches = []
+        for record in records:
+            text = unicodedata.normalize(
+                "NFC", f"{record.content} {record.category}"
+            ).casefold()
+            matched_terms = len(terms.intersection(_SEARCH_WORDS.findall(text)))
+            if matched_terms or phrase in text:
+                matches.append((phrase in text, matched_terms, record))
+        matches.sort(key=lambda result: (result[0], result[1]), reverse=True)
+        return [record for _, _, record in matches[:limit]]
 
     def management_memory_order(self, owner_scope_id: str) -> list[str]:
         """Return the active owner's IDs from the last settled generation."""
@@ -971,11 +1030,16 @@ def _parse_expiry(value: str) -> datetime:
 
 def _parse_future_expiry(value: str):
     parsed = _parse_expiry(value)
-    if parsed <= dt_util.utcnow():
-        raise ValueError("expires_at must be in the future")
-    if parsed > dt_util.utcnow() + timedelta(days=366):
-        raise ValueError("temporary memory cannot last longer than one year")
+    _validate_future_expiry(parsed)
     return parsed
+
+
+def _validate_future_expiry(parsed: datetime) -> None:
+    now = dt_util.utcnow()
+    if parsed <= now:
+        raise ValueError("expires_at must be in the future")
+    if parsed > now + timedelta(days=366):
+        raise ValueError("temporary memory cannot last longer than one year")
 
 
 def _clean(value: str, limit: int, field: str) -> str:
@@ -1006,7 +1070,8 @@ def temporary_memory_as_dict(
 
 TEMPORARY_MEMORY_OPTIONAL_ARGUMENTS = {
     "add": frozenset({"category"}),
-    "update": frozenset({"content", "expires_at", "category"}),
+    "search": frozenset({"limit"}),
+    "update": frozenset({"content", "expires_at", "category", "expected_revision"}),
 }
 
 
@@ -1014,6 +1079,29 @@ def temporary_memory_tools() -> list[dict[str, Any]]:
     """Return the small model-facing maintenance surface."""
     common = {"type": "temporary_memory"}
     tools = [
+        {
+            "spec": {
+                "name": runtime_function_tool_name("temporary_memory", "search"),
+                "description": "Search the current owner's active short-term facts by keywords.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "maxLength": MAX_TEMPORARY_SEARCH_QUERY,
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": MAX_TEMPORARY_SEARCH_RESULTS,
+                        },
+                    },
+                    "required": ["query"],
+                    "additionalProperties": False,
+                },
+            },
+            "function": {**common, "operation": "search"},
+        },
         {
             "spec": {
                 "name": runtime_function_tool_name("temporary_memory", "add"),
@@ -1042,6 +1130,10 @@ def temporary_memory_tools() -> list[dict[str, Any]]:
                     "type": "object",
                     "properties": {
                         "memory_id": {"type": "string"},
+                        "expected_revision": {
+                            "type": "string",
+                            "description": "Use the updated_at value from temporary_memory_search when available.",
+                        },
                         "content": {"type": "string"},
                         "expires_at": {"type": "string"},
                         "category": {"type": "string"},

@@ -41,22 +41,18 @@ function collectionState(panel) {
   const identity = memoryCollectionIdentity(panel);
   let state = memoryCollections.get(panel);
   if (!state || state.identity !== identity) {
-    state = {identity, items: new Map(), result: null, host: null};
+    state = {identity, items: new Map(), browseItems: new Map(), result: null, host: null};
     memoryCollections.set(panel, state);
   }
   if (state.result !== panel._result) {
-    // A route/mutation refresh is authoritative. Search pages, by contrast,
-    // merge into this collection so filtering alone never destroys cards.
+    // Keep the first browse page available for immediate local filtering.
     state.items = new Map((panel._result?.memories || []).map(memory => [String(memory.memory_id), memory]));
+    state.browseItems = new Map([...state.items].slice(0, MEMORY_PAGE_SIZE));
     state.result = panel._result;
     state.searchPending = false;
     state.searchError = null;
   }
   return state;
-}
-
-function indexMemories(panel) {
-  browserState(panel).projections = new Map([...collectionState(panel).items].map(([id, memory]) => [id, memorySearchProjection(memory)]));
 }
 
 function orderedMemoryItems(panel, collection = collectionState(panel)) {
@@ -94,6 +90,10 @@ export async function applyPersistentMemoryMutation(panel, response, {deletedId 
   const remainsHere = !deletedId && response.scope_id === sourceScope;
   if (remainsHere) collection.items.set(id, memory);
   else collection.items.delete(id);
+  if (collection.browseItems.has(id)) {
+    if (remainsHere) collection.browseItems.set(id, memory);
+    else collection.browseItems.delete(id);
+  }
   const query = browserState(panel).memoryQuery;
   const matchesQuery = !query || memorySearchProjection(memory).includes(query.toLocaleLowerCase());
   const oldPage = panel._result.memories || [];
@@ -116,6 +116,9 @@ export async function applyPersistentMemoryMutation(panel, response, {deletedId 
     ...(total === undefined ? {} : {total}),
   };
   collection.result = panel._result;
+  if (!query) {
+    collection.browseItems = new Map(page.slice(0, MEMORY_PAGE_SIZE).map(item => [String(item.memory_id), item]));
+  }
   // The backend owns Unicode casefold matching; JS lowercasing is insufficient.
   if (query && panel._query.trim() === query) {
     const addedToCompletePage = remainsHere && !wasInPage && !wasPartial;
@@ -125,11 +128,17 @@ export async function applyPersistentMemoryMutation(panel, response, {deletedId 
   return true;
 }
 
-function memoryCard(panel, memory) {
+function currentMemoryMatch(panel) {
   const query = panel._query.trim();
-  const matches = query === browserState(panel).memoryQuery
-    ? (panel._result?.memories || []).some(item => item.memory_id === memory.memory_id)
-    : memorySearchProjection(memory).includes(query.toLocaleLowerCase());
+  if (query === browserState(panel).memoryQuery) {
+    const ids = new Set((panel._result?.memories || []).map(item => String(item.memory_id)));
+    return (memory, id = String(memory.memory_id)) => ids.has(id);
+  }
+  const localQuery = query.toLocaleLowerCase();
+  return memory => memorySearchProjection(memory).includes(localQuery);
+}
+
+function memoryCard(panel, memory, matches) {
   const id = panel._e(encodeCollectionId(memory.memory_id));
   return `<article class="list-card" data-memory-id="${id}" ${matches ? "" : "hidden"}><div class="card-main clickable edit-memory" tabindex="0" role="button" data-id="${id}"><p class="primary-copy">${panel._e(memory.content)}</p><p class="meta">${panel._e(memory.category)} · ${panel._e(memory.source)} · Updated ${panel._e(panel._formatDate(memory.updated_at))}</p></div><div class="actions"><button type="button" class="secondary memory-edit-button" data-id="${id}">Edit</button>${panel._data?.is_admin && panel._scopeId === "__anonymous__" ? `<button type="button" class="secondary reassign-memory" data-id="${id}">Assign to user</button>` : ""}<button type="button" class="danger delete-memory" data-id="${id}">Delete</button></div></article>`;
 }
@@ -145,11 +154,17 @@ function applySearchResult(panel, result, query) {
   const collection = collectionState(panel);
   collection.searchPending = false;
   collection.searchError = null;
-  for (const memory of result.memories || []) collection.items.set(String(memory.memory_id), memory);
+  const page = result.memories || [];
+  if (!query) {
+    collection.browseItems = new Map(page.slice(0, MEMORY_PAGE_SIZE).map(memory => [String(memory.memory_id), memory]));
+  }
+  // Keep the current result (including explicitly loaded pages) and the first
+  // browse page. Superseded search cards are released by keyed reconciliation.
+  collection.items = new Map(collection.browseItems);
+  for (const memory of page) collection.items.set(String(memory.memory_id), memory);
   panel._result = result;
   collection.result = result;
   browserState(panel).memoryQuery = query;
-  indexMemories(panel);
   // Use the renderer's existing editor-deferral mechanism, not a second editor
   // lifecycle. Search completion never enters the whole-route render path.
   if (panel.shadowRoot.querySelector("dialog[open]")) panel._eocDeferredEditorRender = true;
@@ -232,7 +247,6 @@ async function loadMoreMemories(panel, button) {
 
 export async function finishMemoryBrowserLoad(panel) {
   if (panel._viewKey() === "data-memory/memories" && panel._memoryKind === "persistent" && !panel._busy && !panel._error) {
-    indexMemories(panel);
     const query = panel._query.trim();
     if (query && query !== browserState(panel).memoryQuery) await runMemorySearch(panel);
   }
@@ -253,21 +267,21 @@ const memoryStatusMarkup = panel => {
 
 export function renderPersistentMemories(panel) {
   const items = orderedMemoryItems(panel);
-  return `<section class="content-card" data-persistent-memories data-collection-identity="${panel._e(memoryCollectionIdentity(panel))}"><div class="section-heading"><div><h2>Long-term memories</h2><p>Long-term facts the assistant can reuse in future conversations. <button type="button" class="guide-topic-link guide-link" data-guide-topic="memory">Learn more</button></p></div><button type="button" id="add-memory">+ Add memory</button></div><div data-memory-feature-status>${memoryStatusMarkup(panel)}</div><nav class="config-jumps memory-kind-nav" aria-label="Memory view"><button type="button" class="secondary memory-kind" data-kind="persistent" aria-current="page">Long-term</button><button type="button" class="secondary memory-kind" data-kind="temporary">Short-term</button></nav><input id="list-search" class="search" type="search" value="${panel._e(panel._query)}" placeholder="Search memories" aria-label="Search memories"><p class="help" role="status" data-memory-search-status></p><button type="button" class="secondary" id="retry-memory-search" hidden>Retry search</button><div class="list memory-list">${items.map(memory => memoryCard(panel, memory)).join("")}<div data-memory-empty>${panel._empty(panel._query.trim() ? "No memories match this search." : "No long-term memories yet.")}</div></div><div class="section-actions" data-memory-pagination ${panel._result?.has_more ? "" : "hidden"}><button type="button" class="secondary" id="load-more-memories">Load more ${browserState(panel).memoryQuery ? "matches" : "memories"}</button></div></section>`;
+  const matches = currentMemoryMatch(panel);
+  return `<section class="content-card" data-persistent-memories data-collection-identity="${panel._e(memoryCollectionIdentity(panel))}"><div class="section-heading"><div><h2>Long-term memories</h2><p>Long-term facts the assistant can reuse in future conversations. <button type="button" class="guide-topic-link guide-link" data-guide-topic="memory">Learn more</button></p></div><button type="button" id="add-memory">+ Add memory</button></div><div data-memory-feature-status>${memoryStatusMarkup(panel)}</div><nav class="config-jumps memory-kind-nav" aria-label="Memory view"><button type="button" class="secondary memory-kind" data-kind="persistent" aria-current="page">Long-term</button><button type="button" class="secondary memory-kind" data-kind="temporary">Short-term</button></nav><input id="list-search" class="search" type="search" value="${panel._e(panel._query)}" placeholder="Search memories" aria-label="Search memories"><p class="help" role="status" data-memory-search-status></p><button type="button" class="secondary" id="retry-memory-search" hidden>Retry search</button><div class="list memory-list">${items.map(memory => memoryCard(panel, memory, matches(memory))).join("")}<div data-memory-empty>${panel._empty(panel._query.trim() ? "No memories match this search." : "No long-term memories yet.")}</div></div><div class="section-actions" data-memory-pagination ${panel._result?.has_more ? "" : "hidden"}><button type="button" class="secondary" id="load-more-memories">Load more ${browserState(panel).memoryQuery ? "matches" : "memories"}</button></div></section>`;
 }
 
 function applyMemoryFilter(panel) {
   const collection = collectionState(panel);
   if (!collection.host?.isConnected) return;
   const query = panel._query.trim();
-  const localQuery = query.toLocaleLowerCase();
   const backendQuery = browserState(panel).memoryQuery;
-  const resultIds = new Set((panel._result?.memories || []).map(memory => String(memory.memory_id)));
+  const matches = currentMemoryMatch(panel);
   let visible = 0;
   for (const [key, record] of collection.cards) {
     const id = decodeCollectionId(key);
     const memory = collection.items.get(id);
-    const show = query === backendQuery ? resultIds.has(id) : memorySearchProjection(memory).includes(localQuery);
+    const show = matches(memory, id);
     if (record.node.hidden === show) record.node.hidden = !show;
     if (show) visible++;
   }
@@ -294,10 +308,10 @@ export function reconcilePersistentMemories(panel) {
   const collection = collectionState(panel);
   if (!collection.host || collection.host !== panel.shadowRoot.querySelector("[data-persistent-memories]")) return false;
   const items = orderedMemoryItems(panel, collection);
-  indexMemories(panel);
+  const matches = currentMemoryMatch(panel);
   reconcileKeyedChildren(collection.list, collection.cards, items, memory => encodeCollectionId(memory.memory_id),
     memory => JSON.stringify([memory.content, memory.category, memory.source, memory.updated_at, panel._data?.is_admin]),
-    memory => memoryCard(panel, memory), [collection.empty]);
+    memory => memoryCard(panel, memory, matches(memory)), [collection.empty]);
   // This small status region is independent of the large card collection.
   const markup = memoryStatusMarkup(panel);
   if (collection.statusMarkup !== markup) {

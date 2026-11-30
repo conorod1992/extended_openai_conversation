@@ -5,6 +5,28 @@ let errors;
 test.beforeEach(async ({page}) => { errors = trackPageErrors(page); });
 test.afterEach(async ({page}) => { await expectHarnessClean(page, errors); });
 
+test("disjoint Memory searches release old cards while retaining the browse page", async ({page}) => {
+  const panel = await openDataCollection(page, "persistent", 400);
+  await page.evaluate(() => {
+    const root = browserHarness.panel.shadowRoot;
+    window.initialMemoryCard = root.querySelector('[data-memory-id="memory-0"]');
+    for (const [index, memory] of dataCollectionBackend.state.memories.entries()) {
+      memory.content = index < 100 ? memory.content : "Search group " + Math.floor(index / 100);
+    }
+  });
+  for (const group of [1, 2, 3]) {
+    const query = "Search group " + group;
+    await panel.locator("#list-search").fill(query);
+    await page.waitForFunction(query => browserHarness.panel._managementBrowserState.memoryQuery === query, query);
+    await expect(panel.locator(".memory-list .list-card")).toHaveCount(200);
+    await expect(panel.locator(".memory-list .list-card:visible")).toHaveCount(100);
+  }
+  await panel.locator("#list-search").clear();
+  await expect(panel.locator(".memory-list .list-card")).toHaveCount(100);
+  expect(await page.evaluate(() => window.initialMemoryCard ===
+    browserHarness.panel.shadowRoot.querySelector('[data-memory-id="memory-0"]'))).toBe(true);
+});
+
 for (const bundled of [false, true]) {
   test(`rich Memory editing preserves metadata, keyed identity and search (${bundled})`, async ({page}) => {
     const panel = await openDataCollection(page, "persistent", 80, bundled);

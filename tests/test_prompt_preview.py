@@ -399,6 +399,7 @@ def test_effective_prompt_keeps_user_block_whole_and_moves_volatile_context_last
     expected_keys = [
         "persistent_memory_instructions",
         "temporary_memory_instructions",
+        "temporary_memory_search_instructions",
         "knowledge_instructions",
         "archive_instructions",
         "conditional_continuation_instructions",

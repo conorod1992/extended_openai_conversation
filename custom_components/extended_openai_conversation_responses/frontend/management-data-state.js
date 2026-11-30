@@ -30,7 +30,6 @@ export function browserState(panel) {
       memoryQuery: "",
       memorySearchTimer: null,
       memorySearchSequence: 0,
-      projections: new Map(),
     };
   }
   return panel._managementBrowserState;

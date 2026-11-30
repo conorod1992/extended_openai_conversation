@@ -114,4 +114,5 @@ def test_generated_tool_definitions_match_runtime_policy() -> None:
         "list_scheduled_actions",
         "memory_list",
         "memory_search",
+        "temporary_memory_search",
     }
