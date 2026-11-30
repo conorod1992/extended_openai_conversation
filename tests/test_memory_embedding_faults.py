@@ -17,14 +17,14 @@ async def test_full_cache_never_sends_query_for_scope_without_embeddings(monkeyp
     await memory.async_initialize()
     provider = AsyncMock(side_effect=lambda texts: [[1.0, 0.0] for _ in texts])
     memory.set_embedding_provider(provider, "m")
-    await memory.async_add("bob", "Bob keeps blue mugs", "general", "explicit")
     await memory.async_add("alice", "Alice prefers tea", "general", "explicit")
+    await memory.async_add("bob", "Bob keeps blue mugs", "general", "explicit")
     assert await memory.async_prepare_hybrid(["bob"], "mugs") == [1.0, 0.0]
     before = deepcopy(cached.data)
     provider.reset_mock()
 
     assert await memory.async_prepare_hybrid(["alice"], "tea") is None
-    assert memory.hybrid_status()["reason"] == "no_document_embeddings"
+    assert memory.hybrid_status()["reason"] == "embedding_cache_capacity"
     provider.assert_not_called()
     found = await memory.async_search("alice", "tea")
     assert [item.content for item in found] == ["Alice prefers tea"]

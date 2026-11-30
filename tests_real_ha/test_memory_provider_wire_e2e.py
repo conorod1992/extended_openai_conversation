@@ -144,6 +144,29 @@ async def _say(
     )
 
 
+@pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+@pytest.mark.parametrize("component", [True, "1.0", 1.0])
+async def test_embedding_wire_validates_before_sdk_numeric_coercion(
+    hass, monkeypatch, api_mode, component
+):
+    _, agent = await _memory_agent(hass, api_mode)
+    body = {
+        "object": "list",
+        "data": [{"object": "embedding", "index": 0, "embedding": [component, 1.0]}],
+        "model": "embedding-test",
+        "usage": {"prompt_tokens": 1, "total_tokens": 1},
+    }
+    wire = _install_wire(monkeypatch, agent, [(200, body)])
+    if type(component) is float:
+        batch = await agent._async_create_embeddings(["query"], model="embedding-test")
+        assert batch.vectors == [[1.0, 1.0]]
+    else:
+        with pytest.raises(ValueError, match="real numbers"):
+            await agent._async_create_embeddings(["query"], model="embedding-test")
+    assert len(wire.requests) == 1
+    assert wire.requests[0]["path"].endswith("/embeddings")
+
+
 def _request_text(body: dict[str, Any]) -> str:
     """Flatten the SDK-serialized request only for inclusion/exclusion assertions."""
     return json.dumps(body, ensure_ascii=False)

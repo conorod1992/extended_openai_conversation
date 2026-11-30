@@ -2423,13 +2423,14 @@ class ExtendedOpenAIAgentEntity(
             )
             if measurements is not None:
                 _capture_provider_usage(measurements, getattr(response, "usage", None))
-            if len(response.data) != len(inputs):
+            entries = getattr(response, "data", None)
+            if not isinstance(entries, list) or len(entries) != len(inputs):
                 raise ValueError(
                     "embedding response returned the wrong number of entries"
                 )
             ordered: dict[int, list[float]] = {}
-            for item in response.data:
-                index = item.index
+            for item in entries:
+                index = getattr(item, "index", None)
                 if (
                     type(index) is not int
                     or not 0 <= index < len(inputs)
@@ -2438,8 +2439,15 @@ class ExtendedOpenAIAgentEntity(
                     raise ValueError(
                         "embedding response returned an invalid or duplicate index"
                     )
-                ordered[index] = list(item.embedding)
+                embedding = getattr(item, "embedding", None)
+                if not isinstance(embedding, list):
+                    raise ValueError("embedding response returned an invalid vector")
+                ordered[index] = embedding
             returned_model = getattr(response, "model", None)
+            if returned_model is not None and not isinstance(returned_model, str):
+                raise ValueError(
+                    "embedding response returned an invalid model identity"
+                )
             return EmbeddingBatch(
                 [ordered[index] for index in range(len(inputs))],
                 returned_model.strip() or None

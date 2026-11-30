@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from array import array
 import asyncio
+from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
@@ -18,6 +19,8 @@ from types import MappingProxyType
 from typing import Any, Protocol
 import unicodedata
 from uuid import uuid4
+
+from openai import APITimeoutError
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -70,6 +73,9 @@ MAX_CACHED_EMBEDDING_VALUES = 512 * 1024
 MAX_EMBEDDING_CACHE_FILE_BYTES = 32 * 1024 * 1024
 AUTO_RECALL_EMBEDDING_BATCHES = 2
 INTERACTIVE_SEARCH_EMBEDDING_BATCHES = 4
+AUTO_RECALL_EMBEDDING_SECONDS = 1.5
+INTERACTIVE_SEARCH_EMBEDDING_SECONDS = 6.0
+MAX_EMBEDDING_DIMENSIONS = 16_384
 HYBRID_RETRY_INITIAL_SECONDS = 30.0
 HYBRID_RETRY_MAX_SECONDS = 300.0
 EMBEDDING_CACHE_RETRY_SECONDS = 60
@@ -92,6 +98,10 @@ class _EmbeddingPreparationBudgetExhausted(Exception):
     """The automatic recall turn used its document-embedding allowance."""
 
 
+class _EmbeddingPreparationTimedOut(Exception):
+    """The search used its overall allowance for provider preparation."""
+
+
 @dataclass(frozen=True, slots=True)
 class EmbeddingBatch:
     """Vectors and the model identity reported by the provider."""
@@ -105,7 +115,48 @@ EmbeddingProvider = Callable[[list[str]], Awaitable[EmbeddingResult]]
 
 
 def _embedding_batch(result: EmbeddingResult) -> EmbeddingBatch:
-    return result if isinstance(result, EmbeddingBatch) else EmbeddingBatch(result)
+    batch = result if isinstance(result, EmbeddingBatch) else EmbeddingBatch(result)
+    if not isinstance(batch.vectors, list) or (
+        batch.provider_model is not None
+        and (
+            not isinstance(batch.provider_model, str)
+            or not batch.provider_model.strip()
+        )
+    ):
+        raise ValueError("embedding provider returned an invalid batch")
+    return batch
+
+
+async def _async_embed_until(
+    provider: EmbeddingProvider, inputs: list[str], deadline: float
+) -> EmbeddingBatch:
+    if asyncio.get_running_loop().time() >= deadline:
+        raise _EmbeddingPreparationTimedOut
+    timeout = asyncio.timeout_at(deadline)
+    try:
+        async with timeout:
+            batch = await provider(inputs)
+    except TimeoutError:
+        if timeout.expired():
+            raise _EmbeddingPreparationTimedOut from None
+        raise
+    return _embedding_batch(batch)
+
+
+class _PreparedQueryEmbedding(list[float]):
+    """Carry the embedding space of one particular provider response."""
+
+    def __init__(
+        self,
+        vector: list[float],
+        provider_model: str | None,
+        provider: EmbeddingProvider,
+        model: str,
+        space: str,
+    ) -> None:
+        super().__init__(vector)
+        self.provider_model = provider_model
+        self.binding = (provider, model, space)
 
 
 class _UnsetType:
@@ -558,6 +609,11 @@ class PersistentMemory:
         """Return non-sensitive hybrid-retrieval availability diagnostics."""
         return {
             **self._hybrid_status,
+            **(
+                {"cache_persistence_failed": True}
+                if self._embedding_cache_write_failed
+                else {}
+            ),
             "retry_after_seconds": max(
                 0, math.ceil(self._hybrid_retry_at - monotonic())
             ),
@@ -863,12 +919,25 @@ class PersistentMemory:
             )
             cache = dict(self._embedding_cache) if hybrid else {}
             model, space = self._embedding_model, self._embedding_space_id
+            query_model = None
+            if isinstance(query_embedding, _PreparedQueryEmbedding):
+                if query_embedding.binding != (self._embedding_provider, model, space):
+                    query_embedding = None
+                else:
+                    query_model = (query_embedding.provider_model,)
         if revision is not None and hybrid:
 
             def fingerprint() -> str:
                 digest = hashlib.sha256(
                     json.dumps(
-                        [query, category_filter, model, space, sorted(scope_ids)]
+                        [
+                            query,
+                            category_filter,
+                            model,
+                            space,
+                            sorted(scope_ids),
+                            query_model,
+                        ]
                     ).encode()
                 )
                 digest.update(array("d", query_embedding or ()).tobytes())
@@ -906,6 +975,7 @@ class PersistentMemory:
             space,
             allow_fuzzy_only,
             automatic_recall,
+            query_model,
         )
         async with async_storage_lock(self._storage, self._lock):
             self._ensure_initialized()
@@ -961,6 +1031,11 @@ class PersistentMemory:
             return True
 
         migrated_model = None
+        deadline = asyncio.get_running_loop().time() + (
+            AUTO_RECALL_EMBEDDING_SECONDS
+            if automatic_recall
+            else INTERACTIVE_SEARCH_EMBEDDING_SECONDS
+        )
         batch_budget = iter(
             range(
                 AUTO_RECALL_EMBEDDING_BATCHES
@@ -970,7 +1045,10 @@ class PersistentMemory:
         )
         try:
             prepared = await self._async_refresh_missing_embeddings(
-                scope_ids, category_filter=category_filter, batch_budget=batch_budget
+                scope_ids,
+                category_filter=category_filter,
+                batch_budget=batch_budget,
+                deadline=deadline,
             )
             if binding_changed():
                 return None
@@ -989,12 +1067,25 @@ class PersistentMemory:
                     if memory.user_id in allowed_scopes
                     and (category_filter is None or memory.category == category_filter)
                 ):
+                    max_width = max(
+                        (len(entry.vector) for entry in self._embedding_cache.values()),
+                        default=0,
+                    )
+                    capacity_limited = bool(
+                        max_width
+                        and len(self._memories)
+                        > MAX_CACHED_EMBEDDING_VALUES // max_width
+                    )
                     self._set_hybrid_status(
-                        "lexical_fallback", "no_document_embeddings"
+                        "lexical_fallback",
+                        "embedding_cache_capacity"
+                        if capacity_limited
+                        else "no_document_embeddings",
+                        capacity_limited=capacity_limited,
                     )
                     return None
-            batch = _embedding_batch(
-                await attempt_provider([query[:MAX_MEMORY_SEARCH_QUERY_CHARACTERS]])
+            batch = await _async_embed_until(
+                attempt_provider, [query[:MAX_MEMORY_SEARCH_QUERY_CHARACTERS]], deadline
             )
             if binding_changed():
                 return None
@@ -1013,12 +1104,8 @@ class PersistentMemory:
                 and memory.user_id in allowed_scopes
                 and (category_filter is None or memory.category == category_filter)
             ]
-            if (
-                batch.provider_model is None
-                and len(
-                    {entry.provider_model for entry in readable if entry.provider_model}
-                )
-                > 1
+            if batch.provider_model is None and any(
+                entry.provider_model is not None for entry in readable
             ):
                 raise ValueError("embedding provider did not identify the query model")
             if batch.provider_model is not None:
@@ -1042,10 +1129,7 @@ class PersistentMemory:
             # changing our cache identity. Refresh only affected readable facts.
             if any(
                 len(entry.vector) != width
-                or (
-                    batch.provider_model is not None
-                    and entry.provider_model != batch.provider_model
-                )
+                or entry.provider_model != batch.provider_model
                 for entry in readable
             ) and not await self._async_refresh_missing_embeddings(
                 scope_ids,
@@ -1053,6 +1137,7 @@ class PersistentMemory:
                 dimensions=width,
                 provider_model=batch.provider_model,
                 batch_budget=batch_budget,
+                deadline=deadline,
             ):
                 if not binding_changed():
                     self._set_hybrid_status("lexical_fallback", "provider_changed")
@@ -1079,12 +1164,22 @@ class PersistentMemory:
                 if self._embedding_cache_write_failed and self._embedding_cache_dirty
                 else None,
                 partial_coverage=partial_coverage,
+                capacity_limited=partial_coverage
+                and (len(self._memories) > MAX_CACHED_EMBEDDING_VALUES // width),
             )
-            return vector
+            return _PreparedQueryEmbedding(
+                vector, batch.provider_model, attempt_provider, model, space_id
+            )
         except _EmbeddingPreparationBudgetExhausted:
             if not binding_changed():
                 self._set_hybrid_status(
                     "lexical_fallback", "embedding_preparation_budget_exhausted"
+                )
+            return None
+        except _EmbeddingPreparationTimedOut:
+            if not binding_changed():
+                self._set_hybrid_status(
+                    "lexical_fallback", "embedding_preparation_timeout"
                 )
             return None
         except Exception as err:
@@ -1095,7 +1190,11 @@ class PersistentMemory:
                 max(HYBRID_RETRY_INITIAL_SECONDS, self._hybrid_retry_delay * 2),
             )
             self._hybrid_retry_at = monotonic() + self._hybrid_retry_delay
-            reason = provider_failure_category(err)
+            reason = (
+                "embedding_provider_timeout"
+                if isinstance(err, (TimeoutError, APITimeoutError))
+                else provider_failure_category(err)
+            )
             changed = (
                 self._hybrid_status.get("status") != "lexical_fallback"
                 or self._hybrid_status.get("reason") != reason
@@ -1793,6 +1892,29 @@ class PersistentMemory:
         self._embedding_cache = dict(snapshot.embedding_cache)
         self._embedding_cache_dirty = snapshot.embedding_cache_dirty
 
+    def _embedding_capacity_targets(self, width: int) -> set[str] | None:
+        """Allocate fixed slots across owners, preferring recent additions."""
+        slots = MAX_CACHED_EMBEDDING_VALUES // width
+        if len(self._memories) <= slots:
+            return None
+        by_owner: dict[str, list[str]] = {}
+        # Authoritative storage preserves insertion order across restarts.
+        for memory in reversed(self._memories.values()):
+            by_owner.setdefault(memory.user_id, []).append(memory.memory_id)
+        owners = deque(map(iter, by_owner.values()))
+        selected: set[str] = set()
+        while owners and len(selected) < slots:
+            owner = owners.popleft()
+            if (memory_id := next(owner, None)) is not None:
+                selected.add(memory_id)
+                owners.append(owner)
+        return selected
+
+    def _trim_embedding_capacity(self, targets: set[str] | None) -> None:
+        if targets is not None:
+            for memory_id in self._embedding_cache.keys() - targets:
+                self._invalidate_cached_embedding(memory_id)
+
     async def _async_refresh_missing_embeddings(
         self,
         scope_ids: Sequence[str],
@@ -1801,10 +1923,15 @@ class PersistentMemory:
         dimensions: int | None = None,
         provider_model: str | None = None,
         batch_budget: Iterator[int] | None = None,
+        deadline: float | None = None,
     ) -> bool:
         provider = self._embedding_provider
         if provider is None:
             return False
+        if deadline is None:
+            deadline = (
+                asyncio.get_running_loop().time() + INTERACTIVE_SEARCH_EMBEDDING_SECONDS
+            )
         model = self._embedding_model
         space_id = self._embedding_space_id
         retry_identity = self._embedding_retry_identity
@@ -1824,7 +1951,7 @@ class PersistentMemory:
                     or entry.space_id != space_id
                     or (dimensions is not None and len(entry.vector) != dimensions)
                     or (
-                        provider_model is not None
+                        dimensions is not None
                         and entry.provider_model != provider_model
                     )
                 ):
@@ -1835,14 +1962,38 @@ class PersistentMemory:
                 if memory.user_id in allowed_scopes
                 and (category_filter is None or memory.category == category_filter)
             }
-            missing = [
-                memory
-                for memory in eligible.values()
-                if self._cached_embedding(
-                    memory, dimensions=dimensions, provider_model=provider_model
-                )
-                is None
-            ]
+            planning_width = dimensions or max(
+                (len(entry.vector) for entry in self._embedding_cache.values()),
+                default=0,
+            )
+            targets = self._embedding_capacity_targets(
+                planning_width or MAX_EMBEDDING_DIMENSIONS // 2
+            )
+            if planning_width:
+                self._trim_embedding_capacity(targets)
+
+            def missing_targets() -> list[MemoryRecord]:
+                return [
+                    memory
+                    for memory in eligible.values()
+                    if self._memories.get(memory.memory_id) == memory
+                    and (targets is None or memory.memory_id in targets)
+                    and self._cached_embedding(
+                        memory, dimensions=dimensions, provider_model=provider_model
+                    )
+                    is None
+                ]
+
+            if planning_width:
+                missing = missing_targets()
+            else:
+                # Preserve the normal first batch size while putting likely
+                # winners first when the document width is still unknown.
+                missing = list(eligible.values())
+                if targets:
+                    missing.sort(key=lambda memory: memory.memory_id not in targets)
+                elif targets is not None:
+                    missing.reverse()
 
         def provider_is_current() -> bool:
             return (
@@ -1852,34 +2003,31 @@ class PersistentMemory:
                 and self._embedding_retry_identity == retry_identity
             )
 
-        def allocated_cache_sizes() -> dict[str, int]:
-            return {
-                memory_id: len(entry.vector)
-                for memory_id, entry in self._embedding_cache.items()
-            }
-
         try:
             batch_model = provider_model
+            observed_width = dimensions
             offset = 0
             while offset < len(missing):
                 if not provider_is_current():
                     return False
-                sizes = allocated_cache_sizes()
-                room = MAX_CACHED_EMBEDDING_VALUES - sum(sizes.values())
-                width = dimensions or max(sizes.values(), default=1)
-                count = min(EMBEDDING_CACHE_BATCH_SIZE, room // width)
+                count = EMBEDDING_CACHE_BATCH_SIZE
+                if planning_width:
+                    room = MAX_CACHED_EMBEDDING_VALUES - sum(
+                        len(entry.vector) for entry in self._embedding_cache.values()
+                    )
+                    count = min(count, room // planning_width)
                 if count <= 0:
                     # Keep this scope's cached subset stable across searches.
                     break
                 if batch_budget is not None and next(batch_budget, None) is None:
                     raise _EmbeddingPreparationBudgetExhausted
                 batch = missing[offset : offset + count]
-                result = _embedding_batch(
-                    await provider([_embedding_text(memory) for memory in batch])
+                result = await _async_embed_until(
+                    provider, [_embedding_text(memory) for memory in batch], deadline
                 )
                 vectors = result.vectors
                 if (
-                    offset or batch_model is not None
+                    observed_width is not None
                 ) and result.provider_model != batch_model:
                     raise ValueError(
                         "embedding provider returned incompatible model identities"
@@ -1890,21 +2038,30 @@ class PersistentMemory:
                         "embedding provider returned the wrong number of vectors"
                     )
                 cleaned_vectors = [_clean_embedding(vector) for vector in vectors]
-                if dimensions is not None and any(
-                    len(vector) != dimensions for vector in cleaned_vectors
-                ):
+                width = observed_width or len(cleaned_vectors[0])
+                if any(len(vector) != width for vector in cleaned_vectors):
                     raise ValueError(
                         "embedding provider returned incompatible document and query dimensions"
                     )
+                observed_width = width
                 async with async_storage_lock(self._storage, self._lock):
                     if not provider_is_current():
                         return False
-                    sizes = allocated_cache_sizes()
-                    room = MAX_CACHED_EMBEDDING_VALUES - sum(sizes.values())
+                    replan = width != planning_width
+                    if replan:
+                        planning_width = width
+                        targets = self._embedding_capacity_targets(width)
+                        self._trim_embedding_capacity(targets)
+                    room = MAX_CACHED_EMBEDDING_VALUES - sum(
+                        len(entry.vector) for entry in self._embedding_cache.values()
+                    )
                     for memory, cleaned in zip(batch, cleaned_vectors, strict=True):
                         current = self._memories.get(memory.memory_id)
                         if (
                             current is None
+                            or (
+                                targets is not None and current.memory_id not in targets
+                            )
                             or current.user_id != memory.user_id
                             or current.user_id not in allowed_scopes
                             or _embedding_fingerprint(current)
@@ -1920,8 +2077,6 @@ class PersistentMemory:
                         if len(cleaned) > room:
                             break
                         room -= len(cleaned)
-                        sizes[memory.memory_id] = len(cleaned)
-                        self._embedding_cache.pop(memory.memory_id, None)
                         self._embedding_cache[memory.memory_id] = EmbeddingCacheEntry(
                             model=model,
                             space_id=space_id,
@@ -1930,7 +2085,11 @@ class PersistentMemory:
                             vector=cleaned,
                         )
                         self._embedding_cache_dirty = True
-                offset += len(batch)
+                    if replan:
+                        missing = missing_targets()
+                        offset = 0
+                    else:
+                        offset += len(batch)
         finally:
             # Save once per refill, including progress before a failed batch.
             # A warm scope still retries a previous failed save after cooldown.
@@ -2019,7 +2178,7 @@ class PersistentMemory:
             or entry.model != self._embedding_model
             or entry.space_id != self._embedding_space_id
             or (dimensions is not None and len(entry.vector) != dimensions)
-            or (provider_model is not None and entry.provider_model != provider_model)
+            or (dimensions is not None and entry.provider_model != provider_model)
             or entry.fingerprint != _embedding_fingerprint(memory)
         ):
             return None
@@ -2101,6 +2260,7 @@ class PersistentMemory:
         *,
         error_type: str | None = None,
         partial_coverage: bool = False,
+        capacity_limited: bool = False,
     ) -> None:
         if (
             status == "active"
@@ -2115,6 +2275,7 @@ class PersistentMemory:
             "status": status,
             "model": self._embedding_model,
             **({"partial_coverage": True} if partial_coverage else {}),
+            **({"capacity_limited": True} if capacity_limited else {}),
             **({"reason": reason} if reason is not None else {}),
             **({"error_type": error_type} if error_type is not None else {}),
         }
@@ -2581,12 +2742,16 @@ def _snapshot_embedding(
     cache: Mapping[str, EmbeddingCacheEntry],
     model: str,
     space: str,
+    provider_model: tuple[str | None] | None,
+    width: int,
 ) -> Sequence[float] | None:
     entry = cache.get(memory.memory_id)
     if (
         entry is None
         or entry.model != model
         or entry.space_id != space
+        or (provider_model is not None and entry.provider_model != provider_model[0])
+        or len(entry.vector) != width
         or entry.fingerprint != _embedding_fingerprint(memory)
     ):
         return None
@@ -2605,6 +2770,7 @@ def _rank_memory_snapshot(
     embedding_space_id: str,
     allow_fuzzy_only: bool = True,
     automatic_recall: bool = False,
+    query_model: tuple[str | None] | None = None,
 ) -> list[MemoryRecord]:
     """Rank an immutable generation without holding the live store lock."""
     query = query[:MAX_MEMORY_SEARCH_QUERY_CHARACTERS]
@@ -2653,6 +2819,26 @@ def _rank_memory_snapshot(
     fuzzy_pairs_remaining = MAX_MEMORY_FUZZY_TERM_PAIRS
     normalized_query = _normalize(query)
     prepared_query = _prepare_cosine_query(query_embedding) if hybrid else None
+    embeddings = (
+        {
+            memory.memory_id: vector
+            for memory in corpus
+            if (
+                vector := _snapshot_embedding(
+                    memory,
+                    embedding_cache,
+                    embedding_model,
+                    embedding_space_id,
+                    query_model,
+                    len(prepared_query[0]),
+                )
+            )
+            is not None
+        }
+        if prepared_query is not None
+        else {}
+    )
+    complete_coverage = len(embeddings) == len(corpus)
     ranked: list[tuple[float, str, MemoryRecord]] = []
     for memory in corpus:
         terms, token_set = document_data[memory.memory_id]
@@ -2723,9 +2909,7 @@ def _rank_memory_snapshot(
         semantic = (
             _prepared_cosine_similarity(
                 prepared_query,
-                _snapshot_embedding(
-                    memory, embedding_cache, embedding_model, embedding_space_id
-                ),
+                embeddings.get(memory.memory_id),
             )
             if prepared_query is not None
             else None
@@ -2742,8 +2926,11 @@ def _rank_memory_snapshot(
             fuzzy_pairs_remaining -= fuzzy_pairs
             lexical = _fuzzy_relevance(query_tokens, token_set)
         relevance = lexical
-        if prepared_query is not None:
+        if complete_coverage:
             relevance = 0.58 * lexical + 0.42 * max(0.0, semantic or 0.0)
+        elif semantic is not None and semantic >= MIN_SEMANTIC_SIMILARITY:
+            # Missing semantic evidence must not devalue a lexical match.
+            relevance = max(lexical, 0.58 * lexical + 0.42 * semantic)
         if not (
             (lexical if allow_fuzzy_only else genuine_lexical)
             >= MIN_LEXICAL_RELEVANCE_SCORE
@@ -3009,8 +3196,10 @@ def _embedding_fingerprint(memory: MemoryRecord) -> str:
 def _clean_embedding(value: Any) -> list[float]:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
         raise ValueError("embedding must be a numeric sequence")
-    if not 0 < len(value) <= 16_384:
+    if not 0 < len(value) <= MAX_EMBEDDING_DIMENSIONS:
         raise ValueError("embedding is invalid")
+    if not all(type(item) in (int, float) for item in value):
+        raise ValueError("embedding components must be real numbers")
     result = [float(item) for item in value]
     if not all(math.isfinite(item) for item in result) or not any(result):
         raise ValueError("embedding is invalid")

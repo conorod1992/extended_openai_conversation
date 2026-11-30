@@ -66,6 +66,13 @@ def memory_health_facts(
         "repair_required": bool(memory and memory.needs_storage_repair),
         "keyword_fallback": hybrid.get("status") == "lexical_fallback",
         **({"hybrid_partial_coverage": True} if hybrid.get("partial_coverage") else {}),
+        **({"hybrid_reason": hybrid["reason"]} if hybrid.get("reason") else {}),
+        **({"hybrid_capacity_limited": True} if hybrid.get("capacity_limited") else {}),
+        **(
+            {"hybrid_cache_persistence_failed": True}
+            if hybrid.get("cache_persistence_failed")
+            else {}
+        ),
     }
 
 

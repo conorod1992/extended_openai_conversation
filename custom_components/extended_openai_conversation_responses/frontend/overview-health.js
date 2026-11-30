@@ -183,15 +183,38 @@ function memoryCheck(facts) {
   const memory = facts.memory || {};
   const mode = memory.mode;
   const off = mode === "off";
+  const hybridDetail = {
+    embedding_cache_capacity: "The embedding cache is at capacity for the latest search.",
+    embedding_preparation_budget_exhausted: "The latest search reached its embedding preparation limit.",
+    embedding_preparation_timeout: "The latest search reached its embedding preparation deadline.",
+    embedding_provider_timeout: "The embedding provider timed out.",
+    embedding_model_unstable: "The embedding provider is returning changing model identities.",
+    no_document_embeddings: "No compatible memory embeddings were available for the latest search.",
+  }[memory.hybrid_reason] || (memory.hybrid_reason ? "The embedding provider or model was unavailable for the latest search." : "");
+  const persistenceDetail = memory.hybrid_cache_persistence_failed
+    ? "New embeddings could not be saved to the local cache."
+    : "";
   if (memory.repair_required || !off && (memory.failed || memory.keyword_fallback)) return {
     id: "memory", state: "warning", title: "Long-term memory",
     value: memory.repair_required ? "Storage needs repair" : memory.failed ? "Unavailable" : "Keyword fallback",
+    ...(!memory.repair_required && !memory.failed && (hybridDetail || persistenceDetail)
+      ? {detail: [hybridDetail, persistenceDetail].filter(Boolean).join(" ")} : {}),
     action: memory.repair_required ? action("usage-maintenance", "backup-restore") : action("data-memory", "memory-settings"),
   };
   if (!off && memory.hybrid_partial_coverage) return {
     id: "memory", state: "warning", title: "Long-term memory",
     value: "Partial semantic coverage",
-    detail: "Some memories in the latest Hybrid Memory search were matched by keywords only.",
+    detail: [
+      memory.hybrid_capacity_limited
+        ? "The embedding cache is at capacity. Some memories in the latest search had keyword coverage only."
+        : "Some memories in the latest Hybrid Memory search had keyword coverage only.",
+      persistenceDetail,
+    ].filter(Boolean).join(" "),
+    action: action("data-memory", "memory-settings"),
+  };
+  if (!off && persistenceDetail) return {
+    id: "memory", state: "warning", title: "Long-term memory",
+    value: "Embedding cache could not be saved", detail: persistenceDetail,
     action: action("data-memory", "memory-settings"),
   };
   if (off) {

@@ -27,6 +27,7 @@ from urllib.parse import quote, quote_plus
 from uuid import uuid4
 
 from openai import BaseModel as OpenAIModel, OpenAIError
+from openai.resources.embeddings import AsyncEmbeddings
 
 from homeassistant.const import CONF_API_KEY
 from homeassistant.core import Context
@@ -1953,7 +1954,30 @@ class _DebugEndpointProxy:
             attempt._omitted_trace = trace if request is None else None
             attempt._surface = self._api_surface
         try:
-            result = await self._delegate.create(*args, **kwargs)
+            if self._api_surface == "embeddings" and isinstance(
+                self._delegate, AsyncEmbeddings
+            ):
+                # The SDK converts booleans to floats in a JSON numeric array.
+                # Inspect it before parsing, while retaining SDK base64 support.
+                raw = await self._delegate.with_raw_response.create(*args, **kwargs)
+                payload = raw.http_response.json()
+                entries = payload.get("data") if isinstance(payload, dict) else None
+                if not isinstance(entries, list):
+                    raise ValueError("embedding response returned invalid entries")
+                for entry in entries:
+                    if (
+                        not isinstance(entry, dict)
+                        or type(entry.get("index")) is not int
+                    ):
+                        raise ValueError("embedding response returned an invalid index")
+                    vector = entry.get("embedding")
+                    if isinstance(vector, list) and not all(
+                        type(item) in (int, float) for item in vector
+                    ):
+                        raise ValueError("embedding components must be real numbers")
+                result = raw.parse()
+            else:
+                result = await self._delegate.create(*args, **kwargs)
         except BaseException as err:
             if (
                 isinstance(err, OpenAIError)

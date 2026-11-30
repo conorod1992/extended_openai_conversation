@@ -129,7 +129,12 @@ async def test_cache_failure_does_not_mask_provider_or_vector_failure(bad):
     memory.set_embedding_provider(provider, "model")
     assert await memory.async_prepare_hybrid(["alice"], "query") is None
     assert memory.hybrid_status()["status"] == "lexical_fallback"
-    assert "64" not in memory._embedding_cache
+    (failed_input,) = provider.call_args.args[0]
+    assert len(memory._embedding_cache) == EMBEDDING_CACHE_BATCH_SIZE
+    assert all(
+        module._embedding_text(memory._memories[memory_id]) != failed_input
+        for memory_id in memory._embedding_cache
+    )
 
 
 @pytest.mark.parametrize(
@@ -372,22 +377,22 @@ async def test_capacity_limited_cache_keeps_a_stable_subset_and_all_facts(monkey
     assert len(cache.data["embeddings"]) == 2
 
 
-async def test_hybrid_applies_the_same_lexical_weight_to_uncached_memories(monkeypatch):
+async def test_hybrid_keeps_stronger_lexical_evidence_above_weak_semantic_matches(monkeypatch):
     monkeypatch.setattr(module, "MAX_CACHED_EMBEDDING_VALUES", 2)
     memory, _, _ = await collection(2)
 
     async def embeddings(texts):
         return [
-            [0.2, 0.98] if text == "probe" else [1.0, 0.0] for text in texts
+            [0.4, 0.92] if text == "probe" else [1.0, 0.0] for text in texts
         ]
 
     memory.set_embedding_provider(embeddings, "model")
     query = await memory.async_prepare_hybrid(["alice"], "probe")
-    assert set(memory._embedding_cache) == {"0"}
+    assert set(memory._embedding_cache) == {"1"}
     monkeypatch.setattr(
         module,
         "_score_prepared_bm25",
-        lambda _query, terms, _length: 0.8 if "0" in terms else 0.7,
+        lambda _query, terms, _length: 0.35 if "0" in terms else 0.30,
     )
     results = await memory.async_search("alice", "probe", query_embedding=query, hybrid=True)
     assert [item.memory_id for item in results] == ["0", "1"]

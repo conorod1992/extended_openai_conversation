@@ -607,13 +607,16 @@ async def test_native_cache_write_failure_retries_on_demand(
     assert (await cache.async_load())["embeddings"]
 
 
-async def test_full_embedding_cache_reclaims_other_scopes_after_model_change(monkeypatch):
+async def test_full_embedding_cache_reserves_each_owner_and_admits_later_facts(monkeypatch):
     from custom_components.extended_openai_conversation_responses import memory as memory_module
 
-    monkeypatch.setattr(memory_module, "MAX_CACHED_EMBEDDING_VALUES", 2)
-    memory = await _memory()
+    monkeypatch.setattr(memory_module, "MAX_CACHED_EMBEDDING_VALUES", 4)
+    facts, cache = FakeStorage(), FakeStorage()
+    memory = PersistentMemory(facts, cache)
+    await memory.async_initialize()
+    old = await memory.async_add("alice", "An old fact about tea.", "preferences", "explicit")
     await memory.async_add("alice", "Tea every morning.", "preferences", "explicit")
-    await memory.async_add("bob", "Bread every morning.", "preferences", "explicit")
+    bob = await memory.async_add("bob", "Bread every morning.", "preferences", "explicit")
     calls = []
 
     async def provider(texts):
@@ -622,12 +625,115 @@ async def test_full_embedding_cache_reclaims_other_scopes_after_model_change(mon
 
     memory.set_embedding_provider(provider, "old")
     assert await memory.async_prepare_hybrid(["alice"], "tea")
-    calls.clear()
-    assert await memory.async_prepare_hybrid(["bob"], "bread") is None
-    assert calls == []
-    assert memory.hybrid_status()["status"] == "lexical_fallback"
+    assert memory.hybrid_status()["capacity_limited"]
+    assert not any("Bread" in call for call in calls)
+    assert old["memory"]["memory_id"] not in memory._embedding_cache
 
+    calls.clear()
+    assert await memory.async_prepare_hybrid(["bob"], "bread")
+    assert calls == ["preferences | Bread every morning.", "bread"]
+    new = await memory.async_add("alice", "A new fact about tea.", "preferences", "explicit")
+    calls.clear()
+    assert await memory.async_prepare_hybrid(["alice"], "tea")
+    assert calls == ["preferences | A new fact about tea.", "tea"]
+    assert set(memory._embedding_cache) == {row["memory"]["memory_id"] for row in (bob, new)}
+
+    memory = PersistentMemory(facts, cache)
+    await memory.async_initialize()
+    memory.set_embedding_provider(provider, "old")
+    calls.clear()
+    assert await memory.async_prepare_hybrid(["alice"], "tea")
+    assert await memory.async_prepare_hybrid(["bob"], "bread")
+    assert calls == ["tea", "bread"]
+
+    calls.clear()
     memory.set_embedding_provider(provider, "new")
     assert await memory.async_prepare_hybrid(["bob"], "bread")
     assert calls == ["preferences | Bread every morning.", "bread"]
     assert {entry.model for entry in memory._embedding_cache.values()} == {"new"}
+
+
+async def test_preparation_deadline_preserves_completed_batch(monkeypatch):
+    from custom_components.extended_openai_conversation_responses import memory as module
+
+    monkeypatch.setattr(module, "EMBEDDING_CACHE_BATCH_SIZE", 1)
+    monkeypatch.setattr(module, "AUTO_RECALL_EMBEDDING_SECONDS", 0.05)
+    cache = CountingCacheStorage()
+    memory = await _memory(cache)
+    for content in ("First fact about tea", "Second fact about tea"):
+        await memory.async_add("alice", content, "general", "explicit")
+    calls = []
+    cancelled = asyncio.Event()
+
+    async def provider(inputs):
+        calls.extend(inputs)
+        if len(calls) == 2:
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+        return [[1.0, 0.0] for _ in inputs]
+
+    memory.set_embedding_provider(provider, "model")
+    assert await memory.async_prepare_hybrid(["alice"], "tea", automatic_recall=True) is None
+    assert cancelled.is_set()
+    assert memory.hybrid_status()["reason"] == "embedding_preparation_timeout"
+    assert len(cache.data["embeddings"]) == 1
+    assert await memory.async_prepare_hybrid(["alice"], "tea") == [1.0, 0.0]
+    assert len(cache.data["embeddings"]) == 2
+    assert calls.count("general | First fact about tea") == 1
+
+
+@pytest.mark.parametrize(
+    "vectors",
+    [[[True, 1.0], [1.0, 0.0]], [["1", 1.0], [1.0, 0.0]],
+     [[1.0, 0.0], [1.0, 0.0, 0.0]], {0: [1.0, 0.0], 1: [1.0, 0.0]}],
+)
+async def test_malformed_provider_batch_never_changes_facts_or_cache(vectors):
+    memory = await _memory()
+    for content in ("First fact about tea", "Second fact about tea"):
+        await memory.async_add("alice", content, "general", "explicit")
+    facts = await memory.async_backup_data()
+
+    async def provider(_inputs):
+        return vectors
+
+    memory.set_embedding_provider(provider, "model")
+    assert await memory.async_prepare_hybrid(["alice"], "tea") is None
+    assert memory.hybrid_status()["status"] == "lexical_fallback"
+    assert not memory._embedding_cache
+    assert await memory.async_backup_data() == facts
+
+
+async def test_unknown_query_identity_cannot_use_known_document_vectors():
+    memory = await _memory()
+    await memory.async_add("alice", "Tea every morning.", "preferences", "explicit")
+    backend = "known"
+
+    async def provider(texts):
+        return EmbeddingBatch([[1.0, 0.0] for _ in texts], backend)
+
+    memory.set_embedding_provider(provider, "alias")
+    assert await memory.async_prepare_hybrid(["alice"], "tea")
+    backend = None
+    assert await memory.async_prepare_hybrid(["alice"], "tea") is None
+    assert {entry.provider_model for entry in memory._embedding_cache.values()} == {"known"}
+
+
+async def test_partial_coverage_preserves_lexical_and_semantic_matches(monkeypatch):
+    from custom_components.extended_openai_conversation_responses import memory as module
+
+    monkeypatch.setattr(module, "MAX_CACHED_EMBEDDING_VALUES", 4)
+    memory = await _memory()
+    for content in ("basement heating", "Laundry detergent", "Boiler schedule"):
+        await memory.async_add("alice", content, "general", "explicit")
+    query = "basement heating"
+
+    async def provider(texts):
+        return [[0.0, 1.0] if "Laundry" in text else [1.0, 0.0] for text in texts]
+
+    memory.set_embedding_provider(provider, "model")
+    vector = await memory.async_prepare_hybrid(["alice"], query)
+    assert [row.content for row in await memory.async_search(
+        "alice", query, query_embedding=vector, hybrid=True,
+    )] == ["basement heating", "Boiler schedule"]

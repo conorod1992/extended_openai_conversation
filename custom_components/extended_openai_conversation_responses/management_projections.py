@@ -112,6 +112,9 @@ _SETUP_HEALTH_FIELDS = {
         "repair_required",
         "keyword_fallback",
         "hybrid_partial_coverage",
+        "hybrid_reason",
+        "hybrid_capacity_limited",
+        "hybrid_cache_persistence_failed",
         "loading",
     ),
     "knowledge": (
