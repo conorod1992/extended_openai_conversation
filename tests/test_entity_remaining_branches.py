@@ -337,8 +337,8 @@ async def test_truncation_fallback_and_summary_success(monkeypatch) -> None:
     assert calls == [(20, 10)]
     system = conversation.SystemContent(content="system")
     older = [
-        conversation.UserContent(content="old"),
-        conversation.AssistantContent(agent_id=entity.entity_id, content="old reply"),
+        conversation.UserContent(content="Older factual detail. " * 20),
+        conversation.AssistantContent(agent_id=entity.entity_id, content="Older reply. " * 20),
     ]
     retained = [system, conversation.UserContent(content="new")]
     entity.subentry.data[CONF_CONTEXT_TRUNCATE_STRATEGY] = CONTEXT_TRUNCATE_SUMMARIZE

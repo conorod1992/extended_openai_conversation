@@ -3221,8 +3221,7 @@ def defer_assistant_presentation(chat_log: Any, agent_config: Mapping[str, Any])
     try:
         yield
     finally:
-        if chat_log.delta_listener is guarded:
-            chat_log.delta_listener = listener
+        chat_log.delta_listener = listener
 
 
 @contextmanager
@@ -3251,8 +3250,9 @@ def async_streaming_speech_cleanup(
             wrapper.log_summary()
     finally:
         wrapper.discard()
-        if chat_log.delta_listener is wrapper:
-            chat_log.delta_listener = listener
+        # This outer scope may unwind before a nested provider generator closes.
+        # Restore the original now so that generator cannot revive this wrapper.
+        chat_log.delta_listener = listener
 
 
 def _built_in_cleanup(text: str, *, markdown: bool, urls: bool) -> str:
