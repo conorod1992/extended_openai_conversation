@@ -185,6 +185,19 @@ class _OutputItem:
                 raise _malformed(reason)
             self.item_id = item_id
 
+    def observe_signature(
+        self, item: Any, conflict: str = "conflicting output item"
+    ) -> None:
+        signature = tuple(
+            getattr(item, field, None) for field in ("type", "call_id", "name")
+        )
+        if self.signature is not None and any(
+            before is not None and before != after
+            for before, after in zip(self.signature, signature, strict=True)
+        ):
+            raise _malformed(conflict)
+        self.signature = signature
+
     def observe(self, event: Any, kind: str, item_id: str | None) -> None:
         self.bind_identity(item_id, kind)
         if self.done:
@@ -195,16 +208,8 @@ class _OutputItem:
 
         if kind in {_ADDED, _DONE}:
             item = event.item
-            signature = tuple(
-                getattr(item, field, None) for field in ("type", "call_id", "name")
-            )
-            if self.signature is not None and any(
-                before is not None and before != after
-                for before, after in zip(self.signature, signature, strict=True)
-            ):
-                raise _malformed("conflicting output item")
-            self.signature = signature
             if kind == _ADDED:
+                self.observe_signature(item)
                 if self.ready:
                     raise _malformed("repeated output item start")
                 self.opening = event
@@ -242,7 +247,8 @@ class _OutputItem:
             self.argument_chunks = None
             self.arguments_done = True
 
-    def complete(self, item: Any) -> None:
+    def complete(self, item: Any, *, conflict: str = "conflicting output item") -> None:
+        self.observe_signature(item, conflict)
         arguments = getattr(item, "arguments", None)
         if getattr(item, "status", None) != "incomplete":
             self.check_arguments(arguments)
@@ -777,12 +783,10 @@ async def ordered_output_events(
                     implicit_legacy_text = False
                     advance_message_boundary()
                 elif kind == _DONE:
-                    if legacy.signature and legacy.signature[0] != getattr(
-                        event.item, "type", None
-                    ):
-                        raise _malformed("conflicting legacy output item")
                     legacy.bind_identity(item_id, kind)
-                    legacy.complete(event.item)
+                    legacy.complete(
+                        event.item, conflict="conflicting legacy output item"
+                    )
                     if completed_id := legacy.item_id:
                         if completed_id in legacy_completions:
                             raise _malformed("repeated completed output item")

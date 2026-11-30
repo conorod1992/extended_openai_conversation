@@ -10,6 +10,8 @@ EOAI always excludes `HassBroadcast` from generic delegation. The simple `Broadc
 
 Enable **Use EOAI for delayed actions** to route commands such as “turn off the lights in 20 minutes” to a delay-capable Function Tool. This preference also applies to the native HA timer tool exposed to the model while EOAI local handling is off. Ordinary timers such as “set a 20-minute timer” continue to work through Home Assistant. To review or cancel EOAI jobs, open **Capabilities → Scheduled Actions**. See [Delayed Function Tools](delayed-function-tools.md).
 
+Once a Function Tool returns a saved action ID, the assistant can confirm scheduling even if its remaining tool budget is exhausted. An unavailable scheduling tool affects requests that still need to be scheduled.
+
 ## Home Assistant pipeline setting
 
 Home Assistant's own **Prefer local handling** option runs before a request reaches Extended OpenAI. If it handles a command first, Extended OpenAI cannot apply Request Rules or choose that command for a Function Tool. The management UI reports pipeline conflicts where available. Adjust the pipeline setting if you want Extended OpenAI to control the order.

@@ -16,6 +16,8 @@ This is the default for new agents.
 
 The integration removes the oldest complete user turns while preserving recent conversation context. Tool calls are kept together with their corresponding results so truncation does not leave malformed or misleading function history.
 
+Retained tool results remain reference data when their tools are unavailable in later provider rounds. They can supply facts but cannot authorize new actions.
+
 Selection measures the prepared provider input, including attachment budgets. Encrypted reasoning from earlier turns stays available for replay. When a supported OpenAI model uses only the current turn's reasoning, those earlier encrypted bytes do not count toward the estimate. Selection finds the largest complete recent suffix that fits. If the current turn alone exceeds the threshold, older turns are removed and the current turn is preserved. Measurement, retention selection, summary planning and history fingerprints run in workers, with the resulting history published on Home Assistant's event loop.
 
 This is generally the best balance between continuity and predictable cost/latency.
@@ -37,6 +39,8 @@ Ordinary summary maintenance runs after the current reply is complete. Oversized
 If the provider reports output-token exhaustion, the integration retries once with twice the output allowance, still capped by the model's limit. Other failures are not retried. If summarization still fails, the integration falls back to **Keep recent messages** rather than breaking the conversation.
 
 Summaries enter the next request as historical context that may be incomplete or inaccurate. They cannot authorize an action. The integration rejects empty or malformed summaries, summaries larger than 4 KiB, and summaries that do not reduce the replaced transcript by at least 10 percent.
+
+If Azure Chat Completions reports that it blocked the summary or that content filtering failed, the integration keeps recent turns and discards the generated summary.
 
 Summary attempts contribute to the agent's aggregate usage statistics. Recording a cancelled attempt is best effort so a busy usage store cannot delay the request. Deferred summaries are accounted as detached maintenance.
 

@@ -813,12 +813,19 @@ async def test_missing_scheduler_guidance_follows_ha_recognition(
     guidance = snapshot.prompt_for([])
     assert ("Home Assistant recognised the current request" in guidance) is recognized
     assert (
-        "Tell the user that the delayed action cannot be scheduled." in guidance
-    ) is recognized
+        "No delay-capable EOAI Function Tool is available in this request." in guidance
+    )
     assert (
-        "If the user requested a delayed action, explain that it cannot be scheduled"
+        "If a requested delayed action has not already been scheduled and no "
+        "suitable tool is available for it, explain that it cannot be scheduled."
+    ) in guidance
+    assert (
+        "Only confirm scheduling when the Function Tool reports a saved action ID for that action."
         in guidance
-    ) is not recognized
+    )
+    assert (
+        "Use that receipt even if scheduling tools are no longer available." in guidance
+    )
     assert "including in a follow-up" in guidance
     assert "Use the normal tools for immediate actions and other requests." in guidance
     assert "timer tools for ordinary timers" in guidance
@@ -1002,11 +1009,11 @@ async def test_native_timer_restriction_preserves_schema_and_authoritative_valid
         "conversation_command" not in projected[0]["spec"]["parameters"]["properties"]
     )
     assert "conversation_command" in original["parameters"]["properties"]
-    assert "Always use intent tools." in restricted.prompt_for(projected)
-    assert (
-        "because no delay-capable EOAI Function Tool is available"
-        in restricted.prompt_for(projected)
-    )
+    guidance = restricted.prompt_for(projected)
+    assert "Always use intent tools." in guidance
+    assert "No delay-capable EOAI Function Tool is available in this request." in guidance
+    assert "If a requested delayed action has not already been scheduled" in guidance
+    assert "timer tools for ordinary timers" in guidance
 
     def timer_call(**arguments):
         return llm.ToolInput(tool_name="my_timer", id="timer", tool_args=arguments)

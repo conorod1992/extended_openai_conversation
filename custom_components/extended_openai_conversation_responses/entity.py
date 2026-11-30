@@ -146,6 +146,7 @@ from .ha_tool_result_compat import (
     make_tool_result_content,
 )
 from .helpers import effective_api_provider, get_api_mode, is_native_openai_connection
+from .model_payload import RETRIEVED_DATA_SAFETY
 from .model_tool_results import async_prepare_tool_results, serialize_model_tool_result
 from .non_streaming import completed_chat_chunks, completed_responses_events
 from .operational_errors import log_handled_failure
@@ -960,6 +961,27 @@ def _azure_filter_signal(results: Any) -> str | None:
     return None
 
 
+def _chat_choice_metadata(choice: Any) -> Mapping[str, Any]:
+    extras = getattr(choice, "model_extra", None)
+    if extras is not None and not isinstance(extras, Mapping):
+        raise malformed_provider_output("invalid Chat choice metadata")
+    return extras or {}
+
+
+def _validate_azure_chat_filter_results(
+    results: Any, budget: ProviderOutputBudget
+) -> None:
+    if results is None:
+        return
+    budget.inspect(results)
+    if signal := _azure_filter_signal(results):
+        raise HomeAssistantError(
+            "OpenAI response was blocked by the provider content filter"
+            if signal == "blocked"
+            else "Provider content filtering failed; response cannot be trusted"
+        )
+
+
 def _is_post_terminal_chat_accounting_choice(
     choice: Any,
     terminal_reason: str | None,
@@ -1501,6 +1523,25 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     if prompt_for_admitted_tools is not None
                     else base_system_prompt
                 )
+                if (
+                    prompt_for_admitted_tools is not None
+                    and RETRIEVED_DATA_SAFETY not in round_prompt
+                    and any(
+                        is_tool_result_content(content)
+                        or (
+                            api_mode == API_MODE_RESPONSES
+                            and isinstance(content, conversation.AssistantContent)
+                            and classify_provider_output(content.native)
+                            == "hosted_tool"
+                        )
+                        for content in reversed(chat_log.content)
+                    )
+                ):
+                    # Retrieval instructions may be gone while their results
+                    # are still visible in conversation history.
+                    round_prompt = "\n\n".join(
+                        filter(None, (round_prompt.rstrip(), RETRIEVED_DATA_SAFETY))
+                    )
                 ha_prompt = current_snapshot().prompt_for(admitted_tools)
                 if (
                     ha_prompt
@@ -2561,10 +2602,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         budget.charge_work(
                             len(provider_text(finish_reason, "Chat finish reason"))
                         )
-                    extras = getattr(choice, "model_extra", None)
-                    if extras is not None and not isinstance(extras, Mapping):
-                        raise malformed_provider_output("invalid Chat choice metadata")
-                    native_reason = (extras or {}).get("native_finish_reason")
+                    extras = _chat_choice_metadata(choice)
+                    native_reason = extras.get("native_finish_reason")
                     if native_reason is not None:
                         budget.charge_work(
                             len(
@@ -2576,15 +2615,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                 )
                             )
                         )
-                    annotation = (extras or {}).get("content_filter_results")
-                    if annotation is not None:
-                        budget.inspect(annotation)
-                        if signal := _azure_filter_signal(annotation):
-                            raise HomeAssistantError(
-                                "OpenAI response was blocked by the provider content filter"
-                                if signal == "blocked"
-                                else "Provider content filtering failed; response cannot be trusted"
-                            )
+                    _validate_azure_chat_filter_results(
+                        extras.get("content_filter_results"), budget
+                    )
                     delta = getattr(choice, "delta", None)
                     if delta is not None:
                         provider_record(delta, "Chat delta")
@@ -3468,6 +3501,14 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     getattr(response, "choices", ()), "Chat choices"
                 )
                 choice = choices[0] if len(choices) == 1 else None
+                filter_budget = ProviderOutputBudget()
+                _validate_azure_chat_filter_results(
+                    getattr(response, "prompt_filter_results", None), filter_budget
+                )
+                _validate_azure_chat_filter_results(
+                    _chat_choice_metadata(choice).get("content_filter_results"),
+                    filter_budget,
+                )
                 finish_reason = getattr(choice, "finish_reason", None)
                 exhausted = finish_reason == "length"
                 if finish_reason != "stop":
