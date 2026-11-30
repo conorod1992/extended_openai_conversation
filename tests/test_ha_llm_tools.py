@@ -1264,3 +1264,44 @@ async def test_zero_budget_route_ignores_ordinary_effective_tools(hass):
     entity.subentry.data.update({"chat_model": "gpt-6.1-sol", "api_mode": "responses"})
     await entity._async_handle_chat_log(_chat_log(hass), [_tool("suppressed")], [])
     assert "tools" not in entity._client.responses.create.call_args.kwargs
+
+
+@pytest.mark.parametrize(
+    ("description", "schema"),
+    [
+        (12, {"type": "object"}),
+        ("\ud800", {"type": "object"}),
+        ("ok", []),
+        ("ok", {"type": "array"}),
+        ("ok", {"type": "object", "properties": []}),
+        ("ok", {"type": "object", "required": "name"}),
+        ("ok", {"type": "object", "default": float("nan")}),
+        ("ok", {"type": "object", "default": {1: "not a JSON key"}}),
+        ("ok", {"type": "object", "examples": [{"name": "\ud800"}]}),
+    ],
+)
+async def test_invalid_projected_metadata_does_not_hide_ha_siblings(
+    hass, monkeypatch, description, schema
+):
+    broken = Echo()
+    broken.name = "broken"
+    broken.description = description
+    usable = Echo()
+    usable.name = "usable"
+    register(hass, TestAPI(hass, tools=[broken, usable]))
+
+    def convert(parameters, **kwargs):
+        if parameters is broken.parameters:
+            return schema
+        # Probe vocabulary EOAI's own schema validator deliberately treats differently.
+        return {
+            "type": "object",
+            "properties": {"name": {"oneOf": [{"type": "string"}]}},
+        }
+
+    import voluptuous as vol
+
+    broken.parameters = vol.Schema({})
+    monkeypatch.setattr(ha_llm_tools, "compatible_to_openapi", convert)
+    snapshot = await ha_llm_tools.async_discover(hass, context())
+    assert [live.tool.name for live in snapshot.tools.values()] == ["usable"]

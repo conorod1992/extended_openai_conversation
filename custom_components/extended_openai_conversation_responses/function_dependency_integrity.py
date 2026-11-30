@@ -306,22 +306,33 @@ def _mask_dynamic_schema(value: Any, schema: Mapping[str, Any]) -> dict[str, Any
 
 
 async def _async_validate_static_descendants(
-    hass: HomeAssistant, value: Any, schema: Mapping[str, Any]
+    hass: HomeAssistant,
+    value: Any,
+    schema: Mapping[str, Any],
+    *,
+    check_structure: bool = False,
 ) -> None:
-    """Fully validate every concrete subtree inside a partially dynamic value."""
+    """Validate concrete descendants and restore structure checks at array boundaries."""
     if _is_template_string(value):
         return
-    if not _contains_template(value):
+    dynamic = _contains_template(value)
+    if not dynamic or check_structure:
+        item_schema = (
+            await hass.async_add_executor_job(_mask_dynamic_schema, value, schema)
+            if dynamic
+            else schema
+        )
         wrapped_spec = {
             "parameters": {
                 "type": "object",
-                "properties": {"value": deepcopy(dict(schema))},
+                "properties": {"value": item_schema},
                 "required": ["value"],
                 "additionalProperties": False,
             }
         }
         await async_validate_function_arguments(hass, wrapped_spec, {"value": value})
-        return
+        if not dynamic:
+            return
 
     types = _schema_types(schema)
     if isinstance(value, Mapping) and "object" in types:
@@ -352,7 +363,9 @@ async def _async_validate_static_descendants(
         item_schema = schema.get("items")
         if isinstance(item_schema, Mapping):
             for item in value:
-                await _async_validate_static_descendants(hass, item, item_schema)
+                await _async_validate_static_descendants(
+                    hass, item, item_schema, check_structure=True
+                )
 
 
 async def async_validate_static_function_arguments(

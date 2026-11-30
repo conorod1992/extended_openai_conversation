@@ -329,3 +329,71 @@ def test_supported_constraints_still_reject_invalid_arguments() -> None:
 
     with pytest.raises(HomeAssistantError, match="at most 10"):
         validate_function_arguments(configured["spec"], {"amount": 12})
+
+
+@pytest.mark.parametrize(
+    ("schema", "keyword"),
+    [
+        ({"type": None}, "type"),
+        ({"type": "array", "uniqueItems": None}, "uniqueItems"),
+        ({"type": "array", "items": None}, "items"),
+        ({"type": "string", "pattern": None}, "pattern"),
+        ({"type": "string", "minLength": None}, "minLength"),
+        ({"enum": None}, "enum"),
+    ],
+)
+def test_explicit_null_assertions_are_invalid(schema, keyword):
+    parameters = {"type": "object", "properties": {"value": schema}}
+    with pytest.raises(AgentConfigError, match=keyword):
+        _configured(parameters)
+
+
+def test_explicit_null_strict_is_invalid_and_null_values_are_valid():
+    parameters = {
+        "type": "object",
+        "properties": {
+            "value": {
+                "type": ["string", "null"],
+                "enum": [None],
+                "const": None,
+                "default": None,
+                "example": None,
+            }
+        },
+    }
+    tool = _configured(parameters)
+    assert validate_function_arguments(tool["spec"], {"value": None}) == {"value": None}
+    tool["spec"]["strict"] = None
+    with pytest.raises(AgentConfigError, match=r"strict.*boolean"):
+        validate_function_tools([tool])
+
+
+@pytest.mark.parametrize("keyword", ["anyOf", "$defs", "definitions"])
+def test_strict_traverses_supported_constraints_in_schema_children(keyword):
+    nested = {"type": "string", "minLength": 5, "maxLength": 2}
+    choice = {keyword: [nested] if keyword == "anyOf" else {"item": nested}}
+    parameters = {
+        "type": "object",
+        "properties": {"value": choice},
+        "required": ["value"],
+        "additionalProperties": False,
+    }
+    tool = _native_tool(parameters)
+    # Compatibility mode preserves provider-only vocabulary.
+    validate_function_tools([tool])
+    tool["spec"]["strict"] = True
+    with pytest.raises(AgentConfigError, match=r"minLength.*maxLength"):
+        validate_function_tools([tool])
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": "number", "minimum": 1, "exclusiveMinimum": 4, "maximum": 4},
+        {"type": "integer", "minimum": 1, "exclusiveMaximum": 2, "exclusiveMinimum": 1},
+        {"type": "object", "required": ["x"], "additionalProperties": False},
+    ],
+)
+def test_contradictory_supported_constraints_are_rejected(schema):
+    with pytest.raises(AgentConfigError, match=r"bound|required"):
+        _configured({"properties": {"value": schema}})

@@ -29,11 +29,13 @@ from homeassistant.helpers import entity_registry as er, intent, llm
 
 from .const import DOMAIN
 from .exceptions import EffectOutcomeUnknown, EffectReplayBlocked
+from .function_execution import validate_provider_spec
 from .function_tool_recovery import should_report_uncertain_effects
 from .ha_tool_result_compat import HAToolResultError, execution_tool_result
 from .local_intents import CONF_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI
 from .operational_errors import log_handled_failure
 from .schema_errors import SCHEMA_ERRORS
+from .strict_json import has_surrogate
 from .template_diagnostics import private_template_diagnostics
 
 _LOGGER = logging.getLogger(__name__)
@@ -122,6 +124,7 @@ def validate_reference(value: Any) -> dict[str, str]:
             or not item.strip()
             or len(item) > 512
             or "*" in item
+            or has_surrogate(item)
         ):
             raise ValueError(f"Invalid HA tool reference {key}")
     if value["type"] != TOOL_TYPE or value["source_type"] not in {"platform", "api"}:
@@ -159,7 +162,20 @@ def _implementation(tool: llm.Tool) -> str:
 def _schema(tool: llm.Tool, serializer: Callable[[Any], Any] | None) -> dict[str, Any]:
     # Core migrated from voluptuous-openapi to probatio in 2026. Both converters
     # must receive the source serializer (not a separately reconstructed schema).
-    return dict(compatible_to_openapi(tool.parameters, custom_serializer=serializer))
+    parameters = compatible_to_openapi(tool.parameters, custom_serializer=serializer)
+    if not isinstance(parameters, Mapping) or parameters.get("type") != "object":
+        raise ValueError("HA tool parameters must describe an object")
+    properties = parameters.get("properties", {})
+    if not isinstance(properties, dict) or not all(
+        isinstance(child, (dict, bool)) for child in properties.values()
+    ):
+        raise ValueError("HA tool properties must map names to schemas")
+    required = parameters.get("required", [])
+    if not isinstance(required, list) or not all(
+        isinstance(name, str) for name in required
+    ):
+        raise ValueError("HA tool required properties must be a list of names")
+    return dict(parameters)
 
 
 def preview_context(
@@ -459,28 +475,33 @@ def _add_tools(
     prompt: str,
     api_id: str | None = None,
 ) -> None:
-    names = Counter(tool.name for tool in instance.tools)
-    for tool in instance.tools:
+    tools = [(tool, getattr(tool, "name", None)) for tool in instance.tools]
+    names = Counter(name for _, name in tools if isinstance(name, str))
+    for tool, name in tools:
         if not snapshot.caller_provided and isinstance(tool, llm.NamespacedTool):
             # Core's merged names use display labels. They are useful within an
             # AI Task exchange but must never become saved external identities.
             continue
-        if names[tool.name] != 1:
+        if not isinstance(name, str) or names[name] != 1:
             continue
         reference = {
             "type": TOOL_TYPE,
             "source_type": source_type,
             "source_id": source_id or _implementation(tool),
             "api_id": api_id if api_id is not None else instance.api.id,
-            "tool_name": tool.name,
+            "tool_name": name,
         }
         try:
             validate_reference(reference)
+            description = tool.description
+            if description is not None and not isinstance(description, str):
+                raise ValueError("HA tool description must be text")
             spec = {
-                "description": tool.description or "",
+                "description": description if description is not None else "",
                 "parameters": _schema(tool, instance.custom_serializer),
                 "strict": False,
             }
+            validate_provider_spec(spec)
         except Exception:
             _LOGGER.warning("HA LLM tool schema unavailable from %s", source_label)
             continue

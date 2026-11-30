@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Mapping
 from copy import deepcopy
 from io import StringIO
 import logging
@@ -522,9 +522,8 @@ class NativeFunction(Function):
         llm_context: llm.LLMContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> Any:
-        from ..execution_arguments import prepare_execution_arguments
-
-        arguments = prepare_execution_arguments(function_config, arguments)
+        if not isinstance(arguments, Mapping):
+            raise HomeAssistantError("Native Function Tool input must be an object")
         name = function_config["name"]
         from ..function_tool_policy import NATIVE_FUNCTION_IMPLEMENTATIONS
 
@@ -662,13 +661,9 @@ class NativeFunction(Function):
         from ..execution_arguments import prepare_service_arguments
 
         service_argument = prepare_service_arguments(service_argument)
-        domain = service_argument.get("domain")
-        service = service_argument.get("service")
-        if not isinstance(domain, str) or not isinstance(service, str):
-            raise HomeAssistantError(
-                "Native service execution requires a domain and service"
-            )
-        service_data = dict(service_argument["service_data"])
+        domain: str = service_argument["domain"]
+        service: str = service_argument["service"]
+        service_data: dict[str, Any] = service_argument["service_data"]
         validate_indirect_targets(service_data)
         if not any(
             prepare_service_target(service_data.get(key)) for key in SERVICE_TARGET_KEYS
@@ -694,15 +689,16 @@ class NativeFunction(Function):
         single: bool = False,
     ) -> None:
         """Check native targets and HA access before accepting a delayed action."""
-        if not single:
-            _validate_execute_service_request(arguments)
+        actions = (
+            (arguments,) if single else _validate_execute_service_request(arguments)
+        )
         with bind_active_ha_context(context):
             exposed = (
                 get_exposed_entities(hass)
                 if exposed_entities is None
                 else exposed_entities
             )
-            for action in (arguments,) if single else arguments["list"]:
+            for action in actions:
                 _, domain, service, data = self._prepare_native_service(
                     hass, action, exposed
                 )
@@ -755,11 +751,12 @@ class NativeFunction(Function):
         llm_context: llm.LLMContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        _validate_execute_service_request(arguments)
+        actions = _validate_execute_service_request(arguments)
         result = []
         from ..execution_outcomes import execution_child
 
-        for index, service_argument in enumerate(arguments.get("list", [])):
+        # Validate each action at its own position in the sequential batch.
+        for index, service_argument in enumerate(actions):
             with execution_child(index):
                 result.append(
                     await self.execute_service_single(

@@ -7,7 +7,10 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
+from homeassistant.exceptions import HomeAssistantError
+
 from .broadcast_input import prepare_native_broadcast_arguments
+from .safety_hardening import _validate_execute_service_request
 
 SERVICE_TARGET_KEYS = ("entity_id", "area_id", "device_id", "floor_id", "label_id")
 
@@ -27,14 +30,35 @@ def prepare_service_target(value: Any) -> Any:
 
 def prepare_service_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:
     """Resolve native service aliases and target representation before dispatch."""
-    result = deepcopy(dict(arguments))
-    # HA dispatch lowercases both names. Canonicalize before authorization and
-    # receipt/replay preparation without rewriting target IDs or payload data.
+    if not isinstance(arguments, Mapping) or any(
+        not isinstance(key, str) for key in arguments
+    ):
+        raise HomeAssistantError(
+            "Native service action must be an object with string keys"
+        )
+    data_key = "service_data" if "service_data" in arguments else "data"
+    raw_data = arguments.get(data_key, {})
+    if not isinstance(raw_data, Mapping) or any(
+        not isinstance(key, str) for key in raw_data
+    ):
+        raise HomeAssistantError(f"{data_key} must be an object with string keys")
+    if any(not isinstance(arguments.get(key), str) for key in ("domain", "service")):
+        raise HomeAssistantError(
+            "Native service execution requires a domain and service"
+        )
+
+    # HA lowercases the service selector. Preserve target IDs and service payloads.
+    result = deepcopy(
+        {
+            key: value
+            for key, value in arguments.items()
+            if key not in {"service_data", "data", "entity_id"}
+        }
+    )
     for key in ("domain", "service"):
-        if isinstance(name := result.get(key), str):
-            result[key] = name.lower()
-    data = dict(result.get("service_data", result.get("data", {})))
-    entity_id = data.get("entity_id", result.get("entity_id"))
+        result[key] = result[key].lower()
+    data = deepcopy(dict(raw_data))
+    entity_id = data.get("entity_id", deepcopy(arguments.get("entity_id")))
     if isinstance(entity_id, str):
         entity_id = prepare_service_target(entity_id)
     if entity_id is not None:
@@ -42,8 +66,6 @@ def prepare_service_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:
     # Indirect selectors and entity-ID lists retain their handler-visible shape.
     # Presence can ignore empty selectors, but resolution and replay identity
     # must reflect the payload actually dispatched to arbitrary HA handlers.
-    result.pop("data", None)
-    result.pop("entity_id", None)
     result["service_data"] = data
     return result
 
@@ -101,16 +123,20 @@ def prepare_execution_arguments(
     JSON Schema defaults are annotations, not executor defaults. Other tools keep
     their arguments intact, and list order remains significant for action batches.
     """
-    result = deepcopy(dict(arguments))
     if function_config.get("type") != "native":
-        return result
+        return deepcopy(dict(arguments))
     name = function_config.get("name")
     if name == "execute_service_single":
-        return prepare_service_arguments(result)
+        return prepare_service_arguments(arguments)
     if name == "execute_service":
-        result["list"] = [
-            prepare_service_arguments(item) for item in result.get("list", [])
-        ]
-    elif name == "send_broadcast":
+        actions = _validate_execute_service_request(arguments)
+        prepared = [prepare_service_arguments(item) for item in actions]
+        result = deepcopy(
+            {key: value for key, value in arguments.items() if key != "list"}
+        )
+        result["list"] = prepared
+        return result
+    result = deepcopy(dict(arguments))
+    if name == "send_broadcast":
         return prepare_native_broadcast_arguments(result)
     return result

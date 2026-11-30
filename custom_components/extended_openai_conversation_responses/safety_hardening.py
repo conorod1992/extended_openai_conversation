@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import MAXYEAR, MINYEAR, date, datetime, timedelta
 from typing import Any
 
@@ -116,8 +117,10 @@ def _validate_history_request(arguments: dict[str, Any]) -> tuple[datetime, date
     return start, end
 
 
-def _validate_execute_service_request(arguments: dict[str, Any]) -> None:
+def _validate_execute_service_request(arguments: Mapping[str, Any]) -> list[Any]:
     """Bound the number of Home Assistant actions inside one native tool call."""
+    if not isinstance(arguments, Mapping):
+        raise HomeAssistantError("Native service input must be an object")
     actions = arguments.get("list")
     if not isinstance(actions, list):
         raise HomeAssistantError("execute_service list must be an array")
@@ -129,6 +132,7 @@ def _validate_execute_service_request(arguments: dict[str, Any]) -> None:
         raise HomeAssistantError(
             f"execute_service may contain at most {MAX_NATIVE_SERVICE_ACTIONS} actions"
         )
+    return actions
 
 
 def _normalized_statistics_arguments(arguments: dict[str, Any]) -> dict[str, Any]:

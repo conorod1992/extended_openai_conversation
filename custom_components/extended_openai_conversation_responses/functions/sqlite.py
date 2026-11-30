@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from datetime import datetime
+from functools import partial
 import logging
 import math
 from pathlib import Path
@@ -321,6 +322,44 @@ def _parameter_template(value: Any) -> Template:
     return _ParameterTemplate(source, validated.hass)
 
 
+def _resource_limit(
+    value: Any, *, minimum: int | float, maximum: int | float, integer: bool = False
+) -> int | float:
+    """Accept historical numeric strings and exact integral floats."""
+    try:
+        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            raise ValueError
+        number: int | float
+        if integer:
+            number = int(value)
+            if isinstance(value, float) and value != number:
+                raise ValueError
+        else:
+            number = float(value)
+        if not minimum <= number <= maximum:
+            raise ValueError
+    except ValueError, OverflowError:
+        kind = "an integer" if integer else "a finite number"
+        raise vol.Invalid(
+            f"must be {kind} between {minimum:g} and {maximum:g}"
+        ) from None
+    return number
+
+
+_RESOURCE_LIMITS = {
+    vol.Optional("max_rows", default=_DEFAULT_MAX_ROWS): partial(
+        _resource_limit, minimum=1, maximum=_MAX_MAX_ROWS, integer=True
+    ),
+    vol.Optional("timeout", default=_DEFAULT_QUERY_TIMEOUT_SECONDS): partial(
+        _resource_limit, minimum=0.1, maximum=_MAX_QUERY_TIMEOUT_SECONDS
+    ),
+    vol.Optional("max_result_bytes", default=_DEFAULT_MAX_RESULT_BYTES): partial(
+        _resource_limit, minimum=1024, maximum=_MAX_MAX_RESULT_BYTES, integer=True
+    ),
+}
+_RESOURCE_LIMIT_SCHEMA = vol.Schema(_RESOURCE_LIMITS)
+
+
 class SqliteFunction(Function):
     def __init__(self) -> None:
         """Initialize sqlite tool."""
@@ -332,21 +371,7 @@ class SqliteFunction(Function):
                     vol.Optional("string_parameters"): [str],
                     vol.Optional("db_url"): str,
                     vol.Optional("single"): bool,
-                    vol.Optional("max_rows", default=_DEFAULT_MAX_ROWS): vol.All(
-                        vol.Coerce(int), vol.Range(min=1, max=_MAX_MAX_ROWS)
-                    ),
-                    vol.Optional(
-                        "timeout", default=_DEFAULT_QUERY_TIMEOUT_SECONDS
-                    ): vol.All(
-                        vol.Coerce(float),
-                        vol.Range(min=0.1, max=_MAX_QUERY_TIMEOUT_SECONDS),
-                    ),
-                    vol.Optional(
-                        "max_result_bytes", default=_DEFAULT_MAX_RESULT_BYTES
-                    ): vol.All(
-                        vol.Coerce(int),
-                        vol.Range(min=1024, max=_MAX_MAX_RESULT_BYTES),
-                    ),
+                    **_RESOURCE_LIMITS,
                 }
             )
         )
@@ -396,6 +421,16 @@ class SqliteFunction(Function):
         exposed_entities: list[dict[str, Any]],
     ) -> dict[str, Any] | list[dict[str, Any]]:
         # This implementation enforces read-only I/O and has no effect to receipt.
+        try:
+            limits = _RESOURCE_LIMIT_SCHEMA(
+                {
+                    field.schema: function_config[field.schema]
+                    for field in _RESOURCE_LIMITS
+                    if field.schema in function_config
+                }
+            )
+        except vol.Invalid as err:
+            raise HomeAssistantError(f"Invalid SQLite resource limit: {err}") from err
         db_url = (
             self.set_url_read_only(function_config["db_url"])
             if "db_url" in function_config
@@ -450,31 +485,15 @@ class SqliteFunction(Function):
         _LOGGER.debug("SQLite query rendered characters=%d", len(q))
 
         try:
-            if "parameters" in function_config:
-                return await hass.async_add_executor_job(
-                    _execute_sqlite_query,
-                    db_url,
-                    q,
-                    function_config.get("single") is True,
-                    int(function_config.get("max_rows", _DEFAULT_MAX_ROWS)),
-                    float(
-                        function_config.get("timeout", _DEFAULT_QUERY_TIMEOUT_SECONDS)
-                    ),
-                    int(
-                        function_config.get(
-                            "max_result_bytes", _DEFAULT_MAX_RESULT_BYTES
-                        )
-                    ),
-                    parameters,
-                )
             return await hass.async_add_executor_job(
                 _execute_sqlite_query,
                 db_url,
                 q,
                 function_config.get("single") is True,
-                int(function_config.get("max_rows", _DEFAULT_MAX_ROWS)),
-                float(function_config.get("timeout", _DEFAULT_QUERY_TIMEOUT_SECONDS)),
-                int(function_config.get("max_result_bytes", _DEFAULT_MAX_RESULT_BYTES)),
+                limits["max_rows"],
+                limits["timeout"],
+                limits["max_result_bytes"],
+                *((parameters,) if "parameters" in function_config else ()),
             )
         except sqlite3.Error as err:
             raise HomeAssistantError(f"SQLite query failed: {err}") from err

@@ -645,8 +645,8 @@ def validate_function_tools(value: Any) -> list[dict[str, Any]]:
         description = spec.get("description")
         if description is not None and not isinstance(description, str):
             raise AgentConfigError(f"{field}.spec.description", "must be a string")
-        strict = spec.get("strict")
-        if strict is not None and not isinstance(strict, bool):
+        strict = spec.get("strict", False)
+        if not isinstance(strict, bool):
             raise AgentConfigError(f"{field}.spec.strict", "must be a boolean")
         parameters = spec.get("parameters", {})
         if not isinstance(parameters, dict):
