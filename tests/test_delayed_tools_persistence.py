@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from custom_components.extended_openai_conversation_responses import delayed_tools
 from custom_components.extended_openai_conversation_responses.delayed_tools import (
     DelayedToolManager,
 )
-from tests.test_delayed_tools import _record
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import CoreState
+from homeassistant.util import dt as dt_util
+from tests.test_delayed_tools import _entity, _record
 
 
 async def test_initial_store_load_failure_quarantines_until_fresh_manager(hass) -> None:
@@ -55,7 +62,7 @@ async def test_invalidated_scheduler_quarantines_on_unreadable_setup(hass) -> No
     assert not manager._records and not manager._quarantined
 
     store = SimpleNamespace(
-        async_load=AsyncMock(side_effect=OSError("storage unavailable")),
+        async_load=AsyncMock(side_effect=ValueError("malformed storage")),
         async_save=AsyncMock(),
     )
     manager._store = store
@@ -65,6 +72,143 @@ async def test_invalidated_scheduler_quarantines_on_unreadable_setup(hass) -> No
     await manager.async_setup()
     store.async_load.assert_awaited_once()
     store.async_save.assert_not_awaited()
+
+
+async def test_runtime_storage_recovery_confirms_disk_without_resubmitting(hass, monkeypatch):
+    manager = DelayedToolManager(hass)
+    existing = _record()
+    saved = {"calls": [existing.as_dict()]}
+    manager._store = SimpleNamespace(
+        async_load=AsyncMock(side_effect=[saved, OSError("readback unavailable"), saved]),
+        async_save=AsyncMock(side_effect=[OSError("initial write failed"), None]),
+    )
+    hass.state = CoreState.starting
+    arm = MagicMock()
+    monkeypatch.setattr(manager, "_arm", arm)
+    monkeypatch.setattr(delayed_tools, "_STORAGE_RECOVERY_DELAYS", (0,))
+    await manager.async_setup()
+    register = hass.bus.async_listen_once
+    assert [call.args[0] for call in register.call_args_list] == [
+        EVENT_HOMEASSISTANT_STOP, EVENT_HOMEASSISTANT_STARTED
+    ]
+    arm.assert_not_called()
+    hass.state = CoreState.running
+    manager._handle_started(object())
+    arm.assert_called_once_with(existing.call_id)
+
+    with pytest.raises(OSError, match="initial write failed"):
+        await manager.async_schedule(
+            _entity(hass), "test", {}, None, execution_delay={"seconds": 1}
+        )
+    assert not manager.available
+    await manager._recovery_task
+    assert manager.available and manager._started
+    assert manager._records == {existing.call_id: existing}
+    writes = manager._store.async_save.await_args_list
+    assert len(writes[0].args[0]["calls"]) == 2
+    assert writes[1].args[0] == saved
+    assert len(writes) == 2
+    assert arm.call_count == 2
+    await manager.async_setup()
+    assert register.call_count == 2
+
+
+@pytest.mark.parametrize("fault", ["bad-readback", "malformed", "oversized", "unconfirmed"])
+async def test_runtime_storage_recovery_refuses_unverified_generations(
+    hass, monkeypatch, fault
+):
+    manager = DelayedToolManager(hass)
+    existing = _record()
+    saved = {"calls": [existing.as_dict()]}
+    malformed = {"calls": [existing.as_dict(), {"call_id": "invalid"}]}
+    oversized = {"calls": [existing.as_dict(), replace(existing, call_id="sibling").as_dict()]}
+    monkeypatch.setattr(delayed_tools, "_STORAGE_RECOVERY_DELAYS", (0, 0, 0))
+    monkeypatch.setattr(delayed_tools, "MAX_DELAYED_CALLS", 1)
+    readback = malformed if fault == "bad-readback" else OSError("readback unavailable")
+    candidate = {"malformed": malformed, "oversized": oversized}.get(fault, saved)
+    manager._store = SimpleNamespace(
+        async_load=AsyncMock(side_effect=[None, readback, candidate, candidate, candidate]),
+        async_save=AsyncMock(side_effect=OSError("write failed")),
+    )
+    hass.state = CoreState.running
+    arm = MagicMock()
+    monkeypatch.setattr(manager, "_arm", arm)
+    await manager.async_setup()
+    with pytest.raises(OSError, match="write failed"):
+        await manager.async_schedule(
+            _entity(hass), "test", {}, None, execution_delay={"seconds": 1}
+        )
+    if fault == "bad-readback":
+        assert manager._recovery_task is None
+    else:
+        await manager._recovery_task
+    assert not manager.available and not manager._started
+    assert not manager._records and not manager._tasks
+    assert manager._quarantined is (fault != "unconfirmed")
+    assert manager._store.async_load.await_count == {
+        "bad-readback": 2, "malformed": 3, "oversized": 3, "unconfirmed": 5
+    }[fault]
+    assert manager._store.async_save.await_count == (4 if fault == "unconfirmed" else 1)
+    arm.assert_not_called()
+
+
+@pytest.mark.parametrize("before_first_turn", [False, True])
+async def test_unexpected_waiter_cancellation_rearms_pending_work_once(
+    hass, before_first_turn
+):
+    record = replace(_record(), due_at=(dt_util.utcnow() + timedelta(hours=1)).isoformat())
+    manager = DelayedToolManager(hass)
+    manager._records = {record.call_id: record}
+    manager._started = manager._setup_complete = True
+    manager._arm(record.call_id)
+    first = manager._tasks[record.call_id]
+    if not before_first_turn:
+        await asyncio.sleep(0)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    replacement = manager._tasks[record.call_id]
+    assert replacement is not first
+    replacement.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await replacement
+    assert manager._tasks == {}
+    assert manager._records == {record.call_id: record}
+
+
+async def test_runtime_recovery_excludes_previously_claimed_work_from_an_older_generation(
+    hass, monkeypatch
+):
+    manager = DelayedToolManager(hass)
+    record = _record()
+    manager._records = {record.call_id: replace(record, status="executing")}
+    manager._started = manager._setup_complete = True
+    active, release = asyncio.Event(), asyncio.Event()
+
+    async def claimed_worker() -> None:
+        active.set()
+        await release.wait()
+
+    worker = asyncio.create_task(claimed_worker())
+    manager._tasks[record.call_id] = worker
+    await active.wait()
+    manager._invalidate_after_unreadable_store(OSError("readback unavailable"))
+    manager._store = SimpleNamespace(
+        async_load=AsyncMock(return_value={"calls": [record.as_dict()]}),
+        async_save=AsyncMock(),
+    )
+    hass.state = CoreState.running
+    arm = MagicMock()
+    monkeypatch.setattr(manager, "_arm", arm)
+    recovery = asyncio.create_task(manager.async_setup())
+    await asyncio.sleep(0)
+    manager._store.async_load.assert_not_awaited()
+    assert not worker.cancelling()
+    release.set()
+    await recovery
+    manager._store.async_save.assert_awaited_once_with({"calls": []})
+    assert manager.available and not manager._records and not manager._cleanup
+    arm.assert_not_called()
 
 
 async def test_failed_cancellation_keeps_due_call_retryable(hass, monkeypatch) -> None:

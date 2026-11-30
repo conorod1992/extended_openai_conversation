@@ -769,7 +769,8 @@ async def test_execution_boundary_failure_never_runs_tool(hass, monkeypatch) -> 
     record = _record()
     manager._records = {record.call_id: record}
     manager._store = SimpleNamespace(
-        async_save=AsyncMock(side_effect=OSError("storage unavailable"))
+        async_save=AsyncMock(side_effect=OSError("storage unavailable")),
+        async_load=AsyncMock(side_effect=OSError("readback unavailable")),
     )
     hass.config_entries.async_get_entry = MagicMock(
         return_value=SimpleNamespace(
@@ -1144,6 +1145,7 @@ def test_start_stop_lifecycle_arms_once_and_preserves_executing_task(
 ) -> None:
     """Startup arms records once; shutdown cancels only replay-safe pending work."""
     manager = DelayedToolManager(hass)
+    manager._setup_complete = True
     manager._records = {
         "pending": _coverage_record(call_id="pending"),
         "executing": _coverage_record(call_id="executing", status=_EXECUTING),
@@ -1204,11 +1206,11 @@ async def test_waiter_discards_invalid_due_timestamp_and_cleans_task(
     manager._started = True
     record = _coverage_record(due_at="not-a-date")
     manager._records = {record.call_id: record}
-    manager._tasks = {record.call_id: asyncio.current_task()}
     discard = AsyncMock(return_value=True)
     monkeypatch.setattr(manager, "_async_discard", discard)
 
-    await manager._async_wait_and_execute(record.call_id)
+    manager._arm(record.call_id)
+    await manager._tasks[record.call_id]
 
     discard.assert_awaited_once_with(record.call_id, "invalid due timestamp")
     assert record.call_id not in manager._tasks
@@ -1222,7 +1224,6 @@ async def test_waiter_uses_maintenance_gate_and_stops_after_execution(
     manager._started = True
     record = _coverage_record()
     manager._records = {record.call_id: record}
-    manager._tasks = {record.call_id: asyncio.current_task()}
 
     class Gate:
         def shared(self):
@@ -1247,7 +1248,8 @@ async def test_waiter_uses_maintenance_gate_and_stops_after_execution(
     execute_due = AsyncMock(return_value=False)
     monkeypatch.setattr(manager, "_async_execute_due_detached", execute_due)
 
-    await manager._async_wait_and_execute(record.call_id)
+    manager._arm(record.call_id)
+    await manager._tasks[record.call_id]
 
     execute_due.assert_awaited_once_with(record.call_id)
     assert record.call_id not in manager._tasks
@@ -1266,7 +1268,6 @@ async def test_delayed_call_keeps_waiter_alive_during_restore_recovery(
         ).isoformat(),
     )
     manager._records = {record.call_id: record}
-    manager._tasks = {record.call_id: asyncio.current_task()}
     gate = get_agent_maintenance_gate(hass, record.entry_id, record.subentry_id)
     gate.recovery_required = True
     execute = AsyncMock(return_value=False)
@@ -1282,7 +1283,8 @@ async def test_delayed_call_keeps_waiter_alive_during_restore_recovery(
         "custom_components.extended_openai_conversation_responses.delayed_tools.asyncio.sleep",
         recover_after_delay,
     )
-    await manager._async_wait_and_execute(record.call_id)
+    manager._arm(record.call_id)
+    await manager._tasks[record.call_id]
     assert record.call_id not in manager._tasks
     if expired:
         execute.assert_not_awaited()
@@ -1511,7 +1513,10 @@ def test_resolve_agent_filters_registry_and_returns_live_agent(
 async def test_record_storage_helpers_preserve_durability_on_failures(hass) -> None:
     """Replace/discard/finalize handle absent records and failed persistence safely."""
     manager = DelayedToolManager(hass)
-    manager._store = SimpleNamespace(async_save=AsyncMock())
+    manager._store = SimpleNamespace(
+        async_save=AsyncMock(),
+        async_load=AsyncMock(side_effect=OSError("readback unavailable")),
+    )
 
     await manager._async_replace_record(_coverage_record(call_id="missing"))
     manager._store.async_save.assert_not_awaited()
@@ -2014,11 +2019,11 @@ async def test_waiter_cancellation_propagates_and_removes_task(
         blocking_sleep,
     )
 
-    task = asyncio.create_task(manager._async_wait_and_execute(record.call_id))
-    manager._tasks[record.call_id] = task
+    manager._arm(record.call_id)
+    task = manager._tasks[record.call_id]
     await sleeping.wait()
 
-    task.cancel()
+    manager._handle_stop()
     with pytest.raises(asyncio.CancelledError):
         await task
 

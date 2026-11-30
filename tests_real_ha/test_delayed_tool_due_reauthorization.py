@@ -26,6 +26,7 @@ from custom_components.extended_openai_conversation_responses.delayed_tools impo
     DATA_DELAYED_TOOL_MANAGER,
     DelayedToolManager,
 )
+from custom_components.extended_openai_conversation_responses.ha_schema import schema_for_ha
 from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
     tool_result_data,
 )
@@ -141,13 +142,9 @@ async def _execute_now(
     hass: HomeAssistant, manager: DelayedToolManager, call_id: str, freezer
 ) -> None:
     """Advance to the actual due time; retain production time and lease checks."""
-    task = manager._tasks.get(call_id)
+    task = manager._tasks.pop(call_id, None)
     if task is not None and not task.done():
-        # Give the production waiter one event-loop turn so cancellation is handled
-        # inside _async_wait_and_execute(). Cancelling a task before its coroutine has
-        # ever started can skip that coroutine's finally block, which owns _tasks
-        # cleanup, and would make this wall-clock shortcut manufacture stale state.
-        await asyncio.sleep(0)
+        # This helper explicitly takes over the waiter to advance the wall clock.
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
@@ -197,11 +194,19 @@ async def test_delayed_native_tool_reauthorizes_live_user_when_due(
     assert isinstance(manager, DelayedToolManager)
 
     calls: list[Any] = []
+    validations: list[dict] = []
+
+    def stateful_schema(data: dict) -> dict:
+        validations.append(dict(data))
+        return data
 
     async def turn_off(call: Any) -> None:
         calls.append(call)
+        hass.states.async_set(_ENTITY_ID, "off")
 
-    hass.services.async_register("light", "turn_off", turn_off)
+    hass.services.async_register(
+        "light", "turn_off", turn_off, schema=schema_for_ha(stateful_schema)
+    )
     hass.states.async_set(
         _ENTITY_ID,
         "on",
@@ -243,9 +248,13 @@ async def test_delayed_native_tool_reauthorizes_live_user_when_due(
     recovery_call = await _schedule_delayed_call(
         agent, manager, user, "call-delayed-reauthorization-recovered"
     )
+    assert not validations and not calls
+    assert hass.states.get(_ENTITY_ID).state == "on"
     await _execute_now(hass, manager, recovery_call, freezer)
 
+    assert len(validations) == 1
     assert len(calls) == 1
     assert calls[0].data["entity_id"] == [_ENTITY_ID]
     assert calls[0].context.user_id == user.id
+    assert hass.states.get(_ENTITY_ID).state == "off"
     assert manager._records == {}

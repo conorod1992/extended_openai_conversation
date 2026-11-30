@@ -255,6 +255,87 @@ async def test_unconfirmed_cleanup_debt_cannot_grow_with_new_admissions(hass, mo
     execute.assert_not_awaited()
 
 
+@pytest.mark.parametrize("phase", ["waiting", "claim", "confirmation", "execution", "finalization"])
+async def test_stop_settles_workers_without_dispatching_new_effects(hass, monkeypatch, phase):
+    record = _record()
+    if phase == "waiting":
+        record = replace(record, due_at=(dt_util.utcnow() + timedelta(hours=1)).isoformat())
+    manager, execute = _manager(hass, monkeypatch, record)
+    manager._started = True
+    blocked, release = asyncio.Event(), asyncio.Event()
+    real_save = manager._store.async_save
+    claimed_writes = 0
+    effects = []
+
+    async def save(payload):
+        nonlocal claimed_writes
+        if payload["calls"] and payload["calls"][0]["status"] == "executing":
+            claimed_writes += 1
+            if phase == "confirmation" and claimed_writes == 1:
+                await real_save(payload)
+                raise OSError("rename visible before acknowledgement")
+            if phase in {"claim", "confirmation"}:
+                blocked.set()
+                await release.wait()
+        if phase == "finalization" and not payload["calls"]:
+            blocked.set()
+            await release.wait()
+        await real_save(payload)
+
+    async def effect(*_args):
+        if phase == "execution":
+            blocked.set()
+            await release.wait()
+        effects.append("state changed")
+
+    manager._store.async_save = save
+    execute.side_effect = effect
+    manager._arm(record.call_id)
+    waiter = manager._tasks[record.call_id]
+    if phase != "waiting":
+        await blocked.wait()
+    stopping = asyncio.create_task(manager._async_stop(None))
+    await asyncio.sleep(0)
+    if phase != "waiting":
+        assert not stopping.done()
+    release.set()
+    await stopping
+    assert waiter.done() and not manager._tasks and not manager._started
+    assert effects == (["state changed"] if phase in {"execution", "finalization"} else [])
+    saved = manager._store.payload["calls"]
+    if phase == "waiting":
+        assert saved == [record.as_dict()]
+    elif phase == "claim":
+        assert [item["status"] for item in saved] == ["executing"]
+    else:
+        assert not saved
+
+
+async def test_shutdown_window_does_not_cancel_or_wait_indefinitely_for_claimed_work(
+    hass, monkeypatch
+):
+    record = _record()
+    manager, execute = _manager(hass, monkeypatch, record)
+    manager._started = True
+    active, release = asyncio.Event(), asyncio.Event()
+
+    async def effect(*_args):
+        active.set()
+        await release.wait()
+
+    execute.side_effect = effect
+    monkeypatch.setattr(delayed_tools, "_STOP_SETTLEMENT_SECONDS", 0)
+    manager._arm(record.call_id)
+    waiter = manager._tasks[record.call_id]
+    await active.wait()
+    await manager._async_stop(None)
+    assert not waiter.done() and not waiter.cancelling()
+    assert manager._store.payload["calls"][0]["status"] == "executing"
+    release.set()
+    await waiter
+    assert not manager._store.payload["calls"]
+
+
 @pytest.mark.parametrize("phase", ["gate", "auth", "storage"])
 @pytest.mark.parametrize("jump", ["backward", "expire"])
 async def test_time_rechecked_after_every_authorization_wait(

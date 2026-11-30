@@ -78,6 +78,8 @@ _CLOCK_RECHECK_SECONDS = 30
 _DEFAULT_GRACE_SECONDS = 15 * 60
 _MAX_AGENT_RETRIES = 10
 _MAX_UNEXPECTED_DUE_FAILURES = 3
+_STORAGE_RECOVERY_DELAYS = (1, 5, 30)
+_STOP_SETTLEMENT_SECONDS = 5
 _PENDING = "pending"
 _EXECUTING = "executing"
 _DELAYED_EXECUTION_MARKER = "_extended_openai_delayed_execution"
@@ -491,21 +493,28 @@ class DelayedToolManager:
         # recovery. Only an acknowledged full-queue write releases this fence.
         self._cleanup: dict[str, DelayedToolCall] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._rearmed_waiters: set[str] = set()
         self._invalidated_tasks: set[asyncio.Task[None]] = set()
         self._lock = _delayed_store_lock(hass)
         self._setup_lock = asyncio.Lock()
+        self._remove_start: Callable[[], None] | None = None
+        self._remove_stop: Callable[[], None] | None = None
+        self._recovery_task: asyncio.Task[None] | None = None
+        self._runtime_invalidated = False
         self._started = False
+        self._stopping = False
         self._setup_complete = False
         self._quarantined = False
         self._quarantine_reason: str | None = None
 
     async def async_setup(self) -> None:
         """Load persisted calls and arm recovery once Home Assistant is running."""
-        if self._setup_complete:
+        if self._setup_complete or self._stopping:
             return
         async with self._setup_lock:
-            if self._setup_complete:
+            if self._setup_complete or self._stopping:
                 return
+            self._register_lifecycle()
 
             # Cancellation can leave an executor-backed tool or write settling.
             # Do not load/rearm the next generation while those workers still own it.
@@ -521,6 +530,8 @@ class DelayedToolManager:
                 )
 
             async with self._lock:
+                if self._stopping:
+                    return
                 try:
                     await _async_repair_private_store_mode(self._store)
                     await self._async_load_locked()
@@ -535,6 +546,13 @@ class DelayedToolManager:
                         err,
                     )
                 except (HomeAssistantError, OSError, ValueError, TypeError) as err:
+                    if self._runtime_invalidated and isinstance(err, OSError):
+                        log_handled_failure(
+                            _LOGGER,
+                            "Scheduled Action storage recovery could not be confirmed",
+                            err,
+                        )
+                        return
                     # Do not interpret unreadable jobs as an empty queue or arm any
                     # previously saved work. A later setup call must not retry.
                     self._quarantine("saved storage is unreadable or malformed")
@@ -547,6 +565,7 @@ class DelayedToolManager:
 
     def _quarantine(self, reason: str) -> None:
         self._records.clear()
+        self._runtime_invalidated = False
         self._quarantined = True
         self._quarantine_reason = reason
         self._setup_complete = True
@@ -565,10 +584,17 @@ class DelayedToolManager:
         dirty = False
         _require_unique_saved_call_ids(raw_calls)
         recovered: dict[str, DelayedToolCall] = {}
+        verify = self._runtime_invalidated
+        if verify and len(raw_calls) > MAX_DELAYED_CALLS:
+            raise _DelayedQueueLimitError(
+                "Delayed Function Tool queue capacity reached"
+            )
         for raw in raw_calls:
             try:
                 record = DelayedToolCall.from_dict(raw)
             except ValueError as err:
+                if verify:
+                    raise
                 dirty = True
                 _LOGGER.warning(
                     "Ignoring invalid persisted delayed Function Tool: %s", err
@@ -576,8 +602,7 @@ class DelayedToolManager:
                 continue
             if record.call_id in self._cleanup:
                 dirty = True
-                continue
-            if record.status == _EXECUTING:
+            elif record.status == _EXECUTING:
                 # A previous process persisted the execution boundary before
                 # invoking the tool. Replaying it could duplicate a side effect.
                 dirty = True
@@ -586,27 +611,32 @@ class DelayedToolManager:
                     "prior execution outcome is indeterminate",
                     record.tool_name,
                 )
-                continue
-            recovered[record.call_id] = record
-            _validate_call_capacity(recovered)
+            if verify or (
+                record.call_id not in self._cleanup and record.status != _EXECUTING
+            ):
+                recovered[record.call_id] = record
+                _validate_call_capacity(recovered)
 
         # Never truncate durable work to fit the new limits or arm an oversized store.
         _validate_call_capacity(recovered)
-        if dirty or self._cleanup:
+        if verify:
+            recovered = {
+                call_id: record
+                for call_id, record in recovered.items()
+                if call_id not in self._cleanup and record.status == _PENDING
+            }
+        if dirty or self._cleanup or verify:
+            # A readable generation can still reflect an unacknowledged rename.
+            # Verify its durability before making any pending record executable.
             await _async_settle_store_io(
                 self._store.async_save(self._storage_payload(recovered))
             )
             self._cleanup.clear()
         self._records = recovered
-
-        self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._handle_stop)
-        running = self.hass.state == CoreState.running
-        if not running:
-            self.hass.bus.async_listen_once(
-                EVENT_HOMEASSISTANT_STARTED, self._handle_started
-            )
+        self._rearmed_waiters.intersection_update(recovered)
+        self._runtime_invalidated = False
         self._setup_complete = True
-        if running:
+        if self.hass.state == CoreState.running:
             self._handle_started()
 
     async def async_schedule(
@@ -627,7 +657,7 @@ class DelayedToolManager:
                 f"{self._quarantine_reason or 'saved queue is unavailable'}; "
                 "repair the saved data and restart Home Assistant"
             )
-        if not self._setup_complete:
+        if not self._setup_complete or self._stopping:
             raise HomeAssistantError("Delayed Function Tool scheduler is unavailable")
         delay = _delay_as_timedelta(
             execution_delay if execution_delay is not None else arguments.get("delay")
@@ -649,7 +679,7 @@ class DelayedToolManager:
         from .execution_outcomes import execution_operation
 
         async with self._lock:
-            if not self._setup_complete or self._quarantined:
+            if not self.available or self._stopping:
                 raise HomeAssistantError(
                     "Delayed Function Tool scheduler is unavailable"
                 )
@@ -1050,10 +1080,17 @@ class DelayedToolManager:
         _validate_call_capacity(records)
         self._records = records
 
-    def _invalidate_after_unreadable_store(self) -> None:
+    def _invalidate_after_unreadable_store(
+        self, error: BaseException | None = None
+    ) -> None:
         """Stop the scheduler rather than execute from unverified in-memory data."""
         self._setup_complete = False
         self._started = False
+        # A recovered generation must never rearm execution that this process
+        # had already claimed, even if a subsequent read shows an older record.
+        for call_id, record in self._records.items():
+            if record.status == _EXECUTING:
+                self._cleanup.setdefault(call_id, record)
         for call_id, task in self._tasks.items():
             self._invalidated_tasks.add(task)
             record = self._records.get(call_id)
@@ -1061,6 +1098,53 @@ class DelayedToolManager:
                 task.cancel()
         self._records.clear()
         self._tasks.clear()
+        if error is not None and not isinstance(error, OSError):
+            self._quarantine(
+                "saved storage is unreadable, malformed or exceeds its limits"
+            )
+            log_handled_failure(
+                _LOGGER, "Scheduled Action storage needs repair before restart", error
+            )
+            return
+        self._runtime_invalidated = True
+        if self.hass.state == CoreState.running:
+            self._request_storage_recovery()
+
+    def _request_storage_recovery(self) -> None:
+        if (
+            self._stopping
+            or self._remove_stop is None
+            or (self._recovery_task is not None and not self._recovery_task.done())
+        ):
+            return
+        self._recovery_task = asyncio.create_task(
+            self._async_recover_storage(),
+            name=f"{DOMAIN}-delayed-storage-recovery",
+            context=TaskContext(),
+        )
+
+    async def _async_recover_storage(self) -> None:
+        """Bound automatic attempts and never overlap an old generation."""
+        for delay in _STORAGE_RECOVERY_DELAYS:
+            await asyncio.sleep(delay)
+            if self._setup_complete or self._stopping:
+                return
+            if any(not task.done() for task in self._invalidated_tasks):
+                continue
+            try:
+                await self.async_setup()
+            except Exception as err:
+                # Compatibility/programming errors do not merit automatic reloads.
+                log_handled_failure(
+                    _LOGGER, "Scheduled Action storage recovery stopped", err
+                )
+                break
+            if self._setup_complete:
+                return
+        _LOGGER.warning(
+            "Scheduled Action storage is unavailable after automatic recovery; "
+            "check storage and restart Home Assistant to resume scheduling"
+        )
 
     async def _async_save_records_transactionally(
         self,
@@ -1080,18 +1164,26 @@ class DelayedToolManager:
 
         def remember() -> None:
             self._records = records
+            self._rearmed_waiters.intersection_update(records)
             for call_id in removing:
                 self._cleanup.pop(call_id, None)
 
+        read_error: BaseException | None = None
+
         async def reconcile() -> None:
-            await self._async_reconcile_failed_save(claim)
+            nonlocal read_error
+            try:
+                await self._async_reconcile_failed_save(claim)
+            except BaseException as err:
+                read_error = err
+                raise
 
         await _async_settle_transactional_save(
             self._store.async_save(self._storage_payload(records)),
             lambda: None,
             remember,
             reconcile,
-            self._invalidate_after_unreadable_store,
+            lambda: self._invalidate_after_unreadable_store(read_error),
             record_execution=record_execution,
         )
 
@@ -1152,10 +1244,28 @@ class DelayedToolManager:
             raise cancellation
         return result
 
+    def _register_lifecycle(self) -> None:
+        if self._remove_stop is None:
+            self._remove_stop = self.hass.bus.async_listen_once(
+                EVENT_HOMEASSISTANT_STOP, self._async_stop
+            )
+            if self.hass.state != CoreState.running:
+                self._remove_start = self.hass.bus.async_listen_once(
+                    EVENT_HOMEASSISTANT_STARTED, self._handle_started
+                )
+
     @callback
-    def _handle_started(self, _event: Any = None) -> None:
+    def _handle_started(self, event: Any = None) -> None:
         """Arm all pending calls after startup or an in-process setup."""
-        if self._started or self._quarantined:
+        if event is None and self._remove_start is not None:
+            self._remove_start()
+        self._remove_start = None
+        if self._started or self._quarantined or self._stopping:
+            return
+        if self._runtime_invalidated:
+            self._request_storage_recovery()
+            return
+        if not self._setup_complete:
             return
         self._started = True
         for call_id in tuple(self._records):
@@ -1164,96 +1274,141 @@ class DelayedToolManager:
     @callback
     def _handle_stop(self, _event: Any = None) -> None:
         """Cancel only calls that have not crossed the persisted execution boundary."""
+        if self._stopping:
+            return
+        self._stopping = True
         self._started = False
+        if self._remove_start is not None:
+            self._remove_start()
+            self._remove_start = None
+        if self._remove_stop is not None:
+            self._remove_stop()
+            self._remove_stop = None
+        if self._recovery_task is not None:
+            self._recovery_task.cancel()
         for call_id, task in tuple(self._tasks.items()):
             record = self._records.get(call_id)
-            if record is None or record.status == _PENDING:
+            if record is None or record.status == _PENDING or call_id in self._cleanup:
                 task.cancel()
+
+    async def _async_stop(self, _event: Any) -> None:
+        """Give claimed work and owned writes a bounded HA shutdown window."""
+        self._remove_stop = None  # The event bus already unsubscribed this listener.
+        self._handle_stop()
+        tasks = set(self._tasks.values()) | self._invalidated_tasks
+        if self._recovery_task is not None:
+            tasks.add(self._recovery_task)
+        if tasks:
+            await asyncio.wait(tasks, timeout=_STOP_SETTLEMENT_SECONDS)
 
     def _arm(self, call_id: str) -> None:
         """Create one waiter for a pending persisted call."""
-        if self._quarantined:
+        if self._quarantined or self._stopping:
             return
         existing = self._tasks.get(call_id)
         if existing is not None and not existing.done():
             return
         record = self._records.get(call_id)
-        if record is None or record.status != _PENDING:
+        if record is None or record.status != _PENDING or call_id in self._cleanup:
             return
-        self._tasks[call_id] = asyncio.create_task(
+        task = self._tasks[call_id] = asyncio.create_task(
             self._async_wait_and_execute(call_id),
             name=f"{DOMAIN}-delayed-{call_id[:8]}",
             context=TaskContext(),
         )
+        task.add_done_callback(
+            lambda finished: self._handle_waiter_done(call_id, finished),
+            context=TaskContext(),
+        )
+
+    def _handle_waiter_done(self, call_id: str, task: asyncio.Task[None]) -> None:
+        if not task.cancelled() and (error := task.exception()) is not None:
+            log_handled_failure(
+                _LOGGER, "Scheduled Action waiter stopped unexpectedly", error
+            )
+        if self._tasks.get(call_id) is not task:
+            return
+        del self._tasks[call_id]
+        if not task.cancelled() or not self._started or not self.available:
+            return
+        record = self._records.get(call_id)
+        if (
+            record is None
+            or record.status != _PENDING
+            or call_id in self._cleanup
+            or get_agent_maintenance_gate(
+                self.hass, record.entry_id, record.subentry_id
+            ).deleted
+        ):
+            return
+        if call_id in self._rearmed_waiters:
+            _LOGGER.warning(
+                "Scheduled Action waiter was cancelled repeatedly; "
+                "cancel the action or restart Home Assistant to resume it"
+            )
+            return
+        self._rearmed_waiters.add(call_id)
+        self._arm(call_id)
 
     async def _async_wait_and_execute(self, call_id: str) -> None:
         """Wait until due, retry transient state failures, then execute once."""
         unexpected_failures = 0
-        try:
-            while self._started and not self._quarantined:
-                record = self._records.get(call_id)
-                if call_id in self._cleanup:
-                    async with self._lock:
-                        if (
-                            await self._async_cleanup_locked(call_id)
-                            or not self.available
-                        ):
-                            return
-                    await asyncio.sleep(_AGENT_RETRY_SECONDS)
-                    continue
-                if record is None or record.status != _PENDING:
-                    return
-                if unexpected_failures >= _MAX_UNEXPECTED_DUE_FAILURES:
-                    # If cancellation cannot be persisted yet, retain ownership
-                    # of cleanup without making another execution attempt.
-                    if await self._async_discard(
-                        call_id, "pre-execution checks repeatedly failed"
-                    ):
-                        return
-                    await asyncio.sleep(_AGENT_RETRY_SECONDS)
-                    continue
-                due_at = _parse_scheduled_utc(record.due_at)
-                if due_at is None:
-                    if await self._async_discard(call_id, "invalid due timestamp"):
-                        return
-                    await asyncio.sleep(_AGENT_RETRY_SECONDS)
-                    continue
-                remaining = (due_at - dt_util.utcnow()).total_seconds()
-                if remaining > 0:
-                    # asyncio sleeps against a monotonic clock. Bound the wait
-                    # and resample wall time for both forward and backward jumps.
-                    await asyncio.sleep(min(remaining, _CLOCK_RECHECK_SECONDS))
-                    continue
-                await asyncio.sleep(0)
-                record = self._records.get(call_id)
-                if record is None or record.status != _PENDING:
-                    return
-                try:
-                    retry = await self._async_execute_due(call_id)
-                except Exception as err:
-                    log_handled_failure(
-                        _LOGGER,
-                        "Unexpected failure while processing a Scheduled Action",
-                        err,
-                    )
-                    pending = self._records.get(call_id)
-                    # A successful claim or uncertain write can never enter
-                    # the pre-execution retry path.
-                    if not self.available or (
-                        call_id not in self._cleanup
-                        and (pending is None or pending.status != _PENDING)
-                    ):
-                        return
-                    unexpected_failures += 1
-                else:
-                    if not retry:
+        while self._started and not self._quarantined:
+            record = self._records.get(call_id)
+            if call_id in self._cleanup:
+                async with self._lock:
+                    if await self._async_cleanup_locked(call_id) or not self.available:
                         return
                 await asyncio.sleep(_AGENT_RETRY_SECONDS)
-        except asyncio.CancelledError:
-            raise
-        finally:
-            if self._tasks.get(call_id) is asyncio.current_task():
-                self._tasks.pop(call_id, None)
+                continue
+            if record is None or record.status != _PENDING:
+                return
+            if unexpected_failures >= _MAX_UNEXPECTED_DUE_FAILURES:
+                # If cancellation cannot be persisted yet, retain ownership
+                # of cleanup without making another execution attempt.
+                if await self._async_discard(
+                    call_id, "pre-execution checks repeatedly failed"
+                ):
+                    return
+                await asyncio.sleep(_AGENT_RETRY_SECONDS)
+                continue
+            due_at = _parse_scheduled_utc(record.due_at)
+            if due_at is None:
+                if await self._async_discard(call_id, "invalid due timestamp"):
+                    return
+                await asyncio.sleep(_AGENT_RETRY_SECONDS)
+                continue
+            remaining = (due_at - dt_util.utcnow()).total_seconds()
+            if remaining > 0:
+                # asyncio sleeps against a monotonic clock. Bound the wait
+                # and resample wall time for both forward and backward jumps.
+                await asyncio.sleep(min(remaining, _CLOCK_RECHECK_SECONDS))
+                continue
+            await asyncio.sleep(0)
+            record = self._records.get(call_id)
+            if record is None or record.status != _PENDING:
+                return
+            try:
+                retry = await self._async_execute_due(call_id)
+            except Exception as err:
+                log_handled_failure(
+                    _LOGGER,
+                    "Unexpected failure while processing a Scheduled Action",
+                    err,
+                )
+                pending = self._records.get(call_id)
+                # A successful claim or uncertain write can never enter
+                # the pre-execution retry path.
+                if not self.available or (
+                    call_id not in self._cleanup
+                    and (pending is None or pending.status != _PENDING)
+                ):
+                    return
+                unexpected_failures += 1
+            else:
+                if not retry:
+                    return
+            await asyncio.sleep(_AGENT_RETRY_SECONDS)
 
     async def _async_execute_due(self, call_id: str) -> bool:
         """Run due work in a fresh context, including its maintenance lease."""
@@ -1481,7 +1636,8 @@ class DelayedToolManager:
         async with self._lock:
             record = self._records.get(call_id)
             if (
-                record is None
+                self._stopping
+                or record is None
                 or record.status != _PENDING
                 or record.retry_count >= _MAX_AGENT_RETRIES
                 or call_id in self._cleanup
@@ -1518,6 +1674,12 @@ class DelayedToolManager:
                 raise
             if retry is not None:
                 return False, retry
+            if self._stopping:
+                # Shutdown may have begun while a visible executing record was
+                # awaiting durability confirmation. Dispatch has not started.
+                self._cleanup.setdefault(call_id, claim)
+                await self._async_cleanup_locked(call_id)
+                return False, False
             return True, False
 
     async def _async_recheck_claim_time_locked(
