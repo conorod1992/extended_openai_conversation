@@ -346,6 +346,10 @@
     "workflow": "openai-sdk-compatibility.yml",
     "paths": [
       "custom_components/extended_openai_conversation_responses/manifest.json",
+      "custom_components/extended_openai_conversation_responses/model_catalog.json",
+      "custom_components/extended_openai_conversation_responses/model_catalog.py",
+      "custom_components/extended_openai_conversation_responses/model_capabilities.py",
+      "custom_components/extended_openai_conversation_responses/request.py",
       "custom_components/extended_openai_conversation_responses/openai_compat.py",
       "custom_components/extended_openai_conversation_responses/assistant_response.py",
       "custom_components/extended_openai_conversation_responses/entity.py",

@@ -74,9 +74,10 @@ def test_conditional_function_support_and_transition_safety(conditional_catalog)
     )
     with pytest.raises(ModelCapabilityError, match="function/tool calling"):
         validate_api_path("gpt-5.4", "chat_completions", True, "high")
-    # Provider-discovered conditions may narrow one API path while preserving
-    # model-wide capability choices.
-    model_catalog.validate_catalog_transition(None, conditional_catalog)
+    # These choices are valid in isolation. A downloaded update cannot redirect
+    # an already usable Auto request to a different API.
+    with pytest.raises(ValueError, match="cannot change a preferred API path"):
+        model_catalog.validate_catalog_transition(None, conditional_catalog)
 
 
 def test_runtime_and_preview_resolve_effort_before_api(conditional_catalog):

@@ -1346,7 +1346,8 @@ def test_model_catalog_rejects_tool_support_removal() -> None:
     model, tool, api = target
     model["tools"][tool][api] = {"support": "never"}
 
-    with pytest.raises(ValueError, match="remove tool support"):
+    capability = "function-calling support" if tool == "function" else "tool support"
+    with pytest.raises(ValueError, match=f"cannot remove {capability}"):
         model_catalog.validate_catalog_transition(current, candidate)
 
 

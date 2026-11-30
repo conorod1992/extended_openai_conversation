@@ -134,22 +134,29 @@ def test_all_full_validation_dev_consumers_honor_the_same_optional_input(workflo
             spec = data["on"][event]["inputs"]["ha_dev_sha"]
             assert spec["type"] == "string" and spec["required"] == "false"
     resolvers = [
-        step
-        for job in data["jobs"].values()
+        (name, job["steps"], step)
+        for name, job in data["jobs"].items()
         for step in job.get("steps", [])
         if "ci/ha_dev_snapshot.py" in step.get("run", "")
     ]
-    assert len(resolvers) == 1
-    assert resolvers[0]["env"]["REQUESTED_HA_DEV_SHA"] == "${{ inputs.ha_dev_sha }}"
-    assert '--sha "$REQUESTED_HA_DEV_SHA"' in resolvers[0]["run"]
+    if workflow == "openai-sdk-compatibility.yml":
+        assert sorted(name for name, _, _ in resolvers) == [
+            "ha-dev-sdk-contract", "ha-manifest-constraints",
+        ]
+    else:
+        assert len(resolvers) == 1
+    for name, steps, resolver in resolvers:
+        assert resolver["env"]["REQUESTED_HA_DEV_SHA"] == "${{ inputs.ha_dev_sha }}"
+        if name == "ha-dev-sdk-contract":
+            assert 'ref="$REQUESTED_HA_DEV_SHA"' in resolver["run"]
+            assert '--sha "$ref"' in resolver["run"]
+        else:
+            assert '--sha "$REQUESTED_HA_DEV_SHA"' in resolver["run"]
+        assert any(
+            step.get("uses", "").startswith("actions/checkout@")
+            for step in steps[: steps.index(resolver)]
+        )
     assert "git ls-remote" not in text
-    job = next(
-        job for job in data["jobs"].values() if resolvers[0] in job.get("steps", [])
-    )
-    before_resolver = job["steps"][: job["steps"].index(resolvers[0])]
-    assert any(
-        step.get("uses", "").startswith("actions/checkout@") for step in before_resolver
-    )
 
 
 def test_final_certification_receives_the_cohort_pin():

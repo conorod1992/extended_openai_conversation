@@ -15,6 +15,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import ClientError
+from packaging.version import Version
 import voluptuous as vol
 
 from homeassistant.components import websocket_api
@@ -41,7 +42,9 @@ from .helpers import effective_api_provider
 from .model_capabilities import frontend_capabilities
 from .model_catalog import (
     BUNDLED_CATALOG,
+    EOAI_VERSION,
     MAX_CATALOG_BYTES,
+    SUPPORTED_SCHEMA_VERSIONS,
     IncompatibleCatalogError,
     activate_catalog,
     all_reasoning_efforts,
@@ -186,16 +189,31 @@ def _preserve_recognized_request(
         )
 
 
+def _validated_etag(value: Any) -> str | None:
+    if value is None:
+        return None
+    if (
+        not isinstance(value, str)
+        or len(value) > 256
+        or any(ord(char) < 32 or ord(char) == 127 for char in value)
+    ):
+        raise ValueError("Invalid catalogue ETag")
+    check_document_unicode(value)
+    return value
+
+
 def _stored_refresh_metadata(
     saved: Mapping[str, Any],
 ) -> tuple[str | None, float, dict[str, Any] | None]:
     checked = saved.get("last_checked", 0)
-    etag = saved.get("etag")
+    etag = _validated_etag(saved.get("etag"))
     incompatible = saved.get("incompatible_catalog")
     if incompatible is not None and (
         not isinstance(incompatible, dict)
         or type(incompatible.get("schema_version")) is not int
         or type(incompatible.get("catalog_version")) is not int
+        or incompatible["schema_version"] < 1
+        or incompatible["catalog_version"] < 1
         or (
             incompatible.get("minimum_eoai_version") is not None
             and not isinstance(incompatible["minimum_eoai_version"], str)
@@ -204,11 +222,18 @@ def _stored_refresh_metadata(
         raise ValueError("Invalid incompatible catalogue status")
     if type(checked) not in (float, int) or not 0 <= checked < math.inf:
         raise ValueError("Invalid catalogue check time")
-    if etag is not None and (
-        not isinstance(etag, str) or len(etag) > 256 or "\n" in etag or "\r" in etag
-    ):
-        raise ValueError("Invalid catalogue ETag")
-    check_document_unicode((etag, incompatible))
+    if incompatible is not None:
+        minimum = incompatible.get("minimum_eoai_version")
+        if minimum is not None:
+            if len(minimum) > 64:
+                raise ValueError("Invalid minimum EOAI version")
+            check_document_unicode(minimum)
+            Version(minimum)
+        incompatible = {
+            "schema_version": incompatible["schema_version"],
+            "catalog_version": incompatible["catalog_version"],
+            "minimum_eoai_version": minimum,
+        }
     # A wall-clock rollback marks the cache unchecked without losing catalogue data.
     return etag, checked if checked <= time.time() else 0.0, incompatible
 
@@ -332,6 +357,19 @@ class ModelCatalogManager:
                 self._last_check_route = (affected[0], affected[1])
         if invalid_active or invalid_pending:
             self.last_checked = 0.0
+        if (incompatible := self.incompatible_catalog) is not None:
+            newest = self.available_catalog or self.catalog or BUNDLED_CATALOG
+            minimum = incompatible["minimum_eoai_version"]
+            if incompatible["catalog_version"] <= newest["catalog_version"] or (
+                incompatible["schema_version"] in SUPPORTED_SCHEMA_VERSIONS
+                and (minimum is None or Version(minimum) <= EOAI_VERSION)
+            ):
+                # An integration upgrade may newly support a previous response.
+                self.incompatible_catalog = None
+                self.etag = None
+                self.last_checked = 0.0
+                if self.check_outcome == "incompatible":
+                    self.check_outcome = "unchecked"
         if (
             invalid_active
             or invalid_pending
@@ -577,6 +615,7 @@ class ModelCatalogManager:
             level=logging.DEBUG if transient else logging.WARNING,
         )
         if stage == "persistence":
+            self.last_checked = 0.0
             self.last_error = (
                 _PENDING_MESSAGE
                 if self._pending_payload is not None
@@ -592,6 +631,7 @@ class ModelCatalogManager:
                 self.incompatible_catalog,
             )
         except Exception as err:
+            self.last_checked = 0.0
             log_handled_failure(
                 _LOGGER, "Unable to persist model catalogue check time", err
             )
@@ -1039,6 +1079,8 @@ class ModelCatalogManager:
             ):
                 return self.status()
             stage = "download"
+            active = self.catalog or BUNDLED_CATALOG
+            newest = self.available_catalog or active
             self._storage_error_code = None
             self._affected_route = None
             try:
@@ -1078,12 +1120,8 @@ class ModelCatalogManager:
                                 raise ValueError("Catalogue download too large")
                         stage = "validation"
                         candidate = parse_catalog(bytes(raw))
-                        etag = response.headers.get("ETag")
-                        if etag and (len(etag) > 256 or "\n" in etag or "\r" in etag):
-                            raise ValueError("Invalid catalogue ETag")
+                        etag = _validated_etag(response.headers.get("ETag"))
 
-                active = self.catalog or BUNDLED_CATALOG
-                newest = self.available_catalog or active
                 if candidate["catalog_version"] < newest["catalog_version"]:
                     raise ValueError(
                         "Catalogue version is older than active or staged data"
@@ -1111,6 +1149,15 @@ class ModelCatalogManager:
                 self.last_error = None
                 self.incompatible_catalog = None
             except IncompatibleCatalogError as exc:
+                if exc.catalog_version <= newest["catalog_version"]:
+                    await self._record_failed_check(
+                        now,
+                        transient=False,
+                        error=ValueError(
+                            "Incompatible catalogue version is no newer than active or staged data"
+                        ),
+                    )
+                    return self.status()
                 _LOGGER.info(
                     "New model catalogue requires a newer integration version; the current catalogue remains active"
                 )
@@ -1139,7 +1186,7 @@ class ModelCatalogManager:
                         else "Unable to save incompatible model data status."
                     )
                 self.etag = None
-                self.last_checked = now
+                self.last_checked = now if storage_error is None else 0.0
                 self.last_error = storage_error
                 self.incompatible_catalog = incompatible
                 self.check_outcome = "incompatible"
@@ -1569,6 +1616,7 @@ def async_start_model_catalog_refresh(hass: HomeAssistant) -> None:
     async def check(_now: Any) -> None:
         owner = hass.data.get(_DATA_REFRESH)
         if owner is not None and owner[0] is token:
+            manager._sync_model_lifecycles()
             await manager.async_check()
 
     cancel = async_track_time_interval(hass, check, timedelta(hours=1))

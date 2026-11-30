@@ -803,6 +803,18 @@ def validate_catalog_transition(
     """Prevent downloaded metadata from silently narrowing durable capabilities."""
     before = _effective_catalog(current)
     after = _effective_catalog(candidate)
+    _validate_effective_catalog_transition(
+        before, after, declared_ids={model["id"] for model in candidate["models"]}
+    )
+
+
+def _validate_effective_catalog_transition(
+    before: dict[str, Any],
+    after: dict[str, Any],
+    *,
+    declared_ids: set[str] | None = None,
+) -> None:
+    """Compare two resolved catalogues without sharing either one's fallback."""
     new_models = {item["id"]: item for item in after["models"]}
     _validate_model_transition(
         "custom model defaults", before["defaults"], after["defaults"]
@@ -813,6 +825,18 @@ def validate_catalog_transition(
         if new is None or (old["status"] != "unknown" and new["status"] == "unknown"):
             raise ValueError(
                 f"Catalogue update cannot remove model recognition for {model_id}"
+            )
+        if (
+            declared_ids is not None
+            and model_id not in declared_ids
+            and old["status"] == "deprecated"
+            and (
+                new["status"] != "deprecated"
+                or old.get("shutdown_at") != new.get("shutdown_at")
+            )
+        ):
+            raise ValueError(
+                f"Catalogue update cannot implicitly change retirement metadata for {model_id}"
             )
         if old["status"] != "unknown" or new["status"] == "unknown":
             _validate_model_transition(model_id, old, new)
@@ -963,7 +987,12 @@ def _validate_model_transition(
 
 def activate_catalog(catalog: dict[str, Any] | None) -> None:
     global _active, _active_by_id, _catalog_generation
-    active = _effective_catalog(catalog)
+    # Keep a published generation independent of the prepared Store document.
+    active = (
+        deepcopy(_effective_catalog(catalog))
+        if catalog is not None
+        else _bundled_effective
+    )
     by_id = {item["id"]: item for item in active["models"]}
     _active, _active_by_id = active, by_id
     _catalog_generation += 1

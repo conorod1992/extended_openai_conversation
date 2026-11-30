@@ -150,7 +150,7 @@ def test_prepare_step_never_publishes_an_empty_python_version(tmp_path, python_r
         (
             "openai-sdk-compatibility.yml",
             "sdk-contract",
-            "Select SDK version for early warning",
+            "Verify the selected SDK under Home Assistant constraints",
         ),
     ],
 )
@@ -211,7 +211,7 @@ bash() {
 """
     output, receipt = tmp_path / "outputs", tmp_path / "receipt"
     result = subprocess.run(
-        [bash, "--noprofile", "--norc", "-c", stubs + step["run"].replace("${{ matrix.ha }}", "stable")],
+        [bash, "--noprofile", "--norc", "-c", stubs + step["run"].replace("${{ matrix.ha }}", "2026.11.0")],
         env={
             **os.environ,
             "GITHUB_ENV": output.as_posix(),

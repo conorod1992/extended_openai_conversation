@@ -1,0 +1,225 @@
+"""Test publication against real predecessor documents and generated metadata."""
+
+from copy import deepcopy
+import json
+
+from hypothesis import given, settings, strategies as st
+import pytest
+
+from ci.catalog_contract_guard import guard_fresh_default, guard_publication
+from custom_components.extended_openai_conversation_responses import (
+    model_catalog as catalog,
+)
+from custom_components.extended_openai_conversation_responses.agent_config import (
+    agent_config_defaults,
+)
+from custom_components.extended_openai_conversation_responses.const import (
+    DEFAULT_AI_TASK_OPTIONS,
+)
+from custom_components.extended_openai_conversation_responses.helpers import (
+    DEFAULT_OPENAI_SETUP_MODEL,
+    new_agent_options,
+)
+from custom_components.extended_openai_conversation_responses.model_capabilities import (
+    frontend_capabilities,
+)
+from custom_components.extended_openai_conversation_responses.request import (
+    build_provider_request_snapshot,
+)
+
+
+def _record(document, model_id="gpt-6-astra"):
+    return next(record for record in document["models"] if record["id"] == model_id)
+
+
+@settings(max_examples=18)
+@given(
+    st.one_of(
+        st.none(),
+        st.booleans(),
+        st.integers(),
+        st.lists(st.integers()),
+        st.dictionaries(st.text(), st.integers()),
+    )
+)
+def test_wrong_metadata_type_is_rejected_from_wire_and_cache(value):
+    document = deepcopy(catalog.BUNDLED_CATALOG)
+    _record(document)["tools"]["function"]["responses"]["support"] = value
+    with pytest.raises(ValueError, match="Invalid tool support"):
+        catalog.validate_or_migrate_catalog(document)
+    with pytest.raises(ValueError, match="Invalid tool support"):
+        catalog.parse_catalog(json.dumps(document).encode())
+
+
+_EFFORTS = (None, "low", "medium", "high", "xhigh", "max")
+
+
+def _tool_rule(allowed):
+    if not allowed:
+        return {"support": "never"}
+    if allowed == set(_EFFORTS):
+        return {"support": "always"}
+    if None in allowed:
+        return {
+            "support": "conditional",
+            "excludes": {"reasoning_effort": sorted(set(_EFFORTS) - allowed)},
+        }
+    return {"support": "conditional", "requires": {"reasoning_effort": sorted(allowed)}}
+
+
+@settings(max_examples=30)
+@given(
+    st.sampled_from(["function", "web_search"]),
+    st.sets(st.sampled_from(_EFFORTS)),
+    st.sets(st.sampled_from(_EFFORTS)),
+)
+def test_tool_transition_is_compatible_exactly_when_old_combinations_are_preserved(
+    tool, allowed, updated
+):
+    before = deepcopy(catalog.BUNDLED_CATALOG)
+    api = "chat_completions" if tool == "function" else "responses"
+    _record(before)["tools"][tool][api] = _tool_rule(allowed)
+    after = deepcopy(before)
+    _record(after)["tools"][tool][api] = _tool_rule(updated)
+    if allowed <= updated:
+        catalog.validate_catalog_transition(before, after)
+    else:
+        with pytest.raises(ValueError, match="cannot remove"):
+            catalog.validate_catalog_transition(before, after)
+
+
+@settings(max_examples=12)
+@given(
+    st.lists(st.integers(min_value=128000, max_value=256000), min_size=1, max_size=5)
+)
+def test_sparse_snapshot_chain_is_restart_equivalent_and_publication_isolated(ceilings):
+    value = deepcopy(catalog.BUNDLED_CATALOG)
+    value["catalog_version"] += 1
+    parent = "gpt-6-astra"
+    value["models"] = []
+    for index, ceiling in enumerate(ceilings):
+        model = f"snapshot-{index}"
+        value["models"].append(
+            {
+                "id": model,
+                "display_name": model,
+                "kind": "snapshot",
+                "alias_of": parent,
+                "limits": {"max_output_tokens": ceiling},
+            }
+        )
+        parent = model
+    prepared = catalog.validate_catalog(value)
+    catalog.validate_catalog_transition(None, prepared)
+    original = json.dumps(prepared).encode()
+    try:
+        catalog.activate_catalog(prepared)
+        expected = catalog.model_metadata(parent)
+        assert expected["limits"]["max_output_tokens"] == ceilings[-1]
+        assert (
+            expected["limits"]["context_tokens"]
+            == catalog.catalog_model_metadata(None, "gpt-6-astra")["limits"][
+                "context_tokens"
+            ]
+        )
+        _record(prepared.merged, parent)["limits"]["max_output_tokens"] = 1
+        assert catalog.model_metadata(parent) == expected
+        returned = catalog.model_metadata(parent)
+        returned["api"]["responses"] = False
+        value["models"][-1]["limits"]["max_output_tokens"] = 1
+        catalog.activate_catalog(catalog.parse_catalog(original))
+        assert catalog.model_metadata(parent) == expected
+        assert catalog.model_metadata(f"unlisted-{parent}")["status"] == "unknown"
+    finally:
+        catalog.activate_catalog(None)
+
+
+@pytest.mark.parametrize("provider", ["openai", "azure"])
+@pytest.mark.parametrize("model", ["o3-pro", "o3-pro-2025-06-10"])
+def test_exact_provider_projection_agrees_with_request_construction_and_frontend(
+    provider, model
+):
+    metadata = catalog.catalog_model_metadata(None, model, provider=provider)
+    frontend = frontend_capabilities(model, metadata)
+    entry = {"api_provider": provider}
+    request = build_provider_request_snapshot(
+        {"chat_model": model, "api_mode": "responses"}, entry
+    )
+    recommended = metadata["recommended_profile"]["reasoning_effort"]
+    assert request.api_kwargs.get("reasoning", {}).get("effort") == recommended
+    assert frontend["evaluations"]["responses"][recommended or "null"]["reasoning"]
+    assert not frontend["evaluations"]["chat_completions"][recommended or "null"][
+        "reasoning"
+    ]
+
+
+@pytest.mark.parametrize("options", [agent_config_defaults(), DEFAULT_AI_TASK_OPTIONS])
+def test_actual_new_assistant_options_keep_a_current_default_with_working_tools(
+    options,
+):
+    entry = {"base_url": "https://api.openai.com/v1"}
+    new_options = new_agent_options(options, entry)
+    assert catalog.model_metadata(new_options["chat_model"])["status"] == "current"
+    request = build_provider_request_snapshot(new_options, entry, tools_required=True)
+    assert request.structured_outputs
+    assert request.api_kwargs["model"] == DEFAULT_OPENAI_SETUP_MODEL
+
+
+@pytest.mark.parametrize(
+    "change", ["no-bump", "removed", "narrowed", "minimum", "additive"]
+)
+def test_publication_guard_uses_the_predecessor_without_current_overlay(
+    monkeypatch, change
+):
+    base = deepcopy(catalog.BUNDLED_CATALOG)
+    candidate = deepcopy(base)
+    candidate["catalog_version"] += 1
+    if change == "no-bump":
+        candidate["catalog_version"] -= 1
+        _record(candidate)["display_name"] = "Republished at the same version"
+    elif change == "removed":
+        candidate["models"].remove(_record(candidate))
+    elif change == "narrowed":
+        _record(candidate)["reasoning"]["by_api"]["chat_completions"]["efforts"].remove(
+            "max"
+        )
+    elif change == "minimum":
+        candidate["compatibility"]["minimum_eoai_version"] = "6.8.2"
+    else:
+        _record(candidate)["limits"]["max_output_tokens"] += 1
+    monkeypatch.setattr(catalog, "BUNDLED_CATALOG", catalog.validate_catalog(candidate))
+    old_bytes = json.dumps(base).encode()
+    if change == "additive":
+        guard_publication(catalog, old_bytes)
+    else:
+        expected = {
+            "no-bump": "catalog_version",
+            "removed": "distributed model IDs",
+            "narrowed": "reasoning effort choices",
+            "minimum": "older minimum",
+        }
+        with pytest.raises(ValueError, match=expected[change]):
+            guard_publication(catalog, old_bytes)
+
+
+@pytest.mark.parametrize(
+    ("model", "budget"),
+    [("gpt-5-mini", 500), ("absent-model", 500), ("gpt-6-astra", 200_000)],
+)
+def test_guard_rejects_deprecated_unknown_or_inadequate_fresh_defaults(model, budget):
+    with pytest.raises(ValueError, match="Unsuitable fresh-assistant default"):
+        guard_fresh_default(catalog, model, budget)
+
+
+def test_sparse_updates_cannot_implicitly_reinstate_a_deprecated_model():
+    before = deepcopy(catalog.BUNDLED_CATALOG)
+    retired = _record(before)
+    retired.update(status="deprecated", shutdown_at="2027-04-01")
+    after = deepcopy(catalog.BUNDLED_CATALOG)
+    after["models"].remove(_record(after))
+    with pytest.raises(ValueError, match="implicitly change retirement metadata"):
+        catalog.validate_catalog_transition(before, after)
+    after["models"].append(deepcopy(_record(catalog.BUNDLED_CATALOG)))
+    catalog.validate_catalog_transition(
+        before, after
+    )  # An explicit correction is valid.

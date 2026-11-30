@@ -395,7 +395,8 @@ async def test_model_catalog_manager_failed_check_keeps_current_state_when_save_
     error = manager_module._TransientCatalogUpdateError(503)
     await manager._record_failed_check(123.0, transient=True, error=error)
 
-    assert manager.last_checked == 123.0
+    assert manager.last_checked == 0.0  # Persistence failure leaves ordinary retry eligible.
+    assert manager.etag == "etag"
     assert manager.last_error == "Model data check failed; the current catalogue was kept."
     assert log.call_count == 2
 

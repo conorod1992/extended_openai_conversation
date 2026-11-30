@@ -314,6 +314,77 @@ async def test_incompatible_check_preserves_catalog_and_etag_recovery(
     assert get.call_args.kwargs["headers"] == {}
 
 
+@pytest.mark.parametrize("offset", [-1, 0])
+async def test_incompatible_rollbacks_do_not_replace_staged_status(manager, monkeypatch, offset):
+    staged = _downloaded_candidate()
+    _install_transport(monkeypatch, staged, etag='"staged"')
+    assert (await manager.async_check(force=True))["update_available"]
+    incompatible = deepcopy(staged)
+    incompatible["schema_version"] += 1
+    incompatible["catalog_version"] += offset
+    _install_transport(monkeypatch, incompatible, etag='"rollback"')
+
+    result = await manager.async_check(force=True)
+
+    assert result["check_outcome"] == "validation"
+    assert result["incompatible_catalog"] is None
+    assert result["available_catalog_version"] == staged["catalog_version"]
+    assert manager.etag == '"staged"'
+
+
+async def test_integration_upgrade_rechecks_a_now_compatible_cached_response(manager, monkeypatch):
+    compatible = _downloaded_candidate()
+    manager.store.saved = {
+        "last_checked": 100.0,
+        "check_outcome": "incompatible",
+        "etag": '"obsolete"',
+        "incompatible_catalog": {
+            **compatible["compatibility"],
+            "catalog_version": compatible["catalog_version"],
+            "schema_version": compatible["schema_version"],
+        },
+    }
+    monkeypatch.setattr(runtime.time, "time", lambda: 101.0)
+    transport = _install_transport(monkeypatch, compatible, etag='"compatible"')
+
+    await manager.async_load()
+    transport.assert_not_called()
+    assert manager.last_checked == 0.0
+    assert manager.incompatible_catalog is None
+    assert manager.check_outcome == "unchecked"
+    checked = await manager.async_check()
+    assert checked["source"] == "bundled"
+    assert checked["update_available"]
+    assert transport.call_args.kwargs["headers"] == {}
+
+
+async def test_ordinary_refresh_recovers_after_persistence_returns(manager, monkeypatch):
+    publication = _downloaded_candidate()
+    now = 1000.0
+    monkeypatch.setattr(runtime.time, "time", lambda: now)
+    transport = _install_transport(monkeypatch, publication, etag='"new"')
+    manager.store.fail = True
+
+    failed = await manager.async_check()
+    assert failed["check_outcome"] == "persistence"
+    assert failed["last_checked"] == 0
+    assert manager.available_catalog is None
+    assert manager.etag is None
+
+    now += 3600
+    manager.store.fail = False
+    recovered = await manager.async_check()
+    assert transport.call_count == 2
+    assert recovered["last_checked"] == now
+    assert recovered["source"] == "bundled"
+    assert manager.available_catalog == publication
+    restarted = _stored_manager(manager.hass)
+    restarted.store = MemoryStore(manager.store.saved)
+    await restarted.async_load()
+    assert restarted.available_catalog == publication
+    assert restarted.status()["source"] == "bundled"
+
+
 def _versioned_candidate(*, increment: int = 1) -> dict:
     value = deepcopy(catalog.BUNDLED_CATALOG)
     value["catalog_version"] += increment
@@ -552,7 +623,9 @@ async def test_unsolicited_not_modified_is_rejected(hass, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("etag", ["x" * 257, '"bad\nvalue"', '"bad\rvalue"'])
+@pytest.mark.parametrize(
+    "etag", ["x" * 257, '"bad\nvalue"', '"bad\rvalue"', '"bad\x00value"', '"bad\udcffvalue"']
+)
 async def test_update_rejects_invalid_response_etag(
     hass, monkeypatch, etag: str
 ) -> None:
