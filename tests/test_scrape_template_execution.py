@@ -304,7 +304,7 @@ def _scrape_tools(value):
     elif isinstance(value, list):
         for item in value:
             yield from _scrape_tools(item)
-@pytest.mark.parametrize("names", [["same", "same"], ["value"], ["value_json"]])
+@pytest.mark.parametrize("names", [["same", "same"], ["value", "other"], ["value_json"]])
 def test_scrape_rejects_static_name_collisions(hass, names):
     config = _literal_config()
     config["sensor"] = [{"select": ".value", "name": name} for name in names]
@@ -321,11 +321,22 @@ async def test_scrape_rejects_rendered_name_collision_before_request(
     execute, session = execute_scrape
     config = _literal_config()
     config["sensor"] = [
-        {"select": ".value", "name": "fixed"},
         {"select": ".value", "name": "{{ name }}"},
+        {"select": ".value", "name": "fixed"},
     ]
     with pytest.raises(HomeAssistantError, match="extraction name"):
         await web.ScrapeFunction().execute(
             hass, web.ScrapeFunction().validate_schema(config), {"name": name}, None, []
         )
     assert session.calls == []
+@pytest.mark.parametrize("name", ["value", "{{ name }}"])
+async def test_scrape_preserves_unambiguous_final_value_alias(execute_scrape, name):
+    execute, session = execute_scrape
+    config = _literal_config()
+    config["sensor"] = [
+        {"select": ".value", "name": "first", "value_template": "different"},
+        {"select": ".value", "name": name},
+    ]
+    config["value_template"] = "{{ first }}:{{ value }}"
+    assert await execute(config, {"name": "value"}) == "different:42"
+    assert len(session.calls) == 1

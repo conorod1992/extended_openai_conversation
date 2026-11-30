@@ -657,11 +657,13 @@ class RestFunction(Function):
 
 
 def _check_scrape_names(names: list[str]) -> None:
-    seen = {"value", "value_json"}
+    seen = {"value_json"}
     for index, name in enumerate(names, start=1):
         if not name:
             continue
-        if name in seen:
+        # The final extraction already owns value, so its legacy alias is
+        # unambiguous. An earlier extraction named value would be overwritten.
+        if name in seen or (name == "value" and index != len(names)):
             raise vol.Invalid(
                 f"Scrape extraction name at position {index} is duplicate or reserved"
             )

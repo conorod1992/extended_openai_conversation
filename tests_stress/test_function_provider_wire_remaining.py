@@ -341,10 +341,11 @@ async def test_shared_backend_business_outcomes_survive_enclosing_workflows(
                     response = await _say(hass, agent, "run rule")
                     if failed:
                         assert response.response.error_code is not None
-                        assert (
-                            response.response.as_dict()["speech"]["plain"]["speech"]
-                            == "Failed safely"
-                        )
+                        speech = response.response.as_dict()["speech"]["plain"]["speech"]
+                        if kind == "rest":
+                            assert "may have taken effect" in speech
+                        else:
+                            assert speech == "Failed safely"
                         assert not agent._usage.runs[-1].successful
                         assert len(captured) == before_capture
                         assert not wire.requests
@@ -923,20 +924,22 @@ async def test_remaining_function_errors_are_serialized_on_provider_wire(
                 db.execute("CREATE TABLE probes (id INTEGER PRIMARY KEY, value TEXT)")
         from custom_components.extended_openai_conversation_responses.functions import get_function
 
-        backend = get_function(kind)
-        execute = backend.execute
+        backend_class = type(get_function(kind))
+        execute = backend_class.execute
         native_outcomes = []
 
-        async def observed_execute(*args, **kwargs):
+        async def observed_execute(self, *args, **kwargs):
             try:
-                value = await execute(*args, **kwargs)
+                value = await execute(self, *args, **kwargs)
             except Exception as err:
                 native_outcomes.append(err)
                 raise
             native_outcomes.append(value)
             return value
 
-        monkeypatch.setattr(backend, "execute", observed_execute)
+        # Patching a registered instance would restore a bound method on that
+        # instance, shadowing later class-level instrumentation in this suite.
+        monkeypatch.setattr(backend_class, "execute", observed_execute)
         name = f"enhanced_{failure}_wire"
         entry = _make_entry(
             f"Enhanced {failure} wire error",
@@ -960,10 +963,9 @@ async def test_remaining_function_errors_are_serialized_on_provider_wire(
         agent = conversation.async_get_agent(hass, entry.entry_id)
         assert agent is not None
         call_id = f"call-{failure}"
+        replies = _provider_replies(api_mode, call_id, name, "Failure handled")
         wire = _install_wire(
-            monkeypatch,
-            agent,
-            _provider_replies(api_mode, call_id, name, "Failure handled"),
+            monkeypatch, agent, replies[:1] if failure == "rest_404" else replies
         )
         response = await conversation.async_converse(
             hass=hass,
@@ -973,10 +975,22 @@ async def test_remaining_function_errors_are_serialized_on_provider_wire(
             language="en",
             agent_id=entry.entry_id,
         )
-        assert _speech(response) == "Failure handled"
-        _assert_exchange(wire, api_mode, name)
-        result = _provider_result(wire.requests[1], api_mode, call_id)
         assert len(native_outcomes) == 1, "The failing backend must execute exactly once"
+        if failure == "rest_404":
+            from custom_components.extended_openai_conversation_responses.exceptions import (
+                EffectOutcomeUnknown,
+            )
+
+            assert isinstance(native_outcomes[0], EffectOutcomeUnknown)
+            assert response.response.error_code is not None
+            speech = response.response.as_dict()["speech"]["plain"]["speech"]
+            assert "HTTP 404 Not Found" in speech and "may have taken effect" in speech
+            assert hits == ["rest"] and len(wire.requests) == 1
+            result = None
+        else:
+            assert _speech(response) == "Failure handled"
+            _assert_exchange(wire, api_mode, name)
+            result = _provider_result(wire.requests[1], api_mode, call_id)
         # Keep the original precise failure checks inside the native boundary.
         # A different exception must not pass merely because public errors share
         # the same sanitized text.
@@ -999,9 +1013,6 @@ async def test_remaining_function_errors_are_serialized_on_provider_wire(
         elif failure == "scrape_missing_selector":
             assert hits == ["html"]
             assert result is None
-        elif failure == "rest_404":
-            assert hits == ["rest"]
-            assert result == {"status": "error", "error": "REST request failed: HTTP 404 Not Found"}
         elif failure == "sqlite_bad_query":
             assert result == {
                 "status": "error",
@@ -1014,7 +1025,7 @@ async def test_remaining_function_errors_are_serialized_on_provider_wire(
                 "error": "Function execution failed. Check the tool configuration and permissions."
             }
             assert (tmp_path / "marker.txt").read_text(encoding="utf-8") == "PRESERVE"
-        else:
+        elif failure == "edit_file_no_match":
             assert result == {"error": "Function execution failed. Check the tool configuration and permissions."}
             assert (tmp_path / "marker.txt").read_text(encoding="utf-8") == "PRESERVE"
         record(
@@ -1022,7 +1033,7 @@ async def test_remaining_function_errors_are_serialized_on_provider_wire(
             "summary",
             layer="provider-wire",
             public_turns=1,
-            provider_requests=2,
+            provider_requests=len(wire.requests),
             provider_wire_function_errors=1,
             failure=failure,
         )
@@ -1817,7 +1828,6 @@ async def test_bash_exited_leader_pipe_descendants_settle_on_public_assist(
                     )
                 ],
             ),
-            _chat_sse_text("Tree settled"),
         ],
     )
 
@@ -1844,14 +1854,10 @@ async def test_bash_exited_leader_pipe_descendants_settle_on_public_assist(
                 await turn
         else:
             result = await asyncio.wait_for(turn, 5)
-            assert _speech(result) == "Tree settled"
-            # Provider errors follow the private backend-failure contract. The
-            # real forced teardown below proves the timeout independently.
-            assert _provider_result(
-                wire.requests[1], API_MODE_CHAT_COMPLETIONS, "tree"
-            )["error"] == (
-                "Function execution failed. Check the tool configuration and permissions."
-            )
+            assert result.response.error_code is not None
+            speech = result.response.as_dict()["speech"]["plain"]["speech"]
+            assert "timed out" in speech and "The command exited" in speech
+            assert len(wire.requests) == 1
         assert cleanups == [(processes[0], boundary == "cancel")]
         assert all(reader.done() for reader in readers)
         async with asyncio.timeout(5):
@@ -2211,7 +2217,7 @@ async def test_rest_transport_failure_stops_dependent_actions(
         else:
             replies = _provider_replies(
                 api_mode, "transport-failure", "transport_probe", "Failure handled"
-            )
+            )[:1]
         wire = _install_wire(monkeypatch, agent, replies)
 
         async def say():
@@ -2244,14 +2250,10 @@ async def test_rest_transport_failure_stops_dependent_actions(
         healthy = False
         wire = _install_wire(monkeypatch, agent, replies)
         result = await say()
-        if route == "rule":
-            assert result.response.error_code is not None
-            assert result.response.as_dict()["speech"]["plain"]["speech"] == "Failed safely"
-            assert not agent._usage.runs[-1].successful
-        else:
-            assert _speech(result) == "Failure handled"
-            outcome = _provider_result(wire.requests[1], api_mode, "transport-failure")
-            assert outcome["status"] == "error", outcome
+        assert result.response.error_code is not None
+        assert "may have taken effect" in result.response.as_dict()["speech"]["plain"]["speech"]
+        assert len(wire.requests) == (0 if route == "rule" else 1)
+        assert not agent._usage.runs[-1].successful
         assert effects == ([] if route == "direct" else ["before", "after", "before"])
         assert attempts == ["healthy", fault], (
             "An uncertain remote operation must not be replayed"
@@ -2335,13 +2337,10 @@ async def test_rest_completed_empty_and_http_error_responses_remain_data(
         )
         await _setup_entry(hass, entry)
         agent = conversation.async_get_agent(hass, entry.entry_id)
-        wire = _install_wire(
-            monkeypatch,
-            agent,
-            _provider_replies(
-                api_mode, "received-response", "response_probe", "Received response"
-            ),
+        replies = _provider_replies(
+            api_mode, "received-response", "response_probe", "Received response"
         )
+        wire = _install_wire(monkeypatch, agent, replies if status == 204 else replies[:1])
         result = await conversation.async_converse(
             hass=hass,
             text="Read response",
@@ -2350,12 +2349,14 @@ async def test_rest_completed_empty_and_http_error_responses_remain_data(
             language="en",
             agent_id=entry.entry_id,
         )
-        assert _speech(result) == "Received response"
-        assert _provider_result(wire.requests[1], api_mode, "received-response") == (
-            body
-            if status == 204
-            else {"status": "error", "error": "REST request failed: HTTP 404 Not Found"}
-        )
+        if status == 204:
+            assert _speech(result) == "Received response"
+            assert _provider_result(wire.requests[1], api_mode, "received-response") == body
+        else:
+            assert result.response.error_code is not None
+            speech = result.response.as_dict()["speech"]["plain"]["speech"]
+            assert "HTTP 404 Not Found" in speech and "may have taken effect" in speech
+            assert "Received error body" not in speech and len(wire.requests) == 1
         record(stress_trace, "summary", rest_received_response_controls=1)
     finally:
         await runner.cleanup()

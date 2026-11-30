@@ -2,7 +2,7 @@
 
 A `scrape` Function Tool fetches a web page and extracts selected content with CSS selectors. Prefer a stable API when one is available; page structure can change. Use public URLs unless you have reviewed how credentials and private responses are handled.
 
-The examples below illustrate supported configuration patterns. Adapt selectors and output shaping to the target page; an example selector is not a guarantee that a public website still uses that markup. Missing selectors or attributes are reported in Home Assistant logs, and the extracted value can be empty. Named extractions must have distinct names after rendering. The final template reserves `value` for the last extraction and `value_json` for its parsed JSON when available. Extractions may omit `name`.
+The examples below illustrate supported configuration patterns. Adapt selectors and output shaping to the target page; an example selector is not a guarantee that a public website still uses that markup. Missing selectors or attributes are reported in Home Assistant logs, and the extracted value can be empty. Named extractions must have distinct names after rendering. The final template uses `value` for the last extraction and reserves `value_json` for its parsed JSON when available. The final extraction may explicitly use the name `value`. Extractions may omit `name`.
 
 Examples 1 and 2 show only the `function:` implementation block; combine it with your tool's `spec:`. Examples 3–5 are complete single-tool documents for the Function Tool editor.
 
