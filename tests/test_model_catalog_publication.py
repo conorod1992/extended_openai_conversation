@@ -2,11 +2,19 @@
 
 from copy import deepcopy
 import json
+from pathlib import Path
+import subprocess
+import sys
 
 from hypothesis import given, settings, strategies as st
+from packaging.version import Version
 import pytest
 
-from ci.catalog_contract_guard import guard_fresh_default, guard_publication
+from ci.catalog_contract_guard import (
+    guard_fresh_default,
+    guard_publication,
+    model_digest,
+)
 from custom_components.extended_openai_conversation_responses import (
     model_catalog as catalog,
 )
@@ -223,3 +231,90 @@ def test_sparse_updates_cannot_implicitly_reinstate_a_deprecated_model():
     catalog.validate_catalog_transition(
         before, after
     )  # An explicit correction is valid.
+
+
+def test_lightweight_guard_does_not_import_home_assistant():
+    command = """
+import sys
+sys.modules["homeassistant"] = None
+from ci.catalog_contract_guard import CATALOG, COMPONENT, catalog_consumer, declared_default, guard_fresh_default, guard_publication
+with catalog_consumer(COMPONENT) as consumer:
+    guard_fresh_default(consumer, declared_default("helpers.py", "DEFAULT_OPENAI_SETUP_MODEL"), declared_default("const.py", "DEFAULT_MAX_TOKENS"))
+    guard_publication(consumer, CATALOG.read_bytes())
+"""
+    subprocess.run(
+        [sys.executable, "-c", command],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+        timeout=10,
+    )
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "reviewed",
+        "wrong-digest",
+        "same-release",
+        "dependent-snapshot",
+        "derived-exact-id",
+        "absent",
+    ],
+)
+def test_publication_migration_only_allows_the_reviewed_effective_model(
+    monkeypatch, scenario
+):
+    old = deepcopy(catalog.BUNDLED_CATALOG)
+    model_id = "o3-pro" if scenario == "derived-exact-id" else "gpt-6-astra"
+    if scenario == "dependent-snapshot":
+        old["models"].append(
+            {
+                "id": "dependent",
+                "display_name": "Dependent snapshot",
+                "kind": "snapshot",
+                "alias_of": model_id,
+            }
+        )
+    new = deepcopy(old)
+    new["catalog_version"] += 1
+    current_release = Version("6.8.4")
+    monkeypatch.setattr(catalog, "EOAI_VERSION", current_release)
+    new["compatibility"]["minimum_eoai_version"] = (
+        "6.8.3" if scenario == "same-release" else str(current_release)
+    )
+    metadata = _record(new, model_id)
+    if scenario == "derived-exact-id":
+        metadata["limits"]["max_output_tokens"] -= 1
+    else:
+        metadata["reasoning"]["by_api"]["chat_completions"]["efforts"].remove("max")
+    prepared = catalog.validate_catalog(new)
+    approval = {
+        "model": model_id,
+        "from_catalog_version": old["catalog_version"],
+        "to_catalog_version": new["catalog_version"],
+        "before": model_digest(catalog.validate_catalog(old).resolved[model_id]),
+        "after": "0" * 64
+        if scenario == "wrong-digest"
+        else model_digest(prepared.resolved[model_id]),
+        "reason": "Validated integration migration for the previously advertised choice",
+    }
+    monkeypatch.setattr(catalog, "BUNDLED_CATALOG", prepared)
+    args = (catalog, json.dumps(old).encode())
+    kwargs = {
+        "previous_integration": Version("6.8.3"),
+        "migrations": () if scenario == "absent" else (approval,),
+    }
+    if scenario == "reviewed":
+        guard_publication(*args, **kwargs)
+        with pytest.raises(ValueError, match="reasoning effort choices"):
+            catalog.validate_catalog_transition(old, prepared)
+    else:
+        message = {
+            "wrong-digest": "exact effective records",
+            "same-release": "new integration release",
+            "dependent-snapshot": "reasoning effort choices for dependent",
+            "derived-exact-id": "cannot lower max output.*o3-pro-2025-06-10",
+            "absent": "reasoning effort choices",
+        }
+        with pytest.raises(ValueError, match=message[scenario]):
+            guard_publication(*args, **kwargs)

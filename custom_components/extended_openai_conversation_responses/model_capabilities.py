@@ -7,7 +7,11 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, cast
 
-from .const import API_MODE_AUTO, API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES
+from .model_api_modes import (
+    API_MODE_AUTO,
+    API_MODE_CHAT_COMPLETIONS,
+    API_MODE_RESPONSES,
+)
 from .model_catalog import (
     compatibility_capabilities,
     evaluate_tool_rule,

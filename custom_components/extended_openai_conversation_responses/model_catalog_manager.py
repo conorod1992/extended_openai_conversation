@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import timedelta
@@ -48,6 +49,7 @@ from .model_catalog import (
     IncompatibleCatalogError,
     activate_catalog,
     all_reasoning_efforts,
+    catalog_activation_fingerprint,
     catalog_generation,
     catalog_model_metadata,
     catalog_picker_models,
@@ -174,10 +176,10 @@ class _TransientCatalogUpdateError(_CatalogHTTPError):
     """Remote catalogue refresh failed for an ordinary transient reason."""
 
 
-def _preserve_recognized_request(
+def _preserve_saved_wire_route(
     previous: ProviderRequestSnapshot, updated: ProviderRequestSnapshot
 ) -> None:
-    """Preserve the wire route of an already working, newly catalogued model."""
+    """Preserve the API and token field of an already usable saved request."""
     output_fields = {"max_output_tokens", "max_tokens", "max_completion_tokens"}
     if (
         previous.api_mode != updated.api_mode
@@ -185,7 +187,7 @@ def _preserve_recognized_request(
         != updated.api_kwargs.keys() & output_fields
     ):
         raise ValueError(
-            "New model recognition changes a previously usable API or output-token parameter"
+            "Model data changes a previously usable API or output-token parameter"
         )
 
 
@@ -297,7 +299,24 @@ class ModelCatalogManager:
                         "Stored and bundled catalogue contents conflict at the same version"
                     )
                 if not stale:
-                    validate_catalog_transition(None, candidate)
+                    # Validate the complete overlay even for an already activated
+                    # generation. A changed inherited capability invalidates its stamp.
+                    fingerprint = saved.get("active_catalog_fingerprint")
+                    if (
+                        fingerprint is None
+                        or fingerprint != catalog_activation_fingerprint(candidate)
+                    ):
+                        try:
+                            validate_catalog_transition(None, candidate)
+                        except ValueError:
+                            if (
+                                fingerprint is not None
+                                or not self._saved_default_requires_catalogue(candidate)
+                            ):
+                                raise
+                            _LOGGER.info(
+                                "Retaining previously active model data required by saved assistant settings"
+                            )
                     self.catalog = candidate
             except _INVALID_CACHE as err:
                 invalid_active = True
@@ -417,6 +436,43 @@ class ModelCatalogManager:
             ),
         }
 
+    def _saved_default_requires_catalogue(self, candidate: dict[str, Any]) -> bool:
+        """Identify a concrete dependency in a legacy active Store generation."""
+        from .request import (
+            build_provider_request_snapshot,
+            capability_model_identity,
+            conversation_tools_required,
+        )
+
+        for connection in self._capture_saved_connections():
+            for assistant in connection.assistants:
+                options = assistant.options
+                model = capability_model_identity(options, connection.entry_data)
+                try:
+                    tools = (
+                        assistant.subentry.subentry_type == "conversation"
+                        and conversation_tools_required(options)
+                    )
+                except HomeAssistantError:
+                    continue
+
+                for catalogue in (candidate, None):
+                    try:
+                        build_provider_request_snapshot(
+                            options,
+                            connection.entry_data,
+                            tools_required=tools,
+                            model_capabilities=catalog_model_metadata(
+                                catalogue, model, provider=connection.provider
+                            ),
+                            client=connection.client,
+                        )
+                    except HomeAssistantError:
+                        if catalogue is None:
+                            return True
+                        break  # An already unusable configuration proves no dependency.
+        return False
+
     def _check_failure_message(self) -> str | None:
         message = _CHECK_MESSAGES.get(self.check_outcome)
         if message is not None and self.check_outcome == "saved_requests":
@@ -527,6 +583,10 @@ class ModelCatalogManager:
             if outcome == "saved_requests" and self._last_check_route
             else None,
         }
+        if catalog is not None:
+            payload["active_catalog_fingerprint"] = catalog_activation_fingerprint(
+                catalog
+            )
 
         async def write() -> None:
             try:
@@ -759,64 +819,56 @@ class ModelCatalogManager:
         options: Mapping[str, Any],
         connection: _SavedConnection,
         metadata: Mapping[str, Any],
+        *,
+        previous_route_exists: bool = True,
+        restoring_bundled: bool = False,
     ) -> None:
-        from .request import (
-            build_provider_request_snapshot,
-            capability_model_identity,
-            conversation_tools_required,
-            validate_runtime_readiness,
-        )
+        from .request import capability_model_identity, validate_runtime_readiness
 
-        current = catalog_model_metadata(
-            self.catalog,
-            capability_model_identity(options, connection.entry_data),
-            provider=connection.provider,
+        current = (
+            catalog_model_metadata(
+                self.catalog,
+                capability_model_identity(options, connection.entry_data),
+                provider=connection.provider,
+            )
+            if previous_route_exists
+            else None
         )
-        newly_recognized = (
-            current["status"] == "unknown" and metadata["status"] != "unknown"
+        compare_wire = current is not None and (
+            restoring_bundled
+            or (current["status"] == "unknown") != (metadata["status"] == "unknown")
         )
-        updated = validate_runtime_readiness(
-            options,
-            connection.entry_data,
-            model_capabilities=metadata,
-            client=connection.client,
-            previous_model_capabilities=current,
+        pdf_routes = (
+            (False, True)
+            if current is not None
+            and current != metadata
+            and options.get(CONF_API_MODE, DEFAULT_API_MODE) == API_MODE_AUTO
+            else (False,)
         )
-        if newly_recognized:
-            try:
-                previous = build_provider_request_snapshot(
-                    options,
-                    connection.entry_data,
-                    tools_required=conversation_tools_required(options),
-                    model_capabilities=current,
-                    client=connection.client,
-                )
-            except HomeAssistantError:
-                pass  # Newly recognized metadata can repair an unsupported route.
-            else:
-                _preserve_recognized_request(previous, updated)
-        if options.get(CONF_API_MODE, DEFAULT_API_MODE) != API_MODE_AUTO:
-            return
-        try:
-            previous_pdf = validate_runtime_readiness(
+        for pdf in pdf_routes:
+            previous = None
+            if current is not None and current != metadata and (pdf or compare_wire):
+                # Recovery may repair a previously unusable request.
+                with suppress(HomeAssistantError):
+                    previous = validate_runtime_readiness(
+                        options,
+                        connection.entry_data,
+                        model_capabilities=current,
+                        client=connection.client,
+                        responses_required=pdf,
+                    )
+            if pdf and previous is None:
+                continue
+            updated = validate_runtime_readiness(
                 options,
                 connection.entry_data,
-                model_capabilities=current,
+                model_capabilities=metadata,
                 client=connection.client,
-                responses_required=True,
+                previous_model_capabilities=current,
+                responses_required=pdf,
             )
-        except HomeAssistantError:
-            return  # There was no usable PDF-forced route to preserve.
-        updated_pdf = validate_runtime_readiness(
-            options,
-            connection.entry_data,
-            model_capabilities=metadata,
-            client=connection.client,
-            previous_model_capabilities=current,
-            responses_required=True,
-        )
-        if newly_recognized:
-            _preserve_recognized_request(previous_pdf, updated_pdf)
+            if compare_wire and previous is not None:
+                _preserve_saved_wire_route(previous, updated)
 
     def _candidate_preserves_saved_defaults(
         self, candidate: dict[str, Any], inventory: _SavedInventory
@@ -833,9 +885,18 @@ class ModelCatalogManager:
                 metadata = catalog_model_metadata(candidate, model, provider=provider)
                 try:
                     if assistant.subentry.subentry_type == "conversation":
-                        self._validate_candidate_request(options, connection, metadata)
+                        self._validate_candidate_request(
+                            options,
+                            connection,
+                            metadata,
+                            restoring_bundled=candidate is BUNDLED_CATALOG,
+                        )
                     elif not self._candidate_preserves_task_capabilities(
-                        options, connection, model, metadata
+                        options,
+                        connection,
+                        model,
+                        metadata,
+                        restoring_bundled=candidate is BUNDLED_CATALOG,
                     ):
                         self._affected_route = (assistant.subentry.subentry_id, None)
                         return False
@@ -850,6 +911,8 @@ class ModelCatalogManager:
         connection: _SavedConnection,
         model: str,
         candidate: Mapping[str, Any],
+        *,
+        restoring_bundled: bool = False,
     ) -> bool:
         """Protect caller-supplied tools and structures on configured task agents."""
         from .request import build_provider_request_snapshot
@@ -857,8 +920,8 @@ class ModelCatalogManager:
         active = catalog_model_metadata(
             self.catalog, model, provider=connection.provider
         )
-        newly_recognized = (
-            active["status"] == "unknown" and candidate["status"] != "unknown"
+        compare_wire = restoring_bundled or (active["status"] == "unknown") != (
+            candidate["status"] == "unknown"
         )
 
         def snapshot(metadata: Mapping[str, Any], tools: bool, pdf: bool):
@@ -888,8 +951,8 @@ class ModelCatalogManager:
                 updated = (
                     snapshot(candidate, tools, pdf) if tools or pdf else text_request
                 )
-                if newly_recognized:
-                    _preserve_recognized_request(previous, updated)
+                if compare_wire:
+                    _preserve_saved_wire_route(previous, updated)
                 if previous.structured_outputs and not updated.structured_outputs:
                     return False
                 if (
@@ -972,6 +1035,22 @@ class ModelCatalogManager:
                     if not (fixed_route or routed_effort):
                         continue
                     try:
+                        previous_route_exists = True
+                        if routed_model and provider == "azure" and not routed_binding:
+                            try:
+                                routed_model_override(
+                                    options,
+                                    routed_model,
+                                    None,
+                                    entry_data,
+                                    model_is_known=catalog_model_metadata(
+                                        self.catalog, routed_model, provider=provider
+                                    )["status"]
+                                    != "unknown",
+                                )
+                            except HomeAssistantError:
+                                # Recognition can repair a formerly unresolved Azure route.
+                                previous_route_exists = False
                         effective = {
                             **options,
                             **routed_model_override(
@@ -1006,7 +1085,7 @@ class ModelCatalogManager:
                             # Protect the default only if it could use this effort.
                             # Other fixed models are checked with their own identity.
                             possible_efforts.add(routed_effort)
-                        if possible_efforts:
+                        if possible_efforts and previous_route_exists:
                             current_metadata = catalog_model_metadata(
                                 self.catalog,
                                 capability_model_identity(effective, entry_data),
@@ -1041,7 +1120,10 @@ class ModelCatalogManager:
                                         "Saved routed reasoning effort is unsupported"
                                     )
                                 self._validate_candidate_request(
-                                    inherited_options, connection, routed_metadata
+                                    inherited_options,
+                                    connection,
+                                    routed_metadata,
+                                    restoring_bundled=candidate is BUNDLED_CATALOG,
                                 )
                             if not fixed_route:
                                 continue
@@ -1056,7 +1138,11 @@ class ModelCatalogManager:
                                 "Saved routed reasoning effort is unsupported"
                             )
                         self._validate_candidate_request(
-                            effective, connection, routed_metadata
+                            effective,
+                            connection,
+                            routed_metadata,
+                            previous_route_exists=previous_route_exists,
+                            restoring_bundled=candidate is BUNDLED_CATALOG,
                         )
                     except Exception:
                         self._affected_route = (

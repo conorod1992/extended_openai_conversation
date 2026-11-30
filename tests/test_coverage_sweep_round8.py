@@ -151,8 +151,10 @@ async def test_model_catalog_candidate_skips_retired_dynamic_routes(
         )
         is True
     )
-    assert build.call_count == 3
-    assert all(call.args[0] == options for call in build.call_args_list)
+    # The identical bundled baseline needs one default validation. Retired
+    # dynamic rules must never construct alternate provider requests.
+    build.assert_called_once()
+    assert build.call_args.args[0] == options
 
 
 @pytest.mark.asyncio

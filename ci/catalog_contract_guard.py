@@ -28,6 +28,7 @@ COMPONENT = ROOT / "custom_components" / "extended_openai_conversation_responses
 CATALOG = COMPONENT / "model_catalog.json"
 SOURCE = COMPONENT / "model_catalog.py"
 FINGERPRINTS = ROOT / "ci" / "catalog_schema_contracts.json"
+MIGRATIONS = ROOT / "ci" / "catalog_capability_migrations.json"
 # Published schema 7 and revision 16 schema 8 consumers on the Responses feed.
 OLDER_CONSUMERS = (
     "f3243c6b105a737f0077714fe7031c62b41dd76f",
@@ -146,7 +147,20 @@ def catalog_consumer(directory: Path) -> Iterator[ModuleType]:
                 del sys.modules[name]
 
 
-def guard_publication(consumer: ModuleType, previous: bytes) -> None:
+def model_digest(model: dict) -> str:
+    """Identify an exact resolved model record, independent of JSON formatting."""
+    return hashlib.sha256(
+        json.dumps(model, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def guard_publication(
+    consumer: ModuleType,
+    previous: bytes,
+    *,
+    previous_integration: Version | None = None,
+    migrations: tuple[dict, ...] = (),
+) -> None:
     """Compare previously published records before any download-time overlay."""
     old = consumer.parse_catalog(previous)
     new = consumer.BUNDLED_CATALOG
@@ -169,9 +183,50 @@ def guard_publication(consumer: ModuleType, previous: bytes) -> None:
         raise ValueError(
             f"Published catalogue removes distributed model IDs: {', '.join(sorted(lost))}"
         )
+    reviewed_models = set()
+    for migration in migrations:
+        if migration["to_catalog_version"] != new["catalog_version"]:
+            continue  # Historical review records only apply to their target.
+        if migration["from_catalog_version"] != old["catalog_version"]:
+            if old == new:
+                continue  # The approved revision is already published.
+            raise ValueError(
+                "Reviewed catalogue migration names a different base revision"
+            )
+        model = migration["model"]
+        before, after = old.resolved.get(model), new.resolved.get(model)
+        if (
+            before is None
+            or after is None
+            or model in reviewed_models
+            or before["status"] == "unknown"
+            or after["status"] == "unknown"
+            or migration["before"] != model_digest(before)
+            or migration["after"] != model_digest(after)
+            or not migration["reason"].strip()
+        ):
+            raise ValueError(
+                f"Reviewed catalogue migration does not match the exact effective records for {model}"
+            )
+        minimum = Version(new["compatibility"]["minimum_eoai_version"])
+        if (
+            previous_integration is None
+            or not previous_integration < minimum <= consumer.EOAI_VERSION
+        ):
+            raise ValueError(
+                "Reviewed catalogue migrations require a new integration release and minimum consumer version"
+            )
+        try:
+            consumer._validate_model_transition(model, before, after)
+        except ValueError:
+            # Compare all other effective records, including dependent snapshots.
+            reviewed_models.add(model)
+        else:
+            raise ValueError(f"Reviewed catalogue migration is unnecessary for {model}")
     consumer._validate_effective_catalog_transition(
         {**old, "models": list(old.resolved.values())},
         {**new, "models": list(new.resolved.values())},
+        reviewed_models=frozenset(reviewed_models),
     )
 
 
@@ -315,7 +370,18 @@ def main() -> None:
                 declared_default("const.py", "DEFAULT_MAX_TOKENS"),
             )
             if old_catalogue is not None:
-                guard_publication(consumer, old_catalogue)
+                guard_publication(
+                    consumer,
+                    old_catalogue,
+                    previous_integration=Version(
+                        json.loads(
+                            previous_file(base_sha, COMPONENT / "manifest.json")
+                        )["version"]
+                    ),
+                    migrations=tuple(
+                        json.loads(MIGRATIONS.read_text(encoding="utf-8"))
+                    ),
+                )
         guard_older_consumers(raw, catalogue)
     except ValueError as err:
         raise SystemExit(str(err)) from err

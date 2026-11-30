@@ -89,6 +89,7 @@ test("shipped frontend keeps hostile stored text literal across mutation and fre
 
   await page.goto(url("data-memory/conversations"));
   panel = page.locator("extended-openai-management-panel");
+  await expect(panel.getByRole("heading", {name: "Describe the report", exact: true})).toBeVisible();
   await panel.locator("#archive-query").fill("café magnetometer");
   await panel.locator("#archive-search").click();
   const match = panel.locator(".list-card").filter({hasText:"Café magnetometer"});

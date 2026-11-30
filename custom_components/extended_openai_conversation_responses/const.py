@@ -1,5 +1,10 @@
 """Constants for the Extended OpenAI Conversation (Responses) integration."""
 
+from .model_api_modes import (
+    API_MODE_AUTO as API_MODE_AUTO,
+    API_MODE_CHAT_COMPLETIONS as API_MODE_CHAT_COMPLETIONS,
+    API_MODE_RESPONSES as API_MODE_RESPONSES,
+)
 from .native_function_schema_migration import migrate_legacy_stock_native_function_tools
 from .skill_loader_contract import upgrade_skill_loader_paging
 
@@ -170,9 +175,6 @@ DEFAULT_CHAT_MODEL = "gpt-5-mini"
 
 # OpenAI API mode
 CONF_API_MODE = "api_mode"
-API_MODE_AUTO = "auto"
-API_MODE_CHAT_COMPLETIONS = "chat_completions"
-API_MODE_RESPONSES = "responses"
 DEFAULT_API_MODE = API_MODE_AUTO
 API_MODE_OPTIONS = [
     {"key": API_MODE_AUTO, "label": "Auto"},

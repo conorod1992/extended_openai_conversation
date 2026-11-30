@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import date
+import hashlib
 from itertools import product
 import json
 from pathlib import Path
@@ -636,6 +637,14 @@ def _effective_catalog(catalog: dict[str, Any] | None) -> dict[str, Any]:
     return prepared.merged
 
 
+def catalog_activation_fingerprint(catalog: dict[str, Any]) -> str:
+    """Identify the raw document and the effective generation committed with it."""
+    payload = json.dumps(
+        (catalog, _effective_catalog(catalog)), sort_keys=True, separators=(",", ":")
+    )
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
 def _model_metadata_from(catalog: dict[str, Any], model: str) -> dict[str, Any]:
     model_id = str(model or "").lower()
     item = next((item for item in catalog["models"] if item["id"] == model_id), None)
@@ -813,6 +822,7 @@ def _validate_effective_catalog_transition(
     after: dict[str, Any],
     *,
     declared_ids: set[str] | None = None,
+    reviewed_models: frozenset[str] = frozenset(),
 ) -> None:
     """Compare two resolved catalogues without sharing either one's fallback."""
     new_models = {item["id"]: item for item in after["models"]}
@@ -838,7 +848,9 @@ def _validate_effective_catalog_transition(
             raise ValueError(
                 f"Catalogue update cannot implicitly change retirement metadata for {model_id}"
             )
-        if old["status"] != "unknown" or new["status"] == "unknown":
+        if model_id not in reviewed_models and (
+            old["status"] != "unknown" or new["status"] == "unknown"
+        ):
             _validate_model_transition(model_id, old, new)
     # The exact historical o3-pro snapshot may be recognized through a fallback
     # instead of a distributed record. Azure also projects a different domain.
