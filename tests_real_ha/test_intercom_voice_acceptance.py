@@ -328,6 +328,124 @@ async def test_pending_broadcast_survives_history_eviction_and_expiry(
         else:
             await manager.async_shutdown()
         assert manager.pending() == []
+        completed = next(item for item in manager.history() if item["id"] == old["id"])
+        assert completed["deliveries"]["assist_satellite.kitchen"]["status"] == (
+            "delivered" if completion == "delivery" else "expired"
+        )
+    finally:
+        await manager.async_shutdown()
+
+
+@pytest.mark.parametrize("fault", ["task_creation", "before_start", "worker_exception"])
+async def test_broadcast_worker_failure_never_blocks_later_service_calls(hass, monkeypatch, fault):
+    import asyncio
+
+    monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
+    manager = await async_get_intercom(hass)
+    await manager.async_set_enabled(True)
+    entity_id = "assist_satellite.kitchen"
+    hass.states.async_set(entity_id, "idle", {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE})
+    announce = AsyncMock()
+    hass.services.async_register("assist_satellite", "announce", announce)
+    create = hass.async_create_task
+    drain = manager._async_drain
+
+    def faulty_create(coro, *args, **kwargs):
+        if getattr(coro, "__qualname__", "") != drain.__qualname__:
+            return create(coro, *args, **kwargs)
+        monkeypatch.setattr(hass, "async_create_task", create)
+        if fault == "task_creation":
+            coro.close()
+            raise RuntimeError("worker creation failed")
+        task = create(coro, *args, **{**kwargs, "eager_start": False})
+        task.cancel()
+        return task
+
+    async def faulty_drain(target):
+        monkeypatch.setattr(manager, "_async_drain", drain)
+        raise RuntimeError("unexpected worker failure")
+
+    if fault == "worker_exception":
+        monkeypatch.setattr(manager, "_async_drain", faulty_drain)
+    else:
+        monkeypatch.setattr(hass, "async_create_task", faulty_create)
+    try:
+        first = await manager.async_send("First", entity_ids=[entity_id], context=Context())
+        await hass.async_block_till_done()
+        second = await manager.async_send("Second", entity_ids=[entity_id], context=Context())
+        await hass.async_block_till_done()
+        assert manager.pending() == []
+        calls = [call.args[0].data["message"] for call in announce.await_args_list]
+        assert calls == (["First", "Second"] if fault == "before_start" else ["Second"])
+        statuses = {item["id"]: item["deliveries"][entity_id]["status"] for item in manager.history()}
+        assert statuses[first["id"]] == ("delivered" if fault == "before_start" else "failed")
+        assert statuses[second["id"]] == "delivered"
+    finally:
+        await manager.async_shutdown()
+
+
+async def test_broadcast_ha_stop_retires_pending_and_inflight_delivery(hass, monkeypatch):
+    import asyncio
+
+    from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+
+    monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
+    manager = await async_get_intercom(hass)
+    await manager.async_set_enabled(True)
+    kitchen, hall = "assist_satellite.kitchen", "assist_satellite.hall"
+    hass.states.async_set(kitchen, "idle", {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE})
+    hass.states.async_set(hall, "responding", {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE})
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def announce(call):
+        assert call.data["message"] == "Admitted before shutdown"
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    service = AsyncMock(side_effect=announce)
+    hass.services.async_register("assist_satellite", "announce", service)
+    await manager.async_send("Admitted before shutdown", whole_home=True, context=Context())
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+        await hass.async_block_till_done()
+        assert cancelled.is_set()
+        assert manager.pending() == []
+        deliveries = manager.history()[0]["deliveries"]
+        assert deliveries[kitchen]["status"] == "uncertain"
+        assert deliveries[hall]["status"] == "expired"
+        assert not manager._workers and not manager._expiry_by_message
+        assert manager._unsub_state is None and manager._unsub_stop is None
+        with pytest.raises(HomeAssistantError, match="Broadcast is unavailable"):
+            await manager.async_send("After shutdown", whole_home=True, context=Context())
+        service.assert_awaited_once()
+    finally:
+        await manager.async_shutdown()
+
+
+async def test_broadcast_service_completion_after_target_disappears_is_uncertain(hass, monkeypatch):
+    monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
+    manager = await async_get_intercom(hass)
+    await manager.async_set_enabled(True)
+    entity_id = "assist_satellite.kitchen"
+    hass.states.async_set(entity_id, "idle", {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE})
+
+    async def disappear(call):
+        assert call.data["entity_id"] == entity_id
+        hass.states.async_remove(entity_id)
+
+    service = AsyncMock(side_effect=disappear)
+    hass.services.async_register("assist_satellite", "announce", service)
+    try:
+        await manager.async_send("Dinner", entity_ids=[entity_id], context=Context())
+        await hass.async_block_till_done()
+        delivery = manager.history()[0]["deliveries"][entity_id]
+        assert (delivery["status"], delivery["detail"]) == ("uncertain", "satellite_lost")
+        assert manager.pending() == []
+        service.assert_awaited_once()
     finally:
         await manager.async_shutdown()
 

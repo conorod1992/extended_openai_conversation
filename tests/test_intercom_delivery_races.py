@@ -31,6 +31,7 @@ def _message(*, status: str = "queued_idle") -> BroadcastMessage:
         message="Dinner is ready",
         created_at=datetime.now(UTC).isoformat(),
         expires_at=datetime.now(UTC) + timedelta(seconds=30),
+        deadline=intercom.time.monotonic() + 30,
         source="test",
         origin_entity_id=None,
         origin_device_id=None,
@@ -50,7 +51,7 @@ async def test_drain_rechecks_satellite_after_idle_stability_window(
     item = _message()
     manager._queues[ENTITY_ID] = deque([item])
     hass.states.get.side_effect = [
-        SimpleNamespace(state="idle"),
+        SimpleNamespace(state="idle", attributes={"supported_features": 1}),
         second_state,
         second_state,
     ]
@@ -75,21 +76,42 @@ async def test_drain_reschedules_if_busy_satellite_turns_idle_during_cleanup(
     """A busy-to-idle race at drain exit cannot strand queued work."""
     manager = IntercomManager(hass)
     manager._enabled = True
-    manager._draining.add(ENTITY_ID)
     item = _message(status="queued_busy")
     manager._queues[ENTITY_ID] = deque([item])
     hass.states.get.side_effect = [
         SimpleNamespace(state="responding"),
-        SimpleNamespace(state="idle"),
+        SimpleNamespace(state="idle", attributes={"supported_features": 1}),
     ]
     reschedule = Mock()
+    hass.async_create_task.side_effect = asyncio.create_task
+    manager._schedule_drain(ENTITY_ID)
+    worker = manager._workers[ENTITY_ID]
     monkeypatch.setattr(manager, "_schedule_drain", reschedule)
 
-    await manager._async_drain(ENTITY_ID)
+    await worker
 
     assert item.deliveries[ENTITY_ID].status == "queued_busy"
-    assert ENTITY_ID not in manager._draining
+    assert ENTITY_ID not in manager._workers
     reschedule.assert_called_once_with(ENTITY_ID)
+
+
+def test_listener_refresh_failure_preserves_existing_subscription(hass, monkeypatch):
+    manager = IntercomManager(hass)
+    previous = Mock()
+    manager._unsub_state = previous
+    manager._tracked_entities = {"assist_satellite.previous"}
+    monkeypatch.setattr(manager, "_satellite_entity_ids", lambda: [ENTITY_ID])
+    registration = Mock(side_effect=RuntimeError("listener unavailable"))
+    monkeypatch.setattr(intercom, "async_track_state_change_event", registration)
+    with pytest.raises(RuntimeError, match="listener unavailable"):
+        manager._refresh_state_listener()
+    assert manager._unsub_state is previous
+    assert manager._tracked_entities == {"assist_satellite.previous"}
+    previous.assert_not_called()
+    registration.side_effect = None
+    manager._refresh_state_listener()
+    assert manager._tracked_entities == {ENTITY_ID}
+    previous.assert_called_once_with()
 
 
 def test_catalog_projects_reachable_registry_metadata(hass, monkeypatch) -> None:
@@ -201,6 +223,7 @@ def _queue_message(message_id: str, *, status: str = "queued_idle") -> Broadcast
         message=f"Message {message_id}",
         created_at=now.isoformat(),
         expires_at=now + timedelta(seconds=30),
+        deadline=intercom.time.monotonic() + 30,
         source="test",
         origin_entity_id=None,
         origin_device_id=None,
@@ -217,12 +240,12 @@ async def test_disabling_during_idle_stability_wait_expires_without_announce(
     manager = IntercomManager(hass)
     manager._enabled = True
     manager._store.async_save = AsyncMock()
-    hass.states.get.return_value = SimpleNamespace(state="idle")
+    hass.states.get.return_value = SimpleNamespace(state="idle", attributes={"supported_features": 1})
     announce = AsyncMock()
     monkeypatch.setattr(hass.services, "async_call", announce)
 
     item = _queue_message("waiting")
-    manager._history.appendleft(item)
+    manager._active[item.id] = item
     manager._queues[ENTITY_ID] = deque([item])
 
     async def disable_during_wait(_seconds: float) -> None:
@@ -247,7 +270,7 @@ async def test_disabling_during_announce_allows_in_flight_delivery_to_finish(
     manager = IntercomManager(hass)
     manager._enabled = True
     manager._store.async_save = AsyncMock()
-    hass.states.get.return_value = SimpleNamespace(state="idle")
+    hass.states.get.return_value = SimpleNamespace(state="idle", attributes={"supported_features": 1})
 
     async def no_sleep(_seconds: float) -> None:
         return None
@@ -285,7 +308,7 @@ async def test_failed_announce_does_not_block_next_queued_message(
     """One satellite service failure must not strand later messages in its queue."""
     manager = IntercomManager(hass)
     manager._enabled = True
-    hass.states.get.return_value = SimpleNamespace(state="idle")
+    hass.states.get.return_value = SimpleNamespace(state="idle", attributes={"supported_features": 1})
 
     async def no_sleep(_seconds: float) -> None:
         return None
@@ -302,7 +325,7 @@ async def test_failed_announce_does_not_block_next_queued_message(
 
     assert announce.await_count == 2
     assert first.deliveries[ENTITY_ID].status == "failed"
-    assert first.deliveries[ENTITY_ID].detail == "RuntimeError"
+    assert first.deliveries[ENTITY_ID].detail == "announce_failed"
     assert second.deliveries[ENTITY_ID].status == "delivered"
     assert ENTITY_ID not in manager._queues
 
@@ -316,7 +339,7 @@ async def test_satellite_becoming_busy_during_stability_wait_defers_delivery(
     manager._enabled = True
     current_state = {"value": "idle"}
     hass.states.get.side_effect = lambda _entity_id: SimpleNamespace(
-        state=current_state["value"]
+        state=current_state["value"], attributes={"supported_features": 1}
     )
     announce = AsyncMock()
     monkeypatch.setattr(hass.services, "async_call", announce)
@@ -352,7 +375,7 @@ def test_expiring_one_message_preserves_unrelated_queue_entries(hass) -> None:
     manager = IntercomManager(hass)
     expired = _queue_message("expired", status="queued_busy")
     survivor = _queue_message("survivor", status="queued_busy")
-    manager._history.extendleft([survivor, expired])
+    manager._active.update({target.id: target for target in (expired, survivor)})
     manager._queues[ENTITY_ID] = deque([expired, survivor])
 
     manager._expire(expired.id)
@@ -375,6 +398,7 @@ def _residual_message(
         message="Hello",
         created_at=datetime.now(UTC).isoformat(),
         expires_at=datetime.now(UTC) + timedelta(seconds=seconds),
+        deadline=intercom.time.monotonic() + seconds,
         source="test",
         origin_entity_id=None,
         origin_device_id=None,
@@ -417,10 +441,10 @@ async def test_drain_rechecks_expiry_after_idle_stability(hass, monkeypatch) -> 
     manager._enabled = True
     item = _residual_message(entity_id)
     manager._queues[entity_id] = deque([item])
-    hass.states.get.return_value = SimpleNamespace(state="idle")
+    hass.states.get.return_value = SimpleNamespace(state="idle", attributes={"supported_features": 1})
 
     async def expire_during_stability(_seconds: float) -> None:
-        item.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        item.deadline = intercom.time.monotonic() - 1
 
     monkeypatch.setattr(intercom.asyncio, "sleep", expire_during_stability)
     hass.services.async_call = AsyncMock()
@@ -440,7 +464,7 @@ def test_expire_isolates_inflight_and_unrelated_queue_entries(hass) -> None:
     target = _residual_message([kitchen, bedroom])
     target.deliveries[bedroom].set("delivering")
     unrelated = _residual_message(kitchen, message_id="other")
-    manager._history.appendleft(target)
+    manager._active[target.id] = target
     manager._queues[kitchen] = deque([target, unrelated])
     manager._queues[bedroom] = deque([target])
 
@@ -464,6 +488,7 @@ def _residual2_message(
         message=message,
         created_at=datetime.now(UTC).isoformat(),
         expires_at=datetime.now(UTC) + timedelta(seconds=30),
+        deadline=intercom.time.monotonic() + 30,
         source="test",
         origin_entity_id=None,
         origin_device_id=None,
@@ -553,9 +578,12 @@ async def test_async_send_expiry_callback_expires_message(
 def test_schedule_drain_creates_only_one_task_per_entity(hass) -> None:
     entity_id = "assist_satellite.kitchen"
     manager = IntercomManager(hass)
+    manager._enabled = True
+    manager._queues[entity_id] = deque([_message()])
     created: list[Any] = []
 
-    def create_task(coro: Any) -> Mock:
+    def create_task(coro: Any, *, eager_start: bool) -> Mock:
+        assert not eager_start
         created.append(coro)
         return Mock()
 
@@ -564,7 +592,7 @@ def test_schedule_drain_creates_only_one_task_per_entity(hass) -> None:
     manager._schedule_drain(entity_id)
     manager._schedule_drain(entity_id)
 
-    assert entity_id in manager._draining
+    assert entity_id in manager._workers
     assert len(created) == 1
     created[0].close()
 
@@ -578,7 +606,7 @@ async def test_delivery_marked_expired_during_stability_wait_is_removed(
     manager._enabled = True
     item = _residual2_message(entity_id, message_id="message", status="queued_idle")
     manager._queues[entity_id] = deque([item])
-    hass.states.get.return_value = SimpleNamespace(state="idle")
+    hass.states.get.return_value = SimpleNamespace(state="idle", attributes={"supported_features": 1})
     announce = AsyncMock()
     monkeypatch.setattr(hass.services, "async_call", announce)
 
@@ -595,14 +623,15 @@ async def test_delivery_marked_expired_during_stability_wait_is_removed(
 
 
 @pytest.mark.asyncio
-async def test_drain_with_missing_queue_cleans_draining_flag(hass) -> None:
+async def test_drain_with_missing_queue_has_no_worker(hass) -> None:
     entity_id = "assist_satellite.kitchen"
     manager = IntercomManager(hass)
-    manager._draining.add(entity_id)
-
+    manager._enabled = True
+    manager._schedule_drain(entity_id)
     await manager._async_drain(entity_id)
 
-    assert entity_id not in manager._draining
+    hass.async_create_task.assert_not_called()
+    assert entity_id not in manager._workers
     assert entity_id not in manager._queues
 
 
@@ -621,10 +650,10 @@ async def test_queue_head_changed_during_announce_is_not_popped(hass, monkeypatc
     queue = deque([first])
     manager._queues[entity_id] = queue
     hass.states.get.side_effect = [
-        SimpleNamespace(state="idle"),
-        SimpleNamespace(state="idle"),
-        SimpleNamespace(state="responding"),
-        SimpleNamespace(state="responding"),
+        SimpleNamespace(state="idle", attributes={"supported_features": 1}),
+        SimpleNamespace(state="idle", attributes={"supported_features": 1}),
+        SimpleNamespace(state="responding", attributes={"supported_features": 1}),
+        SimpleNamespace(state="responding", attributes={"supported_features": 1}),
     ]
 
     async def no_sleep(_seconds: float) -> None:

@@ -443,13 +443,15 @@ async def test_action_routes_share_actual_user_control_boundary(hass, route, all
 async def test_broadcast_routes_cannot_queue_denied_targets(
     hass, monkeypatch, route, allowed
 ):
-    user = _restricted_user()
+    allowed_target = "assist_satellite.permission_allowed"
+    denied_target = "assist_satellite.permission_denied"
+    user = _restricted_user(allowed_target, denied_target)
     user.add_to_hass(hass)
-    target = _ALLOWED_ENTITY if allowed else _DENIED_ENTITY
+    target = allowed_target if allowed else denied_target
     context = Context(user_id=user.id)
     manager = _broadcast_queue(hass, monkeypatch, [target])
     monkeypatch.setattr(
-        manager, "resolve_named_target", lambda name: {"entity_id": target}
+        manager, "resolve_named_target", lambda name, **_: {"entity_ids": [target]}
     )
     for module in (intercom_services, intercom_panel, broadcast_command, native):
         monkeypatch.setattr(
@@ -512,7 +514,7 @@ async def test_broadcast_routes_cannot_queue_denied_targets(
     if allowed:
         assert manager.history()[0]["targets"] == [target]
         assert len(manager._queues[target]) == 1
-        assert manager._history[0].context.user_id == user.id
+        assert next(iter(manager._active.values())).context.user_id == user.id
     else:
         assert manager._queues == {}
         assert manager._expiry_by_message == {}

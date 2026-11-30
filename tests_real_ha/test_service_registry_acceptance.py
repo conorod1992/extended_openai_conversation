@@ -410,7 +410,7 @@ async def test_broadcast_service_routes_context_and_rejects_invalid_targets(
     )
     assert response["targets"] == ["assist_satellite.kitchen"]
     assert [item["id"] for item in manager.history()] == [response["id"]]
-    assert manager._history[0].context is broadcast_context
+    assert manager._active[response["id"]].context is broadcast_context
     assert manager.history()[0]["message"] == "Dinner is ready"
     assert len(manager._queues["assist_satellite.kitchen"]) == 1
 

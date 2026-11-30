@@ -200,9 +200,9 @@ async def test_broadcast_suspend_cancels_volatile_work_and_preserves_preferences
         ),
         async_save=AsyncMock(),
     )
-    monkeypatch.setattr(intercom, "_BroadcastStore", lambda *_: store)
+    monkeypatch.setattr(intercom, "_BroadcastStore", lambda *_, **__: store)
     monkeypatch.setattr(
-        hass, "async_create_task", lambda coro: asyncio.create_task(coro)
+        hass, "async_create_task", asyncio.create_task
     )
     hass.data[OWNERS] = {"entry"}
     manager = await intercom.async_get_intercom(hass)
@@ -214,10 +214,10 @@ async def test_broadcast_suspend_cancels_volatile_work_and_preserves_preferences
         "Dinner", entity_ids=["assist_satellite.kitchen"], context=Context()
     )
     await asyncio.sleep(0)
-    assert manager._drain_tasks
+    assert manager._workers
     await integration._async_release_global_effects(hass, "entry")
-    assert not manager._drain_tasks and not manager._queues
-    assert not manager._expiry_unsubscribers
+    assert not manager._workers and not manager._queues
+    assert not manager._expiry_by_message
     assert (
         manager.history()[0]["deliveries"]["assist_satellite.kitchen"]["status"]
         == "expired"
@@ -330,14 +330,16 @@ async def test_suspension_cancels_running_broadcast_call(hass, monkeypatch):
             cancelled.set()
 
     monkeypatch.setattr(
-        hass, "async_create_task", lambda coro: asyncio.create_task(coro)
+        hass, "async_create_task", asyncio.create_task
     )
     monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
     hass.data[OWNERS] = {"entry"}
     manager = intercom.IntercomManager(hass)
     manager._enabled = True
     hass.data[intercom.DATA_KEY] = manager
-    hass.states.get.return_value = SimpleNamespace(state="idle")
+    hass.states.get.return_value = SimpleNamespace(
+        state="idle", attributes={"supported_features": intercom.ANNOUNCE_FEATURE}
+    )
     hass.services.async_call = announce
     monkeypatch.setattr(
         manager, "resolve_targets", lambda **_: ["assist_satellite.kitchen"]
@@ -348,7 +350,7 @@ async def test_suspension_cancels_running_broadcast_call(hass, monkeypatch):
     await entered.wait()
     await integration._async_release_global_effects(hass, "entry")
     assert cancelled.is_set()
-    assert not manager._drain_tasks and not manager._queues
+    assert not manager._workers and not manager._queues
 
 
 @pytest.mark.parametrize("condition", ["owned", "unavailable", "failure", "manual"])

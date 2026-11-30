@@ -36,7 +36,7 @@ async def test_broadcast_length_and_target_limits_have_no_side_effects(
     with pytest.raises(HomeAssistantError, match="target limit"):
         await manager.async_send("hello", whole_home=True)
     assert manager.history() == []
-    assert not manager._queues and not manager._expiry_unsubscribers
+    assert not manager._queues and not manager._expiry_by_message
     manager._schedule_drain.assert_not_called()
 
 
@@ -53,14 +53,13 @@ async def test_broadcast_rejects_multi_target_send_atomically_and_reuses_expired
     with pytest.raises(HomeAssistantError, match="queue capacity"):
         await manager.async_send("two", whole_home=True)
     assert "assist_satellite.two" not in manager._queues
-    assert len(manager.history()) == len(manager._expiry_unsubscribers) == 1
+    assert len(manager.history()) == len(manager._expiry_by_message) == 1
     manager._expire(first["id"])
     await manager.async_send("two", whole_home=True)
-    assert len(manager._expiry_unsubscribers) == 1
+    assert len(manager._expiry_by_message) == 1
     await manager.async_shutdown()
     assert (
         not manager._queues
-        and not manager._expiry_unsubscribers
         and not manager._expiry_by_message
     )
 
@@ -84,7 +83,7 @@ async def test_completed_broadcast_releases_expiry_timer(hass, monkeypatch):
     hass.states.get.return_value = SimpleNamespace(state="idle")
     await manager.async_send("one", whole_home=True)
     await manager._async_drain("assist_satellite.one")
-    assert not manager._expiry_unsubscribers and not manager._expiry_by_message
+    assert not manager._expiry_by_message
 
 
 def scheduler(hass):

@@ -254,6 +254,7 @@ async def test_broadcast_state_is_serialized_and_save_failure_is_transactional(
         message="Test",
         created_at=dt_util.utcnow().isoformat(),
         expires_at=intercom.datetime.now(intercom.UTC) + intercom.timedelta(seconds=30),
+        deadline=intercom.time.monotonic() + 30,
         source="test",
         origin_entity_id=None,
         origin_device_id=None,

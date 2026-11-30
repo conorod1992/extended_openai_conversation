@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import deque
+import asyncio
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -254,26 +254,24 @@ async def test_intercom_shutdown_unsubscribes_expires_and_cancels(hass, monkeypa
     unsub_state = Mock()
     unsub_expiry = Mock()
     manager._unsub_state = unsub_state
-    manager._expiry_unsubscribers.add(unsub_expiry)
-
-    delivery = SimpleNamespace(set=Mock())
-    item = SimpleNamespace(deliveries={"assist_satellite.one": delivery})
-    manager._queues = {"assist_satellite.one": deque([item])}
-
-    task = Mock()
-    task.cancel = Mock()
-    manager._drain_tasks = {task}
-    monkeypatch.setattr(intercom.asyncio, "gather", AsyncMock(return_value=[]))
+    manager._enabled = True
+    entity_id = "assist_satellite.one"
+    monkeypatch.setattr(manager, "resolve_targets", lambda **_: [entity_id])
+    monkeypatch.setattr(intercom, "async_call_later", lambda *_: unsub_expiry)
+    monkeypatch.setattr(hass, "async_create_task", asyncio.create_task)
+    admitted = await manager.async_send("Dinner", entity_ids=[entity_id])
+    task = manager._workers[entity_id]
 
     await manager.async_shutdown()
 
     unsub_state.assert_called_once()
     unsub_expiry.assert_called_once()
-    delivery.set.assert_called_once_with("expired", "integration_removed")
-    task.cancel.assert_called_once()
+    delivery = manager.history()[0]["deliveries"][entity_id]
+    assert manager.history()[0]["id"] == admitted["id"]
+    assert (delivery["status"], delivery["detail"]) == ("expired", "integration_removed")
+    assert task.cancelled()
     assert manager._queues == {}
-    assert manager._drain_tasks == set()
-    assert manager._draining == set()
+    assert not manager._workers
 
 
 @pytest.mark.parametrize(

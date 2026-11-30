@@ -262,21 +262,24 @@ async def test_omitted_restore_sections_reuses_preview_selection(
     assert result["status"] == "restored"
 
 
-async def test_broadcast_shutdown_cancels_drains_and_timers(hass):
+async def test_broadcast_shutdown_cancels_drains_and_timers(hass, monkeypatch):
     manager = intercom.IntercomManager(hass)
     listener = Mock()
     timer = Mock()
     manager._unsub_state = listener
-    manager._expiry_unsubscribers.add(timer)
     manager._enabled = True
-    task = asyncio.create_task(asyncio.sleep(3600))
-    manager._drain_tasks.add(task)
+    entity_id = "assist_satellite.one"
+    monkeypatch.setattr(manager, "resolve_targets", lambda **_: [entity_id])
+    monkeypatch.setattr(intercom, "async_call_later", lambda *_: timer)
+    monkeypatch.setattr(hass, "async_create_task", asyncio.create_task)
+    await manager.async_send("Dinner", entity_ids=[entity_id])
+    task = manager._workers[entity_id]
     await manager.async_shutdown()
     assert task.cancelled()
     listener.assert_called_once()
     timer.assert_called_once()
     assert not manager._queues
-    assert not manager._drain_tasks
+    assert not manager._workers
     with pytest.raises(HomeAssistantError):
         await manager.async_send("should not send", whole_home=True)
 

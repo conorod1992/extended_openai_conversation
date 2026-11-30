@@ -659,9 +659,7 @@ async def test_assist_broadcast_and_quiet_hours_share_native_output_ownership(
             assert satellite.state is AssistSatelliteState.IDLE
         await quiet.async_reconcile(now=datetime(2026, 1, 11, 7, 0, tzinfo=UTC))
         assert output.volume_level == 0.4 and untouched.volume_level == 0.6
-        assert (
-            not manager._queues and not manager._draining and not manager._drain_tasks
-        )
+        assert not manager._queues and not manager._workers
         assert satellite.state is independent.state is AssistSatelliteState.IDLE
         assert len(satellite.announcements) == (0 if schedule == "expire" else 2)
         record(

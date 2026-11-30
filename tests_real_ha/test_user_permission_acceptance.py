@@ -83,18 +83,18 @@ def _tool_result_from_chat_request(
     return json.loads(tool_message["content"])
 
 
-def _restricted_user() -> MockUser:
+def _restricted_user(allowed_entity=_ALLOWED_ENTITY, denied_entity=_DENIED_ENTITY) -> MockUser:
     group = Group(
         id="real-ha-permission-group",
         name="Real HA permission acceptance",
         policy={
             CAT_ENTITIES: {
                 ENTITY_ENTITY_IDS: {
-                    _ALLOWED_ENTITY: {
+                    allowed_entity: {
                         POLICY_READ: True,
                         POLICY_CONTROL: True,
                     },
-                    _DENIED_ENTITY: {POLICY_READ: True},
+                    denied_entity: {POLICY_READ: True},
                 }
             }
         },

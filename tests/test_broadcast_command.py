@@ -304,5 +304,5 @@ async def test_real_queue_authority_and_origin(hass, monkeypatch, targets):
             hass, _input(), {}, guest_active=False
         )
         assert len(manager.history()) == len(manager._queues[targets[0]]) == 1
-        assert manager._history[0].context.user_id == "caller"
+        assert next(iter(manager._active.values())).context.user_id == "caller"
         assert manager.history()[0]["origin_device_id"] == "hall-device"
