@@ -50,7 +50,7 @@ async def test_binding_and_owner_isolation(admission):
     manager, *_ = admission
     key = operation(manager)
     await send(manager, key)
-    for changed in ({"text": "Other"}, {"whole_home": True}, {"entity_ids": ["assist_satellite.hall"]}):
+    for changed in ({"text": "Other"}, {"whole_home": True, "entity_ids": []}, {"entity_ids": ["assist_satellite.hall"]}):
         with pytest.raises(HomeAssistantError, match="different"):
             await send(manager, key, **changed)
     await send(manager, key, user="other")
@@ -130,15 +130,30 @@ async def test_preflight_refusal_does_not_consume_receipt_capacity(admission):
     assert len(manager.history()) == 1
 
 
-async def test_post_insertion_failure_retains_uncertainty_without_replay(admission, monkeypatch):
+async def test_worker_activation_failure_preserves_admission_and_expiry(admission, monkeypatch):
     manager, *_ = admission
     key = operation(manager)
     monkeypatch.setattr(manager, "_schedule_drain", Mock(side_effect=RuntimeError("scheduler unavailable")))
-    with pytest.raises(intercom.BroadcastRetryError):
-        await send(manager, key)
-    with pytest.raises(intercom.BroadcastRetryError):
-        await send(manager, key)
+    receipt = await send(manager, key)
+    assert await send(manager, key) == receipt
     assert len(manager.history()) == 1
+    assert receipt["id"] in manager._expiry_by_message
+    manager._expire(receipt["id"])
+    assert not manager._queues
+
+
+async def test_timer_failure_can_retry_without_duplicate(admission, monkeypatch):
+    manager, *_ = admission
+    key = operation(manager)
+    with monkeypatch.context() as fault:
+        fault.setattr(intercom, "async_call_later", Mock(side_effect=RuntimeError("timer unavailable")))
+        with pytest.raises(RuntimeError, match="timer unavailable"):
+            await send(manager, key)
+    assert not manager._retry_admissions
+    assert not manager.history()
+    receipt = await send(manager, key)
+    assert await send(manager, key) == receipt
+    assert len(manager._queues["assist_satellite.kitchen"]) == 1
 
 
 @pytest.mark.parametrize("destinations", [["x" * 256], ["assist_satellite.kitchen"] * 33])

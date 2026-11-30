@@ -848,7 +848,7 @@ async def test_send_clamps_ttl_and_handles_missing_state(
         lambda _hass, delay, callback: scheduled.append((delay, callback)),
     )
 
-    result = await manager.async_send(" Hello ", ttl_seconds=ttl_seconds, context=Context())
+    result = await manager.async_send(" Hello ", whole_home=True, ttl_seconds=ttl_seconds, context=Context())
 
     assert result["message"] == "Hello"
     assert result["deliveries"][entity_id]["status"] == "queued_busy"

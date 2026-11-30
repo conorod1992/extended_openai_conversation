@@ -38,7 +38,12 @@ from .function_tool_quarantine import (
 )
 from .function_tool_resolution import latest_function_tool_for_execution
 from .function_yaml import dump_authored_function_configuration
-from .ha_permissions import bind_active_ha_context, filter_entities_for_active_user
+from .ha_permissions import (
+    bind_active_ha_context,
+    filter_entities_for_active_user,
+    get_active_ha_context,
+    require_active_ha_context,
+)
 from .ha_tool_result_compat import ExecutionFailure, tool_result_data
 from .helpers import get_exposed_entities
 from .model_tool_results import local_function_results
@@ -592,6 +597,16 @@ class DelayedToolManager:
         delay = _delay_as_timedelta(
             execution_delay if execution_delay is not None else arguments.get("delay")
         )
+        implementation = (function_tool or {}).get("function", {})
+        native_name = (
+            implementation.get("name")
+            if implementation.get("type") == "native"
+            else None
+        )
+        if native_name == "send_broadcast":
+            from .broadcast_input import validate_native_broadcast
+
+            validate_native_broadcast(arguments)
         now = dt_util.utcnow()
         catch_up = (function_tool or {}).get("delay_catch_up", False)
         if not isinstance(catch_up, bool):
@@ -623,10 +638,12 @@ class DelayedToolManager:
                 raise HomeAssistantError(
                     "Function Tool delay exceeds the supported scheduling range"
                 ) from err
-            implementation = (function_tool or {}).get("function", {})
             context = getattr(llm_context, "context", None)
-            native_name = implementation.get("name")
-            if implementation.get("type") == "native" and native_name in (
+            if native_name == "send_broadcast":
+                context = (
+                    get_active_ha_context() or context or require_active_ha_context()
+                )
+            if native_name in (
                 "execute_service",
                 "execute_service_single",
             ):

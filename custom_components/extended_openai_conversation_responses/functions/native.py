@@ -25,6 +25,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
 from homeassistant.helpers import llm, target as target_helpers
 from homeassistant.util.yaml import Secrets, parse_yaml
 
+from ..broadcast_input import validate_native_broadcast
 from ..const import DOMAIN, EVENT_AUTOMATION_REGISTERED
 from ..exceptions import CallServiceError, NativeNotFound
 from ..execution_arguments import SERVICE_TARGET_KEYS, prepare_service_target
@@ -573,26 +574,8 @@ class NativeFunction(Function):
         exposed_entities: list[dict[str, Any]],
     ) -> dict[str, Any]:
         """Send a targeted or whole-home Assist Satellite announcement."""
+        request = validate_native_broadcast(arguments)
         manager = await async_get_intercom(hass)
-        destination = arguments.get("destination")
-        whole_home = bool(arguments.get("whole_home", False))
-        if whole_home and destination:
-            raise HomeAssistantError(
-                "Choose either whole_home or a Broadcast destination"
-            )
-        target: dict[str, Any] = {"whole_home": whole_home}
-        if destination:
-            resolved = manager.resolve_named_target(str(destination))
-            if resolved is None:
-                raise HomeAssistantError(
-                    f"Unknown Broadcast destination: {destination}"
-                )
-            resolved.pop("name", None)
-            if "entity_id" in resolved:
-                resolved["entity_ids"] = [resolved.pop("entity_id")]
-            target.update(resolved)
-        if not whole_home and not destination:
-            raise HomeAssistantError("Choose a Broadcast destination or whole_home")
         origin_device_id = (
             getattr(llm_context, "device_id", None) if llm_context is not None else None
         )
@@ -602,8 +585,9 @@ class NativeFunction(Function):
         origin_entity_id = get_request_satellite()
         context = get_active_ha_context() or getattr(llm_context, "context", None)
         result = await manager.async_send(
-            str(arguments.get("message", "")),
-            **target,
+            request.message,
+            whole_home=request.whole_home,
+            destination=request.destination,
             origin_entity_id=origin_entity_id,
             origin_device_id=origin_device_id,
             source="llm_tool",

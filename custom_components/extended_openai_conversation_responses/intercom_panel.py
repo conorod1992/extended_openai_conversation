@@ -108,15 +108,9 @@ async def websocket_broadcast(
                 settings_result = {"enabled": manager.enabled}
             connection.send_result(msg["id"], settings_result)
             return
-        message = str(msg.get("message", "")).strip()
-        if not message:
-            raise HomeAssistantError("Message cannot be empty")
-        whole_home = msg.get("whole_home") is True
-        entity_ids = [str(item) for item in msg.get("entity_ids", [])]
-        if not whole_home and not entity_ids:
-            raise HomeAssistantError(
-                "Choose at least one Assist satellite or Whole home"
-            )
+        message = msg.get("message", "")
+        whole_home = msg.get("whole_home", False)
+        entity_ids = msg.get("entity_ids", [])
 
         # Queue admission owns target authorization for this HA caller.
         context = connection.context(msg)

@@ -200,7 +200,7 @@ async def test_conflicting_whole_home_selectors_never_queue(hass, selector):
             await manager.async_send(
                 "Private message",
                 whole_home=True,
-                **{selector: ["specific-destination"]},
+                **{selector: ["assist_satellite.kitchen" if selector == "entity_ids" else "specific-destination"]},
             )
         assert not manager.history()
         assert not manager.pending()
@@ -527,7 +527,6 @@ async def test_unmatched_or_disabled_command_never_uses_generic_hass_broadcast(h
 async def test_pending_builtin_admission_rechecks_live_policy(hass, monkeypatch, change):
     import asyncio
     from pytest_homeassistant_custom_component.common import MockUser
-    from custom_components.extended_openai_conversation_responses import intercom_permissions
     from tests_real_ha.test_cross_feature_acceptance import _agent
     from tests_real_ha.test_provider_wire_e2e import _install_wire
 
@@ -542,13 +541,13 @@ async def test_pending_builtin_admission_rechecks_live_policy(hass, monkeypatch,
     user.add_to_hass(hass)
     context = Context(user_id=user.id)
     entered, release = asyncio.Event(), asyncio.Event()
-    authorize = intercom_permissions.async_require_control_permission
+    authorize = intercom.async_broadcast_user
     async def blocked_authorization(*args, **kwargs):
         result = await authorize(*args, **kwargs)
         entered.set()
         await release.wait()
         return result
-    monkeypatch.setattr(intercom_permissions, "async_require_control_permission", blocked_authorization)
+    monkeypatch.setattr(intercom, "async_broadcast_user", blocked_authorization)
     pending = asyncio.create_task(conversation.async_converse(
         hass=hass, text="Broadcast Dinner", conversation_id=None, context=context,
         language="en", agent_id=agent.entry.entry_id))

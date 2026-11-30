@@ -2392,7 +2392,7 @@ async def test_documented_kitchen_broadcast_rule_resolves_captured_message(hass,
         "data": {"function": "send_broadcast", "arguments": {"destination":"kitchen", "message":"{{ message }}"}},
     }]
     queued = AsyncMock(return_value={"id":"admission", "targets":["assist_satellite.kitchen"], "deliveries":{}})
-    broadcast_manager = SimpleNamespace(resolve_named_target=lambda name: {"area_ids":["kitchen"], "name":"Kitchen"}, async_send=queued)
+    broadcast_manager = SimpleNamespace(async_send=queued)
     monkeypatch.setattr(native, "async_get_intercom", AsyncMock(return_value=broadcast_manager))
     context = Context()
     calls = []
@@ -2405,7 +2405,7 @@ async def test_documented_kitchen_broadcast_rule_resolves_captured_message(hass,
     assert calls == [("send_broadcast", {"destination":"kitchen", "message":"dinner is ready"})]
     queued.assert_awaited_once()
     assert queued.await_args.args == ("dinner is ready",)
-    assert queued.await_args.kwargs["area_ids"] == ["kitchen"]
+    assert queued.await_args.kwargs["destination"] == "kitchen"
 
 
 @pytest.mark.parametrize(("pattern", "text", "slots"), [

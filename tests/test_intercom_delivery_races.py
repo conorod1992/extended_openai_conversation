@@ -540,7 +540,7 @@ async def test_async_send_expiry_callback_expires_message(
         lambda _hass, delay, callback: scheduled.append((delay, callback)),
     )
 
-    result = await manager.async_send("Hello", ttl_seconds=ttl_seconds, context=Context())
+    result = await manager.async_send("Hello", whole_home=True, ttl_seconds=ttl_seconds, context=Context())
 
     assert scheduled[0][0] == expected_ttl
     scheduled[0][1](datetime.now(UTC))

@@ -121,10 +121,6 @@ async def test_broadcast_resolves_destination_and_passes_origin(
     hass, monkeypatch
 ) -> None:
     manager = SimpleNamespace(
-        resolve_named_target=Mock(
-            return_value={"name": "Kitchen", "entity_id": "assist_satellite.kitchen"}
-        ),
-        resolve_targets=Mock(return_value=["assist_satellite.kitchen"]),
         async_send=AsyncMock(
             return_value={"id": "message-1", "targets": ["kitchen"], "deliveries": 1}
         ),
@@ -152,7 +148,7 @@ async def test_broadcast_resolves_destination_and_passes_origin(
     manager.async_send.assert_awaited_once_with(
         "Dinner is ready",
         whole_home=False,
-        entity_ids=["assist_satellite.kitchen"],
+        destination="Kitchen",
         origin_entity_id=None,
         origin_device_id="origin-device",
         source="llm_tool",
@@ -162,7 +158,6 @@ async def test_broadcast_resolves_destination_and_passes_origin(
 
 async def test_broadcast_whole_home_without_context(hass, monkeypatch) -> None:
     manager = SimpleNamespace(
-        resolve_named_target=Mock(),
         async_send=AsyncMock(
             return_value={"id": "message-2", "targets": ["all"], "deliveries": 2}
         ),
@@ -187,6 +182,7 @@ async def test_broadcast_whole_home_without_context(hass, monkeypatch) -> None:
         origin_entity_id=None,
         origin_device_id=None,
         whole_home=True,
+        destination=None,
         source="llm_tool",
     )
 
@@ -195,9 +191,6 @@ async def test_broadcast_named_area_target_keeps_indirect_selection(
     hass, monkeypatch
 ) -> None:
     manager = SimpleNamespace(
-        resolve_named_target=Mock(
-            return_value={"name": "Upstairs", "area_ids": ["upstairs"]}
-        ),
         async_send=AsyncMock(
             return_value={"id": "message-3", "targets": ["upstairs"], "deliveries": 3}
         ),
@@ -216,24 +209,23 @@ async def test_broadcast_named_area_target_keeps_indirect_selection(
         origin_entity_id=None,
         origin_device_id=None,
         whole_home=False,
-        area_ids=["upstairs"],
+        destination="Upstairs",
         source="llm_tool",
     )
 
 
 async def test_broadcast_validates_destination_selection(hass, monkeypatch) -> None:
-    manager = SimpleNamespace(resolve_named_target=Mock(return_value=None))
-    monkeypatch.setattr(
-        native_module, "async_get_intercom", AsyncMock(return_value=manager)
-    )
+    get_manager = AsyncMock()
+    monkeypatch.setattr(native_module, "async_get_intercom", get_manager)
     function = NativeFunction()
 
-    with pytest.raises(HomeAssistantError, match="Unknown Broadcast destination"):
+    with pytest.raises(HomeAssistantError, match="must be true or false"):
         await function.send_broadcast(
-            hass, {}, {"destination": "Missing", "message": "Hi"}, None, []
+            hass, {}, {"whole_home": "false", "message": "Hi"}, None, []
         )
     with pytest.raises(HomeAssistantError, match="Choose a Broadcast destination"):
         await function.send_broadcast(hass, {}, {"message": "Hi"}, None, [])
+    get_manager.assert_not_awaited()
 
 
 def test_indirect_service_target_must_resolve_to_entities(

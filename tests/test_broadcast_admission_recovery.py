@@ -1,6 +1,7 @@
 """Broadcast sends stay unavailable while their saved settings are uncertain."""
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -9,7 +10,35 @@ import pytest
 from custom_components.extended_openai_conversation_responses import intercom
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import storage
+from homeassistant.util.file import WriteError
 from tests.test_memory import FakeStorage
+
+
+async def test_failed_atomic_replace_keeps_confirmed_broadcast_settings(hass, monkeypatch):
+    manager = intercom.IntercomManager(hass)
+    await manager.async_initialize()
+    await manager.async_set_enabled(True)
+    path = Path(manager._store.path)
+    original = path.read_bytes()
+    replace = storage.write_utf8_file_atomic
+    fail = False
+
+    def writer(*args, **kwargs):
+        if fail:
+            raise WriteError("atomic replace failed")
+        return replace(*args, **kwargs)
+
+    monkeypatch.setattr(storage, "write_utf8_file_atomic", writer)
+    fail = True
+    with pytest.raises(OSError, match="could not be persisted"):
+        await manager.async_set_enabled(False)
+    assert path.read_bytes() == original
+    assert manager.enabled
+    fail = False
+    await manager.async_set_enabled(False)
+    assert not manager.enabled and path.read_bytes() != original
+    await manager.async_shutdown()
 
 
 @pytest.mark.parametrize("setting", ["master", "voice"])

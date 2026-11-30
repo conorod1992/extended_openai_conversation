@@ -14,30 +14,28 @@ from homeassistant.core import (
 )
 from homeassistant.helpers import config_validation as cv
 
+from .broadcast_input import DEFAULT_TTL_SECONDS
 from .const import DOMAIN
 from .ha_schema import schema_for_ha
-from .intercom import DEFAULT_TTL_SECONDS, async_get_intercom
+from .intercom import async_get_intercom
 from .intercom_panel import async_setup_broadcast_api
 
 SERVICE_BROADCAST = "broadcast"
 
 _TARGET_FIELDS: dict[Any, Any] = {
-    vol.Optional("entity_id"): vol.All(cv.ensure_list, [cv.entity_id]),
-    vol.Optional("device_id"): vol.All(cv.ensure_list, [cv.string]),
-    vol.Optional("area_id"): vol.All(cv.ensure_list, [cv.string]),
-    vol.Optional("floor_id"): vol.All(cv.ensure_list, [cv.string]),
-    vol.Optional("label_id"): vol.All(cv.ensure_list, [cv.string]),
+    vol.Optional(field): vol.All(vol.Any(str, [str]), cv.ensure_list)
+    for field in ("entity_id", "device_id", "area_id", "floor_id", "label_id")
 }
 
 BROADCAST_SCHEMA = vol.Schema(
     {
-        vol.Required("message"): cv.string,
-        vol.Optional("whole_home", default=False): cv.boolean,
+        vol.Required("message"): str,
+        vol.Optional("whole_home", default=False): bool,
         **_TARGET_FIELDS,
-        vol.Optional("origin_entity_id"): cv.entity_id,
-        vol.Optional("origin_device_id"): cv.string,
+        vol.Optional("origin_entity_id"): vol.All(str, cv.entity_id),
+        vol.Optional("origin_device_id"): str,
         vol.Optional("ttl_seconds", default=DEFAULT_TTL_SECONDS): vol.All(
-            vol.Coerce(int), vol.Range(min=5, max=3600)
+            int, vol.Range(min=5, max=3600)
         ),
     }
 )

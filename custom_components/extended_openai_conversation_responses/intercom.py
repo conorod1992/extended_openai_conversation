@@ -7,12 +7,14 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+import logging
 import math
 import re
 import time
 from typing import Any, TypedDict, cast
 from uuid import uuid4
 
+from homeassistant.auth.permissions.const import POLICY_READ
 from homeassistant.const import ATTR_FRIENDLY_NAME, ATTR_SUPPORTED_FEATURES
 from homeassistant.core import Context, Event, HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -26,13 +28,24 @@ from homeassistant.helpers import (
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.storage import Store
 
+from .broadcast_input import (
+    DEFAULT_TTL_SECONDS,
+    MAX_BROADCAST_MESSAGE_CHARACTERS as MAX_BROADCAST_MESSAGE_CHARACTERS,
+    MAX_BROADCAST_TARGETS,
+    BroadcastSelectors,
+    validate_broadcast_input,
+)
 from .global_runtime import global_runtime_available, require_global_runtime
-from .intercom_permissions import async_authorized_broadcast_targets
+from .ha_permissions import require_active_ha_context
+from .intercom_permissions import (
+    NO_BROADCAST_TARGETS,
+    async_broadcast_user,
+    require_broadcast_targets,
+)
 from .persistence_hardening import (
     StorageRepairRequired,
     _async_settle_transactional_save,
 )
-from .strict_json import has_surrogate
 from .strict_store import STORE_ENVELOPE_ERRORS, PropagatingWriteStore
 
 DOMAIN = "extended_openai_conversation_responses"
@@ -40,12 +53,9 @@ DATA_KEY = f"{DOMAIN}.intercom"
 STORAGE_KEY = f"{DOMAIN}.broadcast"
 STORAGE_VERSION = 1
 HISTORY_LIMIT = 50
-MAX_BROADCAST_MESSAGE_CHARACTERS = 4096
-MAX_BROADCAST_TARGETS = 32
 MAX_BROADCAST_MESSAGES = 100
 MAX_BROADCAST_DELIVERIES = 256
 MAX_BROADCAST_QUEUE_PER_TARGET = 16
-DEFAULT_TTL_SECONDS = 120
 IDLE_STABILITY_SECONDS = 0.5
 ANNOUNCE_TIMEOUT_SECONDS = 120
 MAX_ANNOUNCE_TIMEOUT_SECONDS = 900
@@ -54,6 +64,15 @@ MAX_RETRY_ADMISSIONS = 512
 # Matches Home Assistant's AssistSatelliteEntityFeature.ANNOUNCE without importing
 # the Assist Satellite entity module (which eagerly imports the TTS/media stack).
 ANNOUNCE_FEATURE = 1
+_LOGGER = logging.getLogger(__name__)
+_WHOLE_HOME_ALIASES = {
+    "everyone",
+    "everywhere",
+    "whole home",
+    "the whole house",
+    "all devices",
+    "all speakers",
+}
 
 
 def _announcement_timeout_seconds(message: str) -> float:
@@ -190,7 +209,7 @@ class IntercomManager:
         self._tracked_entities: set[str] = set()
         self._unsub_state: Any = None
         self._store: Store[dict[str, Any]] = _BroadcastStore(
-            hass, STORAGE_VERSION, STORAGE_KEY
+            hass, STORAGE_VERSION, STORAGE_KEY, atomic_writes=True
         )
         self._enabled = False
         self._builtin_voice_command = True
@@ -205,6 +224,7 @@ class IntercomManager:
         self._retry_epoch = uuid4().hex
         self._retry_lock = asyncio.Lock()
         self._retry_admissions: dict[tuple[str, str], _RetryAdmission] = {}
+        self._warned_reserved_alias = False
         self._refresh_state_listener()
 
     async def async_initialize(self) -> None:
@@ -247,24 +267,28 @@ class IntercomManager:
 
     async def async_set_builtin_voice_command(self, enabled: bool) -> None:
         """Commit both preferences without abandoning a write on cancellation."""
+        if not isinstance(enabled, bool):
+            raise HomeAssistantError("enabled must be true or false")
         async with self._state_lock:
             if self._settings_recovery_pending:
                 await self._async_reload_settings()
             settings = {
                 **self._settings,
                 "enabled": self._enabled,
-                "builtin_voice_command": bool(enabled),
+                "builtin_voice_command": enabled,
             }
             await self._async_commit_settings(settings)
 
     async def async_set_enabled(self, enabled: bool) -> None:
         """Persist the master switch and stop pending deliveries when off."""
+        if not isinstance(enabled, bool):
+            raise HomeAssistantError("enabled must be true or false")
         async with self._state_lock:
             if self._settings_recovery_pending:
                 await self._async_reload_settings()
             settings = {
                 **self._settings,
-                "enabled": bool(enabled),
+                "enabled": enabled,
                 "builtin_voice_command": self._builtin_voice_command,
             }
             await self._async_commit_settings(settings)
@@ -361,8 +385,13 @@ class IntercomManager:
     def _state_announce_capable(self, state: State | None) -> bool:
         if state is None:
             return False
-        features = int(state.attributes.get(ATTR_SUPPORTED_FEATURES, 0) or 0)
-        return bool(features & ANNOUNCE_FEATURE)
+        features = state.attributes.get(ATTR_SUPPORTED_FEATURES, 0)
+        return (
+            isinstance(features, int)
+            and not isinstance(features, bool)
+            and features >= 0
+            and bool(features & ANNOUNCE_FEATURE)
+        )
 
     def _entity_area_id(self, entity_id: str) -> str | None:
         entity = er.async_get(self.hass).async_get(entity_id)
@@ -422,6 +451,7 @@ class IntercomManager:
         label_ids: list[str] | None = None,
         origin_entity_id: str | None = None,
         origin_device_id: str | None = None,
+        strict_entity_ids: bool = True,
     ) -> list[str]:
         if whole_home and any((entity_ids, device_ids, area_ids, floor_ids, label_ids)):
             raise HomeAssistantError(
@@ -434,6 +464,18 @@ class IntercomManager:
         floors = set(floor_ids or [])
         labels = set(label_ids or [])
         registry = er.async_get(self.hass)
+        # An explicitly selected origin is deliberately excluded, even if it
+        # currently has no state or has lost its announce capability.
+        explicit = {
+            entity_id
+            for entity_id in entities
+            if entity_id != origin_entity_id
+            and not (
+                origin_device_id
+                and (entry := registry.async_get(entity_id)) is not None
+                and entry.device_id == origin_device_id
+            )
+        }
         result = []
         for state in self.hass.states.async_all("assist_satellite"):
             if state.entity_id == origin_entity_id:
@@ -456,6 +498,8 @@ class IntercomManager:
                 label_ids=labels,
             ):
                 result.append(state.entity_id)
+        if strict_entity_ids and not explicit.issubset(result):
+            raise HomeAssistantError(NO_BROADCAST_TARGETS)
         return sorted(set(result))
 
     def retry_token(self) -> str:
@@ -500,11 +544,14 @@ class IntercomManager:
             raise HomeAssistantError("Invalid Broadcast retry window")
         if not context.user_id:
             raise HomeAssistantError("Broadcast retry requires an authenticated user")
-        if len(entity_ids) > MAX_BROADCAST_TARGETS or any(
-            len(entity_id) > 255 for entity_id in entity_ids
-        ):
-            raise HomeAssistantError("Broadcast retry destination limit reached")
-        payload = (message.strip(), whole_home, tuple(sorted(set(entity_ids))))
+        request = validate_broadcast_input(
+            message, whole_home=whole_home, entity_ids=entity_ids
+        )
+        payload = (
+            request.message,
+            request.whole_home,
+            tuple(sorted(request.selectors.get("entity_ids", ()))),
+        )
         key = (context.user_id, operation_id)
         async with self._retry_lock:
             now = time.monotonic()
@@ -527,11 +574,15 @@ class IntercomManager:
                     raise BroadcastRetryError(
                         "The earlier Broadcast outcome is uncertain. Check delivery history before intentionally sending again."
                     )
-                from .ha_permissions import async_require_control_permission
-
-                await async_require_control_permission(
-                    self.hass, record.admission["targets"], context=context
+                require_broadcast_targets(
+                    await async_broadcast_user(self.hass, context),
+                    record.admission["targets"],
                 )
+                require_global_runtime(self.hass)
+                if self._closed or deadline <= time.monotonic():
+                    raise BroadcastRetryExpired(
+                        "The Broadcast retry window is no longer available"
+                    )
                 return {
                     "id": record.admission["id"],
                     "targets": list(record.admission["targets"]),
@@ -561,9 +612,9 @@ class IntercomManager:
 
             try:
                 result = await self.async_send(
-                    message,
-                    whole_home=whole_home,
-                    entity_ids=entity_ids,
+                    request.message,
+                    whole_home=request.whole_home,
+                    **request.selectors,
                     context=context,
                     source="frontend",
                     _admission_started=started,
@@ -585,6 +636,7 @@ class IntercomManager:
         message: str,
         *,
         whole_home: bool = False,
+        destination: str | None = None,
         entity_ids: list[str] | None = None,
         device_ids: list[str] | None = None,
         area_ids: list[str] | None = None,
@@ -604,32 +656,58 @@ class IntercomManager:
             )
         if self._closed:
             raise HomeAssistantError("Broadcast is unavailable")
-        if len(message) > MAX_BROADCAST_MESSAGE_CHARACTERS:
-            raise HomeAssistantError(
-                f"Broadcast message exceeds {MAX_BROADCAST_MESSAGE_CHARACTERS} characters"
-            )
-        text = message.strip()
-        if not text:
-            raise HomeAssistantError("Broadcast message cannot be empty")
-        if has_surrogate(text):
-            raise HomeAssistantError("Broadcast message contains invalid Unicode")
-        if not any(character.isalnum() for character in text):
-            raise HomeAssistantError(
-                "Broadcast message must contain a letter or number"
-            )
-        authorized = await async_authorized_broadcast_targets(
-            self.hass,
-            self,
-            context=context,
+        request = validate_broadcast_input(
+            message,
             whole_home=whole_home,
+            **({"destination": destination} if destination is not None else {}),
             entity_ids=entity_ids,
             device_ids=device_ids,
             area_ids=area_ids,
             floor_ids=floor_ids,
             label_ids=label_ids,
-            origin_entity_id=origin_entity_id,
-            origin_device_id=origin_device_id,
+            ttl_seconds=ttl_seconds,
         )
+        context = context if context is not None else require_active_ha_context()
+        selection = request.selectors
+        resolved_whole_home = request.whole_home
+        if request.destination is None:
+            authorized = self.resolve_targets(
+                whole_home=resolved_whole_home,
+                **selection,
+                origin_entity_id=origin_entity_id,
+                origin_device_id=origin_device_id,
+            )
+            user = await async_broadcast_user(self.hass, context)
+        else:
+            user = await async_broadcast_user(self.hass, context)
+            readable = (
+                None
+                if user is None
+                else {
+                    entity_id
+                    for entity_id in self._satellite_entity_ids()
+                    if user.permissions.check_entity(entity_id, POLICY_READ)
+                }
+            )
+            named = self.resolve_named_target(
+                request.destination,
+                catalog=self.catalog(entity_ids=readable),
+                check_full_membership=readable is not None,
+            )
+            if named is None:
+                raise HomeAssistantError("Unknown Broadcast destination")
+            resolved_whole_home = named.pop("whole_home", False)
+            named.pop("name", None)
+            selection = cast(BroadcastSelectors, named)
+            authorized = self.resolve_targets(
+                whole_home=resolved_whole_home,
+                **selection,
+                origin_entity_id=origin_entity_id,
+                origin_device_id=origin_device_id,
+            )
+        if not authorized:
+            raise HomeAssistantError(NO_BROADCAST_TARGETS)
+        require_broadcast_targets(user, authorized)
         # Permission lookup may yield. Never expand selectors after authorization.
         # Current eligibility/origin changes may only remove authorized identities.
         require_global_runtime(self.hass)
@@ -643,11 +721,10 @@ class IntercomManager:
             entity_ids=authorized,
             origin_entity_id=origin_entity_id,
             origin_device_id=origin_device_id,
+            strict_entity_ids=bool(selection.get("entity_ids")),
         )
         if not targets:
-            raise HomeAssistantError(
-                "No matching announcement-capable Assist satellites found"
-            )
+            raise HomeAssistantError(NO_BROADCAST_TARGETS)
         # No awaits between admission and insertion: a multi-target send is atomic.
         if len(targets) > MAX_BROADCAST_TARGETS:
             raise HomeAssistantError("Broadcast target limit reached")
@@ -668,10 +745,10 @@ class IntercomManager:
         ):
             raise HomeAssistantError("Broadcast satellite queue capacity reached")
         now = datetime.now(UTC)
-        bounded_ttl = max(5, min(ttl_seconds, 3600))
+        bounded_ttl = request.ttl_seconds
         item = BroadcastMessage(
             id=uuid4().hex,
-            message=text,
+            message=request.message,
             created_at=now.isoformat(),
             expires_at=now + timedelta(seconds=bounded_ttl),
             source=source,
@@ -681,31 +758,14 @@ class IntercomManager:
             deliveries={entity_id: Delivery(entity_id) for entity_id in targets},
             context=context,
         )
-        from .execution_outcomes import execution_completed, execution_started
-
-        # This receipt describes queue admission, not eventual announcement.
-        # Route, caller context and origin are metadata: the resolved recipients
-        # already encode origin exclusion, regardless of how this send arrived.
-        # No await separates these validated inputs from the first mutation.
-        receipt = execution_started(
-            kind="broadcast",
-            prepared={
-                "message": text,
-                "targets": targets,
-                "ttl_seconds": bounded_ttl,
-            },
-        )
-        if _admission_started is not None:
-            _admission_started()
-        self._history.appendleft(item)
         for entity_id in targets:
             state = self.hass.states.get(entity_id)
-            if state is not None and state.state == "idle":
-                item.deliveries[entity_id].set("queued_idle")
-            else:
-                item.deliveries[entity_id].set("queued_busy")
-            self._queues.setdefault(entity_id, deque()).append(item)
-            self._schedule_drain(entity_id)
+            item.deliveries[entity_id].set(
+                "queued_idle"
+                if state is not None and state.state == "idle"
+                else "queued_busy"
+            )
+        snapshot = item.as_dict()
 
         @callback
         def expire_message(_now: datetime) -> None:
@@ -713,11 +773,47 @@ class IntercomManager:
             self._expiry_by_message.pop(item.id, None)
             self._expire(item.id)
 
+        from .execution_outcomes import (
+            execution_completed,
+            execution_rejected,
+            execution_started,
+        )
+
         unsubscribe = async_call_later(self.hass, bounded_ttl, expire_message)
-        self._expiry_unsubscribers.add(unsubscribe)
+        receipt = None
+        try:
+            # Replay protection describes admission of these resolved recipients.
+            receipt = execution_started(
+                kind="broadcast",
+                prepared={
+                    "message": item.message,
+                    "targets": targets,
+                    "ttl_seconds": bounded_ttl,
+                },
+            )
+            if _admission_started is not None:
+                _admission_started()
+        except BaseException:
+            if unsubscribe is not None:
+                unsubscribe()
+            execution_rejected(receipt)
+            raise
+
+        # Commit synchronously before any worker can run, including eager tasks.
         self._expiry_by_message[item.id] = unsubscribe
-        execution_completed(receipt)
-        return item.as_dict()
+        self._expiry_unsubscribers.add(unsubscribe)
+        self._history.appendleft(item)
+        for entity_id in targets:
+            self._queues.setdefault(entity_id, deque()).append(item)
+        try:
+            execution_completed(receipt)
+        finally:
+            for entity_id in targets:
+                try:
+                    self._schedule_drain(entity_id)
+                except Exception:
+                    _LOGGER.warning("Could not activate a Broadcast delivery worker")
+        return snapshot
 
     @callback
     def _schedule_drain(self, entity_id: str) -> None:
@@ -1001,20 +1097,14 @@ class IntercomManager:
         }
 
     def resolve_named_target(
-        self, name: str, *, catalog: dict[str, Any] | None = None
+        self,
+        name: str,
+        *,
+        catalog: dict[str, Any] | None = None,
+        check_full_membership: bool = False,
     ) -> dict[str, Any] | None:
         wanted = re.sub(r"\s+", " ", name.strip().casefold())
         catalog = self.catalog() if catalog is None else catalog
-        whole_home_aliases = {
-            "everyone",
-            "everywhere",
-            "whole home",
-            "the whole house",
-            "all devices",
-            "all speakers",
-        }
-        if wanted in whole_home_aliases:
-            return {"whole_home": True, "name": name.strip()}
         singular = {
             "satellites": "entity_ids",
             "devices": "device_ids",
@@ -1036,6 +1126,13 @@ class IntercomManager:
                 }
                 if wanted in accepted:
                     matches.append((target_field, item))
+        if wanted in _WHOLE_HOME_ALIASES:
+            if matches and not self._warned_reserved_alias:
+                self._warned_reserved_alias = True
+                _LOGGER.warning(
+                    "A Broadcast destination name or alias conflicts with a reserved whole-home phrase"
+                )
+            return {"whole_home": True, "name": name.strip()}
         if not matches:
             # New whole-home phrases must not steal an existing destination's
             # name or alias. Keep the historical aliases' precedence above.
@@ -1049,7 +1146,14 @@ class IntercomManager:
             entities = er.async_get(self.hass)
             devices = dr.async_get(self.hass)
             areas = ar.async_get(self.hass)
-            for satellite in catalog["satellites"]:
+            # Resolve names only in the readable catalog. Two visible aliases
+            # are equivalent only if their full delivery scopes are equal.
+            satellites = (
+                self.catalog()["satellites"]
+                if check_full_membership
+                else catalog["satellites"]
+            )
+            for satellite in satellites:
                 entity_id = satellite["id"]
                 memberships = [("entity_ids", entity_id)]
                 area_id = satellite.get("area_id")
@@ -1077,7 +1181,7 @@ class IntercomManager:
             }
             if len(effective) != 1 or not next(iter(effective)):
                 raise HomeAssistantError(
-                    f"Ambiguous Broadcast destination: {name}. Choose a more specific name or alias."
+                    "Ambiguous Broadcast destination. Choose a more specific name or alias."
                 )
         target_field, item = matches[0]
         return {target_field: [item["id"]], "name": item["name"]}

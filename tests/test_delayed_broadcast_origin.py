@@ -11,13 +11,37 @@ from custom_components.extended_openai_conversation_responses import (
     delayed_tools as delayed,
 )
 from custom_components.extended_openai_conversation_responses.functions import native
+from custom_components.extended_openai_conversation_responses.ha_permissions import bind_active_ha_context
 from custom_components.extended_openai_conversation_responses.request_origin import (
     bind_request_satellite,
     get_request_satellite,
 )
 from homeassistant.core import Context, CoreState
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 from tests.test_request_rules import MemoryStore
+
+
+@pytest.mark.parametrize("arguments", [
+    {"message": 42, "whole_home": True},
+    {"message": "Dinner", "whole_home": "false"},
+    {"message": "Dinner", "destination": []},
+    {"message": "Dinner", "destination": None},
+    {"message": "Dinner", "destination": "Kitchen", "whole_home": True},
+    {"message": "...", "destination": "Kitchen"},
+])
+async def test_delayed_broadcast_rejects_invalid_input_before_persistence(hass, arguments):
+    manager = delayed.DelayedToolManager(hass)
+    manager._setup_complete = True
+    manager._store = SimpleNamespace(async_save=AsyncMock())
+    with pytest.raises(HomeAssistantError):
+        await manager.async_schedule(
+            SimpleNamespace(), "broadcast", arguments, None,
+            function_tool={"function": {"type": "native", "name": "send_broadcast"}},
+            execution_delay={"seconds": 5},
+        )
+    manager._store.async_save.assert_not_awaited()
+    assert not manager._records
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -113,3 +137,21 @@ def test_invalid_persisted_satellite_is_rejected():
     raw["satellite_id"] = {"untrusted": "shape"}
     with pytest.raises(ValueError, match="satellite_id"):
         delayed.DelayedToolCall.from_dict(raw)
+
+
+async def test_delayed_broadcast_persists_effective_authority(hass):
+    manager = delayed.DelayedToolManager(hass)
+    manager._setup_complete = True
+    manager._store = MemoryStore()
+    entity = SimpleNamespace(
+        entry=SimpleNamespace(entry_id="entry"),
+        subentry=SimpleNamespace(subentry_id="agent"),
+    )
+    with bind_active_ha_context(Context(user_id="actual")):
+        record = await manager.async_schedule(
+            entity, "broadcast", {"message": "Dinner", "destination": "Later alias"},
+            SimpleNamespace(context=Context(user_id="different")),
+            function_tool={"function": {"type": "native", "name": "send_broadcast"}},
+            execution_delay={"seconds": 5},
+        )
+    assert record.user_id == manager._store.data["calls"][0]["user_id"] == "actual"
