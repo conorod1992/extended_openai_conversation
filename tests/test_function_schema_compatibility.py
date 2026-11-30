@@ -392,6 +392,7 @@ def test_strict_traverses_supported_constraints_in_schema_children(keyword):
         {"type": "number", "minimum": 1, "exclusiveMinimum": 4, "maximum": 4},
         {"type": "integer", "minimum": 1, "exclusiveMaximum": 2, "exclusiveMinimum": 1},
         {"type": "object", "required": ["x"], "additionalProperties": False},
+        {"type": "object", "required": ["x"], "maxProperties": 0},
     ],
 )
 def test_contradictory_supported_constraints_are_rejected(schema):

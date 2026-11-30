@@ -111,3 +111,86 @@ async def test_bash_effect_timeout_and_nonzero_exit_classification(
             assert attempt.receipts[0].outcome == "completed"
             assert _execution_outcome(attempt, result, None) == "partial"
     assert marker.read_text() == "applied"
+
+
+@pytest.mark.parametrize(
+    ("stage", "receipt_outcome", "delayed_outcome"),
+    [
+        ("launch", "uncertain", "indeterminate"),
+        ("collect", "completed", "partial"),
+        ("decode", "completed", "partial"),
+    ],
+)
+async def test_bash_real_effect_survives_lost_launch_or_output(
+    hass, tmp_path, monkeypatch, stage, receipt_outcome, delayed_outcome
+):
+    from types import SimpleNamespace
+
+    from custom_components.extended_openai_conversation_responses.delayed_tools import (
+        _execution_outcome,
+    )
+    from custom_components.extended_openai_conversation_responses.exceptions import (
+        EffectOutcomeUnknown,
+        EffectResultUnavailable,
+    )
+    from custom_components.extended_openai_conversation_responses.execution_outcomes import (
+        execute_backend,
+        execution_attempt,
+    )
+    from custom_components.extended_openai_conversation_responses.functions import bash
+    from homeassistant.helpers import llm
+
+    create_shell = bash.asyncio.create_subprocess_shell
+    read_output = bash._read_bounded_stream
+
+    async def lose_launch_acknowledgement(*args, **kwargs):
+        process = await create_shell(*args, **kwargs)
+        await process.communicate()
+        raise RuntimeError("launch acknowledgement lost")
+
+    async def lose_output(stream):
+        await read_output(stream)
+        raise RuntimeError("output collection lost")
+
+    def fail_decode(*args):
+        raise UnicodeError("output decode failed")
+
+    if stage == "launch":
+        monkeypatch.setattr(
+            bash.asyncio, "create_subprocess_shell", lose_launch_acknowledgement
+        )
+        error_type = EffectOutcomeUnknown
+    else:
+        error_type = EffectResultUnavailable
+        if stage == "collect":
+            monkeypatch.setattr(bash, "_read_bounded_stream", lose_output)
+        else:
+            monkeypatch.setattr(bash, "_decode_bounded_output", fail_decode)
+
+    marker = tmp_path / "effect.txt"
+    argv = [
+        sys.executable,
+        "-c",
+        "from pathlib import Path; Path('effect.txt').write_text('applied'); print('done')",
+    ]
+    command = subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
+    function = BashFunction()
+    config = function.validate_schema(
+        {
+            "type": "bash",
+            "command": command,
+            "allow_unsafe_shell": True,
+            "restrict_to_workspace": False,
+            "cwd": str(tmp_path),
+        }
+    )
+    call = llm.ToolInput(id="command", tool_name="command", tool_args={})
+
+    with execution_attempt(SimpleNamespace(), call, {"function": config}) as attempt:
+        with pytest.raises(error_type) as failure:
+            await execute_backend(function, hass, config, call.tool_args, None, [])
+        assert [
+            receipt.outcome for receipt in attempt.receipts if receipt.kind == "bash"
+        ] == [receipt_outcome]
+        assert _execution_outcome(attempt, None, failure.value) == delayed_outcome
+    assert marker.read_text() == "applied"

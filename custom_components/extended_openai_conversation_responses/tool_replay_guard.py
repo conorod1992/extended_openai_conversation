@@ -257,9 +257,10 @@ def effect_signature(kind: str, prepared: Any) -> str:
                 for key, item in value.items()
             ]
             return {"mapping": sorted(pairs, key=lambda pair: pair[0])}
-        if isinstance(value, tuple):
+        # A handler can observe container subclasses and their extra state.
+        if type(value) is tuple:
             return {"tuple": [canonical(item) for item in value]}
-        if isinstance(value, list):
+        if type(value) is list:
             return [canonical(item) for item in value]
         if type(value) in (set, frozenset):
             items = [canonical(item) for item in value]

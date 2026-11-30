@@ -1015,6 +1015,50 @@ def test_call_signature_keeps_ha_normalized_mapping_keys_and_types():
     assert signature((1, 2)) != signature([1, 2])
 
 
+@pytest.mark.parametrize(
+    ("dispatched_value", "candidate_value"),
+    [
+        (float("inf"), 1),
+        (1, float("inf")),
+        (float("-inf"), "unrelated"),
+    ],
+)
+async def test_unidentifiable_call_arguments_conservatively_block_same_tool(
+    hass, dispatched_value, candidate_value
+):
+    entity, log = SimpleNamespace(), _chat_log(hass)
+    tool = _tool({"type": "opaque"})
+    first = _call("first", "effect", {"value": dispatched_value})
+    candidate = _call("retry", "effect", {"value": candidate_value})
+    unrelated = _call("unrelated", "other_effect", {"value": candidate_value})
+    _retain_calls(log, [first])
+
+    with receipts.execution_attempt(entity, first, tool):
+        handle = receipts.execution_started(kind="service", prepared={"channel": "a"})
+        receipts.execution_completed(handle)
+    remember_unacknowledged_calls(entity, log, set())
+
+    assert await async_was_unacknowledged_equivalent(entity, log, candidate)
+    assert not await async_was_unacknowledged_equivalent(entity, log, unrelated)
+    clear_unacknowledged_calls(entity, log.conversation_id)
+    assert not await async_was_unacknowledged_equivalent(entity, log, candidate)
+
+
+@pytest.mark.parametrize("container", [list, tuple])
+def test_prepared_identity_does_not_assume_builtin_container_subclass_semantics(
+    container,
+):
+    from custom_components.extended_openai_conversation_responses.tool_replay_guard import (
+        UnidentifiableEffect,
+    )
+
+    class HandlerVisibleContainer(container):
+        pass
+
+    with pytest.raises(UnidentifiableEffect):
+        effect_signature("ha_service", {"value": HandlerVisibleContainer([1])})
+
+
 def test_dispatch_bookkeeping_failure_does_not_create_effect_provenance(monkeypatch):
     from homeassistant.helpers import llm
 

@@ -142,6 +142,23 @@ async def test_native_service_checks_batch_shape_before_normalizing(
     hass.services.async_call.assert_not_called()
 
 
+@pytest.mark.parametrize("invalid", [None, [["domain", "light"]], {1: "not a field"}])
+async def test_native_service_rejects_malformed_action_at_its_slot(
+    hass, exposed_entities, llm_context, invalid
+):
+    with pytest.raises(
+        HomeAssistantError, match="action must be an object with string keys"
+    ):
+        await NativeFunction().execute(
+            hass,
+            {"type": "native", "name": "execute_service"},
+            {"list": [_service_action(), invalid, _service_action()]},
+            llm_context,
+            exposed_entities,
+        )
+    hass.services.async_call.assert_awaited_once()
+
+
 @pytest.mark.parametrize("field", ["service_data", "data"])
 async def test_native_service_rejects_pair_sequences_at_their_action_slot(
     hass, exposed_entities, llm_context, field
