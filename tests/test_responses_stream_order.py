@@ -83,6 +83,68 @@ async def test_repeated_completion_reaches_existing_validation():
         _ = [value async for value in ordered_output_events(stream([done, done]))]
 
 
+@pytest.mark.parametrize("first_indexed", [True, False])
+async def test_mixed_indices_cannot_complete_the_same_item_twice(first_indexed):
+    item = SimpleNamespace(type="reasoning", id="same", summary=[])
+    indexed = event("response.output_item.done", item=item, output_index=0)
+    unindexed = event("response.output_item.done", item=item)
+    frames = [indexed, unindexed] if first_indexed else [unindexed, indexed]
+    with pytest.raises(ProviderStreamError, match="repeated completed output item"):
+        _ = [frame async for frame in ordered_output_events(stream(frames))]
+
+
+@pytest.mark.parametrize("opening_indexed", [True, False])
+async def test_item_opener_and_completion_can_mix_indexing(opening_indexed):
+    item = SimpleNamespace(type="reasoning", id="mixed", summary=[])
+    indexed = {"output_index": 0}
+    added = event("response.output_item.added", item=item, **(indexed if opening_indexed else {}))
+    done = event("response.output_item.done", item=item, **({} if opening_indexed else indexed))
+    terminal = event("response.completed", response=SimpleNamespace(output=[item]))
+    result = [frame async for frame in ordered_output_events(stream([added, done, terminal]))]
+    assert [frame.type for frame in result] == [added.type, done.type, terminal.type]
+
+
+@pytest.mark.parametrize("fields", [{}, {"output_index": 0}])
+async def test_terminal_function_item_cannot_contradict_completed_status(fields):
+    item = SimpleNamespace(
+        type="function_call", id="fn", call_id="call", name="test",
+        arguments="{}", status="completed",
+    )
+    done = event("response.output_item.done", item=item, **fields)
+    terminal_item = SimpleNamespace(**{**vars(item), "status": "incomplete"})
+    terminal = event("response.completed", response=SimpleNamespace(output=[terminal_item]))
+    with pytest.raises(ProviderStreamError, match="function call status"):
+        _ = [frame async for frame in ordered_output_events(stream([done, terminal]))]
+
+
+@pytest.mark.parametrize("prior", [None, "different"])
+async def test_terminal_reasoning_enriches_missing_data_and_rejects_conflicts(prior):
+    item = SimpleNamespace(type="reasoning", id="reason", summary=[], encrypted_content=prior)
+    done = event("response.output_item.done", item=item, output_index=0)
+    terminal_item = SimpleNamespace(
+        type="reasoning", id="reason", summary=[SimpleNamespace(type="summary_text", text="summary")],
+        encrypted_content="opaque",
+    )
+    terminal = event("response.completed", response=SimpleNamespace(output=[terminal_item]))
+    frames = ordered_output_events(stream([done, terminal]))
+    if prior is None:
+        _ = [frame async for frame in frames]
+        assert item.summary == terminal_item.summary
+        assert item.encrypted_content == terminal_item.encrypted_content
+    else:
+        with pytest.raises(ProviderStreamError, match="conflicting reasoning"):
+            _ = [frame async for frame in frames]
+
+
+async def test_unknown_indexed_extension_does_not_claim_an_output_slot():
+    extension = event("response.future_event", output_index=9, item_id="extension")
+    item = SimpleNamespace(type="reasoning", id="reason", summary=[])
+    done = event("response.output_item.done", item=item, output_index=0)
+    terminal = event("response.completed", response=SimpleNamespace(output=[item]))
+    frames = [frame async for frame in ordered_output_events(stream([extension, done, terminal]))]
+    assert frames[-2:] == [done, terminal]
+
+
 @pytest.mark.parametrize("phase", ["snapshot", "delta"])
 async def test_mixed_index_tool_arguments_are_only_merged_after_both_snapshots(phase):
     item = SimpleNamespace(

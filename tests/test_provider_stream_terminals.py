@@ -19,6 +19,9 @@ from custom_components.extended_openai_conversation_responses.context_usage_hard
 from custom_components.extended_openai_conversation_responses.exceptions import (
     TokenLengthExceededError,
 )
+from custom_components.extended_openai_conversation_responses.non_streaming import (
+    completed_chat_chunks,
+)
 from custom_components.extended_openai_conversation_responses.provider_errors import (
     ProviderStreamError,
 )
@@ -109,6 +112,31 @@ def _azure_annotation(
         ],
         usage=None,
     )
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("filtered", [False, True])
+async def test_azure_filter_decision_with_assistant_text(streaming, filtered):
+    chunk = _azure_annotation(
+        results={"hate": {"filtered": filtered}},
+        delta=SimpleNamespace(content="Candidate answer"),
+        finish_reason="stop",
+    )
+    if streaming:
+        frames = FakeStream([chunk])
+    else:
+        chunk.choices[0].message = chunk.choices[0].delta
+        frames = completed_chat_chunks(chunk)
+    emitted = []
+    if filtered:
+        with pytest.raises(HomeAssistantError, match="blocked by the provider content filter"):
+            async for delta in _entity()._transform_chat_stream(SimpleNamespace(), frames):
+                emitted.append(delta)
+        assert emitted == []
+    else:
+        async for delta in _entity()._transform_chat_stream(SimpleNamespace(), frames):
+            emitted.append(delta)
+        assert emitted[-1] == {"content": "Candidate answer"}
 
 
 async def test_azure_async_filter_annotations_can_interleave_and_follow_stop() -> None:

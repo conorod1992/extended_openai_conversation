@@ -564,6 +564,69 @@ async def test_responses_real_sdk_wire_executes_ha_service_once(
     assert tool_result["result"][0]["success"] is True
 
 
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+async def test_duplicate_nested_arguments_recover_without_dispatch(hass, monkeypatch, api_mode):
+    from custom_components.extended_openai_conversation_responses.const import (
+        CONF_FUNCTION_TOOL_ERROR_RECOVERY,
+    )
+
+    entry = _make_entry(
+        "Duplicate key wire",
+        include_ai_task=False,
+        conversation_options={
+            CONF_API_MODE: api_mode,
+            CONF_CHAT_MODEL: "gpt-5.6",
+            CONF_FUNCTION_TOOLS: deepcopy(DEFAULT_CONF_FUNCTION_TOOLS),
+            CONF_FUNCTION_TOOL_ERROR_RECOVERY: True,
+        },
+    )
+    await _setup_entry(hass, entry)
+    agent = conversation.async_get_agent(hass, entry.entry_id)
+    calls = await _prepare_service(hass)
+    arguments = (
+        '{"list":[{"domain":"light","service":"turn_on","service_data":'
+        f'{{"entity_id":["light.invalid"],"entity_id":["{_ENTITY_ID}"]}}}}]}}'
+    )
+    if api_mode == API_MODE_RESPONSES:
+        first = _responses_sse_tool_call(raw_arguments=arguments)
+        followup = _responses_sse_text("No action was taken.")
+        read_result = _tool_result_from_responses_request
+    else:
+        first = _chat_sse_tool_call(raw_arguments=arguments)
+        followup = _chat_sse_text("No action was taken.")
+        read_result = _tool_result_from_chat_request
+    wire = _install_wire(monkeypatch, agent, [first, followup])
+
+    assert _speech(await _say(hass, agent)) == "No action was taken."
+    assert calls == []
+    assert len(wire.requests) == 2
+    retry = wire.requests[1]["body"]
+    assert read_result(retry)["result"]["code"] == "invalid_json"
+    if api_mode == API_MODE_RESPONSES:
+        retained = next(item for item in retry["input"] if item["type"] == "function_call")
+    else:
+        retained = next(message["tool_calls"][0]["function"] for message in retry["messages"] if message.get("tool_calls"))
+    assert retained["arguments"] == arguments
+
+
+async def test_terminal_responses_call_status_conflict_prevents_service_dispatch(hass, monkeypatch):
+    agent = await _agent(hass, API_MODE_RESPONSES)
+    calls = await _prepare_service(hass)
+    events = [
+        json.loads(line.removeprefix("data: "))
+        for line in _responses_sse_tool_call().decode().splitlines()
+        if line
+    ]
+    events[-1]["response"]["output"][0]["status"] = "incomplete"
+    body = "".join(f"data: {json.dumps(event)}\n\n" for event in events).encode()
+    wire = _install_wire(monkeypatch, agent, [body])
+
+    result = await _say(hass, agent)
+    assert result.response.error_code is not None
+    assert calls == []
+    assert len(wire.requests) == 1
+
+
 async def test_debug_event_capture_failure_preserves_wire_effects_history_and_usage(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

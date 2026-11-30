@@ -10,6 +10,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from custom_components.extended_openai_conversation_responses.const import (
+    FUNCTION_GROUP_LOADER_TOOL_NAME,
+)
 from custom_components.extended_openai_conversation_responses.entity import (
     ExtendedOpenAIBaseLLMEntity,
     _convert_content_to_param,
@@ -32,6 +35,9 @@ from custom_components.extended_openai_conversation_responses.function_tool_reco
 )
 from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
     tool_result_data,
+)
+from custom_components.extended_openai_conversation_responses.request import (
+    CONTINUE_CONVERSATION_TOOL_NAME,
 )
 from custom_components.extended_openai_conversation_responses.tool_exchange import (
     async_execute_tool_exchange,
@@ -683,12 +689,13 @@ def _response_completed() -> SimpleNamespace:
     )
 
 
-async def test_responses_malformed_arguments_are_retained_only_when_enabled(hass) -> None:
+@pytest.mark.parametrize("raw", ["{", '{"value":1,"value":2}', '{"nested":[{"x":1,"x":2}]}'])
+async def test_responses_malformed_arguments_are_retained_only_when_enabled(hass, raw) -> None:
     item = SimpleNamespace(
         type="function_call",
         call_id="bad-response",
         name="action",
-        arguments="{",
+        arguments=raw,
     )
     stream = FakeStream(
         [
@@ -725,7 +732,8 @@ async def test_responses_malformed_arguments_are_retained_only_when_enabled(hass
             ]
 
 
-async def test_chat_completions_malformed_arguments_are_retained_when_enabled(hass) -> None:
+@pytest.mark.parametrize("raw", ["{", '{"value":1,"value":2}', '{"nested":[{"x":1,"x":2}]}'])
+async def test_chat_completions_malformed_arguments_are_retained_when_enabled(hass, raw) -> None:
     delta = SimpleNamespace(
         content=None,
         refusal=None,
@@ -733,7 +741,7 @@ async def test_chat_completions_malformed_arguments_are_retained_when_enabled(ha
             SimpleNamespace(
                 index=0,
                 id="bad-chat",
-                function=SimpleNamespace(name="action", arguments="{"),
+                function=SimpleNamespace(name="action", arguments=raw),
             )
         ],
     )
@@ -754,6 +762,33 @@ async def test_chat_completions_malformed_arguments_are_retained_when_enabled(ha
     tool_input = next(item["tool_calls"][0] for item in deltas if "tool_calls" in item)
     assert isinstance(tool_input.tool_args, MalformedToolArguments)
     assert state.pop_malformed(tool_input.id) is not None
+
+
+@pytest.mark.parametrize("name", [CONTINUE_CONVERSATION_TOOL_NAME, FUNCTION_GROUP_LOADER_TOOL_NAME])
+@pytest.mark.parametrize("api_mode", ["chat", "responses"])
+async def test_malformed_internal_call_is_never_admitted(hass, name, api_mode):
+    entity = ExtendedOpenAIBaseLLMEntity.__new__(ExtendedOpenAIBaseLLMEntity)
+    raw = '{"groups":["first"],"groups":["second"]}'
+    if api_mode == "chat":
+        call = SimpleNamespace(
+            index=0, id="bad-call", function=SimpleNamespace(name=name, arguments=raw)
+        )
+        choice = SimpleNamespace(
+            delta=SimpleNamespace(tool_calls=[call]), finish_reason="tool_calls"
+        )
+        frames = [SimpleNamespace(choices=[choice], usage=None)]
+        transform = entity._transform_chat_stream
+    else:
+        call = SimpleNamespace(
+            type="function_call", call_id="bad-call", name=name, arguments=raw
+        )
+        frames = [_response_event("response.output_item.done", item=call), _response_completed()]
+        transform = entity._transform_responses_stream
+    emitted = []
+    with bind_tool_recovery_state(ToolRecoveryState(True)), pytest.raises(ParseArgumentsFailed):
+        async for delta in transform(_chat_log(hass), FakeStream(frames)):
+            emitted.append(delta)
+    assert all("tool_calls" not in delta for delta in emitted)
 
 
 @pytest.mark.parametrize("arguments", ["", "  \n\t"])

@@ -109,6 +109,7 @@ async def completed_chat_chunks(
                 index=index,
                 id=getattr(provider_record(tool, "Chat tool call"), "id", None),
                 function=getattr(tool, "function", None),
+                type=getattr(tool, "type", None),
             )
             for index, tool in enumerate(raw_calls)
         ]
@@ -126,6 +127,7 @@ async def completed_chat_chunks(
                     index=getattr(choice, "index", None),
                     delta=delta,
                     finish_reason=getattr(choice, "finish_reason", None),
+                    model_extra=getattr(choice, "model_extra", None),
                 )
             ],
             usage=None,

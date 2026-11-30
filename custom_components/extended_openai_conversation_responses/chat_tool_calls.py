@@ -62,6 +62,8 @@ class ChatToolCallResolver:
                 function is not None and not hasattr(function, "__dict__")
             ):
                 raise malformed_provider_output("invalid Chat tool call object")
+            if getattr(call, "type", None) not in (None, "function"):
+                raise malformed_provider_output("unsupported Chat tool call type")
             index = getattr(call, "index", None)
             call_id = getattr(call, "id", None)
             name = getattr(function, "name", None)

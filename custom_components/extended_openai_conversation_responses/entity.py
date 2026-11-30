@@ -2544,14 +2544,38 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             else "multiple or inconsistent completion choices"
                         )
                     finish_reason = getattr(choice, "finish_reason", None)
-                    if finish_reason is not None and not isinstance(finish_reason, str):
-                        raise malformed_provider_output("invalid Chat finish reason")
                     if finish_reason is not None:
-                        budget.charge_work(len(finish_reason))
+                        budget.charge_work(
+                            len(provider_text(finish_reason, "Chat finish reason"))
+                        )
+                    extras = getattr(choice, "model_extra", None)
+                    if extras is not None and not isinstance(extras, Mapping):
+                        raise malformed_provider_output("invalid Chat choice metadata")
+                    native_reason = (extras or {}).get("native_finish_reason")
+                    if native_reason is not None:
+                        budget.charge_work(
+                            len(
+                                provider_text(
+                                    native_reason,
+                                    "event after terminal response: native Chat finish reason"
+                                    if terminal_finish_seen
+                                    else "native Chat finish reason",
+                                )
+                            )
+                        )
+                    annotation = (extras or {}).get("content_filter_results")
+                    if annotation is not None:
+                        budget.inspect(annotation)
+                        if signal := _azure_filter_signal(annotation):
+                            raise HomeAssistantError(
+                                "OpenAI response was blocked by the provider content filter"
+                                if signal == "blocked"
+                                else "Provider content filtering failed; response cannot be trusted"
+                            )
                     delta = getattr(choice, "delta", None)
                     if delta is not None:
                         provider_record(delta, "Chat delta")
-            except ProviderStreamError:
+            except HomeAssistantError, ProviderStreamError:
                 await async_recover_trailing_usage(result, request_usage)
                 raise
             # Signal new assistant message on first chunk
@@ -2567,25 +2591,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
 
             # Azure asynchronous content filtering sends annotation-only
             # choices (without delta), including after the terminal response.
-            # Their filtering signals must be processed, not merely discarded.
             if _is_azure_chat_filter_annotation_choice(choice):
-                annotation = choice.model_extra.get("content_filter_results")
-                try:
-                    if annotation is not None:
-                        budget.inspect(annotation)
-                    signal = _azure_filter_signal(annotation)
-                except ProviderStreamError:
-                    await async_recover_trailing_usage(result, request_usage)
-                    raise
-                if signal:
-                    await async_recover_trailing_usage(result, request_usage)
-                    if signal == "blocked":
-                        raise HomeAssistantError(
-                            "OpenAI response was blocked by the provider content filter"
-                        )
-                    raise HomeAssistantError(
-                        "Provider content filtering failed; response cannot be trusted"
-                    )
                 continue
 
             if terminal_finish_seen:
@@ -2626,8 +2632,13 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     else ""
                 )
                 refusal_value = getattr(delta, "refusal", None)
-                if isinstance(refusal_value, str):
-                    provider_text(refusal_value, "Chat refusal")
+                if refusal_value:
+                    if not isinstance(refusal_value, str):
+                        _LOGGER.warning(
+                            "Received non-string refusal from API; type=%s",
+                            type(refusal_value).__name__,
+                        )
+                    refusal_value = provider_text(str(refusal_value), "Chat refusal")
             except ProviderStreamError:
                 await async_recover_trailing_usage(result, request_usage)
                 raise
@@ -2643,14 +2654,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
 
             if refusal_value:
                 refusal_seen = True
-                if not isinstance(refusal_value, str):
-                    _LOGGER.warning(
-                        "Received non-string refusal from API; type=%s",
-                        type(refusal_value).__name__,
-                    )
-                    refusal_value = str(refusal_value)
-                if refusal_value:
-                    yield {"content": refusal_value}
+                yield {"content": refusal_value}
 
             # The deprecated delta.function_call format has no externally
             # supplied call ID and cannot use the current result/history/replay
@@ -2695,10 +2699,20 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     raw_args = "".join(fragments.arguments)
                     try:
                         args = (
-                            {} if not raw_args.strip() else strict_json_loads(raw_args)
+                            {}
+                            if not raw_args.strip()
+                            else strict_json_loads(raw_args, reject_duplicate_keys=True)
                         )
                     except (ValueError, RecursionError) as err:
-                        if recovery_state is None or not recovery_state.enabled:
+                        if (
+                            name
+                            in {
+                                CONTINUE_CONVERSATION_TOOL_NAME,
+                                FUNCTION_GROUP_LOADER_TOOL_NAME,
+                            }
+                            or recovery_state is None
+                            or not recovery_state.enabled
+                        ):
                             await async_recover_trailing_usage(result, request_usage)
                             raise ParseArgumentsFailed(raw_args) from err
                         args = recovery_state.remember_malformed(call_id, raw_args)
@@ -2728,11 +2742,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 "length",
                 "content_filter",
             }:
-                original_extra = getattr(choice, "model_extra", None)
-                if isinstance(original_extra, Mapping):
-                    original_native = original_extra.get("native_finish_reason")
-                    if isinstance(original_native, str):
-                        terminal_native_finish_reason = original_native
+                terminal_native_finish_reason = native_reason
             if finish_reason in {"stop", "tool_calls", "function_call"}:
                 terminal_finish_seen = True
                 terminal_finish_reason = finish_reason
@@ -2927,10 +2937,20 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             arguments = (
                                 {}
                                 if isinstance(raw_args, str) and not raw_args.strip()
-                                else strict_json_loads(raw_args)
+                                else strict_json_loads(
+                                    raw_args, reject_duplicate_keys=True
+                                )
                             )
                         except (ValueError, RecursionError) as err:
-                            if recovery_state is None or not recovery_state.enabled:
+                            if (
+                                item.name
+                                in {
+                                    CONTINUE_CONVERSATION_TOOL_NAME,
+                                    FUNCTION_GROUP_LOADER_TOOL_NAME,
+                                }
+                                or recovery_state is None
+                                or not recovery_state.enabled
+                            ):
                                 await async_recover_trailing_usage(
                                     result, request_usage
                                 )

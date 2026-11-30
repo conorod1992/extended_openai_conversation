@@ -120,6 +120,11 @@ def validate_response_item(item: Any, *, done: bool) -> None:
             provider_text(value, f"output item {field}")
     if kind == "function_call" and done:
         provider_string(getattr(item, "arguments", None), "tool arguments")
+    if kind == "reasoning":
+        if (summary := getattr(item, "summary", None)) is not None:
+            provider_array(summary, "reasoning summary")
+        if (encrypted := getattr(item, "encrypted_content", None)) is not None:
+            provider_text(encrypted, "encrypted reasoning")
     if kind == "message":
         parts = getattr(item, "content", ())
         if parts is None and not done:
