@@ -454,25 +454,23 @@ async def test_group_loading_obeys_effective_provider_budget(
         _chat_sse_tool_call if mode == "chat_completions" else _responses_sse_tool_call
     )
     text = _chat_sse_text if mode == "chat_completions" else _responses_sse_text
-    wire = _install_wire(
-        monkeypatch,
-        agent,
-        [
-            tool_call(
-                "first-call", FUNCTION_GROUP_LOADER_TOOL_NAME, {"groups": ["first"]}
-            ),
+    replies = [
+        tool_call("first-call", FUNCTION_GROUP_LOADER_TOOL_NAME, {"groups": ["first"]})
+    ]
+    if not limited:
+        replies.append(
             tool_call(
                 "second-call", FUNCTION_GROUP_LOADER_TOOL_NAME, {"groups": ["second"]}
-            ),
-            text("Finished"),
-        ],
-    )
+            )
+        )
+    wire = _install_wire(monkeypatch, agent, [*replies, text("Finished")])
     assert _speech(await _say(hass, agent)) == "Finished"
-    first, second, final = [request["body"] for request in wire.requests]
+    first, second, *final = [request["body"] for request in wire.requests]
     assert len(first["tools"]) == 2  # Lifecycle and group loader.
-    assert len(second["tools"]) == 82
-    assert len(final["tools"]) == (82 if limited else 161)
-    assert ("128-tool limit" in json.dumps(final)) is limited
+    assert len(second["tools"]) == (81 if limited else 82)
+    names = {tool.get("function", tool)["name"] for tool in second["tools"]}
+    assert (FUNCTION_GROUP_LOADER_TOOL_NAME in names) is not limited
+    assert [len(body["tools"]) for body in final] == ([] if limited else [161])
 
 
 async def test_loaded_groups_are_reset_when_knowledge_tools_fill_the_budget(
@@ -505,9 +503,6 @@ async def test_loaded_groups_are_reset_when_knowledge_tools_fill_the_budget(
                 "first-call", FUNCTION_GROUP_LOADER_TOOL_NAME, {"groups": ["large"]}
             ),
             _chat_sse_text("Finished"),
-            _chat_sse_tool_call(
-                "second-call", FUNCTION_GROUP_LOADER_TOOL_NAME, {"groups": ["large"]}
-            ),
             _chat_sse_text("Still available"),
         ],
     )
@@ -526,16 +521,14 @@ async def test_loaded_groups_are_reset_when_knowledge_tools_fill_the_budget(
     )
     assert _speech(reply) == "Still available"
     assert reply.conversation_id == first.conversation_id
-    follow_up, final = [request["body"] for request in wire.requests[2:]]
+    [follow_up] = [request["body"] for request in wire.requests[2:]]
     names = {tool["function"]["name"] for tool in follow_up["tools"]}
     assert names == {
-        FUNCTION_GROUP_LOADER_TOOL_NAME,
         "knowledge_search",
         "knowledge_list",
         "knowledge_get",
         "start_fresh_conversation",
     }
-    assert "128-tool limit" in json.dumps(final)
 
 
 async def test_fifth_group_fills_capacity_and_next_turn_reuses_it(hass, monkeypatch):

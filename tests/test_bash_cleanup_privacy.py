@@ -74,9 +74,12 @@ async def test_cancelled_cleanup_observation_never_logs_private_failure(
             assert not owner.done()
         assert completed == []
         release.set()
-        with pytest.raises(HomeAssistantError) as caught:
+        with pytest.raises(asyncio.CancelledError) as caught:
             await owner
-        assert caught.value is failure
+        assert str(caught.value) == (
+            "original caller cancellation" if boundary == "cancel"
+            else "cancel during private cleanup 0"
+        )
         await asyncio.sleep(0)  # Deliver any runtime shield logging callback.
         assert completed == [True]
         assert len(cleanup_tasks) == 1

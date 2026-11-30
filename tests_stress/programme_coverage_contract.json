@@ -240,5 +240,5 @@
     "quiet_service_acknowledgement_recoveries": 2,
     "provider_endpoint_wire_cases": 4
   },
-  "pytest_union_sha256": "cf3b6765f7485590e1efd0ea16f83a832608712bff936f47b0869ae307d91928"
+  "pytest_union_sha256": "1e254fce609d375897051efdd250ee43106a804606da884225f010a5989ee38d"
 }

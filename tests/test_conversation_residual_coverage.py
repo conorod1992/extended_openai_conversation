@@ -379,7 +379,8 @@ def test_function_group_loader_requires_session_and_routes_active_request(
     finally:
         conversation_module._ACTIVE_TURN.reset(token)
     loader.assert_called_once_with(
-        session, ["group-1"], groups, configured, admission=admission, integration_tools=None,
+        session, ["group-1"], groups, configured,
+        admission=admission, catalogue_only=False, integration_tools=None,
     )
 
 

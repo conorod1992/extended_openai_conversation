@@ -28,6 +28,7 @@ from .function_execution import (
     validate_function_arguments,
 )
 from .function_tool_policy import is_integration_owned_read_only_tool
+from .function_tool_recovery import MalformedToolArguments
 from .ha_tool_result_compat import is_tool_result_content
 from .schema_errors import SCHEMA_ERRORS
 
@@ -233,6 +234,12 @@ def effect_signature(kind: str, prepared: Any) -> str:
             }
         if isinstance(value, _ResponseIdentity):
             return {"response_path": value.path}
+        if isinstance(value, MalformedToolArguments):
+            return {
+                "malformed_arguments": hashlib.sha256(
+                    value.raw.encode("utf-8", "surrogatepass")
+                ).hexdigest()
+            }
         # HA/template preparation can produce mappings with non-string keys.
         # Preserve their types rather than failing sort_keys or conflating 1 and
         # "1". All mappings get a tagged representation, avoiding marker clashes.
@@ -460,7 +467,7 @@ def _signature(
     prepared: bool = False,
 ) -> str:
     arguments = tool_input.tool_args
-    if spec is not None:
+    if spec is not None and not isinstance(arguments, MalformedToolArguments):
         # Invalid/externally owned arguments retain exact replay checks.
         with suppress(
             HomeAssistantError, TypeError, ValueError, RecursionError, *SCHEMA_ERRORS
@@ -621,6 +628,8 @@ def _patterned_replay_signature(
     Unlike the old synchronous caller, unavailable regex proof is not silently
     treated as evidence that a retry is different.
     """
+    if isinstance(tool_input.tool_args, MalformedToolArguments):
+        return _signature(tool_input)
     try:
         arguments = validate_function_arguments(spec, tool_input.tool_args)
     except FunctionValidationInfrastructureError:

@@ -547,6 +547,8 @@ def _validate_numeric_bound_order(
     )
     if lower == -math.inf or upper == math.inf:
         return
+    if lower > upper:
+        raise _schema_error(f"numeric lower bound at `{path}` exceeds upper bound")
     if integer_only:
         lower = math.floor(lower) + 1 if lower_exclusive else math.ceil(lower)
         upper = math.floor(upper) if upper_inclusive else math.ceil(upper) - 1

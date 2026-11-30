@@ -713,12 +713,14 @@ class ScrapeFunction(Function):
     ) -> Any:
         """Execute web scraping."""
         sensors = function_config["sensor"]
-        names = [
-            name.async_render(arguments, parse_result=False)
-            if (name := sensor.get(CONF_NAME))
-            else ""
-            for sensor in sensors
-        ]
+        names = []
+        for sensor in sensors:
+            name = sensor.get(CONF_NAME)
+            if isinstance(name, str):
+                name = Template(name, hass)
+            names.append(
+                name.async_render(arguments, parse_result=False) if name else ""
+            )
         try:
             _check_scrape_names(names)
         except vol.Invalid as err:

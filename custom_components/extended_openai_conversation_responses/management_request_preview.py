@@ -339,7 +339,7 @@ async def async_preview_effective_request(
         ]
         if len(admitted_grouped_tools) < len(grouped.tools):
             notes.append(
-                "The provider tool limit leaves no Function Groups available to load."
+                "The provider tool limit leaves no slot for a loadable Function Group."
             )
         custom_tools = [
             tool
