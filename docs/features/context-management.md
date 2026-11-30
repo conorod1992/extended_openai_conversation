@@ -16,7 +16,7 @@ This is the default for new agents.
 
 The integration removes the oldest complete user turns while preserving recent conversation context. Tool calls are kept together with their corresponding results so truncation does not leave malformed or misleading function history.
 
-Retained tool results remain reference data when their tools are unavailable in later provider rounds. They can supply facts but cannot authorize new actions.
+When a Knowledge, memory or archive retrieval tool becomes unavailable, the prompt still identifies its retained results as reference data. Those results can supply facts but cannot authorize new actions.
 
 Selection measures the prepared provider input, including attachment budgets. Encrypted reasoning from earlier turns stays available for replay. When a supported OpenAI model uses only the current turn's reasoning, those earlier encrypted bytes do not count toward the estimate. Selection finds the largest complete recent suffix that fits. If the current turn alone exceeds the threshold, older turns are removed and the current turn is preserved. Measurement, retention selection, summary planning and history fingerprints run in workers, with the resulting history published on Home Assistant's event loop.
 

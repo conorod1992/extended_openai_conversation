@@ -278,32 +278,44 @@ async def test_skill_prompt_tracks_on_demand_group_activation(hass, monkeypatch)
 
 
 @pytest.mark.parametrize("mode", ["chat_completions", "responses"])
-async def test_exhausted_call_budget_removes_tool_instructions_after_effect(hass, monkeypatch, mode):
+async def test_exhausted_call_budget_removes_tool_instructions_after_effect(
+    hass, monkeypatch, mode
+):
     entry = _make_entry(
         include_ai_task=False,
         conversation_options={
             "chat_model": "gpt-4o",
             "api_mode": mode,
             "knowledge_enabled": True,
-            CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION: 1,
+            CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION: 2,
         },
     )
     await _setup_entry(hass, entry)
     agent = conversation.async_get_agent(hass, entry.entry_id)
-    await agent._knowledge.async_create("Manual", "Test source", "Known facts.")
+    marker = "The observatory calibration code is NOVEMBER-731."
+    await agent._knowledge.async_create("Manual", "Test source", marker)
     calls = await _prepare_service(hass)
     if mode == "responses":
-        first, final, key = _responses_sse_tool_call(), _responses_sse_text("Done"), "input"
+        make_call, final, key = (
+            _responses_sse_tool_call,
+            _responses_sse_text("Done"),
+            "input",
+        )
     else:
-        first, final, key = _chat_sse_tool_call(), _chat_sse_text("Done"), "messages"
-    wire = _install_wire(monkeypatch, agent, [first, final])
+        make_call, final, key = _chat_sse_tool_call, _chat_sse_text("Done"), "messages"
+    retrieval = make_call(
+        "search", "knowledge_search", {"query": "observatory calibration"}
+    )
+    wire = _install_wire(monkeypatch, agent, [retrieval, make_call(), final])
     assert _speech(await _say(hass, agent)) == "Done"
     assert len(calls) == 1
 
-    before, after = (request["body"] for request in wire.requests)
+    before, after_retrieval, after = (request["body"] for request in wire.requests)
     assert "Use knowledge_search" in before[key][0]["content"]
+    assert "Use knowledge_search" in after_retrieval[key][0]["content"]
     assert "Use knowledge_search" not in after[key][0]["content"]
     assert "tools" not in after
+    assert marker in json.dumps(after[key][1:])
     assert after[key][0]["content"].count(RETRIEVED_DATA_SAFETY) == 1
 
 

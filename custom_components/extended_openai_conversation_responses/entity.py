@@ -120,6 +120,7 @@ from .function_execution import (
     split_legacy_execution_delay,
 )
 from .function_groups import FunctionToolAdmission, is_function_group_loader
+from .function_tool_policy import RETRIEVAL_FUNCTION_TOOL_NAMES
 from .function_tool_recovery import (
     MalformedToolArguments,
     ToolRecoveryState,
@@ -1527,7 +1528,13 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     prompt_for_admitted_tools is not None
                     and RETRIEVED_DATA_SAFETY not in round_prompt
                     and any(
-                        is_tool_result_content(content)
+                        (
+                            is_tool_result_content(content)
+                            and isinstance(
+                                name := getattr(content, "tool_name", None), str
+                            )
+                            and name in RETRIEVAL_FUNCTION_TOOL_NAMES
+                        )
                         or (
                             api_mode == API_MODE_RESPONSES
                             and isinstance(content, conversation.AssistantContent)

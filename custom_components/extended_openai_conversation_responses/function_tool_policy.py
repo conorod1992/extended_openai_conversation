@@ -64,6 +64,13 @@ _RUNTIME_FUNCTION_TOOLS: dict[str, dict[str | None, _RuntimeFunctionTool]] = {
 
 RUNTIME_FUNCTION_TOOL_TYPES = frozenset(_RUNTIME_FUNCTION_TOOLS)
 
+RETRIEVAL_FUNCTION_TOOL_NAMES = frozenset(
+    tool.name
+    for function_type in ("archive", "knowledge", "memory")
+    for tool in _RUNTIME_FUNCTION_TOOLS[function_type].values()
+    if tool.read_only
+)
+
 # Reserve generated names even while their capabilities are disabled.
 RESERVED_FUNCTION_TOOL_NAMES = frozenset(
     {
