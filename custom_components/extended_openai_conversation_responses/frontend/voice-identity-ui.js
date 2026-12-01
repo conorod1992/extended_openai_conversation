@@ -1,15 +1,10 @@
 import {initializeVoiceUserPicker, unavailableVoiceUser, voiceUserCatalogue, voiceUserPickerValue} from "./voice-user-picker.js";
 import {voiceMappingDraft, newVoiceMappingRow, updateVoiceMappingRows, voiceMappingDraftError, voiceMappingDraftDirty, voiceMappingRowIsCurrent, rememberVoiceDeviceAliases, voiceMappingDeviceKey} from "./voice-mapping-draft.js";
 import {captureConfigurationOwner, configurationSubmissionIsCurrent} from "./configuration-acknowledgement.js";
+import {voiceIdentitySummary} from "./voice-identity-policy.js";
+export {voiceIdentitySummary};
 const SHARED_SCOPE = "shared:household";
 const UNRETAINED_SCOPE = "unretained";
-
-const POLICY_LABELS = Object.freeze({
-  unretained: "Don’t use saved personal data",
-  shared: "Use shared household data",
-  default_user: "Use the default user",
-  device_mapping: "Use a device assignment",
-});
 
 const OWNER_TYPES = Object.freeze({
   unretained: "Don’t use saved personal data",
@@ -43,30 +38,12 @@ export function satelliteForDeviceId(entries,deviceId) {
   return String(entry?.entity_id || "");
 }
 
-function policyLabel(value,fallback=false) {
-  if (fallback && value === "device_mapping") return "Legacy fallback · no retained data";
-  return POLICY_LABELS[value] || String(value || "").replaceAll("_"," ");
-}
-
-function policySelect(panel,key,label,value,help,fallback=false) {
-  const options = panel?._result?.options?.[key] || [];
-  const values = options.map((item) => typeof item === "string" ? item : item.value)
-    .filter((item) => !fallback || item !== "device_mapping");
-  if (value && !values.includes(value)) values.push(value);
-  return `<div class="setting" data-field="${key}" data-setting><label for="config-${key}">${e(panel,label)}</label><select id="config-${key}" data-config="${key}">${values.map((item) => `<option value="${e(panel,item)}" ${item === value ? "selected" : ""} ${fallback && item === "device_mapping" ? "disabled" : ""}>${e(panel,policyLabel(item,fallback))}</option>`).join("")}</select><small>${e(panel,help)}</small><span class="field-error" data-error="${key}"></span></div>`;
-}
-
 function normalizedOwner(owner) {
   const value = String(owner || "");
-  if (owner === "") return {type:"unmapped",stored:""};
-  if (value === "shared" || value === SHARED_SCOPE) return {type:"shared",stored:SHARED_SCOPE};
+  if (owner === "" || owner === "user:") return {type:"unmapped",stored:owner};
+  if (value === "shared" || value === SHARED_SCOPE) return {type:"shared",stored:value};
   if (!value || value === UNRETAINED_SCOPE) return {type:"unretained",stored:UNRETAINED_SCOPE};
   return {type:"user",id:rawUserId(value),stored:value};
-}
-
-function mappingEntries(config) {
-  const value = config?.voice_device_mappings;
-  return value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : [];
 }
 
 function nativeUserPicker(panel,id,value,cssClass="") {
@@ -77,7 +54,7 @@ function mappingRow(panel, {id, deviceId="", owner=UNRETAINED_SCOPE, satellite="
   const normalized = normalizedOwner(owner);
   const fallbackOption = normalized.type === "unmapped" ? '<option value="unmapped" selected disabled>Uses the unassigned-device fallback</option>' : "";
   return `<article class="voice-mapping-row" data-voice-mapping-row data-voice-row-id="${e(panel,id)}" data-voice-lookup="${e(panel,lookup)}">
-    <div><label>Assist satellite</label><ha-entity-picker class="voice-native-picker voice-satellite-picker" data-initial-device-id="${e(panel,deviceId)}" data-initial-entity="${e(panel,satellite)}"></ha-entity-picker><input type="hidden" class="voice-device-id" value="${e(panel,deviceId)}"><small class="voice-picker-warning voice-satellite-warning" hidden></small></div>
+    <div><label>Assist satellite</label><ha-entity-picker class="voice-native-picker voice-satellite-picker" data-initial-device-id="${e(panel,deviceId)}" data-initial-entity="${e(panel,satellite)}"></ha-entity-picker><input type="hidden" class="voice-device-id" value="${e(panel,deviceId)}"><small class="voice-picker-warning voice-satellite-warning" hidden></small><small class="voice-picker-warning voice-assignment-warning" hidden></small></div>
     <div><label>Use retained data for<select class="voice-owner-type">${fallbackOption}<option value="unretained" ${normalized.type === "unretained" ? "selected" : ""}>${OWNER_TYPES.unretained}</option><option value="shared" ${normalized.type === "shared" ? "selected" : ""}>${OWNER_TYPES.shared}</option><option value="user" ${normalized.type === "user" ? "selected" : ""}>${OWNER_TYPES.user}</option></select></label><div class="voice-owner-user" ${normalized.type === "user" ? "" : "hidden"}>${nativeUserPicker(panel,"",normalized.id,"voice-owner-user-picker")}</div><input type="hidden" class="voice-mapping-owner" value="${e(panel,normalized.stored)}"><small class="voice-picker-warning voice-owner-warning" hidden></small></div>
     <div><button type="button" class="secondary keep-voice-mapping" hidden>Keep this assignment</button><button type="button" class="danger remove-voice-mapping">Remove</button></div>
   </article>`;
@@ -86,38 +63,7 @@ function mappingRow(panel, {id, deviceId="", owner=UNRETAINED_SCOPE, satellite="
 // Loaded only after the policy core has painted and device assignment is active.
 export function renderVoiceMappings(panel) {
   const entries = voiceMappingDraft(panel).rows;
-  return `<section id="voice-mappings" class="supporting-panel voice-mappings-card" data-voice-mappings-card data-setting><div class="section-heading"><div><h2>Voice device assignments</h2><p>Assign an Assist satellite to one Home Assistant user, the shared household, or no saved personal data.</p></div><button type="button" class="secondary" id="add-voice-mapping">+ Add assignment</button></div><div id="voice-mapping-list" class="voice-mapping-list">${entries.length ? entries.map(row => mappingRow(panel,row)).join("") : '<div class="voice-mapping-empty">No device assignments saved. If device mapping is selected above, the setting for unassigned voice devices will be used.</div>'}</div><span class="field-error" data-error="voice_device_mappings"></span></section>`;
-}
-
-export function voiceIdentitySummary(config={},users=[],isUnavailable=()=>false) {
-  const userName = (value) => users.find((user) => user.id === rawUserId(value))?.name || "the selected Home Assistant user";
-  const target = (policy) => {
-    if (policy === "shared") return "shared household data";
-    if (policy === "default_user") {
-      if (isUnavailable(rawUserId(config.voice_default_user_id))) return "no saved personal data because the default user is unavailable";
-      return config.voice_default_user_id ? `the default user (${userName(config.voice_default_user_id)})` : "the default user, but none is selected — so no personal data is used or saved";
-    }
-    if (policy === "device_mapping") return "a device assignment";
-    return "no saved personal data";
-  };
-  const main = String(config.voice_scope_policy || "unretained");
-  if (main !== "device_mapping") return `Unidentified voice requests use ${target(main)}.`;
-  const entries = mappingEntries(config);
-  const count = entries.filter(([,value]) => value && !isUnavailable(normalizedOwner(value).id)).length;
-  const fallback = String(config.voice_unmapped_policy || "unretained");
-  return `Unidentified voice requests use ${count} device assignment${count === 1 ? "" : "s"}. Devices without an assignment use ${target(fallback === "device_mapping" ? "unretained" : fallback)}.`;
-}
-
-export function renderVoiceIdentity(panel) {
-  const config = panel?._draft || panel?._result?.config || {};
-  const entries = voiceMappingDraft(panel).rows;
-  const selectedUser = String(config.voice_default_user_id || "");
-  return `<div class="config-section-heading"><p class="eyebrow">Voice & identity</p><p>Choose whose memories and conversation history may be used when Home Assistant does not identify the speaker.</p></div>
-    <div class="voice-identity-flow"><div class="voice-flow-step"><strong>1 · Signed-in identity wins</strong><small>If Home Assistant supplies an authenticated user, that user's personal scope is used regardless of the settings below.</small></div><div class="voice-flow-step"><strong>2 · Otherwise use the voice policy</strong><small>Unidentified requests can use no saved personal data, shared household data, a default user, or a device assignment.</small></div><div class="voice-flow-step"><strong>3 · No identity guessing</strong><small>Device assignments use Home Assistant's source device ID only; room, presence, Bluetooth, and camera data are not used to guess a speaker.</small></div></div>
-    <div class="notice"><strong>Behaviour with these settings</strong><p id="voice-current-summary">${e(panel,voiceIdentitySummary(config,voiceUsers(panel)))}</p></div>
-    <div class="voice-policy-grid"><section class="supporting-panel voice-policy-card"><h2>Unidentified voice requests</h2><p>Applies only when Home Assistant has not already attached a user to the request.</p>${policySelect(panel,"voice_scope_policy","Use saved data from",String(config.voice_scope_policy || "unretained"),"Choose the data owner for unidentified voice requests.")}</section><section class="supporting-panel voice-policy-card" data-voice-fallback-card><h2>When a voice device is not assigned</h2><p>Used only when device assignment is selected and the source device has no saved assignment.</p>${policySelect(panel,"voice_unmapped_policy","If the device is not assigned",String(config.voice_unmapped_policy || "unretained"),"Choose the safe fallback for an unidentified device.",true)}</section></div>
-    <section class="supporting-panel voice-default-card" data-voice-default-card><h2>Default voice user</h2><p>Used only when an unidentified-voice policy explicitly chooses the default user.</p><div class="setting" data-field="voice_default_user_id" data-setting><label>Home Assistant user</label>${nativeUserPicker(panel,"config-voice_default_user_picker",selectedUser)}<input type="hidden" id="config-voice_default_user_id" data-config="voice_default_user_id" value="${e(panel,selectedUser)}"><small>Choose from Home Assistant's user list. The user ID is stored internally.</small><span class="field-error" data-error="voice_default_user_id"></span></div></section>
-    <section id="voice-mappings" class="supporting-panel voice-mappings-card" data-voice-mappings-card data-setting><div class="section-heading"><div><h2>Voice device assignments</h2><p>Assign an Assist satellite to one Home Assistant user, the shared household, or no saved personal data.</p></div><button type="button" class="secondary" id="add-voice-mapping">+ Add assignment</button></div><div id="voice-mapping-list" class="voice-mapping-list">${entries.length ? entries.map(row => mappingRow(panel,row)).join("") : '<div class="voice-mapping-empty">No device assignments saved. If device mapping is selected above, the setting for unassigned voice devices will be used.</div>'}</div><span class="field-error" data-error="voice_device_mappings"></span></section>`;
+  return `<section id="voice-mappings" class="supporting-panel voice-mappings-card" data-voice-mappings-card data-setting><div class="section-heading"><div><h2>Voice device assignments</h2><p>Select an Assist satellite to assign its device to a Home Assistant user, the shared household, or no retained data.</p></div><button type="button" class="secondary" id="add-voice-mapping">+ Add assignment</button></div><div id="voice-mapping-list" class="voice-mapping-list">${entries.length ? entries.map(row => mappingRow(panel,row)).join("") : '<div class="voice-mapping-empty">No device assignments saved. Unidentified requests use the unassigned-device fallback.</div>'}</div><span class="field-error" data-error="voice_device_mappings"></span></section>`;
 }
 
 function setWarning(element,message="") {
@@ -203,7 +149,7 @@ function configureEntityPicker(panel,picker,value="") {
 function readRows(root) {
   return [...root.querySelectorAll("[data-voice-mapping-row]")].map(row => ({
     id:row.dataset.voiceRowId,
-    deviceId:row.querySelector(".voice-device-id")?.value.trim() || "",
+    deviceId:row.querySelector(".voice-device-id")?.value || "",
     owner:row.querySelector(".voice-mapping-owner")?.value ?? UNRETAINED_SCOPE,
     satellite:row.querySelector(".voice-satellite-picker")?.value || "",
     lookup:row.dataset.voiceLookup || "",
@@ -239,9 +185,11 @@ function updateDependencies(panel) {
   if (summary) summary.textContent = voiceIdentitySummary(config,voiceUsers(panel),id => unavailableVoiceUser(panel,id));
   for (const row of root.querySelectorAll("[data-voice-mapping-row]")) {
     const owner = normalizedOwner(row.querySelector(".voice-mapping-owner")?.value);
-    if (unavailableVoiceUser(panel,owner.id)) {
-      setWarning(row.querySelector(".voice-owner-warning"),"This user is unavailable. The device uses the unassigned-device fallback.");
-    }
+    const warning = owner.type === "unmapped" ? "This saved owner is invalid. If this assignment applies, requests use the unassigned-device fallback."
+      : unavailableVoiceUser(panel,owner.id) ? "This Home Assistant user is unavailable. If this assignment applies, requests use the unassigned-device fallback."
+      : row.querySelector(".voice-owner-type")?.value === "user" && !owner.id
+        ? "Choose a Home Assistant user. Until then, this assignment uses no retained data." : "";
+    setWarning(row.querySelector(".voice-owner-warning"), warning);
   }
 }
 
@@ -274,13 +222,21 @@ function updateMappingConflicts(panel) {
     if (!groups.has(item.key)) groups.set(item.key, []);
     groups.get(item.key).push(item);
   }
-  const savedIds = new Set(state.baseline.map(saved => saved.deviceId));
   for (const item of rows) {
     const {row, id, key} = item;
     const group = groups.get(key);
     const conflict = key && group.length > 1;
+    const legacy = Boolean(id && key !== id);
     const keep = row.querySelector(".keep-voice-mapping");
-    if (keep) keep.hidden = !(conflict || (key !== id && savedIds.has(key)));
+    if (keep) {
+      keep.hidden = !(conflict || legacy);
+      keep.textContent = conflict ? "Keep this assignment" : "Convert to device assignment";
+    }
+    setWarning(row.querySelector(".voice-assignment-warning"), legacy
+      ? group.some(item => item.id === key)
+        ? "Legacy Assist satellite assignment. The saved device assignment takes precedence."
+        : "Legacy Assist satellite assignment. It applies only when the device has no assignment."
+      : "");
     const remove = row.querySelector(".remove-voice-mapping");
     if (remove) remove.textContent = conflict && removesLegacyAssignments(item, group, state.baseline) ? "Remove all assignments for this satellite" : "Remove";
   }
@@ -336,7 +292,7 @@ async function bindSatellitePicker(panel,row) {
   if (!picker || !hidden) return;
   configureEntityPicker(panel,picker,picker.dataset.initialEntity || "");
   const rowCurrent = () => row.isConnected && voiceMappingRowIsCurrent(panel,row.dataset.voiceRowId);
-  const storedDeviceId = hidden.value.trim();
+  const storedDeviceId = hidden.value;
   picker.addEventListener("value-changed",async (event) => {
     if (!rowCurrent()) return;
     const scope = registryReadScope(panel), selection = {};
@@ -393,7 +349,9 @@ async function bindSatellitePicker(panel,row) {
     picker.value = entityId;
     setWarning(warning);
   } else if (storedDeviceId) {
-    setWarning(warning,`Saved device is unavailable in Home Assistant (${storedDeviceId}). It will remain saved until you replace or remove it.`);
+    setWarning(warning, entries
+      ? "No current Assist satellite matches this saved source. It stays saved until you replace or remove it. Requests that no longer match it use the fallback."
+      : "Home Assistant could not verify this saved voice source. Its assignment stays saved.");
   }
 
 }
@@ -439,53 +397,11 @@ function bindRows(panel) {
       if (selected && removesLegacyAssignments(selected, group, state.baseline)) {
         for (const removed of group) removed.row.remove();
       } else row.remove();
-      if (!root.querySelector("[data-voice-mapping-row]")) root.querySelector("#voice-mapping-list").innerHTML = '<div class="voice-mapping-empty">No device assignments saved. If device mapping is selected above, the setting for unassigned voice devices will be used.</div>';
+      if (!root.querySelector("[data-voice-mapping-row]")) root.querySelector("#voice-mapping-list").innerHTML = '<div class="voice-mapping-empty">No device assignments saved. Unidentified requests use the unassigned-device fallback.</div>';
       syncMappings(panel);
     });
     updateOwnerPicker(row,true);
   });
-}
-
-export function bindVoiceIdentity(panel) {
-  const root = panel.shadowRoot;
-  const mappingDraft = voiceMappingDraft(panel);
-  const mappings = root.querySelector("#voice-mappings");
-  if (mappings) mappings.value = JSON.stringify(rowsToMapping(root).mapping,null,2);
-  const defaultPicker = root.querySelector("#config-voice_default_user_picker");
-  const defaultHidden = root.querySelector('[data-config="voice_default_user_id"]');
-  configureUserPicker(panel,defaultPicker,defaultHidden?.value || "");
-  defaultPicker?.addEventListener("value-changed",(event) => {
-    if (defaultPicker.hasAttribute("inert")) {
-      defaultPicker.value = defaultHidden?.value || "";
-      return;
-    }
-    const value = rawUserId(event?.detail?.value || "");
-    if (unavailableVoiceUser(panel, value)) {
-      defaultPicker.value = defaultHidden?.value || "";
-      return;
-    }
-    defaultPicker.value = value;
-    if (defaultHidden) {
-      defaultHidden.value = value;
-      defaultHidden.dispatchEvent(new Event("input",{bubbles:true}));
-      defaultHidden.dispatchEvent(new Event("change",{bubbles:true}));
-    }
-    updateDependencies(panel);
-  });
-  root.querySelector('[data-config="voice_scope_policy"]')?.addEventListener("change",() => updateDependencies(panel));
-  root.querySelector('[data-config="voice_unmapped_policy"]')?.addEventListener("change",() => updateDependencies(panel));
-  root.querySelector("#add-voice-mapping")?.addEventListener("click",() => {
-    if (voiceMappingDraft(panel) !== mappingDraft) return;
-    const list = root.querySelector("#voice-mapping-list");
-    list.querySelector(".voice-mapping-empty")?.remove();
-    list.insertAdjacentHTML("beforeend",mappingRow(panel));
-    bindRows(panel);
-    syncMappings(panel);
-    list.querySelector("[data-voice-mapping-row]:last-child .voice-satellite-picker")?.focus?.();
-  });
-  bindRows(panel);
-  updateMappingConflicts(panel);
-  updateDependencies(panel);
 }
 
 export function bindVoiceMappings(panel) {
@@ -508,4 +424,4 @@ export function bindVoiceMappings(panel) {
   updateDependencies(panel);
 }
 
-export {SHARED_SCOPE,UNRETAINED_SCOPE,POLICY_LABELS};
+export {SHARED_SCOPE,UNRETAINED_SCOPE};

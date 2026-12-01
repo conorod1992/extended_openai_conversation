@@ -98,27 +98,27 @@ export const HELP_METADATA = Object.freeze({
     href: `${DOCS_ROOT}/features/conversation-archive.md`,
   }),
   voice_scope_policy: Object.freeze({
-    title: "When the speaker is not identified",
+    title: "Unidentified voice requests",
+    paragraphs: ["These policies apply when the request has no authenticated Home Assistant user."],
     items: [
       { term: "Don’t use saved personal data", text: "Uses no personal owner, so long-term memory and conversation archiving are unavailable for the request." },
       { term: "Use shared household data", text: "Uses memories and history shared by the household." },
       { term: "Use the default user", text: "Uses the configured Home Assistant user's memories and history." },
-      { term: "Use a device-to-user mapping", text: "Uses the source device ID, or satellite ID if unavailable. An unusable assignment uses the fallback." },
+      { term: "Use a device assignment", text: "Uses the saved assignment for the Home Assistant device. A legacy Assist satellite assignment can apply when the device has no assignment. The same assignment applies to anyone speaking through the device." },
     ],
     keywords: "speaker unidentified owner unretained shared default user device mapping satellite scope",
-    href: `${DOCS_ROOT}/features/persistent-memory.md`,
+    href: `${DOCS_ROOT}/features/voice-identity.md`,
   }),
   voice_unmapped_policy: Object.freeze({
-    title: "When a device has no mapping",
-    paragraphs: ["Used when device mapping is selected but the assignment is missing, malformed, or refers to a deleted or inactive user. Explicit no-retained-data assignments override it."],
+    title: "Unassigned-device fallback",
+    paragraphs: ["Used when an assignment is missing, malformed, or belongs to a user Home Assistant confirms is unavailable. An explicit no-retained-data assignment takes precedence."],
     items: [
       { term: "Don’t use saved personal data", text: "Uses no personal memories or archived conversation history." },
       { term: "Use shared household data", text: "Uses memories and history shared by the household." },
       { term: "Use the default user", text: "Uses the configured default user's memories and history." },
-      { term: "Device mapping (no saved personal data)", text: "A second device lookup cannot resolve the request, so this option uses no saved personal data." },
     ],
     keywords: "speaker unresolved unknown device satellite fallback owner mapping unretained shared",
-    href: `${DOCS_ROOT}/features/persistent-memory.md`,
+    href: `${DOCS_ROOT}/features/voice-identity.md`,
   }),
   shared_memory_mode: Object.freeze({
     title: "Shared household memory",
@@ -132,9 +132,9 @@ export const HELP_METADATA = Object.freeze({
   }),
   voice_device_mappings: Object.freeze({
     title: "Voice device assignments",
-    paragraphs: ["Assign each Home Assistant source device or voice satellite ID to a user ID, user:<id>, shared, or unretained. Assignments are used only when the unidentified-speaker setting uses a device-to-user mapping."],
+    paragraphs: ["Select an Assist satellite to assign its device to a Home Assistant user, shared household data, or no retained data. Review the unassigned-device fallback before removing an assignment."],
     keywords: "voice satellite source device id user owner shared unretained json mapping",
-    href: `${DOCS_ROOT}/features/persistent-memory.md`,
+    href: `${DOCS_ROOT}/features/voice-identity.md`,
   }),
   custom_replacements: Object.freeze({
     title: "Custom spoken replacements",

@@ -182,6 +182,7 @@ function validateRows(rows, state) {
   if (state?.baseline.some(row => {
     const device = voiceMappingDeviceKey(state, row.deviceId);
     return device !== row.deviceId && Object.hasOwn(result, row.deviceId)
+      && result[row.deviceId] !== "unretained"
       && !Object.hasOwn(result, device) && savedIds.has(device);
   })) {
     return {error:"Removing the device assignment would reactivate its older satellite assignment. Keep the older assignment explicitly or remove it too.", mapping:null};

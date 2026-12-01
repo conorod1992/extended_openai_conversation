@@ -40,6 +40,7 @@ export function reconcileSavedConfiguration(panel, owner) {
   if (!reconcileSaveBar(panel, main)) return false;
   const markup = panel._content(panel._selectedAgent());
   if (owner.view === "assistant/voice") {
+    if (main.querySelector("[data-configuration-repair]")) return false;
     const draft = panel._draft;
     const defaultActive = draft.voice_scope_policy === "default_user" || (draft.voice_scope_policy === "device_mapping" && draft.voice_unmapped_policy === "default_user");
     const feature = getRouteFeature(owner.view);

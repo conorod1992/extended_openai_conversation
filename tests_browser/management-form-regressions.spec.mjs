@@ -1,5 +1,5 @@
 import {expect, test} from "@playwright/test";
-import {fixtureUrl} from "./browser-helpers.mjs";
+import {acceptConfirmation, fixtureUrl} from "./browser-helpers.mjs";
 
 test("an empty tool-call limit is rejected and explicit zero is saved", async ({page}) => {
   await page.goto(fixtureUrl("assistant/basics"));
@@ -62,6 +62,101 @@ test("an unfinished Voice assignment is still a draft after saving another polic
   await expect(panel.locator("[data-voice-mapping-row]")).toHaveCount(2);
   await panel.locator("#save-config").click();
   await expect(panel.locator("#configuration-errors")).toContainText("remove the empty assignment before saving");
+});
+
+test("Voice Identity confirms removal that exposes a personal fallback", async ({page}) => {
+  await page.goto(fixtureUrl("assistant/voice"));
+  const panel = page.locator("extended-openai-management-panel");
+  await page.evaluate(() => {
+    const state = browserHarness.getState();
+    Object.assign(state.configuration.config, {
+      voice_scope_policy:"device_mapping", voice_unmapped_policy:"default_user",
+      voice_default_user_id:"test-user", voice_device_mappings:{"device-kitchen":"unretained"},
+    });
+    localStorage.setItem("extended-openai-browser-harness-state-v3", JSON.stringify(state));
+  });
+  await page.goto(fixtureUrl("assistant/voice"));
+  const dialog = panel.locator("#confirm-dialog");
+  const writes = () => page.evaluate(() => browserHarness.calls.filter(call => call.section === "configuration" && call.action === "save"));
+  await panel.getByRole("button", {name:"Remove", exact:true}).click();
+  await panel.locator("#save-config").click();
+  await expect(dialog).toContainText("Allow voice requests to use personal retained data?");
+  await expect(dialog).toContainText("anyone speaking through that device");
+  await panel.locator("#confirm-cancel").click();
+  await expect(dialog).not.toBeVisible();
+  expect(await writes()).toHaveLength(0);
+  await panel.locator("#save-config").click();
+  await acceptConfirmation(panel);
+  await expect.poll(async () => (await writes()).map(call => call.config)).toEqual([
+    {voice_device_mappings:{}},
+  ]);
+  await expect(panel.locator(".save-bar")).toHaveCount(0);
+
+  await panel.locator("#config-voice_scope_policy").selectOption("unretained");
+  await panel.locator("#save-config").click();
+  await expect.poll(async () => (await writes()).at(-1)?.config).toEqual({voice_scope_policy:"unretained"});
+  await expect(dialog).not.toBeVisible();
+});
+
+test("a legacy satellite assignment changes only after explicit conversion and save", async ({page}) => {
+  await page.goto(fixtureUrl("assistant/basics"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.locator("#config-max_tokens")).toBeVisible();
+  await panel.evaluate(async host => {
+    const saved = browserHarness.getState().configuration;
+    const callWS = host.hass.callWS.bind(host.hass);
+    await callWS({
+      type:"extended_openai_conversation_responses/management",
+      section:"configuration", action:"save", entry_id:"entry-1", subentry_id:"agent-1",
+      revision:saved.revision, title:saved.title,
+      config:{voice_scope_policy:"device_mapping", voice_device_mappings:{"assist_satellite.kitchen":"shared"}},
+    });
+    host.hass.callWS = request => request.type === "config/entity_registry/list"
+      ? Promise.resolve([{entity_id:"assist_satellite.kitchen", device_id:"device-kitchen"}])
+      : callWS(request);
+    host._invalidateAfterMutation(host._agentId, "configuration", "save");
+    host._clearConfigDraft();
+    await host._navigate("assistant", "voice");
+  });
+  const convert = panel.getByRole("button", {name:"Convert to device assignment"});
+  const savedMappings = () => page.evaluate(() => browserHarness.getState().configuration.config.voice_device_mappings);
+  await expect(convert).toBeVisible();
+  await expect(panel.locator(".voice-assignment-warning")).toContainText("Legacy Assist satellite assignment");
+  expect(await savedMappings()).toEqual({"assist_satellite.kitchen":"shared"});
+  await expect(panel.locator(".save-bar")).toHaveCount(0);
+  await convert.click();
+  await expect(convert).toBeHidden();
+  expect(await savedMappings()).toEqual({"assist_satellite.kitchen":"shared"});
+  await panel.locator("#save-config").click();
+  await expect.poll(savedMappings).toEqual({"device-kitchen":"shared"});
+});
+
+test("the Voice editor opens a damaged default owner and clears it only on save", async ({page}) => {
+  await page.goto(fixtureUrl("assistant/voice"));
+  const panel = page.locator("extended-openai-management-panel");
+  await page.evaluate(() => {
+    const state = browserHarness.getState();
+    Object.assign(state.configuration.config, {
+      voice_scope_policy:"default_user", voice_default_user_id:null, voice_device_mappings:null,
+    });
+    state.configuration.configuration_repair = {
+      voice_default_user_id:"Must be a user ID or empty",
+      voice_device_mappings:"Must map device IDs to scope owners",
+    };
+    localStorage.setItem("extended-openai-browser-harness-state-v3", JSON.stringify(state));
+  });
+  await page.goto(fixtureUrl("assistant/voice"));
+  await expect(panel.getByText("Saved settings need repair")).toBeVisible();
+  await expect(panel.locator("#voice-current-summary")).toContainText("no saved personal data");
+  await panel.getByRole("button", {name:"Clear invalid saved default user"}).click();
+  await panel.getByRole("button", {name:"Clear invalid saved assignments"}).click();
+  expect(await page.evaluate(() => browserHarness.getState().configuration.config.voice_default_user_id)).toBeNull();
+  expect(await page.evaluate(() => browserHarness.getState().configuration.config.voice_device_mappings)).toBeNull();
+  await panel.locator("#save-config").click();
+  await expect.poll(() => page.evaluate(() => browserHarness.calls.findLast(
+    call => call.section === "configuration" && call.action === "save"
+  )?.config)).toEqual({voice_default_user_id:"", voice_device_mappings:{}});
+  await expect(panel.locator("#confirm-dialog")).not.toBeVisible();
 });
 
 test("renaming a bound Azure deployment keeps its explicit reasoning effort", async ({page}) => {

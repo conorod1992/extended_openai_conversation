@@ -1,15 +1,10 @@
 import {ensureNativePicker} from "./native-picker-loader.js";
+import {selectableVoiceUser as selectable} from "./voice-identity-policy.js";
+export {unavailableVoiceUser} from "./voice-identity-policy.js";
 const userRequests = new WeakMap();
 const pickerInitializations = new WeakMap();
 const hassFor = panel => panel.hass || panel._hass;
 const connectionFor = hass => hass?.connection || hass;
-const selectable = user => !user.system_generated && user.is_active !== false;
-
-export function unavailableVoiceUser(panel, value) {
-  return Boolean(value && panel._voiceUsersConnection === connectionFor(hassFor(panel))
-    && Array.isArray(panel._voiceUsers)
-    && !panel._voiceUsers.some(user => user.id === value && selectable(user)));
-}
 
 export function voiceUserCatalogue(panel) {
   if (panel._voiceUsersConnection === connectionFor(hassFor(panel)) && Array.isArray(panel._voiceUsers)) {

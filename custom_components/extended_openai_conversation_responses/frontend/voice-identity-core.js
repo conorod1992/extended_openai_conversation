@@ -1,5 +1,6 @@
 import {initializeVoiceUserPicker, unavailableVoiceUser, voiceUserCatalogue} from "./voice-user-picker.js";
 import {captureVoiceMappingDraft} from "./voice-mapping-draft.js";
+import {voiceIdentitySummary} from "./voice-identity-policy.js";
 const escape = (panel, value) => panel._e(String(value ?? ""));
 const rawUserId = (value) => String(value || "").replace(/^user:/, "");
 const policyLabels = {
@@ -9,26 +10,8 @@ const policyLabels = {
   device_mapping: "Use a device assignment",
 };
 
-const users = voiceUserCatalogue;
-
 function summary(config, panel) {
-  const target = (policy) => {
-    if (policy === "shared") return "shared household data";
-    if (policy === "default_user") {
-      if (!config.voice_default_user_id) return "the default user, but none is selected — so no personal data is used or saved";
-      const id = rawUserId(config.voice_default_user_id);
-      if (unavailableVoiceUser(panel, id)) return "no saved personal data because the default user is unavailable";
-      const name = users(panel).find((user) => user.id === id)?.name || "the selected Home Assistant user";
-      return `the default user (${name})`;
-    }
-    if (policy === "device_mapping") return "a device assignment";
-    return "no saved personal data";
-  };
-  const policy = config.voice_scope_policy || "unretained";
-  if (policy !== "device_mapping") return `Unidentified voice requests use ${target(policy)}.`;
-  const count = Object.keys(config.voice_device_mappings || {}).length;
-  const fallback = config.voice_unmapped_policy || "unretained";
-  return `Unidentified voice requests use ${count} device assignment${count === 1 ? "" : "s"}. Devices without a usable assignment use ${target(fallback === "device_mapping" ? "unretained" : fallback)}.`;
+  return voiceIdentitySummary(config, voiceUserCatalogue(panel), id => unavailableVoiceUser(panel, id));
 }
 
 function policySelect(panel, key, label, value, help, fallback = false) {
@@ -51,12 +34,12 @@ export function renderVoiceIdentityCore(panel) {
   const repairs = panel?._result?.configuration_repair || {};
   const clearDamagedDefault = repairs.voice_default_user_id && config.voice_default_user_id === null;
   const clearDamagedMappings = repairs.voice_device_mappings && config.voice_device_mappings === null;
-  const fallbackCard = `<section class="supporting-panel voice-policy-card" data-voice-fallback-card><h2>When a voice device is not assigned</h2><p>Used when device assignment is selected but no usable assignment exists, including deleted or inactive users. An explicit no-retained-data assignment takes precedence.</p>${policySelect(panel, "voice_unmapped_policy", "If the device is not assigned", String(config.voice_unmapped_policy ?? (repairs.voice_unmapped_policy ? "" : "unretained")), "Choose the fallback when an assignment is missing or unusable.", true)}</section>`;
+  const fallbackCard = `<section class="supporting-panel voice-policy-card" data-voice-fallback-card><h2>When a voice device is not assigned</h2><p>The fallback also applies when the assignment's owner is confirmed unavailable. An explicit no-retained-data assignment takes precedence.</p>${policySelect(panel, "voice_unmapped_policy", "Unassigned-device fallback", String(config.voice_unmapped_policy ?? (repairs.voice_unmapped_policy ? "" : "unretained")), "Choose the retained-data scope for requests without a usable assignment.", true)}</section>`;
   const defaultCard = `<section class="supporting-panel voice-default-card" data-voice-default-card><h2>Default voice user</h2><p>Used only when an unidentified-voice policy explicitly chooses the default user.</p><div class="setting" data-field="voice_default_user_id" data-setting><label>Home Assistant user</label><ha-user-picker id="config-voice_default_user_picker" class="voice-native-picker" data-user-picker></ha-user-picker><input type="hidden" id="config-voice_default_user_id" data-config="voice_default_user_id" value="${escape(panel, selectedUser)}"><small>Choose a Home Assistant user.</small><span class="field-error" data-error="voice_default_user_id"></span></div></section>`;
-  return `<p class="help">Authenticated Home Assistant identity takes precedence over these settings.</p>
+  return `<p class="help">Authenticated Home Assistant identity takes precedence. A device assignment applies to anyone speaking through that device.</p>
     ${clearDamagedDefault ? '<button type="button" class="secondary" data-clear-voice-setting="voice_default_user_id">Clear invalid saved default user</button>' : ""}
     ${clearDamagedMappings ? '<button type="button" class="secondary" data-clear-voice-setting="voice_device_mappings">Clear invalid saved assignments</button>' : ""}
-    <details class="eoc-details-base voice-identity-help"><summary>How voice identity is resolved</summary><div class="voice-identity-flow"><div class="voice-flow-step"><strong>1 · Signed-in identity wins</strong><small>If Home Assistant supplies an authenticated user, that user's personal scope is used regardless of the settings below.</small></div><div class="voice-flow-step"><strong>2 · Otherwise use the voice policy</strong><small>Unidentified requests can use no saved personal data, shared household data, a default user, or a device assignment.</small></div><div class="voice-flow-step"><strong>3 · No identity guessing</strong><small>Assignments use the source device ID, or satellite ID if unavailable. Room, presence, Bluetooth and camera data do not identify the speaker.</small></div></div></details>
+    <details class="eoc-details-base voice-identity-help"><summary>How Voice Identity selects retained data</summary><div class="voice-identity-flow"><div class="voice-flow-step"><strong>Signed-in identity wins</strong><small>If Home Assistant supplies an authenticated user, that user's personal scope is used regardless of these settings.</small></div><div class="voice-flow-step"><strong>Otherwise use the voice policy</strong><small>Unidentified requests can use no saved personal data, shared household data, a default user, or a device assignment.</small></div><div class="voice-flow-step"><strong>Device assignments</strong><small>Home Assistant's device ID takes precedence. A saved Assist satellite assignment can apply when that device has no assignment.</small></div></div></details>
     <div class="notice"><strong>Behaviour with these settings</strong><p id="voice-current-summary">${escape(panel, summary(config, panel))}</p></div>
     <div class="voice-policy-grid" data-voice-policy-grid><section class="supporting-panel voice-policy-card"><h2>Unidentified voice requests</h2>${policySelect(panel, "voice_scope_policy", "Use saved data from", String(config.voice_scope_policy ?? (repairs.voice_scope_policy ? "" : "unretained")), "Choose the data owner for unidentified voice requests.")}</section>${mapping ? fallbackCard : ""}</div>
     <div data-voice-default-host>${defaultActive ? defaultCard : ""}</div>

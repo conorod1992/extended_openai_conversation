@@ -98,7 +98,9 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # Memory diagnostics and bounded search retention total 930,922 bytes after
 # deduplication. Keep 53 bytes of total headroom and the existing CSS and entry limits.
 # Scheduled Action health, cleanup and local timestamps add 1,583 lazy JS bytes.
-CEILINGS = {"javascript": 932_550, "css": 65_000, "management_entry": 121_285}
+# Voice Identity confirmation adds a shared-policy preload reference. The
+# management entry measures 121,300 bytes; keep five bytes of headroom.
+CEILINGS = {"javascript": 932_550, "css": 65_000, "management_entry": 121_305}
 
 
 def measure(dist: Path) -> dict[str, int]:

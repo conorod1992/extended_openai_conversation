@@ -1,5 +1,5 @@
 import {expect,test} from '@playwright/test';
-import {fixtureUrl} from './browser-helpers.mjs';
+import {acceptConfirmation,fixtureUrl} from './browser-helpers.mjs';
 
 test('delayed user catalogue keeps the displayed Voice owner and committed mapping consistent',async({page})=>{
   await page.addInitScript(()=>{if(!customElements.get('ha-user-picker'))customElements.define('ha-user-picker',class extends HTMLElement{});});
@@ -30,6 +30,7 @@ test('delayed user catalogue keeps the displayed Voice owner and committed mappi
     if(['later-new','later-clear'].includes(edit))await row.locator('.voice-owner-user-picker').evaluate((picker,value)=>{picker.value=value;picker.dispatchEvent(new CustomEvent('value-changed',{detail:{value},bubbles:true,composed:true}));},edit==='later-new'?'other':'');
     const expected=edit==='later-new'?'user:other':edit==='later-clear'?'unretained':'user:owner';
     await panel.locator('#save-config').click();
+    if(edit==='later-new') await acceptConfirmation(panel);
     await expect.poll(()=>page.evaluate(()=>browserHarness.getState().configuration.config.voice_device_mappings)).toEqual({office:expected,living:'shared:household'});
     await page.evaluate(edit=>edit==='failure'?browserHarness.reviewFailVoiceUsers():browserHarness.reviewReleaseVoiceUsers([{id:'owner',name:'Owner'},{id:'other',name:'Other'}]),edit);
     await expect(row.locator('.voice-owner-user-picker')).toHaveJSProperty('value',edit==='later-new'?'other':edit==='later-clear'?'':'owner');

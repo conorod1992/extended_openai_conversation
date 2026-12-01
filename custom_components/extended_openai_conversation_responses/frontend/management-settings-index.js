@@ -41,8 +41,8 @@ export const SETTINGS_INDEX = [
   ]),
 
   ...settingsFor("assistant", "voice", [
-    ["Unidentified voice requests", "Choose which retained-data scope is used when Home Assistant does not identify the speaker.", "voice unidentified speaker scope household user", "voice_scope_policy"],
-    ["When a voice device is not assigned", "Choose whose saved data to use when a voice device has no assignment.", "voice unmapped satellite device fallback scope unmapped-device fallback", "voice_unmapped_policy"],
+    ["Unidentified voice requests", "Choose which retained-data scope is used for voice requests without an authenticated Home Assistant user.", "voice unidentified speaker scope household user", "voice_scope_policy"],
+    ["When a voice device is not assigned", "Choose the unassigned-device fallback when a request has no usable assignment.", "voice unmapped satellite device fallback scope unmapped-device fallback", "voice_unmapped_policy"],
     ["Default voice user", "Home Assistant user whose retained data is used when a voice policy selects the default user.", "voice default user identity home assistant", "voice_default_user_id", {format:"text"}],
     ["Voice device assignments", "Assign source voice devices to users, shared household data, or no saved personal data.", "voice mappings satellite devices assignments users household", "voice_device_mappings", {target:"voice-mappings", format:"mapping"}],
   ]),

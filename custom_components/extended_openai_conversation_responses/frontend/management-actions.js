@@ -4,7 +4,8 @@ import {requireMutationAcknowledgement, captureConfigurationDraftOwner, captureC
 import {CONFIG_OWNER_BY_KEY} from "./management-config-owners.js";
 import {SETTING_LOOKUP} from "./management-setting-lookup.js";
 import {focusManagementSetting} from "./frontend-navigation.js";
-import {voiceMappingDraftDirty, voiceMappingDraftError} from "./voice-mapping-draft.js";
+import {captureVoiceMappingDraft, voiceMappingDeviceKey, voiceMappingDraft, voiceMappingDraftDirty, voiceMappingDraftError} from "./voice-mapping-draft.js";
+import {broadensPersonalVoiceAccess, unavailableVoiceUser} from "./voice-identity-policy.js";
 import {configKeyForControl, isOptionalSamplingKey, isTimeoutKey, validTimeout} from "./configuration-controls.js";
 import {pendingRetentionFields} from "./management-state-safety.js";
 import {resumeSecondaryReads} from "./management-secondary-reads.js";
@@ -256,6 +257,26 @@ async function saveConfiguration(panel, button) {
       if (!await panel._confirm("Delete stored usage details?", `Saving Disabled retention deletes existing ${destructive.join(" and ")} for this assistant. Overall usage totals are kept.`, "Save and delete details")) return;
       if (!configurationSubmissionIsCurrent(panel, submission)) return;
       if (!same(panel._draft, submitted) || panel._draftTitle !== submittedTitle) {
+        panel._toast("Settings changed while confirmation was open. Review your changes and save again.");
+        return;
+      }
+    }
+    const voice = submission.fields.some(key => key.startsWith("voice_")) ? voiceMappingDraft(panel) : null;
+    if (voice &&
+        broadensPersonalVoiceAccess(
+          submission.baseline, {...submission.baseline, ...changed},
+          source => voiceMappingDeviceKey(voice, source),
+          user => unavailableVoiceUser(panel, user),
+        )) {
+      if (!await panel._confirm(
+        "Allow voice requests to use personal retained data?",
+        "These changes allow affected voice requests to use a Home Assistant user's saved memories and conversation history. A device assignment applies to anyone speaking through that device.",
+        "Save Voice Identity changes",
+      )) return;
+      if (!configurationSubmissionIsCurrent(panel, submission)) return;
+      if (!same(panel._draft, submitted) || panel._draftTitle !== submittedTitle
+          || panel._configData?.revision !== submission.revision
+          || !same(captureVoiceMappingDraft(panel), submission.voiceMappingRows)) {
         panel._toast("Settings changed while confirmation was open. Review your changes and save again.");
         return;
       }

@@ -6,7 +6,7 @@ Voice Identity controls whose retained data a voice request is allowed to use. I
 
 It is separate from conversation continuity: identity answers **whose data may this request use?**, while continuity answers **which recent conversation should this request continue?**
 
-An authenticated Home Assistant user attached to the request takes precedence. The voice policies below apply when the request has no authenticated user; they do not detect who is physically speaking.
+An authenticated Home Assistant user attached to the request takes precedence. The voice policies apply when the request has no authenticated user. A device assignment applies to anyone speaking through that device.
 
 ## How a voice source is identified
 
@@ -16,24 +16,26 @@ Extended OpenAI uses the Home Assistant device ID when available. If Assist only
 
 The Voice & identity page lets you configure:
 
-- **Unidentified voice requests** — what retained-data scope is used when Home Assistant cannot identify the speaker/source sufficiently.
-- **When a voice device is not assigned** (shown as **If the device is not assigned** in the relevant settings) — what happens when device assignment is enabled but the source device has no assignment.
-- **Default voice user** — the Home Assistant user whose retained data is used when a policy explicitly selects the default-user scope.
-- **Voice device assignments** — map a source voice device to a Home Assistant user, shared-household data, or no retained personal data.
+- **Unidentified voice requests** selects the retained-data scope for requests without an authenticated Home Assistant user.
+- **Unassigned-device fallback** applies when device assignment is enabled and there is no usable assignment for the request.
+- **Default voice user** selects the Home Assistant user whose saved data is eligible when the policy uses a default user.
+- **Voice device assignments** assigns a source device to a Home Assistant user, shared household data, or no retained data.
 
 A device mapped to a user can use that user's eligible personal memories, temporary context and retained conversation scope according to the agent's other settings. Shared-household and no-personal-data scopes keep personal information from being attached merely because a request came from a voice device.
 
-An explicit no-retained-data assignment overrides the configured fallback for unassigned devices. It cannot retrieve saved memories or conversations or retain new ones. Missing assignments and stale/inactive user assignments follow the configured fallback; they do not select the unavailable user.
+An explicit no-retained-data assignment takes precedence over the unassigned-device fallback. The request runs without saved memories or conversations and saves no new ones. The fallback applies to a missing assignment or an owner Home Assistant confirms is unavailable. If Home Assistant cannot complete the configured-user lookup, the request continues without retained data. A saved legacy fallback of **Device mapping** also continues to use no retained data.
 
 ## Shared devices
 
-Do not map a genuinely shared kitchen or living-room satellite to one person simply because that person configured it. Doing so can make every speaker at that device appear to be the same user for retained-data purposes.
+For shared devices, use shared household data or no retained data. If a device is assigned to a person, anyone speaking through it can use that person's eligible retained data.
 
-For shared devices, use shared-household data or no retained personal data unless the device can reliably identify the actual speaker by another supported mechanism.
+Management asks for confirmation before saving a change that lets affected voice requests use personal retained data from a new owner. Removing a restrictive assignment can trigger this confirmation when the fallback uses a default voice user.
 
 ## New, renamed, or replaced satellites
 
-After changing voice hardware or Home Assistant device registrations, review **Voice device assignments** and the **When a voice device is not assigned** / **If the device is not assigned** setting. A source that no longer matches its old assignment should not silently inherit somebody's personal data through an overly broad fallback.
+After changing voice hardware or Home Assistant device registrations, review **Voice device assignments** and the **Unassigned-device fallback**. A saved assignment can stop matching its source and send requests through the fallback.
+
+When Home Assistant links a legacy Assist satellite assignment to a device, **Convert to device assignment** lets you explicitly save it under the device ID. If both assignments exist, the device assignment takes precedence. Review both assignments together before removing it, since the satellite assignment may otherwise become active.
 
 ## Relationship to archive and continuity
 

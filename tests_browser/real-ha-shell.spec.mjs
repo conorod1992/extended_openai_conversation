@@ -149,6 +149,8 @@ test.describe("nightly ownership", () => {
     await user.locator("ha-picker-field").click();
     await selectNativePickerOption(user, process.env.REAL_HA_PICKER_USER_NAME);
     await panel.locator("#save-config").click();
+    await expect(panel.locator("#confirm-dialog")).toContainText("Allow voice requests to use personal retained data?");
+    await panel.locator("#confirm-accept").click();
     await expect(panel.locator(".save-bar")).toHaveCount(0);
     const payloads = await page.evaluate(() => window.__voicePayloads);
     expect(payloads.length).toBeGreaterThan(0);
@@ -1144,6 +1146,8 @@ test("cold Voice user pickers select a secondary HA user and keep its name after
   await expect(mappingPicker.locator('ha-generic-picker')).toHaveCount(1);
   await selectUser(mappingPicker);
   await panel.locator('#save-config').click();
+  await expect(panel.locator("#confirm-dialog")).toContainText("anyone speaking through that device");
+  await panel.locator("#confirm-accept").click();
   await expect.poll(()=>panel.evaluate(host=>host._configDirty)).toBe(false);
   await page.reload();
   await expect(defaultPicker).toHaveJSProperty('value',secondaryId);

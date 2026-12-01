@@ -195,7 +195,7 @@ export function renderConfigurationShell(panel, sections) {
   const defaults = panel._result?.defaults || {};
   const repairs = Object.entries(panel._result?.configuration_repair || {})
     .filter(([field]) => CONFIG_OWNER_BY_KEY[field] === panel._viewKey?.());
-  const repairNotice = repairs.length ? `<div class="notice warning" role="status"><strong>Saved settings need repair</strong><ul>${repairs.map(([field, message]) => `<li><strong>${panel._e(friendlySettingLabel(field))}</strong> ${panel._e(message)}</li>`).join("")}</ul></div>` : "";
+  const repairNotice = repairs.length ? `<div class="notice warning" role="status" data-configuration-repair><strong>Saved settings need repair</strong><ul>${repairs.map(([field, message]) => `<li><strong>${panel._e(friendlySettingLabel(field))}</strong> ${panel._e(message)}</li>`).join("")}</ul></div>` : "";
   const intro = panel._viewKey?.() === "capabilities/web-skills"
     ? '<section class="page-intro"><h1>Web search & Skills</h1><p>Choose optional online information and installed instruction sets the assistant may load when needed.</p></section>'
     : "";

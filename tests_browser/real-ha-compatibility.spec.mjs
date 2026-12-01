@@ -24,6 +24,8 @@ test("HA native components and actual Assist path remain compatible", async ({co
     .or(picker.locator("ha-combo-box-item").filter({hasText:"Browser Frontend Shell Admin"}).locator("button")).first().click();
   await expect(picker).toHaveJSProperty("value", process.env.REAL_HA_SMOKE_USER_ID);
   await panel.locator("#save-config").click();
+  await expect(panel.locator("#confirm-dialog")).toContainText("Allow voice requests to use personal retained data?");
+  await panel.locator("#confirm-accept").click();
   await expect.poll(() => panel.evaluate(host => host._configDirty)).toBe(false);
   await page.reload();
   await expect(picker).toHaveJSProperty("value", process.env.REAL_HA_SMOKE_USER_ID);
