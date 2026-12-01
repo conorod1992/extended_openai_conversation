@@ -20,12 +20,13 @@ _PRIVATE_STORE_MODE = 0o600
 class StorageRepairRequired(ValueError):
     """Lossy persistence is blocked while the original store is repair evidence."""
 
-    def __init__(self, category: str) -> None:
-        super().__init__(
+    def __init__(self, category: str, *, detail: str | None = None) -> None:
+        message = (
             f"{category} storage needs repair; its original data has been preserved. "
             "Ask an administrator to repair the store while Home Assistant is stopped, "
             "or recover a validated backup into a clean assistant."
         )
+        super().__init__(f"{message} {detail}" if detail else message)
         mark_mutation_failure(self, "rejected")
 
 

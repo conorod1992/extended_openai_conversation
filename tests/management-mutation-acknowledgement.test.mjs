@@ -722,8 +722,9 @@ test("sensitivity: duplicate witness detects a bypassed request acknowledgement 
 });
 
 test("sensitivity: a retired authentication confirmation cannot dispatch a deletion", async () => {
-  const guarded = 'if (!sourceId || !await this._confirm("Delete Knowledge source?", "This permanently removes the selected source from this agent\'s local Knowledge Library.", "Delete")) return;\n    if (!configurationSubmissionIsCurrent(this, submission) || !this._ownsRetainedMutation(owner)) return;';
-  const mutant = await mutantModule("management-panel.js", guarded, guarded.slice(0, guarded.indexOf("\n")));
+  const readOnlyGuard = "if (knowledgeSourcesReadOnly(this._result)) return;";
+  const guarded = "if (!configurationSubmissionIsCurrent(this, submission) || !this._ownsRetainedMutation(owner)) return;\n    " + readOnlyGuard;
+  const mutant = await mutantModule("management-panel.js", guarded, readOnlyGuard);
   async function witness(PanelType) {
     const {panel} = host("knowledge", PanelType);
     let deleted = 0;
@@ -735,6 +736,35 @@ test("sensitivity: a retired authentication confirmation cannot dispatch a delet
   await witness(Panel);
   await assert.rejects(() => witness(mutant.ExtendedOpenAIManagementPanel), /retired authentication confirmation must not delete/);
 });
+
+for (const newer of [false, true]) {
+  test(`a deleted Knowledge creation acknowledges history while preserving newer drafts (${newer})`, async () => {
+    const {panel, dialog} = host();
+    const original = panel._knowledgeValues();
+    let values = original, reads = 0;
+    const requests = [];
+    panel._knowledgeValues = () => values;
+    panel._revalidateAcknowledgedCollection = () => { reads++; };
+    panel._call = async (_section, action, payload) => {
+      requests.push({action, ...payload});
+      if (requests.length === 1) throw Object.assign(new Error("Lost response"), {mutationOutcome:"uncertain"});
+      return {status:"deleted_after_create", creation_receipt:{source_id:"deleted", created_at:"2026-01-01"}};
+    };
+    await panel._saveKnowledge();
+    if (newer) values = {...original, content:"Later draft"};
+    await panel._saveKnowledge();
+    assert.deepEqual(requests[0], requests[1]);
+    assert.equal(dialog.__eocKnowledgeCreate, undefined);
+    assert.equal(panel._editingSource ?? null, null);
+    assert.equal(dialog.open, newer);
+    assert.deepEqual(panel._result.sources, []);
+    assert.equal(reads, 1);
+    if (newer) {
+      assert.match(panel.visibleError, /newer draft is still here/);
+      assert.equal(panel._knowledgeValues().content, "Later draft");
+    }
+  });
+}
 
 test("sensitivity: primitive reply processing cannot replace the uncertain mutation outcome", async () => {
   const file = new URL("mutation-response.js", frontend);

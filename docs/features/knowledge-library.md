@@ -39,13 +39,22 @@ Select a conversation agent, then use the panel to:
 - delete a source after confirmation.
 
 If a create reply is lost, saving again in the same editor retries the original
-submission. Any newer edits remain in the editor. Adding a source or changing its
+submission. If someone has since deleted the source, the retry acknowledges the
+original save and leaves the source deleted. Any newer edits remain in the editor
+and can be saved as a new source. Adding a source or changing its
 content prompts if another source already has the same text, even under a different
 title or description. Select **Save** again with the same draft to keep both sources.
 You can still change the title, description, or availability of an existing copy
 without another warning.
 
 New and existing sources are available by default. Disabling one source does **not** delete it. The source remains stored, visible, editable, included in backups, and can be re-enabled later. While disabled, it is excluded from the model-facing source catalogue, local search index and retrieval. `knowledge_get` cannot bypass the disabled state even if an exact source ID is supplied.
+
+Disabling or deleting a source prevents future Knowledge retrieval. Information
+already sent to the configured provider and existing conversation history remain.
+
+If Home Assistant reports that Knowledge storage needs repair, Management shows
+the readable sources in a read-only library. You can view and copy those sources
+and turn off assistant access during repair.
 
 Use a clear, specific title and a short description. Structure long content with headings, paragraphs, and one fact or procedure per line where practical. This improves lexical matching.
 
@@ -98,6 +107,8 @@ Server-side limits are:
 - 120 characters per title;
 - 500 characters per description;
 - 100,000 characters of content per source;
+- 2,048 characters per search or catalogue query;
+- 500 source IDs per search filter, with up to 128 characters per ID;
 - 10 search results per call;
 - 50 source summaries per `knowledge_list` call;
 - 20,000 retrieved characters per `knowledge_get` call.

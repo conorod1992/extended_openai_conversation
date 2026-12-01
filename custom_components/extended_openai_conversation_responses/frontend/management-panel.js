@@ -23,6 +23,7 @@ import {
 } from "./management-page-drafts.js";
 import {cacheTimestampIsFresh, readSectionCache, writeSectionCache, pruneCacheTimes, SCOPE_CACHE_TTL_MS, CLEAN_CONFIG_TTL_MS} from "./management-cache.js";
 import {bindPanelDialogs, knowledgeSourceAvailabilityControl, updateDialogs, setDialogBaseline} from "./management-dialogs.js";
+import {knowledgeSourcesReadOnly} from "./knowledge-presentation.js";
 import {ASSISTANT_INTRO_MARKUP, renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileHistoryConfiguration} from "./management-renderer.js";
 import {renderConfigurationActions} from "./assistant-actions-menu.js";
 import {bindSingleRequestSave, bindFrontendCorrectness, normalizeGuestModeTimestamp, syncAgentPicker, refreshConfigurationErrors, syncSharedConfigurationBar} from "./management-actions.js";
@@ -2524,6 +2525,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
   }
 
   async _openKnowledge(sourceId = null) {
+    if (!sourceId && knowledgeSourcesReadOnly(this._result)) return;
+    const feature = getRouteFeature("data-memory/knowledge");
     this._ensureOwnedDialog("knowledge-dialog");
     beginOperation(this, "knowledge-editor");
     this._setSaving(this.shadowRoot.querySelector("#knowledge-save"), false);
@@ -2546,7 +2549,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     root.querySelector("#knowledge-content").value = "";
     root.querySelector("#knowledge-delete").hidden = true;
     root.querySelector("#knowledge-dialog-title").textContent = sourceId ? "Loading source…" : "Add Knowledge source";
-    this._setKnowledgeEditorDisabled(Boolean(sourceId));
+    feature.setKnowledgeEditorFields(root, Boolean(sourceId));
     this._editorKind = "knowledge";
     dialog.showModal();
     if (sourceId) {
@@ -2557,13 +2560,14 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         this._requireKnowledgeSourceRead(response?.source, sourceId, summary);
         this._editingSource = response.source;
         if (availability) availability.checked = response.source.enabled !== false;
-        this._knowledgeMode = "edit";
+        const readOnly = knowledgeSourcesReadOnly(response) || knowledgeSourcesReadOnly(this._result);
+        this._knowledgeMode = readOnly ? "view" : "edit";
         root.querySelector("#knowledge-title").value = response.source.title || "";
         root.querySelector("#knowledge-description").value = response.source.description || "";
         root.querySelector("#knowledge-content").value = response.source.content || "";
-        root.querySelector("#knowledge-delete").hidden = false;
-        root.querySelector("#knowledge-dialog-title").textContent = "Edit Knowledge source";
-        this._setKnowledgeEditorDisabled(false);
+        root.querySelector("#knowledge-delete").hidden = readOnly;
+        root.querySelector("#knowledge-dialog-title").textContent = readOnly ? "View Knowledge source" : "Edit Knowledge source";
+        feature.setKnowledgeEditorFields(root, false, readOnly);
       } catch (err) {
         if (this._knowledgeLoadToken !== loadToken || !dialog.open || !configurationSubmissionIsCurrent(this, owner)) return;
         this._knowledgeMode = "edit-error";
@@ -2608,15 +2612,6 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
 
   async _requestEditorClose() {
     return this._confirmEditorClose(this.shadowRoot.querySelector(`#${this._editorKind}-dialog`));
-  }
-
-  _setKnowledgeEditorDisabled(disabled) {
-    const availability = this.shadowRoot?.querySelector("#knowledge-source-enabled");
-    if (availability) availability.disabled = disabled;
-    const root = this.shadowRoot;
-    ["#knowledge-title", "#knowledge-description", "#knowledge-content", "#knowledge-save"].forEach((selector) => {
-      root.querySelector(selector).disabled = disabled;
-    });
   }
 
   _requireKnowledgeSource(source, expectedId = null) {
@@ -2701,7 +2696,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
   async _saveKnowledge() {
     const button = this.shadowRoot.querySelector("#knowledge-save");
     const dialog = this.shadowRoot.querySelector("#knowledge-dialog");
-    if (button.disabled || dialog.__eocUncertainMutation
+    if (button.disabled || knowledgeSourcesReadOnly(this._result) || dialog.__eocUncertainMutation
         || !["create", "edit"].includes(this._knowledgeMode)) return;
     const editing = this._knowledgeMode === "edit";
     const previousCreate = editing ? null : dialog.__eocKnowledgeCreate;
@@ -2763,6 +2758,10 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         }
         return;
       }
+      if (create && response?.status === "deleted_after_create") {
+        return await getRouteFeature("data-memory/knowledge").presentDeletedKnowledgeCreation(
+          this, dialog, values, owner, submission, response);
+      }
       const ownsList = this._ownsRetainedMutation(owner);
       this._requireKnowledgeSource(response?.source, edit?.source_id ?? null);
       delete dialog.__eocKnowledgeCreate;
@@ -2779,9 +2778,6 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         else {
           // Acknowledge this submission without discarding text authored while
           // it was saving. A subsequent save updates the acknowledged record.
-          this._editingSource = response.source;
-          this._knowledgeMode = "edit";
-          setDialogBaseline(this, "knowledge-dialog", values);
           this.shadowRoot.querySelector("#knowledge-delete").hidden = false;
           this.shadowRoot.querySelector("#knowledge-dialog-title").textContent = "Edit Knowledge source";
         }
@@ -2806,7 +2802,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     } finally {
       if (ownsEditor()) {
         this._setSaving(button, false);
-        if (dialog.__eocUncertainMutation) button.disabled = true;
+        if (dialog.__eocUncertainMutation || this._knowledgeMode === "view") button.disabled = true;
       }
     }
   }
@@ -2921,8 +2917,10 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
   async _deleteSource(sourceId, fromDialog = false, button = null) {
     const owner = this._retainedMutationOwner();
     const submission = captureConfigurationOwner(this);
-    if (!sourceId || !await this._confirm("Delete Knowledge source?", "This permanently removes the selected source from this agent's local Knowledge Library.", "Delete")) return;
+    if (!sourceId || knowledgeSourcesReadOnly(this._result)
+        || !await this._confirm("Delete Knowledge source?", "Deleting this source prevents future Knowledge retrieval. Previously shared information and conversation history remain.", "Delete")) return;
     if (!configurationSubmissionIsCurrent(this, submission) || !this._ownsRetainedMutation(owner)) return;
+    if (knowledgeSourcesReadOnly(this._result)) return;
     this._setSaving(button, true, "Deleting…");
     try {
       const response = await this._call("knowledge", "delete", { source_id: sourceId, confirm: true });

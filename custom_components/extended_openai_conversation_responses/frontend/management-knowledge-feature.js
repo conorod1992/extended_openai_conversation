@@ -6,15 +6,17 @@ export function restoreKnowledgeFocus(root, id) {
   restoreCollectionFocus(root, `.source-edit-button[data-id="${CSS.escape(encodeCollectionId(id))}"]`, "#add-source");
 }
 import {selectedFeatureStatus} from "./management-feature-status-core.js";
-import {knowledgeSourceAvailabilityBadge} from "./knowledge-presentation.js";
+import {knowledgeSourceAvailabilityBadge, knowledgeSourcesReadOnly} from "./knowledge-presentation.js";
 import {formatUsageNumber} from "./usage-format.js";
-import {requireMutationAcknowledgement, captureConfigurationSubmission, configurationSubmissionIsCurrent, completeConfigurationAcknowledgement} from "./configuration-acknowledgement.js";
+import {requireMutationAcknowledgement, captureConfigurationSubmission, configurationSubmissionIsCurrent, completeConfigurationAcknowledgement, presentAcknowledgedMutation} from "./configuration-acknowledgement.js";
+import {same} from "./unsaved-state.js";
 
 const collections = new WeakMap();
 const identity = panel => JSON.stringify([panel._selectedAgent?.()?.entry_id, panel._agentId, panel._hass?.user?.id]);
 const signature = source => JSON.stringify([source.title, source.description, source.enabled, source.character_count, source.updated_at]);
 const matches = (source, query) => `${source.title || ""} ${source.description || ""}`.toLocaleLowerCase().includes(query);
 const countText = sources => `${formatUsageNumber(sources.length)} source${sources.length === 1 ? "" : "s"}`;
+const canEnableKnowledge = panel => !panel._result?.sources_unavailable && !knowledgeSourcesReadOnly(panel._result);
 function knowledgeAccessState(panel) {
   const current = selectedFeatureStatus(panel, "knowledge") || {};
   const enabled = typeof current.enabled === "boolean" ? current.enabled : panel._selectedAgent?.()?.knowledge_enabled !== false;
@@ -33,6 +35,7 @@ function knowledgeAccessState(panel) {
   const detail = !enabled ? "Stored sources stay in the library, but the assistant cannot use them."
     : ["unknown", "unavailable", "error"].includes(state) ? current.detail || current.summary || "Knowledge availability could not be confirmed."
     : usable ? "The assistant can search these sources when needed."
+    : knowledgeSourcesReadOnly(panel._result) ? "No readable sources are available to the assistant."
     : sources.length ? "Enable a source to make Knowledge available to the assistant."
     : "Add a source to make Knowledge available to the assistant.";
   return {
@@ -42,9 +45,7 @@ function knowledgeAccessState(panel) {
 }
 const statusMarkup = panel => {
   const status = knowledgeAccessState(panel);
-  const repair = panel._result?.stats?.knowledge_storage_repair_required
-    ? '<p class="help">Knowledge storage needs repair. Readable sources are shown, and changes to sources are unavailable until the storage is repaired.</p>' : "";
-  return `<div class="compact-status"><small>${panel._e(status.detail)}</small><strong class="status-value ${["enabled", "available"].includes(status.state) ? "on" : ""}">${panel._e(status.label)}</strong></div>${repair}`;
+  return `<div class="compact-status"><small>${panel._e(status.detail)}</small><strong class="status-value ${["enabled", "available"].includes(status.state) ? "on" : ""}">${panel._e(status.label)}</strong></div>`;
 };
 
 function updateAgentKnowledge(panel, status, enabled = status?.enabled) {
@@ -92,13 +93,17 @@ export function knowledgeAvailabilityMarkup(panel) {
   return `<div class="knowledge-availability-setting">
     <div class="config-toggle setting">
       <div class="setting-copy"><span class="setting-label-row"><label for="knowledge-enabled-toggle"><strong>Allow the assistant to use Knowledge</strong></label></span>${status}<small>Changes here save immediately.</small></div>
-      <label class="switch-control" for="knowledge-enabled-toggle"><input id="knowledge-enabled-toggle" type="checkbox" role="switch" ${enabled ? "checked" : ""}><span class="switch-track" aria-hidden="true"></span></label>
+      <label class="switch-control" for="knowledge-enabled-toggle"><input id="knowledge-enabled-toggle" type="checkbox" role="switch" ${enabled ? "checked" : canEnableKnowledge(panel) ? "" : "disabled"}><span class="switch-track" aria-hidden="true"></span></label>
     </div>
   </div>`;
 }
 
 async function saveKnowledgeAvailability(panel, input) {
   const desired = input.checked;
+  if (desired && !canEnableKnowledge(panel)) {
+    input.checked = false;
+    return;
+  }
   const submission = captureConfigurationSubmission(panel);
   const loadToken = panel._loadToken;
   input.disabled = true;
@@ -116,10 +121,9 @@ async function saveKnowledgeAvailability(panel, input) {
     });
   } catch (err) {
     input.checked = !desired;
-    input.disabled = false;
     if (configurationSubmissionIsCurrent(panel, submission)) panel._toast(`Unable to update Knowledge: ${err.message || String(err)}`, true);
   } finally {
-    input.disabled = false;
+    input.disabled = !input.checked && !canEnableKnowledge(panel);
   }
 }
 
@@ -130,9 +134,47 @@ export function bindKnowledgeAvailability(panel) {
   input.addEventListener("change", () => saveKnowledgeAvailability(panel, input));
 }
 
+export function setKnowledgeEditorFields(root, disabled, readOnly = false) {
+  const availability = root.querySelector("#knowledge-source-enabled");
+  if (availability) availability.disabled = disabled || readOnly;
+  for (const id of ["#knowledge-title", "#knowledge-description", "#knowledge-content"]) {
+    const field = root.querySelector(id);
+    field.disabled = disabled;
+    field.readOnly = readOnly;
+  }
+  const save = root.querySelector("#knowledge-save");
+  save.disabled = disabled || readOnly;
+  save.hidden = readOnly;
+}
+
+function lockOpenKnowledgeDraft(panel) {
+  const root = panel.shadowRoot;
+  if (!root.querySelector("#knowledge-dialog")?.open
+      || !["create", "edit"].includes(panel._knowledgeMode)) return;
+  panel._knowledgeMode = "view";
+  root.querySelector("#knowledge-delete").hidden = true;
+  setKnowledgeEditorFields(root, false, true);
+  panel._setDialogError("knowledge", "Knowledge storage is read-only. You can copy the text in this editor.");
+}
+
+export function presentDeletedKnowledgeCreation(panel, dialog, values, owner, submission, response) {
+  const receipt = response.creation_receipt;
+  requireMutationAcknowledgement(typeof receipt?.source_id === "string" && receipt.source_id.length > 0
+    && typeof receipt.created_at === "string" && receipt.created_at.length > 0,
+    "receiving the original Knowledge creation receipt");
+  delete dialog.__eocKnowledgeCreate;
+  return presentAcknowledgedMutation(panel, submission, "The original source was saved and later deleted", () => {
+    if (same(panel._knowledgeValues(), values)) dialog.close();
+    else panel._setDialogError("knowledge", "Your newer draft is still here. Select Save to add it as a new source.");
+    panel._revalidateAcknowledgedCollection(owner);
+  }, response);
+}
+
 function sourceCard(panel, source) {
   const id = panel._e(encodeCollectionId(source.source_id));
-  return `<article class="list-card" data-source-id="${id}" ${matches(source, String(panel._query || "").trim().toLocaleLowerCase()) ? "" : "hidden"}><div class="card-main clickable edit-source" tabindex="0" role="button" data-id="${id}"><h3>${panel._e(source.title)}</h3>${knowledgeSourceAvailabilityBadge(source)}<p class="description">${panel._e(source.description || "No description")}</p><p class="meta">${formatUsageNumber(source.character_count || 0)} characters · Updated ${panel._e(panel._formatDate(source.updated_at))}</p></div><div class="actions"><button type="button" class="secondary source-edit-button" data-id="${id}">Edit</button><button type="button" class="danger delete-source" data-id="${id}">Delete</button></div></article>`;
+  const readOnly = knowledgeSourcesReadOnly(panel._result);
+  const remove = readOnly ? "" : `<button type="button" class="danger delete-source" data-id="${id}">Delete</button>`;
+  return `<article class="list-card" data-source-id="${id}" ${matches(source, String(panel._query || "").trim().toLocaleLowerCase()) ? "" : "hidden"}><div class="card-main clickable edit-source" tabindex="0" role="button" data-id="${id}"><h3>${panel._e(source.title)}</h3>${knowledgeSourceAvailabilityBadge(source)}<p class="description">${panel._e(source.description || "No description")}</p><p class="meta">${formatUsageNumber(source.character_count || 0)} characters · Updated ${panel._e(panel._formatDate(source.updated_at))}</p></div><div class="actions"><button type="button" class="secondary source-edit-button" data-id="${id}">${readOnly ? "View" : "Edit"}</button>${remove}</div></article>`;
 }
 
 export function renderKnowledge(panel) {
@@ -140,8 +182,15 @@ export function renderKnowledge(panel) {
     return `<section class="content-card"><h2>Sources</h2>${knowledgeAvailabilityMarkup(panel)}<p class="notice warning">Knowledge sources are unavailable. Reload this section after checking Knowledge storage.</p></section>`;
   }
   const sources = panel._result?.sources || [];
-  return `<section class="content-card" data-knowledge-collection data-collection-identity="${panel._e(identity(panel))}"><div class="section-heading"><div><h2>Sources</h2><p data-source-count>${countText(sources)}</p></div><button type="button" id="add-source">+ Add source</button></div>${knowledgeAvailabilityMarkup(panel)}<input id="list-search" class="search" type="search" value="${panel._e(panel._query)}" placeholder="Filter by title or description" aria-label="Filter Knowledge sources"><div class="list knowledge-list">${sources.map(source => sourceCard(panel, source)).join("")}<div data-source-empty>${panel._empty("No Knowledge sources yet. Add one to make reference information available on demand.")}</div></div></section>`;
+  const readOnly = knowledgeSourcesReadOnly(panel._result);
+  const add = readOnly ? "" : '<button type="button" id="add-source">+ Add source</button>';
+  const repair = readOnly ? '<p class="notice warning"><strong>Read-only library.</strong> You can view and copy readable sources while Knowledge storage is being repaired.</p>' : "";
+  return `<section class="content-card" data-knowledge-collection data-collection-identity="${panel._e(identity(panel))}"><div class="section-heading"><div><h2>Sources</h2><p data-source-count>${countText(sources)}</p></div>${add}</div>${repair}${knowledgeAvailabilityMarkup(panel)}<input id="list-search" class="search" type="search" value="${panel._e(panel._query)}" placeholder="Filter by title or description" aria-label="Filter Knowledge sources"><div class="list knowledge-list">${sources.map(source => sourceCard(panel, source)).join("")}<div data-source-empty>${panel._empty(emptySourcesText(readOnly))}</div></div></section>`;
 }
+
+const emptySourcesText = readOnly => readOnly
+  ? "No Knowledge sources are readable."
+  : "No Knowledge sources yet. Add one to make reference information available on demand.";
 
 export function filterKnowledge(panel) {
   const state = collections.get(panel);
@@ -157,14 +206,15 @@ export function filterKnowledge(panel) {
   }
   state.empty.hidden = visible > 0;
   // Empty copy has the same presentation as the original route's _empty().
-  const message = query ? "No sources match this filter." : "No Knowledge sources yet. Add one to make reference information available on demand.";
+  const message = query ? "No sources match this filter." : emptySourcesText(state.readOnly);
   setText(state.empty.firstElementChild || state.empty, message);
 }
 
 export function reconcileKnowledge(panel) {
   if (panel._result?.sources_unavailable) return false;
   const state = collections.get(panel);
-  if (!state || state.host !== panel.shadowRoot.querySelector("[data-knowledge-collection]") || state.identity !== identity(panel)) return false;
+  if (!state || state.host !== panel.shadowRoot.querySelector("[data-knowledge-collection]")
+      || state.identity !== identity(panel) || state.readOnly !== knowledgeSourcesReadOnly(panel._result)) return false;
   const sources = panel._result?.sources || [];
   reconcileKeyedChildren(state.list, state.cards, sources, source => encodeCollectionId(source.source_id), signature, source => sourceCard(panel, source), [state.empty]);
   setText(state.host.querySelector("[data-source-count]"), countText(sources));
@@ -179,12 +229,13 @@ export function reconcileKnowledge(panel) {
 
 export function bindKnowledge(panel) {
   if (panel._viewKey() !== "data-memory/knowledge") return;
+  if (knowledgeSourcesReadOnly(panel._result)) lockOpenKnowledgeDraft(panel);
   bindKnowledgeAvailability(panel);
   const host = panel.shadowRoot.querySelector("[data-knowledge-collection]");
   if (!host) return;
   if (collections.get(panel)?.host !== host) {
     const list = host.querySelector(".knowledge-list");
-    collections.set(panel, {host, list, identity: identity(panel), cards: adoptKeyedElements(list, "[data-source-id]", "sourceId"), empty: list.querySelector("[data-source-empty]"), status: statusMarkup(panel)});
+    collections.set(panel, {host, list, identity: identity(panel), readOnly: knowledgeSourcesReadOnly(panel._result), cards: adoptKeyedElements(list, "[data-source-id]", "sourceId"), empty: list.querySelector("[data-source-empty]"), status: statusMarkup(panel)});
     // Prime adopted signatures before the first asynchronous data change.
     reconcileKnowledge(panel);
     host.querySelector("#list-search").addEventListener("input", event => { panel._query = event.target.value; filterKnowledge(panel); });

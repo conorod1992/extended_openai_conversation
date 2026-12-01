@@ -146,6 +146,14 @@ class DuplicateKnowledgeSource(ValueError):
 
 
 @dataclass(slots=True, frozen=True)
+class DeletedKnowledgeCreation:
+    """A durable acknowledgement of a past create whose source was deleted."""
+
+    source_id: str
+    created_at: str
+
+
+@dataclass(slots=True, frozen=True)
 class SearchResult:
     """A bounded relevant excerpt from one source."""
 
@@ -319,7 +327,7 @@ class KnowledgeStore(PropagatingWriteStore):
         return old_data
 
     async def _async_save_owned(self, data: dict[str, Any]) -> None:
-        if data is self._migration_payload:
+        if self._migration_payload is not None and data is self._migration_payload:
             return
         await super()._async_save_owned(data)
 
@@ -555,7 +563,7 @@ class KnowledgeLibrary:
         *,
         create_token: str | None = None,
         confirm_duplicate: bool | None = None,
-    ) -> KnowledgeSource:
+    ) -> KnowledgeSource | DeletedKnowledgeCreation:
         """Create a source or acknowledge the same submission again."""
         title, description, content = _validated_fields(title, description, content)
         enabled = _validated_enabled(enabled)
@@ -597,17 +605,7 @@ class KnowledgeLibrary:
                     raise ValueError(
                         "Knowledge create token belongs to a different submission"
                     )
-                # Acknowledge the original write without making the deleted source live again.
-                return KnowledgeSource(
-                    source_id=source_id,
-                    title=title,
-                    description=description,
-                    content=content,
-                    created_at=created_at,
-                    updated_at=created_at,
-                    enabled=enabled,
-                    creation_fingerprint=fingerprint,
-                )
+                return DeletedKnowledgeCreation(source_id, created_at)
             # A caller that supplies the confirmation flag supports the broader
             # content warning. Older callers still get their exact-copy check.
             if not confirm_duplicate and any(
@@ -1396,9 +1394,18 @@ def _migrated_storage_payload(old_data: Any) -> dict[str, Any]:
 def _stored_sources(data: Any) -> list[Any]:
     if data is None or (isinstance(data, Mapping) and not data):
         return []
-    if not isinstance(data, Mapping) or not isinstance(data.get("sources"), list):
+    if not isinstance(data, Mapping):
+        raise StorageRepairRequired(
+            "Knowledge Library", detail="The store has invalid structure."
+        )
+    if "sources" not in data:
         raise StorageRepairRequired("Knowledge Library")
-    return data["sources"]
+    sources = data["sources"]
+    if not isinstance(sources, list):
+        raise StorageRepairRequired(
+            "Knowledge Library", detail="The sources have invalid structure."
+        )
+    return sources
 
 
 def _source_from_stored(raw: Any) -> KnowledgeSource:
@@ -1455,7 +1462,7 @@ def _source_from_stored(raw: Any) -> KnowledgeSource:
 def validate_source_id(value: Any, *, allow_empty: bool = False) -> str:
     """Validate an exact Knowledge ID, including IDs from legacy stores."""
     if not isinstance(value, str):
-        raise ValueError("source_id must be a string")
+        raise ValueError("source_id has an invalid type. Supply a string.")
     if len(value) > MAX_SOURCE_ID_LENGTH:
         raise ValueError(f"source_id must be at most {MAX_SOURCE_ID_LENGTH} characters")
     if (not allow_empty and not value) or has_surrogate(value):

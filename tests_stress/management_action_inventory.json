@@ -373,11 +373,11 @@
         "update": "admin_only"
       },
       "behavioral_evidence": {
-        "create": "tests_real_ha/test_management_backend_acceptance.py::test_only_unified_memory_and_knowledge_commands_are_registered",
+        "create": "tests_real_ha/test_knowledge_management_lifecycle.py::test_management_mutations_update_loaded_agent_knowledge_immediately",
         "delete": "tests_real_ha/test_management_backend_acceptance.py::test_only_unified_memory_and_knowledge_commands_are_registered",
         "get": "tests_real_ha/test_management_backend_acceptance.py::test_only_unified_memory_and_knowledge_commands_are_registered",
         "list": "tests_real_ha/test_management_backend_acceptance.py::test_only_unified_memory_and_knowledge_commands_are_registered",
-        "set_enabled": "tests/test_knowledge_availability.py::test_management_set_enabled_updates_only_knowledge_config",
+        "set_enabled": "tests_real_ha/test_knowledge_management_lifecycle.py::test_partially_corrupted_library_is_read_only_over_management",
         "update": "tests_real_ha/test_knowledge_management_lifecycle.py::test_management_mutations_update_loaded_agent_knowledge_immediately"
       },
       "durability_evidence": {

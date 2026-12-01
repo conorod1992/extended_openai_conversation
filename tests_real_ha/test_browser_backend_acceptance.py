@@ -23,13 +23,19 @@ from custom_components.extended_openai_conversation_responses import intercom
 from custom_components.extended_openai_conversation_responses.const import (
     CONF_FUNCTION_TOOLS,
     CONF_GUEST_POLICY_VERSION,
+    CONF_KNOWLEDGE_ENABLED,
+    CONF_MEMORY_MODE,
     GUEST_POLICY_VERSION,
+    MEMORY_MODE_MANUAL,
 )
 from custom_components.extended_openai_conversation_responses.conversation_archive import (
     async_get_archive,
 )
 from custom_components.extended_openai_conversation_responses.delayed_tools import (
     delayed_tool_manager,
+)
+from custom_components.extended_openai_conversation_responses.knowledge import (
+    HomeAssistantKnowledgeStorage,
 )
 from custom_components.extended_openai_conversation_responses.scope import user_scope
 from homeassistant.components import conversation, onboarding
@@ -187,6 +193,27 @@ def _lazy_browser_client(hass: HomeAssistant, hass_ws_client: Any):
     return BrowserClient()
 
 
+async def _seed_read_only_knowledge(hass, entry) -> None:
+    storage = HomeAssistantKnowledgeStorage(
+        hass, entry.entry_id, _conversation_subentry(entry).subentry_id
+    )
+    timestamp = dt_util.utcnow().isoformat()
+    await storage.async_save({
+        "sources": [
+            {
+                "source_id": "readable-source",
+                "title": "Readable reference",
+                "description": "Copy this during repair",
+                "content": "The stored text remains readable.",
+                "created_at": timestamp,
+                "updated_at": timestamp,
+                "enabled": True,
+            },
+            {"source_id": "malformed-sibling"},
+        ]
+    })
+
+
 @pytest.mark.asyncio
 async def test_shipped_browser_frontend_talks_to_real_management_websocket(
     hass: HomeAssistant,
@@ -244,7 +271,16 @@ async def test_shipped_browser_frontend_talks_to_real_management_websocket(
         successful=True,
     )
     # Both assistants are genuine loaded entries; identity coverage must not skip.
-    await _setup_entry(hass, _entry("Dependent Journey"))
+    dependent = _make_entry(
+        "Dependent Journey",
+        include_ai_task=False,
+        conversation_options={
+            CONF_KNOWLEDGE_ENABLED: True,
+            CONF_MEMORY_MODE: MEMORY_MODE_MANUAL,
+        },
+    )
+    await _seed_read_only_knowledge(hass, dependent)
+    await _setup_entry(hass, dependent)
     runner, backend_url = await _start_ws_bridge(
         _lazy_browser_client(hass, hass_ws_client)
     )

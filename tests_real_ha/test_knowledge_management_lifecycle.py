@@ -12,6 +12,9 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONF_CHAT_MODEL,
     CONF_KNOWLEDGE_ENABLED,
 )
+from custom_components.extended_openai_conversation_responses.knowledge import (
+    HomeAssistantKnowledgeStorage,
+)
 from homeassistant.components import conversation
 from homeassistant.core import HomeAssistant
 from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
@@ -109,15 +112,15 @@ async def test_management_mutations_update_loaded_agent_knowledge_immediately(
         ],
     )
 
-    created = await _management_call(
-        client,
-        entry=entry,
-        section="knowledge",
-        action="create",
+    creation = dict(
         title="Runtime lifecycle handbook",
         description="Knowledge management lifecycle reference",
         content=f"The lifecycle reference marker is {_OLD_MARKER}.",
         enabled=True,
+        create_token="a" * 32,
+    )
+    created = await _management_call(
+        client, entry=entry, section="knowledge", action="create", **creation,
     )
     source_id = created["source"]["source_id"]
 
@@ -213,6 +216,73 @@ async def test_management_mutations_update_loaded_agent_knowledge_immediately(
     )
     assert all(source["source_id"] != source_id for source in after_delete["sources"])
 
+    for _ in range(2):
+        replay = await _management_call(
+            client, entry=entry, section="knowledge", action="create", **creation,
+        )
+        assert replay == {
+            "status": "deleted_after_create",
+            "creation_receipt": {
+                "source_id": source_id,
+                "created_at": created["source"]["created_at"],
+            },
+        }
+    get_deleted = await _management_response(
+        client, entry=entry, section="knowledge", action="get", source_id=source_id,
+    )
+    assert not get_deleted["success"]
+    assert agent._knowledge.total_source_count == 0
+
     # Knowledge is stored outside config-entry options: management mutations must be
     # visible to the already-loaded agent without an integration reload.
     assert conversation.async_get_agent(hass, entry.entry_id) is agent
+
+
+async def test_partially_corrupted_library_is_read_only_over_management(
+    hass: HomeAssistant, hass_ws_client: Any,
+) -> None:
+    entry = _make_entry(
+        "Read-only Knowledge", include_ai_task=False,
+        conversation_options={CONF_KNOWLEDGE_ENABLED: True},
+    )
+    subentry_id = next(iter(entry.subentries))
+    storage = HomeAssistantKnowledgeStorage(hass, entry.entry_id, subentry_id)
+    timestamp = "2026-01-01T00:00:00+00:00"
+    records = {"sources": [
+        {
+            "source_id": "readable",
+            "title": "Readable reference",
+            "description": "",
+            "content": "Keep this readable during repair.",
+            "created_at": timestamp,
+            "updated_at": timestamp,
+            "enabled": True,
+        },
+        {"source_id": "malformed"},
+    ]}
+    await storage.async_save(records)
+    await _setup_entry(hass, entry)
+    client = await _admin_client(hass, hass_ws_client)
+
+    async def command(action, **payload):
+        return await _management_call(client, entry=entry, section="knowledge", action=action, **payload)
+
+    listing = await command("list")
+    assert listing["sources_read_only"] is True
+    assert [item["source_id"] for item in listing["sources"]] == ["readable"]
+    read = await command("get", source_id="readable")
+    assert read["sources_read_only"] is True
+    assert read["source"]["content"] == "Keep this readable during repair."
+    assert (await command("set_enabled", enabled=False))["knowledge_enabled"] is False
+    for action, payload in (
+        ("create", {"title": "New", "content": "Cannot create"}),
+        ("update", {"source_id": "readable", "title": "Cannot update"}),
+        ("delete", {"source_id": "readable", "confirm": True}),
+        ("set_enabled", {"enabled": True}),
+    ):
+        response = await _management_response(
+            client, entry=entry, section="knowledge", action=action, **payload,
+        )
+        assert not response["success"]
+        assert "needs repair" in response["error"]["message"]
+    assert await storage.async_load() == records

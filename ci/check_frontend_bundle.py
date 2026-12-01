@@ -100,7 +100,10 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # Scheduled Action health, cleanup and local timestamps add 1,583 lazy JS bytes.
 # Voice Identity confirmation adds a shared-policy preload reference. The
 # management entry measures 121,300 bytes; keep five bytes of headroom.
-CEILINGS = {"javascript": 932_550, "css": 65_000, "management_entry": 121_305}
+# Knowledge read-only inspection and creation receipt recovery bring total JS
+# to 934,272 bytes after moving the editor logic into the lazy Knowledge route.
+# The management entry and CSS retain their independent limits.
+CEILINGS = {"javascript": 934_300, "css": 65_000, "management_entry": 121_305}
 
 
 def measure(dist: Path) -> dict[str, int]:

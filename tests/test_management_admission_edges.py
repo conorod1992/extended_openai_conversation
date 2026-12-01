@@ -107,6 +107,24 @@ async def test_management_transport_distinguishes_committed_cleanup_from_empty_o
         connection.send_error.assert_not_called()
 
 
+async def test_knowledge_historical_receipt_remains_acknowledged_if_reply_fails(
+    hass, monkeypatch,
+):
+    reply = {
+        "status": "deleted_after_create",
+        "creation_receipt": {"source_id": "original", "created_at": "2026-01-01"},
+    }
+    monkeypatch.setattr(management_ui, "async_management_command", AsyncMock(return_value=reply))
+    connection = SimpleNamespace(
+        user=SimpleNamespace(id="admin", is_admin=True),
+        send_result=Mock(side_effect=OSError("connection closed")),
+        send_error=Mock(),
+    )
+    handler = unwrap(management_ui.websocket_management)
+    await handler(hass, connection, {"id": 9, "section": "knowledge", "action": "create"})
+    assert connection.send_error.call_args.args[:2] == (9, "eoai_mutation_committed")
+
+
 async def test_unmarked_io_failure_escapes_websocket_mutation_receipt_boundary(
     hass, monkeypatch
 ):

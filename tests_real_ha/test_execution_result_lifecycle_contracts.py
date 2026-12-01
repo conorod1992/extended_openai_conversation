@@ -613,12 +613,16 @@ async def test_canonical_durable_records_reload_and_reexport_actual_store(hass):
     expected = knowledge_source_as_dict(
         KnowledgeLibrary.validate_backup_data({"sources": [raw]})[0]
     )
-    assert (await store.async_load())["sources"] == [expected]
+    assert (await store.async_load())["sources"] == [raw]
     fresh = KnowledgeLibrary(
         HomeAssistantKnowledgeStorage(hass, "contract-entry", "contract-agent")
     )
     await fresh.async_initialize()
     assert await fresh.async_backup_data() == {"sources": [expected]}
+    saved = await fresh.async_update("retained", description="Confirmed edit")
+    assert (await store.async_load())["sources"] == [{
+        **expected, "description": "Confirmed edit", "updated_at": saved.updated_at,
+    }]
     temp_store = TemporaryMemoryStore(
         hass, 1, "contract-temporary", private=True, atomic_writes=True
     )

@@ -1871,14 +1871,14 @@ async def test_conversation_memory_and_knowledge_dispatch(monkeypatch) -> None:
     )["stats"] == {"source_count": 1}
     for action in ("get", "create", "update"):
         assert "source" in await management_ui.async_management_command(
-            hass, "user", True, _residual_message("knowledge", action)
+            hass, "user", True, _residual_message("knowledge", action, source_id="source-1")
         )
     with pytest.raises(HomeAssistantError, match="Explicit confirmation"):
         await management_ui.async_management_command(
-            hass, "user", True, _residual_message("knowledge", "delete")
+            hass, "user", True, _residual_message("knowledge", "delete", source_id="source-1")
         )
     deleted = await management_ui.async_management_command(
-        hass, "user", True, _residual_message("knowledge", "delete", confirm=True)
+        hass, "user", True, _residual_message("knowledge", "delete", source_id="source-1", confirm=True)
     )
     assert deleted["deleted"] == 1
     assert deleted["feature_status"]["source_count"] == 1

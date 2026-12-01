@@ -93,7 +93,11 @@ async def test_browser_bridge_authenticates_on_first_use_without_replay(
             async_record_turn=AsyncMock(),
         )
     )
-    monkeypatch.setattr(browser, "_entry", Mock(side_effect=[entry, object()]))
+    dependent = object()
+    seed_knowledge = AsyncMock()
+    monkeypatch.setattr(browser, "_entry", Mock(return_value=entry))
+    monkeypatch.setattr(browser, "_make_entry", Mock(return_value=dependent))
+    monkeypatch.setattr(browser, "_seed_read_only_knowledge", seed_knowledge)
     monkeypatch.setattr(browser, "_setup_entry", setup)
     monkeypatch.setattr(browser, "async_get_archive", archive_lookup)
     scheduled = DelayedToolCall(
@@ -150,10 +154,12 @@ async def test_browser_bridge_authenticates_on_first_use_without_replay(
     assert len(created) == 1
     auth.assert_awaited_once_with(hass, factory)
     if entrypoint == "ordinary":
+        seed_knowledge.assert_awaited_once_with(hass, dependent)
         archive_lookup.assert_awaited_once_with(
             hass, entry.entry_id, conversation.subentry_id
         )
     else:
+        seed_knowledge.assert_not_awaited()
         archive_lookup.assert_not_awaited()
     assert setup.await_count == (2 if entrypoint == "ordinary" else 1)
     runner.cleanup.assert_awaited_once()

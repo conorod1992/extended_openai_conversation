@@ -652,7 +652,9 @@ class ExtendedOpenAIAgentEntity(
 
         async def initialize_knowledge() -> None:
             if knowledge_configured:
-                await async_ensure_knowledge_manager(self, async_get_knowledge)
+                await async_ensure_knowledge_manager(
+                    self, async_get_knowledge, force_load=True
+                )
 
         async def initialize_persistent_memory() -> None:
             if not memory_configured:
@@ -3370,7 +3372,7 @@ class ExtendedOpenAIAgentEntity(
             limit = arguments.get("limit", 5)
             if source_ids is not None:
                 if not isinstance(source_ids, list):
-                    raise ValueError("source_ids must be an array")
+                    raise ValueError("source_ids has an invalid type. Supply an array.")
                 if len(source_ids) > MAX_SOURCES_PER_AGENT:
                     raise ValueError(
                         f"source_ids must contain at most {MAX_SOURCES_PER_AGENT} items"
@@ -3378,7 +3380,7 @@ class ExtendedOpenAIAgentEntity(
                 for source_id in source_ids:
                     validate_source_id(source_id, allow_empty=True)
             if not isinstance(limit, int) or isinstance(limit, bool):
-                raise ValueError("limit must be an integer")
+                raise ValueError("limit has an invalid type. Supply an integer.")
             # At the model-tool boundary an empty optional selection means no
             # requested filter. Library/policy empty sets still mean deny-all.
             if source_ids == []:
@@ -3465,18 +3467,20 @@ class ExtendedOpenAIAgentEntity(
                 bounded_record_page(page, "sources"), "next_offset"
             )
         if operation == "get":
-            source_id = validate_source_id(arguments.get("source_id"))
+            source_id = arguments.get("source_id")
             start = arguments.get("start_character", 0)
             maximum = arguments.get("max_characters", 6_000)
             if (
-                not isinstance(start, int)
+                not isinstance(source_id, str)
+                or not isinstance(start, int)
                 or isinstance(start, bool)
                 or not isinstance(maximum, int)
                 or isinstance(maximum, bool)
             ):
                 raise ValueError(
-                    "start_character or max_characters has an invalid type"
+                    "source_id, start_character, or max_characters has an invalid type"
                 )
+            source_id = validate_source_id(source_id)
             allowed_sources = policy.knowledge_source_ids
             if allowed_sources is not None and source_id not in allowed_sources:
                 raise RuntimeError(GUEST_MODE_UNAVAILABLE)

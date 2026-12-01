@@ -10,6 +10,7 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockUser
 
 from custom_components.extended_openai_conversation_responses.knowledge import (
+    DuplicateKnowledgeSource,
     HomeAssistantKnowledgeStorage,
     KnowledgeLibrary,
 )
@@ -384,12 +385,16 @@ async def test_competing_knowledge_scores_track_edits_disabled_sources_and_rebui
     first = await check(library, "cold")
     await check(library, "warm")
     changed = first[0].source_id
-    await library.async_update(
-        changed,
-        title="Unrelated title",
-        description="Unrelated description",
-        content="orion bridge",
-    )
+    edit = {
+        "title": "Unrelated title",
+        "description": "Unrelated description",
+        "content": "orion bridge",
+    }
+    # The corpus already has a source with this body. Confirm the intentional
+    # duplicate so the ranking journey reaches the re-index and reload checks.
+    with pytest.raises(DuplicateKnowledgeSource):
+        await library.async_update(changed, **edit)
+    await library.async_update(changed, **edit, confirm_duplicate=True)
     model[changed]["score"] = 0.6
     assert changed not in [item.source_id for item in await check(library, "edit")]
     disabled = first[1].source_id

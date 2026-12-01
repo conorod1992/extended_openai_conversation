@@ -1,0 +1,1 @@
+function e(e){let t=e?.enabled!==!1;return`<span class="${t?`availability-badge`:`disabled-badge`} knowledge-source-availability-badge">${t?`Available`:`Unavailable`}</span>`}function t(e){return e?.sources_read_only===!0||e?.stats?.knowledge_storage_repair_required===!0}export{t as n,e as t};

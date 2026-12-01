@@ -150,6 +150,7 @@ from .helpers import (
     is_native_openai_connection,
 )
 from .knowledge import (
+    DeletedKnowledgeCreation,
     DuplicateKnowledgeSource,
     async_get_knowledge,
     get_loaded_knowledge,
@@ -229,6 +230,7 @@ from .mutation_outcomes import (
 )
 from .operation_settlement import async_settle_owned_operation
 from .operational_errors import log_handled_failure
+from .persistence_hardening import StorageRepairRequired
 from .regex_execution import async_process_speech_text
 from .request import (
     async_capacity_ha_snapshot as _async_capacity_ha_snapshot,
@@ -3440,6 +3442,8 @@ async def async_knowledge_command(request: _ManagementRequest) -> dict[str, Any]
         )
         return {
             "sources": sources,
+            "sources_read_only": getattr(library, "needs_storage_repair", False)
+            is True,
             "stats": stats,
             "feature_status": _knowledge_availability(
                 request.subentry.data, enabled_count, len(listed)
@@ -3455,6 +3459,8 @@ async def async_knowledge_command(request: _ManagementRequest) -> dict[str, Any]
             if enabled
             else get_loaded_knowledge(hass, entry_id, subentry_id)
         )
+        if enabled and getattr(loaded_library, "needs_storage_repair", False) is True:
+            raise StorageRepairRequired("Knowledge Library")
         normalized, snapshot = merge_unchanged_function_configuration(
             request.subentry,
             {CONF_KNOWLEDGE_ENABLED: enabled},
@@ -3516,7 +3522,11 @@ async def async_knowledge_command(request: _ManagementRequest) -> dict[str, Any]
         raise ValueError("confirm_duplicate must be a boolean")
     library = await async_get_knowledge(hass, entry_id, subentry_id)
     if action == "get":
-        return {"source": knowledge_source_as_dict(await library.async_get(source_id))}
+        source = await library.async_get(source_id)
+        source_result: dict[str, Any] = {"source": knowledge_source_as_dict(source)}
+        if getattr(library, "needs_storage_repair", False) is True:
+            source_result["sources_read_only"] = True
+        return source_result
     if action == "create":
         create_options = {
             key: message[key]
@@ -3533,6 +3543,14 @@ async def async_knowledge_command(request: _ManagementRequest) -> dict[str, Any]
             )
         except DuplicateKnowledgeSource:
             return {"status": "duplicate"}
+        if isinstance(knowledge_source, DeletedKnowledgeCreation):
+            return {
+                "status": "deleted_after_create",
+                "creation_receipt": {
+                    "source_id": knowledge_source.source_id,
+                    "created_at": knowledge_source.created_at,
+                },
+            }
         with after_confirmed_mutation(
             "Knowledge source was saved. Reload Knowledge to read it."
         ):
@@ -3792,8 +3810,10 @@ def _acknowledged_management_write(
             return isinstance(result.get("revision"), str)
         case "request_rules", "create" | "update" | "duplicate" | "move":
             return isinstance(result.get("rule"), dict)
-        case "knowledge", "create" | "update":
-            return result.get("status") in ("created", "updated")
+        case "knowledge", "create":
+            return result.get("status") in ("created", "deleted_after_create")
+        case "knowledge", "update":
+            return result.get("status") == "updated"
         case "memories", "add" | "update" | "temporary_add" | "temporary_update":
             return result.get("status") in ("created", "updated")
         case "guest_mode", "update" | "disable":

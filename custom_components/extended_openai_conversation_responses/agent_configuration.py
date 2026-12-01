@@ -295,6 +295,7 @@ async def async_ensure_optional_manager(
     subsystem: str,
     loader: Any,
     failure_message: str,
+    force_load: bool = False,
 ) -> bool:
     """Ensure one shared optional manager and publish its runtime status.
 
@@ -303,8 +304,10 @@ async def async_ensure_optional_manager(
     swallowed.
     """
     diagnostics = getattr(entity, "_eoai_optional_failure_logs", None)
-    if getattr(entity, attribute, None) is None or _manager_needs_recovery(
-        entity, attribute
+    if (
+        force_load
+        or getattr(entity, attribute, None) is None
+        or _manager_needs_recovery(entity, attribute)
     ):
         try:
             manager = await async_load_optional(
@@ -345,11 +348,15 @@ async def async_ensure_optional_manager(
     return True
 
 
-async def async_ensure_knowledge_manager(entity: Any, loader: Any) -> bool:
-    """Keep repeated failed disk reads off the Assist request path."""
+async def async_ensure_knowledge_manager(
+    entity: Any, loader: Any, *, force_load: bool = False
+) -> bool:
+    """Throttle cold-load failures while allowing immediate post-write recovery."""
     registration = require_current_registration(entity)
+    cold = getattr(entity, "_knowledge", None) is None
     if (
-        registration is not None
+        cold
+        and registration is not None
         and registration.knowledge_retry_after > monotonic()
         and "_knowledge" not in registration.optional_loads
     ):
@@ -369,12 +376,13 @@ async def async_ensure_knowledge_manager(entity: Any, loader: Any) -> bool:
         subsystem="knowledge",
         loader=loader,
         failure_message="Unable to initialize Knowledge Library",
+        force_load=force_load,
     )
     registration = require_current_registration(entity)
     if registration is not None:
         if ready:
             registration.knowledge_retry_after = 0.0
-        elif "_knowledge" not in registration.optional_loads:
+        elif cold and "_knowledge" not in registration.optional_loads:
             registration.knowledge_retry_after = (
                 monotonic() + _KNOWLEDGE_FAILURE_RETRY_SECONDS
             )
