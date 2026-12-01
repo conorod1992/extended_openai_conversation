@@ -73,6 +73,7 @@ except ImportError:  # Python builds can omit the optional stdlib zstd extension
     _ZSTD_COMPAT = _zstandard_backend
 
 _LOGGER = logging.getLogger(__name__)
+_HA_SCRAPE_COORDINATOR = scrape.coordinator.ScrapeCoordinator
 
 # Brotli rounds its output buffer to allocation blocks. Keeping each request
 # below its first 32 KiB block bounds the overflow allocation to one small block.
@@ -735,7 +736,15 @@ class ScrapeFunction(Function):
         except vol.Invalid as err:
             raise HomeAssistantError(str(err)) from None
         rest_data = get_rest_data(hass, function_config, arguments)
-        coordinator = scrape.coordinator.ScrapeCoordinator(
+        coordinator_type = scrape.coordinator.ScrapeCoordinator
+        # The stock coordinator fetches only through our RestData adapter.
+        # A replacement coordinator may perform effects outside that seam.
+        opaque_receipt = (
+            execution_started()
+            if coordinator_type is not _HA_SCRAPE_COORDINATOR
+            else None
+        )
+        coordinator = coordinator_type(
             hass,
             None,
             rest_data,
@@ -776,6 +785,7 @@ class ScrapeFunction(Function):
             value_template = function_config.get(CONF_VALUE_TEMPLATE)
             if value_template is not None:
                 result = _render_value(value_template, result, new_arguments)
+            execution_completed(opaque_receipt)
             return result
         except EffectReplayBlocked:
             raise

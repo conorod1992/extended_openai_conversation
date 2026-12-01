@@ -378,6 +378,11 @@ async def test_scrape_keeps_opaque_guard_for_coordinator_owned_effects(
     config = backend.validate_schema(rest_config(http_boundary, scrape=True))
     with pytest.raises(HomeAssistantError):
         await dispatch(entity, log, backend, config, name="scrape", call_id="first")
+    call = log.content[-1].tool_calls[0]
+    assert [
+        (receipt.kind, receipt.outcome)
+        for receipt in entity._execution_effect_receipts[id(call)]
+    ] == [("backend", "uncertain")]
     remember_unacknowledged_calls(entity, log, set())
     with pytest.raises(HomeAssistantError, match="not acknowledged"):
         await dispatch(entity, log, backend, config, name="scrape", call_id="retry")
