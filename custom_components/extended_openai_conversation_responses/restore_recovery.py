@@ -943,6 +943,91 @@ def reset_restored_runtime(
             fallback.dispose_maintenance()
 
 
+def _reconcile_restored_subsystem_health(
+    hass: HomeAssistant,
+    entry_id: str,
+    subentry_id: str,
+    managers: backup.AgentDataParticipants,
+    prepared: backup.PreparedRestore,
+) -> None:
+    """Clear stale failures only for a restored generation serving the live agent."""
+    statuses = hass.data.get(SUBSYSTEM_STATUS_KEY, {}).get((entry_id, subentry_id))
+    if not statuses:
+        return
+    agent = _active_agent(hass, entry_id, subentry_id)
+    setter = getattr(agent, "_set_subsystem_status", None)
+    if not callable(setter):
+        return
+
+    from .agent_configuration import _archive_runtime_required
+    from .const import (
+        CONF_KNOWLEDGE_ENABLED,
+        CONF_TEMPORARY_MEMORY,
+        DEFAULT_KNOWLEDGE_ENABLED,
+        DEFAULT_TEMPORARY_MEMORY,
+        TEMPORARY_MEMORY_OFF,
+    )
+    from .memory import memory_enabled
+
+    config = prepared.config
+    for section, subsystem, attribute, manager, enabled in (
+        (
+            "memories",
+            "persistent_memory",
+            "_memory",
+            managers.memory,
+            memory_enabled(config),
+        ),
+        (
+            "temporary_memories",
+            "temporary_memory",
+            "_temporary_memory",
+            managers.temporary,
+            config.get(CONF_TEMPORARY_MEMORY, DEFAULT_TEMPORARY_MEMORY)
+            != TEMPORARY_MEMORY_OFF,
+        ),
+        (
+            "knowledge",
+            "knowledge",
+            "_knowledge",
+            managers.knowledge,
+            config.get(CONF_KNOWLEDGE_ENABLED, DEFAULT_KNOWLEDGE_ENABLED),
+        ),
+        (
+            "archive",
+            "archive",
+            "_archive",
+            managers.archive,
+            _archive_runtime_required(config),
+        ),
+    ):
+        status = statuses.get(subsystem, {})
+        if (
+            not prepared.restores(section)
+            or not enabled
+            or status.get("status") != "failed"
+            or manager is None
+            or manager is not getattr(agent, attribute, None)
+            or getattr(manager, "initialized", False) is not True
+            or getattr(manager, "needs_storage_repair", False) is not False
+            or (
+                subsystem == "archive"
+                and getattr(manager, "read_available", False) is not True
+            )
+        ):
+            continue
+        try:
+            setter(subsystem, True, healthy=True)
+            if (
+                diagnostics := getattr(agent, "_eoai_optional_failure_logs", None)
+            ) is not None:
+                diagnostics.pop(subsystem, None)
+        except Exception as err:
+            log_handled_failure(
+                _LOGGER, "Restored subsystem health could not be updated", err
+            )
+
+
 def _persisted_subentry_matches(
     value: Any,
     entry_id: str,
@@ -1280,7 +1365,14 @@ async def async_settle_deleted_agent_provider(
     )
     if client is not None:
         _publish_provider_runtime(entry, client)
-    await store.async_remove()
+    await _async_retire_restore_journal(store)
+    if (
+        await _async_read_restore_journal(hass, entry_id, subentry_id, store)
+        is not None
+    ):
+        raise backup.BackupError(
+            "Deleted assistant's restore journal could not be retired"
+        )
 
 
 async def _rollback_transaction(
@@ -1305,9 +1397,12 @@ async def _rollback_transaction(
         reset_native_history=False,
     )
     await _update_configuration(hass, entry, subentry, rollback)
+    _reconcile_restored_subsystem_health(
+        hass, entry.entry_id, subentry.subentry_id, managers, rollback
+    )
 
 
-async def _async_retire_live_journal(store: Store[dict[str, Any]]) -> None:
+async def _async_retire_restore_journal(store: Store[dict[str, Any]]) -> None:
     """Attempt retirement and leave its final receipt to the owned absence check."""
     try:
         await store.async_remove()
@@ -1348,7 +1443,7 @@ async def _recover_failed_apply(
         f"Agent restore failed entry={entry.entry_id} assistant={subentry.subentry_id}; rollback=recovered",
         original_error,
     )
-    await _async_retire_live_journal(store)
+    await _async_retire_restore_journal(store)
     raise mark_mutation_failure(
         backup.BackupError("Restore failed; the previous agent state was recovered"),
         "rejected",
@@ -1791,7 +1886,10 @@ async def _async_restore_backup_recoverably(
                 "committed",
                 recovery_pending=True,
             ) from err
-        await _async_retire_live_journal(store)
+        _reconcile_restored_subsystem_health(
+            hass, entry_id, subentry_id, managers, prepared
+        )
+        await _async_retire_restore_journal(store)
 
     return {"status": "restored", "summary": prepared.summary()}
 
@@ -1880,7 +1978,6 @@ async def _async_recover_pending_restore(
                 selected,
                 **context,
             )
-            await store.async_remove()
         except Exception as err:
             _LOGGER.exception(
                 "Unable to recover pending full restore for %s/%s",
@@ -1890,6 +1987,10 @@ async def _async_recover_pending_restore(
             raise backup.BackupError(
                 "An interrupted full restore could not be recovered safely"
             ) from err
+        _reconcile_restored_subsystem_health(
+            hass, entry_id, subentry_id, managers, selected
+        )
+        await _async_retire_restore_journal(store)
         return True
 
 

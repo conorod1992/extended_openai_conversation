@@ -342,6 +342,50 @@ async def test_restore_reviews_exact_privacy_references_and_revalidates_destinat
     }
 
 
+async def test_optional_registry_failure_keeps_websocket_preview_usable(hass, hass_ws_client, monkeypatch):
+    from custom_components.extended_openai_conversation_responses import backup, restore_references
+    from custom_components.extended_openai_conversation_responses.private_backup import encode_document
+
+    entry = _entry()
+    await _setup_entry(hass, entry)
+    subentry = _conversation_subentry(entry)
+    manager = await async_get_request_rules(hass, entry.entry_id, subentry.subentry_id)
+    await manager.async_create({
+        "name": "Missing action", "phrases": ["run this"], "match_type": "equals",
+        "action_type": "local_action", "action": {"actions": [
+            {"action": "script.missing", "target": {"entity_id": "light.missing"}},
+        ]},
+    })
+    snapshot = await backup.async_collect_backup_snapshot(hass, entry, subentry)
+    admin = MockUser(id="advisory-fault-admin", is_owner=True)
+    client = await hass_ws_client(hass, await _user_token(hass, admin))
+
+    def fail_inventory(_hass):
+        raise RuntimeError("synthetic private registry details")
+
+    monkeypatch.setattr(restore_references, "_entity_ids", fail_inventory)
+    session = await _upload_archive(
+        client, entry=entry, archive=json.dumps(encode_document(snapshot)).encode(), filename="backup.json",
+    )
+    preview = await _transfer_call(client, entry=entry, action="import_inspect", data={
+        "session_id": session, "sections": [SECTION_REQUEST_RULES],
+    })
+    assert preview["success"], preview
+    assert preview["result"]["preview_token"]
+    assert [warning["kind"] for warning in preview["result"]["preview"]["compatibility_warnings"]] == ["service"]
+    assert "synthetic private registry details" not in str(preview)
+
+    snapshot["agent"]["config"].update(guest_policy_version=2, guest_excluded_entities=["light.private"])
+    session = await _upload_archive(
+        client, entry=entry, archive=json.dumps(encode_document(snapshot)).encode(), filename="backup.json",
+    )
+    guarded = await _transfer_call(client, entry=entry, action="import_inspect", data={
+        "session_id": session, "sections": ["configuration"],
+    })
+    assert not guarded["success"]
+    assert guarded["error"]["message"] == "Destination privacy references could not be verified"
+
+
 @pytest.mark.parametrize("kind", ["full", "custom", "setup", "legacy"])
 async def test_uploaded_backup_reports_malformed_version_and_mode(
     hass, hass_ws_client, kind

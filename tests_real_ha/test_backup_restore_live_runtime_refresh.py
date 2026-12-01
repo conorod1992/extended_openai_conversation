@@ -29,6 +29,7 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONVERSATION_CONTINUITY_USER,
     MEMORY_MODE_MANUAL,
     TEMPORARY_MEMORY_BALANCED,
+    SUBSYSTEM_STATUS_KEY,
 )
 from custom_components.extended_openai_conversation_responses.conversation_archive import (
     async_get_archive,
@@ -66,6 +67,31 @@ _CURRENT_TEMPORARY = "Current temporary marker is stale-copper."
 _TARGET_KNOWLEDGE = "restored-orbit-cobalt"
 _CURRENT_KNOWLEDGE = "stale-orbit-amber"
 _SEARCH_CALL_ID = "call-restored-knowledge-search"
+
+
+async def test_selective_archive_restore_reconciles_verified_live_health(hass):
+    entry = _make_entry(
+        "Archive health after restore", include_ai_task=False,
+        conversation_options={CONF_ARCHIVE_ENABLED: True, CONF_MEMORY_MODE: MEMORY_MODE_MANUAL},
+    )
+    await _setup_entry(hass, entry)
+    agent = conversation.async_get_agent(hass, entry.entry_id)
+    assert agent is not None and agent._archive.read_available
+    subentry = agent.subentry
+    key = (entry.entry_id, subentry.subentry_id)
+    archive = agent._archive
+    agent._set_subsystem_status("archive", True, OSError("old Archive write failed"))
+    agent._set_subsystem_status("persistent_memory", True, RuntimeError("unrelated failure"))
+    unrelated = dict(hass.data[SUBSYSTEM_STATUS_KEY][key]["persistent_memory"])
+    incoming = await transfer.async_collect_transfer_snapshot(
+        hass, entry, subentry, sections=[transfer.SECTION_CONVERSATION_ARCHIVE]
+    )
+
+    assert (await transfer.async_restore_transfer(hass, entry, subentry, incoming))["status"] == "restored"
+    assert agent._archive is archive and archive.read_available
+    statuses = hass.data[SUBSYSTEM_STATUS_KEY][key]
+    assert statuses["archive"] == {"configured": True, "status": "healthy"}
+    assert statuses["persistent_memory"] == unrelated
 
 
 @pytest.mark.parametrize(

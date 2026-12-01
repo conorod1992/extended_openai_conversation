@@ -1,5 +1,6 @@
 """Destination reference review follows the incoming privacy policy."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -94,8 +95,11 @@ async def test_destination_device_references_work_across_registry_shapes(
     assert [issue["ids"] for issue in report["issues"]] == [["missing"]]
 
 
+@pytest.mark.parametrize(
+    "failure", [None, "skill", "ha_tool", "service", "entity", "cancel"]
+)
 async def test_compatibility_warnings_check_only_exact_known_dependencies(
-    hass, monkeypatch
+    hass, monkeypatch, caplog, failure
 ):
     def reference(name, source="registered", api="api"):
         return {
@@ -181,27 +185,54 @@ async def test_compatibility_warnings_check_only_exact_known_dependencies(
         ]
     }
 
-    warnings = await restore_references.async_restore_compatibility_warnings(
-        hass,
-        {"skills": ["installed", "missing-skill"]},
-        rules,
-        user_id="admin",
-        subentry_id="agent",
-    )
-    assert {warning["kind"]: warning["count"] for warning in warnings} == {
+    private = "synthetic private exception message"
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError(private)
+
+    if failure == "skill":
+        monkeypatch.setattr(skills.SkillManager, "get_loaded_instance", fail)
+    elif failure in {"ha_tool", "cancel"}:
+        ha_llm_tools.async_discover.side_effect = (
+            asyncio.CancelledError() if failure == "cancel" else KeyError(private)
+        )
+    elif failure == "service":
+        hass.services.has_service.side_effect = fail
+    elif failure == "entity":
+        monkeypatch.setattr(restore_references.er, "async_get", fail)
+
+    async def warnings_for_preview():
+        return await restore_references.async_restore_compatibility_warnings(
+            hass,
+            {"skills": ["installed", "missing-skill"]},
+            rules,
+            user_id="admin",
+            subentry_id="agent",
+        )
+
+    if failure == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await warnings_for_preview()
+        return
+
+    warnings = await warnings_for_preview()
+    expected = {
         "skill": 1,
         "ha_tool": 1,
         "service": 1,
         "entity": 1,
     }
+    expected.pop(failure, None)
+    assert {warning["kind"]: warning["count"] for warning in warnings} == expected
     summaries = " ".join(warning["summary"] for warning in warnings)
-    for name in (
-        "missing-skill",
-        "api/registered/missing",
-        "script.removed",
-        "light.missing",
-    ):
-        assert name in summaries
+    for kind, name in {
+        "skill": "missing-skill",
+        "ha_tool": "api/registered/missing",
+        "service": "script.removed",
+        "entity": "light.missing",
+    }.items():
+        assert (name in summaries) is (kind in expected)
+    assert private not in summaries + caplog.text
     for name in (
         "present",
         "unconfirmed",

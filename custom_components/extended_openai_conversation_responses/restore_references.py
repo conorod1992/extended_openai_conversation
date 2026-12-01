@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Sequence, Set
-from contextlib import suppress
+from collections.abc import Iterator, Mapping, Sequence, Set
+from contextlib import contextmanager, suppress
 from hashlib import sha256
 from itertools import chain
 import json
+import logging
 import re
 from typing import Any
 
@@ -42,6 +43,9 @@ from .const import (
     GUEST_POLICY_VERSION,
     VOICE_POLICY_DEVICE_MAPPING,
 )
+from .operational_errors import log_handled_failure
+
+_LOGGER = logging.getLogger(__name__)
 
 CONFIRM_DESTINATION_REFERENCES = (
     "Acknowledge the unresolved destination references before restoring configuration."
@@ -89,21 +93,31 @@ async def async_restore_destination_references(
         return None
 
     inventory: dict[str, Set[str]] = {}
-    if "entity" in kinds:
-        # State-only entities can also be selected. A registry row remains a
-        # valid reference while an entity is offline or disabled.
-        inventory["entity"] = _entity_ids(hass)
-    if "area" in kinds:
-        inventory["area"] = {item.id for item in ar.async_get(hass).async_list_areas()}
-    if "label" in kinds:
-        inventory["label"] = {
-            item.label_id for item in lr.async_get(hass).async_list_labels()
-        }
-    if "device" in kinds:
-        devices = dr.async_get(hass).devices
-        # Older HA versions expose a mapping. Current HA exposes device entries.
-        entries = devices.values() if isinstance(devices, Mapping) else devices
-        inventory["device"] = {item.id for item in entries}
+    try:
+        if "entity" in kinds:
+            # State-only entities can also be selected. A registry row remains a
+            # valid reference while an entity is offline or disabled.
+            inventory["entity"] = _entity_ids(hass)
+        if "area" in kinds:
+            inventory["area"] = {
+                item.id for item in ar.async_get(hass).async_list_areas()
+            }
+        if "label" in kinds:
+            inventory["label"] = {
+                item.label_id for item in lr.async_get(hass).async_list_labels()
+            }
+        if "device" in kinds:
+            devices = dr.async_get(hass).devices
+            # Older HA versions expose a mapping. Current HA exposes device entries.
+            entries = devices.values() if isinstance(devices, Mapping) else devices
+            inventory["device"] = {item.id for item in entries}
+    except Exception as err:
+        log_handled_failure(
+            _LOGGER, "Restore destination privacy inventory unavailable", err
+        )
+        raise HomeAssistantError(
+            "Destination privacy references could not be verified"
+        ) from None
     return await asyncio.to_thread(_reference_report, config, inventory)
 
 
@@ -160,6 +174,17 @@ def _compatibility_warning(kind: str, values: set[str], message: str) -> dict[st
     return {"kind": kind, "count": len(values), "summary": f"{message} ({display})."}
 
 
+@contextmanager
+def _advisory_check(label: str) -> Iterator[None]:
+    """Keep one unavailable source from invalidating the preview."""
+    try:
+        yield
+    except Exception as err:
+        log_handled_failure(
+            _LOGGER, f"Restore compatibility check unavailable for {label}", err
+        )
+
+
 async def async_restore_compatibility_warnings(
     hass: HomeAssistant,
     config: Mapping[str, Any] | None,
@@ -181,39 +206,43 @@ async def async_restore_compatibility_warnings(
     warnings = []
     sequences: list[Any] = []
     if config is not None:
-        skills = config.get(CONF_SKILLS)
-        if (
-            isinstance(skills, Sequence)
-            and not isinstance(skills, str)
-            and (manager := SkillManager.get_loaded_instance(hass)) is not None
-        ):
-            missing = {
-                name
-                for name in skills
-                if isinstance(name, str) and manager.get_skill(name) is None
-            }
-            if missing:
-                warnings.append(
-                    _compatibility_warning(
-                        "skill", missing, "Skills missing on this installation"
+        with _advisory_check("Skills"):
+            skills = config.get(CONF_SKILLS)
+            if (
+                isinstance(skills, Sequence)
+                and not isinstance(skills, str)
+                and (manager := SkillManager.get_loaded_instance(hass)) is not None
+            ):
+                missing = {
+                    name
+                    for name in skills
+                    if isinstance(name, str) and manager.get_skill(name) is None
+                }
+                if missing:
+                    warnings.append(
+                        _compatibility_warning(
+                            "skill", missing, "Skills missing on this installation"
+                        )
                     )
-                )
 
-        with suppress(HomeAssistantError, ValueError, TypeError):
+        tools: list[dict[str, Any]] = []
+        with _advisory_check("Function Tool configuration"):
             tools = inspect_function_tools(config)
+        with _advisory_check("Script Function Tools"):
             sequences.extend(
                 function["sequence"]
                 for tool in tools
                 if function_tool_enabled(tool)
                 and (function := tool["function"]).get("type") == "script"
             )
-            groups = inspect_function_groups(
-                config.get(CONF_FUNCTION_GROUPS, []), tools
-            )
-            references = ha_tool_discovery_references(tools, groups, config)
-            if references:
-                # Discovery is optional. Failed sources cannot establish absence.
-                with suppress(TimeoutError):
+        if tools:
+            with _advisory_check("Home Assistant tools"):
+                groups = inspect_function_groups(
+                    config.get(CONF_FUNCTION_GROUPS, []), tools
+                )
+                references = ha_tool_discovery_references(tools, groups, config)
+                if references:
+                    # A failed source cannot establish absence.
                     async with asyncio.timeout(3):
                         discovered = await async_discover(
                             hass,
@@ -238,21 +267,28 @@ async def async_restore_compatibility_warnings(
                         )
 
     if request_rules is not None:
-        sequences.extend(
-            rule["action"]["actions"]
-            for rule in request_rules.get("rules", [])
-            if rule.get("enabled", True) and rule.get("action_type") == "local_action"
-        )
+        with _advisory_check("Request Rules actions"):
+            sequences.extend(
+                rule["action"]["actions"]
+                for rule in request_rules.get("rules", [])
+                if rule.get("enabled", True)
+                and rule.get("action_type") == "local_action"
+            )
+    services: set[str] = set()
+    entities: set[str] = set()
     if sequences:
-        services, entities = await asyncio.to_thread(
-            _static_action_references, sequences
-        )
-        has_service = getattr(getattr(hass, "services", None), "has_service", None)
-        if callable(has_service):
-            missing = {
-                name for name in services if not has_service(*name.split(".", 1))
-            }
-            if missing:
+        with _advisory_check("literal action references"):
+            services, entities = await asyncio.to_thread(
+                _static_action_references, sequences
+            )
+    if services:
+        with _advisory_check("the service registry"):
+            has_service = getattr(getattr(hass, "services", None), "has_service", None)
+            if callable(has_service) and (
+                missing := {
+                    name for name in services if not has_service(*name.split(".", 1))
+                }
+            ):
                 warnings.append(
                     _compatibility_warning(
                         "service",
@@ -260,18 +296,18 @@ async def async_restore_compatibility_warnings(
                         "Literal Home Assistant actions currently unavailable",
                     )
                 )
-        if (
-            entities
-            and getattr(hass, "states", None) is not None
-            and (missing := entities - _entity_ids(hass))
-        ):
-            warnings.append(
-                _compatibility_warning(
-                    "entity",
-                    missing,
-                    "Literal entity targets missing on this installation",
+    if entities:
+        with _advisory_check("the entity registry"):
+            if getattr(hass, "states", None) is not None and (
+                missing := entities - _entity_ids(hass)
+            ):
+                warnings.append(
+                    _compatibility_warning(
+                        "entity",
+                        missing,
+                        "Literal entity targets missing on this installation",
+                    )
                 )
-            )
     return warnings
 
 

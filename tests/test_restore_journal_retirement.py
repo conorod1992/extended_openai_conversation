@@ -70,16 +70,17 @@ def test_non_posix_does_not_claim_directory_fsync_support(tmp_path, monkeypatch)
     fake_os.open.assert_not_called()
 
 
+@pytest.mark.parametrize("phase", ["applying", "committed"])
 @pytest.mark.parametrize("persistent_failure", [False, True])
 async def test_deleted_journal_requires_durable_absence_before_releasing_quarantine(
-    hass, monkeypatch, persistent_failure
+    hass, monkeypatch, persistent_failure, phase
 ):
     entry, subentry = _identity()
     target, rollback = _states()
     journal = restore_recovery._new_journal(
         entry.entry_id, subentry.subentry_id, target, rollback
     )
-    journal["phase"] = "committed"
+    journal["phase"] = phase
     store = restore_recovery._journal_store(hass, entry.entry_id, subentry.subentry_id)
     await store.async_save(journal)
     path = Path(store.path)
@@ -103,8 +104,17 @@ async def test_deleted_journal_requires_durable_absence_before_releasing_quarant
     gate = get_agent_maintenance_gate(hass, entry.entry_id, subentry.subentry_id)
     with monkeypatch.context() as fault:
         fault.setattr(restore_recovery, "_sync_journal_directory", fail_after_unlink)
-        with pytest.raises(backup.BackupError, match="could not be recovered"):
-            await restore_recovery.async_recover_pending_restore(hass, entry, subentry)
+        if persistent_failure:
+            with pytest.raises(
+                backup.BackupError, match="journal absence could not be verified"
+            ):
+                await restore_recovery.async_recover_pending_restore(
+                    hass, entry, subentry
+                )
+        else:
+            assert await restore_recovery.async_recover_pending_restore(
+                hass, entry, subentry
+            )
         assert not path.exists()
         assert gate.recovery_required is persistent_failure
         if persistent_failure:
@@ -117,6 +127,82 @@ async def test_deleted_journal_requires_durable_absence_before_releasing_quarant
     )
     assert not gate.recovery_required
     assert apply.await_count == 1
+    assert (
+        apply.await_args.args[1].title
+        == (target if phase == "committed" else rollback).title
+    )
+
+
+@pytest.mark.parametrize("failure", ["unlink", "absence", "transient"])
+async def test_deleted_provider_owner_releases_barrier_only_after_durable_absence(
+    hass, monkeypatch, failure
+):
+    from custom_components.extended_openai_conversation_responses.provider_credentials import (
+        require_provider_restore_complete,
+    )
+
+    entry, subentry = _identity()
+    entry.subentries.clear()
+    target, rollback = _states()
+    connections = {"target": {"api_key": "new-key"}, "rollback": {"api_key": "old-key"}}
+    entry.data = connections["rollback"]
+    journal = restore_recovery._new_journal(
+        entry.entry_id,
+        subentry.subentry_id,
+        target,
+        rollback,
+        target_provider="openai",
+        rollback_provider="openai",
+        provider_connections=connections,
+    )
+    journal["phase"] = "committed"
+    store = restore_recovery._journal_store(hass, entry.entry_id, subentry.subentry_id)
+    await store.async_save(journal)
+    persist = AsyncMock()
+    monkeypatch.setattr(restore_recovery, "async_persist_config_entries", persist)
+    native_remove = type(store).async_remove
+    native_sync = restore_recovery._sync_journal_directory
+
+    async def fail_unlink(self):
+        if self.key == store.key:
+            raise OSError("unlink failed")
+        await native_remove(self)
+
+    failed = False
+
+    def fail_sync(name):
+        nonlocal failed
+        if (
+            name == store.path
+            and not Path(name).exists()
+            and (failure == "absence" or not failed)
+        ):
+            failed = True
+            raise OSError("directory sync failed")
+        native_sync(name)
+
+    with monkeypatch.context() as fault:
+        if failure == "unlink":
+            fault.setattr(type(store), "async_remove", fail_unlink)
+        else:
+            fault.setattr(restore_recovery, "_sync_journal_directory", fail_sync)
+        if failure == "transient":
+            await restore_recovery.async_recover_pending_provider_restore(hass, entry)
+            require_provider_restore_complete(hass, entry.entry_id)
+        else:
+            with pytest.raises(
+                backup.BackupError, match=r"could not be (retired|durably verified)"
+            ):
+                await restore_recovery.async_recover_pending_provider_restore(
+                    hass, entry
+                )
+            with pytest.raises(HomeAssistantError, match="shared provider connection"):
+                require_provider_restore_complete(hass, entry.entry_id)
+        assert Path(store.path).exists() is (failure == "unlink")
+    await restore_recovery.async_recover_pending_provider_restore(hass, entry)
+    require_provider_restore_complete(hass, entry.entry_id)
+    assert await store.async_load() is None
+    assert persist.await_count == (2 if failure == "unlink" else 1)
 
 
 async def test_deleted_shared_journal_is_discovered_when_orphan_scan_fails(
