@@ -23,7 +23,11 @@ from custom_components.extended_openai_conversation_responses.agent_config impor
     agent_config_defaults,
     agent_config_snapshot,
 )
-from custom_components.extended_openai_conversation_responses.const import DOMAIN
+from custom_components.extended_openai_conversation_responses.const import (
+    CONF_GUEST_POLICY_VERSION,
+    DOMAIN,
+    GUEST_POLICY_VERSION,
+)
 from custom_components.extended_openai_conversation_responses.debug_ui import (
     async_setup_debug_ui,
 )
@@ -624,9 +628,7 @@ def test_function_mutation_seeds_next_persisted_read(monkeypatch) -> None:
 
 async def test_guest_mode_primary_get_skips_heavy_catalogues(monkeypatch) -> None:
     hass, _entry, subentry = _hass_with_agent()
-    subentry.data[management_ui.CONF_GUEST_POLICY_VERSION] = (
-        management_ui.GUEST_POLICY_VERSION
-    )
+    subentry.data[CONF_GUEST_POLICY_VERSION] = GUEST_POLICY_VERSION
     guest = SimpleNamespace(
         status=lambda: {"state": "inactive", "currently_active": False}
     )

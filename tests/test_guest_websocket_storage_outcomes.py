@@ -12,6 +12,10 @@ from custom_components.extended_openai_conversation_responses import (
     guest_mode,
     management_ui as ui,
 )
+from custom_components.extended_openai_conversation_responses.const import (
+    CONF_GUEST_POLICY_VERSION,
+    GUEST_POLICY_VERSION,
+)
 from custom_components.extended_openai_conversation_responses.guest_mode import (
     GuestModeManager,
     async_get_guest_mode,
@@ -63,7 +67,7 @@ async def test_guest_unrepresentable_local_time_still_acknowledges_save_and_read
     assert Path(manager._store.path).is_file()
     monkeypatch.setattr(ui, "async_get_guest_mode", AsyncMock(return_value=fresh))
     # Exercise the status read without legacy-policy projection dependencies.
-    subentry.data[ui.CONF_GUEST_POLICY_VERSION] = ui.GUEST_POLICY_VERSION
+    subentry.data[CONF_GUEST_POLICY_VERSION] = GUEST_POLICY_VERSION
     read = await send(hass, entry, subentry, "get")
     read.send_error.assert_not_called()
     assert read.send_result.call_args.args[1]["status"][field] == instant

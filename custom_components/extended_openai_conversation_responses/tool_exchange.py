@@ -404,10 +404,19 @@ async def _async_validate_recoverable_call(
     if is_ha_tool(function_tool):
         return tool_input
 
+    function = function_tool.get("function", {})
+    if function.get("type") == "guest_mode":
+        from .guest_mode import validate_guest_activation_arguments
+
+        try:
+            validate_guest_activation_arguments(tool_input.tool_args)
+        except ValueError as err:
+            return correctable_validation_failure(HomeAssistantError(str(err)))
+        return tool_input
+
     try:
         # The configured-tool validator also accepts comma-separated arrays for
         # compatibility. A blank scalar must never become an unfiltered lookup.
-        function = function_tool.get("function", {})
         if (
             function.get("type") == "knowledge"
             and function.get("operation") == "search"

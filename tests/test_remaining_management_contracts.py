@@ -13,6 +13,9 @@ from custom_components.extended_openai_conversation_responses import (
 from custom_components.extended_openai_conversation_responses.agent_config import (
     AgentConfigError,
 )
+from custom_components.extended_openai_conversation_responses.const import (
+    CONF_GUEST_POLICY_VERSION,
+)
 from homeassistant.exceptions import HomeAssistantError
 from tests.test_management_ui import _entry_pair
 
@@ -315,7 +318,7 @@ async def test_legacy_guest_editor_loads_exposures_for_admin_migration(
     monkeypatch.setattr(guest_mode.er, "async_get", lambda *_: registry)
     monkeypatch.setattr(guest_mode.dr, "async_get", lambda *_: registry)
     request = _request(hass, "guest_mode", "get")
-    request.subentry.data.pop(ui.CONF_GUEST_POLICY_VERSION, None)
+    request.subentry.data.pop(CONF_GUEST_POLICY_VERSION, None)
     request.subentry.data[ui.CONF_FUNCTION_TOOLS] = []
     monkeypatch.setattr(
         ui,

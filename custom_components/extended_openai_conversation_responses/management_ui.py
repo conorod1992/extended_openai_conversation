@@ -38,6 +38,7 @@ from .agent_config import (
     function_tool_editor_payload,
     function_tool_enabled,
     function_tool_yaml,
+    has_current_guest_policy,
     merge_agent_config,
     model_capabilities,
     normalize_agent_config,
@@ -45,6 +46,7 @@ from .agent_config import (
     normalized_agent_integer,
     parse_configured_function_tools,
     preserve_agent_model_setting_omissions,
+    preserve_legacy_guest_policy,
     preserve_unselected_archive_retention,
     project_agent_config_transfer,
     project_agent_config_updates,
@@ -75,7 +77,6 @@ from .const import (
     CONF_GUEST_CONTROL_EXCLUDED_DOMAINS,
     CONF_GUEST_EXCLUDED_DOMAINS,
     CONF_GUEST_MODE_ENABLED,
-    CONF_GUEST_POLICY_VERSION,
     CONF_KNOWLEDGE_ENABLED,
     CONF_REASONING_EFFORT,
     CONF_SHARED_MEMORY_MODE,
@@ -91,7 +92,6 @@ from .const import (
     DEFAULT_FUNCTION_GROUPS,
     DEFAULT_SHARED_MEMORY_MODE,
     DOMAIN,
-    GUEST_POLICY_VERSION,
     LEGACY_SHARING_EXPORT_VERSION,
     MANAGEMENT_PANEL_TITLE,
     MANAGEMENT_PANEL_URL,
@@ -1143,9 +1143,7 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
     guest_manager = await async_get_guest_mode(hass, entry_id, subentry_id)
 
     if action == "get":
-        legacy_policy = (
-            subentry.data.get(CONF_GUEST_POLICY_VERSION) != GUEST_POLICY_VERSION
-        )
+        legacy_policy = not has_current_guest_policy(subentry.data)
         configured_tools: list[dict[str, Any]] = []
         exposed_entities = None
         if legacy_policy and is_admin:
@@ -1327,7 +1325,6 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
         guest_fields = GUEST_V2_FIELDS | {CONF_GUEST_MODE_ENABLED}
         if set(updates) - guest_fields:
             raise HomeAssistantError("Guest policy contains unknown fields")
-        updates[CONF_GUEST_POLICY_VERSION] = GUEST_POLICY_VERSION
         normalized, snapshot = merge_unchanged_function_configuration(
             subentry, updates, provider=entry_api_provider(entry)
         )
@@ -2224,6 +2221,9 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
         if not isinstance(updates, dict):
             raise HomeAssistantError("config must be an object")
         normalized = merge_agent_config(subentry.data, updates, provider=provider)
+        normalized = preserve_legacy_guest_policy(
+            {**subentry.data, **updates}, normalized
+        )
         return await _async_preview_effective_request(
             hass, entry, subentry, normalized, user_id
         )

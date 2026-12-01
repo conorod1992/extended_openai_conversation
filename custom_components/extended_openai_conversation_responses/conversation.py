@@ -200,6 +200,7 @@ from .guest_mode import (
     guest_arguments_allowed_runtime,
     guest_mode_denial_result,
     resolve_guest_policy,
+    validate_guest_activation_arguments,
 )
 from .ha_chat_session_compat import async_get_chat_session
 from .ha_llm_tools import (
@@ -3267,12 +3268,8 @@ class ExtendedOpenAIAgentEntity(
             is not True
         ):
             raise RuntimeError("Guest Mode is unavailable")
-        return await self._guest_mode.async_restrict(
-            active_from=arguments.get("active_from"),
-            active_until=arguments.get("active_until"),
-            make_indefinite=arguments.get("make_indefinite", False) is True,
-            start_now=arguments.get("start_now", False),
-        )
+        validate_guest_activation_arguments(arguments)
+        return await self._guest_mode.async_restrict(**arguments)
 
     def _guest_integration_allowed(self, function_type: str, operation: str) -> bool:
         policy = self._effective_guest_policy()

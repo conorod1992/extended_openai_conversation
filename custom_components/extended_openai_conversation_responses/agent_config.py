@@ -14,7 +14,7 @@ from typing import Any, cast
 
 import yaml
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, valid_entity_id
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import template
 
@@ -391,6 +391,33 @@ GUEST_V2_FIELDS = frozenset(
         CONF_GUEST_SHARED_MEMORY_POLICY,
     }
 )
+GUEST_EXCLUSION_FIELDS = (
+    CONF_GUEST_EXCLUDED_ENTITIES,
+    CONF_GUEST_EXCLUDED_DOMAINS,
+    CONF_GUEST_EXCLUDED_AREAS,
+    CONF_GUEST_EXCLUDED_LABELS,
+    CONF_GUEST_CONTROL_EXCLUDED_ENTITIES,
+    CONF_GUEST_CONTROL_EXCLUDED_DOMAINS,
+    CONF_GUEST_CONTROL_EXCLUDED_AREAS,
+    CONF_GUEST_CONTROL_EXCLUDED_LABELS,
+)
+
+
+def has_current_guest_policy(data: Mapping[str, Any]) -> bool:
+    """Recognize only the persisted integer v2 marker."""
+    version = data.get(CONF_GUEST_POLICY_VERSION)
+    return type(version) is int and version == GUEST_POLICY_VERSION
+
+
+def valid_guest_exclusion(field: str, value: str) -> bool:
+    """Validate selector syntax without requiring a current registry match."""
+    if not value or value.strip() != value:
+        return False
+    if field.endswith("_entities"):
+        return valid_entity_id(value)
+    if field.endswith("_domains"):
+        return valid_entity_id(f"{value}.entity")
+    return True
 
 
 def preserve_legacy_guest_policy(
@@ -1273,6 +1300,10 @@ def agent_config_value_snapshot(
         ):
             raise AgentConfigError(key, "must be a list of non-empty strings")
         result[key] = list(dict.fromkeys(value.strip() for value in values))
+        if key in GUEST_EXCLUSION_FIELDS and not all(
+            valid_guest_exclusion(key, value) for value in result[key]
+        ):
+            raise AgentConfigError(key, "contains an invalid Guest exclusion selector")
 
     # Source identifiers are opaque. Legacy stores and backups can already
     # contain two IDs that differ only by leading or trailing whitespace.
@@ -1621,6 +1652,17 @@ def merge_agent_config(
     if unknown:
         raise AgentConfigError(
             "config", "unknown fields: " + ", ".join(sorted(unknown))
+        )
+    if (
+        updates.keys() & GUEST_V2_FIELDS
+        and not has_current_guest_policy(current)
+        and not (
+            has_current_guest_policy(updates) and updates.keys() >= GUEST_V2_FIELDS
+        )
+    ):
+        raise AgentConfigError(
+            CONF_GUEST_POLICY_VERSION,
+            "submit the complete version 2 Guest policy to replace existing restrictions",
         )
     known = {key: value for key, value in current.items() if key in AGENT_CONFIG_FIELDS}
     known = {**PERSISTED_AGENT_DEFAULT_OVERRIDES, **known}

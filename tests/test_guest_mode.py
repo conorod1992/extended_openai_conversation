@@ -1,6 +1,6 @@
 """Focused tests for backend-enforced Guest Mode."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import NoReturn
 from unittest.mock import AsyncMock
@@ -249,6 +249,11 @@ def test_resolved_policy_intersects_read_and_control(hass, monkeypatch) -> None:
         SimpleNamespace(entity_id="lock.private"),
     ]
     monkeypatch.setattr(
+        guest_mode,
+        "get_exposed_entities",
+        lambda _hass: [{"entity_id": "light.guest"}],
+    )
+    monkeypatch.setattr(
         er,
         "async_get",
         lambda _hass: SimpleNamespace(async_get=lambda _entity_id: None),
@@ -259,7 +264,7 @@ def test_resolved_policy_intersects_read_and_control(hass, monkeypatch) -> None:
         lambda _hass: SimpleNamespace(async_get=lambda _device_id: None),
     )
     options = {
-        CONF_GUEST_READABLE_DOMAINS: ["light"],
+        CONF_GUEST_READABLE_DOMAINS: ["light", "lock"],
         CONF_GUEST_CONTROLLABLE_DOMAINS: ["light", "lock"],
         CONF_GUEST_SHARED_MEMORY_READ: True,
         CONF_GUEST_SHARED_MEMORY_WRITE: False,
@@ -1055,12 +1060,97 @@ async def test_start_now_conflict_and_expired_schedule(hass):
     assert status["state"] == "active_indefinitely"
 
 
-async def test_guest_tool_dispatch_passes_start_now_without_coercion():
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ({"start_now": "true"}, "start_now must be a boolean"),
+        ({"make_indefinite": 1}, "make_indefinite must be a boolean"),
+        ({"active_from": None}, "active_from must be a string"),
+        ({"active_until": 0}, "active_until must be a string"),
+        ({"disable": True}, "Unknown Guest Mode activation arguments"),
+    ],
+)
+async def test_guest_tool_dispatch_rejects_malformed_arguments(arguments, message):
+    from homeassistant.helpers import llm
+
+    from custom_components.extended_openai_conversation_responses.function_tool_recovery import (
+        CorrectableToolFailure,
+        ToolRecoveryState,
+    )
+    from custom_components.extended_openai_conversation_responses.tool_exchange import (
+        _async_validate_recoverable_call,
+    )
+
     entity = object.__new__(ExtendedOpenAIAgentEntity)
     entity.subentry = SimpleNamespace(data={CONF_GUEST_MODE_ENABLED: True})
     entity._guest_mode = SimpleNamespace(async_restrict=AsyncMock(return_value={"state": "active"}))
-    await entity._async_execute_guest_mode_tool({"start_now": "invalid"})
-    assert entity._guest_mode.async_restrict.call_args.kwargs["start_now"] == "invalid"
+    with pytest.raises(ValueError, match=message):
+        await entity._async_execute_guest_mode_tool(arguments)
+    entity._guest_mode.async_restrict.assert_not_awaited()
+
+    tool = guest_mode.guest_mode_restrict_tool()
+    parsed = await _async_validate_recoverable_call(
+        entity,
+        tool,
+        llm.ToolInput(id="call", tool_name=tool["spec"]["name"], tool_args=arguments),
+        ToolRecoveryState(enabled=True),
+    )
+    assert isinstance(parsed, CorrectableToolFailure)
+    assert message in parsed.message
+    assert await entity._async_execute_guest_mode_tool({}) == {"state": "active"}
+    entity._guest_mode.async_restrict.assert_awaited_once_with()
+
+
+async def test_expired_or_date_only_model_activation_leaves_durable_interval_unchanged(hass):
+    manager = _manager(hass)
+    now = _time("2026-08-21T12:00:00")
+    start = now - timedelta(hours=2)
+    end = now - timedelta(hours=1)
+
+    trusted = await manager.async_update_trusted(
+        active_from=start.isoformat(), active_until=end.isoformat(), now=now
+    )
+    assert trusted["state"] == "inactive"
+    assert GuestModeManager.validate_backup_data(await manager.async_backup_data()) == manager.schedule
+    manager._store.async_save.reset_mock()
+    with pytest.raises(ValueError, match="in the future"):
+        await manager.async_restrict(
+            active_from=start.isoformat(), active_until=end.isoformat(), now=now
+        )
+    with pytest.raises(ValueError, match="time of day"):
+        await manager.async_restrict(active_from="2026-08-21", now=now)
+    manager._store.async_save.assert_not_awaited()
+    assert manager.status(now) == trusted
+
+
+@pytest.mark.parametrize("initial_start", [-2, 2])
+@pytest.mark.parametrize("initial_end", [4, None])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"start_now": True},
+        {"active_from": "2026-08-21T11:00:00+00:00", "active_until": "2026-08-21T13:00:00+00:00"},
+        {"active_from": "2026-08-21T15:00:00+00:00", "active_until": "2026-08-21T18:00:00+00:00"},
+        {"make_indefinite": True},
+    ],
+)
+async def test_every_accepted_model_change_contains_the_previous_interval(
+    hass, initial_start, initial_end, change
+):
+    manager = _manager(hass)
+    now = _time("2026-08-21T12:00:00")
+    before = await manager.async_update_trusted(
+        active_from=(now + timedelta(hours=initial_start)).isoformat(),
+        active_until=(now + timedelta(hours=initial_end)).isoformat() if initial_end else None,
+        now=now,
+    )
+    after = await manager.async_restrict(now=now, **change)
+    assert datetime.fromisoformat(after["active_from"]) <= datetime.fromisoformat(before["active_from"])
+    if before["active_until"] is None:
+        assert after["active_until"] is None
+    elif after["active_until"] is not None:
+        assert datetime.fromisoformat(after["active_until"]) >= datetime.fromisoformat(before["active_until"])
 
 
 def test_malformed_guest_group_membership_is_quarantined(hass):

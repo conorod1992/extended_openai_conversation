@@ -171,6 +171,66 @@ def test_custom_function_policy_quarantines_malformed_selected_group(
     assert policy.configured_tool_names == frozenset({"direct"})
 
 
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        {"guest_policy_version": 2.0},
+        {"guest_policy_version": 3},
+        {"guest_policy_version": None},
+        {"guest_excluded_entities": "lock.front"},
+        {"guest_excluded_entities": ["Lock.front"]},
+        {"guest_excluded_domains": ["lock", None]},
+        {"guest_excluded_areas": [" "]},
+        {"guest_control_excluded_labels": [" away"]},
+        {"guest_separate_control_restrictions": "true"},
+    ],
+)
+def test_damaged_exclusion_policies_cannot_grant_access(hass, damaged):
+    policy = guest_mode.resolve_guest_policy(
+        hass,
+        {
+            "guest_policy_version": 2,
+            "guest_knowledge_policy": "on",
+            "guest_shared_memory_policy": "read_write",
+            "guest_web_search": True,
+            **damaged,
+        },
+        SimpleNamespace(is_active=lambda: True),
+        exposed_entities=[{"entity_id": "lock.front"}],
+    )
+    assert policy.guest_active
+    assert not policy.allows_entity_read("lock.front")
+    assert not policy.allows_entity_control("lock.front")
+    assert not policy.allows_configured_tool("history")
+    assert not policy.knowledge_access
+    assert not policy.shared_memory_read
+    assert not policy.shared_memory_write
+    assert not policy.web_search
+
+
+@pytest.mark.parametrize("version", [None, 2])
+def test_invalid_capability_values_do_not_enable_optional_access(hass, version):
+    config = {
+        "guest_shared_memory_read": "false",
+        "guest_shared_memory_write": 1,
+        "guest_knowledge_enabled": "true",
+        "guest_web_search": "false",
+        "guest_shared_memory_policy": "ON",
+        "guest_knowledge_policy": True,
+        "guest_function_policy": ["on"],
+    }
+    if version is not None:
+        config["guest_policy_version"] = version
+    policy = guest_mode.resolve_guest_policy(
+        hass, config, SimpleNamespace(is_active=lambda: True), exposed_entities=[]
+    )
+    assert not policy.shared_memory_read
+    assert not policy.shared_memory_write
+    assert not policy.knowledge_access
+    assert not policy.web_search
+    assert policy.configured_tool_names == frozenset()
+
+
 def test_legacy_editor_snapshot_translates_without_broadening(hass, monkeypatch) -> None:
     monkeypatch.setattr(
         guest_mode,

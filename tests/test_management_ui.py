@@ -1372,6 +1372,55 @@ async def test_guest_policy_save_rejects_stale_revision_and_returns_new_baseline
     assert result["revision"] != revision
 
 
+async def test_guest_policy_migration_requires_complete_explicit_replacement(
+    monkeypatch,
+) -> None:
+    from custom_components.extended_openai_conversation_responses.agent_config import (
+        GUEST_V2_FIELDS,
+    )
+
+    entry, subentry = _residual_entry_pair()
+    subentry.data.pop("guest_policy_version")
+    subentry.data["guest_readable_domains"] = ["light"]
+    hass = _residual_hass(entry)
+    monkeypatch.setattr(management_ui, "entry_and_agent", lambda *_: (entry, subentry))
+    monkeypatch.setattr(
+        management_ui, "async_get_guest_mode", AsyncMock(return_value=object())
+    )
+    monkeypatch.setattr(
+        management_ui, "guest_policy_editor_snapshot", lambda _hass, config, _tools: config
+    )
+    revision = management_ui._agent_config_revision(subentry.data, subentry.title)
+
+    async def save(config):
+        return await management_ui.async_management_command(
+            hass, "admin", True,
+            _residual_message("guest_mode", "save_policy", config=config, revision=revision),
+        )
+
+    complete = {key: value for key, value in agent_config_defaults().items() if key in GUEST_V2_FIELDS}
+    for incomplete in (
+        {"guest_web_search": True},
+        {"guest_policy_version": 2, "guest_excluded_entities": []},
+        {key: value for key, value in complete.items() if key != "guest_policy_version"},
+        {key: value for key, value in complete.items() if key != "guest_control_excluded_labels"},
+    ):
+        with pytest.raises(HomeAssistantError, match="complete version 2 Guest policy"):
+            await save(incomplete)
+        hass.config_entries.async_update_subentry.assert_not_called()
+
+    result = await save({"guest_mode_enabled": False})
+    revision = result["revision"]
+    flag_only = hass.config_entries.async_update_subentry.call_args.kwargs["data"]
+    assert "guest_policy_version" not in flag_only
+    assert flag_only["guest_readable_domains"] == ["light"]
+
+    await save({**complete, "guest_excluded_entities": ["lock.front"]})
+    saved = hass.config_entries.async_update_subentry.call_args.kwargs["data"]
+    assert saved["guest_policy_version"] == 2
+    assert saved["guest_excluded_entities"] == ["lock.front"]
+
+
 async def test_guest_backup_and_service_dispatch_edges(monkeypatch) -> None:
     entry, subentry = _residual_entry_pair()
     hass = _residual_hass(entry)

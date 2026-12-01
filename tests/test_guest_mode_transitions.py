@@ -241,6 +241,37 @@ async def test_one_timer_is_shared_and_last_listener_teardown_cancels_it(env):
     assert not env.timers.pending
 
 
+async def test_storage_recovery_succeeds_when_transition_registration_fails(
+    env, monkeypatch, caplog
+):
+    manager = env.manager
+    env.store.fail_load = True
+    with pytest.raises(OSError):
+        await manager.async_initialize()
+    observed = []
+    remove = manager.async_add_listener(lambda: observed.append(manager.status()["state"]))
+    env.store.data = {"schedule": asdict(env.schedule(10, 20))}
+    env.store.fail_load = False
+
+    def fail_registration(*args):
+        raise RuntimeError("timer unavailable")
+
+    monkeypatch.setattr(guest_mode, "async_track_point_in_utc_time", fail_registration)
+    await manager.async_initialize()
+    assert manager.authoritative_available
+    assert observed == ["scheduled"]
+    assert "transition notifications could not be scheduled" in caplog.text
+
+    monkeypatch.setattr(guest_mode, "async_track_point_in_utc_time", env.timers.track)
+    check_clock = manager.hass.loop.call_later.call_args.args[1]
+    check_clock()
+    timer = env.next_at(10)
+    env.clock[0] = timer.when
+    env.timers.fire(timer)
+    assert observed[-1] == "active"
+    remove()
+
+
 @pytest.mark.parametrize("late", [False, True])
 async def test_timer_rechecks_the_current_clock_without_speculative_transitions(
     env, late
