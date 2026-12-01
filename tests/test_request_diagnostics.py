@@ -36,6 +36,74 @@ def _trace() -> debug.DebugTrace:
     )
 
 
+def test_effective_prompt_metrics_handle_cache_blocks_and_unmeasured_sections():
+    summary = "Conversation summary:\nRecent activity"
+    provider_payload = {
+        "messages": [
+            {
+                "role": "system",
+                "content": [{"text": "rules"}, {}, None, {"text": "\nHA"}],
+            },
+            {"role": "developer", "content": "actual"},
+            {"role": "system", "content": summary},
+            {"role": "developer", "content": [None] * 65},
+            {"role": "system", "content": 123},
+            {"role": "user", "content": "private text"},
+        ]
+    }
+    sections, partial = request_diagnostics._effective_prompt_sections(
+        provider_payload, [{"key": "policy", "characters": 3}], (5, 2)
+    )
+    assert partial
+    assert {item["key"]: item["characters"] for item in sections} == {
+        "policy": 3,
+        "ha_tool_instructions": 2,
+        "conversation_summary": len(summary),
+        "other_system_messages": 6,
+        "unattributed_system_text": 3,
+    }
+
+
+def test_effective_prompt_uses_aggregate_when_rendered_counts_cannot_match():
+    sections, partial = request_diagnostics._effective_prompt_sections(
+        {"input": [{"role": "system", "content": "rules"}]},
+        [{"key": "policy", "characters": 500}],
+        (5, 0),
+    )
+    assert not partial
+    assert [(item["key"], item["characters"]) for item in sections] == [
+        ("integration_prompt", 5)
+    ]
+    assert request_diagnostics._effective_prompt_sections(
+        {"input": "text input"}, [], (0, 0)
+    ) == ([], True)
+
+
+@pytest.mark.parametrize(
+    ("reason", "outcome"),
+    [
+        ("skipped", "skipped"),
+        ("recovery_requested", "recovery_requested"),
+        ("result_preparation_cancelled", "cancelled"),
+        ("result_preparation_failed", "failed"),
+    ],
+)
+def test_tool_capture_reports_terminal_preparation_reason(reason, outcome):
+    trace = _trace()
+    request_diagnostics.record_tool_execution(
+        trace,
+        None,
+        SimpleNamespace(id="fixture", tool_name="check", tool_args={}),
+        trace._started_monotonic,
+        False,
+        None,
+        reason=reason,
+    )
+    [record] = trace.memory[request_diagnostics._INTERNAL_TOOL_CALLS]
+    assert record["outcome"] == outcome
+    assert record["call_id"] == "fixture"
+
+
 def test_trace_as_dict_with_diagnostics_empty_trace() -> None:
     trace = _trace()
 

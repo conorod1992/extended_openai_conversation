@@ -1403,3 +1403,111 @@ def test_message_assembly_rejects_invalid_incremental_content(conflict, reason):
         else:
             message.observe(event("response.output_text.delta", delta=None))
     assert message.received_length(None) == len("Visible")
+
+
+@pytest.mark.parametrize("kind", ["output_text", "refusal"])
+def test_message_role_cannot_change_after_streaming(kind):
+    message = ResponseMessageText()
+    message.start(SimpleNamespace(phase="final_answer", role="assistant"))
+    assert (
+        message.observe(event(f"response.{kind}.delta", delta="Original")) == "Original"
+    )
+    with pytest.raises(ProviderStreamError, match="conflicting assistant message role"):
+        list(message.complete(SimpleNamespace(phase="final_answer", role="user")))
+
+
+def test_legacy_refusal_objects_are_converted_to_message_text():
+    class Refused:
+        def __str__(self):
+            return "Requested action was refused."
+
+    message = ResponseMessageText()
+    message.start(SimpleNamespace(phase="final_answer", role="assistant"))
+    part = SimpleNamespace(type="refusal", refusal=Refused())
+    assert message.observe(event("response.content_part.done", part=part)) == ""
+    terminal = SimpleNamespace(type="refusal", refusal=str(part.refusal))
+    assert list(
+        message.complete(
+            SimpleNamespace(phase="final_answer", role="assistant", content=[terminal])
+        )
+    ) == ["Requested action was refused."]
+
+
+@pytest.mark.parametrize("terminal_field", ["absent", "status_only", "action_only"])
+async def test_hosted_search_can_omit_unchanged_terminal_metadata(terminal_field):
+    base = {"id": "search_one", "type": "web_search_call"}
+    original_action = SimpleNamespace(type="search", query="weather")
+    streamed = SimpleNamespace(**base, status="completed", action=original_action)
+    terminal = SimpleNamespace(**base)
+    if terminal_field == "status_only":
+        terminal.status = "completed"
+    elif terminal_field == "action_only":
+        streamed.action = None
+        terminal.action = original_action
+    frames = [
+        event("response.output_item.done", output_index=0, item=streamed),
+        event("response.completed", response=SimpleNamespace(output=[terminal])),
+    ]
+    result = [frame async for frame in ordered_output_events(stream(frames))]
+    assert [frame.type for frame in result] == [
+        "response.output_item.added",
+        "response.output_item.done",
+        "response.completed",
+    ]
+    assert result[1:] == frames
+    assert streamed.status == "completed"
+    assert streamed.action is original_action
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [
+        ("in_progress", "unfinished terminal assistant message"),
+        ("incomplete", "terminal output conflicts with streamed items"),
+    ],
+)
+async def test_terminal_message_must_be_finished_even_when_content_matches(
+    status, reason
+):
+    base = {"id": "msg", "type": "message", "role": "assistant", "content": []}
+    frames = [
+        event(
+            "response.output_item.done", output_index=0, item=SimpleNamespace(**base)
+        ),
+        event(
+            "response.completed",
+            response=SimpleNamespace(output=[SimpleNamespace(**base, status=status)]),
+        ),
+    ]
+    with pytest.raises(ProviderStreamError, match=reason):
+        _ = [frame async for frame in ordered_output_events(stream(frames))]
+
+
+@pytest.mark.parametrize(
+    "late_kind", ["response.output_text.done", "response.function_call_arguments.done"]
+)
+async def test_late_indexed_frames_keep_legacy_completed_item_closed(late_kind):
+    if late_kind == "response.output_text.done":
+        part = SimpleNamespace(type="output_text", text="Ready.")
+        finished = SimpleNamespace(
+            type="message", id="legacy", role="assistant", content=[part]
+        )
+        payload = {"text": "Ready.", "content_index": 0}
+    else:
+        finished = SimpleNamespace(
+            type="function_call",
+            id="legacy",
+            name="probe",
+            call_id="call",
+            arguments="{}",
+        )
+        payload = {"arguments": "{}"}
+    done = event("response.output_item.done", item=finished)
+    late = event(late_kind, item_id="legacy", output_index=0, **payload)
+    terminal = event("response.completed", response=SimpleNamespace(output=[finished]))
+    result = [
+        frame async for frame in ordered_output_events(stream([done, late, terminal]))
+    ]
+    assert result == (
+        [done, terminal] if "output_text" in late_kind else [done, late, terminal]
+    )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from inspect import unwrap
 from types import SimpleNamespace
 from typing import Any, cast
@@ -52,6 +53,92 @@ async def _call_websocket(hass: Any, connection: Any, msg: dict[str, Any]) -> No
     """Invoke the coroutine beneath Home Assistant's async_response scheduler."""
     handler = unwrap(debug_ui.websocket_request_debug)
     await handler(hass, connection, msg)
+
+
+@pytest.fixture
+def retained_debug_run(hass):
+    """Create a retained run owned by a conversation agent."""
+    entry = _entry("entry/one", _subentry("agent#1", title="Agent"))
+    hass.config_entries.async_get_entry.side_effect = lambda entry_id: (
+        entry if entry_id == entry.entry_id else None
+    )
+    manager = debug_ui.get_debug_manager(hass, "entry/one", "agent#1")
+    trace = manager.begin(
+        entry_id="entry/one",
+        subentry_id="agent#1",
+        user_input={"text": "Private question"},
+        incoming_conversation_id=None,
+    )
+    manager.finish(trace, successful=True)
+    return manager, trace
+
+
+@pytest.mark.parametrize(
+    ("action", "options", "error"),
+    [
+        ("inspect", {}, "Debug run not found"),
+        ("inspect", {"debug_id": "missing"}, "Debug run not found"),
+        ("inspect", {"path": [999]}, "Retained field not found"),
+        ("download", {}, "An authenticated Home Assistant session is required"),
+    ],
+)
+async def test_websocket_rejects_unavailable_private_capture(
+    hass, retained_debug_run, action, options, error
+):
+    _, trace = retained_debug_run
+    connection = _Connection()
+    message = {
+        "id": 20,
+        "action": action,
+        "entry_id": trace.entry_id,
+        "subentry_id": trace.subentry_id,
+        "debug_id": trace.debug_id,
+        **options,
+    }
+    if action == "inspect" and not options:
+        del message["debug_id"]
+    await _call_websocket(hass, connection, message)
+    assert connection.errors == [(20, "invalid_request", error)]
+    assert connection.results == []
+
+
+async def test_websocket_inspects_and_signs_private_capture(
+    hass, retained_debug_run, monkeypatch
+):
+    _, trace = retained_debug_run
+    connection = _Connection()
+    connection.refresh_token_id = "admin-session"
+    message = {
+        "id": 21,
+        "entry_id": trace.entry_id,
+        "subentry_id": trace.subentry_id,
+        "debug_id": trace.debug_id,
+        "action": "inspect",
+    }
+    await _call_websocket(hass, connection, message)
+    [(request_id, root)] = connection.results
+    assert request_id == 21
+    assert root["kind"] == "object"
+    assert root["retained_provider_requests"] == 0
+    key_index = next(
+        item["index"] for item in root["entries"] if item["name"] == "user_input"
+    )
+    await _call_websocket(
+        hass, connection, {**message, "path": [key_index], "key": True}
+    )
+    assert connection.results[-1][1]["text"] == "user_input"
+
+    def sign(signing_hass, path, expiration, *, refresh_token_id):
+        assert signing_hass is hass
+        assert path.endswith(f"/entry%2Fone/agent%231/{trace.debug_id}")
+        assert expiration == timedelta(seconds=45)
+        assert refresh_token_id == "admin-session"
+        return "signed-export"
+
+    monkeypatch.setattr(debug_ui, "async_sign_path", sign)
+    await _call_websocket(hass, connection, {**message, "action": "download"})
+    assert connection.errors == []
+    assert connection.results[-1] == (21, {"path": "signed-export"})
 
 
 def _subentry(

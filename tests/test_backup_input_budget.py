@@ -219,3 +219,26 @@ async def test_failed_timed_out_inspection_keeps_error_without_decoded_locals(
     finally:
         release.set()
         await backup_transfer._discard_import(hass, session.session_id)
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "utf-32"])
+def test_json_preflight_preserves_bom_and_split_multibyte_input(monkeypatch, encoding):
+    monkeypatch.setattr(backup_input, "_CHUNK_SIZE", 7)
+    text = '{"value": "a🚀é"}'
+    backup_input.check_json_structure(text.encode(encoding))
+    assert backup_input.bounded_legacy_json_text(text.encode(encoding), 100) == text
+
+
+def test_decoded_preflight_rejects_cycles_but_accepts_repeated_references():
+    child = {"value": 42}
+    backup_input.check_decoded_structure([child, child])
+    child["cycle"] = child
+    with pytest.raises(backup_input.BackupInputLimit, match="circular reference"):
+        backup_input.check_decoded_structure([child])
+
+
+def test_decoded_preflight_rejects_oversized_integer_before_serialization(monkeypatch):
+    monkeypatch.setattr(backup_input, "_MAX_ATOM_BYTES", 8)
+    backup_input.check_decoded_structure({"integer": 1 << 30})
+    with pytest.raises(backup_input.BackupInputLimit, match="oversized JSON token"):
+        backup_input.check_decoded_structure({"integer": 1 << 32})

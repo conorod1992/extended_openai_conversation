@@ -1,5 +1,6 @@
 """Catalogue generations accompany every effective Management projection."""
 
+import asyncio
 import inspect
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -11,6 +12,50 @@ from custom_components.extended_openai_conversation_responses import (
     model_catalog,
     model_catalog_manager,
 )
+
+
+@pytest.mark.parametrize("minimum", [None, "2026.11.0", "1" * 65])
+def test_cached_incompatible_catalogue_bounds_version_and_retains_repair_metadata(
+    minimum,
+):
+    status = {
+        "schema_version": 2,
+        "catalog_version": 7,
+        "minimum_eoai_version": minimum,
+        "unknown": "ignored",
+    }
+    saved = {"etag": '"version"', "incompatible_catalog": status}
+    if minimum is not None and len(minimum) > 64:
+        with pytest.raises(ValueError, match="Invalid minimum EOAI version"):
+            model_catalog_manager._stored_refresh_metadata(saved)
+    else:
+        etag, checked, restored = model_catalog_manager._stored_refresh_metadata(saved)
+        assert etag == '"version"'
+        assert checked == 0
+        assert restored == {
+            key: status[key]
+            for key in ("schema_version", "catalog_version", "minimum_eoai_version")
+        }
+
+
+async def test_catalogue_setup_rechecks_published_manager_after_waiting(
+    hass, monkeypatch
+):
+    lock = asyncio.Lock()
+    hass.data[model_catalog_manager._DATA_SETUP_LOCK] = lock
+    constructor = Mock(side_effect=AssertionError("duplicate manager"))
+    monkeypatch.setattr(model_catalog_manager, "ModelCatalogManager", constructor)
+    existing = object()
+    async with lock:
+        setup = asyncio.create_task(
+            model_catalog_manager.async_setup_model_catalog(hass)
+        )
+        await asyncio.sleep(0)
+        assert not setup.done()
+        hass.data[model_catalog_manager.DATA_MANAGER] = existing
+    await setup
+    assert hass.data[model_catalog_manager.DATA_MANAGER] is existing
+    constructor.assert_not_called()
 
 
 async def test_catalogue_status_is_lightweight_and_reports_active_generation(

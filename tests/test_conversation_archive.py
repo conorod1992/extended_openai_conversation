@@ -5,6 +5,8 @@ from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from functools import partial
+import gc
+import sys
 from threading import get_ident
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -1028,6 +1030,46 @@ def _turn(
         successful=True,
         sequence=sequence,
     )
+
+
+@pytest.mark.parametrize("cap", ["count", "base_size", "token_size"])
+def test_archive_lexical_cache_skips_entries_that_exceed_admission_budget(
+    monkeypatch, cap
+):
+    features = {}
+    monkeypatch.setattr(archive_module, "_SEARCH_FEATURES", features)
+    monkeypatch.setattr(archive_module, "_SEARCH_FEATURE_BYTES", 0)
+    turn = _turn(user_text="Find the blue running shoes", assistant_text="Hall closet")
+    combined = "find the blue running shoes hall closet"
+    expected = frozenset(archive_module._tokens(combined))
+    if cap == "count":
+        monkeypatch.setattr(archive_module, "_SEARCH_CACHE_TURNS", 0)
+    else:
+        base_size = sys.getsizeof(combined) + sys.getsizeof(expected) + 640
+        monkeypatch.setattr(
+            archive_module,
+            "_SEARCH_CACHE_BYTES",
+            1 if cap == "base_size" else base_size,
+        )
+    assert archive_module._search_features(turn) == (combined, expected)
+    assert not features
+    assert archive_module._SEARCH_FEATURE_BYTES == 0
+
+
+def test_archive_lexical_cache_releases_budget_with_the_turn(monkeypatch):
+    features = {}
+    monkeypatch.setattr(archive_module, "_SEARCH_FEATURES", features)
+    monkeypatch.setattr(archive_module, "_SEARCH_FEATURE_BYTES", 0)
+    turn = _turn()
+    key = id(turn)
+    normalized, tokens = archive_module._search_features(turn)
+    assert features[key][0]() is turn
+    assert archive_module._search_features(turn) == (normalized, tokens)
+    assert archive_module._SEARCH_FEATURE_BYTES > 0
+    del turn
+    gc.collect()
+    assert key not in features
+    assert archive_module._SEARCH_FEATURE_BYTES == 0
 
 
 async def test_initialize_salvages_valid_state_around_malformed_records() -> None:

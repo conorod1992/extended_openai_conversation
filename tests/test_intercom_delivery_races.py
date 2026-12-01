@@ -9,8 +9,6 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
-from homeassistant.core import Context
-
 import pytest
 
 from custom_components.extended_openai_conversation_responses import intercom
@@ -20,6 +18,8 @@ from custom_components.extended_openai_conversation_responses.intercom import (
     Delivery,
     IntercomManager,
 )
+from homeassistant.core import Context
+from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
 
 
 ENTITY_ID = "assist_satellite.kitchen"
@@ -38,6 +38,96 @@ def _message(*, status: str = "queued_idle") -> BroadcastMessage:
         targets=[ENTITY_ID],
         deliveries={ENTITY_ID: Delivery(ENTITY_ID, status)},
     )
+
+
+@pytest.mark.parametrize(
+    ("initial", "boundary", "status", "reason"),
+    [
+        ("expired", "idle", "expired", None),
+        ("delivering", "idle", "uncertain", "delivery_interrupted"),
+        ("queued_idle", "shutdown", "expired", "integration_removed"),
+        ("queued_idle", "no_capability", "failed", "satellite_unavailable"),
+        ("queued_idle", "no_service", "failed", "announce_service_unavailable"),
+        ("queued_idle", "settings_recovery", "queued_idle", None),
+    ],
+)
+async def test_delivery_drain_rechecks_ownership_and_announcer(
+    hass, monkeypatch, initial, boundary, status, reason
+):
+    manager = IntercomManager(hass)
+    manager._enabled = True
+    item = _message(status=initial)
+    manager._queues[ENTITY_ID] = deque([item])
+    manager._active[item.id] = item
+    manager._settings_recovery_pending = boundary == "settings_recovery"
+    hass.is_stopping = boundary == "shutdown"
+    hass.states.get.return_value = SimpleNamespace(
+        state="idle",
+        attributes={
+            "supported_features": 0 if boundary == "no_capability" else ANNOUNCE_FEATURE
+        },
+    )
+    if boundary == "no_service":
+        hass.services.async_call.side_effect = ServiceNotFound(
+            "assist_satellite", "announce"
+        )
+    monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
+    await manager._async_drain(ENTITY_ID)
+    delivery = item.deliveries[ENTITY_ID]
+    assert delivery.status == status
+    assert delivery.detail == reason
+    assert hass.services.async_call.await_count == int(boundary == "no_service")
+    if boundary == "settings_recovery":
+        assert manager._queues[ENTITY_ID][0] is item
+    else:
+        assert ENTITY_ID not in manager._queues
+        assert manager.history()[0]["id"] == item.id
+
+
+async def test_replaced_worker_completion_cannot_drop_current_worker(hass):
+    manager = IntercomManager(hass)
+    old = asyncio.get_running_loop().create_future()
+    replacement = asyncio.get_running_loop().create_future()
+    old.set_result(None)
+    manager._workers[ENTITY_ID] = replacement
+    try:
+        manager._worker_done(ENTITY_ID, _message(), old)
+        assert manager._workers[ENTITY_ID] is replacement
+    finally:
+        replacement.cancel()
+
+
+async def test_worker_exit_with_failed_state_lookup_reschedules_queue(
+    hass, monkeypatch
+):
+    manager = IntercomManager(hass)
+    manager._enabled = True
+    first = _message()
+    manager._queues[ENTITY_ID] = deque([first])
+    task = asyncio.get_running_loop().create_future()
+    task.set_result(None)
+    manager._workers[ENTITY_ID] = task
+    hass.states.get.side_effect = OSError("state registry unavailable")
+    schedule = Mock()
+    monkeypatch.setattr(manager, "_schedule_drain", schedule)
+    manager._worker_done(ENTITY_ID, first, task)
+    assert ENTITY_ID not in manager._workers
+    assert manager._queues[ENTITY_ID][0] is first
+    schedule.assert_called_once_with(ENTITY_ID)
+
+
+async def test_broadcast_refuses_invalid_controls_and_stopping_ha(hass):
+    manager = IntercomManager(hass)
+    with pytest.raises(HomeAssistantError, match="enabled must be true or false"):
+        await manager.async_set_enabled(1)
+    with pytest.raises(HomeAssistantError, match="enabled must be true or false"):
+        await manager.async_set_builtin_voice_command("true")
+    with pytest.raises(HomeAssistantError, match="either whole_home or specific"):
+        manager.resolve_targets(whole_home=True, entity_ids=[ENTITY_ID])
+    hass.is_stopping = True
+    with pytest.raises(HomeAssistantError, match="Broadcast is unavailable"):
+        await intercom.async_get_intercom(hass)
+    assert intercom.DATA_KEY not in hass.data
 
 
 @pytest.mark.asyncio

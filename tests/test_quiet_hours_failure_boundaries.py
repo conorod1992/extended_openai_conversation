@@ -15,9 +15,81 @@ from custom_components.extended_openai_conversation_responses.const import DOMAI
 from custom_components.extended_openai_conversation_responses.global_runtime import (
     initialize_global_runtime,
 )
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError
 from tests.test_quiet_hours_restoration_regressions import _active
 from tests.test_quiet_hours_runtime import _stateful_public_manager
+
+
+async def test_orphaned_quiet_hours_waits_for_in_progress_provider_setup(
+    hass, monkeypatch
+):
+    initialize_global_runtime(hass)
+    hass.config_entries.async_entries.return_value = [
+        SimpleNamespace(state=ConfigEntryState.SETUP_IN_PROGRESS)
+    ]
+    unsubscribe = Mock()
+    track = Mock(return_value=unsubscribe)
+    monkeypatch.setattr(quiet_hours, "_track_restoration_retry", track)
+    restore = AsyncMock(return_value=False)
+    factory = Mock(return_value=SimpleNamespace(async_restore_saved_controls=restore))
+    factory._unsubscribe_callback.side_effect = (
+        runtime.QuietHoursManager._unsubscribe_callback
+    )
+    monkeypatch.setattr(quiet_hours, "_RuntimeQuietHoursManager", factory)
+    await quiet_hours.async_restore_saved_quiet_hours(hass)
+    await quiet_hours.async_restore_saved_quiet_hours(hass)
+    factory.assert_not_called()
+    track.assert_called_once()
+
+    hass.config_entries.async_entries.return_value = []
+    _, retry = track.call_args.args
+    await retry(None)
+    restore.assert_awaited_once()
+    unsubscribe.assert_called_once()
+    assert quiet_hours._RESTORATION_RETRY not in hass.data
+
+
+@pytest.mark.parametrize("target_replaced", [False, True])
+def test_suspended_quiet_hours_publication_remains_retryable_after_remove_error(
+    hass, caplog, target_replaced
+):
+    published = SimpleNamespace(entity_id="binary_sensor.quiet_hours")
+    hass.data[quiet_hours._SUSPENDED_PUBLICATION] = published
+    current = (
+        SimpleNamespace(entity_id=published.entity_id) if target_replaced else published
+    )
+    hass.states.get.return_value = current
+    hass.states.async_remove.side_effect = OSError("private state error")
+    quiet_hours._remove_suspended_publication(hass)
+    if target_replaced:
+        hass.states.async_remove.assert_not_called()
+    else:
+        assert hass.data[quiet_hours._SUSPENDED_PUBLICATION] is published
+        assert (
+            "Unable to remove the suspended Quiet Hours state publication"
+            in caplog.text
+        )
+        hass.states.async_remove.side_effect = None
+        quiet_hours._remove_suspended_publication(hass)
+        assert hass.states.async_remove.call_count == 2
+    assert quiet_hours._SUSPENDED_PUBLICATION not in hass.data
+
+
+@pytest.mark.parametrize("ha_stopping", [False, True])
+async def test_quiet_hours_only_retries_failed_startup_restoration_on_live_shutdown(
+    hass, monkeypatch, ha_stopping
+):
+    manager = _stateful_public_manager(hass)
+    manager._startup_restoration_pending = True
+    hass.is_stopping = ha_stopping
+    settle = AsyncMock()
+    retry = AsyncMock()
+    monkeypatch.setattr(runtime.QuietHoursManager, "_async_finish_shutdown", settle)
+    monkeypatch.setattr(manager, "_async_restore_after_setup_failure", retry)
+    await manager._async_finish_shutdown(restore=True)
+    settle.assert_awaited_once_with(restore=True)
+    assert retry.await_count == int(not ha_stopping)
 
 
 @pytest.mark.parametrize("publication", ["ours", "replaced", "unremovable"])

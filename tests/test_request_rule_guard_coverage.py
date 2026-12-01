@@ -20,6 +20,49 @@ from custom_components.extended_openai_conversation_responses.guest_mode import 
 from homeassistant.exceptions import HomeAssistantError
 
 
+@pytest.mark.parametrize(
+    "conditions",
+    [None, {"enabled": False, "options": {"for": 10}}, {"conditions": [False]}],
+)
+def test_disabled_and_incomplete_conditions_do_not_require_duration_tracking(
+    conditions,
+):
+    assert request_rules._has_tracked_duration(conditions) is False
+
+
+def test_legacy_capture_without_source_offsets_preserves_the_matched_text():
+    match = request_rules.RuleMatch(
+        rule={"ai_input_mode": "capture", "ai_input_capture": "question"},
+        phrase="ask {question}",
+        fuzzy=False,
+        score=1,
+        slots={"question": "next reminder"},
+    )
+    assert (
+        request_rules.rule_provider_input(match, "Ask next reminder?")
+        == "next reminder"
+    )
+
+
+@pytest.mark.parametrize("value", [1, "true", None])
+def test_rule_matching_settings_require_actual_booleans(value):
+    field = next(iter(request_rules.DEFAULT_MATCHING))
+    with pytest.raises(ValueError, match=f"{field} must be true or false"):
+        request_rules.validate_matching_settings({field: value})
+
+
+def test_route_peek_does_not_extend_idle_retention(monkeypatch):
+    now = 0.0
+    monkeypatch.setattr(request_rules, "monotonic", lambda: now)
+    runtime = request_rules.RequestRuleRuntime()
+    runtime.set("session", {"model": "fixture"}, timeout_minutes=1)
+    now = 30
+    assert runtime.peek("session") == {"model": "fixture"}
+    now = 60
+    assert runtime.peek("session") == {}
+    assert runtime.get("session") == {}
+
+
 def test_guard_native_actions_instruments_nested_effects_and_preserves_enabled() -> (
     None
 ):

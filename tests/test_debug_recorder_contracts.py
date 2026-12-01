@@ -6,13 +6,16 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 import hashlib
 import json
+import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from custom_components.extended_openai_conversation_responses import debug
 from custom_components.extended_openai_conversation_responses.debug import DebugManager
 from custom_components.extended_openai_conversation_responses.usage import RequestUsage
+from homeassistant.helpers.intent import IntentResponse
 
 
 def _begin(manager: DebugManager, index: int = 0):
@@ -22,6 +25,125 @@ def _begin(manager: DebugManager, index: int = 0):
         user_input={"text": f"hello {index}"},
         incoming_conversation_id=f"conversation-{index}",
     )
+
+
+@pytest.mark.parametrize("scope", ["run", "assistant", "integration"])
+def test_debug_retention_keeps_budget_and_evicts_the_right_capture(monkeypatch, scope):
+    pool = debug._DebugPool()
+    first = DebugManager(pool)
+    second = DebugManager(pool) if scope == "integration" else first
+    sizes = iter((60, 60))
+    monkeypatch.setattr(debug, "_retained_bytes", lambda _: next(sizes))
+    monkeypatch.setattr(
+        debug, "DEBUG_MAX_RETAINED_BYTES", 100 if scope == "assistant" else 200
+    )
+    monkeypatch.setattr(
+        debug,
+        "DEBUG_MAX_TOTAL_RETAINED_BYTES",
+        50 if scope == "run" else 100 if scope == "integration" else 200,
+    )
+    one = _begin(first)
+    first.finish(one, successful=True)
+    two = _begin(second, 1)
+    second.finish(two, successful=True)
+    state = second.status()["resources"]
+    assert first.get_capture(one.debug_id) is None
+    if scope == "run":
+        assert second.get_capture(two.debug_id) is None
+        assert state["integration_retained_bytes"] == 0
+        assert state["omissions"]["run_too_large_to_retain"] == 2
+    else:
+        assert second.get_capture(two.debug_id) is two
+        assert state["integration_retained_bytes"] == 60
+        assert state["integration_evictions"] == {f"{scope}_bytes": 1}
+
+
+@pytest.mark.parametrize("error_code", [None, "no_intent_match"])
+def test_settled_intent_response_controls_trace_outcome(error_code):
+    manager = DebugManager()
+    trace = _begin(manager)
+    trace.error_type = "IntermediateFailure" if error_code is None else None
+    trace.error = {"internal": "previous error"} if error_code is None else {}
+    response = IntentResponse(language="en")
+    response.error_code = error_code
+    result = SimpleNamespace(response=response)
+    manager.finish(trace, successful=error_code is not None, result=result)
+    assert trace.successful is (error_code is None)
+    assert trace.error_type == (None if error_code is None else "IntentError")
+    assert trace.error == {}
+
+
+def test_recorder_marks_timeline_overflow_and_refuses_phases_after_release(monkeypatch):
+    monkeypatch.setattr(debug, "_MAX_TIMELINE_ENTRIES", 1)
+    manager = DebugManager()
+    trace = _begin(manager)
+    trace.timeline.clear()
+    trace.record_phase("before", {"wide": "x" * 10_000})
+    trace.record_phase("after")
+    [first] = trace.timeline
+    assert first["phase"] == "before"
+    assert first["details_truncated"]
+    assert trace.timeline_omitted >= 1
+    assert trace.capture_incomplete
+    manager.clear()
+    baseline = trace.phase
+    trace.record_phase("invalidated")
+    assert trace.phase == baseline
+    assert trace.capture_value("system_prompt", "private") is None
+    assert trace.start_provider_request("responses", (), {}) is None
+
+
+def test_unencodable_provider_event_stops_capture_without_raising(monkeypatch):
+    trace = _begin(DebugManager())
+    request = trace.start_provider_request("responses", (), {})
+    monkeypatch.setattr(debug, "_jsonable", lambda *_args, **_kwargs: "\ud800")
+    request.add_event({"type": "response.output_text.delta", "delta": "live"})
+    assert request.response_events == []
+    assert request.response_events_truncated
+
+
+async def test_stream_redactor_setup_failure_preserves_provider_iterator(monkeypatch):
+    manager = DebugManager()
+    trace = manager.begin(
+        entry_id="entry",
+        subentry_id="agent",
+        user_input={},
+        incoming_conversation_id=None,
+        credential="fixture-private-token",
+    )
+    event = {"type": "response.output_text.delta", "delta": "Live reply"}
+
+    async def stream():
+        yield event
+
+    iterator = stream()
+    redact = Mock(side_effect=RuntimeError("recorder setup failed"))
+    monkeypatch.setattr(debug, "StreamCredentialRedactor", redact)
+    endpoint = debug._DebugEndpointProxy(
+        SimpleNamespace(create=AsyncMock(return_value=iterator)), "responses"
+    )
+    with debug._ACTIVE_DEBUG_TRACE.set(trace):
+        returned = await endpoint.create(model="fixture")
+        assert [item async for item in returned] == [event]
+    redact.assert_called_once()
+    [request] = trace.provider_requests
+    assert request.response_events == []
+    assert request._event_capture_stopped
+
+
+def test_prompt_analysis_reports_size_without_claiming_unavailable_hash():
+    trace = _begin(DebugManager())
+    agent = SimpleNamespace(
+        entry=SimpleNamespace(entry_id=trace.entry_id),
+        subentry=SimpleNamespace(subentry_id=trace.subentry_id),
+    )
+    trace._analysis.remaining = 0
+    with debug._ACTIVE_DEBUG_TRACE.set(trace):
+        debug.record_system_prompt(agent, "Private system prompt", time.monotonic())
+    assert trace.prompt_metrics == {
+        "characters": len("Private system prompt"),
+        "sha256": None,
+    }
 
 
 @pytest.mark.parametrize(

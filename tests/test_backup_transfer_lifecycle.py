@@ -19,10 +19,66 @@ from custom_components.extended_openai_conversation_responses import (
     backup,
     backup_transfer,
     transfer,
+    transfer_staging,
 )
 from custom_components.extended_openai_conversation_responses.agent_maintenance import (
     _async_run_exclusive_operation,
 )
+
+
+@pytest.mark.parametrize("fully_removed", [True, False])
+async def test_shutdown_waits_for_retired_upload_reader_and_keeps_unremoved_paths(
+    hass, tmp_path, monkeypatch, caplog, fully_removed
+):
+    retired = tmp_path / "retired-upload"
+    scan = tmp_path / "retired-scan"
+    retired.write_bytes(b"fixture")
+    scan.write_bytes(b"fixture")
+    reader_started, finish_reader = asyncio.Event(), asyncio.Event()
+
+    async def read_archive():
+        reader_started.set()
+        await finish_reader.wait()
+        assert retired.read_bytes() == b"fixture"
+
+    reader = asyncio.create_task(read_archive())
+    backup_transfer._pending(hass)[str(retired)] = backup_transfer.PendingDeletion(
+        7, reader=reader
+    )
+    backup_transfer._pending_scans(hass)[str(scan)] = backup_transfer.PendingDeletion(7)
+    individual = AsyncMock(side_effect=OSError("individual unlink failed"))
+    monkeypatch.setattr(backup_transfer, "_async_delete_sessions", individual)
+
+    async def close_staging(_hass):
+        assert reader.done()
+        retired.unlink()
+        if fully_removed:
+            scan.unlink()
+
+    owner_cleanup = AsyncMock(side_effect=close_staging)
+    monkeypatch.setattr(transfer_staging, "async_close_transfer_staging", owner_cleanup)
+    await asyncio.wait_for(reader_started.wait(), 5)
+    shutdown = asyncio.create_task(backup_transfer._async_cleanup_all(hass))
+    try:
+        await asyncio.sleep(0)
+        assert not shutdown.done()
+        owner_cleanup.assert_not_awaited()
+        finish_reader.set()
+        if fully_removed:
+            await asyncio.wait_for(shutdown, 5)
+        else:
+            with pytest.raises(OSError, match="cleanup remains pending"):
+                await asyncio.wait_for(shutdown, 5)
+        assert backup_transfer._pending(hass) == {}
+        assert set(backup_transfer._pending_scans(hass)) == (
+            set() if fully_removed else {str(scan)}
+        )
+        individual.assert_awaited_once()
+        owner_cleanup.assert_awaited_once_with(hass)
+        assert "attempting owner-wide cleanup" in caplog.text
+    finally:
+        finish_reader.set()
+        await asyncio.gather(reader, shutdown, return_exceptions=True)
 
 
 def test_preview_revision_excludes_generated_export_timestamp() -> None:

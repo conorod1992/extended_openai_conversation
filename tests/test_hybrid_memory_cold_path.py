@@ -6,9 +6,13 @@ import asyncio
 from copy import deepcopy
 import errno
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
+from custom_components.extended_openai_conversation_responses import (
+    memory as memory_module,
+)
 from custom_components.extended_openai_conversation_responses.conversation import (
     ExtendedOpenAIAgentEntity,
 )
@@ -58,6 +62,101 @@ async def _memory(cache=None) -> PersistentMemory:
     memory = PersistentMemory(FakeStorage(), cache or FakeStorage())
     await memory.async_initialize()
     return memory
+
+
+async def test_elapsed_preparation_deadline_does_not_dispatch_provider():
+    provider = AsyncMock()
+    with pytest.raises(memory_module._EmbeddingPreparationTimedOut):
+        await memory_module._async_embed_until(
+            provider, ["check"], asyncio.get_running_loop().time()
+        )
+    provider.assert_not_awaited()
+
+
+async def test_provider_timeout_before_local_deadline_remains_a_provider_failure():
+    timeout = TimeoutError("provider timed out")
+    provider = AsyncMock(side_effect=timeout)
+    with pytest.raises(TimeoutError) as caught:
+        await memory_module._async_embed_until(
+            provider, ["check"], asyncio.get_running_loop().time() + 10
+        )
+    assert caught.value is timeout
+    provider.assert_awaited_once_with(["check"])
+
+
+@pytest.mark.parametrize("change_during", ["documents", "query", "refresh"])
+async def test_inflight_preparation_can_never_reinstall_a_disabled_embedding_binding(
+    change_during,
+):
+    memory = await _memory()
+    await memory.async_add("alice", "Oscar is a Cavachon.", "pets", "explicit")
+    count = 0
+
+    async def provider(inputs):
+        nonlocal count
+        count += 1
+        if change_during == (
+            "query" if inputs == ["breed"] else "documents" if count == 1 else "refresh"
+        ):
+            memory.set_embedding_provider(None)
+        # A query with a different width prompts a scoped document refresh.
+        return EmbeddingBatch(
+            [[1.0, 0.0] if count == 1 else [1.0, 0.0, 0.0] for _ in inputs],
+            None,
+        )
+
+    memory.set_embedding_provider(provider, "alias")
+    assert (
+        await memory.async_prepare_hybrid(["alice"], "breed", category="pets") is None
+    )
+    assert count == {"documents": 1, "query": 2, "refresh": 3}[change_during]
+    assert memory.hybrid_status()["reason"] == "provider_changed"
+    assert memory._embedding_provider is None
+
+
+async def test_hybrid_search_drops_last_document_if_removed_during_query():
+    memory = await _memory()
+    await memory.async_add("alice", "Oscar is a Cavachon.", "pets", "explicit")
+
+    async def provider(inputs):
+        if inputs == ["breed"]:
+            assert await memory.async_clear("alice", category="pets") == 1
+        return [[1.0, 0.0] for _ in inputs]
+
+    memory.set_embedding_provider(provider, "alias")
+    assert (
+        await memory.async_prepare_hybrid(["alice"], "breed", category="pets") is None
+    )
+    assert memory.hybrid_status()["reason"] == "no_document_embeddings"
+    assert await memory.async_search(["alice"], "Oscar") == []
+
+
+async def test_refill_rejects_document_vectors_incompatible_with_query_width():
+    memory = await _memory()
+    await memory.async_add("alice", "Oscar is a Cavachon.", "pets", "explicit")
+    calls = []
+
+    async def provider(inputs):
+        calls.append(inputs)
+        return [[1.0, 0.0, 0.0] if inputs == ["breed"] else [1.0, 0.0] for _ in inputs]
+
+    memory.set_embedding_provider(provider, "alias")
+    assert (
+        await memory.async_prepare_hybrid(["alice"], "breed", category="pets") is None
+    )
+    assert calls == [
+        ["pets | Oscar is a Cavachon."],
+        ["breed"],
+        ["pets | Oscar is a Cavachon."],
+    ]
+    assert memory.hybrid_status()["status"] == "lexical_fallback"
+    assert memory._query_embedding_model is None
+
+
+def test_embedding_conversion_rejects_integers_too_large_for_floats():
+    with pytest.raises(ValueError, match="embedding is invalid") as caught:
+        memory_module.clean_embedding_vectors([[1 << 2048]])
+    assert isinstance(caught.value.__cause__, OverflowError)
 
 
 async def test_category_scopes_hybrid_cold_preparation_and_alias_refill():

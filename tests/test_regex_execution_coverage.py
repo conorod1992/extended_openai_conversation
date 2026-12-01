@@ -17,6 +17,43 @@ def _rules() -> list[dict[str, str]]:
     return [{"pattern": "old", "replacement": "new"}]
 
 
+@pytest.mark.parametrize("collect_warnings", [False, True])
+async def test_failed_speech_executor_keeps_original_text(collect_warnings, caplog):
+    hass = SimpleNamespace(
+        async_add_executor_job=AsyncMock(side_effect=OSError("private worker path"))
+    )
+    warnings = [] if collect_warnings else None
+    source = "Read [the guide](https://example.invalid)."
+    assert (
+        await regex_execution.async_process_speech_text(
+            hass, source, {"speech_processing_enabled": True}, warnings=warnings
+        )
+        == source
+    )
+    assert "Speech cleanup failed, preserving the original reply." in caplog.text
+    assert "private worker path" not in caplog.text
+    if collect_warnings:
+        assert warnings == ["Speech cleanup failed, preserving the original reply."]
+
+
+def test_empty_property_keys_do_not_start_the_worker(monkeypatch):
+    worker = MagicMock(side_effect=AssertionError("unexpected worker"))
+    monkeypatch.setattr(regex_execution, "_run_regex_worker", worker)
+    assert regex_execution.match_configured_property_keys([], [r"^name$"]) == []
+    worker.assert_not_called()
+
+
+@pytest.mark.parametrize("text", [None, "x" * 100, "\ud800"])
+def test_malformed_replacement_worker_reply_never_replaces_spoken_text(
+    monkeypatch, text
+):
+    monkeypatch.setattr(regex_execution, "_speech_output_limit", lambda _: 50)
+    worker = MagicMock(return_value={"text": text})
+    monkeypatch.setattr(regex_execution, "_run_regex_worker", worker)
+    assert regex_execution.apply_speech_replacements("old text", _rules()) == "old text"
+    worker.assert_called_once()
+
+
 def test_decode_worker_result_rejects_process_and_payload_failures():
     """The parent must distrust both failed workers and malformed stdout."""
     with pytest.raises(HomeAssistantError, match="worker exploded"):

@@ -163,3 +163,137 @@ async def test_http_stream_checks_admin_and_returns_only_retained_runs(monkeypat
     manager.clear()
     with pytest.raises(web.HTTPNotFound):
         await view.get(request, "entry", "agent", trace.debug_id)
+
+
+@pytest.mark.parametrize(
+    "offset,path,key", [(-1, [], False), (0, [], True), (0, [0] * 33, False)]
+)
+def test_inspection_rejects_invalid_locations(offset, path, key):
+    trace, _ = _capture(debug.DebugManager())
+    with pytest.raises(ValueError, match="Invalid retained field location"):
+        inspect_capture(trace, path, offset, key=key)
+
+
+def test_inspection_pages_arrays_and_preserves_safe_scalars():
+    trace, _ = _capture(debug.DebugManager())
+    retained = [None, False, -(1 << 63), (1 << 64) - 1, 0.25, float("inf"), 1 << 64]
+    key = "retained-" * 20
+    trace.memory[key] = (*retained, *range(40))
+    root = inspect_capture(trace, [], 0)
+    memory = [_entry(root, "memory")]
+    [item] = inspect_capture(trace, memory, 0)["entries"]
+    path = [*memory, item["index"]]
+    assert item["key_truncated"] is True
+    assert inspect_capture(trace, path, 0, key=True)["text"] == key
+    page = inspect_capture(trace, path, 0)
+    assert page["kind"] == "array"
+    assert page["next_offset"] == 40
+    assert len(page["entries"]) == 40
+    final = inspect_capture(trace, path, 40)
+    assert final["previous_offset"] == 0
+    assert final["next_offset"] is None
+    assert final["entries"][0]["name"] == "40"
+    past_end = inspect_capture(trace, path, 500)
+    assert past_end["offset"] == len(retained) + 40
+    assert past_end["entries"] == []
+    actual = [
+        inspect_capture(trace, [*path, i], 999)["value"] for i in range(len(retained))
+    ]
+    assert actual == [
+        *retained[:5],
+        "<invalid retained value>",
+        "<invalid retained value>",
+    ]
+    with pytest.raises(ValueError, match="Retained field not found"):
+        inspect_capture(trace, [*path, 0], 0, key=True)
+
+
+def test_unreadable_provider_capture_does_not_break_other_requests(monkeypatch):
+    trace, _ = _capture(debug.DebugManager())
+    (first,) = trace.provider_requests
+    trace.start_provider_request("responses", (), {"model": "second"})
+    original = debug.DebugProviderRequest.as_dict
+
+    def as_dict(request):
+        if request is first:
+            raise RuntimeError("internal provider error")
+        return original(request)
+
+    monkeypatch.setattr(debug.DebugProviderRequest, "as_dict", as_dict)
+    page = inspect_capture(trace, [], 0, provider_index=0)
+    assert (
+        inspect_capture(
+            trace, [_entry(page, "diagnostics_error")], 0, provider_index=0
+        )["text"]
+        == "provider_capture_unreadable"
+    )
+    with pytest.raises(ValueError, match="Provider request not found"):
+        inspect_capture(trace, [], 0, provider_index=2)
+    exported = json.loads(b"".join(export_chunks(trace)))
+    assert exported["provider_requests"][0] == {
+        "diagnostics_error": "provider_capture_unreadable"
+    }
+    assert exported["provider_requests"][1]["request"]["kwargs"]["model"] == "second"
+
+
+def test_export_bounds_corrupt_keys_and_nesting():
+    trace, _ = _capture(debug.DebugManager())
+    nested = "too deep"
+    for _ in range(34):
+        nested = [nested]
+    trace.memory["corrupt"] = {1: nested}
+    exported = json.loads(b"".join(export_chunks(trace)))
+    value = exported["run"]["memory"]["corrupt"]["<invalid key>"]
+    for _ in range(30):
+        [value] = value
+    assert value == "<invalid retained depth>"
+
+
+@pytest.mark.parametrize("revoke", ["capture", "administrator"])
+async def test_http_download_revocation_releases_admission_slot(monkeypatch, revoke):
+    entry = SimpleNamespace(
+        domain=DOMAIN,
+        subentries={"agent": SimpleNamespace(subentry_type="conversation")},
+    )
+    hass = SimpleNamespace(
+        data={},
+        config_entries=SimpleNamespace(
+            async_get_entry=lambda key: entry if key == "entry" else None
+        ),
+    )
+    manager = debug.get_debug_manager(hass, "entry", "agent")
+    trace, _ = _capture(manager)
+    view = DebugDownloadView(hass)
+    request = make_mocked_request("GET", "/")
+    user = request[KEY_HASS_USER] = SimpleNamespace(is_admin=True)
+    with pytest.raises(web.HTTPNotFound):
+        await view.get(request, "missing", "agent", trace.debug_id)
+
+    from custom_components.extended_openai_conversation_responses import debug_ui
+
+    hass.data[debug_ui._DOWNLOADS] = debug_ui._DOWNLOAD_LIMIT
+    with pytest.raises(web.HTTPTooManyRequests):
+        await view.get(request, "entry", "agent", trace.debug_id)
+    assert hass.data[debug_ui._DOWNLOADS] == debug_ui._DOWNLOAD_LIMIT
+    hass.data[debug_ui._DOWNLOADS] = 0
+
+    class Download:
+        def __init__(self, *, headers):
+            assert headers["Cache-Control"] == "no-store"
+            self.writes = 0
+
+        async def prepare(self, _request):
+            assert hass.data[debug_ui._DOWNLOADS] == 1
+
+        async def write(self, _chunk):
+            self.writes += 1
+            assert self.writes == 1
+            if revoke == "capture":
+                assert manager.clear() == 1
+            else:
+                user.is_admin = False
+
+    monkeypatch.setattr(web, "StreamResponse", Download)
+    with pytest.raises(ConnectionResetError, match="no longer retained"):
+        await view.get(request, "entry", "agent", trace.debug_id)
+    assert hass.data[debug_ui._DOWNLOADS] == 0

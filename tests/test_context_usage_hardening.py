@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,6 +17,40 @@ from custom_components.extended_openai_conversation_responses.context_usage_hard
     measure_provider_input,
 )
 from custom_components.extended_openai_conversation_responses.usage import RequestUsage
+
+
+def test_request_measurement_accepts_plain_text_and_legacy_content_parts():
+    classify = context_usage_hardening._attachment_aware_input
+    assert classify("Plain input") == ("Plain input", 0)
+    original = [
+        {
+            "role": "user",
+            "content": ["legacy", 3, {"type": "image_url", "image_url": "fixture"}],
+        }
+    ]
+    projected, attachments = classify(original)
+    assert projected[0]["content"] == ["legacy", "3"]
+    assert attachments > 0
+    assert original[0]["content"][-1]["image_url"] == "fixture"
+
+
+async def test_usage_recovery_does_not_read_when_its_owner_is_already_cancelling():
+    reached = False
+
+    async def untouched():
+        nonlocal reached
+        reached = True
+        yield object()
+
+    async def owner():
+        asyncio.current_task().cancel()
+        await context_usage_hardening.async_recover_trailing_usage(
+            untouched(), RequestTokenMeasurements()
+        )
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.create_task(owner())
+    assert not reached
 
 
 def test_optional_provider_details_have_bounded_work_and_retention():

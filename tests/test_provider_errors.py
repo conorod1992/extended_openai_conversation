@@ -17,6 +17,7 @@ from custom_components.extended_openai_conversation_responses.provider_errors im
     classify_config_provider_error,
     ensure_successful_responses_result,
     log_provider_failure,
+    provider_authentication_rejected,
     provider_authentication_snapshot,
     provider_error_metadata,
     provider_log_remediation,
@@ -25,6 +26,22 @@ from custom_components.extended_openai_conversation_responses.provider_errors im
     provider_user_message,
     request_reauthentication,
 )
+
+
+@pytest.mark.parametrize("unsafe", [1 << 512, "   \n\t   "])
+def test_provider_diagnostic_fields_drop_unrepresentable_numeric_and_blank_values(
+    unsafe,
+):
+    error = provider_stream_error(
+        "Provider refused", {"message": unsafe, "code": unsafe, "request_id": unsafe}
+    )
+    assert str(error) == "Provider refused: unknown reason"
+    assert error.code is None
+    assert error.request_id is None
+
+
+def test_provider_authentication_status_without_runtime_data_is_unconfirmed():
+    assert not provider_authentication_rejected(SimpleNamespace(data=[]), object())
 
 
 def test_provider_stream_error_reads_object_fields_and_status_fallback() -> None:

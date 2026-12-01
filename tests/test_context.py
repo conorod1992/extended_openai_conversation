@@ -9,6 +9,44 @@ from homeassistant.components import conversation
 from custom_components.extended_openai_conversation_responses import context
 
 
+def test_replacing_history_requires_current_user_object_to_survive():
+    system = conversation.SystemContent(content="System")
+    current = conversation.UserContent(content="Duplicate request")
+    same_text = conversation.UserContent(content="Duplicate request")
+    log = SimpleNamespace(content=[system, current], turn_start=1)
+    assert not context.replace_chat_log_content(log, [system, same_text])
+    assert log.content[1] is current
+    assert log.turn_start == 1
+
+
+def test_discard_legacy_chat_log_keeps_system_and_latest_message():
+    system = conversation.SystemContent(content="System")
+    past = conversation.UserContent(content="Earlier")
+    current = conversation.UserContent(content="Current")
+    log = SimpleNamespace(content=[system, past, current])
+    context.discard_chat_log_history(log)
+    assert log.content == [system, current]
+    log.content = [system]
+    context.discard_chat_log_history(log)
+    assert log.content == [system]
+
+
+def test_history_summary_omits_native_wrapper_data_and_keeps_spoken_text():
+    internal = conversation.AssistantContent(
+        agent_id="assistant",
+        native={"type": "reasoning", "encrypted_content": "Opaque provider value"},
+    )
+    answer = conversation.AssistantContent(
+        agent_id="assistant", content="Spoken response"
+    )
+    transcript = context.history_as_summary_text(
+        [conversation.UserContent(content="Question"), internal, answer]
+    )
+    assert "Question" in transcript
+    assert "Spoken response" in transcript
+    assert "Opaque provider value" not in transcript
+
+
 def test_partition_history_with_only_prefix_content() -> None:
     """History without a user turn remains entirely in the prefix."""
     system = conversation.SystemContent(content="System prompt")

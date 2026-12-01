@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -10,6 +11,52 @@ from homeassistant.core import CoreState
 
 from custom_components.extended_openai_conversation_responses import usage
 from tests.test_usage_accounting_recovery import FakeStorage
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [False, ["old"], {"totals": []}, {"totals": "invalid"}],
+)
+def test_invalid_aggregate_usage_envelopes_need_repair(stored):
+    assert usage._stored_totals_need_repair(stored)
+    assert not usage._stored_totals_need_repair({"totals": {"input_tokens": 1}})
+
+
+def test_usage_optional_count_capture_does_not_invoke_unbounded_fallback():
+    def broken_dump(**_kwargs):
+        raise ValueError("provider metadata unavailable")
+
+    details = SimpleNamespace(model_dump=broken_dump, accepted_prediction_tokens=4)
+    assert list(usage.provider_usage_detail_counts(details)) == []
+
+
+async def test_usage_readback_refuses_a_quarantined_native_store(hass, monkeypatch):
+    store = usage._UsageStore(hass, 1, "quarantined.usage")
+    store._load_empty = True
+    store._checkpoint_deadline = 42
+    native = AsyncMock()
+    monkeypatch.setattr(usage.PropagatingWriteStore, "async_load", native)
+    with pytest.raises(usage.StorageRepairRequired, match="original data"):
+        await store.async_read_persisted_details()
+    assert store._checkpoint_deadline is None
+    native.assert_not_awaited()
+
+
+async def test_usage_storage_verification_requires_a_recovery_lease(hass):
+    with pytest.raises(RuntimeError, match="exclusive quarantined maintenance"):
+        await usage.async_verify_rejected_usage_stores(hass, "entry", "agent")
+
+
+def test_accounting_metadata_cannot_move_a_run_off_its_existing_day():
+    run = SimpleNamespace(
+        run_id="run",
+        accounting_date="2026-10-25",
+        completed_at="2026-10-25T01:03:00+00:00",
+    )
+    assert not usage._restore_stored_run_dates(
+        [run], {"run"}, {"run": "2026-10-24"}, discarded_run_ids=set()
+    )
+    assert run.accounting_date == "2026-10-25"
 
 
 @pytest.mark.parametrize("storage_role", ["aggregate", "detail"])

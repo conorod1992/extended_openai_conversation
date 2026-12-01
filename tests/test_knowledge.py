@@ -76,6 +76,62 @@ async def _library(storage=None) -> KnowledgeLibrary:
     return library
 
 
+@pytest.mark.parametrize(
+    ("options", "error"),
+    [
+        ({"create_token": "unknown"}, "Invalid Knowledge create token"),
+        ({"create_token": 42}, "Invalid Knowledge create token"),
+        ({"confirm_duplicate": 1}, "must be a boolean"),
+    ],
+)
+async def test_knowledge_rejects_invalid_create_receipt_arguments(options, error):
+    storage = FakeStorage()
+    library = await _library(storage)
+    before = deepcopy(storage.data)
+    with pytest.raises(ValueError, match=error):
+        await library.async_create("Guide", "", "Check the filter.", **options)
+    assert storage.data == before
+
+
+async def test_deleted_knowledge_receipt_does_not_authorize_another_submission():
+    storage = FakeStorage()
+    library = await _library(storage)
+    token = "1" * 32
+    original = await library.async_create(
+        "Guide", "", "Check the filter.", create_token=token
+    )
+    assert await library.async_delete(original.source_id)
+    reloaded = await _library(storage)
+    with pytest.raises(ValueError, match="belongs to a different submission"):
+        await reloaded.async_create("Guide", "", "Different text.", create_token=token)
+    result = await reloaded.async_create(
+        "Guide", "", "Check the filter.", create_token=token
+    )
+    assert result.source_id == original.source_id
+    assert await reloaded.async_search("filter") == []
+
+
+async def test_knowledge_deleted_receipt_limit_preserves_latest_acknowledgement(
+    monkeypatch,
+):
+    monkeypatch.setattr(knowledge, "_MAX_DELETED_CREATION_RECEIPTS", 1)
+    library = await _library()
+    first = await library.async_create("First", "", "First item", create_token="a" * 32)
+    second = await library.async_create(
+        "Second", "", "Second item", create_token="b" * 32
+    )
+    assert await library.async_delete(first.source_id)
+    assert await library.async_delete(second.source_id)
+    assert set(library._deleted_creation_receipts) == {second.source_id}
+
+
+@pytest.mark.parametrize("offset", [-1, True, "2"])
+async def test_knowledge_search_rejects_invalid_offset_before_ranking(offset):
+    library = await _library()
+    with pytest.raises(ValueError, match="offset must be a nonnegative integer"):
+        await library.async_search("filter", offset=offset)
+
+
 async def test_cancelled_backup_replacement_clears_committed_knowledge_repair():
     storage = FakeStorage({"sources": [{"damaged": True}]})
     library = await _library(storage)

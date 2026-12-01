@@ -29,6 +29,22 @@ from custom_components.extended_openai_conversation_responses.yaml_serialization
 )
 
 
+@pytest.mark.parametrize(
+    "load", [load_authored_config, load_unicode_yaml, load_yaml_or_json]
+)
+def test_authored_configuration_rejects_lone_surrogate_before_decoding(load):
+    with pytest.raises(InvalidSerializedUnicode, match="malformed Unicode"):
+        load("title: \ud800")
+
+
+def test_yaml_composer_rejects_nesting_before_creating_a_document():
+    limits = replace(yaml_serialization._AUTHORED_LIMITS, max_depth=3)
+    with pytest.raises(SerializedDocumentLimit, match="nesting limit"):
+        load_unicode_yaml(
+            "outer:\n  inner:\n    deepest:\n      value: text", limits=limits
+        )
+
+
 def test_function_documents_keep_their_format_scalar_semantics():
     document = {"number": 0.000001, "large": 1e20, "literal": "1e-06"}
     assert load_yaml_or_json(json.dumps(document)) == document

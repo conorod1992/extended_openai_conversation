@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 import atomicwrites
 import pytest
 
+from custom_components.extended_openai_conversation_responses import delayed_tools
 from custom_components.extended_openai_conversation_responses.agent_maintenance import (
     get_agent_maintenance_gate,
 )
@@ -36,6 +37,7 @@ from custom_components.extended_openai_conversation_responses.delayed_tools impo
     DATA_DELAYED_TOOL_MANAGER,
     DelayedToolCall,
     DelayedToolManager,
+    ScheduledActionOwner,
     _delay_as_timedelta,
     async_setup_delayed_tools,
     tool_definition_fingerprint,
@@ -848,6 +850,227 @@ def _coverage_record(
         retry_count=retry_count,
         definition_fingerprint=tool_definition_fingerprint(_valid_tool()),
     )
+
+
+async def test_admin_queue_health_after_deferred_storage_recovery(hass):
+    manager = DelayedToolManager(hass)
+    owner = ScheduledActionOwner("entry", "agent", administrator=True)
+    assert await manager.async_list_scheduled_actions(owner) == {
+        "status": "unavailable",
+        "health": {"state": "unavailable"},
+    }
+    recovery = asyncio.get_running_loop().create_future()
+    manager._recovery_task = recovery
+    try:
+        assert await manager.async_list_scheduled_actions(owner) == {
+            "status": "unavailable",
+            "health": {"state": "recovering"},
+        }
+        recovery.set_result(None)
+        assert (await manager.async_list_scheduled_actions(owner))["health"] == {
+            "state": "unavailable"
+        }
+        manager._quarantined = True
+        assert (await manager.async_list_scheduled_actions(owner))["health"] == {
+            "state": "quarantined"
+        }
+    finally:
+        recovery.cancel()
+    assert await manager.async_list_scheduled_actions(
+        ScheduledActionOwner("entry", "agent", user_id="user-1")
+    ) == {"status": "unavailable"}
+
+
+async def test_queue_health_counts_each_owned_lifecycle_state(hass, monkeypatch):
+    manager = DelayedToolManager(hass)
+    manager._setup_complete = manager._started = True
+    now = datetime(2026, 11, 12, 12, tzinfo=UTC)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    live = ("pending", "no-waiter", "finished-waiter")
+    manager._records = {call_id: _coverage_record(call_id=call_id) for call_id in live}
+    manager._records["expired"] = replace(
+        _coverage_record(call_id="expired"), expires_at=now.isoformat()
+    )
+    manager._records["other"] = replace(
+        _coverage_record(call_id="other"), subentry_id="different-agent"
+    )
+    for call_id in ("long", "short", "unobserved"):
+        manager._records[call_id] = _coverage_record(call_id=call_id, status=_EXECUTING)
+    clock = delayed_tools.time.monotonic()
+    manager._active_executions = {
+        "long": clock - delayed_tools._LONG_EXECUTION_SECONDS - 60,
+        "short": clock,
+    }
+    manager._mark_terminal(_coverage_record(call_id="terminal"), "already discarded")
+    waiting = asyncio.get_running_loop().create_future()
+    finished = asyncio.get_running_loop().create_future()
+    finished.set_result(None)
+    manager._tasks = {"pending": waiting, "finished-waiter": finished}
+    owner = ScheduledActionOwner("entry", "agent", administrator=True)
+    try:
+        response = await manager.async_list_scheduled_actions(owner)
+        assert response["status"] == "ok"
+        assert len(response["actions"]) == 3
+        assert response["health"] == {
+            "state": "available",
+            "pending": 3,
+            "expired": 1,
+            "cleanup": 1,
+            "executing": 3,
+            "long_running": 1,
+            "without_waiter": 2,
+        }
+        manager._stopping = True
+        assert (await manager.async_list_scheduled_actions(owner))["health"][
+            "state"
+        ] == "stopping"
+    finally:
+        waiting.cancel()
+
+
+async def test_admin_cleanup_reports_unconfirmed_write_then_releases_waiter(hass):
+    manager = DelayedToolManager(hass)
+    admin = ScheduledActionOwner("entry", "agent", administrator=True)
+    caller = ScheduledActionOwner("entry", "agent", user_id="user-1")
+    assert await manager.async_cleanup_scheduled_actions(caller) == {"status": "denied"}
+    assert await manager.async_cleanup_scheduled_actions(admin) == {
+        "status": "unavailable"
+    }
+    manager._setup_complete = True
+    record = _record()
+    record = replace(record, expires_at=record.due_at)
+    manager._records = {record.call_id: record}
+    manager._store.async_save = AsyncMock(side_effect=OSError("write failed"))
+    manager._store.async_load = AsyncMock(return_value={"calls": [record.as_dict()]})
+    waiting = asyncio.get_running_loop().create_future()
+    manager._tasks[record.call_id] = waiting
+    try:
+        assert await manager.async_cleanup_scheduled_actions(admin) == {
+            "status": "unconfirmed"
+        }
+        assert not waiting.done()
+        assert record.call_id in manager._cleanup
+        manager._store.async_save.side_effect = None
+        assert await manager.async_cleanup_scheduled_actions(admin) == {
+            "status": "cleaned",
+            "count": 1,
+        }
+        assert waiting.cancelled()
+        assert not manager._records and not manager._cleanup
+        assert await manager.async_cleanup_scheduled_actions(admin) == {
+            "status": "cleaned",
+            "count": 0,
+        }
+    finally:
+        waiting.cancel()
+
+
+@pytest.mark.parametrize(
+    "reason", ["missing", "retry_budget", "invalid_time", "future"]
+)
+async def test_due_preflight_never_dispatches_ineligible_work(hass, reason):
+    manager = DelayedToolManager(hass)
+    record = _record()
+    if reason == "retry_budget":
+        record = replace(record, retry_count=_MAX_AGENT_RETRIES)
+    elif reason == "invalid_time":
+        record = replace(record, due_at="invalid")
+    elif reason == "future":
+        record = replace(
+            record, due_at=(dt_util.utcnow() + timedelta(days=1)).isoformat()
+        )
+    if reason != "missing":
+        manager._records[record.call_id] = record
+    manager._async_discard = AsyncMock(return_value=True)
+    assert await manager._async_execute_due_detached(record.call_id) is (
+        reason == "future"
+    )
+    if reason in {"retry_budget", "invalid_time"}:
+        message = {
+            "retry_budget": "conversation agent did not become available",
+            "invalid_time": "invalid due timestamp",
+        }[reason]
+        manager._async_discard.assert_awaited_once_with(record.call_id, message)
+    else:
+        manager._async_discard.assert_not_awaited()
+    hass.config_entries.async_get_entry.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "operation", ["stopping", "recovers", "setup_raises", "exhausted"]
+)
+async def test_storage_recovery_respects_lifecycle_and_retry_limit(
+    hass, monkeypatch, caplog, operation
+):
+    manager = DelayedToolManager(hass)
+    monkeypatch.setattr(delayed_tools, "_STORAGE_RECOVERY_DELAYS", (0, 0))
+    manager._stopping = operation == "stopping"
+
+    async def setup():
+        if operation == "setup_raises":
+            raise RuntimeError("private setup error")
+        if operation == "recovers":
+            manager._setup_complete = True
+
+    manager.async_setup = AsyncMock(side_effect=setup)
+    await manager._async_recover_storage()
+    assert (
+        manager.async_setup.await_count
+        == {"stopping": 0, "recovers": 1, "setup_raises": 1, "exhausted": 2}[operation]
+    )
+    assert manager.available is (operation == "recovers")
+    assert ("unavailable after automatic recovery" in caplog.text) is (
+        operation in {"setup_raises", "exhausted"}
+    )
+
+
+async def test_internal_preflight_retry_transitions_to_cleanup_without_dispatch(
+    hass, monkeypatch
+):
+    manager = DelayedToolManager(hass)
+    manager._setup_complete = manager._started = True
+    record = _record()
+    manager._records[record.call_id] = record
+    monkeypatch.setattr(delayed_tools, "_MAX_UNEXPECTED_DUE_FAILURES", 1)
+    monkeypatch.setattr(delayed_tools, "_AGENT_RETRY_SECONDS", 0)
+    manager._async_execute_due = AsyncMock(
+        side_effect=OSError("temporary preflight error")
+    )
+    manager._async_discard = AsyncMock(side_effect=[False, True])
+    await manager._async_wait_and_execute(record.call_id)
+    manager._async_execute_due.assert_awaited_once_with(record.call_id)
+    assert [item.args for item in manager._async_discard.await_args_list] == [
+        (record.call_id, "pre-execution checks repeatedly failed"),
+    ] * 2
+    hass.services.async_call.assert_not_awaited()
+
+
+@pytest.mark.parametrize("write_fails", [False, True])
+async def test_retry_budget_and_persisted_retry_state_are_monotonic(hass, write_fails):
+    manager = DelayedToolManager(hass)
+    record = _record(retry_count=_MAX_AGENT_RETRIES - 1)
+    manager._records[record.call_id] = record
+    save = AsyncMock(
+        side_effect=OSError("retry write unavailable") if write_fails else None
+    )
+    manager._async_save_records_transactionally = save
+    assert await manager._async_retry_agent(record)
+    budget = manager._records[record.call_id]
+    assert budget.retry_count == _MAX_AGENT_RETRIES
+    assert await manager._async_retry_agent(budget)
+    save.assert_awaited_once_with({record.call_id: budget})
+
+
+def test_scheduled_time_projection_rejects_unknown_zone_and_malformed_timestamp(hass):
+    timestamp = "2026-10-25T01:15:00+00:00"
+    hass.config.time_zone = "Europe/Dublin"
+    assert (
+        delayed_tools.scheduled_action_local_time(hass, timestamp)
+        == "2026-10-25T01:15:00+00:00"
+    )
+    assert delayed_tools.scheduled_action_local_time(hass, "invalid timestamp") is None
+    hass.config.time_zone = "Invalid/Zone"
+    assert delayed_tools.scheduled_action_local_time(hass, timestamp) is None
 
 
 def _valid_tool(*, function_type: str = "native") -> dict[str, Any]:

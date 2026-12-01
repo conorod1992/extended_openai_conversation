@@ -82,6 +82,62 @@ def _manager(hass) -> GuestModeManager:
     return manager
 
 
+@pytest.mark.parametrize("timestamp", ["invalid", "2026-10-25T02:00:00"])
+def test_internal_guest_timestamp_without_a_clock_requires_an_offset(timestamp):
+    with pytest.raises(ValueError, match="active_from is invalid"):
+        guest_mode._parse_timestamp(None, timestamp, "active_from")
+
+
+@pytest.mark.parametrize(
+    ("wall", "error"),
+    [
+        ("2026-03-29T01:15:00", "does not exist"),
+        ("2026-10-25T01:15:00", "occurs twice"),
+    ],
+)
+def test_guest_schedule_demands_unambiguous_authored_local_time(hass, wall, error):
+    hass.config.time_zone = "Europe/Dublin"
+    with pytest.raises(ValueError, match=error):
+        guest_mode._parse_timestamp(hass, wall, "active_from", authored=True)
+
+
+def test_guest_schedule_reports_unavailable_timezone_and_out_of_range_time(
+    hass, monkeypatch
+):
+    hass.config.time_zone = "Unknown/Zone"
+    with pytest.raises(ValueError, match="timezone is unavailable"):
+        guest_mode._parse_timestamp(
+            hass, "2026-10-25T05:30", "active_from", authored=True
+        )
+
+    from custom_components.extended_openai_conversation_responses import local_time
+
+    def out_of_range(*_):
+        raise OverflowError("clock boundary")
+
+    hass.config.time_zone = "UTC"
+    monkeypatch.setattr(local_time, "wall_time_instants", out_of_range)
+    with pytest.raises(ValueError, match="outside the supported range"):
+        guest_mode._parse_timestamp(
+            hass, "0001-01-01T00:00", "active_from", authored=True
+        )
+
+
+async def test_guest_continuity_identity_vanishes_when_schedule_becomes_unavailable(
+    hass,
+):
+    manager = _manager(hass)
+    assert manager.continuity_activation is None
+    await manager.async_update_trusted(
+        active_from="2026-08-21T11:00:00+00:00",
+        active_until="2026-08-21T13:00:00+00:00",
+        now=_time("2026-08-21T12:00:00"),
+    )
+    assert manager.continuity_activation is not None
+    manager._persistence_unavailable = True
+    assert manager.continuity_activation is None
+
+
 async def test_trusted_interval_states_and_disable(hass) -> None:
     manager = _manager(hass)
     now = _time("2026-08-21T12:00:00")

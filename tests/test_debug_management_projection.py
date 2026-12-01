@@ -6,6 +6,8 @@ import json
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from custom_components.extended_openai_conversation_responses import (
     debug,
     debug_management_projection as projection,
@@ -55,6 +57,47 @@ def _captured_manager() -> tuple[DebugManager, str]:
         request.successful = True
     manager.finish(trace, successful=True)
     return manager, trace.debug_id
+
+
+@pytest.mark.parametrize(
+    ("value", "budget", "expected"),
+    [
+        ([], 47, None),
+        ({}, 47, None),
+        (42, 9, None),
+        (float("nan"), 128, "<invalid retained value>"),
+        (
+            {42: "invalid key", "next": "unreachable"},
+            128,
+            {"__management_truncated__": True},
+        ),
+        ({"short": "value"}, 59, {"__management_truncated__": True}),
+        ({"🚀": "value"}, 63, {"__management_truncated__": True}),
+    ],
+)
+def test_debug_value_projection_charges_before_emitting_structure(
+    value, budget, expected
+):
+    projected, meta = projection._bounded_value(value, budget)
+    assert projected == expected
+    assert meta == {"truncated": True, "limit_characters": budget}
+    json.dumps(projected, allow_nan=False)
+
+
+def test_debug_value_projection_bounds_deep_and_wide_retained_values():
+    nested = "not visible"
+    for _ in range(32):
+        nested = [nested]
+    projected, meta = projection._bounded_value(nested, 100_000)
+    assert meta["truncated"]
+    for _ in range(17):
+        [projected] = projected
+    assert projected == "<management debug depth limit reached>"
+
+    projected, meta = projection._bounded_value([False] * 500, 100_000)
+    assert meta["truncated"]
+    assert projected[:-1] == [False] * 256
+    assert "truncated" in projected[-1]
 
 
 def test_debug_trace_provider_requests_are_paged_and_aggregate_bounded() -> None:

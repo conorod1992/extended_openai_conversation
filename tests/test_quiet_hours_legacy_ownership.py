@@ -85,6 +85,72 @@ def _loading_manager(s, saved, manager_type=public.QuietHoursManager):
     return manager
 
 
+@pytest.mark.parametrize(
+    ("group", "field", "value", "message"),
+    [
+        ("active", "applied_at", "yesterday", "application timestamp"),
+        ("active", "observed_controls", ["light.unsupported"], "observations"),
+        ("active", "observed_controls", [{"entity_id": MEDIA}], "observations"),
+        ("active", "observed_controls", MEDIA, "observations"),
+        (
+            "active",
+            "observed_identities",
+            {"switch.unobserved": ["switch", "test", "id"]},
+            "observation identities",
+        ),
+        (
+            "active",
+            "observed_identities",
+            {MEDIA: ["switch", "test", "id"]},
+            "observation identities",
+        ),
+        ("control", "satellite_entity_id", "switch.bedroom", "satellite entity"),
+        (
+            "control",
+            "application_state",
+            "prepared",
+            "application receipt is incomplete",
+        ),
+        (
+            "control",
+            "pending_application_context_id",
+            "dispatch",
+            "application receipt is incomplete",
+        ),
+    ],
+)
+async def test_corrupt_verified_generation_preserves_saved_restoration_obligations(
+    setup_controls, group, field, value, message
+):
+    saved = _generation()
+    active = saved["active"]
+    active["controls"][MEDIA] = _record(verified=True)
+    target = active if group == "active" else active["controls"][MEDIA]
+    target[field] = value
+    expected = deepcopy(saved)
+    manager = _loading_manager(setup_controls, saved)
+
+    with pytest.raises(ValueError, match=message):
+        manager._decode_generation(saved)
+    await manager.async_setup()
+    assert manager.startup_unavailable
+    assert manager.active is None
+    assert saved == expected
+    manager._store.async_save.assert_not_awaited()
+    assert setup_controls.calls == []
+
+
+def test_two_entity_ids_cannot_claim_one_saved_control(setup_controls):
+    saved = _generation()
+    controls = saved["active"]["controls"]
+    controls[MEDIA] = _record(verified=True)
+    controls["media_player.renamed"] = deepcopy(controls[MEDIA])
+    manager = _loading_manager(setup_controls, saved)
+    with pytest.raises(ValueError, match="physical control identity"):
+        manager._decode_generation(saved)
+    assert manager.active is None
+
+
 async def test_verified_version_two_generation_migrates_without_losing_baseline(
     setup_controls,
 ):
