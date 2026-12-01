@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from unittest.mock import Mock
 import zipfile
+import zlib
 
 import pytest
 
@@ -270,6 +271,7 @@ def test_archive_preserves_payload_integrity_and_independent_limit(
             result["sha256"]
             == hashlib.sha256(Path(result["path"]).read_bytes()).hexdigest()
         )
+        assert result["crc32"] == zlib.crc32(Path(result["path"]).read_bytes())
         assert snapshot == original
     finally:
         Path(result["path"]).unlink()

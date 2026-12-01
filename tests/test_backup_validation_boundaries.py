@@ -8,11 +8,17 @@ import pytest
 from custom_components.extended_openai_conversation_responses import (
     backup,
     backup_input,
+    backup_transfer,
     restore_recovery,
+    transfer,
+)
+from custom_components.extended_openai_conversation_responses.private_backup import (
+    DecodedPrivateDocument,
 )
 from custom_components.extended_openai_conversation_responses.yaml_serialization import (
     SerializedDocumentLimit,
 )
+from tests.test_private_backup_fidelity import private_document
 
 
 def test_stream_budget_leaves_invalid_unicode_escape_to_the_json_parser():
@@ -53,6 +59,69 @@ def test_finalized_export_reports_transport_scan_failure(monkeypatch):
         backup.finalize_backup_snapshot(
             {"version": 5, "agent": {"config": {}}, "request_rules": {}}
         )
+
+
+@pytest.mark.parametrize("mode", ["legacy_json", "full_zip", "custom_zip"])
+@pytest.mark.parametrize("embedded", [False, True])
+def test_private_exports_reject_unicode_the_importer_cannot_decode(
+    tmp_path, mode, embedded
+):
+    snapshot = private_document()
+    config = snapshot["agent"]["config"]
+    config["functions"] = (
+        r'[{function: {value_template: "\uD800"}}]'
+        if embedded
+        else [{"value": chr(0xD800)}]
+    )
+    if mode == "custom_zip":
+        snapshot["format"] = transfer.TRANSFER_FORMAT
+        snapshot["version"] = transfer.PRIVATE_TRANSFER_VERSION
+        snapshot["mode"] = "custom"
+        snapshot["sections"] = {"configuration": snapshot["agent"].pop("config")}
+
+    with pytest.raises(backup.BackupError, match="malformed Unicode"):
+        if mode == "legacy_json":
+            backup.finalize_backup_snapshot(snapshot)
+        else:
+            backup_transfer._build_archive_file(snapshot, str(tmp_path))
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("value", [float("nan"), {"1": "one", 1: "two"}])
+def test_wire_rejects_nonfinite_json_and_ambiguous_object_keys(tmp_path, value):
+    snapshot = private_document()
+    snapshot["knowledge"]["payload"] = value
+    for export in (
+        backup.finalize_backup_snapshot,
+        lambda doc: backup_transfer._build_archive_file(doc, str(tmp_path)),
+    ):
+        with pytest.raises(backup.BackupError, match="JSON"):
+            export(snapshot)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_live_export_rejects_invalid_backup_section_before_publication(
+    hass, monkeypatch, legacy
+):
+    snapshot = DecodedPrivateDocument(private_document())
+    snapshot["knowledge"]["sources"] = "not a source collection"
+    entry, agent = (
+        SimpleNamespace(entry_id="entry"),
+        SimpleNamespace(subentry_id="agent"),
+    )
+    monkeypatch.setattr(
+        backup, "async_collect_backup_snapshot", AsyncMock(return_value=snapshot)
+    )
+    build = AsyncMock()
+    monkeypatch.setattr(backup_transfer, "_async_build_archive_file", build)
+    with pytest.raises(backup.BackupError, match="incomplete or corrupted"):
+        if legacy:
+            await backup.async_create_backup(hass, entry, agent)
+        else:
+            await backup_transfer._start_export(hass, entry, agent)
+    build.assert_not_awaited()
+    assert not backup_transfer._exports(hass)
 
 
 async def test_restore_forwards_confirmed_destination_references(hass, monkeypatch):

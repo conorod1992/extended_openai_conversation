@@ -401,7 +401,9 @@ def finalize_backup_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
         }
     )
     try:
-        _validate_import_structure(document)
+        _validate_export_wire(document)
+        if snapshot.get("version") != PRIVATE_BACKUP_VERSION:
+            _validate_backup_configuration_unicode(document)
         serialized = bounded_json_dumps(document, MAX_LEGACY_EXPORT_BYTES)
         check_json_structure(serialized)
     except BackupInputLimit as err:
@@ -430,6 +432,9 @@ async def async_create_backup(
         hass, entry.entry_id, subentry.subentry_id
     ).exclusive():
         snapshot = await async_collect_backup_snapshot(hass, entry, subentry)
+    from .transfer import async_validate_export_snapshot
+
+    await async_validate_export_snapshot(snapshot, subentry.subentry_id)
     return await asyncio.to_thread(finalize_backup_snapshot, snapshot)
 
 
@@ -508,13 +513,16 @@ def _validate_data_categories(
         if key in value:
             result[key] = validator(value[key])
     if "archive" in value:
-        archive_data = deepcopy(value["archive"])
+        archive_data = value["archive"]
         has_active = (
             private_journal
             and isinstance(archive_data, dict)
             and "active" in archive_data
         )
-        active = archive_data.pop("active") if has_active else None
+        active = None
+        if has_active:
+            archive_data = dict(archive_data)
+            active = archive_data.pop("active")
         sessions, turns = ConversationArchive.validate_backup_data(
             archive_data, target_agent_id, local_recovery=has_active
         )
@@ -611,24 +619,47 @@ def _validate_import_structure(value: Any) -> None:
         raise BackupError(str(err)) from None
 
 
+def _validate_export_wire(value: Any) -> None:
+    """Reject values a strict JSON reader would reject or reinterpret."""
+    try:
+        check_decoded_structure(value, json_wire=True)
+    except ValueError as err:
+        raise BackupError(str(err)) from None
+
+
 def _encode_private_export(snapshot: dict[str, Any]) -> dict[str, Any]:
     """Check the same decoded structure that an import must admit."""
     _validate_import_structure(snapshot)
+    sections = snapshot.get("sections")
+    if isinstance(sections, Mapping):
+        _validate_configuration_unicode(sections.get("configuration"))
+    else:
+        _validate_backup_configuration_unicode(snapshot)
     try:
         return encode_document(snapshot)
     except SerializedDocumentLimit:
         raise BackupError(
             "The backup configuration or Request Rules exceed the YAML safety limit"
         ) from None
+    except InvalidSerializedUnicode as err:
+        raise BackupError(str(err)) from None
+    except ValueError, TypeError, KeyError, yaml.YAMLError:
+        raise BackupError(
+            "The private backup configuration could not be encoded"
+        ) from None
 
 
 def _validate_backup_configuration_unicode(document: Mapping[str, Any]) -> None:
     agent = document.get("agent")
     if isinstance(agent, Mapping):
-        try:
-            validate_serialized_configuration_unicode(agent.get("config"))
-        except InvalidSerializedUnicode as err:
-            raise BackupError(str(err)) from None
+        _validate_configuration_unicode(agent.get("config"))
+
+
+def _validate_configuration_unicode(config: Any) -> None:
+    try:
+        validate_serialized_configuration_unicode(config)
+    except InvalidSerializedUnicode as err:
+        raise BackupError(str(err)) from None
 
 
 def _inspect_decoded_backup(

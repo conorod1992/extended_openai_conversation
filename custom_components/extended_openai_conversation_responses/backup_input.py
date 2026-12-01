@@ -11,6 +11,8 @@ import re
 import sys
 from typing import Any
 
+from .strict_json import has_surrogate
+
 # Leave room for supported text-heavy backups while limiting the much larger
 # cost of container-heavy input. Charges include array/dictionary allocation
 # overhead and are conservative estimates, independent of the wire size.
@@ -237,7 +239,9 @@ def bounded_legacy_json_text(value: bytes, max_text_bytes: int) -> str:
     return "".join(fragments)
 
 
-def check_decoded_structure(value: Any, *, reject_nonfinite: bool = False) -> None:
+def check_decoded_structure(
+    value: Any, *, reject_nonfinite: bool = False, json_wire: bool = False
+) -> None:
     """Bound an already decoded document before validation or deep copies."""
     budget = JSONInputBudget()
     stack: list[tuple[int, Iterator[Any]]] = [(0, iter((value,)))]
@@ -253,15 +257,21 @@ def check_decoded_structure(value: Any, *, reject_nonfinite: bool = False) -> No
                 budget.open_container()
                 children: Iterator[Any]
                 if isinstance(item, Mapping):
+                    if json_wire and any(not isinstance(key, str) for key in item):
+                        raise ValueError("JSON object keys must be strings")
                     budget.charge(_MAPPING_ENTRY_COST * len(item))
                     children = chain(item, item.values())
                 else:
+                    if json_wire and isinstance(item, Set):
+                        raise ValueError("Sets are not JSON values")
                     budget.charge(_SLOT_COST * len(item))
                     children = iter(item)
                 stack.append((identity, children))
                 break
             size = sys.getsizeof(item)
             if isinstance(item, str):
+                if json_wire and has_surrogate(item):
+                    raise ValueError("Document contains malformed Unicode")
                 if size - sys.getsizeof("") > MAX_TOKEN_BYTES:
                     raise BackupInputLimit(
                         "The backup contains an oversized JSON token"
@@ -269,11 +279,19 @@ def check_decoded_structure(value: Any, *, reject_nonfinite: bool = False) -> No
                 budget.charge(max(_STRING_COST, size))
             else:
                 if (
-                    reject_nonfinite
+                    (reject_nonfinite or json_wire)
                     and isinstance(item, float)
                     and not math.isfinite(item)
                 ):
                     raise ValueError("Non-finite number in JSON")
+                if (
+                    json_wire
+                    and item is not None
+                    and not isinstance(item, (bool, int, float))
+                ):
+                    raise ValueError(
+                        "Document contains a value which cannot be encoded as JSON"
+                    )
                 if isinstance(item, int) and item.bit_length() > _MAX_ATOM_BYTES * 4:
                     raise BackupInputLimit(
                         "The backup contains an oversized JSON token"

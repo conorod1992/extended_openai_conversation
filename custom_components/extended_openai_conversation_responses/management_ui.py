@@ -58,7 +58,6 @@ from .agent_maintenance import management_command_lease
 from .backup import (
     async_backup_import_admission,
     async_create_backup,
-    async_inspect_backup,
     async_restore_backup,
 )
 from .built_in_functions import built_in_function_catalog
@@ -238,6 +237,7 @@ from .script_payload import set_effective_service_field
 from .secret_redaction import is_redacted_secret
 from .strict_json import check_document_unicode
 from .temporary_memory import async_get_temporary_memory, temporary_memory_as_dict
+from .transfer import async_inspect_legacy_management_backup
 from .usage import async_finish_usage_retention_write, async_get_usage
 from .yaml_serialization import (
     InvalidSerializedUnicode,
@@ -1362,13 +1362,16 @@ async def async_backup_command(request: _ManagementRequest) -> dict[str, Any]:
 
         async with async_backup_import_admission(hass):
             prepared = await async_settle_owned_operation(
-                async_inspect_backup(message.get("document"), subentry.subentry_id)
+                async_inspect_legacy_management_backup(
+                    message.get("document"), subentry.subentry_id
+                )
             )
             references = await async_settle_owned_operation(
-                async_restore_destination_references(hass, prepared.config)
+                async_restore_destination_references(hass, prepared.config or {})
             )
             return {
                 "valid": True,
+                "destination_validated": False,
                 "title": prepared.title,
                 "summary": prepared.summary(),
                 **({"destination_references": references} if references else {}),

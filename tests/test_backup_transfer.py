@@ -329,6 +329,7 @@ async def test_export_releases_snapshot_gate_before_compression(
             "filename": "agent.zip",
             "size": archive_path.stat().st_size,
             "sha256": "0" * 64,
+            "crc32": 0,
             "uncompressed_size": 100,
         }
 

@@ -513,12 +513,14 @@ def _safe_export_filename(document: dict[str, Any]) -> str:
     return f"{safe_title or 'conversation-agent'}-{label}-{date}.zip"
 
 
-def _hash_file(path: str) -> str:
+def _file_checksums(path: str) -> tuple[str, int]:
     digest = hashlib.sha256()
+    checksum = 0
     with open(path, "rb") as file_handle:
         while chunk := file_handle.read(1024 * 1024):
             digest.update(chunk)
-    return digest.hexdigest()
+            checksum = zlib.crc32(chunk, checksum)
+    return digest.hexdigest(), checksum
 
 
 class _BoundedArchiveFile(io.BufferedRandom):
@@ -543,7 +545,9 @@ def _build_archive_file(
             "This backup exceeds the uncompressed safety limit"
         ) from err
     document = _redacted_document(snapshot)
-    backup._validate_import_structure(document)
+    backup._validate_export_wire(document)
+    if not transfer.is_private_document(snapshot):
+        transfer._validate_transfer_configuration_unicode(document)
     fd, path = tempfile.mkstemp(
         prefix="extended-openai-backup-", suffix=".zip", dir=staging_dir
     )
@@ -584,11 +588,13 @@ def _build_archive_file(
             size = archive_file.tell()
         if size > MAX_BACKUP_ARCHIVE_BYTES:
             raise backup.BackupError("This backup exceeds the compressed safety limit")
+        sha256, crc32 = _file_checksums(path)
         return {
             "path": path,
             "filename": _safe_export_filename(document),
             "size": size,
-            "sha256": _hash_file(path),
+            "sha256": sha256,
+            "crc32": crc32,
             "uncompressed_size": payload_bytes,
         }
     except JSONBudgetExceeded as err:
@@ -1199,6 +1205,9 @@ async def _start_export(
                 )
             )
         try:
+            await transfer.async_validate_export_snapshot(
+                snapshot, subentry.subentry_id
+            )
             result = await _async_build_archive_file(hass, snapshot)
         except backup.BackupError:
             raise
@@ -1235,6 +1244,7 @@ async def _start_export(
         "content_type": "application/zip",
         "size": session.size,
         "sha256": session.sha256,
+        "crc32": result["crc32"],
         "chunk_size": BACKUP_CHUNK_BYTES,
         "chunk_count": math.ceil(session.size / BACKUP_CHUNK_BYTES),
         "uncompressed_size": result["uncompressed_size"],

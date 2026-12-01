@@ -27,6 +27,7 @@ from .agent_maintenance import (
     _async_run_exclusive_operation,
     get_agent_maintenance_gate,
 )
+from .bounded_json import iter_bounded_json
 from .const import (
     CONF_ARCHIVE_SESSION_TIMEOUT_MINUTES,
     CONF_CONVERSATION_CONTINUITY,
@@ -129,18 +130,22 @@ def _sync_journal_directory(path: str) -> None:
 class _RestoreJournalStore(PropagatingWriteStore):
     """Propagate write failures and preserve strict on-disk recovery evidence."""
 
-    def _prepare_data(self, data: dict[str, Any]) -> tuple[str, str | bytes]:
-        mode, payload = super()._prepare_data(data)
-        budget = JournalInputBudget()
-        remaining = MAX_JOURNAL_WIRE_BYTES
-        for offset in range(0, len(payload), 64 * 1024):
-            chunk = payload[offset : offset + 64 * 1024]
-            encoded = chunk.encode("utf-8") if isinstance(chunk, str) else chunk
-            remaining -= len(encoded)
-            if remaining < 0:
-                raise ValueError("The restore journal exceeds the size safety limit")
-            budget.feed(encoded)
-        return mode, payload
+    async def async_save(self, data: dict[str, Any]) -> None:
+        """Check the journal shape before invoking the native Store writer."""
+
+        def verify() -> None:
+            budget = JournalInputBudget()
+            envelope = {
+                "version": self.version,
+                "minor_version": self.minor_version,
+                "key": self.key,
+                "data": data,
+            }
+            for chunk in iter_bounded_json(envelope, MAX_JOURNAL_WIRE_BYTES):
+                budget.feed(chunk)
+
+        await self.hass.async_add_executor_job(verify)
+        await super().async_save(data)
 
     async def async_load(self) -> dict[str, Any] | None:
         """Read the file, never HA's pending-save or shared load cache."""
@@ -1522,10 +1527,20 @@ async def _async_restore_backup_recoverably(
     only the backup lock; both full and selective restores share its journal and
     rollback implementation without nesting maintenance-gate ownership.
     """
+    from .transfer import (
+        async_inspect_legacy_management_backup,
+        async_materialize_restore,
+    )
+
     require_new_restore_ready(hass, entry.entry_id)
-    prepared = await backup.async_inspect_backup(value, subentry.subentry_id)
     entry_id = entry.entry_id
     subentry_id = subentry.subentry_id
+    prepared = value if isinstance(value, backup.PreparedRestore) else None
+    imported = (
+        await async_inspect_legacy_management_backup(value, subentry_id)
+        if prepared is None
+        else None
+    )
 
     async with backup._backup_lock(hass, entry_id, subentry_id):
         store = _journal_store(hass, entry_id, subentry_id)
@@ -1538,10 +1553,10 @@ async def _async_restore_backup_recoverably(
                 "Assistant before starting another restore"
             )
 
-        include_usage = prepared.restores("usage")
+        include_usage = prepared is None or prepared.restores("usage")
         section_options: dict[str, Any] = (
             {"sections": prepared.journaled_sections}
-            if prepared.journaled_sections is not None
+            if prepared is not None and prepared.journaled_sections is not None
             else {}
         )
         managers = await _durable_managers(
@@ -1569,9 +1584,7 @@ async def _async_restore_backup_recoverably(
             provider=entry_api_provider(entry),
             include_usage=include_usage,
         )
-        if not isinstance(value, backup.PreparedRestore):
-            from .transfer import async_materialize_restore
-
+        if prepared is None:
             # Public legacy documents contain redaction markers. Resolve them
             # against the exclusively owned destination before journaling, using
             # the same context checks and fail-closed policy as selective restore.
@@ -1582,7 +1595,7 @@ async def _async_restore_backup_recoverably(
                 hass,
                 entry,
                 subentry,
-                value,
+                imported,
                 current_snapshot=rollback,
                 **ownership_options,
             )

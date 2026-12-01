@@ -21,6 +21,16 @@ const IMPORT_PREVIEW_DEBOUNCE_MS = 150;
 
 const SECTION_LABELS = Object.freeze(Object.fromEntries(TRANSFER_SECTIONS));
 
+// ZIP's CRC-32 polynomial. Chunked verification works on local HTTP and avoids
+// allocating a second archive-sized buffer for Web Crypto's one-shot digest.
+const CRC32_TABLE = Uint32Array.from({length: 256}, (_, index) => {
+  let value = index;
+  for (let bit = 0; bit < 8; bit++) {
+    value = (value >>> 1) ^ ((value & 1) ? 0xedb88320 : 0);
+  }
+  return value;
+});
+
 function selectedAgent(panel) {
   const agent = panel?._selectedAgent?.();
   if (!agent?.entry_id || !agent?.subentry_id) throw new Error("Select a conversation agent first");
@@ -117,8 +127,12 @@ export async function downloadArchiveBackup(panel, {mode = "full", sections = nu
     if (!session.session_id || !Number.isInteger(manifest.chunk_count) || manifest.chunk_count < 1 || !Number.isInteger(manifest.size) || manifest.size < 1) {
       throw new Error("The backup server returned an invalid transfer manifest");
     }
+    if (!Number.isInteger(manifest.crc32) || manifest.crc32 !== (manifest.crc32 >>> 0)) {
+      throw new Error("The backup server returned an invalid download checksum");
+    }
     const parts = [];
     let received = 0;
+    let checksum = -1;
     for (let index = 0; index < manifest.chunk_count; index += 1) {
       requireOwner();
       const chunk = await callBackupTransfer(panel, "export_chunk", {session_id: session.session_id, index}, session.owner);
@@ -130,10 +144,14 @@ export async function downloadArchiveBackup(panel, {mode = "full", sections = nu
       if (bytes.byteLength !== chunk.bytes || received + bytes.byteLength > manifest.size) {
         throw new Error("The backup server returned an incomplete or oversized chunk");
       }
+      for (const byte of bytes) {
+        checksum = (checksum >>> 8) ^ CRC32_TABLE[(checksum ^ byte) & 255];
+      }
       parts.push(bytes);
       received += bytes.byteLength;
     }
     if (received !== manifest.size) throw new Error("The backup download is incomplete");
+    if (((checksum ^ -1) >>> 0) !== manifest.crc32) throw new Error("The backup download checksum does not match");
     const blob = new Blob(parts, {type: manifest.content_type || "application/zip"});
     if (blob.size !== manifest.size) throw new Error("The backup download is incomplete");
     requireOwner();

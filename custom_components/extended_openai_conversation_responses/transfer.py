@@ -26,7 +26,6 @@ from .agent_config import (
     preserve_unselected_archive_retention,
     shortened_usage_retention,
     validate_agent_title,
-    validate_serialized_configuration_unicode,
 )
 from .backup_input import BackupInputLimit, check_json_structure
 from .bounded_json import JSONBudgetExceeded, check_utf8_budget
@@ -87,7 +86,6 @@ from .usage import (
     usage_retention_policy,
 )
 from .voice_identity_runtime import eligible_configured_voice_owner
-from .yaml_serialization import InvalidSerializedUnicode
 
 TRANSFER_FORMAT = "extended_openai_conversation_transfer"
 TRANSFER_VERSION = 1
@@ -1206,6 +1204,11 @@ def _validate_decoded_transfer_input(value: Mapping[str, Any]) -> Mapping[str, A
         value = decoded
     elif not isinstance(value, dict):
         value = dict(value)
+    _validate_transfer_configuration_unicode(value)
+    return value
+
+
+def _validate_transfer_configuration_unicode(value: Mapping[str, Any]) -> None:
     if value.get("format") == backup.BACKUP_FORMAT:
         backup._validate_backup_configuration_unicode(value)
     else:
@@ -1215,11 +1218,7 @@ def _validate_decoded_transfer_input(value: Mapping[str, Any]) -> Mapping[str, A
             if isinstance(sections, Mapping)
             else value.get("config")
         )
-        try:
-            validate_serialized_configuration_unicode(config)
-        except InvalidSerializedUnicode as err:
-            raise backup.BackupError(str(err)) from None
-    return value
+        backup._validate_configuration_unicode(config)
 
 
 async def async_inspect_transfer(
@@ -1245,6 +1244,33 @@ async def async_inspect_decoded_transfer(
     document = await asyncio.to_thread(_validate_decoded_transfer_input, value)
     return await _async_inspect_validated_transfer(
         document, target_agent_id, sections=sections, inspect_only=inspect_only
+    )
+
+
+async def async_validate_export_snapshot(
+    snapshot: Mapping[str, Any], target_agent_id: str
+) -> None:
+    """Apply import schemas to the detached private snapshot before publication."""
+    if isinstance(snapshot, DecodedPrivateDocument):
+        await asyncio.to_thread(_validate_decoded_transfer_input, snapshot)
+        await _async_inspect_validated_transfer(
+            snapshot, target_agent_id, sections=None, inspect_only=False
+        )
+
+
+async def async_inspect_legacy_management_backup(
+    value: Any, target_agent_id: str
+) -> PreparedTransfer:
+    """Use full-document admission with the legacy one-message byte ceiling."""
+    document = await asyncio.to_thread(
+        backup._decode_backup_document, value, backup.MAX_LEGACY_EXPORT_BYTES
+    )
+    if document.get("format") != backup.BACKUP_FORMAT:
+        raise backup.BackupError(
+            "This file is not an Extended OpenAI Conversation backup"
+        )
+    return await _async_inspect_validated_transfer(
+        document, target_agent_id, sections=None, inspect_only=False
     )
 
 

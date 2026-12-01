@@ -255,7 +255,7 @@ for (const mode of ["full", "custom"]) for (const stage of ["export_start", "exp
       assert.equal(this, originalHass, "the original callWS receiver is retained");
       calls.push(message.action);
       const result = message.action === "export_start"
-        ? {session_id:"export-A", size:1, chunk_count:1}
+        ? {session_id:"export-A", size:1, chunk_count:1, crc32:0}
         : {session_id:"export-A", index:0, offset:0, bytes:1, data:"eA=="};
       if (message.action === stage) { ready.resolve(); await response.promise; }
       return result;
@@ -277,7 +277,7 @@ for (const originalOffline of [false, true]) test(`failed pending export keeps o
   const ready = deferred(), response = deferred(), calls = [];
   const panel = authenticatedPanel(async message => {
     calls.push(message.action);
-    if (message.action === "export_start") return {session_id:"export-A", size:1, chunk_count:1};
+    if (message.action === "export_start") return {session_id:"export-A", size:1, chunk_count:1, crc32:0};
     if (message.action === "export_chunk") { ready.resolve(); return response.promise; }
     if (originalOffline) throw Error("original connection closed");
     return {cancelled:true};

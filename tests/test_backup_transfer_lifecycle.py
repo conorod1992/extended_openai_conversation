@@ -1318,6 +1318,7 @@ async def test_start_export_registry_failure_removes_built_archive(monkeypatch):
                 "filename": "backup.zip",
                 "size": 4,
                 "sha256": "0" * 64,
+                "crc32": 0,
                 "uncompressed_size": 8,
             }
         ),
