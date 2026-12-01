@@ -205,6 +205,10 @@ If an existing stored sentence pattern is no longer accepted by the documented g
 
 Inactive legacy rules can be disabled and repaired individually without blocking unrelated changes. Backups preserve them too; restoring a backup applies the same activation limits and diagnostics as loading stored rules. New or re-enabled rules must satisfy the current grammar and limits.
 
+Requests outside the supported character or word limits follow normal Assist processing. If the matcher reaches its work limit while determining which rule wins, Assist reports a local error before running actions or handing off to another handler.
+
+A saved rule with a valid trigger and an action sequence that fails current Home Assistant validation keeps its priority. Assist reports a repair error when the trigger matches and **Only when** conditions pass. You can move the rule or disable it while you repair the action sequence. An invalid trigger remains inactive.
+
 ## Function actions
 
 A rule can call an enabled Function Tool directly without sending the request to the AI provider. In Home Assistant's native action editor, add **Call configured function**, supply the exact configured **Function tool** name and provide an **Arguments** object. Arguments may contain fixed values or supported templates for captured request values; use the native YAML editor when that is clearer. The tool does not open a schema-generated per-argument form.
@@ -269,6 +273,8 @@ Put any steps that should run together in one local rule. For example, combine t
 ### Preview match {#match-preview}
 
 Preview match uses the real matcher and current Only when conditions without running actions, action templates, Function Tools or the provider. It recognizes an enabled, unconditional top-level Stop and a final literal conversation response (including empty text) as terminal. Disabled actions are skipped, and an explicit null response clears an earlier response. A Stop message is literal HA text; a templated action-enabled flag is not evaluated by preview.
+
+**Execution readiness** identifies known repair blockers and currently unavailable services or named Function Tools referenced by direct actions. These checks use current registrations and settings. The live request still determines branch outcomes, permissions, template results, and inherited conversation settings.
 
 Preview does not interpret nested branches, loops, parallel actions, service outcomes or action templates. When those actions could stop the script or set a final response, the AI handoff is marked **conditional**. Use **Run live request** (with confirmation) or Assist to observe execution.
 

@@ -52,6 +52,10 @@ class SentenceMatchLimitError(RuntimeError):
     """Raised when bounded Request Rule matching cannot safely complete."""
 
 
+class SentenceMatchInputLimitError(SentenceMatchLimitError):
+    """The utterance is outside the dimensions supported by Request Rules."""
+
+
 @dataclass(frozen=True, slots=True)
 class PatternMatch:
     """One complete sentence-pattern match."""
@@ -449,13 +453,15 @@ class CompiledSentencePattern:
 def validate_match_input(text: str) -> None:
     """Validate one live/Preview utterance before any Request Rule work."""
     if not isinstance(text, str):
-        raise SentenceMatchLimitError("Request Rule matching text must be a string")
+        raise SentenceMatchInputLimitError(
+            "Request Rule matching text must be a string"
+        )
     if len(text) > MAX_MATCH_INPUT_CHARS:
-        raise SentenceMatchLimitError(
+        raise SentenceMatchInputLimitError(
             f"Request Rule matching supports at most {MAX_MATCH_INPUT_CHARS} characters"
         )
     if len(text.split()) > MAX_MATCH_INPUT_WORDS:
-        raise SentenceMatchLimitError(
+        raise SentenceMatchInputLimitError(
             f"Request Rule matching supports at most {MAX_MATCH_INPUT_WORDS} words"
         )
 

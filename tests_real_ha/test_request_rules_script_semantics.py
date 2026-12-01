@@ -71,6 +71,32 @@ async def test_captured_selector_text_cannot_redirect_a_native_condition(hass, m
     assert sent == []
 
 
+async def test_exhausted_matching_stops_before_lower_rule_and_provider(hass, monkeypatch):
+    import inspect
+
+    agent = await _agent(hass)
+    rr = inspect.getmodule(type(agent._request_rules))
+    assert rr is not None
+    sent = _provider(monkeypatch, agent, ["Ordinary provider reply"])
+    effects = []
+    hass.services.async_register("rule_probe", "record", lambda call: effects.append(call.data["message"]))
+    await agent._request_rules.async_create(_local(
+        [_record_action("first")], phrase="do {task} now", match_type="sentence_pattern",
+    ))
+    await agent._request_rules.async_create({
+        **_local([_record_action("second")], phrase="do this now but later"),
+        "order": 1,
+    })
+    budget_type = rr.MatchBudget
+    monkeypatch.setattr(rr, "MatchBudget", lambda: budget_type(maximum=0))
+    result = await _say(hass, agent, "do this now but later")
+    assert "safe work limit" in result.response.speech.get("plain", {}).get("speech", "")
+    assert result.response.error_code is not None
+    assert not effects and not sent
+    assert _speech(await _say(hass, agent, "a" * 2049)) == "Ordinary provider reply"
+    assert not effects and len(sent) == 1
+
+
 async def test_rule_script_cannot_wait_for_its_own_embedding_rebuild(hass, monkeypatch):
     from contextlib import asynccontextmanager
     from custom_components.extended_openai_conversation_responses.agent_maintenance import (

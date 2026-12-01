@@ -583,3 +583,8 @@ def test_route_reset_invalidates_old_completion(monkeypatch):
     runtime.finish_request(token, successful=True)
     assert runtime.get("same", 1) == {}
     assert not runtime._requests
+@pytest.mark.parametrize("service", ["cover.toggle", "cover.set_cover_position", "valve.open_valve", "homeassistant.restart"])
+def test_direct_consequential_services_are_flagged(service):
+    assert rule_has_sensitive_actions({
+        "action_type": "local_action", "action": {"actions": [{"action": service}]},
+    })

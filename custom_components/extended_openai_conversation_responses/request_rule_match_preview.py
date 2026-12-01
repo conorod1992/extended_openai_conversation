@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -9,6 +10,13 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.template import is_template_string
 
 from . import request_rules
+from .agent_config import function_tool_enabled
+from .const import CONF_FUNCTION_GROUPS, DEFAULT_FUNCTION_GROUPS
+from .function_tool_quarantine import (
+    _runtime_configured_function_tools,
+    _runtime_validate_function_groups,
+)
+from .function_tool_resolution import require_enabled_function_group
 from .request_rule_patterns import SentenceMatchLimitError
 from .request_rules import RuleMatch, rule_provider_input
 from .script_payload import effective_service_payload, is_function_service_action
@@ -146,10 +154,71 @@ def request_rule_match_preview(match: RuleMatch | None) -> dict[str, Any]:
     }
 
 
+def _execution_readiness(
+    hass: HomeAssistant,
+    match: RuleMatch,
+    action: dict[str, Any],
+    options: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Report known blockers and current direct dependencies, without running a script."""
+    if action.get("needs_repair"):
+        repair = match.rule.get(
+            request_rules.MATCH_REPAIR
+        ) or request_rules.request_rule_repair(match.rule)
+        return {"status": "blocked", "diagnostics": [repair] if repair else []}
+    diagnostics: list[str] = []
+    if action["type"] != "local_action":
+        return {"status": "unchecked", "diagnostics": diagnostics}
+    has_service = getattr(getattr(hass, "services", None), "has_service", None)
+    functions: set[str] = set()
+    for step in match.rule["action"].get("actions", []):
+        if step.get("enabled") is False:
+            continue
+        if is_function_service_action(step):
+            payload = effective_service_payload(step)
+            name = payload.get("function") if isinstance(payload, Mapping) else None
+            if isinstance(name, str) and not (
+                is_template_string(name) or request_rules.SLOT_REFERENCE.search(name)
+            ):
+                functions.add(name)
+            continue
+        service_name = step.get("action", step.get("service"))
+        if not isinstance(service_name, str) or not callable(has_service):
+            continue
+        domain, _, service = service_name.partition(".")
+        if (
+            domain.isidentifier()
+            and service.isidentifier()
+            and not has_service(domain, service)
+        ):
+            diagnostics.append(f"Service {service_name} is currently unavailable.")
+    if functions and options is not None:
+        tools = _runtime_configured_function_tools(options)
+        groups = _runtime_validate_function_groups(
+            options.get(CONF_FUNCTION_GROUPS, list(DEFAULT_FUNCTION_GROUPS)),
+            tools,
+            options=options,
+        )
+        enabled = {
+            tool["spec"]["name"] for tool in tools if function_tool_enabled(tool)
+        }
+        for name in sorted(functions):
+            if name not in enabled:
+                diagnostics.append(f"Function Tool {name} is unavailable or disabled.")
+                continue
+            try:
+                require_enabled_function_group(name, groups)
+            except HomeAssistantError as err:
+                diagnostics.append(str(err))
+    return {"status": "unchecked", "diagnostics": list(dict.fromkeys(diagnostics))}
+
+
 async def async_request_rule_match_preview(
     hass: HomeAssistant,
     rules: Any,
     text: Any,
+    *,
+    request_options: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Test a match without executing actions or making a provider request."""
     if not getattr(rules, "routing_available", True):
@@ -165,6 +234,9 @@ async def async_request_rule_match_preview(
     items = []
     if match is not None:
         action = summary["would_do"]
+        summary["execution"] = _execution_readiness(
+            hass, match, action, request_options
+        )
         ai_input = (
             _preview_ai_input(match, text)
             if action["provider_input"] != "none"

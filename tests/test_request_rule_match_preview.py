@@ -87,6 +87,60 @@ def test_preview_lists_function_without_executing_or_inventing_result() -> None:
     assert "result" not in preview["would_do"]
 
 
+async def test_preview_reports_currently_unavailable_services_without_claiming_failure():
+    match = _local_match()
+    match.rule["action"]["actions"] = [
+        {"action": "test.available"},
+        {"action": "test.absent"},
+        {"action": "test.disabled", "enabled": False},
+        {"action": "test.{room}"},
+    ]
+
+    class Rules:
+        async def async_match(self, _hass, _text):
+            return match
+
+    hass = SimpleNamespace(services=SimpleNamespace(
+        has_service=lambda domain, service: (domain, service) == ("test", "available"),
+    ))
+    result = await async_request_rule_match_preview(hass, Rules(), "good night kitchen")
+    assert result["matched"]
+    assert result["execution"]["status"] == "unchecked"
+    assert result["execution"]["diagnostics"] == ["Service test.absent is currently unavailable."]
+
+
+async def test_preview_reports_disabled_function_group_from_current_configuration(hass):
+    match = _local_match()
+    match.rule["action"]["actions"] = [{
+        "action": "extended_openai_conversation_responses.call_function",
+        "data": {"function": "probe", "arguments": {"opaque": "{{ 1 / 0 }}"}},
+    }]
+    options = {
+        "functions": [{"spec": {"name": "probe", "description": "Probe",
+            "parameters": {"type": "object", "properties": {}}},
+            "function": {"type": "native", "name": "get_user_from_user_id"}}],
+        "function_groups": [{"id": "test", "name": "Test", "description": "Probe",
+            "enabled": False, "loading_mode": "on_demand", "functions": ["probe"]}],
+    }
+
+    class Rules:
+        async def async_match(self, _hass, _text):
+            return match
+
+    async def diagnostics():
+        result = await async_request_rule_match_preview(
+            hass, Rules(), "good night kitchen", request_options=options,
+        )
+        assert result["matched"] and result["execution"]["status"] == "unchecked"
+        return result["execution"]["diagnostics"]
+
+    assert "Function Group `test` is disabled" in (await diagnostics())[0]
+    options["function_groups"][0]["enabled"] = True
+    assert await diagnostics() == []
+    options["functions"][0]["enabled"] = False
+    assert await diagnostics() == ["Function Tool probe is unavailable or disabled."]
+
+
 @pytest.mark.parametrize("match_type,handoff", [("equals", False), ("starts_with", True)])
 async def test_single_legacy_routing_summary_and_chain_agree(hass, match_type, handoff):
     match = RuleMatch(

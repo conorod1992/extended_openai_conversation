@@ -879,7 +879,9 @@ async def async_request_rules_command(request: _ManagementRequest) -> dict[str, 
             )
             return dict(result or {})
         rules = await async_get_request_rules(hass, entry_id, subentry_id)
-        return await async_request_rule_match_preview(hass, rules, text)
+        return await async_request_rule_match_preview(
+            hass, rules, text, request_options=getattr(subentry, "data", None)
+        )
     rules = await async_get_request_rules(hass, entry_id, subentry_id)
     if action == "list":
         snapshot = rules.snapshot()

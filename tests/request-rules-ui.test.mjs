@@ -42,6 +42,10 @@ assert.match(html, /#1 <span class="rule-group-chip">Ungrouped/);
 assert.match(html, /id="rule-group-filter"/);
 assert.match(html, /Evaluated in the order shown/);
 assert.doesNotMatch(html, /rule-group-section/);
+const sensitiveRule = {...panel._result.rules[0], sensitive_matching_warning:true,
+  matching_behavior:"custom", matching:{word_forms:false,wording_alternatives:false}};
+assert.doesNotMatch(renderRequestRules({...panel,_result:{rules:[sensitiveRule]}}), /trigger this sensitive action/);
+assert.match(renderRequestRules({...panel,_result:{rules:[{...sensitiveRule,match_type:"sentence_pattern"}]}}), /trigger this sensitive action/);
 const reservedGroups = {...panel, _result: {...panel._result,
   groups: [{id:"all",name:"All rooms"}, {id:"ungrouped",name:"Ungrouped rooms"}],
   rules: [{...panel._result.rules[0],group_id:"all"}, {...panel._result.rules[1],group_id:"ungrouped"}],

@@ -17,6 +17,7 @@ from copy import copy, deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
 from hashlib import sha256
+from heapq import nsmallest
 import json
 import logging
 import re
@@ -75,6 +76,7 @@ from .request_rule_patterns import (
     MatchBudget,
     PatternMatch,
     PreparedSentenceText,
+    SentenceMatchInputLimitError,
     SentenceMatchLimitError,
     SentencePatternError,
     compile_sentence_pattern,
@@ -112,6 +114,7 @@ MAX_RULES = 500
 MAX_PHRASES = 25
 MAX_ACTIONS = 20
 MAX_RULE_NAME_LENGTH = 120
+_MAX_INACTIVE_ROUTING_SESSIONS = 512
 MATCH_TYPES = ("equals", "starts_with", "ends_with", "contains", "sentence_pattern")
 ACTION_TYPES = ("local_action", "model_routing")
 SLOT_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
@@ -149,6 +152,19 @@ DEFAULT_WORDING_GROUPS: tuple[dict[str, Any], ...] = (
     {"canonical": "decrease", "alternatives": ["lower", "turn down"]},
 )
 SENSITIVE_DOMAINS = {"lock", "alarm_control_panel"}
+SENSITIVE_SERVICES = frozenset(
+    {
+        "cover.toggle",
+        "cover.set_cover_position",
+        "cover.set_cover_tilt_position",
+        "valve.open_valve",
+        "valve.close_valve",
+        "valve.toggle",
+        "valve.set_valve_position",
+        "homeassistant.restart",
+        "homeassistant.stop",
+    }
+)
 RequestRuleFunctionExecutor = Callable[[str, dict[str, Any]], Awaitable[Any]]
 _GUARD_SERVICE = "request_rule_guard"
 
@@ -1617,8 +1633,10 @@ class RequestRules:
                             rule["action_type"], rule["action"], capture_names=captures
                         )
                 except ValueError as err:
-                    diagnostics[rule["id"]] = f"Action is inactive: {err}"
-                    continue
+                    diagnostics[rule["id"]] = f"Invalid Home Assistant action: {err}"
+                    rule[MATCH_REPAIR] = (
+                        "Review the Home Assistant action sequence in Extended OpenAI > Request Rules."
+                    )
             if rule["enabled"]:
                 if rule["match_type"] == "sentence_pattern":
                     total_pattern_states += state_count
@@ -1847,6 +1865,7 @@ class RequestRuleRuntime:
             self._conversation_overrides[session_id] = entry._replace(
                 last_used=monotonic()
             )
+        self._limit_inactive_routes()
 
     def set(
         self,
@@ -1871,6 +1890,22 @@ class RequestRuleRuntime:
             max(1, timeout_minutes),
             tuple(sources.items()),
         )
+        self._limit_inactive_routes(protected=session_id)
+
+    def _limit_inactive_routes(self, *, protected: str | None = None) -> None:
+        """Evict the least recently used idle routes while retaining active owners."""
+        routes = self._conversation_overrides
+        if len(routes) <= _MAX_INACTIVE_ROUTING_SESSIONS:
+            return
+        active = self._requests.owners
+        excess = (
+            len(routes) - len(active & routes.keys()) - _MAX_INACTIVE_ROUTING_SESSIONS
+        )
+        if excess <= 0:
+            return
+        inactive = (key for key in routes if key != protected and key not in active)
+        for key in nsmallest(excess, inactive, key=lambda key: routes[key].last_used):
+            del routes[key]
 
     def reset(self, session_id: str) -> None:
         """Clear routing without ending the request that issued the reset."""
@@ -1885,6 +1920,7 @@ class RequestRuleRuntime:
             for key, override in self._conversation_overrides.items()
             if key in retain
         }
+        self._limit_inactive_routes()
 
     def reset_continuity(self, continuity_key: str) -> None:
         """Invalidate every conversation generation owned by an ended continuity."""
@@ -2868,10 +2904,12 @@ def rule_has_sensitive_actions(rule: Mapping[str, Any]) -> bool:
         return False
     actions = cast(Mapping[str, Any], rule.get("action", {})).get("actions", [])
     for action in _iter_script_actions(cast(Sequence[Mapping[str, Any]], actions)):
-        service_name = str(action.get("action", action.get("service", "")))
-        domain, _, service = service_name.casefold().partition(".")
-        if domain in SENSITIVE_DOMAINS or (
-            domain == "cover" and any(term in service for term in ("open", "close"))
+        service_name = str(action.get("action", action.get("service", ""))).casefold()
+        domain, _, service = service_name.partition(".")
+        if (
+            domain in SENSITIVE_DOMAINS
+            or service_name in SENSITIVE_SERVICES
+            or (domain == "cover" and service.startswith(("open_", "close_")))
         ):
             return True
     return False
@@ -3538,10 +3576,13 @@ async def async_evaluate_rule(
 
     try:
         match = await rules.async_match(hass, text)
+    except SentenceMatchInputLimitError as err:
+        require_matching_revision()
+        _LOGGER.debug("Skipping Request Rules for unsupported input: %s", err)
+        return None
     except SentenceMatchLimitError as err:
         require_matching_revision()
-        _LOGGER.warning("Skipping Request Rules for bounded matching failure: %s", err)
-        return None
+        raise HomeAssistantError(str(err)) from err
     require_matching_revision()
     if match is None:
         return None

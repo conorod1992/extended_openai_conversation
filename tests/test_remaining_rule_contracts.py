@@ -182,13 +182,12 @@ async def test_matching_stops_before_later_sentence_budget_failure(
             )
         ),
     )
-    result = await rr.async_evaluate_rule(
-        hass, rules, rr.RequestRuleRuntime(), "run", "session"
-    )
-    if successful_first:
-        assert result.consume and result.response == "Done"
-    else:
-        assert result is None
+    if not successful_first:
+        with pytest.raises(HomeAssistantError, match="sentence budget exhausted"):
+            await rr.async_evaluate_rule(hass, rules, rr.RequestRuleRuntime(), "run", "session")
+        return
+    result = await rr.async_evaluate_rule(hass, rules, rr.RequestRuleRuntime(), "run", "session")
+    assert result.consume and result.response == "Done"
 
 
 async def test_fuzzy_cursor_skips_rule_already_matched_strictly():

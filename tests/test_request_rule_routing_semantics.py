@@ -407,3 +407,27 @@ def test_preview_exposes_consumed_vs_original_provider_input() -> None:
     broad_preview = request_rule_match_preview(RuleMatch(broad, "route", False, 100.0))
     assert broad_preview["would_do"]["consumed"] is False
     assert broad_preview["would_do"]["provider_input"] == "original"
+def test_inactive_route_retention_evicts_oldest_and_preserves_active_ownership(monkeypatch):
+    from custom_components.extended_openai_conversation_responses import request_rules as rr
+
+    now = 0.0
+    monkeypatch.setattr(rr, "monotonic", lambda: now)
+    # Keep the cap small enough to exercise active, idle, and completed owners.
+    monkeypatch.setattr(rr, "_MAX_INACTIVE_ROUTING_SESSIONS", 2, raising=False)
+    runtime = rr.RequestRuleRuntime()
+    route = {"chat_model": "gpt-5"}
+    runtime.set("active", route, 1)
+    first = runtime.begin_request("active", 1)
+    second = runtime.begin_request("active", 1)
+    for session in ("old", "new", "current"):
+        now += 1
+        runtime.set(session, route, 1)
+    assert runtime.peek("old") == {}
+    assert runtime.peek("new") == runtime.peek("current") == route
+    runtime.finish_request(first, successful=False)
+    assert runtime.peek("active") == route
+    runtime.finish_request(second, successful=False)
+    assert runtime.peek("active") == {}
+    now += 60
+    assert runtime.get("current", 1) == {}
+    assert runtime._conversation_overrides == {}
