@@ -25,6 +25,7 @@ from tests_real_ha.test_knowledge_provider_wire_e2e import (
 from tests_real_ha.test_management_backend_acceptance import (
     _admin_client,
     _management_call,
+    _management_response,
 )
 from tests_real_ha.test_provider_wire_e2e import _install_wire
 
@@ -119,6 +120,17 @@ async def test_management_mutations_update_loaded_agent_knowledge_immediately(
         enabled=True,
     )
     source_id = created["source"]["source_id"]
+
+    for action, payload, field in (
+        ("get", {"source_id": 12}, "source_id"),
+        ("update", {"source_id": source_id, "confirm_duplicate": "true"}, "confirm_duplicate"),
+        ("delete", {"source_id": "x" * 129, "confirm": True}, "source_id"),
+    ):
+        rejected = await _management_response(
+            client, entry=entry, section="knowledge", action=action, **payload,
+        )
+        assert not rejected["success"], rejected
+        assert field in rejected["error"]["message"]
 
     await _say(hass, agent, "Find the lifecycle reference marker.")
     created_results = _search_results(wire, _CREATE_CALL)

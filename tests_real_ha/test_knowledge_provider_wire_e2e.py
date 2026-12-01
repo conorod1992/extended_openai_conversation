@@ -396,6 +396,28 @@ async def test_knowledge_search_requires_array_source_filter_at_provider_boundar
             )
         assert "private-orion" not in json.dumps(result)
 
+    for tool, arguments, invalid_field, bound in (
+        ("knowledge_search", {"query": "x" * 2049}, "query", "2048"),
+        ("knowledge_list", {"query": " " * 2049}, "query", "2048"),
+        ("knowledge_search", {"query": "token", "source_ids": ["unknown"] * 501},
+         "source_ids", "500"),
+        ("knowledge_search", {"query": "token", "source_ids": ["x" * 129]},
+         "source_ids", "128"),
+        ("knowledge_get", {"source_id": "x" * 129}, "source_id", "128"),
+    ):
+        wire = _install_wire(
+            monkeypatch, agent, [
+                call(_SEARCH_CALL_ID, tool, arguments),
+                text("Corrected request"),
+            ],
+        )
+        assert _speech(await _say(hass, agent, "Check the calibration token")) == "Corrected request"
+        result = decode(wire.requests[1]["body"], _SEARCH_CALL_ID)
+        assert result["code"] == "invalid_arguments"
+        assert invalid_field in result["error"]
+        assert bound in result["error"]
+        assert "private-orion" not in json.dumps(result)
+
 
 @pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
 @pytest.mark.parametrize("recovery", [False, True])

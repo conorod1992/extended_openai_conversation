@@ -220,6 +220,42 @@ async def test_management_knowledge_create_replay_and_duplicate_confirmation(
     assert fresh.total_source_count == 3
 
 
+async def test_management_validates_source_ids_and_update_confirmation(
+    hass, management_agent, management_message, monkeypatch
+):
+    legacy_id = " 012 "
+    storage = StorageDouble({
+        "sources": [_stored_source("12"), {**_stored_source(legacy_id), "title": "Legacy guide"}]
+    })
+    library = await _library(storage)
+    monkeypatch.setattr(
+        "custom_components.extended_openai_conversation_responses.management_ui.async_get_knowledge",
+        AsyncMock(return_value=library),
+    )
+    for action in ("get", "update", "delete"):
+        with pytest.raises(ValueError, match="source_id"):
+            await async_management_command(
+                hass, "admin", True,
+                management_message("knowledge", action, source_id=12, title="Wrong", confirm=True),
+            )
+    for invalid_flag in ("true", 1, None):
+        with pytest.raises(ValueError, match="confirm_duplicate must be a boolean"):
+            await async_management_command(
+                hass, "admin", True,
+                management_message("knowledge", "update", source_id=legacy_id,
+                                   confirm_duplicate=invalid_flag, title="Wrong"),
+            )
+        with pytest.raises(ValueError, match="confirm_duplicate must be a boolean"):
+            await library.async_update(legacy_id, title="Wrong", confirm_duplicate=invalid_flag)
+    storage.async_save.assert_not_awaited()
+    updated = await async_management_command(
+        hass, "admin", True,
+        management_message("knowledge", "update", source_id=legacy_id, title="Exact match"),
+    )
+    assert updated["source"]["source_id"] == legacy_id
+    assert (await library.async_get("12")).title != "Exact match"
+
+
 async def test_knowledge_create_retries_after_disk_write_loses_acknowledgement(hass, monkeypatch):
     from custom_components.extended_openai_conversation_responses.mutation_outcomes import (
         mutation_failure,
@@ -894,6 +930,33 @@ async def test_empty_model_source_filter_is_optional_but_library_empty_is_deny_a
     assert await library.async_search("dishwasher", []) == []
 
 
+async def test_model_input_bounds_cover_full_library_and_persisted_id_width():
+    legacy_id = " é " + "x" * 125
+    source_ids = [legacy_id, *(f"source-{i}" for i in range(499))]
+    library = await _library(
+        FakeStorage({"sources": [{**_stored_source(legacy_id), "title": "Legacy guide"}]})
+    )
+    entity = _entity(True, 1)
+    entity._knowledge = library
+    assert (await entity._async_execute_knowledge_tool(
+        "get", {"source_id": legacy_id},
+    ))["source_id"] == legacy_id
+    await entity._async_execute_knowledge_tool(
+        "search", {"query": "x" * 2048, "source_ids": source_ids},
+    )
+    await entity._async_execute_knowledge_tool("list", {"query": " " * 2048})
+
+    for operation, arguments, error in (
+        ("search", {"query": "x" * 2049}, "2048"),
+        ("list", {"query": " " * 2049}, "2048"),
+        ("search", {"query": "x", "source_ids": [*source_ids, "extra"]}, "500"),
+        ("search", {"query": "x", "source_ids": [legacy_id + "x"]}, "128"),
+        ("get", {"source_id": legacy_id + "x"}, "128"),
+    ):
+        with pytest.raises(ValueError, match=error):
+            await entity._async_execute_knowledge_tool(operation, arguments)
+
+
 @pytest.mark.parametrize("policy_kind", ["unrestricted", "one", "none"])
 @pytest.mark.parametrize(
     "requested_kind", ["empty", "valid", "mixed", "invalid", "blank", "disabled"]
@@ -1212,13 +1275,17 @@ async def test_invalid_source_structure_fails_closed_until_repaired() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("duplicate_title", ["Later duplicate", None])
+@pytest.mark.parametrize("duplicate_availability", [False, None, "false", 1])
 @pytest.mark.parametrize("reverse", [False, True])
 async def test_initialize_quarantines_ambiguous_source_ids(
-    caplog, monkeypatch, duplicate_title, reverse
+    caplog, monkeypatch, duplicate_title, duplicate_availability, reverse
 ) -> None:
     monkeypatch.setattr(knowledge, "MAX_SOURCES_PER_AGENT", 1)
     duplicate = _stored_source("duplicate")
-    shadow = {**_stored_source("duplicate", enabled=False), "title": duplicate_title}
+    shadow = {
+        **_stored_source("duplicate", enabled=duplicate_availability),
+        "title": duplicate_title,
+    }
     healthy = _stored_source("healthy")
     sources = [shadow, healthy, duplicate] if reverse else [duplicate, healthy, shadow]
     evidence = {"sources": sources}
@@ -1230,6 +1297,19 @@ async def test_initialize_quarantines_ambiguous_source_ids(
     assert storage.data == evidence
     storage.async_save.assert_not_awaited()
     assert "Quarantining ambiguous Knowledge Library source IDs" in caplog.text
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_same_availability_duplicate_keeps_first_readable_record(enabled):
+    first = _stored_source("duplicate", enabled=enabled)
+    later = {**first, "title": "Later record"}
+    evidence = {"sources": [{**first, "title": None}, first, later]}
+    library, storage = await _initialized(evidence)
+    assert (await library.async_get("duplicate")).title == first["title"]
+    assert library.source_count == int(enabled)
+    assert library.needs_storage_repair
+    assert storage.data == evidence
+    storage.async_save.assert_not_awaited()
 
 
 @pytest.mark.asyncio

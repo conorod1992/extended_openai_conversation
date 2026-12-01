@@ -49,6 +49,8 @@ _LOGGER = logging.getLogger(__name__)
 STORAGE_VERSION = 2
 
 MAX_SOURCES_PER_AGENT = 500
+MAX_SOURCE_ID_LENGTH = 128
+MAX_KNOWLEDGE_QUERY_CHARACTERS = 2_048
 _MAX_DELETED_CREATION_RECEIPTS = 1_000
 MAX_TITLE_LENGTH = 120
 MAX_DESCRIPTION_LENGTH = 500
@@ -237,17 +239,22 @@ def _load_index(
     # Guest allowlists use the source ID, so a disabled duplicate must not
     # silently expose an enabled version. Same-availability copies retain the
     # existing first-valid recovery policy for the agent-owned library.
-    availability: dict[str, bool] = {}
+    availability: dict[str, bool | None] = {}
     ambiguous: set[str] = set()
     for raw in raw_sources:
-        if (
+        if not (
             isinstance(raw, Mapping)
             and isinstance(source_id := raw.get("source_id"), str)
-            and 0 < len(source_id) <= 128
-            and isinstance(enabled := raw.get("enabled", True), bool)
-            and availability.setdefault(source_id, enabled) != enabled
+            and 0 < len(source_id) <= MAX_SOURCE_ID_LENGTH
+        ):
+            continue
+        raw_enabled = raw.get("enabled", True)
+        enabled = raw_enabled if isinstance(raw_enabled, bool) else None
+        if source_id in availability and (
+            enabled is None or availability[source_id] is not enabled
         ):
             ambiguous.add(source_id)
+        availability.setdefault(source_id, enabled)
     if ambiguous:
         _LOGGER.warning("Quarantining ambiguous Knowledge Library source IDs")
     sources: dict[str, KnowledgeSource] = {}
@@ -671,6 +678,8 @@ class KnowledgeLibrary:
         confirm_duplicate: bool = False,
     ) -> KnowledgeSource:
         """Update and immediately re-index one source."""
+        if not isinstance(confirm_duplicate, bool):
+            raise ValueError("confirm_duplicate must be a boolean")
         async with async_storage_lock(self._storage, self._lock):
             self._require_writable()
             current = self._source(source_id)
@@ -1296,12 +1305,17 @@ def knowledge_tools() -> list[dict[str, Any]]:
                         "query": {
                             "type": "string",
                             "minLength": 1,
+                            "maxLength": MAX_KNOWLEDGE_QUERY_CHARACTERS,
                             "description": "Short search keywords or phrase.",
                         },
                         "offset": {"type": "integer", "minimum": 0, "default": 0},
                         "source_ids": {
                             "type": "array",
-                            "items": {"type": "string"},
+                            "maxItems": MAX_SOURCES_PER_AGENT,
+                            "items": {
+                                "type": "string",
+                                "maxLength": MAX_SOURCE_ID_LENGTH,
+                            },
                             "description": "Exact IDs returned by Knowledge tools.",
                         },
                         "limit": {
@@ -1326,6 +1340,7 @@ def knowledge_tools() -> list[dict[str, Any]]:
                     "properties": {
                         "query": {
                             "type": "string",
+                            "maxLength": MAX_KNOWLEDGE_QUERY_CHARACTERS,
                             "description": "Optional title/description filter.",
                         },
                         "limit": {
@@ -1354,6 +1369,8 @@ def knowledge_tools() -> list[dict[str, Any]]:
                     "properties": {
                         "source_id": {
                             "type": "string",
+                            "minLength": 1,
+                            "maxLength": MAX_SOURCE_ID_LENGTH,
                             "description": "Exact returned source ID.",
                         },
                         "start_character": {
@@ -1454,7 +1471,7 @@ def _source_from_stored(raw: Any) -> KnowledgeSource:
     )
     if (
         not source.source_id
-        or len(source.source_id) > 128
+        or len(source.source_id) > MAX_SOURCE_ID_LENGTH
         or has_surrogate(source.source_id)
     ):
         raise ValueError("invalid source ID")
@@ -1464,6 +1481,17 @@ def _source_from_stored(raw: Any) -> KnowledgeSource:
     ):
         raise ValueError("Knowledge source timestamp is invalid")
     return replace(source, title=title, description=description, content=content)
+
+
+def validate_source_id(value: Any, *, allow_empty: bool = False) -> str:
+    """Validate an exact Knowledge ID, including IDs from legacy stores."""
+    if not isinstance(value, str):
+        raise ValueError("source_id must be a string")
+    if len(value) > MAX_SOURCE_ID_LENGTH:
+        raise ValueError(f"source_id must be at most {MAX_SOURCE_ID_LENGTH} characters")
+    if (not allow_empty and not value) or has_surrogate(value):
+        raise ValueError("source_id must be a valid nonempty string")
+    return value
 
 
 def _validated_enabled(value: Any) -> bool:

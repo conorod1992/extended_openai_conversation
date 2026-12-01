@@ -154,6 +154,7 @@ from .knowledge import (
     async_get_knowledge,
     get_loaded_knowledge,
     knowledge_source_as_dict,
+    validate_source_id,
 )
 from .live_subentry_updates import (
     update_configuration_subentry,
@@ -3502,13 +3503,20 @@ async def async_knowledge_command(request: _ManagementRequest) -> dict[str, Any]
                 "Committed Knowledge setting could not seed its optional cache"
             )
         return result
+    source_id = (
+        validate_source_id(message.get("source_id"))
+        if action in {"get", "update", "delete"}
+        else ""
+    )
+    if (
+        action in {"create", "update"}
+        and "confirm_duplicate" in message
+        and not isinstance(message["confirm_duplicate"], bool)
+    ):
+        raise ValueError("confirm_duplicate must be a boolean")
     library = await async_get_knowledge(hass, entry_id, subentry_id)
     if action == "get":
-        return {
-            "source": knowledge_source_as_dict(
-                await library.async_get(str(message.get("source_id", "")))
-            )
-        }
+        return {"source": knowledge_source_as_dict(await library.async_get(source_id))}
     if action == "create":
         create_options = {
             key: message[key]
@@ -3534,7 +3542,7 @@ async def async_knowledge_command(request: _ManagementRequest) -> dict[str, Any]
     if action == "update":
         try:
             knowledge_source = await library.async_update(
-                str(message.get("source_id", "")),
+                source_id,
                 message.get("title"),
                 message.get("description"),
                 message.get("content"),
@@ -3554,7 +3562,7 @@ async def async_knowledge_command(request: _ManagementRequest) -> dict[str, Any]
     if action == "delete":
         if message.get("confirm") is not True:
             raise HomeAssistantError("Explicit confirmation is required")
-        deleted = int(await library.async_delete(str(message.get("source_id", ""))))
+        deleted = int(await library.async_delete(source_id))
         return _knowledge_mutation_result(request, library, {"deleted": deleted})
 
     return _unknown_management_action(request)

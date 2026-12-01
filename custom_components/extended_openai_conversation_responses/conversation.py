@@ -217,7 +217,14 @@ from .ha_tool_result_compat import (
     tool_result_data,
 )
 from .helpers import get_exposed_entities
-from .knowledge import KnowledgeLibrary, async_get_knowledge, search_result_as_dict
+from .knowledge import (
+    MAX_KNOWLEDGE_QUERY_CHARACTERS,
+    MAX_SOURCES_PER_AGENT,
+    KnowledgeLibrary,
+    async_get_knowledge,
+    search_result_as_dict,
+    validate_source_id,
+)
 from .legacy_agent_alias import register_legacy_agent, unregister_legacy_agent
 from .local_intents import (
     CONF_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI,
@@ -3358,8 +3365,13 @@ class ExtendedOpenAIAgentEntity(
         self, operation: str, arguments: dict[str, Any]
     ) -> dict[str, Any]:
         """Execute a read-only Knowledge Library operation."""
-        if operation == "search":
-            _require_nonblank_query(arguments)
+        query = (
+            _require_nonblank_query(
+                arguments, max_length=MAX_KNOWLEDGE_QUERY_CHARACTERS
+            )
+            if operation == "search"
+            else None
+        )
         policy = self._effective_guest_policy()
         if (
             not policy.knowledge_access
@@ -3367,23 +3379,20 @@ class ExtendedOpenAIAgentEntity(
             or not optional_manager_ready(self._knowledge)
         ):
             raise RuntimeError("Knowledge Library is unavailable")
-        if operation == "search":
-            query = arguments.get("query")
+        if query is not None:
             source_ids = arguments.get("source_ids")
             limit = arguments.get("limit", 5)
-            if (
-                not isinstance(query, str)
-                or (
-                    source_ids is not None
-                    and (
-                        not isinstance(source_ids, list)
-                        or not all(isinstance(item, str) for item in source_ids)
+            if source_ids is not None:
+                if not isinstance(source_ids, list):
+                    raise ValueError("source_ids must be an array")
+                if len(source_ids) > MAX_SOURCES_PER_AGENT:
+                    raise ValueError(
+                        f"source_ids must contain at most {MAX_SOURCES_PER_AGENT} items"
                     )
-                )
-                or not isinstance(limit, int)
-                or isinstance(limit, bool)
-            ):
-                raise ValueError("query, source_ids, or limit has an invalid type")
+                for source_id in source_ids:
+                    validate_source_id(source_id, allow_empty=True)
+            if not isinstance(limit, int) or isinstance(limit, bool):
+                raise ValueError("limit must be an integer")
             # At the model-tool boundary an empty optional selection means no
             # requested filter. Library/policy empty sets still mean deny-all.
             if source_ids == []:
@@ -3456,6 +3465,10 @@ class ExtendedOpenAIAgentEntity(
                 or isinstance(offset, bool)
             ):
                 raise ValueError("query, limit, or offset has an invalid type")
+            if query is not None and len(query) > MAX_KNOWLEDGE_QUERY_CHARACTERS:
+                raise ValueError(
+                    f"query must be at most {MAX_KNOWLEDGE_QUERY_CHARACTERS} characters"
+                )
             page = await self._knowledge.async_catalog(
                 query,
                 limit,
@@ -3466,18 +3479,17 @@ class ExtendedOpenAIAgentEntity(
                 bounded_record_page(page, "sources"), "next_offset"
             )
         if operation == "get":
-            source_id = arguments.get("source_id")
+            source_id = validate_source_id(arguments.get("source_id"))
             start = arguments.get("start_character", 0)
             maximum = arguments.get("max_characters", 6_000)
             if (
-                not isinstance(source_id, str)
-                or not isinstance(start, int)
+                not isinstance(start, int)
                 or isinstance(start, bool)
                 or not isinstance(maximum, int)
                 or isinstance(maximum, bool)
             ):
                 raise ValueError(
-                    "source_id, start_character, or max_characters has an invalid type"
+                    "start_character or max_characters has an invalid type"
                 )
             allowed_sources = policy.knowledge_source_ids
             if allowed_sources is not None and source_id not in allowed_sources:

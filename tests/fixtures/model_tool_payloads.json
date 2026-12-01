@@ -495,6 +495,7 @@
           "query": {
             "type": "string",
             "minLength": 1,
+            "maxLength": 2048,
             "description": "Short search keywords or phrase."
           },
           "offset": {
@@ -504,8 +505,10 @@
           },
           "source_ids": {
             "type": "array",
+            "maxItems": 500,
             "items": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 128
             },
             "description": "Exact IDs returned by Knowledge tools."
           },
@@ -532,6 +535,7 @@
         "properties": {
           "query": {
             "type": "string",
+            "maxLength": 2048,
             "description": "Optional title/description filter."
           },
           "limit": {
@@ -559,6 +563,8 @@
         "properties": {
           "source_id": {
             "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
             "description": "Exact returned source ID."
           },
           "start_character": {
@@ -1440,6 +1446,7 @@
             "query": {
               "type": "string",
               "minLength": 1,
+              "maxLength": 2048,
               "description": "Short search keywords or phrase."
             },
             "offset": {
@@ -1449,8 +1456,10 @@
             },
             "source_ids": {
               "type": "array",
+              "maxItems": 500,
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 128
               },
               "description": "Exact IDs returned by Knowledge tools."
             },
@@ -1478,6 +1487,7 @@
           "properties": {
             "query": {
               "type": "string",
+              "maxLength": 2048,
               "description": "Optional title/description filter."
             },
             "limit": {
@@ -1506,6 +1516,8 @@
           "properties": {
             "source_id": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
               "description": "Exact returned source ID."
             },
             "start_character": {
