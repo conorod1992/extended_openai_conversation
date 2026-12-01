@@ -7,12 +7,29 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from .const import CONF_MAX_TOKENS, CONF_TEMPERATURE, CONF_TOP_P, USAGE_RETENTION_FIELDS
+from .const import (
+    CONF_GUEST_MODE_ENABLED,
+    CONF_GUEST_POLICY_VERSION,
+    CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS,
+    CONF_GUEST_WEB_SEARCH,
+    CONF_MAX_TOKENS,
+    CONF_TEMPERATURE,
+    CONF_TOP_P,
+    USAGE_RETENTION_FIELDS,
+)
 
 # These values are read from subentry.data at each provider request boundary.
 # Expand only after covering any setup-owned effects for the additional fields.
 _LIVE_REQUEST_FIELDS = frozenset({CONF_MAX_TOKENS, CONF_TEMPERATURE, CONF_TOP_P})
-_TYPE_SENSITIVE_FIELDS = _LIVE_REQUEST_FIELDS.union(USAGE_RETENTION_FIELDS)
+_TYPE_SENSITIVE_FIELDS = _LIVE_REQUEST_FIELDS.union(
+    USAGE_RETENTION_FIELDS,
+    {
+        CONF_GUEST_MODE_ENABLED,
+        CONF_GUEST_POLICY_VERSION,
+        CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS,
+        CONF_GUEST_WEB_SEARCH,
+    },
+)
 
 _LIVE_SUBENTRY_UPDATE: ContextVar[bool] = ContextVar(
     "extended_openai_live_subentry_update", default=False

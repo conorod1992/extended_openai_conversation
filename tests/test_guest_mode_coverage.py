@@ -295,11 +295,6 @@ async def test_legacy_editor_preserves_restrictions_on_exposed_entities_without_
         hidden = registry.async_get_or_create("light", "test", "hidden").entity_id
         read_only = registry.async_get_or_create("light", "test", "reader").entity_id
         new = registry.async_get_or_create("light", "test", "new").entity_id
-        monkeypatch.setattr(
-            guest_mode,
-            "async_should_expose",
-            lambda _hass, _domain, entity_id: entity_id != new,
-        )
         assert hass.states.get(hidden) is None and hass.states.get(read_only) is None
         snapshot = guest_mode.guest_policy_editor_snapshot(
             hass,
@@ -307,7 +302,7 @@ async def test_legacy_editor_preserves_restrictions_on_exposed_entities_without_
             (),
             exposed_entities=[],
         )
-        assert snapshot[guest_mode.CONF_GUEST_EXCLUDED_ENTITIES] == [hidden]
+        assert snapshot[guest_mode.CONF_GUEST_EXCLUDED_ENTITIES] == sorted([hidden, new])
         assert snapshot[guest_mode.CONF_GUEST_CONTROL_EXCLUDED_ENTITIES] == [read_only]
     finally:
         await hass.async_stop(force=True)

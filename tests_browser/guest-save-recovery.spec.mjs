@@ -19,6 +19,9 @@ async function holdReply(panel, action, reply) {
     host._toast=(message,warning) => {guestSave.notices.push({message,warning});toast(message,warning);};
     host.hass.callWS=async request => {
       const result=await send(request);
+      if (request.section === "guest_mode" && request.action === "get" && action === "disable" && guestSave.committed) {
+        return {...result,status:{state:"inactive", currently_active:false, active_from:null,active_until:null,indefinite:false}};
+      }
       if(request.section !== "guest_mode" || request.action !== action) return result;
       if(action === "update") result.status={...result.status,active_from:request.active_from || null,active_until:request.active_until || null,indefinite:request.indefinite};
       guestSave.writes.push(structuredClone(request));
@@ -26,10 +29,54 @@ async function holdReply(panel, action, reply) {
       guestSave.committed=true;
       await new Promise(resolve => {guestSave.release=resolve;});
       if(reply === "lost") throw {code:3,message:"Connection lost"};
+      if(reply === "committed") throw {code:"eoai_mutation_committed",message:"Reply could not be built"};
       return reply === "malformed" ? {} : result;
     };
   },{action,reply});
 }
+
+test("committed Guest policy recovery reads saved state and keeps newer edits", async ({page}) => {
+  const {panel,errors}=await openGuest(page,true);
+  await holdReply(panel,"save_policy","committed");
+  await panel.locator("#guest-web-search").check();
+  await panel.locator("#save-page").click();
+  await expect.poll(() => page.evaluate(() => guestSave.committed)).toBe(true);
+  const memory=panel.locator('[data-guest-mode="guest_shared_memory_policy"]');
+  await memory.selectOption("read_only");
+  await page.evaluate(() => guestSave.release());
+  await expect.poll(() => panel.evaluate(host => host._unsavedState.scopes.get("capabilities/guest-mode").baseline.guest_web_search)).toBe(true);
+  await expect(panel.locator("#guest-web-search")).toBeChecked();
+  await expect(memory).toHaveValue("read_only");
+  await expect(panel.locator("#save-page")).toBeEnabled();
+  expect(await page.evaluate(() => guestSave.notices.some(({message}) => message.includes("Guest policy saved")))).toBe(true);
+  expect(await page.evaluate(() => guestSave.writes.length)).toBe(1);
+  await expectHarnessClean(page,errors);
+});
+
+test("unconfirmed Guest deactivation checks saved status without replacing drafts", async ({page}) => {
+  const {panel,errors}=await openGuest(page,true);
+  await panel.locator("#guest-indefinite").check();
+  await panel.locator("#guest-now").click();
+  await expect(panel.locator("[data-guest-live-status]")).toContainText("Active");
+  await panel.locator("#guest-start").fill("2028-04-04T10:00");
+  await panel.locator("#guest-web-search").check();
+  await holdReply(panel,"disable","lost");
+  await panel.evaluate(host => {host._confirm=async () => true;void host._disableGuestMode();});
+  await expect.poll(() => page.evaluate(() => guestSave.committed)).toBe(true);
+  await page.evaluate(() => guestSave.release());
+  await expect(panel.locator("[data-guest-live-status]")).toContainText("Inactive");
+  await expect(panel.locator("#guest-start")).toHaveValue("2028-04-04T10:00");
+  await expect(panel.locator("#guest-web-search")).toBeChecked();
+  expect(await page.evaluate(() => guestSave.notices.map(entry => entry.message))).toEqual([
+    expect.stringContaining("unconfirmed"),
+  ]);
+  expect(await page.evaluate(() => {
+    const calls = browserHarness.calls.filter(call => call.section === "guest_mode");
+    const disable = calls.findIndex(call => call.action === "disable");
+    return calls[disable + 1]?.action;
+  })).toBe("get");
+  await expectHarnessClean(page,errors);
+});
 
 async function replacePanel(panel) {
   await panel.evaluate(host => {

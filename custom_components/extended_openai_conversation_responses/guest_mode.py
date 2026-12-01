@@ -9,21 +9,19 @@ from datetime import datetime
 import logging
 from typing import Any, cast
 
-from homeassistant.components import conversation
-from homeassistant.components.homeassistant.exposed_entities import async_should_expose
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import (
     area_registry as ar,
     device_registry as dr,
     entity_registry as er,
+    label_registry as lr,
     target as target_helpers,
 )
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.util import dt as dt_util
 
 from .agent_config import (
-    CONF_GUEST_WEB_SEARCH,
     DEFAULT_GUEST_WEB_SEARCH,
     GUEST_EXCLUSION_FIELDS,
     has_current_guest_policy,
@@ -59,6 +57,7 @@ from .const import (
     CONF_GUEST_SHARED_MEMORY_POLICY,
     CONF_GUEST_SHARED_MEMORY_READ,
     CONF_GUEST_SHARED_MEMORY_WRITE,
+    CONF_GUEST_WEB_SEARCH,
     DEFAULT_PERSISTED_GUEST_MODE_ENABLED,
     DOMAIN,
     GUEST_POLICY_VERSION,
@@ -836,6 +835,19 @@ def resolve_guest_policy(
     """Resolve one restrictive policy from the current Guest state and config."""
     if manager is None or not manager.is_active():
         return GuestCapabilityPolicy.unrestricted()
+    return resolve_saved_guest_policy(
+        hass, options, configured_tools, exposed_entities=exposed_entities
+    )
+
+
+def resolve_saved_guest_policy(
+    hass: HomeAssistant,
+    options: Mapping[str, Any],
+    configured_tools: Sequence[Mapping[str, Any]] = (),
+    *,
+    exposed_entities: Sequence[Mapping[str, Any]] | None = None,
+) -> GuestCapabilityPolicy:
+    """Resolve the policy as enforced during an active interval."""
     if CONF_GUEST_POLICY_VERSION not in options:
         if exposed_entities is None:
             return _resolve_legacy_policy(hass, options, configured_tools)
@@ -1142,20 +1154,12 @@ def guest_policy_editor_snapshot(
             ),
         }
 
-    exposed = (
-        exposed_entities if exposed_entities is not None else get_exposed_entities(hass)
-    )
-    baseline = {
-        item["entity_id"]
-        for item in exposed
-        if isinstance(item, Mapping) and isinstance(item.get("entity_id"), str)
-    }
-    baseline.update(
-        entity_id
-        for entity_id in getattr(er.async_get(hass), "entities", {})
-        if hass.states.get(entity_id) is None
-        and async_should_expose(hass, conversation.DOMAIN, entity_id)
-    )
+    baseline = _guest_exposure_ids(hass, exposed_entities)
+    baseline.update(getattr(er.async_get(hass), "entities", {}))
+    # An unrecognized stored version is blocked by the runtime. Starting with
+    # no legacy grants keeps its conversion draft conservative as well.
+    if CONF_GUEST_POLICY_VERSION in options:
+        options = {}
     readable = _resolve_legacy_entity_ids(
         hass, options, control=False, entity_ids=baseline
     )
@@ -1200,6 +1204,39 @@ def guest_policy_editor_snapshot(
             else "off"
         ),
     }
+
+
+def unresolved_guest_exclusions(
+    hass: HomeAssistant, options: Mapping[str, Any]
+) -> list[str]:
+    """Return saved IDs absent from their authoritative registry."""
+    if not has_current_guest_policy(options):
+        return []
+    entities = hass.data.get(er.DATA_REGISTRY)
+    areas = hass.data.get(ar.DATA_REGISTRY)
+    labels = hass.data.get(lr.DATA_REGISTRY)
+    unresolved: set[str] = set()
+    for field in GUEST_EXCLUSION_FIELDS:
+        for value in _string_set(options.get(field)):
+            if not valid_guest_exclusion(field, value):
+                continue
+            if field.endswith("_entities"):
+                if (
+                    entities is not None
+                    and entities.async_get(value) is None
+                    and hass.states.get(value) is None
+                ):
+                    unresolved.add(value)
+            elif field.endswith("_areas"):
+                if areas is not None and areas.async_get_area(value) is None:
+                    unresolved.add(value)
+            elif (
+                field.endswith("_labels")
+                and labels is not None
+                and labels.async_get_label(value) is None
+            ):
+                unresolved.add(value)
+    return sorted(unresolved)
 
 
 def _effective_guest_entity_area(

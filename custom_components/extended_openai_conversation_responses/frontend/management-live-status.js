@@ -134,13 +134,14 @@ export function watchTimedFeatureStatus(panel, feature) {
         publishGuestUnavailable();
         return;
       }
-      let policy = previous?.policy;
-      if (guest && (fresh.status?.currently_active || fresh.status?.state?.startsWith("active"))) {
-        const details = await panel._call("guest_mode", "policy").catch(() => null);
+      let policy = null;
+      if (guest && (panel._data?.is_admin || fresh.status?.currently_active || fresh.status?.state?.startsWith("active"))) {
+        const detail = await panel._call("guest_mode", "policy").catch(() => null);
         if (!current() || pending() || panel._result !== previous) return;
-        policy = details?.revision === fresh.revision ? details?.policy : null;
-      } else if (guest) policy = null;
-      const result = guest ? {...previous, ...fresh, policy} : fresh;
+        if (detail?.revision === fresh.revision) policy = detail;
+      }
+      const result = guest ? {...previous, ...fresh, policy:policy?.policy,
+        policy_preview:policy?.policy_preview, unresolved_exclusions:policy?.unresolved_exclusions} : fresh;
       if (!acceptPageRead(panel, result, read, {publish:true})) return;
       if (guest) {
         const agent = panel._selectedAgent?.();

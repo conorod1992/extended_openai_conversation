@@ -94,14 +94,28 @@ for (const operation of ["update", "disable"]) for (const reply of ["malformed",
   panel._result={status:{active_from:null,active_until:null,indefinite:true}};
   const controls={"#guest-start":{value:"2027-06-04T12:00"},"#guest-end":{value:"2027-06-04T13:00",checkValidity:()=>true},"#guest-indefinite":{checked:true}};
   panel.shadowRoot.querySelector=key => controls[key] || null;
-  let writes=0;panel._hass.callWS=async () => {writes++;await gate.promise;if(reply === "lost") throw {code:3,message:"Connection lost"};return {};};
+  panel._refreshGuestModeMutation=async (_agent, result) => {panel._result={...panel._result,...result};};
+  let writes=0, reads=0;
+  panel._hass.callWS=async request => {
+    if (request.action === "get") {
+      reads++;
+      return {status:{state:"inactive", active_from:null, active_until:null, indefinite:false}};
+    }
+    writes++;
+    await gate.promise;
+    if(reply === "lost") throw {code:3,message:"Connection lost"};
+    return {};
+  };
   const pending=operation === "update" ? panel._updateGuestMode() : panel._disableGuestMode();
   await flushUntil(() => writes === 1);
   if(retired) {const user=panel.hass.user; panel.hass={...panel.hass,user:{id:"other-user"}};panel.hass={...panel.hass,user};}
   gate.resolve();await pending;
   assert.equal(panel.toasts.length,retired ? 0 : 1);
   if(operation === "update") assert.equal(panel._guestIntervalDraft.values.start,controls["#guest-start"].value,"retired presentation does not retire the authored interval");
-  assert.equal(writes,1);retire(panel);
+  assert.equal(writes,1);
+  assert.equal(reads, operation === "disable" && !retired ? 1 : 0);
+  if (reads) assert.match(panel.toasts[0], /unconfirmed/);
+  retire(panel);
 });
 
 for(const policy of policies) for(const committed of [false,true]) for(const discard of [false,true]) test(`${policy.view}: connected uncertain save reconciles a fresh read; committed=${committed}, discard=${discard}`, async () => {

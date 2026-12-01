@@ -40,7 +40,7 @@ for (const scenario of scenarios) {
     active_until_local:panel._hass.config.time_zone === "America/New_York" ? "2027-06-04T09:00" : "2027-06-04T13:00",
   } : {});
   panel._result={status};
-  const view = restored && panel._guestPolicyView(status, {}, status.state);
+  const view = restored && panel._guestMode();
   const displayed = view && {
     end:panel._guestIntervalDraft.values.end,
     summary:view.match(/data-guest-live-status>([^<]*)/)[1],

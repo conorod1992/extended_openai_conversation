@@ -670,7 +670,7 @@ async def test_guest_mode_primary_get_skips_heavy_catalogues(monkeypatch) -> Non
 async def test_guest_mode_details_reuses_one_exposed_entity_projection(monkeypatch) -> None:
     hass, _entry, _subentry = _hass_with_agent()
     guest = SimpleNamespace(
-        status=lambda: {"state": "inactive", "currently_active": False}
+        is_active=lambda: False
     )
     policy = SimpleNamespace(as_diagnostics=lambda: {"guest_active": False})
     library = SimpleNamespace(async_list=AsyncMock(return_value=[]))
@@ -683,11 +683,11 @@ async def test_guest_mode_details_reuses_one_exposed_entity_projection(monkeypat
     monkeypatch.setattr(management_ui, 'inspect_function_groups', lambda _groups, _tools: [])
     monkeypatch.setattr(management_ui, "get_exposed_entities", exposed_loader)
 
-    def resolve_policy(_hass, _options, _manager, _tools, *, exposed_entities=None):
+    def resolve_policy(_hass, _options, _tools, *, exposed_entities=None):
         assert exposed_entities is exposed
         return policy
 
-    monkeypatch.setattr(management_ui, "resolve_guest_policy", resolve_policy)
+    monkeypatch.setattr(management_ui, "resolve_saved_guest_policy", resolve_policy)
 
     result = await management_ui.async_management_command(
         hass,

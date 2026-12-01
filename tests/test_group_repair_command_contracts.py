@@ -171,7 +171,7 @@ async def test_group_only_provider_diagnostics_are_degraded(grouped_agent, monke
 async def test_group_only_guest_details_reports_degradation(grouped_agent, monkeypatch):
     hass, entry, subentry, original = grouped_agent
     monkeypatch.setattr(
-        ui, "async_get_guest_mode", AsyncMock(return_value=SimpleNamespace())
+        ui, "async_get_guest_mode", AsyncMock(return_value=SimpleNamespace(is_active=lambda: False))
     )
     monkeypatch.setattr(ui, "get_exposed_entities", lambda _: [])
     monkeypatch.setattr(

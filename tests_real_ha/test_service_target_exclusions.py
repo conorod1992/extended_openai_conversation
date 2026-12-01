@@ -127,7 +127,7 @@ async def test_guest_target_rechecked_after_permission_and_registry_changes(
     await async_setup_ha_permissions(hass)
     await agent._guest_mode.async_update_trusted(indefinite=True)
 
-    async def turn(user, token, conversation_id=None):
+    async def turn(user, token, conversation_id=None, *, borrowed_id=False):
         wire = _install_wire(monkeypatch, agent, [
             _chat_sse_tool_call(
                 f"call-{token}", "execute_services",
@@ -140,6 +140,10 @@ async def test_guest_target_rechecked_after_permission_and_registry_changes(
             hass=hass, text=f"Guest target request {token}", agent_id=agent.entity_id,
             conversation_id=conversation_id, context=Context(user_id=user.id), language="en",
         )
+        if borrowed_id and result.response.error_code is not None:
+            assert result.response.as_dict()["speech"]["plain"]["speech"] == "Unauthorized"
+            assert wire.requests == []
+            return None, []
         assert _speech(result) == f"Completed {token}"
         return result.conversation_id, wire.requests
 
@@ -150,7 +154,11 @@ async def test_guest_target_rechecked_after_permission_and_registry_changes(
     assert hidden in json.dumps(first)
     effects.clear()
 
-    current, denied = await turn(limited, "limited", previous)
+    current, denied = await turn(limited, "limited", previous, borrowed_id=True)
+    if current is None:
+        # A newer Core can reject a borrowed ID before calling the integration.
+        assert effects == []
+        current, denied = await turn(limited, "limited-fresh")
     assert current != previous
     assert effects == []
     assert "private-owner-history" not in json.dumps(denied[0]["body"])

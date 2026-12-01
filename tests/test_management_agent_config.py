@@ -215,6 +215,7 @@ async def test_guest_policy_requires_explicit_central_save(hass, monkeypatch) ->
             "entry_id": "entry-1",
             "subentry_id": "agent-1",
             "config": {
+                **{key: value for key, value in agent_config_defaults().items() if key in GUEST_V2_FIELDS},
                 CONF_GUEST_EXCLUDED_DOMAINS: ["lock"],
                 CONF_GUEST_FUNCTION_POLICY: "off",
             },

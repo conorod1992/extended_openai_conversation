@@ -193,7 +193,7 @@ function retainUncertainPolicyDraft(panel, scope, view) {
       scope.committedSubmission = false;
       return result;
     } catch (error) {
-      const committed = view === QUIET && error?.mutationOutcome === "committed";
+      const committed = error?.mutationOutcome === "committed";
       if (committed || error?.mutationOutcome === "uncertain") {
         scope.uncertainSubmission = submitted;
         scope.committedSubmission = committed;
@@ -202,6 +202,26 @@ function retainUncertainPolicyDraft(panel, scope, view) {
       throw error;
     }
   };
+}
+
+export function guestPolicyMetrics(panel, policy, fallback = "—") {
+  return panel._metric("Guest-visible entities", policy?.readable_entity_count ?? fallback)
+    + panel._metric("Guest-controllable entities", policy?.controllable_entity_count ?? fallback)
+    + panel._metric("Guest functions", policy?.configured_tool_count ?? fallback);
+}
+
+export function paintGuestPolicy(panel, loading = false) {
+  const {policy, policy_preview, unresolved_exclusions} = panel._result || {};
+  const root = panel.shadowRoot;
+  const grid = root?.querySelector(".metric-grid");
+  const label = root?.querySelector("[data-guest-policy-label]");
+  const missing = root?.querySelector("[data-guest-unresolved]");
+  if (grid) grid.innerHTML = guestPolicyMetrics(panel, policy, loading && !policy ? "Refreshing…" : "—");
+  if (label) label.textContent = policy_preview ? "Saved policy preview · applies when Guest Mode is active" : "";
+  if (missing) {
+    missing.hidden = !unresolved_exclusions?.length;
+    missing.textContent = missing.hidden ? "" : `Saved exclusions kept for missing resources (${unresolved_exclusions.join(", ")}).`;
+  }
 }
 
 function refreshSavedGuestPolicy(panel, scope, owner) {
@@ -215,17 +235,8 @@ function refreshSavedGuestPolicy(panel, scope, owner) {
   if (!ownsVisit() || panel._cacheGeneration !== owner.generation || scope.revision !== owner.revision) return;
   panel._eocGuestPolicyRefresh = state;
   if (panel._result?.policy != null) panel._result = {...panel._result, policy:null};
-  const paint = (policy) => {
-    const grid = metrics();
-    if (!grid) return;
-    grid.innerHTML = [
-      panel._metric("Guest-visible entities", policy?.readable_entity_count ?? "Refreshing…"),
-      panel._metric("Guest-controllable entities", policy?.controllable_entity_count ?? "Refreshing…"),
-      panel._metric("Guest functions", policy?.configured_tool_count ?? "Refreshing…"),
-    ].join("");
-  };
   metrics()?.setAttribute("aria-busy", "true");
-  paint(null);
+  paintGuestPolicy(panel, true);
   const reloadDetails = Boolean(panel._result?.loading?.details);
   scope.refreshPromise = panel._call("guest_mode", reloadDetails ? "details" : "policy").then((details) => {
     if (!current()) return;
@@ -238,9 +249,10 @@ function refreshSavedGuestPolicy(panel, scope, owner) {
       panel._render();
       return;
     }
-    panel._result = {...panel._result, policy:details.policy};
+    const {policy, policy_preview, unresolved_exclusions} = details;
+    panel._result = {...panel._result, policy, policy_preview, unresolved_exclusions};
     scope.result = panel._result;
-    paint(details.policy);
+    paintGuestPolicy(panel);
   }).catch((err) => {
     if (!current()) return;
     scope.refreshWarning = `Saved policy metrics could not be refreshed: ${err.message || String(err)}`;
@@ -331,6 +343,7 @@ export function refreshPageSaveBar(panel) {
   const scope = currentPageScope(panel), root = panel.shadowRoot;
   if (!scope || !root?.querySelector) return;
   const dirty = scope.dirty();
+  getRouteFeature(GUEST)?.warnAboutGuestBroadening(panel, scope.baseline);
   const refreshing = hasPendingPageSaveRead(panel);
   const invalid = panel._viewKey?.() === RULES && panel._rulesSettingsDraft?.wording_groups.some((group) => group.validation_error);
   if (!enhancementChanged(panel, "page-save-bar", [scope, dirty, scope.pending, invalid, refreshing])) return;
@@ -418,9 +431,13 @@ export async function savePageChanges(panel) {
     }, scope.acknowledgedResponse);
   } catch (err) {
     const message = err.message || String(err);
-    if (configurationSubmissionIsCurrent(panel, submission)) panel._toast(
-      submission.view === QUIET && err?.mutationOutcome === "committed"
-        ? `Quiet Hours policy saved. ${message}` : `Unable to save changes: ${message}`, true);
+    if (configurationSubmissionIsCurrent(panel, submission)) {
+      const committed = err?.mutationOutcome === "committed";
+      panel._toast(committed ? `${submission.view === QUIET ? "Quiet Hours" : "Guest"} policy saved. ${message}` : `Unable to save changes: ${message}`, true);
+      if (committed && submission.view === GUEST && panel._viewKey?.() === GUEST && panel.isConnected !== false) {
+        void panel._loadSection(true).catch(() => {});
+      }
+    }
     return false;
   } finally { refreshPageSaveBar(panel); }
 }

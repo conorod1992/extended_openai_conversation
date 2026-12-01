@@ -320,7 +320,7 @@ for(const route of ["section","timed"]) for(const boundary of ["current","incomp
   captureGuestInterval(panel);assert.ok(scope.needsRead(),"an unchanged render cannot certify a locally merged old status");
   let reads=0;
   const status={active_from:"2027-06-04T12:00:00Z",active_until:null,indefinite:true};
-  panel._hass.callWS=async request => {if(request.action === "details") return {};reads++;return {config:{guest_web_search:false},revision:"r1",status:boundary === "incomplete" ? {state:"active"} : status};};
+  panel._hass.callWS=async request => {if(request.action !== "get") return {};reads++;return {config:{guest_web_search:false},revision:"r1",status:boundary === "incomplete" ? {state:"active"} : status};};
   if(boundary === "pending") panel._guestOperation=Promise.resolve();
   if(boundary === "discard") {scope.discard();assert.equal(scope.needsRead(),true,"Discard retains the authoritative read obligation");assert.equal(scope.dirty(),false);}
   if(boundary === "owner") panel._eocDraftGeneration=(panel._eocDraftGeneration||0)+1;

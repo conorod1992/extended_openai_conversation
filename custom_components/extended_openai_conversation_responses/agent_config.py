@@ -69,6 +69,7 @@ from .const import (
     CONF_GUEST_SHARED_MEMORY_POLICY,
     CONF_GUEST_SHARED_MEMORY_READ,
     CONF_GUEST_SHARED_MEMORY_WRITE,
+    CONF_GUEST_WEB_SEARCH,
     CONF_KNOWLEDGE_ENABLED,
     CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION,
     CONF_MAX_TOKENS,
@@ -222,7 +223,6 @@ from .yaml_serialization import (
     validate_yaml_structure,
 )
 
-CONF_GUEST_WEB_SEARCH = "guest_web_search"
 DEFAULT_GUEST_WEB_SEARCH = False
 
 
@@ -407,6 +407,19 @@ def has_current_guest_policy(data: Mapping[str, Any]) -> bool:
     """Recognize only the persisted integer v2 marker."""
     version = data.get(CONF_GUEST_POLICY_VERSION)
     return type(version) is int and version == GUEST_POLICY_VERSION
+
+
+def validate_guest_policy_migration(
+    current: Mapping[str, Any], updates: Mapping[str, Any]
+) -> None:
+    """Require a complete and explicitly versioned replacement."""
+    if not has_current_guest_policy(current) and not (
+        has_current_guest_policy(updates) and updates.keys() >= GUEST_V2_FIELDS
+    ):
+        raise AgentConfigError(
+            CONF_GUEST_POLICY_VERSION,
+            "submit the complete version 2 Guest policy to replace existing restrictions",
+        )
 
 
 def valid_guest_exclusion(field: str, value: str) -> bool:
@@ -1653,17 +1666,8 @@ def merge_agent_config(
         raise AgentConfigError(
             "config", "unknown fields: " + ", ".join(sorted(unknown))
         )
-    if (
-        updates.keys() & GUEST_V2_FIELDS
-        and not has_current_guest_policy(current)
-        and not (
-            has_current_guest_policy(updates) and updates.keys() >= GUEST_V2_FIELDS
-        )
-    ):
-        raise AgentConfigError(
-            CONF_GUEST_POLICY_VERSION,
-            "submit the complete version 2 Guest policy to replace existing restrictions",
-        )
+    if CONF_GUEST_POLICY_VERSION in updates:
+        validate_guest_policy_migration(current, updates)
     known = {key: value for key, value in current.items() if key in AGENT_CONFIG_FIELDS}
     known = {**PERSISTED_AGENT_DEFAULT_OVERRIDES, **known}
     if CONF_FUNCTION_TOOLS not in updates and validated_functions is None:

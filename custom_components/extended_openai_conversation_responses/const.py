@@ -328,6 +328,7 @@ DEFAULT_PERSISTED_GUEST_MODE_ENABLED = False
 # used as the migration marker; configurations without it retain legacy
 # allow-list behavior until an administrator explicitly saves the new policy.
 CONF_GUEST_POLICY_VERSION = "guest_policy_version"
+CONF_GUEST_WEB_SEARCH = "guest_web_search"
 GUEST_POLICY_VERSION = 2
 CONF_GUEST_EXCLUDED_ENTITIES = "guest_excluded_entities"
 CONF_GUEST_EXCLUDED_DOMAINS = "guest_excluded_domains"

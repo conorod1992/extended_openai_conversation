@@ -395,11 +395,11 @@ async def test_guest_mode_tool_and_permission_matrix() -> None:
     agent.subentry.data[CONF_GUEST_MODE_ENABLED] = True
     result = await Agent._async_execute_guest_mode_tool(
         agent,
-        {"active_from": "08:00", "active_until": "18:00", "make_indefinite": True},
+        {"active_from": "2027-01-01T08:00:00Z", "active_until": "2027-01-01T18:00:00Z", "make_indefinite": True},
     )
     assert result == {"status": "restricted"}
     restrict.assert_awaited_once_with(
-        active_from="08:00", active_until="18:00", make_indefinite=True, start_now=False
+        active_from="2027-01-01T08:00:00Z", active_until="2027-01-01T18:00:00Z", make_indefinite=True
     )
 
     policy = GuestCapabilityPolicy(

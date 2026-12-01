@@ -318,7 +318,7 @@ for (const operation of ["_deleteSource", "_deleteMemory", "_disableGuestMode", 
       panel._hass.callWS = async request => {
         writes.push(request.subentry_id);
         records[request.subentry_id] = [];
-        return operation === "_disableGuestMode" ? {status:{active:false}}
+        return operation === "_disableGuestMode" ? {status:{state:"inactive"}}
           : operation === "_clearUsageDetails" ? {deleted_requests:1, deleted_runs:1} : {deleted:1};
       };
       panel._refreshGuestModeMutation = async () => {};
@@ -365,7 +365,7 @@ for (const operation of ["_updateGuestMode", "_disableGuestMode", "_saveReassign
       writes++;
       return operation === "_saveReassign" ? {reassigned:1}
         : operation === "_clearUsageDetails" ? {deleted_requests:0, deleted_runs:1}
-        : operation === "_deleteSession" ? {deleted_sessions:1} : {status:{active:true}};
+        : operation === "_deleteSession" ? {deleted_sessions:1} : {status:{state:operation === "_disableGuestMode" ? "inactive" : "active"}};
     };
     panel._contentData = {sessions:{sessions:[{session_id:"session"}]}};
     panel._refreshGuestModeMutation = async () => { throw Error("status render failed"); };
@@ -812,7 +812,7 @@ test("Guest Mode reports a saved timer failure and reloads without replaying the
   control("#guest-end");
   control("#guest-indefinite").checked = true;
   const actions = [];
-  const saved = {active_from:"2026-11-04T12:00:00Z", active_until:null, indefinite:true};
+  const saved = {state:"active_indefinitely", active_from:"2026-11-04T12:00:00Z", active_until:null, indefinite:true};
   panel._hass.callWS = async request => {
     actions.push(request.action);
     if (request.action === "update") {

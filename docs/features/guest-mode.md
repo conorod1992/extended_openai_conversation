@@ -40,19 +40,26 @@ while repairing an incompatible configuration.
 
 ### Existing configurations
 
-Agents saved with the former allow-list policy keep those exact semantics. The
-Guest page first shows **Previous Guest Mode settings found**, with choices to
-review a conservative converted draft or start fresh after a warning. Neither
-choice changes enforcement by itself. Version 2 becomes active only after an
-administrator explicitly saves the draft. This prevents an old empty allow-list
-from becoming broad access. Legacy Knowledge, function, and memory grants are
-translated conservatively; a legacy write-only shared-memory combination becomes Off.
+The former allow-list grants access only to entities that match its selectors.
+Version 2 starts with Assist exposure and allows every entity that no exclusion
+matches. That includes entities exposed to Assist in the future. The converted
+draft considers current Assist exposure and registered entities, including
+registered entities that are currently unexposed. Review the draft before
+saving and use area, label, or domain exclusions for groups of future entities.
+The saved allow-list stays in effect until an administrator saves a complete
+replacement. A legacy write-only shared-memory grant converts to **Off**.
 
 ## Start, schedule, or end Guest Mode
 
 The **Guest Mode** page shows status, scheduling controls, and non-sensitive resolved
-policy counts. Administrators can activate now, replace the interval, shorten or
-extend it, make it indefinite, end it, or cancel a future schedule.
+policy counts. While inactive or scheduled, administrators see a preview of the
+saved restrictions as they would apply now. The preview does not activate Guest
+Mode or include unsaved edits. Warnings identify saved exclusion IDs that Home
+Assistant can no longer find. Unavailable entities that still exist and areas
+or labels without matching entities remain valid exclusions.
+
+Administrators can activate now, replace the interval, shorten or extend it,
+make it indefinite, end it, or cancel a future schedule.
 
 Automations and scripts can use:
 
@@ -87,8 +94,10 @@ checked again against the live policy before execution. Denied calls return the
 generic message `This capability is unavailable in Guest Mode.` without naming
 hidden resources.
 
-Personal memory, owner archive access and retention, temporary memory, skills,
-and hosted Web Search are disabled. Guest turns can resume recent Guest context
+Personal memory, owner archive access and retention, temporary memory, and skills
+are disabled. Hosted Web Search defaults to **Off** for guests. An administrator
+can allow it when the assistant's provider, API mode, model, and Web Search
+settings support it. Guest turns can resume recent Guest context
 under the selected continuity mode and normal timeout, using a structurally
 separate Guest namespace. Guest never resumes owner context, owner never resumes
 Guest context, and Guest turns are not written to the owner archive.
@@ -98,6 +107,13 @@ becomes active after a provider request has already been sent, execution-time
 restrictions tighten immediately, but already-sent context cannot be
 retroactively removed. Deactivation during a request does not add permissions
 until the next user turn.
+
+Scheduled Function Tools are authorized again when due, using the originating
+Home Assistant user's current permissions, the current Function Tool and entity
+settings, and the Guest status at execution time. An action scheduled before
+Guest Mode may be denied while it is active. An action permitted when scheduled
+during Guest Mode can still run after Guest Mode ends if it passes the current
+checks. Starting or ending Guest Mode leaves pending actions scheduled.
 
 If guest access changes while Extended OpenAI is preparing a model call, it can
 stop the call before sending it. If you see **Guest access changed during this

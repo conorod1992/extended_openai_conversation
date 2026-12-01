@@ -33,6 +33,7 @@ for (const bundled of [false, true]) for (const mode of ["review", "fresh"]) {
     await expect.poll(() => page.evaluate(() => guestOwner.entered)).toBe(true);
     await panel.locator("#agent").selectOption("scale-agent-1");
     await expect(panel.locator("#guest-review-converted")).toBeVisible();
+    await expect(panel.locator(".legacy-migration")).toContainText("exposed to Assist in the future");
     await reviewPolicy(panel, mode);
     await panel.locator('[data-guest-mode="guest_function_policy"]').selectOption("custom");
     await page.evaluate(async () => {guestOwner.release(); await guestOwner.read;});

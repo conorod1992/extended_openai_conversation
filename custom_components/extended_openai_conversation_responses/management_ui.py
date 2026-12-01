@@ -54,6 +54,7 @@ from .agent_config import (
     starter_function_tool_yaml,
     validate_agent_title,
     validate_function_tools,
+    validate_guest_policy_migration,
     validate_single_function_tool,
     validate_voice_identity_config,
 )
@@ -77,6 +78,7 @@ from .const import (
     CONF_GUEST_CONTROL_EXCLUDED_DOMAINS,
     CONF_GUEST_EXCLUDED_DOMAINS,
     CONF_GUEST_MODE_ENABLED,
+    CONF_GUEST_POLICY_VERSION,
     CONF_KNOWLEDGE_ENABLED,
     CONF_REASONING_EFFORT,
     CONF_SHARED_MEMORY_MODE,
@@ -128,6 +130,8 @@ from .guest_mode import (
     async_get_guest_mode,
     guest_policy_editor_snapshot,
     resolve_guest_policy,
+    resolve_saved_guest_policy,
+    unresolved_guest_exclusions,
 )
 from .ha_llm_tools import (
     ToolSnapshot,
@@ -1167,10 +1171,16 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
             ),
             "legacy_policy": legacy_policy,
             "migration_notice": (
-                "This agent still uses the legacy Guest allow-list. Review the "
-                "conservative exclusion draft below; the legacy policy remains "
-                "enforced until you save."
-                if legacy_policy
+                (
+                    "The saved policy version is unsupported. Guest access is "
+                    "blocked during active intervals until a replacement is saved."
+                    if CONF_GUEST_POLICY_VERSION in subentry.data
+                    else "The old allow-list grants access only to matching entities. "
+                    "The new policy allows Assist-exposed entities unless excluded, "
+                    "including entities exposed in the future. Review the converted "
+                    "draft before saving."
+                )
+                if is_admin and legacy_policy
                 else None
             ),
         }
@@ -1189,10 +1199,9 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
 
         phase = perf_counter()
         policy = (
-            resolve_guest_policy(
+            resolve_saved_guest_policy(
                 hass,
                 subentry.data,
-                guest_manager,
                 configured_tools,
                 exposed_entities=exposed_entities,
             )
@@ -1206,6 +1215,13 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
         details_result: dict[str, Any] = {
             "policy": policy.as_diagnostics(),
         }
+        if is_admin:
+            active = guest_manager.is_active()
+            details_result["policy"]["active"] = active
+            details_result.update(
+                policy_preview=not active,
+                unresolved_exclusions=unresolved_guest_exclusions(hass, subentry.data),
+            )
         timings = {
             "configured_tools_ms": configured_tools_ms,
             "exposed_entities_ms": exposed_entities_ms,
@@ -1296,7 +1312,8 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
                                 CONF_GUEST_EXCLUDED_DOMAINS,
                                 CONF_GUEST_CONTROL_EXCLUDED_DOMAINS,
                             )
-                            for domain in (subentry.data.get(key) or ())
+                            if isinstance(values := subentry.data.get(key), list)
+                            for domain in values
                             if isinstance(domain, str)
                         }
                     ),
@@ -1325,6 +1342,11 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
         guest_fields = GUEST_V2_FIELDS | {CONF_GUEST_MODE_ENABLED}
         if set(updates) - guest_fields:
             raise HomeAssistantError("Guest policy contains unknown fields")
+        if (
+            updates.keys() & GUEST_V2_FIELDS
+            and CONF_GUEST_POLICY_VERSION not in updates
+        ):
+            validate_guest_policy_migration(subentry.data, updates)
         normalized, snapshot = merge_unchanged_function_configuration(
             subentry, updates, provider=entry_api_provider(entry)
         )
@@ -1339,12 +1361,17 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
         )
         policy_config = guest_policy_editor_snapshot(hass, normalized, configured_tools)
         update_live_subentry(hass, entry, subentry, data=normalized)
-        revision = saved_agent_config_revision(subentry, normalized, subentry.title)
-        try:
-            seed_persisted_config_projection(entry, subentry, snapshot, revision)
-        except Exception:
-            _LOGGER.debug("Committed Guest policy could not seed its optional cache")
-        return {"revision": revision, "config": policy_config}
+        with after_confirmed_mutation(
+            "Guest policy was saved. Reload the latest policy before editing again."
+        ):
+            revision = saved_agent_config_revision(subentry, normalized, subentry.title)
+            try:
+                seed_persisted_config_projection(entry, subentry, snapshot, revision)
+            except Exception:
+                _LOGGER.debug(
+                    "Committed Guest policy could not seed its optional cache"
+                )
+            return {"revision": revision, "config": policy_config}
     if action == "update":
         return {
             "status": await guest_manager.async_update_trusted(
@@ -3743,6 +3770,8 @@ def _acknowledged_management_write(
             return result.get("status") in ("created", "updated")
         case "guest_mode", "update" | "disable":
             return isinstance(result.get("status"), dict)
+        case "guest_mode", "save_policy":
+            return isinstance(result.get("revision"), str)
         case _:
             return False
 

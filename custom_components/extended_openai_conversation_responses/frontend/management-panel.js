@@ -2181,10 +2181,6 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     return getRouteFeature("capabilities/guest-mode")?.guestMode(this) || this._loading();
   }
 
-  _guestPolicyView(status, policy, state) {
-    return getRouteFeature("capabilities/guest-mode")?.guestPolicyView(this, status, policy, state) || this._loading();
-  }
-
   _setupGuestSelectors() {
     const result = this._result || {};
     const select = (items, value, label, customValue = false) => ({select: {multiple: true, custom_value: customValue, options: items.map((item) => ({value: value(item), label: label(item)}))}});
@@ -2274,11 +2270,16 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
   async _recoverSavedGuestSchedule(agentId, submission, intervalSubmission = null) {
     try {
       const result = await this._call("guest_mode", "get");
-      if (!result?.status || !configurationSubmissionIsCurrent(this, submission)) return;
+      if (!configurationSubmissionIsCurrent(this, submission)) return;
+      if (typeof result?.status?.state !== "string") throw new Error();
       if (intervalSubmission) getRouteFeature("capabilities/guest-mode")?.acknowledgeGuestInterval(this, intervalSubmission, result.status);
       void this._refreshGuestModeMutation(agentId, result).catch(() => {});
     } catch {
-      // The existing saved notice remains accurate if a read is unavailable.
+      if (!configurationSubmissionIsCurrent(this, submission)) return;
+      this._patchGuestModeStatus(agentId, {state:"unavailable", currently_active:null});
+      if (this._viewKey() === "capabilities/guest-mode") {
+        getRouteFeature("capabilities/guest-mode")?.refreshTimedStatus(this);
+      }
     }
   }
 
@@ -2325,25 +2326,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
   }
 
   _disableGuestMode() {
-    return this._runGuestOperation(async release => {
-      const agentId = this._agentId;
-      const owner = this._retainedMutationOwner();
-      const submission = captureConfigurationOwner(this);
-      if (!await this._confirm("End Guest Mode?", "This immediately ends an active interval or cancels a future schedule.", "End Guest Mode")) return;
-      if (!configurationSubmissionIsCurrent(this, submission) || !this._ownsRetainedMutation(owner)) return;
-      try {
-        const result = await this._call("guest_mode", "disable");
-        requireMutationAcknowledgement(result?.status && typeof result.status === "object", "the Guest Mode change");
-        release();
-        await this._presentGuestModeAcknowledgement(agentId, submission, "Guest Mode ended", result);
-      } catch (err) {
-        if (!configurationSubmissionIsCurrent(this, submission)) return;
-        if (err?.mutationOutcome === "committed") {
-          this._toast(err.message, true);
-          await this._recoverSavedGuestSchedule(agentId, submission);
-        } else this._toast(`Unable to end Guest Mode: ${err.message || String(err)}`, true);
-      }
-    });
+    return getRouteFeature("capabilities/guest-mode")?.disableGuestMode(this);
   }
 
   _diagnostics(agent) {

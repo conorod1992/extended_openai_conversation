@@ -1954,9 +1954,11 @@ async def test_guest_domains_include_unexposed_registry_entries_and_saved_domain
     hass = _residual_hass(entry)
     monkeypatch.setattr(management_ui, "entry_and_agent", lambda *_: (entry, subentry))
     monkeypatch.setattr(management_ui, "get_exposed_entities", lambda *_: [])
-    monkeypatch.setattr(management_ui, "resolve_guest_policy", lambda *_a, **_kw:
+    monkeypatch.setattr(management_ui, "resolve_saved_guest_policy", lambda *_a, **_kw:
         SimpleNamespace(as_diagnostics=lambda: {"guest_active": False}))
-    monkeypatch.setattr(management_ui, "async_get_guest_mode", AsyncMock())
+    monkeypatch.setattr(management_ui, "async_get_guest_mode", AsyncMock(
+        return_value=SimpleNamespace(is_active=lambda: False),
+    ))
     hass.data[entity_registry.DATA_REGISTRY] = SimpleNamespace(
         entities={"camera.porch": SimpleNamespace(domain="camera")}
     )
