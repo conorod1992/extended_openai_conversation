@@ -41,6 +41,7 @@ from .retrieval_text import (
 )
 from .runtime_hardening import MAX_MODEL_TOOL_RESULT_CHARACTERS
 from .storage_namespaces import KNOWLEDGE_PREFIX as STORAGE_KEY_PREFIX
+from .storage_repairs import set_storage_repair
 from .strict_json import has_surrogate
 from .strict_store import PropagatingWriteStore, async_storage_lock
 
@@ -278,33 +279,6 @@ def _load_index(
     return sources, _build_index(tuple(sources.values()))
 
 
-def _canonical_stored_sources(
-    raw_sources: list[Any], sources: dict[str, KnowledgeSource]
-) -> list[Any]:
-    """Normalize accepted records without repairing discarded siblings by identity."""
-    normalized: list[Any] = []
-    seen: set[str] = set()
-    for raw in raw_sources:
-        try:
-            source = _source_from_stored(raw)
-        except KeyError, TypeError, ValueError:
-            normalized.append(raw)
-            continue
-        if source.source_id not in sources or source.source_id in seen:
-            normalized.append(raw)
-            continue
-        seen.add(source.source_id)
-        normalized.append(
-            {
-                **raw,
-                "title": source.title,
-                "description": source.description,
-                "content": source.content,
-            }
-        )
-    return normalized
-
-
 class KnowledgeStorage(Protocol):
     """Persistence boundary for future alternative knowledge backends."""
 
@@ -319,6 +293,13 @@ class KnowledgeStore(PropagatingWriteStore):
     """Versioned Home Assistant Store backend."""
 
     _null_payload_label = "Knowledge"
+    _migration_payload: dict[str, Any] | None = None
+
+    async def _async_load_data(self) -> Any:
+        try:
+            return await super()._async_load_data()
+        finally:
+            self._migration_payload = None
 
     async def _async_migrate_func(
         self, old_major_version: int, old_minor_version: int, old_data: Any
@@ -327,14 +308,27 @@ class KnowledgeStore(PropagatingWriteStore):
         if old_data is None:
             self._raise_null_payload_repair()
         if old_major_version in {0, 1}:
-            return _migrated_storage_payload(old_data)
-        raise NotImplementedError
+            old_data = _migrated_storage_payload(old_data)
+        elif old_major_version != STORAGE_VERSION:
+            raise NotImplementedError
+        if not isinstance(old_data, dict):
+            raise StorageRepairRequired("Knowledge Library")
+        # HA saves the object returned from its migration hook. Knowledge can
+        # read the validated legacy generation until a real mutation commits.
+        self._migration_payload = old_data
+        return old_data
+
+    async def _async_save_owned(self, data: dict[str, Any]) -> None:
+        if data is self._migration_payload:
+            return
+        await super()._async_save_owned(data)
 
 
 class HomeAssistantKnowledgeStorage:
     """Private, atomic, per-agent Home Assistant storage adapter."""
 
     def __init__(self, hass: HomeAssistant, entry_id: str, subentry_id: str) -> None:
+        self._repair_owner = (hass, entry_id, subentry_id)
         key = f"{STORAGE_KEY_PREFIX}.{entry_id}.{subentry_id}"
         self._store = KnowledgeStore(
             hass,
@@ -350,6 +344,11 @@ class HomeAssistantKnowledgeStorage:
 
     async def async_save(self, data: dict[str, Any]) -> None:
         await self._store.async_save(data)
+
+    def report_repair(self, required: bool) -> None:
+        """Publish confirmed corruption or recovery for this assistant."""
+        if required or not self._store._load_empty:
+            set_storage_repair(*self._repair_owner, "knowledge", required)
 
 
 class KnowledgeLibrary:
@@ -373,7 +372,7 @@ class KnowledgeLibrary:
         """Return whether sources and indexes are authoritative."""
         return self._initialized
 
-    async def async_initialize(self, *, persist_normalization: bool = True) -> None:
+    async def async_initialize(self) -> None:
         """Load and index the library exactly once."""
         async with async_storage_lock(self._storage, self._lock):
             if self._initialized:
@@ -418,36 +417,16 @@ class KnowledgeLibrary:
                 self._publish_index(index)
                 self._remember_committed_state()
                 self._initialized = True
-                normalized = await asyncio.to_thread(
-                    _canonical_stored_sources, raw_sources, sources
-                )
-                if (
-                    persist_normalization
-                    and not self._repair_required
-                    and normalized != raw_sources
-                ):
-                    # Canonicalize accepted fields without erasing malformed siblings
-                    # or modifying independent restore-journal evidence.
-                    await _async_settle_transactional_save(
-                        self._storage.async_save(
-                            {
-                                **(data if isinstance(data, Mapping) else {}),
-                                "sources": normalized,
-                            }
-                        ),
-                        self._invalidate_after_unreadable_store,
-                        self._remember_committed_state,
-                        self._async_reconcile_failed_save,
-                        self._invalidate_after_unreadable_store,
-                    )
-            except BaseException:
-                self._sources.clear()
-                self._chunks.clear()
-                self._source_features.clear()
-                self._token_index = defaultdict(set)
-                self._initialized = False
-                self._committed_state = None
+            except BaseException as err:
+                self._invalidate_after_unreadable_store()
+                if isinstance(err, StorageRepairRequired):
+                    self._report_repair(True)
                 raise
+            self._report_repair(self._repair_required)
+
+    def _report_repair(self, required: bool) -> None:
+        if isinstance(self._storage, HomeAssistantKnowledgeStorage):
+            self._storage.report_repair(required)
 
     @property
     def source_count(self) -> int:
@@ -1081,7 +1060,11 @@ class KnowledgeLibrary:
             # Cancellation during construction cannot mutate published state.
             self._sources = {source.source_id: source for source in snapshot}
             self._publish_index(index)
-            await self._async_save_locked(replacing=True)
+            try:
+                await self._async_save_locked(replacing=True)
+            finally:
+                if self.initialized:
+                    self._report_repair(self._repair_required)
 
     def _source(self, source_id: str) -> KnowledgeSource:
         source = self._sources.get(source_id)
@@ -1168,7 +1151,7 @@ class KnowledgeLibrary:
     async def _async_reconcile_failed_save(self) -> None:
         """Reload validated sources and reconstruct every search index."""
         disk_state = KnowledgeLibrary(self._storage)
-        await disk_state.async_initialize(persist_normalization=False)
+        await disk_state.async_initialize()
         self._repair_required = disk_state._repair_required
         self._sources = disk_state._sources
         self._deleted_creation_receipts = disk_state._deleted_creation_receipts
@@ -1241,11 +1224,6 @@ async def async_get_knowledge(
         )
     library = managers[key]
     await library.async_initialize()
-    from .storage_repairs import set_storage_repair
-
-    set_storage_repair(
-        hass, entry_id, subentry_id, "knowledge", library.needs_storage_repair
-    )
     return library
 
 
@@ -1403,12 +1381,7 @@ def _migrated_storage_payload(old_data: Any) -> dict[str, Any]:
     """Normalize legacy stores and make previous sources explicitly enabled."""
     if not isinstance(old_data, (list, Mapping)):
         raise StorageRepairRequired("Knowledge Library")
-    try:
-        raw_sources = (
-            old_data if isinstance(old_data, list) else _stored_sources(old_data)
-        )
-    except ValueError as err:
-        raise StorageRepairRequired("Knowledge Library") from err
+    raw_sources = old_data if isinstance(old_data, list) else _stored_sources(old_data)
     migrated: list[Any] = []
     for raw in raw_sources:
         if isinstance(raw, Mapping):
@@ -1423,12 +1396,8 @@ def _migrated_storage_payload(old_data: Any) -> dict[str, Any]:
 def _stored_sources(data: Any) -> list[Any]:
     if data is None or (isinstance(data, Mapping) and not data):
         return []
-    if not isinstance(data, Mapping):
-        raise ValueError("Knowledge Library store has invalid structure")
-    if "sources" not in data:
+    if not isinstance(data, Mapping) or not isinstance(data.get("sources"), list):
         raise StorageRepairRequired("Knowledge Library")
-    if not isinstance(data["sources"], list):
-        raise ValueError("Knowledge Library sources have invalid structure")
     return data["sources"]
 
 

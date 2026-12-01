@@ -33,6 +33,9 @@ from custom_components.extended_openai_conversation_responses.knowledge import (
 from custom_components.extended_openai_conversation_responses.management_ui import (
     async_management_command,
 )
+from custom_components.extended_openai_conversation_responses.persistence_hardening import (
+    StorageRepairRequired,
+)
 from homeassistant.exceptions import HomeAssistantError
 
 
@@ -1263,7 +1266,7 @@ async def test_home_assistant_storage_adapter_builds_private_atomic_store_and_de
 async def test_invalid_source_structure_fails_closed_until_repaired() -> None:
     storage = StorageDouble({"sources": "not-a-list"})
     library = KnowledgeLibrary(storage)
-    with pytest.raises(ValueError, match="sources have invalid structure"):
+    with pytest.raises(StorageRepairRequired):
         await library.async_initialize()
     assert storage.data == {"sources": "not-a-list"}
     storage.data = {"sources": []}

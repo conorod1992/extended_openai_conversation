@@ -45,6 +45,7 @@ from .agent_configuration import (
     AgentRegistrationRetired,
     _archive_runtime_required,
     agent_registration_scope,
+    async_ensure_knowledge_manager,
     async_ensure_optional_manager,
     async_load_optional,
     async_reconcile_runtime_configuration,
@@ -650,23 +651,8 @@ class ExtendedOpenAIAgentEntity(
             )
 
         async def initialize_knowledge() -> None:
-            if not knowledge_configured:
-                return
-            try:
-                self._knowledge = await async_load_optional(
-                    self,
-                    "_knowledge",
-                    lambda: async_get_knowledge(
-                        self.hass, self.entry.entry_id, self.subentry.subentry_id
-                    ),
-                )
-            except Exception as err:
-                self._set_subsystem_status("knowledge", knowledge_configured, err)
-                _LOGGER.exception("Unable to initialize Knowledge Library")
-            else:
-                self._set_subsystem_status(
-                    "knowledge", knowledge_configured, healthy=True
-                )
+            if knowledge_configured:
+                await async_ensure_knowledge_manager(self, async_get_knowledge)
 
         async def initialize_persistent_memory() -> None:
             if not memory_configured:

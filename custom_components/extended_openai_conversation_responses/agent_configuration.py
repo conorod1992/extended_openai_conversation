@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import logging
+from time import monotonic
 from typing import Any, TypeGuard
 
 from homeassistant.const import CONF_API_KEY
@@ -50,6 +51,7 @@ _RUNTIME_CONFIG_CLIENT = "_extended_openai_runtime_config_client"
 _RUNTIME_CONFIG_RETRY = "_extended_openai_runtime_config_retry"
 _RUNTIME_CONFIG_LOCK = "_extended_openai_runtime_config_lock"
 _OPTIONAL_LOAD_TIMEOUT = 2.0
+_KNOWLEDGE_FAILURE_RETRY_SECONDS = 5.0
 
 
 @dataclass(slots=True)
@@ -60,6 +62,7 @@ class AgentRegistration:
     failed: bool = False
     retired: bool = False
     optional_loads: dict[str, asyncio.Task[Any]] = field(default_factory=dict)
+    knowledge_retry_after: float = 0.0
 
     def retire(self) -> None:
         self.retired = True
@@ -299,8 +302,6 @@ async def async_ensure_optional_manager(
     retain its retry-on-next-request behavior. Cancellation is intentionally not
     swallowed.
     """
-    from time import monotonic
-
     diagnostics = getattr(entity, "_eoai_optional_failure_logs", None)
     if getattr(entity, attribute, None) is None or _manager_needs_recovery(
         entity, attribute
@@ -342,6 +343,42 @@ async def async_ensure_optional_manager(
             )
     _set_subsystem_status(entity, subsystem, True, healthy=True)
     return True
+
+
+async def async_ensure_knowledge_manager(entity: Any, loader: Any) -> bool:
+    """Keep repeated failed disk reads off the Assist request path."""
+    registration = require_current_registration(entity)
+    if (
+        registration is not None
+        and registration.knowledge_retry_after > monotonic()
+        and "_knowledge" not in registration.optional_loads
+    ):
+        from .knowledge import get_loaded_knowledge
+
+        # Management and recovery can open the same library during cooldown.
+        library = get_loaded_knowledge(
+            entity.hass, entity.entry.entry_id, entity.subentry.subentry_id
+        )
+        if not optional_manager_ready(library):
+            return False
+        entity._knowledge = library
+
+    ready = await async_ensure_optional_manager(
+        entity,
+        attribute="_knowledge",
+        subsystem="knowledge",
+        loader=loader,
+        failure_message="Unable to initialize Knowledge Library",
+    )
+    registration = require_current_registration(entity)
+    if registration is not None:
+        if ready:
+            registration.knowledge_retry_after = 0.0
+        elif "_knowledge" not in registration.optional_loads:
+            registration.knowledge_retry_after = (
+                monotonic() + _KNOWLEDGE_FAILURE_RETRY_SECONDS
+            )
+    return ready
 
 
 def _archive_runtime_required(options: Any) -> bool:
@@ -557,30 +594,12 @@ async def async_reconcile_runtime_configuration(
         knowledge_enabled = bool(
             options.get(CONF_KNOWLEDGE_ENABLED, DEFAULT_KNOWLEDGE_ENABLED)
         )
-        if knowledge_enabled and (
-            getattr(entity, "_knowledge", None) is None
-            or _manager_needs_recovery(entity, "_knowledge")
-        ):
-            try:
-                entity._knowledge = await async_load_optional(
-                    entity,
-                    "_knowledge",
-                    lambda: async_get_knowledge(entity.hass, entry_id, subentry_id),
-                )
-            except Exception as err:
-                retry = True
-                _set_subsystem_status(entity, "knowledge", True, err)
-                _LOGGER.exception(
-                    "Unable to initialize Knowledge Library after live "
-                    "configuration change"
-                )
-        if (
-            knowledge_enabled
-            and getattr(entity, "_knowledge", None) is not None
-            and not _manager_needs_recovery(entity, "_knowledge")
-        ):
-            _set_subsystem_status(entity, "knowledge", True, healthy=True)
-        elif not knowledge_enabled:
+        if knowledge_enabled:
+            initialized = await async_ensure_knowledge_manager(
+                entity, async_get_knowledge
+            )
+            retry = retry or not initialized
+        else:
             _set_subsystem_status(entity, "knowledge", False)
 
         if sync_memory_embedding_provider(entity) is False:

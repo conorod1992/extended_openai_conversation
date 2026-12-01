@@ -1554,6 +1554,8 @@
     "tests_real_ha/test_config_flow_lifecycle_contracts.py::test_user_flow_persists_exact_provider_data_and_default_subentries",
     "tests_real_ha/test_config_flow_lifecycle_contracts.py::test_user_flow_validation_error_does_not_create_entry",
     "tests_real_ha/test_corrupt_subsystem_store_startup_isolation.py::test_corrupt_knowledge_store_on_fresh_setup_does_not_poison_siblings",
+    "tests_real_ha/test_corrupt_subsystem_store_startup_isolation.py::test_knowledge_normalizes_in_memory_until_an_explicit_write",
+    "tests_real_ha/test_corrupt_subsystem_store_startup_isolation.py::test_knowledge_repair_issue_follows_durable_replacement_under_cancellation",
     "tests_real_ha/test_degraded_diagnostics.py::test_diagnostics_remain_safe_and_useful_when_optional_subsystem_failed",
     "tests_real_ha/test_delayed_tool_due_reauthorization.py::test_delayed_native_tool_reauthorizes_live_user_when_due",
     "tests_real_ha/test_delayed_tool_process_restart.py::test_delayed_tool_survives_process_restart_and_never_replays_execution_boundary",

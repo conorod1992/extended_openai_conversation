@@ -14,12 +14,14 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONF_CHAT_MODEL,
     CONF_KNOWLEDGE_ENABLED,
     CONF_TEMPORARY_MEMORY,
+    DOMAIN,
     SUBSYSTEM_STATUS_KEY,
     TEMPORARY_MEMORY_BALANCED,
 )
 from custom_components.extended_openai_conversation_responses.usage import RequestUsage
 from homeassistant.components import conversation
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
@@ -188,6 +190,8 @@ async def test_invalid_store_structure_stays_durable_until_repaired(
     status = hass.data[SUBSYSTEM_STATUS_KEY][(entry.entry_id, subentry_id)]
     assert status["knowledge"]["status"] != "healthy"
     assert status["temporary_memory"]["status"] == "healthy"
+    issue_id = f"storage_repair_knowledge_{entry.entry_id}_{subentry_id}"
+    assert issue_registry.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
@@ -198,6 +202,7 @@ async def test_invalid_store_structure_stays_durable_until_repaired(
     assert restored is not None
     assert restored._knowledge is not None
     assert restored._knowledge.source_count == 1
+    assert issue_registry.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
     record(
         stress_trace,
         "summary",
@@ -234,6 +239,7 @@ async def test_knowledge_read_failure_preserves_store_and_sibling_state(
     )
     path = Path(agent._knowledge._storage._store.path)
     original_bytes = await hass.async_add_executor_job(path.read_bytes)
+    issue_id = f"storage_repair_knowledge_{entry.entry_id}_{agent.subentry.subentry_id}"
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     _purge_cached_managers(hass.data)
@@ -253,10 +259,26 @@ async def test_knowledge_read_failure_preserves_store_and_sibling_state(
         assert degraded is not None
         assert degraded._knowledge is None
         assert degraded._temporary_memory is not None
+        assert issue_registry.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
         assert await hass.async_add_executor_job(path.read_bytes) == original_bytes
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
         _purge_cached_managers(hass.data)
+
+    future = json.dumps({**json.loads(original_bytes), "version": 999})
+    await hass.async_add_executor_job(path.write_text, future, "utf-8")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    degraded = conversation.async_get_agent(hass, entry.entry_id)
+    assert degraded is not None and degraded._knowledge is None
+    assert degraded._temporary_memory is not None
+    status = hass.data[SUBSYSTEM_STATUS_KEY][(entry.entry_id, degraded.subentry.subentry_id)]
+    assert status["knowledge"]["error_type"] == "UnsupportedStorageVersionError"
+    assert issue_registry.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+    assert await hass.async_add_executor_job(path.read_text, "utf-8") == future
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    _purge_cached_managers(hass.data)
+    await hass.async_add_executor_job(path.write_bytes, original_bytes)
 
     assert await hass.config_entries.async_setup(entry.entry_id)
     restored = conversation.async_get_agent(hass, entry.entry_id)
