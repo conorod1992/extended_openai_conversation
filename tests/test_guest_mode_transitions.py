@@ -461,3 +461,32 @@ async def test_guest_renewal_preserves_continuity_until_a_genuine_schedule_gap(e
     assert (
         continuity.guest_namespace(("policy", manager.continuity_activation)) != first
     )
+
+
+@pytest.mark.parametrize("observer", ["status", "timer"])
+@pytest.mark.parametrize("via", ["past-end", "before-start"])
+async def test_wall_clock_reactivation_never_reuses_previous_guest_identity(
+    env, observer, via
+):
+    manager = env.manager
+    await manager.async_initialize()
+    await manager.async_replace_backup(env.schedule(-10, 10))
+    remove = manager.async_add_listener(lambda: None) if observer == "timer" else None
+    initial = env.clock[0]
+    original = manager.continuity_activation
+    assert original is not None
+
+    env.clock[0] = initial + timedelta(minutes=10 if via == "past-end" else -11)
+    if observer == "timer":
+        manager.hass.loop.call_later.call_args.args[1]()
+    else:
+        assert not manager.is_active()
+
+    env.clock[0] = initial
+    if observer == "timer":
+        manager.hass.loop.call_later.call_args.args[1]()
+    fresh = manager.continuity_activation
+    assert fresh is not None and fresh is not original
+    assert manager.continuity_activation is fresh
+    if remove:
+        remove()

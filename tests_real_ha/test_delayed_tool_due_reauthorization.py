@@ -28,8 +28,14 @@ from custom_components.extended_openai_conversation_responses.delayed_tools impo
     scheduled_action_local_time,
 )
 from custom_components.extended_openai_conversation_responses.ha_schema import schema_for_ha
+from custom_components.extended_openai_conversation_responses.ha_permissions import (
+    bind_active_ha_context,
+)
 from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
     tool_result_data,
+)
+from custom_components.extended_openai_conversation_responses.live_subentry_updates import (
+    update_live_subentry,
 )
 from homeassistant.auth.models import Group
 from homeassistant.auth.permissions.const import (
@@ -44,6 +50,7 @@ from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import llm
 from homeassistant.util import dt as dt_util
 from tests_real_ha.test_provider_wire_e2e import _agent
+from tests_stress.native_light_fixture import install_lights
 
 _ENTITY_ID = "light.delayed_due_reauthorization"
 _USER_ID = "delayed-due-reauthorization-user"
@@ -118,15 +125,20 @@ async def _schedule_delayed_call(
         device_id=_DEVICE_ID,
     )
 
-    result = await agent._execute_function_tool(
-        function_tool,
-        tool_input,
-        llm_context,
-        [],
-    )
+    with bind_active_ha_context(llm_context.context):
+        if agent._guest_mode.is_active():
+            live = agent._effective_guest_policy()
+            assert live.allows_configured_tool(_TOOL_NAME), live
+            assert live.allows_entity_control(_ENTITY_ID), live
+        result = await agent._execute_function_tool(
+            function_tool,
+            tool_input,
+            llm_context,
+            [],
+        )
 
     created = set(manager._records) - before
-    assert len(created) == 1
+    assert len(created) == 1, tool_result_data(result)
     delayed_call_id = created.pop()
     record = manager._records[delayed_call_id]
     assert tool_result_data(result) == {
@@ -181,7 +193,13 @@ async def test_delayed_native_tool_reauthorizes_live_user_when_due(
     # time, so put this acceptance test through the same normalization/reload path a
     # real management save uses before exercising authorization changes.
     entry_id = agent.entry.entry_id
-    normalized = normalize_agent_config(dict(agent.subentry.data))
+    normalized = normalize_agent_config(
+        {
+            **agent.subentry.data,
+            "guest_function_policy": "on",
+            "guest_excluded_entities": [_ENTITY_ID],
+        }
+    )
     hass.config_entries.async_update_subentry(
         agent.entry,
         agent.subentry,
@@ -262,3 +280,29 @@ async def test_delayed_native_tool_reauthorizes_live_user_when_due(
     assert calls[0].context.user_id == user.id
     assert hass.states.get(_ENTITY_ID).state == "off"
     assert manager._records == {}
+
+    calls.clear()
+    validations.clear()
+    hass.services.async_remove("light", "turn_off")
+    hass.states.async_remove(_ENTITY_ID)
+    await install_lights(hass, [_ENTITY_ID], turn_off)
+    owner_call = await _schedule_delayed_call(agent, manager, user, "call-before-guest")
+    await agent._guest_mode.async_update_trusted(indefinite=True)
+    assert manager._records[owner_call].status == "pending"
+    await _execute_now(hass, manager, owner_call, freezer)
+    assert not calls and not validations
+    assert hass.states.get(_ENTITY_ID).state == "on"
+
+    update_live_subentry(
+        hass, agent.entry, agent.subentry,
+        data={**agent.subentry.data, "guest_excluded_entities": []},
+    )
+    await hass.async_block_till_done()
+    assert agent.subentry.data["guest_excluded_entities"] == []
+    guest_call = await _schedule_delayed_call(agent, manager, user, "call-during-guest")
+    await agent._guest_mode.async_disable_trusted()
+    assert manager._records[guest_call].status == "pending"
+    await _execute_now(hass, manager, guest_call, freezer)
+    assert len(calls) == 1
+    assert calls[0].context.user_id == user.id
+    assert hass.states.get(_ENTITY_ID).state == "off"

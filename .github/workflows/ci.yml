@@ -412,10 +412,12 @@ jobs:
             tests_real_ha/test_backup_restore_live_runtime_refresh.py \
             tests_real_ha/test_config_flow_lifecycle_contracts.py \
             tests_real_ha/test_conversation_contract_remediation.py \
+            tests_real_ha/test_delayed_tool_due_reauthorization.py \
             tests_real_ha/test_entry_point_contract_matrix.py \
             tests_real_ha/test_execution_result_lifecycle_contracts.py \
             tests_real_ha/test_followup_audit_contracts.py \
             tests_real_ha/test_guest_admission_failure.py \
+            tests_real_ha/test_guest_script_privacy.py \
             tests_real_ha/test_ha_llm_tool_acceptance.py \
             tests_real_ha/test_intercom_voice_acceptance.py \
             tests_real_ha/test_knowledge_provider_wire_e2e.py \

@@ -55,6 +55,10 @@ _SUPPORTS_EXCLUSIONS = hasattr(target_helpers, "async_extract_excluded_entity_id
 
 @pytest.fixture
 async def switch_targets(hass):
+    return await _switch_targets(hass)
+
+
+async def _switch_targets(hass):
     effects = []
 
     class ProbeSwitch(SwitchEntity):
@@ -83,6 +87,80 @@ async def switch_targets(hass):
     async_expose_entity(hass, "conversation", visible, True)
     async_expose_entity(hass, "conversation", hidden, False)
     return visible, hidden, area.id, label.label_id, effects
+
+
+async def test_guest_target_rechecked_after_permission_and_registry_changes(
+    hass, monkeypatch,
+):
+    from copy import deepcopy
+    import json
+
+    from custom_components.extended_openai_conversation_responses.const import (
+        DEFAULT_CONF_FUNCTION_TOOLS,
+    )
+    from homeassistant.components import conversation
+    from tests_real_ha.test_cross_feature_acceptance import _agent
+    from tests_real_ha.test_provider_wire_e2e import (
+        _chat_sse_text,
+        _chat_sse_tool_call,
+        _install_wire,
+        _speech,
+    )
+
+    agent = await _agent(
+        hass, functions=[deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])],
+        guest_policy_version=2, guest_function_policy="on",
+    )
+    visible, hidden, area_id, _, effects = await _switch_targets(hass)
+    async_expose_entity(hass, "conversation", hidden, True)
+    owner = MockUser(id="guest-target-owner", is_owner=True).add_to_hass(hass)
+    limited = MockUser(
+        id="guest-target-limited",
+        is_owner=False,
+        groups=[Group(
+            name="Visible switch only",
+            policy={CAT_ENTITIES: {ENTITY_ENTITY_IDS: {
+                visible: {POLICY_READ: True, POLICY_CONTROL: True}
+            }}},
+        )],
+    ).add_to_hass(hass)
+    await async_setup_ha_permissions(hass)
+    await agent._guest_mode.async_update_trusted(indefinite=True)
+
+    async def turn(user, token, conversation_id=None):
+        wire = _install_wire(monkeypatch, agent, [
+            _chat_sse_tool_call(
+                f"call-{token}", "execute_services",
+                {"list": [{"domain": "switch", "service": "turn_on",
+                           "service_data": {"area_id": area_id}}]},
+            ),
+            _chat_sse_text(f"Completed {token}"),
+        ])
+        result = await conversation.async_converse(
+            hass=hass, text=f"Guest target request {token}", agent_id=agent.entity_id,
+            conversation_id=conversation_id, context=Context(user_id=user.id), language="en",
+        )
+        assert _speech(result) == f"Completed {token}"
+        return result.conversation_id, wire.requests
+
+    previous, first = await turn(owner, "private-owner-history")
+    assert {entity_id for entity_id, _ in effects} == {visible, hidden}, [
+        item["content"] for item in first[1]["body"]["messages"] if item["role"] == "tool"
+    ]
+    assert hidden in json.dumps(first)
+    effects.clear()
+
+    current, denied = await turn(limited, "limited", previous)
+    assert current != previous
+    assert effects == []
+    assert "private-owner-history" not in json.dumps(denied[0]["body"])
+    assert hidden not in json.dumps(denied[0]["body"])
+    assert "guest_mode" in json.dumps(denied[1]["body"])
+
+    other_area = area_registry.async_get(hass).async_create("Separate switch area")
+    entity_registry.async_get(hass).async_update_entity(hidden, area_id=other_area.id)
+    await turn(limited, "permitted", current)
+    assert [entity_id for entity_id, _ in effects] == [visible]
 
 
 async def test_scheduled_summary_only_names_visible_indirect_targets(

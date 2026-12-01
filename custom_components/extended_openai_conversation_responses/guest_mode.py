@@ -250,6 +250,7 @@ class GuestModeManager:
         ).bind_agent(entry_id, subentry_id)
         self._schedule: GuestModeSchedule | None = None
         self._continuity_epoch = object()
+        self._last_observed_active = False
         self._listeners: set[Callable[[], None]] = set()
         self._cancel_transition: Callable[[], None] | None = None
         self._clock_check: asyncio.TimerHandle | None = None
@@ -390,6 +391,10 @@ class GuestModeManager:
                 if scheduled
                 else "inactive"
             )
+        if now is None and self.authoritative_available:
+            if active and not self._last_observed_active:
+                self._continuity_epoch = object()
+            self._last_observed_active = active
         return {
             "state": state,
             "active_from": schedule.active_from if schedule else None,
@@ -404,7 +409,7 @@ class GuestModeManager:
     @property
     def continuity_activation(self) -> object | None:
         """Identify this interval without exposing or persisting a session identifier."""
-        if self._schedule is None or not self.authoritative_available:
+        if not self.authoritative_available or not self.is_active():
             return None
         return self._continuity_epoch
 
@@ -763,6 +768,8 @@ class GuestModeManager:
 
     def _notify(self) -> None:
         try:
+            if self.authoritative_available:
+                self.is_active()
             self._reschedule_transition()
         finally:
             for listener in tuple(self._listeners):

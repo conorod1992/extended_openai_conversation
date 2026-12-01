@@ -124,14 +124,16 @@ def test_guest_schedule_reports_unavailable_timezone_and_out_of_range_time(
 
 
 async def test_guest_continuity_identity_vanishes_when_schedule_becomes_unavailable(
-    hass,
+    hass, monkeypatch,
 ):
     manager = _manager(hass)
+    now = _time("2026-08-21T12:00:00")
+    monkeypatch.setattr(guest_mode.dt_util, "utcnow", lambda: now)
     assert manager.continuity_activation is None
     await manager.async_update_trusted(
         active_from="2026-08-21T11:00:00+00:00",
         active_until="2026-08-21T13:00:00+00:00",
-        now=_time("2026-08-21T12:00:00"),
+        now=now,
     )
     assert manager.continuity_activation is not None
     manager._persistence_unavailable = True
