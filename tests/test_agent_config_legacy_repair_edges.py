@@ -27,8 +27,57 @@ def test_legacy_number_overflow_can_preserve_repairable_usage_value():
     usage = {CONF_USAGE_REQUEST_RETENTION_DAYS: huge}
     agent_config._coerce_legacy_numbers(usage)
     assert usage[CONF_USAGE_REQUEST_RETENTION_DAYS] == huge
-    with pytest.raises(ValueError):
-        agent_config._coerce_legacy_numbers({CONF_MAX_TOKENS: huge})
+    with pytest.raises(agent_config.AgentConfigError, match=CONF_MAX_TOKENS):
+        agent_config.normalized_agent_integer({CONF_MAX_TOKENS: huge}, CONF_MAX_TOKENS, 1)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("context_threshold", 2**53),
+        ("context_threshold", "9007199254740993.0"),
+        ("context_threshold", "17.000000000000001"),
+        ("max_tokens", float("inf")),
+        ("temperature", "2.00000000000000001"),
+        ("temperature", "1e-5000"),
+        ("top_p", "-1e-5000"),
+    ],
+)
+def test_agent_config_rejects_lossy_or_extreme_numbers(field, value):
+    with pytest.raises(agent_config.AgentConfigError, match=field):
+        agent_config.normalize_agent_config({field: value})
+    assert agent_config.normalize_agent_config(
+        {"context_threshold": "9007199254740991.0"}
+    )["context_threshold"] == 2**53 - 1
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"voice_default_user_id": 123},
+        {"voice_default_user_id": "user:"},
+        {"voice_default_user_id": "user: alice"},
+        {"voice_device_mappings": {"\t": "unretained"}},
+        {"voice_device_mappings": {"opaque-device": "user:user:alice"}},
+        {"voice_unmapped_policy": "device_mapping"},
+    ],
+)
+def test_new_voice_config_rejects_invalid_values(config):
+    with pytest.raises(agent_config.AgentConfigError, match=next(iter(config))):
+        agent_config.normalize_agent_config(config)
+
+
+def test_historical_voice_config_is_preserved_in_an_unrelated_merge():
+    raw = {
+        "voice_default_user_id": " alice ",
+        "voice_device_mappings": {"stale device": "user:", "other-device": "user:opaque ID"},
+        "voice_unmapped_policy": "device_mapping",
+    }
+    updated = agent_config.merge_agent_config(raw, {"context_threshold": "500.0"})
+    assert {field: updated[field] for field in raw} == raw
+    assert "device_mapping" not in {
+        choice["value"] for choice in agent_config.agent_config_options()["voice_unmapped_policy"]
+    }
 
 
 def test_negative_function_call_budget_requires_explicit_legacy_admission():

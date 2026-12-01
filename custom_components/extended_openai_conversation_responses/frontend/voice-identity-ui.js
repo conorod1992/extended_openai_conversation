@@ -44,15 +44,16 @@ export function satelliteForDeviceId(entries,deviceId) {
 }
 
 function policyLabel(value,fallback=false) {
-  if (fallback && value === "device_mapping") return "Device mapping again (no saved personal data)";
+  if (fallback && value === "device_mapping") return "Legacy fallback · no retained data";
   return POLICY_LABELS[value] || String(value || "").replaceAll("_"," ");
 }
 
 function policySelect(panel,key,label,value,help,fallback=false) {
   const options = panel?._result?.options?.[key] || [];
-  const values = options.map((item) => typeof item === "string" ? item : item.value);
+  const values = options.map((item) => typeof item === "string" ? item : item.value)
+    .filter((item) => !fallback || item !== "device_mapping");
   if (value && !values.includes(value)) values.push(value);
-  return `<div class="setting" data-field="${key}" data-setting><label for="config-${key}">${e(panel,label)}</label><select id="config-${key}" data-config="${key}">${values.map((item) => `<option value="${e(panel,item)}" ${item === value ? "selected" : ""}>${e(panel,policyLabel(item,fallback))}</option>`).join("")}</select><small>${e(panel,help)}</small><span class="field-error" data-error="${key}"></span></div>`;
+  return `<div class="setting" data-field="${key}" data-setting><label for="config-${key}">${e(panel,label)}</label><select id="config-${key}" data-config="${key}">${values.map((item) => `<option value="${e(panel,item)}" ${item === value ? "selected" : ""} ${fallback && item === "device_mapping" ? "disabled" : ""}>${e(panel,policyLabel(item,fallback))}</option>`).join("")}</select><small>${e(panel,help)}</small><span class="field-error" data-error="${key}"></span></div>`;
 }
 
 function normalizedOwner(owner) {

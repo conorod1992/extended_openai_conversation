@@ -75,6 +75,11 @@ def test_production_prompt_builder_retains_safe_diagnostics(
     if failure:
         with pytest.raises(TemplateError) as caught:
             entity._build_system_prompt([], context, SimpleNamespace())
+        assert {
+            "prompt": "System prompt",
+            "current_datetime_template": "Current date/time format",
+            "exposed_entities_template": "Device context format",
+        }[field] in str(sanitize_template_error(caught.value))
         assert SECRET not in str(sanitize_template_error(caught.value))
     else:
         result = entity._build_system_prompt([], context, SimpleNamespace())

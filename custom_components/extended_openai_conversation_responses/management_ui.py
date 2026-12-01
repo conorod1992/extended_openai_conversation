@@ -29,6 +29,7 @@ from .agent_config import (
     GUEST_V2_FIELDS,
     MAX_AGENT_TITLE_LENGTH,
     MAX_FUNCTION_GROUPS,
+    REPAIRABLE_CONFIGURATION_FIELDS,
     AgentConfigError,
     agent_config_defaults,
     agent_config_model_repair_snapshot,
@@ -52,6 +53,7 @@ from .agent_config import (
     validate_agent_title,
     validate_function_tools,
     validate_single_function_tool,
+    validate_voice_identity_config,
 )
 from .agent_configuration import optional_manager_ready
 from .agent_maintenance import management_command_lease
@@ -83,6 +85,7 @@ from .const import (
     CONF_SPEECH_STRIP_URLS,
     CONF_USAGE_REQUEST_RETENTION_DAYS,
     CONF_USAGE_RUN_RETENTION_DAYS,
+    CONF_VOICE_UNMAPPED_POLICY,
     DEFAULT_CHAT_MODEL,
     DEFAULT_CONVERSATION_TIMEOUT_MINUTES,
     DEFAULT_FUNCTION_GROUPS,
@@ -240,6 +243,7 @@ from .strict_json import check_document_unicode
 from .temporary_memory import async_get_temporary_memory, temporary_memory_as_dict
 from .transfer import async_inspect_legacy_management_backup
 from .usage import async_finish_usage_retention_write, async_get_usage
+from .voice_identity_runtime import async_validate_voice_identity_changes
 from .yaml_serialization import (
     InvalidSerializedUnicode,
     dump_yaml,
@@ -632,7 +636,14 @@ def _parse_import_document(
     if not isinstance(config, dict):
         raise AgentConfigError("config", "must be an object")
     normalized = project_agent_config_transfer(
-        config, normalize_agent_config(config, provider=provider)
+        config,
+        normalize_agent_config(
+            config,
+            previous_voice_config={
+                CONF_VOICE_UNMAPPED_POLICY: config.get(CONF_VOICE_UNMAPPED_POLICY)
+            },
+            provider=provider,
+        ),
     )
     return {
         "title": validate_agent_title(
@@ -1421,6 +1432,7 @@ class _PreparedConfigurationWrite:
     persisted: dict[str, Any]
     repair_state: FunctionConfigurationRepairState | None
     cached_tools: list[dict[str, Any]] | None
+    repair_issues: dict[str, str]
 
 
 async def _async_prepare_configuration_write(
@@ -1461,10 +1473,11 @@ async def _async_prepare_configuration_write(
     if editor_timings is not None:
         editor_timings["function_state_lookup_ms"] = _elapsed_ms(phase)
     phase = perf_counter()
+    repair_issues: dict[str, str] = {}
     try:
         if field_only:
             _, normalized = merge_unchanged_function_configuration(
-                subentry, updates, provider=provider
+                subentry, updates, provider=provider, repair_issues=repair_issues
             )
         else:
             normalized = merge_agent_config(
@@ -1492,6 +1505,10 @@ async def _async_prepare_configuration_write(
             await _async_validate_configuration_request(
                 hass, entry, subentry, normalized, request.user_id
             )
+        if updates.keys() & VOICE_IDENTITY_FIELDS:
+            await async_validate_voice_identity_changes(
+                hass, subentry.data, {**subentry.data, **updates}
+            )
     except AgentConfigError as err:
         if editor_timings is None:
             raise
@@ -1514,7 +1531,7 @@ async def _async_prepare_configuration_write(
     if editor_timings is not None:
         editor_timings["persistence_preparation_ms"] = _elapsed_ms(phase)
     return _PreparedConfigurationWrite(
-        normalized, persisted, repair_state, cached_tools
+        normalized, persisted, repair_state, cached_tools, repair_issues
     )
 
 
@@ -1580,8 +1597,12 @@ async def _async_save_configuration(request: _ManagementRequest) -> dict[str, An
     elif prepared.cached_tools is not None:
         response_data = dict(normalized)
         response_data[CONF_FUNCTION_TOOLS] = prepared.cached_tools
-    snapshot = _snapshot_normalized_configuration(
-        response_data, validated=True, provider=provider
+    snapshot = (
+        response_data
+        if prepared.repair_issues
+        else _snapshot_normalized_configuration(
+            response_data, validated=True, provider=provider
+        )
     )
     timings["response_snapshot_ms"] = _elapsed_ms(phase)
     phase = perf_counter()
@@ -1599,6 +1620,7 @@ async def _async_save_configuration(request: _ManagementRequest) -> dict[str, An
         "config": snapshot,
         "revision": None,
         "model_capabilities": capabilities,
+        "configuration_repair": prepared.repair_issues,
         **_inactive_reasoning_metadata(persisted, snapshot),
     }
     if repair_state is not None:
@@ -1652,7 +1674,8 @@ async def _async_save_configuration(request: _ManagementRequest) -> dict[str, An
 
         phase = perf_counter()
         try:
-            seed_persisted_config_projection(entry, subentry, snapshot, revision)
+            if not prepared.repair_issues:
+                seed_persisted_config_projection(entry, subentry, snapshot, revision)
         except Exception:
             _LOGGER.debug("Committed configuration could not seed its optional cache")
         timings["projection_seed_ms"] = _elapsed_ms(phase)
@@ -1787,6 +1810,7 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
                 )
         repair_preflight_ms = _elapsed_ms(preflight_started)
         phase = perf_counter()
+        configuration_repair: dict[str, str] = {}
         try:
             snapshot_diagnostics: dict[str, Any] = {}
             config, snapshot_cache_hit = normalized_persisted_config_snapshot(
@@ -1803,20 +1827,13 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
             validation_started = perf_counter()
             state, state_cache_hit = repair_state_for_projection(projection)
             if state is None:
-                if err.field.split("[", 1)[0] not in {
-                    CONF_CHAT_MODEL,
-                    "max_tokens",
-                    "max_function_calls_per_conversation",
-                    "temperature",
-                    "top_p",
-                    "service_tier",
-                    "reasoning_effort",
-                    "speech_regex_replacements",
-                }:
+                if err.field.split("[", 1)[0] not in REPAIRABLE_CONFIGURATION_FIELDS:
                     raise
                 # This projection is for repairing saved values in the editor.
                 config = agent_config_model_repair_snapshot(
-                    dict(projection.data), provider=provider
+                    dict(projection.data),
+                    provider=provider,
+                    issues=configuration_repair,
                 )
                 snapshot_cache_hit = False
             else:
@@ -1864,6 +1881,7 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
             "revision": revision,
             "server_epoch": _MANAGEMENT_SERVER_EPOCH,
             "config": config,
+            "configuration_repair": configuration_repair,
             "defaults": defaults,
             "options": options,
             "model_capabilities": capabilities,
@@ -1907,21 +1925,31 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
         if not isinstance(updates, dict):
             raise HomeAssistantError("config must be an object")
         field_only = is_field_only_configuration_update(updates)
+        repair_issues: dict[str, str] = {}
 
         def validation_candidate() -> dict[str, Any]:
             if field_only:
                 return merge_unchanged_function_configuration(
-                    subentry, updates, provider=provider
+                    subentry, updates, provider=provider, repair_issues=repair_issues
                 )[1]
             return merge_agent_config(subentry.data, updates, provider=provider)
 
         result = _validation_result(validation_candidate)
         if result["valid"]:
             try:
+                if updates.keys() & VOICE_IDENTITY_FIELDS:
+                    await async_validate_voice_identity_changes(
+                        hass, subentry.data, {**subentry.data, **updates}
+                    )
                 if updates.keys() - _RULE_INDEPENDENT_CONFIGURATION_FIELDS:
                     await _async_validate_configuration_request(
                         hass, entry, subentry, result["config"], user_id
                     )
+            except AgentConfigError as err:
+                return {
+                    "valid": False,
+                    "errors": {err.field: str(err).split(": ", 1)[-1]},
+                }
             except HomeAssistantError as err:
                 return {"valid": False, "errors": {"api_mode": str(err)}}
             if not field_only:
@@ -1935,6 +1963,7 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
                 result["config"] = agent_config_snapshot(
                     result["config"], provider=provider
                 )
+            result["configuration_repair"] = repair_issues
             result["model_capabilities"] = model_capabilities(
                 str(
                     result["config"].get("azure_model")
@@ -1964,14 +1993,19 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
         )
         from .management_loading_performance import _snapshot_normalized_configuration
 
-        snapshot = _snapshot_normalized_configuration(
-            prepared.normalized, validated=True, provider=provider
+        snapshot = (
+            prepared.normalized
+            if prepared.repair_issues
+            else _snapshot_normalized_configuration(
+                prepared.normalized, validated=True, provider=provider
+            )
         )
         result = {
             "valid": True,
             "errors": {},
             "title": saved_title,
             "config": snapshot,
+            "configuration_repair": prepared.repair_issues,
             "model_capabilities": model_capabilities(
                 str(snapshot.get("azure_model") or snapshot[CONF_CHAT_MODEL]),
                 provider=provider,
@@ -1998,9 +2032,10 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
                         subentry, persisted, saved_title
                     )
             try:
-                seed_persisted_config_projection(
-                    entry, subentry, snapshot, result["revision"]
-                )
+                if not prepared.repair_issues:
+                    seed_persisted_config_projection(
+                        entry, subentry, snapshot, result["revision"]
+                    )
             except Exception:
                 _LOGGER.debug(
                     "Committed configuration update could not seed its optional cache"
@@ -2051,14 +2086,16 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
             "title": duplicate.title,
         }
     if action == "import_preview":
-        if message.get("mode", "current") not in {"current", "new"}:
+        mode = message.get("mode", "current")
+        if mode not in {"current", "new"}:
             raise HomeAssistantError("mode must be current or new")
         parsed = _parse_import_document(
             message.get("document"),
             provider=provider,
-            destination=subentry
-            if message.get("mode", "current") == "current"
-            else None,
+            destination=subentry if mode == "current" else None,
+        )
+        await async_validate_voice_identity_changes(
+            hass, subentry.data if mode == "current" else {}, parsed["config"]
         )
         ha_snapshot = await _async_capacity_ha_snapshot(
             hass, parsed["config"], request.user_id
@@ -2097,19 +2134,22 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
         }
     if action == "import":
         _require_admin(is_admin)
+        mode = message.get("mode", "current")
+        if mode not in {"current", "new"}:
+            raise HomeAssistantError("mode must be current or new")
         model_generation = catalog_generation()
         parsed = _parse_import_document(
             message.get("document"),
             provider=provider,
-            destination=subentry
-            if message.get("mode", "current") == "current"
-            else None,
+            destination=subentry if mode == "current" else None,
+        )
+        await async_validate_voice_identity_changes(
+            hass, subentry.data if mode == "current" else {}, parsed["config"]
         )
         ha_snapshot = await _async_capacity_ha_snapshot(
             hass, parsed["config"], request.user_id
         )
         _validated_model_request(parsed["config"], entry.data, ha_snapshot=ha_snapshot)
-        mode = message.get("mode", "current")
         if mode == "current":
             parsed["config"] = preserve_unselected_archive_retention(
                 subentry.data, parsed["config"]
@@ -2153,8 +2193,6 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
                 "subentry_id": subentry.subentry_id,
                 "revision": revision,
             }
-        if mode != "new":
-            raise HomeAssistantError("mode must be current or new")
         require_current_configuration_catalogue(hass, model_generation)
         imported = ConfigSubentry(
             data=MappingProxyType(parsed["config"]),
@@ -3489,19 +3527,21 @@ async def async_settings_command(request: _ManagementRequest) -> dict[str, Any]:
         updates = message.get("settings")
         if not isinstance(updates, dict):
             raise HomeAssistantError("settings must be an object")
-        normalized = _validate_settings(updates)
+        normalized = _validate_settings(updates, subentry.data)
         if not isinstance(message.get("revision"), str):
             raise HomeAssistantError(
                 "Configuration revision is required; reload the latest saved settings"
             )
         _require_agent_config_revision(subentry, message["revision"])
         candidate, _snapshot = merge_unchanged_function_configuration(
-            subentry, normalized, provider=entry_api_provider(entry)
+            subentry, normalized, provider=entry_api_provider(entry), repair_issues={}
         )
         if updates.keys() - _RULE_INDEPENDENT_CONFIGURATION_FIELDS:
             await _async_validate_configuration_request(
                 hass, entry, subentry, candidate, request.user_id
             )
+        if updates.keys() & VOICE_IDENTITY_FIELDS:
+            await async_validate_voice_identity_changes(hass, subentry.data, candidate)
         _require_agent_config_revision(subentry, message["revision"])
         snapshot = settings_snapshot(candidate)
         update_configuration_subentry(hass, entry, subentry, data=candidate)
@@ -3824,20 +3864,28 @@ async def _async_management_request(
     return result
 
 
-def _validate_settings(settings: dict[str, Any]) -> dict[str, Any]:
+def _validate_settings(
+    settings: dict[str, Any], previous: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
     """Accept only fields in the public Settings projection."""
     unknown = settings.keys() - settings_snapshot({}).keys()
     if unknown:
         raise HomeAssistantError("Unknown settings: " + ", ".join(sorted(unknown)))
+    voice = {
+        key: value for key, value in settings.items() if key in VOICE_IDENTITY_FIELDS
+    }
+    validate_voice_identity_config(voice, previous)
     try:
-        normalized = merge_agent_config({}, settings)
+        normalized = merge_agent_config(
+            {}, {key: value for key, value in settings.items() if key not in voice}
+        )
     except AgentConfigError as err:
         if err.field == "config":
             raise HomeAssistantError(
                 str(err).replace("config: unknown fields", "Unknown settings")
             ) from err
         raise
-    return {key: normalized[key] for key in settings}
+    return {key: voice[key] if key in voice else normalized[key] for key in settings}
 
 
 @ha_websocket_command(

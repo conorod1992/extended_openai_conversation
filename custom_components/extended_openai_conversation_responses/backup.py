@@ -254,6 +254,7 @@ def _configuration_snapshot_preserving_quarantine(
             value,
             allow_unavailable_skills=True,
             allow_legacy_usage_retention=persisted_source,
+            previous_voice_config=value,
             provider=provider,
         )
 

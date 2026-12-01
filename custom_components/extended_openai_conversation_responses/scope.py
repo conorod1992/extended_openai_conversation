@@ -109,6 +109,15 @@ def valid_voice_identifier(value: str) -> bool:
     )
 
 
+def valid_voice_user_id(user_id: str) -> bool:
+    """Check a decoded personal owner ID without assuming HA's ID format."""
+    return (
+        valid_voice_identifier(user_id)
+        and not user_id.startswith("user:")
+        and user_id != LEGACY_ANONYMOUS_SCOPE_ID
+    )
+
+
 def user_scope(
     user_id: str, *, source: str, device_id: str | None = None
 ) -> ResolvedDataScope:

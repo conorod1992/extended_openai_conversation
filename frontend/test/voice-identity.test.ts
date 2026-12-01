@@ -73,6 +73,14 @@ describe("Voice & identity management UX", () => {
     expect(renderVoiceIdentityCore({...panel, _draft:{...panel._result.config, voice_scope_policy:"shared"}})).not.toContain("Loading saved assignments");
   });
 
+  it("only displays the legacy fallback when saved and never lets it be newly selected", () => {
+    const render = (voice_unmapped_policy) => renderVoiceIdentityCore({
+      ...panel, _draft:{...panel._result.config, voice_unmapped_policy},
+    }).match(/data-config="voice_unmapped_policy">([^]*?)<\/select>/)[1];
+    expect(render("default_user")).not.toContain('value="device_mapping"');
+    expect(render("device_mapping")).toContain('value="device_mapping" disabled selected');
+  });
+
   it("translates Assist satellite entity IDs to the existing stored device IDs", () => {
     const registry = [
       {entity_id:"assist_satellite.kitchen",device_id:"device-kitchen"},

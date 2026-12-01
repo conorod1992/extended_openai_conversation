@@ -44,7 +44,8 @@ export function configurationControlValue(control) {
     const number = Number(value);
     // Keep malformed recovery text for validation. JSON converts NaN and
     // Infinity to null, and empty recovery text does not specify zero.
-    return Number.isFinite(number) ? number : value;
+    if (isOptionalSamplingKey(key)) return Number.isFinite(number) && String(number) === value ? number : value;
+    return Number.isSafeInteger(number) && /^[+-]?\d+(?:\.0+)?$/.test(value) ? number : value;
   }
   if (key === "reasoning_effort" && value === "") return null;
   if (key === "skills") return skillNamesFromText(value);

@@ -64,6 +64,7 @@ from .restore_references import (
 from .scope import (
     normalized_voice_user_id,
     valid_voice_identifier,
+    valid_voice_user_id,
     voice_mapping_user_id,
 )
 from .secret_redaction import (
@@ -90,7 +91,10 @@ from .usage import (
     retained_usage_details,
     usage_retention_policy,
 )
-from .voice_identity_runtime import eligible_configured_voice_owner
+from .voice_identity_runtime import (
+    eligible_configured_voice_owner,
+    validate_voice_device_assignment_changes,
+)
 
 TRANSFER_FORMAT = "extended_openai_conversation_transfer"
 TRANSFER_VERSION = 1
@@ -287,18 +291,8 @@ def _configured_voice_owner_ids(config: Mapping[str, Any]) -> set[str]:
     return {
         user_id
         for user_id in owners
-        if _remappable_voice_user_id(user_id) and user_id is not None
+        if user_id is not None and valid_voice_user_id(user_id)
     }
-
-
-def _remappable_voice_user_id(user_id: str | None) -> bool:
-    """Malformed historical values must survive restore without becoming owners."""
-    return (
-        user_id is not None
-        and valid_voice_identifier(user_id)
-        and not user_id.startswith("user:")
-        and user_id != ANONYMOUS_USER_ID
-    )
 
 
 def transfer_user_scope_ids(
@@ -479,12 +473,12 @@ def _map_configuration_users(value: Any, mapping: Mapping[str, str]) -> Any:
     result = deepcopy(dict(value))
 
     def remap(owner: Any, user_id: str | None, *, assignment: bool = False) -> Any:
-        if user_id is None or not _remappable_voice_user_id(user_id):
+        if user_id is None or not valid_voice_user_id(user_id):
             return owner
         destination = mapping.get(user_id, user_id)
         if destination == user_id:
             return owner
-        if not _remappable_voice_user_id(destination):
+        if not valid_voice_user_id(destination):
             raise backup.BackupError(
                 "Mapped Voice Identity owner has an invalid user ID"
             )
@@ -1886,6 +1880,8 @@ async def async_materialize_restore(
             "Cannot safely restore unavailable secrets: " + ", ".join(missing[:50])
         )
     target.retains_configuration = SECTION_CONFIGURATION not in selected
+    if not target.retains_configuration:
+        validate_voice_device_assignment_changes(hass, current.config, target.config)
     if require_existing_owners and transfer_user_scope_ids(prepared, selected):
         ownership = await async_user_scope_mapping_plan(
             hass,

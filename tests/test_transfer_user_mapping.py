@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from custom_components.extended_openai_conversation_responses import backup, transfer
+from custom_components.extended_openai_conversation_responses.agent_config import AgentConfigError
 from custom_components.extended_openai_conversation_responses.conversation_archive import (
     ArchiveSession,
 )
@@ -44,6 +45,14 @@ def test_malformed_voice_owner_values_are_never_rebound_during_restore():
         **configuration["voice_device_mappings"],
         "valid": "user:shared",
     }
+
+
+def test_restore_preserves_legacy_voice_fallback_and_rejects_invalid_default_types():
+    legacy = {"voice_unmapped_policy": "device_mapping", "voice_default_user_id": " user:alice "}
+    snapshot = backup.recoverable_configuration_snapshot(legacy)
+    assert {key: snapshot[key] for key in legacy} == legacy
+    with pytest.raises(AgentConfigError, match="voice_default_user_id"):
+        backup.recoverable_configuration_snapshot({**legacy, "voice_default_user_id": True})
 
 
 def _prepared() -> transfer.PreparedTransfer:

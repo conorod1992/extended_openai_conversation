@@ -10,6 +10,7 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant
 
+from .agent_config import AgentConfigError
 from .const import (
     CONF_VOICE_DEFAULT_USER_ID,
     CONF_VOICE_DEVICE_MAPPINGS,
@@ -27,6 +28,7 @@ from .scope import (
     UNRETAINED_SCOPE_ID,
     bind_active_voice_identity_users,
     normalized_voice_user_id,
+    valid_voice_user_id,
     voice_mapping_user_id,
 )
 
@@ -78,6 +80,95 @@ def eligible_configured_voice_owner(user: Any) -> bool:
         and getattr(user, "is_active", True)
         and not getattr(user, "system_generated", False)
     )
+
+
+def _saved_voice_assignments(config: Mapping[str, Any]) -> Mapping[str, str]:
+    value = config.get(CONF_VOICE_DEVICE_MAPPINGS)
+    return value if isinstance(value, Mapping) else {}
+
+
+def _assignment_scope(owner: Any) -> str | None:
+    if owner in (VOICE_POLICY_SHARED, SHARED_HOUSEHOLD_SCOPE_ID):
+        return SHARED_HOUSEHOLD_SCOPE_ID
+    if owner == UNRETAINED_SCOPE_ID:
+        return UNRETAINED_SCOPE_ID
+    user_id = voice_mapping_user_id(owner)
+    return f"user:{user_id}" if user_id else None
+
+
+def validate_voice_device_assignment_changes(
+    hass: HomeAssistant, previous: Mapping[str, Any], config: Mapping[str, Any]
+) -> None:
+    """Prevent edits from introducing divergent or newly unmasked aliases."""
+    before = _saved_voice_assignments(previous)
+    after = _saved_voice_assignments(config)
+    if before == after:
+        return
+    for source, owner in after.items():
+        satellite = registered_satellite(hass, source)
+        canonical = getattr(satellite, "device_id", None)
+        if not canonical or canonical == source:
+            continue
+        if canonical not in after:
+            if canonical in before and owner != UNRETAINED_SCOPE_ID:
+                raise AgentConfigError(
+                    CONF_VOICE_DEVICE_MAPPINGS,
+                    "Removing the device assignment would re-enable a saved satellite assignment. Remove or convert that assignment in the same edit.",
+                )
+            continue
+        if after[canonical] == UNRETAINED_SCOPE_ID and before.get(source) == owner:
+            # A canonical privacy restriction may intentionally mask an old assignment.
+            continue
+        if (
+            before.get(source) != owner or before.get(canonical) != after[canonical]
+        ) and _assignment_scope(owner) != _assignment_scope(after[canonical]):
+            raise AgentConfigError(
+                CONF_VOICE_DEVICE_MAPPINGS,
+                "The device and its Assist satellite have conflicting assignments. Keep one assignment for the device.",
+            )
+
+
+def _uses_default_voice_owner(config: Mapping[str, Any]) -> bool:
+    policy = config.get(CONF_VOICE_SCOPE_POLICY)
+    return policy == VOICE_POLICY_DEFAULT_USER or (
+        policy == VOICE_POLICY_DEVICE_MAPPING
+        and config.get(CONF_VOICE_UNMAPPED_POLICY) == VOICE_POLICY_DEFAULT_USER
+    )
+
+
+async def async_validate_voice_identity_changes(
+    hass: HomeAssistant, previous: Mapping[str, Any], config: Mapping[str, Any]
+) -> None:
+    """Check selected owners with HA while allowing untouched stale assignments."""
+    checks: dict[str, str] = {}
+    old_default = normalized_voice_user_id(previous.get(CONF_VOICE_DEFAULT_USER_ID))
+    default = normalized_voice_user_id(config.get(CONF_VOICE_DEFAULT_USER_ID))
+    if default and (
+        default != old_default
+        or (
+            _uses_default_voice_owner(config)
+            and not _uses_default_voice_owner(previous)
+        )
+    ):
+        checks[default] = CONF_VOICE_DEFAULT_USER_ID
+    before = _saved_voice_assignments(previous)
+    for source, owner in _saved_voice_assignments(config).items():
+        user_id = voice_mapping_user_id(owner)
+        if user_id and user_id != voice_mapping_user_id(before.get(source)):
+            checks.setdefault(user_id, CONF_VOICE_DEVICE_MAPPINGS)
+    for user_id, field in checks.items():
+        if not valid_voice_user_id(user_id):
+            raise AgentConfigError(field, "Choose a valid Home Assistant user")
+        try:
+            user = await hass.auth.async_get_user(user_id)
+        except Exception:
+            raise AgentConfigError(
+                field, "Home Assistant could not verify the selected user"
+            ) from None
+        if not eligible_configured_voice_owner(user):
+            raise AgentConfigError(field, "Choose an active Home Assistant user")
+    # Read the registry after the asynchronous user checks.
+    validate_voice_device_assignment_changes(hass, previous, config)
 
 
 async def _user_is_active(agent: Any, user_id: str) -> bool | None:

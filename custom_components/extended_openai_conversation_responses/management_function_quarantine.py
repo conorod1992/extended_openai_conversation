@@ -12,11 +12,15 @@ from homeassistant.exceptions import HomeAssistantError
 
 from . import function_configuration_mutations as function_mutations
 from .agent_config import (
+    REPAIRABLE_CONFIGURATION_FIELDS,
+    REPAIRABLE_GENERAL_CONFIGURATION_FIELDS,
     AgentConfigError,
+    agent_config_model_repair_snapshot,
     configured_function_tools_from_data as _STRICT_CONFIGURED_TOOLS,
     merge_agent_config as _STRICT_MERGE_AGENT_CONFIG,
     project_agent_config_updates,
     validate_function_groups as _STRICT_VALIDATE_FUNCTION_GROUPS,
+    validate_voice_identity_config,
 )
 from .agent_test import (
     AgentTestResult,
@@ -24,7 +28,7 @@ from .agent_test import (
     _overall,
     async_test_agent as async_test_configured_agent,
 )
-from .const import CONF_FUNCTION_GROUPS, CONF_FUNCTION_TOOLS
+from .const import CONF_FUNCTION_GROUPS, CONF_FUNCTION_TOOLS, VOICE_IDENTITY_FIELDS
 from .function_configuration_repair import (
     function_configuration_repair_state,
     function_tools_issue,
@@ -78,7 +82,11 @@ def is_field_only_configuration_update(updates: Mapping[str, Any]) -> bool:
 
 
 def merge_unchanged_function_configuration(
-    subentry: Any, updates: dict[str, Any], *, provider: str | None = None
+    subentry: Any,
+    updates: dict[str, Any],
+    *,
+    provider: str | None = None,
+    repair_issues: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return a scoped save payload and a separate normalized display candidate."""
     if not is_field_only_configuration_update(updates):
@@ -93,7 +101,12 @@ def merge_unchanged_function_configuration(
     # that initiated the edit; raw repair-owned fields are projected unchanged.
     if snapshot is None:
         repair_state, _ = repair_state_for_projection(projection)
-    if repair_state is not None and not repair_state.field_updates_allowed:
+    voice_only = bool(updates) and updates.keys() <= VOICE_IDENTITY_FIELDS
+    if (
+        repair_state is not None
+        and not repair_state.field_updates_allowed
+        and not voice_only
+    ):
         raise AgentConfigError(
             CONF_FUNCTION_TOOLS,
             "repair the malformed Function Tool collection before saving unrelated settings",
@@ -105,13 +118,57 @@ def merge_unchanged_function_configuration(
         if repair_state is not None
         else None
     )
-    candidate = _STRICT_MERGE_AGENT_CONFIG(
-        subentry.data,
-        updates,
-        validated_functions=validated_functions,
-        function_tools_as_list=True,
-        provider=provider,
-    )
+    try:
+        candidate = _STRICT_MERGE_AGENT_CONFIG(
+            subentry.data,
+            updates,
+            validated_functions=validated_functions,
+            function_tools_as_list=True,
+            provider=provider,
+        )
+    except AgentConfigError as err:
+        recoverable = (
+            REPAIRABLE_CONFIGURATION_FIELDS
+            if voice_only
+            else REPAIRABLE_GENERAL_CONFIGURATION_FIELDS
+        )
+        if (
+            repair_issues is None
+            or updates.keys() - REPAIRABLE_GENERAL_CONFIGURATION_FIELDS
+            or err.field not in recoverable
+            or err.field in updates
+        ):
+            raise
+        validate_voice_identity_config(
+            {
+                key: value
+                for key, value in updates.items()
+                if key in VOICE_IDENTITY_FIELDS
+            },
+            subentry.data,
+        )
+        source = {**subentry.data, **updates}
+        if validated_functions is not None:
+            source[CONF_FUNCTION_TOOLS], source[CONF_FUNCTION_GROUPS] = (
+                validated_functions
+            )
+        candidate = agent_config_model_repair_snapshot(
+            source,
+            provider=provider,
+            preparsed_function_tools=validated_functions is not None,
+            issues=repair_issues,
+        )
+        for field in repair_issues:
+            if field in updates or field not in recoverable:
+                raise AgentConfigError(field, repair_issues[field]) from err
+        # A display projection must never determine how owned values persist.
+        candidate.update(
+            {
+                field: updates[field]
+                for field in updates
+                if field in VOICE_IDENTITY_FIELDS
+            }
+        )
     persisted = project_agent_config_updates(
         subentry.data, updates, candidate, provider=provider
     )

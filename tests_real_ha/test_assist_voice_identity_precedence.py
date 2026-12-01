@@ -10,6 +10,8 @@ from pytest_homeassistant_custom_component.common import MockUser
 from custom_components.extended_openai_conversation_responses import (
     conversation as extended_conversation,
 )
+from custom_components.extended_openai_conversation_responses.agent_config import AgentConfigError
+from custom_components.extended_openai_conversation_responses.voice_identity_runtime import async_validate_voice_identity_changes
 from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_CHAT_COMPLETIONS,
     CONF_API_MODE,
@@ -37,6 +39,7 @@ from homeassistant.components.assist_pipeline.pipeline import (
     async_get_pipeline,
 )
 from homeassistant.core import Context, HomeAssistant
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.setup import async_setup_component
 from tests_real_ha.chat_sessions import async_get_chat_session
 from tests_real_ha.test_acceptance_lifecycle import (
@@ -52,6 +55,27 @@ _DEVICE_USER_ID = "voice-device-user"
 _SATELLITE_USER_ID = "voice-satellite-user"
 _CONVERSATION_ID = "assist-voice-identity-both-origins"
 _RESPONSE_TEXT = "Voice identity precedence accepted."
+
+
+async def test_real_registry_blocks_conflicts_and_reactivation_but_allows_conversion(hass):
+    user = _add_user(hass, _DEVICE_USER_ID, "Device User")
+    entry, _ = await _agent(hass, user, user)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={("test", "voice-device")}
+    ).id
+    satellite = er.async_get(hass).async_get_or_create(
+        "assist_satellite", "test", "voice-owner", device_id=device
+    ).entity_id
+    assignments = CONF_VOICE_DEVICE_MAPPINGS
+    before = {assignments: {satellite: user.id, device: "unretained"}}
+    await async_validate_voice_identity_changes(hass, before, {**before, CONF_VOICE_SCOPE_POLICY: "unretained"})
+    with pytest.raises(AgentConfigError, match="re-enable"):
+        await async_validate_voice_identity_changes(hass, before, {assignments: {satellite: user.id}})
+    with pytest.raises(AgentConfigError, match="conflicting"):
+        await async_validate_voice_identity_changes(
+            hass, before, {assignments: {satellite: user.id, device: "shared"}}
+        )
+    await async_validate_voice_identity_changes(hass, before, {assignments: {device: f"user:{user.id}"}})
 
 
 def _add_user(hass: HomeAssistant, user_id: str, name: str) -> MockUser:

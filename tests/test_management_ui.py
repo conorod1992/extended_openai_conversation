@@ -1958,3 +1958,41 @@ async def test_configuration_read_preserves_values_that_require_repair(
     )
     assert validated["valid"] is False
     hass.config_entries.async_update_subentry.assert_not_called()
+
+
+async def test_voice_privacy_repair_preserves_damaged_general_and_owner_values(monkeypatch):
+    entry, subentry = _residual_entry_pair()
+    subentry.data.update({
+        "context_threshold": "9007199254740993.0",
+        "prompt": "{{ invalid",
+        "voice_default_user_id": {"old": "value"},
+        "voice_device_mappings": {"bad-row": None, "good-row": "unretained"},
+        "voice_scope_policy": "default_user",
+    })
+    hass = _residual_hass(entry)
+    hass.async_add_executor_job = AsyncMock(side_effect=lambda callback, *args: callback(*args))
+    monkeypatch.setattr(management_ui, "entry_and_agent", lambda *_: (entry, subentry))
+    rules = AsyncMock(side_effect=HomeAssistantError("Request Rules unavailable"))
+    monkeypatch.setattr(management_ui, "async_get_request_rules", rules)
+    payload = await management_ui.async_management_command(
+        hass, "admin", True, _residual_message("configuration", "get")
+    )
+    assert set(payload["configuration_repair"]) == {
+        "context_threshold", "prompt", "voice_default_user_id", "voice_device_mappings"
+    }
+    assert payload["config"]["prompt"] == "{{ invalid"
+    assert payload["config"]["context_threshold"] == "9007199254740993.0"
+    assert payload["config"]["voice_device_mappings"] == {
+        "bad-row": "", "good-row": "unretained",
+    }
+    saved = await management_ui.async_management_command(
+        hass, "admin", True, _residual_message(
+            "configuration", "save", config={"voice_scope_policy": "unretained"},
+            revision=payload["revision"],
+        )
+    )
+    assert saved["valid"] is True, saved
+    assert saved["configuration_repair"] == payload["configuration_repair"]
+    persisted = hass.config_entries.async_update_subentry.call_args.kwargs["data"]
+    assert persisted == {**subentry.data, "voice_scope_policy": "unretained"}
+    rules.assert_not_awaited()

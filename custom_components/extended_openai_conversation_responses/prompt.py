@@ -8,6 +8,7 @@ import re
 from types import SimpleNamespace
 from typing import Any
 
+from homeassistant.exceptions import TemplateError
 from homeassistant.helpers import template
 from homeassistant.helpers.template.helpers import resolve_area_id
 
@@ -64,6 +65,7 @@ from .model_payload import (
     RETRIEVED_DATA_SAFETY,
     temporary_memory_guidance,
 )
+from .public_errors import AssistantPromptError
 from .request import function_call_budget_available
 from .scope import resolve_data_scope
 from .template_diagnostics import private_rendering_diagnostics
@@ -122,6 +124,7 @@ def _render_template(
     hass: Any,
     raw: str,
     *,
+    field: str = CONF_PROMPT,
     exposed_entities: list[dict[str, Any]],
     current_device_id: str | None,
     user_input: Any,
@@ -162,6 +165,8 @@ def _render_template(
                     parse_result=False,
                 )
             )
+    except TemplateError:
+        raise AssistantPromptError(field) from None
     finally:
         if token is not None:
             _ACTIVE_GUEST_POLICY.reset(token)
@@ -388,7 +393,9 @@ def render_effective_prompt(
             if guest_policy.allows_entity_read(entity["entity_id"])
         ]
     exposed_entities = enrich_exposed_entities(hass, options, exposed_entities)
-    raw_prompt: str = options.get(CONF_PROMPT, DEFAULT_PROMPT)
+    raw_prompt = options.get(CONF_PROMPT, DEFAULT_PROMPT)
+    if not isinstance(raw_prompt, str):
+        raise AssistantPromptError(CONF_PROMPT, invalid_type=True)
     if raw_prompt in LEGACY_DEFAULT_PROMPTS:
         raw_prompt = DEFAULT_PROMPT
     embedded_skills_guidance = (
@@ -398,6 +405,7 @@ def render_effective_prompt(
     rendered_prompt = _render_template(
         hass,
         raw_prompt,
+        field=CONF_PROMPT,
         exposed_entities=exposed_entities,
         current_device_id=current_device_id,
         user_input=user_input,
@@ -603,14 +611,19 @@ def render_effective_prompt(
     if options.get(CONF_CURRENT_DATETIME_ENABLED, False):
         configured_datetime = options.get(
             CONF_CURRENT_DATETIME_TEMPLATE, DEFAULT_CURRENT_DATETIME_TEMPLATE
-        ).strip()
+        )
+        if not isinstance(configured_datetime, str):
+            raise AssistantPromptError(
+                CONF_CURRENT_DATETIME_TEMPLATE, invalid_type=True
+            )
         sections.append(
             PromptSection(
                 "current_datetime_context",
                 "Current date/time context",
                 _render_template(
                     hass,
-                    configured_datetime or _DEFAULT_CURRENT_DATETIME_CONTEXT,
+                    configured_datetime.strip() or _DEFAULT_CURRENT_DATETIME_CONTEXT,
+                    field=CONF_CURRENT_DATETIME_TEMPLATE,
                     exposed_entities=exposed_entities,
                     current_device_id=current_device_id,
                     user_input=user_input,
@@ -624,7 +637,12 @@ def render_effective_prompt(
     if options.get(CONF_EXPOSED_ENTITIES_ENABLED, False):
         configured_entities = options.get(
             CONF_EXPOSED_ENTITIES_TEMPLATE, DEFAULT_EXPOSED_ENTITIES_TEMPLATE
-        ).strip()
+        )
+        if not isinstance(configured_entities, str):
+            raise AssistantPromptError(
+                CONF_EXPOSED_ENTITIES_TEMPLATE, invalid_type=True
+            )
+        configured_entities = configured_entities.strip()
         sections.append(
             PromptSection(
                 "exposed_entities_context",
@@ -633,6 +651,7 @@ def render_effective_prompt(
                     _render_template(
                         hass,
                         configured_entities,
+                        field=CONF_EXPOSED_ENTITIES_TEMPLATE,
                         exposed_entities=exposed_entities,
                         current_device_id=current_device_id,
                         user_input=user_input,

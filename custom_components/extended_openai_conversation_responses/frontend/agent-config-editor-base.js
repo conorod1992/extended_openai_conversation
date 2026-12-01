@@ -9,6 +9,7 @@ import {readConfigurationDraft as readConfig, readConfigurationPreview, recordRe
 import {bindConfigurationInputs, updateConfigurationControl} from "./configuration-inputs.js";
 import {modelFieldPresentation, modelFieldNotes, webSearchControlState, modelCapabilitiesForDraft, resetReasoningEffort} from "./agent-config-model-presentation.js";
 import {friendlySettingLabel, friendlySettingValue, settingSearchAliases} from "./management-setting-metadata.js";
+import {CONFIG_OWNER_BY_KEY} from "./management-config-owners.js";
 import {settingBadgesMarkup} from "./management-decision-guidance.js";
 import {bindSingleRequestSave} from "./management-actions.js";
 import {saveBarMarkup, clone} from "./unsaved-state.js";
@@ -192,10 +193,13 @@ export function prepareConfigurationSections(panel) {
 
 export function renderConfigurationShell(panel, sections) {
   const defaults = panel._result?.defaults || {};
+  const repairs = Object.entries(panel._result?.configuration_repair || {})
+    .filter(([field]) => CONFIG_OWNER_BY_KEY[field] === panel._viewKey?.());
+  const repairNotice = repairs.length ? `<div class="notice warning" role="status"><strong>Saved settings need repair</strong><ul>${repairs.map(([field, message]) => `<li><strong>${panel._e(friendlySettingLabel(field))}</strong> ${panel._e(message)}</li>`).join("")}</ul></div>` : "";
   const intro = panel._viewKey?.() === "capabilities/web-skills"
     ? '<section class="page-intro"><h1>Web search & Skills</h1><p>Choose optional online information and installed instruction sets the assistant may load when needed.</p></section>'
     : "";
-  return `${intro}<div class="content-card config-surface">${sections}${saveBar(panel)}<span id="save-bar-anchor" class="sr-only" data-defaults="${panel._e(JSON.stringify(defaults))}"></span></div>`;
+  return `${intro}<div class="content-card config-surface">${repairNotice}${sections}${saveBar(panel)}<span id="save-bar-anchor" class="sr-only" data-defaults="${panel._e(JSON.stringify(defaults))}"></span></div>`;
 }
 
 export function regexRow(panel, rule, index, disabled = false) {

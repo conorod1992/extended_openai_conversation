@@ -4,6 +4,11 @@ from http import HTTPStatus
 
 from homeassistant.exceptions import HomeAssistantError, TemplateError
 
+from .const import (
+    CONF_CURRENT_DATETIME_TEMPLATE,
+    CONF_EXPOSED_ENTITIES_TEMPLATE,
+    CONF_PROMPT,
+)
 from .exceptions import (
     EffectOutcomeUnknown,
     EffectReplayBlocked,
@@ -15,6 +20,19 @@ from .exceptions import (
     SQLiteResultValueError,
     TokenLengthExceededError,
 )
+
+
+class AssistantPromptError(TemplateError):
+    """Source-free failure identifying the assistant setting that needs review."""
+
+    def __init__(self, field: str, *, invalid_type: bool = False) -> None:
+        label = {
+            CONF_PROMPT: "System prompt",
+            CONF_CURRENT_DATETIME_TEMPLATE: "Current date/time format",
+            CONF_EXPOSED_ENTITIES_TEMPLATE: "Device context format",
+        }[field]
+        reason = "must be text" if invalid_type else "could not render"
+        super().__init__(f"{label} {reason}. Review this setting in Management.")
 
 
 class SanitizedTemplateError(HomeAssistantError):
@@ -121,6 +139,8 @@ def safe_operational_explanation(error: BaseException) -> str | None:
         return "The SQLite query reached its deadline. Check for database contention or reduce the work performed by the query."
     if type(error) is SQLiteResultLimitExceeded:
         return "The SQLite result exceeded its configured limits. Reduce the rows or columns returned."
+    if type(error) is AssistantPromptError:
+        return str(error)
     if isinstance(error, TemplateError):
         return str(SanitizedTemplateError())
     if type(error) is SanitizedTemplateError:
@@ -189,6 +209,8 @@ def sanitize_template_error(error: BaseException) -> BaseException:
         seen.add(id(current))
         if isinstance(current, (EffectOutcomeUnknown, EffectResultUnavailable)):
             return error
+        if type(current) is AssistantPromptError:
+            return current
         if isinstance(current, TemplateError):
             return SanitizedTemplateError()
         current = current.__cause__ or current.__context__

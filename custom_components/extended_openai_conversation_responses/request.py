@@ -684,6 +684,7 @@ def build_provider_request_snapshot(
     from .agent_config import (
         legacy_processing_tier_was_omitted,
         normalize_agent_numeric_values,
+        normalized_agent_integer,
     )
 
     # Decode legacy scalar representations without materializing defaults or
@@ -742,6 +743,10 @@ def build_provider_request_snapshot(
             }
 
             max_tokens = options.get(CONF_MAX_TOKENS, DEFAULT_MAX_TOKENS)
+            if max_tokens not in (None, ""):
+                max_tokens = normalized_agent_integer(
+                    options, CONF_MAX_TOKENS, DEFAULT_MAX_TOKENS
+                )
             normalized_limit = normalize_output_token_limit(model, api_mode, max_tokens)
             if normalized_limit is not None:
                 field, value = normalized_limit

@@ -327,6 +327,19 @@ def test_legacy_satellite_mapping_falls_back_only_without_registry_mapping():
     assert voice_identity_runtime.voice_source_device_id(user_input) == "registry-device"
 
 
+@pytest.mark.parametrize(
+    "user",
+    [None, SimpleNamespace(is_active=False), SimpleNamespace(system_generated=True)],
+)
+async def test_new_voice_owner_must_be_eligible_but_untouched_owner_is_preserved(hass, monkeypatch, user):
+    lookup = AsyncMock(return_value=user)
+    monkeypatch.setattr(hass.auth, "async_get_user", lookup)
+    previous = {CONF_VOICE_DEVICE_MAPPINGS: {"stale device": "stale-owner"}}
+    changes = voice_identity_runtime.async_validate_voice_identity_changes
+    await changes(hass, previous, {**previous, CONF_VOICE_SCOPE_POLICY: "unretained"})
+    lookup.assert_not_awaited()
+    with pytest.raises(voice_identity_runtime.AgentConfigError, match="voice_default_user_id"):
+        await changes(hass, previous, {**previous, CONF_VOICE_DEFAULT_USER_ID: "other"})
 def test_canonical_satellite_continuity_is_independent_of_legacy_owner_mapping(monkeypatch):
     monkeypatch.setattr(
         voice_identity_runtime, "registered_satellite",

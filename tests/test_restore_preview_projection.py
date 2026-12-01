@@ -3,6 +3,7 @@
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -11,7 +12,9 @@ from custom_components.extended_openai_conversation_responses import (
     backup,
     backup_transfer as bt,
     transfer,
+    voice_identity_runtime,
 )
+from custom_components.extended_openai_conversation_responses.agent_config import AgentConfigError
 from custom_components.extended_openai_conversation_responses.conversation_archive import (
     ArchiveSession,
     ArchiveTurn,
@@ -20,6 +23,26 @@ from homeassistant.util import dt as dt_util
 from tests.test_backup import _document
 from tests.test_restore_recovery import _states
 from tests.test_selective_restore_concurrency import RestoreHarness
+
+
+async def test_restore_cannot_unmask_an_existing_satellite_owner(monkeypatch):
+    tx = RestoreHarness(monkeypatch)
+    satellite = "assist_satellite.kitchen"
+    device = "registry-device"
+    monkeypatch.setattr(
+        voice_identity_runtime, "registered_satellite",
+        lambda _, source: SimpleNamespace(device_id=device) if source == satellite else None,
+    )
+    tx.state.config["voice_device_mappings"] = {satellite: "user:alice", device: "unretained"}
+    imported = replace(
+        tx.imported,
+        config={**tx.state.config, "voice_device_mappings": {satellite: "user:alice"}},
+        available_sections=frozenset({transfer.SECTION_CONFIGURATION}),
+    )
+    with pytest.raises(AgentConfigError, match="re-enable"):
+        await transfer.async_materialize_restore(
+            tx.hass, tx.entry, tx.subentry, imported, current_snapshot=tx.state,
+        )
 
 
 def _activity(state, category):

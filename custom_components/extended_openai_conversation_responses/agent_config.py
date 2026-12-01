@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from copy import deepcopy
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 import math
 import re
@@ -173,7 +174,10 @@ from .const import (
     TEMPORARY_MEMORY_OPTIONS,
     USAGE_RETENTION_FIELDS,
     USAGE_RETENTION_OPTIONS,
+    VOICE_IDENTITY_FIELDS,
     VOICE_POLICIES,
+    VOICE_POLICY_DEVICE_MAPPING,
+    VOICE_UNMAPPED_POLICIES,
     WEB_SEARCH_CONTEXT_OPTIONS,
 )
 from .function_execution import (
@@ -200,6 +204,14 @@ from .local_intents import (
     DEFAULT_LOCAL_INTENTS_ENABLED,
 )
 from .memory import get_memory_mode
+from .scope import (
+    SHARED_HOUSEHOLD_SCOPE_ID,
+    UNRETAINED_SCOPE_ID,
+    normalized_voice_user_id,
+    valid_voice_identifier,
+    valid_voice_user_id,
+    voice_mapping_user_id,
+)
 from .skill_availability import preserves_skill_loader_availability, skill_loader_status
 from .yaml_serialization import (
     InvalidSerializedUnicode,
@@ -543,7 +555,9 @@ def agent_config_options() -> dict[str, list[dict[str, Any]]]:
             _choice(value, f"{value} days") for value in ARCHIVE_RETENTION_OPTIONS
         ],
         CONF_VOICE_SCOPE_POLICY: [_choice(value) for value in VOICE_POLICIES],
-        CONF_VOICE_UNMAPPED_POLICY: [_choice(value) for value in VOICE_POLICIES],
+        CONF_VOICE_UNMAPPED_POLICY: [
+            _choice(value) for value in VOICE_UNMAPPED_POLICIES
+        ],
         CONF_SHARED_MEMORY_MODE: [_choice(value) for value in SHARED_MEMORY_MODES],
         CONF_USAGE_REQUEST_RETENTION_DAYS: [
             _choice(value, f"{value} days" if value else "Disabled")
@@ -1003,6 +1017,21 @@ def validate_agent_sampling_values(config: Mapping[str, Any]) -> None:
                 raise AgentConfigError(key, f"must be 0 to {maximum}")
 
 
+# Settings round-trip through JavaScript numbers in Management and portable JSON.
+_MAX_EXACT_CONFIG_INTEGER = 2**53 - 1
+
+
+def _validate_exact_config_integers(
+    config: Mapping[str, Any], keys: tuple[str, ...]
+) -> None:
+    _require_type(config, keys, int)
+    for key in keys:
+        if key in config and abs(config[key]) > _MAX_EXACT_CONFIG_INTEGER:
+            raise AgentConfigError(
+                key, "integer is outside the exact JSON number range"
+            )
+
+
 def _coerce_legacy_numbers(config: dict[str, Any]) -> None:
     """Normalize numeric values stored as strings by older selector flows."""
     integer_keys = (
@@ -1025,22 +1054,30 @@ def _coerce_legacy_numbers(config: dict[str, Any]) -> None:
             try:
                 integer = int(stripped.split(".", maxsplit=1)[0])
             except ValueError:
-                if key not in USAGE_RETENTION_FIELDS:
-                    raise
+                # Leave the raw value for field validation or a repair projection.
                 continue
-        elif isinstance(value, float) and value.is_integer():
+        elif (
+            isinstance(value, float)
+            and abs(value) <= _MAX_EXACT_CONFIG_INTEGER
+            and value.is_integer()
+        ):
             integer = int(value)
         else:
             continue
         if key not in USAGE_RETENTION_FIELDS or integer in USAGE_RETENTION_OPTIONS:
             config[key] = integer
 
-    for key in (CONF_TOP_P, CONF_TEMPERATURE):
+    for key, maximum in ((CONF_TOP_P, 1), (CONF_TEMPERATURE, 2)):
         value = config.get(key)
         if isinstance(value, str):
             try:
-                config[key] = float(value.strip())
-            except ValueError:
+                exact = Decimal(value.strip())
+                if not exact.is_finite() or not 0 <= exact <= maximum:
+                    continue
+                converted = float(exact)
+                if converted != 0 or exact == 0:
+                    config[key] = converted
+            except InvalidOperation, OverflowError, ValueError:
                 continue
 
 
@@ -1053,7 +1090,7 @@ def normalized_agent_integer(data: Mapping[str, Any], key: str, default: int) ->
     """Read one historical integer without validating unrelated settings."""
     scalar = {key: data.get(key, default)}
     normalize_agent_numeric_values(scalar)
-    _require_type(scalar, (key,), int)
+    _validate_exact_config_integers(scalar, (key,))
     return cast(int, scalar[key])
 
 
@@ -1065,6 +1102,57 @@ def normalized_context_threshold(data: Mapping[str, Any]) -> int:
     if threshold < 1:
         raise AgentConfigError(CONF_CONTEXT_THRESHOLD, "must be at least 1")
     return threshold
+
+
+def validate_voice_identity_config(
+    config: Mapping[str, Any], previous: Mapping[str, Any] | None = None
+) -> None:
+    """Validate shapes, with lexical checks on newly authored owners and sources."""
+    previous = {} if previous is None else previous
+    for field, policies in (
+        (CONF_VOICE_SCOPE_POLICY, VOICE_POLICIES),
+        (CONF_VOICE_UNMAPPED_POLICY, VOICE_UNMAPPED_POLICIES),
+    ):
+        _require_type(config, (field,), str)
+        if (
+            field in config
+            and config[field] not in policies
+            and not (
+                field == CONF_VOICE_UNMAPPED_POLICY
+                and config[field] == previous.get(field) == VOICE_POLICY_DEVICE_MAPPING
+            )
+        ):
+            raise AgentConfigError(field, "unsupported value")
+
+    field = CONF_VOICE_DEFAULT_USER_ID
+    default_owner = config.get(field)
+    if default_owner is not None and not isinstance(default_owner, str):
+        raise AgentConfigError(field, "must be a user ID or empty")
+    if default_owner and default_owner != previous.get(field):
+        owner_id = normalized_voice_user_id(default_owner)
+        if owner_id is None or not valid_voice_user_id(owner_id):
+            raise AgentConfigError(field, "must be a valid Home Assistant user ID")
+
+    field = CONF_VOICE_DEVICE_MAPPINGS
+    mappings = config.get(field, {})
+    if not isinstance(mappings, dict) or not all(
+        isinstance(device, str) and isinstance(owner, str)
+        for device, owner in mappings.items()
+    ):
+        raise AgentConfigError(field, "must map device IDs to scope owners")
+    old_mappings = previous.get(field)
+    for device, owner in mappings.items():
+        if isinstance(old_mappings, Mapping) and old_mappings.get(device) == owner:
+            continue
+        if not valid_voice_identifier(device):
+            raise AgentConfigError(
+                field, "device assignments must have a valid source ID"
+            )
+        if owner in ("shared", SHARED_HOUSEHOLD_SCOPE_ID, UNRETAINED_SCOPE_ID):
+            continue
+        owner_id = voice_mapping_user_id(owner)
+        if owner_id is None or not valid_voice_user_id(owner_id):
+            raise AgentConfigError(field, "device assignments must have a valid owner")
 
 
 def normalized_function_call_budget(
@@ -1127,7 +1215,8 @@ def _agent_config_value_base(
     """Interpret stored scalar values before either validation or projection."""
     result = agent_config_defaults() if apply_defaults else {}
     result.update(deepcopy(data))
-    if result.get(CONF_PROMPT) in LEGACY_DEFAULT_PROMPTS:
+    prompt = result.get(CONF_PROMPT)
+    if isinstance(prompt, str) and prompt in LEGACY_DEFAULT_PROMPTS:
         result[CONF_PROMPT] = DEFAULT_PROMPT
     normalize_agent_numeric_values(result)
     normalize_reasoning_defaults(
@@ -1279,6 +1368,7 @@ def normalize_agent_config(
     function_tools_as_list: bool = False,
     allow_unavailable_skills: bool = False,
     allow_legacy_usage_retention: bool = False,
+    previous_voice_config: Mapping[str, Any] | None = None,
     provider: str | None = None,
 ) -> dict[str, Any]:
     """Validate config; reuse Function results only for identical Function inputs.
@@ -1301,6 +1391,7 @@ def normalize_agent_config(
     result = _agent_config_value_base(
         data, apply_defaults=apply_defaults, provider=provider
     )
+    validate_voice_identity_config(result, previous_voice_config)
     selected_model, provider, reasoning_options = _configuration_reasoning_context(
         result, provider
     )
@@ -1348,8 +1439,6 @@ def normalize_agent_config(
             CONF_MEMORY_RETRIEVAL_MODE,
             CONF_MEMORY_EMBEDDING_MODEL,
             CONF_TEMPORARY_MEMORY,
-            CONF_VOICE_SCOPE_POLICY,
-            CONF_VOICE_UNMAPPED_POLICY,
             CONF_SHARED_MEMORY_MODE,
             CONF_GUEST_KNOWLEDGE_POLICY,
             CONF_GUEST_FUNCTION_POLICY,
@@ -1361,7 +1450,7 @@ def normalize_agent_config(
         raise AgentConfigError(
             CONF_CHAT_MODEL, "must be a nonempty model or deployment name"
         )
-    _require_type(
+    _validate_exact_config_integers(
         result,
         (
             CONF_MAX_TOKENS,
@@ -1372,7 +1461,6 @@ def normalize_agent_config(
             CONF_MEMORY_AUTO_RETRIEVE_LIMIT,
             CONF_GUEST_POLICY_VERSION,
         ),
-        int,
     )
     validate_agent_sampling_values(result)
 
@@ -1385,8 +1473,6 @@ def normalize_agent_config(
         CONF_MEMORY_RETRIEVAL_MODE: MEMORY_RETRIEVAL_MODES,
         CONF_TEMPORARY_MEMORY: TEMPORARY_MEMORY_OPTIONS,
         CONF_ARCHIVE_RETENTION_DAYS: ARCHIVE_RETENTION_OPTIONS,
-        CONF_VOICE_SCOPE_POLICY: VOICE_POLICIES,
-        CONF_VOICE_UNMAPPED_POLICY: VOICE_POLICIES,
         CONF_SHARED_MEMORY_MODE: SHARED_MEMORY_MODES,
         CONF_CONTEXT_TRUNCATE_STRATEGY: [
             item["key"] for item in CONTEXT_TRUNCATE_STRATEGIES
@@ -1462,14 +1548,6 @@ def normalize_agent_config(
         except Exception as err:
             concise = " ".join(str(err).split())[:300] or type(err).__name__
             raise AgentConfigError(key, f"invalid template: {concise}") from err
-    mappings = result.get(CONF_VOICE_DEVICE_MAPPINGS, {})
-    if not isinstance(mappings, dict) or not all(
-        isinstance(key, str) and isinstance(value, str)
-        for key, value in mappings.items()
-    ):
-        raise AgentConfigError(
-            CONF_VOICE_DEVICE_MAPPINGS, "must map device IDs to scope owners"
-        )
     skills = result.get(CONF_SKILLS, [])
     if not isinstance(skills, list) or not all(
         isinstance(skill, str) for skill in skills
@@ -1566,6 +1644,7 @@ def merge_agent_config(
         function_tools_as_list=function_tools_as_list,
         allow_unavailable_skills=True,
         allow_legacy_usage_retention=True,
+        previous_voice_config=current,
         provider=provider,
     )
     if normalized.get(CONF_SKILLS):
@@ -1654,6 +1733,7 @@ def normalize_persisted_agent_config(
         function_tools_as_list=function_tools_as_list,
         allow_unavailable_skills=True,
         allow_legacy_usage_retention=True,
+        previous_voice_config=data,
         provider=provider,
     )
 
@@ -1684,10 +1764,48 @@ def model_capabilities(model: str, *, provider: str | None = None) -> dict[str, 
     return capabilities
 
 
+REPAIRABLE_GENERAL_CONFIGURATION_FIELDS = (
+    frozenset(
+        {
+            CONF_CONTEXT_THRESHOLD,
+            CONF_CONTEXT_TRUNCATE_STRATEGY,
+            CONF_CONTINUE_CONVERSATION,
+            CONF_CONVERSATION_CONTINUITY,
+            CONF_CONVERSATION_TIMEOUT_MINUTES,
+            CONF_CURRENT_DATETIME_ENABLED,
+            CONF_CURRENT_DATETIME_TEMPLATE,
+            CONF_EXPOSED_ENTITIES_ENABLED,
+            CONF_EXPOSED_ENTITIES_TEMPLATE,
+            CONF_PROMPT,
+        }
+    )
+    | VOICE_IDENTITY_FIELDS
+)
+_RECOVERABLE_MODEL_SETTINGS = frozenset(
+    {
+        CONF_CHAT_MODEL,
+        CONF_MAX_TOKENS,
+        CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION,
+        CONF_TEMPERATURE,
+        CONF_TOP_P,
+        CONF_SERVICE_TIER,
+        CONF_REASONING_EFFORT,
+        CONF_SPEECH_REGEX_REPLACEMENTS,
+    }
+)
+REPAIRABLE_CONFIGURATION_FIELDS = (
+    REPAIRABLE_GENERAL_CONFIGURATION_FIELDS | _RECOVERABLE_MODEL_SETTINGS
+)
+
+
 def agent_config_model_repair_snapshot(
-    data: dict[str, Any], *, provider: str | None = None
+    data: dict[str, Any],
+    *,
+    provider: str | None = None,
+    preparsed_function_tools: bool = False,
+    issues: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Display invalid saved model controls without certifying a save or run.
+    """Display damaged saved fields without certifying a save or run.
 
     Validate every other setting using private stand-ins, then restore
     the exact damaged values for the editor. Never cache this as validated data.
@@ -1704,6 +1822,8 @@ def agent_config_model_repair_snapshot(
         if isinstance(value, float) and math.isfinite(value):
             return value
         # Keep invalid values visible without breaking WebSocket serialization.
+        if isinstance(value, int) and value.bit_length() > 1024:
+            return "Saved integer is outside the supported range"
         return replace_surrogates(str(value)) if isinstance(value, (int, float)) else ""
 
     damaged: dict[str, Any] = {}
@@ -1769,7 +1889,44 @@ def agent_config_model_repair_snapshot(
     source = {**data, **{key: defaults[key] for key in damaged if key in defaults}}
     if CONF_REASONING_EFFORT in damaged or source.get(CONF_REASONING_EFFORT) is None:
         source.pop(CONF_REASONING_EFFORT, None)
-    return {**agent_config_snapshot(source, provider=provider), **damaged}
+    if issues is not None:
+        issues.update(
+            {
+                field: "The saved value is invalid. Replace it to repair this setting."
+                for field in damaged
+            }
+        )
+    while True:
+        try:
+            snapshot = agent_config_snapshot(
+                source,
+                preparsed_function_tools=preparsed_function_tools,
+                provider=provider,
+            )
+            break
+        except AgentConfigError as err:
+            field = err.field
+            if field not in REPAIRABLE_GENERAL_CONFIGURATION_FIELDS or field in damaged:
+                raise
+            if issues is not None:
+                issues[field] = str(err).split(": ", 1)[-1]
+            value = data.get(field)
+            if field == CONF_VOICE_DEVICE_MAPPINGS and isinstance(value, dict):
+                damaged[field] = {
+                    replace_surrogates(device): replace_surrogates(owner)
+                    if isinstance(owner, str)
+                    else ""
+                    for device, owner in value.items()
+                    if isinstance(device, str)
+                }
+            elif field in (CONF_CONTEXT_THRESHOLD, CONF_CONVERSATION_TIMEOUT_MINUTES):
+                damaged[field] = editable_number(value)
+            else:
+                damaged[field] = (
+                    replace_surrogates(value) if isinstance(value, str) else None
+                )
+            source[field] = defaults[field]
+    return {**snapshot, **damaged}
 
 
 def _configured_tools_yaml(data: Mapping[str, Any]) -> str | None:

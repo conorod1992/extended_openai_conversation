@@ -32,9 +32,11 @@ function summary(config, panel) {
 }
 
 function policySelect(panel, key, label, value, help, fallback = false) {
-  const values = (panel?._result?.options?.[key] || ["unretained", "shared", "default_user", ...(fallback ? [] : ["device_mapping"])]).map((item) => typeof item === "string" ? item : item.value);
-  if (value && !values.includes(value)) values.push(value);
-  return `<div class="setting" data-field="${key}" data-setting><label for="config-${key}">${escape(panel, label)}</label><select id="config-${key}" data-config="${key}">${values.map((item) => `<option value="${escape(panel, item)}" ${item === value ? "selected" : ""}>${escape(panel, fallback && item === "device_mapping" ? "Device mapping again (no saved personal data)" : policyLabels[item] || item.replaceAll("_", " "))}</option>`).join("")}</select><small>${escape(panel, help)}</small><span class="field-error" data-error="${key}"></span></div>`;
+  const values = (panel?._result?.options?.[key] || ["unretained", "shared", "default_user", "device_mapping"])
+    .map((item) => typeof item === "string" ? item : item.value)
+    .filter((item) => !fallback || item !== "device_mapping");
+  const savedChoice = values.includes(value) ? "" : `<option value="${escape(panel, value)}" disabled selected>${fallback && value === "device_mapping" ? "Legacy fallback · no retained data" : "Invalid saved policy"}</option>`;
+  return `<div class="setting" data-field="${key}" data-setting><label for="config-${key}">${escape(panel, label)}</label><select id="config-${key}" data-config="${key}">${savedChoice}${values.map((item) => `<option value="${escape(panel, item)}" ${item === value ? "selected" : ""}>${escape(panel, policyLabels[item] || item.replaceAll("_", " "))}</option>`).join("")}</select><small>${escape(panel, help)}</small><span class="field-error" data-error="${key}"></span></div>`;
 }
 
 export function renderVoiceIdentityCore(panel) {
@@ -46,12 +48,17 @@ export function renderVoiceIdentityCore(panel) {
   const selectedUser = String(config.voice_default_user_id || "");
   const mapping = config.voice_scope_policy === "device_mapping";
   const defaultActive = config.voice_scope_policy === "default_user" || (mapping && config.voice_unmapped_policy === "default_user");
-  const fallbackCard = `<section class="supporting-panel voice-policy-card" data-voice-fallback-card><h2>When a voice device is not assigned</h2><p>Used when device assignment is selected but no usable assignment exists, including deleted or inactive users. An explicit no-retained-data assignment takes precedence.</p>${policySelect(panel, "voice_unmapped_policy", "If the device is not assigned", String(config.voice_unmapped_policy || "unretained"), "Choose the fallback when an assignment is missing or unusable.", true)}</section>`;
+  const repairs = panel?._result?.configuration_repair || {};
+  const clearDamagedDefault = repairs.voice_default_user_id && config.voice_default_user_id === null;
+  const clearDamagedMappings = repairs.voice_device_mappings && config.voice_device_mappings === null;
+  const fallbackCard = `<section class="supporting-panel voice-policy-card" data-voice-fallback-card><h2>When a voice device is not assigned</h2><p>Used when device assignment is selected but no usable assignment exists, including deleted or inactive users. An explicit no-retained-data assignment takes precedence.</p>${policySelect(panel, "voice_unmapped_policy", "If the device is not assigned", String(config.voice_unmapped_policy ?? (repairs.voice_unmapped_policy ? "" : "unretained")), "Choose the fallback when an assignment is missing or unusable.", true)}</section>`;
   const defaultCard = `<section class="supporting-panel voice-default-card" data-voice-default-card><h2>Default voice user</h2><p>Used only when an unidentified-voice policy explicitly chooses the default user.</p><div class="setting" data-field="voice_default_user_id" data-setting><label>Home Assistant user</label><ha-user-picker id="config-voice_default_user_picker" class="voice-native-picker" data-user-picker></ha-user-picker><input type="hidden" id="config-voice_default_user_id" data-config="voice_default_user_id" value="${escape(panel, selectedUser)}"><small>Choose a Home Assistant user.</small><span class="field-error" data-error="voice_default_user_id"></span></div></section>`;
   return `<p class="help">Authenticated Home Assistant identity takes precedence over these settings.</p>
+    ${clearDamagedDefault ? '<button type="button" class="secondary" data-clear-voice-setting="voice_default_user_id">Clear invalid saved default user</button>' : ""}
+    ${clearDamagedMappings ? '<button type="button" class="secondary" data-clear-voice-setting="voice_device_mappings">Clear invalid saved assignments</button>' : ""}
     <details class="eoc-details-base voice-identity-help"><summary>How voice identity is resolved</summary><div class="voice-identity-flow"><div class="voice-flow-step"><strong>1 · Signed-in identity wins</strong><small>If Home Assistant supplies an authenticated user, that user's personal scope is used regardless of the settings below.</small></div><div class="voice-flow-step"><strong>2 · Otherwise use the voice policy</strong><small>Unidentified requests can use no saved personal data, shared household data, a default user, or a device assignment.</small></div><div class="voice-flow-step"><strong>3 · No identity guessing</strong><small>Assignments use the source device ID, or satellite ID if unavailable. Room, presence, Bluetooth and camera data do not identify the speaker.</small></div></div></details>
     <div class="notice"><strong>Behaviour with these settings</strong><p id="voice-current-summary">${escape(panel, summary(config, panel))}</p></div>
-    <div class="voice-policy-grid" data-voice-policy-grid><section class="supporting-panel voice-policy-card"><h2>Unidentified voice requests</h2>${policySelect(panel, "voice_scope_policy", "Use saved data from", String(config.voice_scope_policy || "unretained"), "Choose the data owner for unidentified voice requests.")}</section>${mapping ? fallbackCard : ""}</div>
+    <div class="voice-policy-grid" data-voice-policy-grid><section class="supporting-panel voice-policy-card"><h2>Unidentified voice requests</h2>${policySelect(panel, "voice_scope_policy", "Use saved data from", String(config.voice_scope_policy ?? (repairs.voice_scope_policy ? "" : "unretained")), "Choose the data owner for unidentified voice requests.")}</section>${mapping ? fallbackCard : ""}</div>
     <div data-voice-default-host>${defaultActive ? defaultCard : ""}</div>
     <details class="eoc-details-base voice-inactive-settings" data-voice-inactive-settings ${mapping && defaultActive ? "hidden" : ""}><summary>Saved inactive voice settings</summary><p class="help">These saved values are retained, but are used only when the voice policy above selects them.</p><div data-voice-inactive-host>${mapping ? "" : fallbackCard}${defaultActive ? "" : defaultCard}</div></details>
     <div data-voice-mapping-feature data-voice-mapping-value="${escape(panel,JSON.stringify(config.voice_device_mappings || {}))}" data-voice-mapping-rows="${escape(panel,JSON.stringify(mappingRows))}" ${mapping ? 'style="min-height:96px"' : ""}>${mapping ? '<section class="supporting-panel voice-mappings-card"><h2>Voice device assignments</h2><p class="help">Loading saved assignments…</p></section>' : ""}</div>`;
@@ -116,6 +123,15 @@ async function hydrateMapping(panel) {
 
 export function bindVoiceIdentityCore(panel) {
   const root = panel.shadowRoot;
+  for (const button of root.querySelectorAll("[data-clear-voice-setting]")) {
+    button.addEventListener("click", () => {
+      const field = button.dataset.clearVoiceSetting;
+      if (!panel._draft || panel._draft[field] !== null) return;
+      panel._draft[field] = field === "voice_device_mappings" ? {} : "";
+      panel._syncConfigDirty();
+      panel._render();
+    });
+  }
   const picker = root.querySelector("#config-voice_default_user_picker");
   const hidden = root.querySelector('[data-config="voice_default_user_id"]');
   if (picker) {

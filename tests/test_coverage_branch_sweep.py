@@ -1245,7 +1245,7 @@ def test_transfer_configuration_mapping_handles_non_mapping_and_devices() -> Non
     assert mapped[transfer.CONF_VOICE_DEFAULT_USER_ID] == "bob"
     assert mapped[transfer.CONF_VOICE_DEVICE_MAPPINGS] == {
         "phone": "user:bob",
-        "7": "shared",
+        7: "shared",
     }
     assert config[transfer.CONF_VOICE_DEFAULT_USER_ID] == "alice"
 
