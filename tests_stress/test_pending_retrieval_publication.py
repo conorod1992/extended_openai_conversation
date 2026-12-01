@@ -11,6 +11,7 @@ import atomicwrites
 import pytest
 from pytest_homeassistant_custom_component.common import MockUser
 
+from custom_components.extended_openai_conversation_responses import agent_configuration
 from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_CHAT_COMPLETIONS,
 )
@@ -51,7 +52,7 @@ from tests_stress.test_provider_wire_privacy import _say
 @pytest.mark.parametrize("boundary", ["before", "after"])
 @pytest.mark.usefixtures("real_store_io")
 async def test_retained_optional_manager_recovers_compound_storage_fault(
-    hass, monkeypatch, stress_trace, kind, boundary
+    hass, hass_ws_client, monkeypatch, stress_trace, kind, boundary
 ):
     from datetime import timedelta
 
@@ -84,6 +85,10 @@ async def test_retained_optional_manager_recovers_compound_storage_fault(
     path = Path(storage.path)
     replace = atomicwrites.replace_atomic
     load = ha_storage.json_util.load_json
+    failed_reads = 0
+    now = 100.0
+    if kind == "knowledge":
+        monkeypatch.setattr(agent_configuration, "monotonic", lambda: now)
 
     def fail_replace(source, target):
         if Path(target) == path:
@@ -93,7 +98,9 @@ async def test_retained_optional_manager_recovers_compound_storage_fault(
         return replace(source, target)
 
     def fail_read(filename, *args, **kwargs):
+        nonlocal failed_reads
         if Path(filename) == path:
+            failed_reads += 1
             raise OSError(errno.EIO, "Compound recovery read failure")
         return load(filename, *args, **kwargs)
 
@@ -110,8 +117,13 @@ async def test_retained_optional_manager_recovers_compound_storage_fault(
         else:
             # The same warm agent must permit an unrelated provider-bound turn
             # while the optional library is still unavailable.
-            _install_wire(monkeypatch, agent, [_chat_sse_text("Still available")])
+            reads_after_write = failed_reads
+            _install_wire(monkeypatch, agent, [_chat_sse_text("Still available")] * 3)
             assert _speech(await _say(hass, agent.entry.entry_id, owner.id, "Tell me a joke")) == "Still available"
+            assert failed_reads == reads_after_write + 1
+            for _ in range(2):
+                assert _speech(await _say(hass, agent.entry.entry_id, owner.id, "Tell me another joke")) == "Still available"
+            assert failed_reads == reads_after_write + 1
         assert path.read_bytes() == durable
     if kind == "temporary":
         _install_wire(monkeypatch, agent, [
@@ -123,6 +135,13 @@ async def test_retained_optional_manager_recovers_compound_storage_fault(
         assert {"SAVED_ALICE", "SAVED_BOB", "HEALTHY_NEW"} <= {row["content"] for row in rows}
         assert len(rows) == 3 + int(boundary == "after")
     else:
+        if boundary == "before":
+            # An explicit Management read can recover the same library during cooldown.
+            admin = await _admin_client(hass, hass_ws_client)
+            listed = await _management_call(admin, entry=agent.entry, section="knowledge", action="list")
+            assert len(listed["sources"]) == 1
+        else:
+            now += agent_configuration._KNOWLEDGE_FAILURE_RETRY_SECONDS
         _install_wire(monkeypatch, agent, [_chat_sse_text("Recovered conversation")])
         assert _speech(await _say(hass, agent.entry.entry_id, owner.id, "Tell me another joke")) == "Recovered conversation"
         wire = _install_wire(monkeypatch, agent, [

@@ -337,13 +337,13 @@ async def async_ensure_optional_manager(
                 )
             return False
         setattr(entity, attribute, manager)
-        if diagnostics is not None and diagnostics.pop(subsystem, None) is not None:
-            _LOGGER.info(
-                "%s recovered; entry=%s assistant=%s",
-                subsystem,
-                entity.entry.entry_id,
-                entity.subentry.subentry_id,
-            )
+    if diagnostics is not None and diagnostics.pop(subsystem, None) is not None:
+        _LOGGER.info(
+            "%s recovered; entry=%s assistant=%s",
+            subsystem,
+            entity.entry.entry_id,
+            entity.subentry.subentry_id,
+        )
     _set_subsystem_status(entity, subsystem, True, healthy=True)
     return True
 
@@ -351,14 +351,17 @@ async def async_ensure_optional_manager(
 async def async_ensure_knowledge_manager(
     entity: Any, loader: Any, *, force_load: bool = False
 ) -> bool:
-    """Throttle cold-load failures while allowing immediate post-write recovery."""
+    """Throttle completed load failures while giving new invalidations an immediate retry."""
     registration = require_current_registration(entity)
-    cold = getattr(entity, "_knowledge", None) is None
+    has_owned_load = (
+        registration is not None and "_knowledge" in registration.optional_loads
+    )
     if (
-        cold
-        and registration is not None
+        registration is not None
         and registration.knowledge_retry_after > monotonic()
-        and "_knowledge" not in registration.optional_loads
+        and not has_owned_load
+        and not force_load
+        and not optional_manager_ready(getattr(entity, "_knowledge", None))
     ):
         from .knowledge import get_loaded_knowledge
 
@@ -376,13 +379,15 @@ async def async_ensure_knowledge_manager(
         subsystem="knowledge",
         loader=loader,
         failure_message="Unable to initialize Knowledge Library",
-        force_load=force_load,
+        # A retained manager may already look ready after the owned background
+        # load finished. Collect that result before a future invalidation.
+        force_load=force_load or has_owned_load,
     )
     registration = require_current_registration(entity)
     if registration is not None:
         if ready:
             registration.knowledge_retry_after = 0.0
-        elif cold and "_knowledge" not in registration.optional_loads:
+        elif "_knowledge" not in registration.optional_loads:
             registration.knowledge_retry_after = (
                 monotonic() + _KNOWLEDGE_FAILURE_RETRY_SECONDS
             )

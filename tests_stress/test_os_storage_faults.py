@@ -368,9 +368,10 @@ def _files(path: str) -> set[str]:
 async def test_public_consumer_recovers_first_after_commit_and_failed_readback(
     hass, monkeypatch, real_store_io, stress_trace, owner, api_mode
 ):
-    """Assist is the first caller after restoration; no test getter heals runtime."""
+    """Assist recovers the committed generation on its first eligible attempt."""
     import json
 
+    from custom_components.extended_openai_conversation_responses import agent_configuration
     from custom_components.extended_openai_conversation_responses.memory import (
         PersistentMemory,
     )
@@ -397,6 +398,9 @@ async def test_public_consumer_recovers_first_after_commit_and_failed_readback(
         function_tool_error_recovery=True,
     )
     entry = agent.entry
+    now = 100.0
+    if owner == "knowledge":
+        monkeypatch.setattr(agent_configuration, "monotonic", lambda: now)
     if owner == "memory":
         manager = agent._memory
         await manager.async_add(
@@ -470,8 +474,10 @@ async def test_public_consumer_recovers_first_after_commit_and_failed_readback(
             fault.setattr(Store, "_async_load_data", unreadable)
             with pytest.raises(OSError, match="commit acknowledgement"):
                 await mutate()
+            reads_after_write = len(readbacks)
             result, failed_wire = await say("degraded-consumer")
             if owner == "knowledge":
+                assert len(readbacks) == reads_after_write + 1
                 assert result.response.error_code is not None
                 assert len(failed_wire.requests) == 1
             else:
@@ -485,7 +491,14 @@ async def test_public_consumer_recovers_first_after_commit_and_failed_readback(
                 assert failed["status"] == "error"
                 assert failed["error"] == "persistent memory has not been initialized"
         assert readbacks
-        # First request after restoring the dependency, with the original entity.
+        if owner == "knowledge":
+            # Restoring the disk does not probe it during cooldown. The first
+            # eligible Assist request owns recovery of the original manager.
+            result, cooldown_wire = await say("cooldown-consumer")
+            assert result.response.error_code is not None
+            assert len(cooldown_wire.requests) == 1
+            assert not manager.initialized
+            now += agent_configuration._KNOWLEDGE_FAILURE_RETRY_SECONDS
         result, recovered_wire = await say("restored-consumer")
         assert _speech(result) == "Read committed state"
         payload = json.dumps(

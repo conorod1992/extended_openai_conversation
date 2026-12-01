@@ -359,14 +359,18 @@ async def test_knowledge_initialization_failure_is_retryable(monkeypatch, caplog
     assert calls == 3
 
 
-async def test_knowledge_pending_initialization_keeps_its_owner(monkeypatch) -> None:
+@pytest.mark.parametrize("retained", [False, True])
+async def test_knowledge_pending_initialization_keeps_its_owner(monkeypatch, retained) -> None:
     entity = RuntimeEntity({**_disabled_runtime_config(), CONF_KNOWLEDGE_ENABLED: True})
     started, release = asyncio.Event(), asyncio.Event()
-    manager = object()
+    manager = SimpleNamespace(initialized=False)
+    if retained:
+        entity._knowledge = manager
 
     async def get_knowledge(*_args):
         started.set()
         await release.wait()
+        manager.initialized = True
         return manager
 
     loader = AsyncMock(side_effect=get_knowledge)
@@ -383,6 +387,7 @@ async def test_knowledge_pending_initialization_keeps_its_owner(monkeypatch) -> 
     await pending
     await async_reconcile_runtime_configuration(entity)
     assert entity._knowledge is manager
+    assert "_knowledge" not in registration.optional_loads
     loader.assert_awaited_once()
 
 

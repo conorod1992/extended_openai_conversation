@@ -39,3 +39,25 @@ Values below are medians across three processes. Parentheses show the minimum an
 The single-CPU effect is repeatable: extra workers provide no throughput gain and increase transient memory and loop delay. This strengthens the case for investigating narrowly scoped CPU scheduling as performance work. It does not show that EOAI currently needs an aggregate concurrency limit for robustness. Existing Knowledge mutations already serialize per assistant; a new shared limit would primarily govern work across assistants and subsystems. The real constrained mixed-workload tests passed, and this probe does not measure their user-visible queueing tradeoffs or maximum admitted inputs.
 
 **Decision: do not implement a production admission limit in this PR.** A blanket semaphore would add policy and lifecycle complexity without a demonstrated end-to-end robustness benefit. In particular, it would not bound memory already retained by queued inputs. Cancelling an await on a thread also does not stop the thread, so releasing a permit on caller cancellation would create a false concurrency bound. A future targeted implementation must settle actual worker lifetime, preserve maintenance ownership and test fairness and cancellation through real mixed workflows. These are requirements for an optional performance experiment, not outstanding confirmed P1/P2 defects. Provider response materialization remains a separate boundary not evaluated by this benchmark.
+
+## Knowledge Library memory
+
+Run the probe in a fresh process with Home Assistant and psutil installed.
+
+```bash
+python scripts/benchmark_knowledge_memory.py --sources 125 --output knowledge-memory.json
+```
+
+The probe builds two separate assistant libraries, each with 125 sources of 99,998 characters and 11,111 distinct synthetic terms per source. It uses native HA Store files in a temporary directory, keeps both loaded indexes resident, and replaces the first library from the second corpus through the Knowledge backup replacement method. It measures the Knowledge subsystem inside a Home Assistant core instance. Full backup validation, other HA integrations, and provider calls are outside the workload.
+
+One WSL2 x86-64 run on Python 3.14.4, Home Assistant 2026.11.1, and psutil 7.2.2 started at **219.1 MiB process RSS** before generating the source data. The first assistant's Store was 12,536,311 bytes and its index contained 1,389,002 distinct terms.
+
+| Phase | RSS before (MiB) | Peak RSS (MiB) | RSS after (MiB) | Time (ms) | Max loop gap (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Native Store write | 243.7 | 256.0 | 244.1 | 32.1 | 5.8 |
+| First cold load | 255.8 | 778.4 | 778.4 | 2,816.1 | 76.5 |
+| Single-source edit and write | 778.4 | 824.2 | 824.2 | 311.8 | 181.5 |
+| Second cold load | 824.2 | 1,341.4 | 1,341.4 | 2,869.2 | 119.4 |
+| Backup replacement and write | 1,341.4 | 1,861.7 | 1,476.4 | 2,930.0 | 154.4 |
+
+These are whole-process readings, including retained inputs and allocator overhead. The 10 ms RSS sampling interval and 5 ms event-loop heartbeat are target intervals. Brief peaks can fall between samples. Plan RAM headroom for several large indexes and for overlapping index generations during replacement. File size and source count alone give an incomplete picture of the memory requirement.

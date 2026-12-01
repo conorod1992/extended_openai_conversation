@@ -113,6 +113,12 @@ Server-side limits are:
 - 50 source summaries per `knowledge_list` call;
 - 20,000 retrieved characters per `knowledge_get` call.
 
+Each assistant keeps its own index of available sources in memory. Libraries
+with many distinct terms can use substantially more RAM than their Store files.
+Replacing a library from a backup can briefly keep both index generations in
+memory. On hosts with limited RAM, keep sources focused and avoid copying large
+collections to multiple assistants. See the [native Store memory benchmark](../development/work-admission-benchmark.md#knowledge-library-memory).
+
 ## Search behaviour and limitations
 
 This version uses deterministic lexical retrieval. It normalizes words, indexes overlapping chunks, weights title and description matches, and boosts exact phrases. It works well when the question and source use related wording, but it does not understand synonyms as reliably as semantic embedding search.
