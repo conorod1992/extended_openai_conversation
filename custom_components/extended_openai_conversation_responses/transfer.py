@@ -1372,12 +1372,15 @@ async def _async_validate_request_rule_function_dependencies(
         if not isinstance(rule, Mapping) or request_rule_repair(rule):
             continue
         try:
+            # Retain saved calls on disabled rules even if their schema changed.
             await async_validate_request_rule_functions(
                 hass,
                 rule,
                 tools,
                 quarantined_names=quarantined_names,
                 allow_disabled=True,
+                skip_disabled_actions=True,
+                validate_inactive_argument_schema=False,
             )
         except (HomeAssistantError, ValueError) as err:
             label = rule.get("name", rule.get("id", "unnamed"))

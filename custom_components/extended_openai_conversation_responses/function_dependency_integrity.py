@@ -572,8 +572,9 @@ async def async_validate_request_rule_functions(
     require_ready: bool | None = None,
     allow_disabled: bool = False,
     skip_disabled_actions: bool = False,
+    validate_inactive_argument_schema: bool = True,
 ) -> None:
-    """Validate saved structure; require available dependencies on activation."""
+    """Validate Function call structure and check execution dependencies as needed."""
     if require_ready is None:
         require_ready = bool(rule.get("enabled", True))
     by_name = {
@@ -600,7 +601,9 @@ async def async_validate_request_rule_functions(
             raise HomeAssistantError(
                 f"Function Tool is unavailable or disabled: {function_name}"
             )
-        if isinstance(arguments, Mapping):
+        if (require_ready or validate_inactive_argument_schema) and isinstance(
+            arguments, Mapping
+        ):
             await async_validate_static_function_arguments(
                 hass, cast(Mapping[str, Any], tool["spec"]), arguments
             )
