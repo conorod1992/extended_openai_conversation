@@ -107,6 +107,43 @@ def _tool(name: str) -> dict:
     }
 
 
+@pytest.mark.parametrize(
+    ("section", "action", "key"),
+    [
+        ("configuration", "validate", "config"),
+        ("configuration", "save", "config"),
+        ("configuration", "update", "config"),
+        ("settings", "update", "settings"),
+    ],
+)
+async def test_voice_privacy_edits_do_not_require_provider_or_request_rules(
+    monkeypatch, section, action, key
+):
+    entry, subentry = _entry_pair()
+    subentry.data["voice_scope_policy"] = "default_user"
+    hass = _hass(entry)
+    rules = AsyncMock(side_effect=HomeAssistantError("Request Rules unavailable"))
+    monkeypatch.setattr(management_ui, "async_get_request_rules", rules)
+    updates = {"voice_scope_policy": "unretained"}
+    revision = management_ui.persisted_config_projection(subentry).revision
+    result = await management_ui.async_management_command(
+        hass, "admin", True, _message(section, action, revision=revision, **{key: updates})
+    )
+    assert result.get("valid", True) is True
+    assert result.get("config", result.get("settings"))["voice_scope_policy"] == "unretained"
+    rules.assert_not_awaited()
+
+    if key == "config":
+        checked = AsyncMock(side_effect=AgentConfigError("api_mode", "provider unavailable"))
+        monkeypatch.setattr(management_ui, "_async_validate_configuration_request", checked)
+        combined = {**updates, "chat_model": "different-model"}
+        validation = await management_ui.async_management_command(
+            hass, "admin", True, _message("configuration", "validate", config=combined)
+        )
+        assert validation["valid"] is False
+        checked.assert_awaited_once()
+
+
 async def test_request_rule_save_acknowledges_commit_when_optional_diagnostics_fail(
     retained_rules, monkeypatch, caplog
 ):

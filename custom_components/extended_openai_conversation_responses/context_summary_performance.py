@@ -9,11 +9,10 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
+from .agent_config import normalized_context_threshold
 from .const import (
-    CONF_CONTEXT_THRESHOLD,
     CONF_CONTEXT_TRUNCATE_STRATEGY,
     CONTEXT_TRUNCATE_SUMMARIZE,
-    DEFAULT_CONTEXT_THRESHOLD,
     LEGACY_CONTEXT_TRUNCATE_STRATEGY,
 )
 from .context import HistoryEstimator
@@ -127,9 +126,7 @@ async def schedule_context_summary(
         and model is not None
         and api_mode is not None
     ):
-        target_tokens = int(
-            options.get(CONF_CONTEXT_THRESHOLD, DEFAULT_CONTEXT_THRESHOLD)
-        )
+        target_tokens = normalized_context_threshold(options)
         observed = observed_input_tokens or target_tokens + 1
 
         def schedule(

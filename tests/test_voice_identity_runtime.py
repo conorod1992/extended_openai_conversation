@@ -288,6 +288,34 @@ async def test_voice_scope_restores_satellite_when_user_validation_is_cancelled(
     assert request.satellite_id == "satellite"
 
 
+@pytest.mark.parametrize("fallback", [VOICE_POLICY_DEFAULT_USER, VOICE_POLICY_SHARED])
+async def test_lookup_failure_continues_unretained_without_trying_fallback(
+    entry_agent, entry_input, fallback, monkeypatch, caplog
+):
+    options = {
+        CONF_VOICE_SCOPE_POLICY: VOICE_POLICY_DEVICE_MAPPING,
+        CONF_VOICE_DEVICE_MAPPINGS: {"device-registry-id": "user:mapped-user"},
+        CONF_VOICE_UNMAPPED_POLICY: fallback,
+        CONF_VOICE_DEFAULT_USER_ID: "another-user",
+    }
+    entry_agent.subentry.data = options
+    lookup = entry_agent.hass.auth.async_get_user
+    lookup.side_effect = OSError("private-auth-details")
+    monkeypatch.setattr(voice_identity_runtime, "_next_lookup_warning", 0.0)
+
+    async def process(request):
+        return resolve_data_scope(request, options)
+
+    entry_agent._async_process_with_continuity = process
+    for _ in range(2):
+        assert (await entry_agent.async_process(entry_input)).scope_type == "unretained"
+    assert [call.args for call in lookup.await_args_list] == [("mapped-user",)] * 2
+    assert caplog.text.count("could not verify a configured Voice Identity owner") == 1
+    assert "private-auth-details" not in caplog.text
+    assert "mapped-user" not in caplog.text
+    assert resolve_data_scope(entry_input, options).user_id == "mapped-user"
+
+
 def test_legacy_satellite_mapping_falls_back_only_without_registry_mapping():
     user_input = SimpleNamespace(
         device_id="registry-device", satellite_id="assist_satellite.kitchen"

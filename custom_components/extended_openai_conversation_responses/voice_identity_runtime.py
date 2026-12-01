@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+import logging
+from time import monotonic
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -25,7 +27,11 @@ from .scope import (
     UNRETAINED_SCOPE_ID,
     bind_active_voice_identity_users,
     normalized_voice_user_id,
+    voice_mapping_user_id,
 )
+
+_LOGGER = logging.getLogger(__name__)
+_next_lookup_warning = 0.0
 
 
 def voice_source_device_id(user_input: Any) -> str | None:
@@ -74,13 +80,26 @@ def eligible_configured_voice_owner(user: Any) -> bool:
     )
 
 
-async def _user_is_active(agent: Any, user_id: str) -> bool:
+async def _user_is_active(agent: Any, user_id: str) -> bool | None:
     """Validate one configured owner without changing authenticated identity."""
-    user = await agent.hass.auth.async_get_user(user_id)
+    global _next_lookup_warning
+    try:
+        user = await agent.hass.auth.async_get_user(user_id)
+    except Exception:
+        now = monotonic()
+        if now >= _next_lookup_warning:
+            _next_lookup_warning = now + 60
+            _LOGGER.warning(
+                "Home Assistant could not verify a configured Voice Identity owner. "
+                "Affected requests continue without retained data."
+            )
+        return None
     return eligible_configured_voice_owner(user)
 
 
-async def _active_configured_users(agent: Any, user_input: Any) -> frozenset[str]:
+async def _active_configured_users(
+    agent: Any, user_input: Any
+) -> frozenset[str] | None:
     """Validate only configured users that can own this request's selected scope."""
     request_context = getattr(user_input, "context", None)
     if getattr(request_context, "user_id", None):
@@ -97,15 +116,18 @@ async def _active_configured_users(agent: Any, user_input: Any) -> frozenset[str
             if device_id and isinstance(mappings, Mapping)
             else None
         )
-        if mapped == UNRETAINED_SCOPE_ID:
+        if mapped in (
+            UNRETAINED_SCOPE_ID,
+            VOICE_POLICY_SHARED,
+            SHARED_HOUSEHOLD_SCOPE_ID,
+        ):
             return frozenset()
-        if isinstance(mapped, str) and mapped:
-            if mapped in (VOICE_POLICY_SHARED, SHARED_HOUSEHOLD_SCOPE_ID):
-                return frozenset()
-            if mapped not in {"unretained", UNRETAINED_SCOPE_ID}:
-                mapped_user = normalized_voice_user_id(mapped)
-                if mapped_user and await _user_is_active(agent, mapped_user):
-                    return frozenset({mapped_user})
+        if mapped_user := voice_mapping_user_id(mapped):
+            active = await _user_is_active(agent, mapped_user)
+            if active is None:
+                return None
+            if active:
+                return frozenset({mapped_user})
         # Missing, malformed, deleted, or inactive mappings
         # are all treated exactly like an unmapped source device.
         policy = str(
@@ -114,12 +136,12 @@ async def _active_configured_users(agent: Any, user_input: Any) -> frozenset[str
 
     if policy == VOICE_POLICY_DEFAULT_USER:
         default_user = normalized_voice_user_id(options.get(CONF_VOICE_DEFAULT_USER_ID))
-        if (
-            isinstance(default_user, str)
-            and default_user
-            and await _user_is_active(agent, default_user)
-        ):
-            return frozenset({default_user})
+        if default_user:
+            active = await _user_is_active(agent, default_user)
+            if active is None:
+                return None
+            if active:
+                return frozenset({default_user})
 
     return frozenset()
 

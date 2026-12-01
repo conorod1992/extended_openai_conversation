@@ -256,6 +256,14 @@ CONF_VOICE_SCOPE_POLICY = "voice_scope_policy"
 CONF_VOICE_DEFAULT_USER_ID = "voice_default_user_id"
 CONF_VOICE_DEVICE_MAPPINGS = "voice_device_mappings"
 CONF_VOICE_UNMAPPED_POLICY = "voice_unmapped_policy"
+VOICE_IDENTITY_FIELDS = frozenset(
+    {
+        CONF_VOICE_SCOPE_POLICY,
+        CONF_VOICE_UNMAPPED_POLICY,
+        CONF_VOICE_DEFAULT_USER_ID,
+        CONF_VOICE_DEVICE_MAPPINGS,
+    }
+)
 CONF_SHARED_MEMORY_MODE = "shared_memory_mode"
 VOICE_POLICY_UNRETAINED = "unretained"
 VOICE_POLICY_SHARED = "shared"

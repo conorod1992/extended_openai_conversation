@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from pytest_homeassistant_custom_component.common import MockUser
 
 from custom_components.extended_openai_conversation_responses import (
@@ -18,7 +19,9 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONF_GUEST_MODE_ENABLED,
     CONF_VOICE_DEVICE_MAPPINGS,
     CONF_VOICE_SCOPE_POLICY,
+    CONF_VOICE_UNMAPPED_POLICY,
     VOICE_POLICY_DEVICE_MAPPING,
+    VOICE_POLICY_SHARED,
 )
 from custom_components.extended_openai_conversation_responses.conversation_archive import (
     async_get_archive,
@@ -68,6 +71,7 @@ async def _agent(hass: HomeAssistant, device_user: MockUser, satellite_user: Moc
             CONF_ARCHIVE_ENABLED: True,
             CONF_GUEST_MODE_ENABLED: False,
             CONF_VOICE_SCOPE_POLICY: VOICE_POLICY_DEVICE_MAPPING,
+            CONF_VOICE_UNMAPPED_POLICY: VOICE_POLICY_SHARED,
             CONF_VOICE_DEVICE_MAPPINGS: {
                 _DEVICE_ID: device_user.id,
                 _SATELLITE_ID: satellite_user.id,
@@ -112,9 +116,11 @@ def _event(events: list[PipelineEvent], event_type: PipelineEventType) -> Pipeli
     return matches[0]
 
 
+@pytest.mark.parametrize("lookup_failure", [False, True])
 async def test_genuine_assist_prefers_registry_device_voice_identity_when_both_ids_exist(
     hass: HomeAssistant,
     monkeypatch: Any,
+    lookup_failure: bool,
 ) -> None:
     """Prefer the HA registry device when Assist supplies both source identifiers."""
     device_user = _add_user(hass, _DEVICE_USER_ID, "Device User")
@@ -124,6 +130,16 @@ async def test_genuine_assist_prefers_registry_device_voice_identity_when_both_i
     mappings = agent.subentry.data[CONF_VOICE_DEVICE_MAPPINGS]
     assert mappings[_DEVICE_ID] == device_user.id
     assert mappings[_SATELLITE_ID] == satellite_user.id
+
+    if lookup_failure:
+        original_lookup = hass.auth.async_get_user
+
+        async def fail_configured_lookup(user_id: str):
+            if user_id == device_user.id:
+                raise OSError("Temporary authentication store failure")
+            return await original_lookup(user_id)
+
+        monkeypatch.setattr(hass.auth, "async_get_user", fail_configured_lookup)
 
     delivered_identities: list[tuple[str | None, str | None]] = []
     original_process = agent.async_process
@@ -172,6 +188,14 @@ async def test_genuine_assist_prefers_registry_device_voice_identity_when_both_i
     assert len(resolved_scopes) == 1
     resolved_source_id, resolved_scope = resolved_scopes[0]
     assert resolved_source_id == _DEVICE_ID
+    if lookup_failure:
+        assert resolved_scope.scope_type == "unretained"
+        subentry = _conversation_subentry(entry)
+        archive = await async_get_archive(hass, entry.entry_id, subentry.subentry_id)
+        for owner in (f"user:{device_user.id}", f"user:{satellite_user.id}", "shared:household"):
+            assert (await archive.async_list_sessions(owner))["sessions"] == []
+        assert len(wire.requests) == 1
+        return
     assert resolved_scope.scope_id == f"user:{device_user.id}"
     assert resolved_scope.scope_type == "user"
     assert resolved_scope.source == "device_mapping"

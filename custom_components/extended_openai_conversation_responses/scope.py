@@ -6,7 +6,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, Literal
 
 from .const import (
     CONF_VOICE_DEFAULT_USER_ID,
@@ -25,8 +25,8 @@ LEGACY_ANONYMOUS_SCOPE_ID = "__anonymous__"
 SHARED_HOUSEHOLD_SCOPE_ID = "shared:household"
 UNRETAINED_SCOPE_ID = "unretained"
 
-_ACTIVE_VOICE_IDENTITY_USERS: ContextVar[frozenset[str] | None] = ContextVar(
-    "extended_openai_active_voice_identity_users", default=None
+_ACTIVE_VOICE_IDENTITY_USERS: ContextVar[frozenset[str] | Literal[False] | None] = (
+    ContextVar("extended_openai_active_voice_identity_users", default=None)
 )
 
 
@@ -52,9 +52,9 @@ class ResolvedDataScope:
 
 
 @contextmanager
-def bind_active_voice_identity_users(user_ids: frozenset[str]) -> Iterator[None]:
-    """Bind the HA users validated for configured Voice Identity this request."""
-    token = _ACTIVE_VOICE_IDENTITY_USERS.set(user_ids)
+def bind_active_voice_identity_users(user_ids: frozenset[str] | None) -> Iterator[None]:
+    """Bind validated owners, or deny configured scopes after a lookup failure."""
+    token = _ACTIVE_VOICE_IDENTITY_USERS.set(False if user_ids is None else user_ids)
     try:
         yield
     finally:
@@ -66,7 +66,9 @@ def _configured_voice_user_available(user_id: str) -> bool:
     active_users = _ACTIVE_VOICE_IDENTITY_USERS.get()
     # Pure policy callers do not have Home Assistant's auth manager available.
     # Production conversation requests bind a concrete set before resolving.
-    return active_users is None or user_id in active_users
+    return active_users is None or (
+        active_users is not False and user_id in active_users
+    )
 
 
 def _context_user_id(context: Any) -> str | None:
@@ -86,6 +88,25 @@ def normalized_voice_user_id(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
     return value.removeprefix("user:") or None
+
+
+def voice_mapping_user_id(value: Any) -> str | None:
+    """Read a personal assignment using runtime's exact reserved owner values."""
+    if value in (VOICE_POLICY_SHARED, SHARED_HOUSEHOLD_SCOPE_ID, UNRETAINED_SCOPE_ID):
+        return None
+    return normalized_voice_user_id(value)
+
+
+def valid_voice_identifier(value: str) -> bool:
+    """Accept opaque HA IDs without trimming or interpreting their format."""
+    return (
+        bool(value)
+        and value == value.strip()
+        and not any(
+            ord(char) < 32 or 127 <= ord(char) <= 159 or 0xD800 <= ord(char) <= 0xDFFF
+            for char in value
+        )
+    )
 
 
 def user_scope(
@@ -145,6 +166,8 @@ def resolve_data_scope(context: Any, options: Mapping[str, Any]) -> ResolvedData
     device_id = _device_id(context)
     if user_id := _context_user_id(context):
         return user_scope(user_id, source="authenticated_user", device_id=device_id)
+    if _ACTIVE_VOICE_IDENTITY_USERS.get() is False:
+        return unretained_scope(device_id=device_id)
 
     policy = str(options.get(CONF_VOICE_SCOPE_POLICY, DEFAULT_VOICE_SCOPE_POLICY))
     mappings = options.get(CONF_VOICE_DEVICE_MAPPINGS, {})
@@ -156,15 +179,12 @@ def resolve_data_scope(context: Any, options: Mapping[str, Any]) -> ResolvedData
         )
         if mapped == UNRETAINED_SCOPE_ID:
             return unretained_scope(device_id=device_id)
-        if isinstance(mapped, str) and mapped:
-            if mapped in (VOICE_POLICY_SHARED, SHARED_HOUSEHOLD_SCOPE_ID):
-                return shared_scope(source="device_mapping", device_id=device_id)
-            if mapped not in {"unretained", UNRETAINED_SCOPE_ID}:
-                mapped_user = normalized_voice_user_id(mapped)
-                if mapped_user and _configured_voice_user_available(mapped_user):
-                    return user_scope(
-                        mapped_user, source="device_mapping", device_id=device_id
-                    )
+        if mapped in (VOICE_POLICY_SHARED, SHARED_HOUSEHOLD_SCOPE_ID):
+            return shared_scope(source="device_mapping", device_id=device_id)
+        if (mapped_user := voice_mapping_user_id(mapped)) and (
+            _configured_voice_user_available(mapped_user)
+        ):
+            return user_scope(mapped_user, source="device_mapping", device_id=device_id)
         policy = str(
             options.get(CONF_VOICE_UNMAPPED_POLICY, DEFAULT_VOICE_UNMAPPED_POLICY)
         )

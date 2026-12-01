@@ -387,7 +387,7 @@ async def test_live_provider_loop_hands_effective_options_to_compaction(
         "chat_model": "gpt-5",
         "reasoning_effort": "minimal",
         "context_truncate_strategy": "summarize",
-        "context_threshold": 1000 if deferred else 100,
+        "context_threshold": "1000.0" if deferred else "100.0",
     }
     log = fixture._chat_log(hass)
     log.content[1:1] = _normal_history(3)[1:]
@@ -400,6 +400,25 @@ async def test_live_provider_loop_hands_effective_options_to_compaction(
     assert call.args[1:] == ("gpt-5", mode)
     assert call.kwargs["request_options"]["reasoning_effort"] == "minimal"
     assert entity.subentry.data["chat_model"] != "gpt-5"
+
+
+@pytest.mark.parametrize("threshold", [True, "100.5", 0])
+async def test_history_trimming_rejects_invalid_threshold_without_changing_history(
+    hass, threshold
+):
+    from custom_components.extended_openai_conversation_responses.agent_config import (
+        AgentConfigError,
+    )
+    from tests import test_provider_tool_protocol as chat
+
+    entity = chat._entity(hass, [])
+    log = chat._chat_log(hass)
+    original = list(log.content)
+    with pytest.raises(AgentConfigError, match="context_threshold"):
+        await entity._truncate_message_history(
+            log, request_options={"context_threshold": threshold}
+        )
+    assert log.content == original
 
 
 @pytest.mark.parametrize("mode", ["responses", "chat_completions"])

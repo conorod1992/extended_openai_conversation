@@ -32,7 +32,7 @@ from homeassistant.helpers import device_registry as dr, llm
 from homeassistant.helpers.entity import Entity
 from homeassistant.util import slugify
 
-from .agent_config import normalized_function_call_budget
+from .agent_config import normalized_context_threshold, normalized_function_call_budget
 from .assistant_response import (
     classify_provider_output,
     final_assistant_answer,
@@ -48,7 +48,6 @@ from .const import (
     CONF_API_MODE,
     CONF_API_PROVIDER,
     CONF_CHAT_MODEL,
-    CONF_CONTEXT_THRESHOLD,
     CONF_CONTEXT_TRUNCATE_STRATEGY,
     CONF_FUNCTION_TOOL_ERROR_RECOVERY,
     CONF_SHORTEN_TOOL_CALL_ID,
@@ -58,7 +57,6 @@ from .const import (
     DEFAULT_API_MODE,
     DEFAULT_API_PROVIDER,
     DEFAULT_CHAT_MODEL,
-    DEFAULT_CONTEXT_THRESHOLD,
     DEFAULT_CONTEXT_TRUNCATE_STRATEGY,
     DEFAULT_FUNCTION_TOOL_ERROR_RECOVERY,
     DEFAULT_SHORTEN_TOOL_CALL_ID,
@@ -1177,9 +1175,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 omit_prior_reasoning_ciphertext,
             )
 
-            threshold = int(
-                options.get(CONF_CONTEXT_THRESHOLD, DEFAULT_CONTEXT_THRESHOLD)
-            )
+            threshold = normalized_context_threshold(options)
 
             users = [
                 item
@@ -2214,9 +2210,6 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
 
             assert_provider_loop_completed(chat_log, MAX_TOOL_ITERATIONS)
 
-            threshold = int(
-                options.get(CONF_CONTEXT_THRESHOLD, DEFAULT_CONTEXT_THRESHOLD)
-            )
             # Only the latest request can describe retained input. Earlier rounds
             # may have been compacted in preflight; usage totals still account for
             # them independently. Check the prepared prefix even when its objects
@@ -3309,7 +3302,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         strategy = options.get(
             CONF_CONTEXT_TRUNCATE_STRATEGY, LEGACY_CONTEXT_TRUNCATE_STRATEGY
         )
-        threshold = int(options.get(CONF_CONTEXT_THRESHOLD, DEFAULT_CONTEXT_THRESHOLD))
+        threshold = normalized_context_threshold(options)
         observed_input_tokens = observed_input_tokens or threshold + 1
 
         if strategy == CONTEXT_TRUNCATE_CLEAR:

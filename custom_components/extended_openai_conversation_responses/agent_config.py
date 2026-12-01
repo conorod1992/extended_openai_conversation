@@ -1057,6 +1057,16 @@ def normalized_agent_integer(data: Mapping[str, Any], key: str, default: int) ->
     return cast(int, scalar[key])
 
 
+def normalized_context_threshold(data: Mapping[str, Any]) -> int:
+    """Read the same positive history limit in every request and summary path."""
+    threshold = normalized_agent_integer(
+        data, CONF_CONTEXT_THRESHOLD, DEFAULT_CONTEXT_THRESHOLD
+    )
+    if threshold < 1:
+        raise AgentConfigError(CONF_CONTEXT_THRESHOLD, "must be at least 1")
+    return threshold
+
+
 def normalized_function_call_budget(
     data: Mapping[str, Any], *, allow_unlimited: bool = False
 ) -> int:

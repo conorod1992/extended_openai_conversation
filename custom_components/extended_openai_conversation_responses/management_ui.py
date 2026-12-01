@@ -93,6 +93,7 @@ from .const import (
     MANAGEMENT_PANEL_TITLE,
     MANAGEMENT_PANEL_URL,
     SHARED_MEMORY_DISABLED,
+    VOICE_IDENTITY_FIELDS,
 )
 from .continuity import async_get_continuity
 from .conversation_archive import async_get_archive
@@ -401,14 +402,18 @@ def _inactive_reasoning_metadata(
     return {}
 
 
-# Speech processing runs after request routing and provider execution.
-_RULE_INDEPENDENT_CONFIGURATION_FIELDS = frozenset(
-    {
-        CONF_SPEECH_PROCESSING_ENABLED,
-        CONF_SPEECH_STRIP_MARKDOWN,
-        CONF_SPEECH_STRIP_URLS,
-        CONF_SPEECH_REGEX_REPLACEMENTS,
-    }
+# Speech presentation and retained-data ownership do not change provider
+# settings or the set of configured Request Rule routes.
+_RULE_INDEPENDENT_CONFIGURATION_FIELDS = (
+    frozenset(
+        {
+            CONF_SPEECH_PROCESSING_ENABLED,
+            CONF_SPEECH_STRIP_MARKDOWN,
+            CONF_SPEECH_STRIP_URLS,
+            CONF_SPEECH_REGEX_REPLACEMENTS,
+        }
+    )
+    | VOICE_IDENTITY_FIELDS
 )
 
 
@@ -3493,9 +3498,10 @@ async def async_settings_command(request: _ManagementRequest) -> dict[str, Any]:
         candidate, _snapshot = merge_unchanged_function_configuration(
             subentry, normalized, provider=entry_api_provider(entry)
         )
-        await _async_validate_configuration_request(
-            hass, entry, subentry, candidate, request.user_id
-        )
+        if updates.keys() - _RULE_INDEPENDENT_CONFIGURATION_FIELDS:
+            await _async_validate_configuration_request(
+                hass, entry, subentry, candidate, request.user_id
+            )
         _require_agent_config_revision(subentry, message["revision"])
         snapshot = settings_snapshot(candidate)
         update_configuration_subentry(hass, entry, subentry, data=candidate)

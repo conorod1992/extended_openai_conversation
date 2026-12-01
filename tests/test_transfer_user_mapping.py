@@ -25,6 +25,27 @@ class _Auth:
         return list(self._users)
 
 
+def test_malformed_voice_owner_values_are_never_rebound_during_restore():
+    configuration = {
+        "voice_default_user_id": " user:alice",
+        "voice_device_mappings": {
+            "padded-owner": "alice ",
+            "padded-prefix": "user: alice",
+            "double-prefix": "user:user:alice",
+            "": "alice",
+            "valid": "alice",
+            "shared-device": "shared",
+        },
+    }
+    assert transfer._configured_voice_owner_ids(configuration) == {"alice"}
+    mapped = transfer._map_configuration_users(configuration, {"alice": "shared"})
+    assert mapped["voice_default_user_id"] == " user:alice"
+    assert mapped["voice_device_mappings"] == {
+        **configuration["voice_device_mappings"],
+        "valid": "user:shared",
+    }
+
+
 def _prepared() -> transfer.PreparedTransfer:
     stamp = "2026-10-04T12:00:00+00:00"
     return transfer.PreparedTransfer(

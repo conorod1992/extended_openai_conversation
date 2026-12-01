@@ -61,6 +61,11 @@ from .restore_references import (
     CONFIRM_DESTINATION_REFERENCES,
     async_restore_destination_references,
 )
+from .scope import (
+    normalized_voice_user_id,
+    valid_voice_identifier,
+    voice_mapping_user_id,
+)
 from .secret_redaction import (
     LITERAL_TEXT_KEY,
     REDACTED_SECRET_SENTINEL,
@@ -272,12 +277,28 @@ def _portable_user_id(value: Any, *, prefixed_only: bool = False) -> str | None:
 def _configured_voice_owner_ids(config: Mapping[str, Any]) -> set[str]:
     """Identify the transferred owners that must be eligible for Voice Identity."""
     mappings = config.get(CONF_VOICE_DEVICE_MAPPINGS, {})
-    values = mappings.values() if isinstance(mappings, Mapping) else ()
+    owners = [normalized_voice_user_id(config.get(CONF_VOICE_DEFAULT_USER_ID))]
+    if isinstance(mappings, Mapping):
+        owners.extend(
+            voice_mapping_user_id(owner)
+            for device, owner in mappings.items()
+            if isinstance(device, str) and valid_voice_identifier(device)
+        )
     return {
         user_id
-        for value in (config.get(CONF_VOICE_DEFAULT_USER_ID), *values)
-        if (user_id := _portable_user_id(value))
+        for user_id in owners
+        if _remappable_voice_user_id(user_id) and user_id is not None
     }
+
+
+def _remappable_voice_user_id(user_id: str | None) -> bool:
+    """Malformed historical values must survive restore without becoming owners."""
+    return (
+        user_id is not None
+        and valid_voice_identifier(user_id)
+        and not user_id.startswith("user:")
+        and user_id != ANONYMOUS_USER_ID
+    )
 
 
 def transfer_user_scope_ids(
@@ -456,13 +477,35 @@ def _map_configuration_users(value: Any, mapping: Mapping[str, str]) -> Any:
     if not isinstance(value, Mapping):
         return value
     result = deepcopy(dict(value))
+
+    def remap(owner: Any, user_id: str | None, *, assignment: bool = False) -> Any:
+        if user_id is None or not _remappable_voice_user_id(user_id):
+            return owner
+        destination = mapping.get(user_id, user_id)
+        if destination == user_id:
+            return owner
+        if not _remappable_voice_user_id(destination):
+            raise backup.BackupError(
+                "Mapped Voice Identity owner has an invalid user ID"
+            )
+        # A raw assignment equal to a reserved scope would change the scope type.
+        if owner.startswith("user:") or (
+            assignment and voice_mapping_user_id(destination) is None
+        ):
+            return f"user:{destination}"
+        return destination
+
     default_user = result.get(CONF_VOICE_DEFAULT_USER_ID)
     if default_user is not None:
-        result[CONF_VOICE_DEFAULT_USER_ID] = _map_owner_value(default_user, mapping)
+        result[CONF_VOICE_DEFAULT_USER_ID] = remap(
+            default_user, normalized_voice_user_id(default_user)
+        )
     device_mappings = result.get(CONF_VOICE_DEVICE_MAPPINGS)
     if isinstance(device_mappings, Mapping):
         result[CONF_VOICE_DEVICE_MAPPINGS] = {
-            str(device_id): _map_owner_value(owner, mapping)
+            device_id: remap(owner, voice_mapping_user_id(owner), assignment=True)
+            if isinstance(device_id, str) and valid_voice_identifier(device_id)
+            else owner
             for device_id, owner in device_mappings.items()
         }
     return result
