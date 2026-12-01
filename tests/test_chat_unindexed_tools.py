@@ -1,11 +1,14 @@
 """SDK-shaped omitted/null indices share admission and parser attribution."""
 
 import asyncio
+import json
+from types import SimpleNamespace
 
 from openai.types.chat import ChatCompletionChunk
 import pytest
 
 from custom_components.extended_openai_conversation_responses import (
+    debug,
     provider_output_budget as limits,
 )
 from custom_components.extended_openai_conversation_responses.context_usage_hardening import (
@@ -13,6 +16,9 @@ from custom_components.extended_openai_conversation_responses.context_usage_hard
 )
 from custom_components.extended_openai_conversation_responses.provider_errors import (
     ProviderStreamError,
+)
+from custom_components.extended_openai_conversation_responses.secret_redaction import (
+    DEBUG_REDACTED_CREDENTIAL,
 )
 from tests.test_output_error_usage_recovery import Stream
 from tests.test_provider_tool_protocol import _chat_log, _entity, _FakeStream
@@ -58,10 +64,14 @@ def chunk(*calls, terminal=None, usage=None):
 
 
 async def parse(hass, chunks):
+    return await _parse_stream(hass, _FakeStream(chunks))
+
+
+async def _parse_stream(hass, stream):
     output = [
         item
         async for item in _entity(hass, [])._transform_chat_stream(
-            _chat_log(hass), _FakeStream(chunks)
+            _chat_log(hass), stream
         )
     ]
     return [
@@ -69,6 +79,77 @@ async def parse(hass, chunks):
         for item in output
         for call in item.get("tool_calls", [])
     ]
+
+
+async def _debug_stream(source, trace):
+    async def create():
+        return source
+
+    endpoint = debug._DebugEndpointProxy(
+        SimpleNamespace(create=create), "chat.completions"
+    )
+    with debug._ACTIVE_DEBUG_TRACE.set(trace):
+        return await endpoint.create()
+
+
+def _begin_capture(manager):
+    return manager.begin(
+        entry_id="test",
+        subentry_id="test",
+        user_input={},
+        incoming_conversation_id=None,
+        credential="private-token",
+    )
+
+
+@pytest.mark.parametrize("index", [_OMITTED, None])
+async def test_debug_capture_masks_reordered_stable_id_fragments_without_changing_calls(
+    hass, index
+):
+    manager = debug.DebugManager()
+    trace = _begin_capture(manager)
+    chunks = [
+        chunk(
+            call("a", "probe", '{"value":"private-', index),
+            call("b", "probe", '{"value":', index),
+        ),
+        chunk(
+            call("b", arguments="2}", index=index),
+            call("a", arguments='token"}', index=index),
+        ),
+        chunk(terminal="tool_calls"),
+    ]
+    before = [event.model_dump() for event in chunks]
+    captured = await _parse_stream(
+        hass, await _debug_stream(_FakeStream(chunks), trace)
+    )
+    ordinary = await _parse_stream(hass, await _debug_stream(_FakeStream(chunks), None))
+
+    assert (
+        captured
+        == ordinary
+        == [
+            ("a", "probe", {"value": "private-token"}),
+            ("b", "probe", {"value": 2}),
+        ]
+    )
+    assert [event.model_dump() for event in chunks] == before
+    manager.finish(trace, successful=True)
+    (request,) = trace.provider_requests
+    fragments = [
+        call["function"]["arguments"]
+        for event in request.response_events
+        for choice in event["choices"]
+        for call in choice["delta"]["tool_calls"]
+    ]
+    assert len(fragments) == 4
+    assert set(fragments) <= {"*", DEBUG_REDACTED_CREDENTIAL}
+    assert request.response_events_redacted
+    encoded = [
+        json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        for event in request.response_events
+    ]
+    assert request._event_bytes == sum(len(event.encode()) for event in encoded)
 
 
 @pytest.mark.parametrize("index", [_OMITTED, None])
@@ -120,8 +201,9 @@ async def test_mixed_index_namespaces_are_distinct_and_deterministic(hass):
 
 
 @pytest.mark.parametrize("anonymous_first", [False, True])
+@pytest.mark.parametrize("capture", [False, True])
 async def test_ambiguous_fragment_fails_before_tool_publication_and_recovers_usage(
-    hass, anonymous_first
+    hass, anonymous_first, capture
 ):
     first = chunk(call("a", "same", '{"x":'))
     ambiguous = [call(arguments="1}"), call("b", "same", "{}")]
@@ -137,10 +219,13 @@ async def test_ambiguous_fragment_fails_before_tool_publication_and_recovers_usa
             ),
         ]
     )
+    manager = debug.DebugManager()
+    trace = _begin_capture(manager) if capture else None
+    stream = await _debug_stream(source, trace)
     emitted = []
     with pytest.raises(ProviderStreamError, match="ambiguous"):
         async for item in _entity(hass, [])._transform_chat_stream(
-            _chat_log(hass), source, usage
+            _chat_log(hass), stream, usage
         ):
             emitted.append(item)
     assert not any("tool_calls" in item for item in emitted)
@@ -205,16 +290,24 @@ def test_repeated_envelopes_cannot_create_unbounded_temporary_normalization(
         limits.ProviderOutputBudget().chat_delta(delta)
 
 
-async def test_cancellation_still_propagates_with_pending_unindexed_call(hass):
+@pytest.mark.parametrize("capture", [False, True])
+async def test_cancellation_still_propagates_with_pending_unindexed_call(hass, capture):
     class Cancelled:
         async def __aiter__(self):
             yield chunk(call("a", "first", '{"x":'))
             raise asyncio.CancelledError
 
     emitted = []
+    manager = debug.DebugManager()
+    trace = _begin_capture(manager) if capture else None
+    source = await _debug_stream(Cancelled(), trace)
     with pytest.raises(asyncio.CancelledError):
         async for item in _entity(hass, [])._transform_chat_stream(
-            _chat_log(hass), Cancelled()
+            _chat_log(hass), source
         ):
             emitted.append(item)
     assert not any("tool_calls" in item for item in emitted)
+    if trace is not None:
+        (request,) = trace.provider_requests
+        assert request.error_type == "CancelledError"
+        assert request.response_events_redacted

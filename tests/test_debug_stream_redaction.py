@@ -17,7 +17,7 @@ def test_split_credentials_rewrite_only_the_matching_lane(surface):
             case "legacy_function":
                 delta = {"function_call": slot}
             case "tool":
-                delta = {"tool_calls": [None, {"function": slot}]}
+                delta = {"tool_calls": [None, {"index": 1, "function": slot}]}
             case "refusal":
                 slot = {"refusal": text}
                 delta = slot
@@ -40,6 +40,36 @@ def test_split_credentials_rewrite_only_the_matching_lane(surface):
     assert "private-" not in earlier[name]
     assert later[name] == "*"
     assert unrelated[name] == "token"
+
+
+@pytest.mark.parametrize(
+    ("choice_index", "tool_index"),
+    [(0, None), (0, True), (0, -1), (0, "0"), (0, 2**31), (None, 0), (False, 0)],
+)
+def test_unattributable_chat_fragments_are_masked_without_lane_state(
+    choice_index, tool_index
+):
+    redactor = StreamCredentialRedactor(("private-token",))
+    function = {"name": "préface private-", "arguments": "token"}
+    event = {
+        "choices": [
+            {
+                "index": choice_index,
+                "delta": {
+                    "tool_calls": [
+                        None,
+                        {"index": tool_index, "id": "call", "function": function},
+                    ]
+                },
+            }
+        ]
+    }
+
+    masked, chars, size = redactor.redact(event)
+
+    assert masked and size == chars + 1
+    assert function == {"name": "*", "arguments": "*"}
+    assert redactor._lanes == {}
 
 
 def test_fragment_masks_when_active_stream_lane_budget_is_full(monkeypatch):

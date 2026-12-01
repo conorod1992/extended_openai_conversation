@@ -21,6 +21,9 @@ from custom_components.extended_openai_conversation_responses.context_usage_hard
 from custom_components.extended_openai_conversation_responses.conversation import (
     ExtendedOpenAIAgentEntity,
 )
+from custom_components.extended_openai_conversation_responses.debug_inspection import (
+    export_chunks,
+)
 from custom_components.extended_openai_conversation_responses.debug_management_projection import (
     debug_trace_page,
 )
@@ -377,6 +380,94 @@ def test_first_text_scan_exhaustion_never_selects_a_later_exact_sample(
     assert later.first_text_status == "observed"
     assert trace.summary()["first_text_status"] == expected
     assert trace.summary()["first_text_ms"] is None
+
+
+@pytest.mark.parametrize("surface", ["responses", "chat.completions"])
+@pytest.mark.parametrize(
+    ("early_action", "skipped", "terminal_action", "status", "observed", "estimate"),
+    [
+        (False, False, False, "unavailable", None, None),
+        (False, True, False, "scan_limited", None, None),
+        (False, True, True, "terminal_estimate", None, 250),
+        (False, False, True, "observed", 250, None),
+        (True, True, True, "observed", 0, None),
+    ],
+)
+def test_first_action_status_survives_projection_and_export(
+    monkeypatch,
+    surface,
+    early_action,
+    skipped,
+    terminal_action,
+    status,
+    observed,
+    estimate,
+):
+    manager = debug.DebugManager()
+    trace = _begin(manager)
+    provider = trace.start_provider_request(surface, (), {})
+    monkeypatch.setattr(debug, "_MAX_EVENT_SIGNAL_SCANS", 1)
+    provider._started_monotonic = 10.0
+    clock = [10.0]
+    monkeypatch.setattr(debug.time, "monotonic", lambda: clock[0])
+
+    calls = [{"index": 0, "function": {"name": "lookup"}}]
+    if surface == "responses":
+        initial = (
+            {"type": "response.web_search_call.in_progress"}
+            if early_action
+            else {"type": "response.output_text.delta", "delta": "hello"}
+        )
+        action = {"type": "response.function_call_arguments.delta", "delta": "{}"}
+        terminal = {
+            "type": "response.completed",
+            "response": {
+                "output": [{"type": "function_call"}] if terminal_action else []
+            },
+        }
+    else:
+        # A truthy scalar in malformed Chat metadata is not an action signal.
+        initial = {
+            "choices": [
+                {
+                    "delta": {
+                        "content": "hello",
+                        "tool_calls": calls if early_action else "broken",
+                    }
+                }
+            ]
+        }
+        action = {"choices": [{"delta": {"tool_calls": calls}}]}
+        terminal = {
+            "choices": [
+                {"message": {"tool_calls": calls if terminal_action else [None]}}
+            ]
+        }
+
+    provider.add_event(initial)
+    assert provider.first_action_status == (
+        "observed" if early_action else "unavailable"
+    )
+    if skipped:
+        clock[0] = 10.125
+        provider.add_event(action)
+        assert provider.first_action_status == (
+            "observed" if early_action else "scan_limited"
+        )
+    clock[0] = 10.25
+    provider.add_event(terminal, completed=surface == "chat.completions")
+    assert provider._event_signal_scans == 1
+    if not early_action:
+        assert provider.first_text_status == "observed"
+        assert provider.first_text_ms == 0
+    manager.finish(trace, successful=True)
+
+    projected = debug_trace_page(manager, trace.debug_id, providers_only=True)
+    exported = json.loads(b"".join(export_chunks(trace)))
+    for data in (projected["provider_requests"][0], exported["provider_requests"][0]):
+        assert data["first_action_status"] == status
+        assert data["first_action_ms"] == observed
+        assert data["first_action_estimate_ms"] == estimate
 
 
 @pytest.mark.asyncio

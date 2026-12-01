@@ -17,7 +17,7 @@ def _index(value: Any, fallback: int = 0) -> int:
     return value if type(value) is int and 0 <= value < 2**31 else fallback
 
 
-def _delta_fields(event: dict[str, Any]) -> Iterator[tuple[tuple, dict, str]]:
+def _delta_fields(event: dict[str, Any]) -> Iterator[tuple[tuple | None, dict, str]]:
     """Locate wire string fields in a recorder-owned event snapshot."""
     if isinstance(event.get("delta"), str):
         # The ordinary sanitizer can remove a type containing the configured
@@ -40,7 +40,8 @@ def _delta_fields(event: dict[str, Any]) -> Iterator[tuple[tuple, dict, str]]:
             delta := choice.get("delta"), dict
         ):
             continue
-        index = _index(choice.get("index"), position)
+        choice_index = _index(choice.get("index"), -1)
+        index = choice_index if choice_index >= 0 else position
         for key in ("content", "refusal"):
             yield (index, key), delta, key
         if isinstance(function := delta.get("function_call"), dict):
@@ -48,14 +49,22 @@ def _delta_fields(event: dict[str, Any]) -> Iterator[tuple[tuple, dict, str]]:
                 yield (index, "function_call", key), function, key
         if not isinstance(calls := delta.get("tool_calls"), list):
             continue
-        for position, call in enumerate(calls):
+        for call in calls:
             if not isinstance(call, dict) or not isinstance(
                 function := call.get("function"), dict
             ):
                 continue
-            tool_index = _index(call.get("index"), position)
+            tool_index = _index(call.get("index"), -1)
+            # The capture precedes protocol attribution. In particular the
+            # same unindexed stable-ID call can move within or between chunks.
+            # Mask uncertain fragments instead of treating position as identity.
             for key in ("name", "arguments"):
-                yield (index, "tool_calls", tool_index, key), function, key
+                lane = (
+                    (choice_index, "tool_calls", tool_index, key)
+                    if choice_index >= 0 and tool_index >= 0
+                    else None
+                )
+                yield lane, function, key
 
 
 @dataclass(slots=True)
@@ -109,7 +118,14 @@ class StreamCredentialRedactor:
             if not isinstance(text, str) or not text:
                 continue
             if text == DEBUG_REDACTED_CREDENTIAL:
-                self._lanes.pop(key, None)
+                if key is not None:
+                    self._lanes.pop(key, None)
+                continue
+            if key is None:
+                chars, size = _mask(owner, name)
+                removed_chars += chars
+                removed_bytes += size
+                redacted = True
                 continue
             lane = self._lanes.get(key)
             window = lane.tail + text if lane is not None else text

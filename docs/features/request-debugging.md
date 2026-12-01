@@ -32,7 +32,7 @@ When diagnosing a request, look at:
 
 Refresh the page to see active captures, elapsed time and the current execution phase. **Reply ready** measures when the final speech text was prepared. Raw provider text can include early output that Assist does not use as the final answer. Provider timing fields distinguish diagnostic preparation, dispatch, response arrival or stream opening, consumption and validation.
 
-When the recorder reaches its event-scan limit before observing raw text, exact first-text latency is unavailable. If the terminal response contains text, the capture records the terminal arrival time as an estimate. The **Session handling** column reflects the admitted conversation and whether history was reused. A replacement Home Assistant conversation ID with no reused history is a new session.
+The first-text and first-action fields report the first raw text or tool activity the recorder observes. Once it skips an event at the scan limit, an unobserved timing is marked scan-limited. If the terminal response later shows that signal, its arrival time is reported separately as an estimate. The **Session handling** column reflects the admitted conversation and whether history was reused. A replacement Home Assistant conversation ID with no reused history is a new session.
 
 For token and request totals rather than request contents, use [Usage statistics](usage-statistics.md). For provider connectivity and general agent health checks, use **Usage & Maintenance → Diagnostics**.
 
@@ -44,7 +44,7 @@ Captures are held in memory. Restarting Home Assistant clears them, turns captur
 
 Use **Browse run** or **Browse request** to read retained fields and provider events a page at a time. Use **Download retained capture** to save all retained data in a single JSON file with schema, integration, Home Assistant and SDK versions. Home Assistant streams the download from memory. **Copy visible page** copies the current preview or inspection page. Review files and copied material before sharing because prompts, arguments, results and retrieved context can contain private text.
 
-The recorder checks a bounded prefix of the configured connection credential and its standard URL-encoded variants. It also checks for credentials split within a supported Responses string delta or Chat Completions text or function delta stream. This check uses bounded histories and may mask extra fragments at the limit. Arbitrary encodings, unsupported event fields and fragments spread across unrelated output items or fields may escape detection. Review every capture before sharing.
+The recorder checks a bounded prefix of the configured connection credential and its standard URL-encoded variants. It also checks for credentials split within a supported Responses string delta or Chat Completions text or function delta stream. When checking for split credentials, it masks captured Chat tool names and argument fragments whenever the choice or tool-call index is missing or unusable. It uses bounded histories and may mask extra fragments at the limit. Arbitrary encodings, unsupported event fields and fragments spread across unrelated output items or fields may escape detection. Review every capture before sharing.
 
 The run outcome describes the assistant request. The JSON reports capture loss, deliberate credential redaction, intentionally omitted embedding vectors, and unavailable measurements separately. **Presentation truncated** refers to the visible preview. The download includes the material that survived capture limits and redaction.
 

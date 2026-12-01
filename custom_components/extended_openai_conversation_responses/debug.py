@@ -613,13 +613,30 @@ def _event_has_action(event: Any) -> bool:
     ):
         return True
     if any(
-        _event_value(_event_value(choice, "delta"), "tool_calls")
+        _chat_has_tool_signal(_event_value(choice, "delta"))
         for choice in _event_sequence(_event_value(event, "choices"))
     ):
         return True
     return _event_value(_event_value(event, "item"), "type") in (
         "function_call",
         "web_search_call",
+    )
+
+
+def _chat_has_tool_signal(message: Any) -> bool:
+    """Recognize tool-call metadata without validating or parsing arguments."""
+    calls = _event_value(message, "tool_calls")
+    if not isinstance(calls, (list, tuple)) or not calls:
+        return False
+    call = calls[0]
+    index = _event_value(call, "index")
+    function = _event_value(call, "function")
+    return (
+        (type(index) is int and index >= 0)
+        or _event_value(call, "type") == "function"
+        or _has_text(_event_value(call, "id"))
+        or _has_text(_event_value(function, "name"))
+        or _has_text(_event_value(function, "arguments"))
     )
 
 
@@ -633,7 +650,7 @@ def _completed_output_signals(event: Any) -> tuple[bool, bool]:
             text |= _has_text(_event_value(message, "content")) or _has_text(
                 _event_value(message, "refusal")
             )
-            action |= bool(_event_value(message, "tool_calls"))
+            action |= _chat_has_tool_signal(message)
         return text, action
     remaining = MAX_OUTPUT_NODES
     for item in _event_sequence(_event_value(event, "output")):
@@ -669,6 +686,7 @@ class DebugProviderRequest:
     first_text_ms: int | None = None
     first_text_estimate_ms: int | None = None
     first_action_ms: int | None = None
+    first_action_estimate_ms: int | None = None
     duration_ms: int | None = None
     successful: bool | None = None
     error_type: str | None = None
@@ -690,7 +708,7 @@ class DebugProviderRequest:
     _event_characters: int = field(default=0, repr=False)
     _event_capture_stopped: bool = field(default=False, repr=False)
     _event_signal_scans: int = field(default=0, repr=False)
-    _text_scan_limited: bool = field(default=False, repr=False)
+    _event_scan_limited: bool = field(default=False, repr=False)
     _terminal_signal_scanned: bool = field(default=False, repr=False)
     _invalidated: bool = field(default=False, repr=False)
     _budget: _CaptureBudget | None = field(default=None, repr=False)
@@ -749,12 +767,15 @@ class DebugProviderRequest:
                 if self.first_text_ms is None or self.first_action_ms is None:
                     text, action = _completed_output_signals(terminal)
             if text and self.first_text_ms is None:
-                if self._text_scan_limited:
+                if self._event_scan_limited:
                     self.first_text_estimate_ms = now_ms
                 else:
                     self.first_text_ms = now_ms
             if action and self.first_action_ms is None:
-                self.first_action_ms = now_ms
+                if self._event_scan_limited:
+                    self.first_action_estimate_ms = now_ms
+                else:
+                    self.first_action_ms = now_ms
         if self.terminal_event is None and (
             terminal is not None or kind in ("response.failed", "error")
         ):
@@ -783,20 +804,17 @@ class DebugProviderRequest:
                 self.provider_correlation.update(
                     _debug_provider_metadata(source, credentials)
                 )
-        elif (
-            terminal is None
-            and self._event_signal_scans < _MAX_EVENT_SIGNAL_SCANS
-            and (self.first_text_ms is None or self.first_action_ms is None)
+        elif terminal is None and (
+            self.first_text_ms is None or self.first_action_ms is None
         ):
-            self._event_signal_scans += 1
-            if self.first_text_ms is None and _event_has_text(event):
-                self.first_text_ms = now_ms
-            if self.first_action_ms is None and _event_has_action(event):
-                self.first_action_ms = now_ms
-        elif terminal is None and self.first_text_ms is None:
-            self._text_scan_limited |= (
-                self._event_signal_scans >= _MAX_EVENT_SIGNAL_SCANS
-            )
+            if self._event_signal_scans >= _MAX_EVENT_SIGNAL_SCANS:
+                self._event_scan_limited = True
+            else:
+                self._event_signal_scans += 1
+                if self.first_text_ms is None and _event_has_text(event):
+                    self.first_text_ms = now_ms
+                if self.first_action_ms is None and _event_has_action(event):
+                    self.first_action_ms = now_ms
         if (
             self.api_surface == "responses"
             and (
@@ -896,11 +914,18 @@ class DebugProviderRequest:
 
     @property
     def first_text_status(self) -> str:
-        if self.first_text_ms is not None:
+        return self._signal_status(self.first_text_ms, self.first_text_estimate_ms)
+
+    @property
+    def first_action_status(self) -> str:
+        return self._signal_status(self.first_action_ms, self.first_action_estimate_ms)
+
+    def _signal_status(self, observed: int | None, estimate: int | None) -> str:
+        if observed is not None:
             return "observed"
-        if self.first_text_estimate_ms is not None:
+        if estimate is not None:
             return "terminal_estimate"
-        return "scan_limited" if self._text_scan_limited else "unavailable"
+        return "scan_limited" if self._event_scan_limited else "unavailable"
 
     @property
     def usage_status(self) -> str:
@@ -952,6 +977,7 @@ class DebugProviderRequest:
         data["capture_incomplete"] = self.is_capture_incomplete
         data["usage_status"] = self.usage_status
         data["first_text_status"] = self.first_text_status
+        data["first_action_status"] = self.first_action_status
         return provider_diagnostics(self, data)
 
 
