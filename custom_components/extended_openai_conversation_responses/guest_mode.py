@@ -24,6 +24,7 @@ from homeassistant.util import dt as dt_util
 from .agent_config import (
     DEFAULT_GUEST_WEB_SEARCH,
     GUEST_EXCLUSION_FIELDS,
+    guest_policy_repair_fields,
     has_current_guest_policy,
     valid_guest_exclusion,
 )
@@ -58,7 +59,6 @@ from .const import (
     CONF_GUEST_SHARED_MEMORY_READ,
     CONF_GUEST_SHARED_MEMORY_WRITE,
     CONF_GUEST_WEB_SEARCH,
-    DEFAULT_PERSISTED_GUEST_MODE_ENABLED,
     DOMAIN,
     GUEST_POLICY_VERSION,
 )
@@ -575,7 +575,15 @@ class GuestModeManager:
         first_listener = not self._listeners
         self._listeners.add(listener)
         if first_listener:
-            self._reschedule_transition()
+            try:
+                self._reschedule_transition()
+            except Exception:
+                # The watchdog can retry a missing boundary timer. The listener
+                # must still get its unsubscribe callback even if both failed.
+                _LOGGER.warning(
+                    "Could not register Guest Mode transition notifications",
+                    exc_info=True,
+                )
 
         def remove() -> None:
             self._listeners.discard(listener)
@@ -589,11 +597,11 @@ class GuestModeManager:
         """Retire queued callbacks as well as the registered HA timer."""
         self._transition_token = None
         cancel, self._cancel_transition = self._cancel_transition, None
+        clock_check, self._clock_check = self._clock_check, None
+        if clock_check is not None:
+            clock_check.cancel()
         if cancel is not None:
             cancel()
-        if self._clock_check is not None:
-            self._clock_check.cancel()
-            self._clock_check = None
 
     @callback
     def _reschedule_transition(self) -> None:
@@ -854,7 +862,7 @@ def resolve_saved_guest_policy(
         return _resolve_legacy_policy(
             hass, options, configured_tools, exposed_entities=exposed_entities
         )
-    if has_current_guest_policy(options) and _valid_guest_exclusions(options):
+    if has_current_guest_policy(options) and not guest_policy_repair_fields(options):
         if exposed_entities is None:
             return _resolve_exclusion_policy(hass, options, configured_tools)
         return _resolve_exclusion_policy(
@@ -879,21 +887,6 @@ def resolve_saved_guest_policy(
         skills=False,
         web_search=False,
         private_capabilities=False,
-    )
-
-
-def _valid_guest_exclusions(options: Mapping[str, Any]) -> bool:
-    """Malformed denies or control mode cannot be treated as absent."""
-    for field in GUEST_EXCLUSION_FIELDS:
-        if field in options:
-            values = options[field]
-            if not isinstance(values, list) or not all(
-                isinstance(value, str) and valid_guest_exclusion(field, value)
-                for value in values
-            ):
-                return False
-    return isinstance(
-        options.get(CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS, False), bool
     )
 
 
@@ -1118,33 +1111,28 @@ def guest_policy_editor_snapshot(
     exposed_entities: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Return a v2 editor draft, conservatively translating legacy settings."""
-    activation_enabled = options.get(
-        CONF_GUEST_MODE_ENABLED, DEFAULT_PERSISTED_GUEST_MODE_ENABLED
-    )
-    keys = (
-        CONF_GUEST_EXCLUDED_ENTITIES,
-        CONF_GUEST_EXCLUDED_DOMAINS,
-        CONF_GUEST_EXCLUDED_AREAS,
-        CONF_GUEST_EXCLUDED_LABELS,
-        CONF_GUEST_CONTROL_EXCLUDED_ENTITIES,
-        CONF_GUEST_CONTROL_EXCLUDED_DOMAINS,
-        CONF_GUEST_CONTROL_EXCLUDED_AREAS,
-        CONF_GUEST_CONTROL_EXCLUDED_LABELS,
-        CONF_GUEST_KNOWLEDGE_SOURCE_IDS,
-        CONF_GUEST_ALLOWED_FUNCTION_NAMES,
-        CONF_GUEST_ALLOWED_GROUP_IDS,
-    )
+    activation_enabled = options.get(CONF_GUEST_MODE_ENABLED) is True
     if has_current_guest_policy(options):
+        separate_control = options.get(CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS, False)
         return {
             CONF_GUEST_POLICY_VERSION: GUEST_POLICY_VERSION,
             CONF_GUEST_MODE_ENABLED: activation_enabled,
             CONF_GUEST_WEB_SEARCH: (
                 options.get(CONF_GUEST_WEB_SEARCH, DEFAULT_GUEST_WEB_SEARCH) is True
             ),
-            **{key: sorted(_string_set(options.get(key, ()))) for key in keys},
-            CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS: options.get(
-                CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS, False
-            ),
+            **{
+                key: _guest_exclusion_editor_values(key, options.get(key, []))
+                for key in GUEST_EXCLUSION_FIELDS
+            },
+            **{
+                key: sorted(_string_set(options.get(key, ())))
+                for key in (
+                    CONF_GUEST_KNOWLEDGE_SOURCE_IDS,
+                    CONF_GUEST_ALLOWED_FUNCTION_NAMES,
+                    CONF_GUEST_ALLOWED_GROUP_IDS,
+                )
+            },
+            CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS: separate_control is not False,
             CONF_GUEST_KNOWLEDGE_POLICY: options.get(
                 CONF_GUEST_KNOWLEDGE_POLICY, "off"
             ),
@@ -1587,6 +1575,18 @@ def guest_arguments_allowed_runtime(
         return True
 
     return inspect(value)
+
+
+def _guest_exclusion_editor_values(field: str, values: Any) -> list[str]:
+    """Keep recognizable selectors in the explicit repair draft."""
+    candidates = [values] if isinstance(values, str) else values
+    return sorted(
+        {
+            value.strip()
+            for value in _string_set(candidates)
+            if valid_guest_exclusion(field, value.strip())
+        }
+    )
 
 
 def _string_set(value: Any) -> set[str]:

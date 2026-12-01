@@ -11,6 +11,14 @@ const GUEST = "capabilities/guest-mode";
 const QUIET = "capabilities/quiet-hours";
 const RULES = "capabilities/request-rules";
 const settings = (result) => ({defaults: clone(result.defaults || {}), wording_groups: clone(result.wording_groups || [])});
+export const guestPolicyNeedsReview = result => result?.legacy_policy || result?.policy_repair?.length;
+export const emptyGuestMetrics = {policy:null, policy_preview:false, unresolved_exclusions:[]};
+
+export function guestDetailsForStatus(panel, status, details) {
+  if (panel._result?.status === status && status?.state !== "unavailable") return details;
+  const {policy, policy_preview, unresolved_exclusions} = panel._result || {};
+  return {...details, policy, policy_preview, unresolved_exclusions};
+}
 
 export function pageCoordinator(panel) {
   if (!panel._unsavedState) panel._unsavedState = new UnsavedState();
@@ -104,6 +112,9 @@ export function initializePageDraft(panel) {
     destinations: () => [view],
     save: async (submitted, current) => {
       if (hasPendingPageSaveRead(panel)) throw new Error(PAGE_SAVE_READ_MESSAGE);
+      if (view === GUEST && guestPolicyNeedsReview(current.result) && !panel._guestMigrationReview) {
+        throw new Error("Review the replacement Guest policy before saving.");
+      }
       if (view === QUIET && panel._result?.available === false) throw new Error("Quiet Hours is unavailable");
       if (view === RULES) return saveRuleSettings(panel, submitted, current);
       if (view === QUIET && !current.revision && !same(current.baseline, current.result?.config || {})) {
@@ -117,16 +128,18 @@ export function initializePageDraft(panel) {
       const submission = view === GUEST ? captureConfigurationSubmission(panel) : captureConfigurationOwner(panel);
       const saved = await panel._call(view === GUEST ? "guest_mode" : "quiet_hours", view === GUEST ? "save_policy" : "update", {
         config: submitted, ...(current.revision ? {revision: current.revision} : {}),
+        ...(view === GUEST && current.result?.policy_repair?.length ? {confirm:true} : {}),
       });
       requireMutationAcknowledgement(completePolicyResponse(saved, view === GUEST || current.revision != null, view === QUIET ? current.baseline : null), "saving the policy");
       current.acknowledgedResponse = saved;
       current.revision = saved.revision;
       retainPageSaveAcknowledgement(panel, current, submission, view);
       processMutationResponse(saved, () => {
-        const savedResult = {...(current.result || result), ...saved, ...(view === GUEST ? {legacy_policy: false, migration_notice: null} : {})};
+        const savedReview = view === GUEST ? {legacy_policy:false, migration_notice:null, policy_repair:[]} : {};
+        const savedResult = {...(current.result || result), ...saved, ...savedReview};
         const ownsSave = configurationSubmissionIsCurrent(panel, submission);
         if (ownsSave && scope.isCurrent() && panel._viewKey?.() === view) {
-          panel._result = {...panel._result, ...saved, ...(view === GUEST ? {legacy_policy:false, migration_notice:null} : {})};
+          panel._result = {...panel._result, ...saved, ...savedReview};
         }
         // The mutation acknowledgement owns the baseline and revision. A later
         // capability read must neither undo that commit nor discard newer edits.
@@ -157,6 +170,7 @@ export function initializePageDraft(panel) {
     scope.revision = scope.result.revision;
     if (scope.uncertainSubmission) scope.uncertainSubmission = clone(scope.baseline);
     scope.write(clone(scope.baseline));
+    if (view === GUEST && scope.isCurrent()) panel._guestMigrationReview = panel._guestStartingFresh = false;
   };
   retainUncertainPolicyDraft(panel, scope, view);
   state.register(view, scope);
@@ -164,7 +178,9 @@ export function initializePageDraft(panel) {
 
 function retainUncertainPolicyDraft(panel, scope, view) {
   const save = scope.save.bind(scope), dirty = scope.dirty.bind(scope);
-  scope.dirty = () => dirty() || Boolean(scope.uncertainSubmission && !same(scope.read(), scope.uncertainSubmission));
+  scope.dirty = () => dirty() || Boolean(
+    (view === GUEST && scope.isCurrent() && panel._guestMigrationReview && guestPolicyNeedsReview(scope.result))
+    || (scope.uncertainSubmission && !same(scope.read(), scope.uncertainSubmission)));
   scope.reconcileUncertainRead = result => {
     if (!scope.uncertainSubmission || !scope.isCurrent() || scope.pending) return;
     const saved = view === RULES ? settings(result) : result.config;
@@ -182,6 +198,7 @@ function retainUncertainPolicyDraft(panel, scope, view) {
     scope.result = result;
     scope.uncertainSubmission = null;
     scope.committedSubmission = false;
+    if (view === GUEST && !guestPolicyNeedsReview(result)) panel._guestMigrationReview = panel._guestStartingFresh = false;
     scope.write(next);
   };
   scope.save = async () => {
@@ -211,12 +228,14 @@ export function guestPolicyMetrics(panel, policy, fallback = "—") {
 }
 
 export function paintGuestPolicy(panel, loading = false) {
-  const {policy, policy_preview, unresolved_exclusions} = panel._result || {};
+  const unavailable = panel._result?.status?.state === "unavailable";
+  const {policy, policy_preview, unresolved_exclusions} = unavailable ? emptyGuestMetrics : panel._result || {};
   const root = panel.shadowRoot;
   const grid = root?.querySelector(".metric-grid");
   const label = root?.querySelector("[data-guest-policy-label]");
   const missing = root?.querySelector("[data-guest-unresolved]");
-  if (grid) grid.innerHTML = guestPolicyMetrics(panel, policy, loading && !policy ? "Refreshing…" : "—");
+  if (unavailable) grid?.removeAttribute("aria-busy");
+  if (grid) grid.innerHTML = guestPolicyMetrics(panel, policy, loading && !unavailable && !policy ? "Refreshing…" : "—");
   if (label) label.textContent = policy_preview ? "Saved policy preview · applies when Guest Mode is active" : "";
   if (missing) {
     missing.hidden = !unresolved_exclusions?.length;
@@ -226,15 +245,18 @@ export function paintGuestPolicy(panel, loading = false) {
 
 function refreshSavedGuestPolicy(panel, scope, owner) {
   const state = {scope, token:owner.token, revision:owner.revision};
+  const status = panel._result?.status;
   const metrics = () => panel.shadowRoot?.querySelector(".metric-grid");
   const ownsVisit = () => configurationSubmissionIsCurrent(panel, owner.submission)
     && panel._loadToken === owner.token && panel._viewKey?.() === GUEST
     && panel._unsavedState?.scopes.get(GUEST) === scope;
   const current = () => panel._eocGuestPolicyRefresh === state
-    && ownsVisit() && panel._cacheGeneration === owner.generation && scope.revision === owner.revision;
-  if (!ownsVisit() || panel._cacheGeneration !== owner.generation || scope.revision !== owner.revision) return;
+    && ownsVisit() && panel._cacheGeneration === owner.generation && scope.revision === owner.revision
+    && panel._result?.status === status;
+  if (!ownsVisit() || panel._cacheGeneration !== owner.generation || scope.revision !== owner.revision
+      || status?.state === "unavailable") return;
   panel._eocGuestPolicyRefresh = state;
-  if (panel._result?.policy != null) panel._result = {...panel._result, policy:null};
+  panel._result = {...panel._result, ...emptyGuestMetrics};
   metrics()?.setAttribute("aria-busy", "true");
   paintGuestPolicy(panel, true);
   const reloadDetails = Boolean(panel._result?.loading?.details);
@@ -269,7 +291,8 @@ function refreshSavedGuestPolicy(panel, scope, owner) {
   }).finally(() => {
     if (panel._eocGuestPolicyRefresh !== state) return;
     const mounted = ownsVisit();
-    const invalidated = mounted && scope.revision === owner.revision && panel._cacheGeneration !== owner.generation;
+    const invalidated = mounted && scope.revision === owner.revision && panel._result?.status === status
+      && panel._cacheGeneration !== owner.generation;
     // Invalidation can reach this callback before the Assistant acknowledgement
     // advances the revision. Leave its refresh eligible to restart in that gap.
     if (!invalidated) panel._eocGuestPolicyRefresh = null;

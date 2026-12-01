@@ -312,3 +312,176 @@ async def test_guest_policy_write_retains_committed_evidence_over_websocket(
     saved = (await command("get"))["result"]
     assert saved["config"]["guest_web_search"] is True
     assert saved["revision"] != initial["revision"]
+
+
+@pytest.mark.parametrize("selector", ["light.private", ["light.private", 42]])
+async def test_unrelated_guest_edit_cannot_overwrite_damaged_exclusion(
+    hass, hass_ws_client, selector
+):
+    from tests_real_ha.test_management_backend_acceptance import (
+        _admin_client,
+        _management_call,
+        _management_response,
+    )
+
+    agent = await _agent(hass, guest_policy_version=2, guest_excluded_entities=selector)
+    client = await _admin_client(hass, hass_ws_client)
+    target = {"entry": agent.entry, "section": "guest_mode"}
+    before = await _management_call(client, action="get", **target)
+    response = await _management_response(
+        client,
+        action="save_policy",
+        revision=before["revision"],
+        config={**before["config"], "guest_web_search": True},
+        **target,
+    )
+    assert not response["success"]
+    assert "replacement for every damaged field" in response["error"]["message"]
+    assert agent.subentry.data["guest_excluded_entities"] == selector
+    assert (await _management_call(client, action="get", **target))["revision"] == before["revision"]
+
+
+async def test_guest_policy_requires_deliberate_repair_of_all_damaged_fields(
+    hass, hass_ws_client
+):
+    from tests_real_ha.test_management_backend_acceptance import (
+        _admin_client,
+        _management_call,
+        _management_response,
+    )
+
+    damaged = {
+        "guest_excluded_entities": "light.private",
+        "guest_control_excluded_entities": [42, "light.read_only", "not an entity"],
+        "guest_separate_control_restrictions": "false",
+    }
+    agent = await _agent(hass, guest_policy_version=2, **damaged)
+    client = await _admin_client(hass, hass_ws_client)
+    for entity in ("light.private", "light.read_only", "light.public"):
+        hass.states.async_set(entity, "on")
+        async_expose_entity(hass, conversation.DOMAIN, entity, True)
+
+    async def command(action, **payload):
+        return await _management_call(
+            client, entry=agent.entry, section="guest_mode", action=action, **payload
+        )
+
+    await command("update", indefinite=True)
+    before = await command("get")
+    assert set(before["policy_repair"]) == damaged.keys()
+    assert before["config"]["guest_excluded_entities"] == ["light.private"]
+    assert before["config"]["guest_control_excluded_entities"] == ["light.read_only"]
+    assert before["config"]["guest_separate_control_restrictions"] is True
+    for section, action, confirm, config in (
+        ("guest_mode", "save_policy", False, {**before["config"], "guest_web_search": True}),
+        ("guest_mode", "save_policy", True, {"guest_web_search": True}),
+        ("configuration", "update", False, before["config"]),
+        ("guest_mode", "save_policy", True, {**before["config"], "guest_excluded_entities": ["invalid"]}),
+    ):
+        response = await _management_response(
+            client, entry=agent.entry, section=section, action=action,
+            revision=before["revision"], config=config, confirm=confirm,
+        )
+        assert not response["success"]
+        assert ("invalid Guest exclusion selector" if config.get("guest_excluded_entities") == ["invalid"]
+                else "replacement for every damaged field") in response["error"]["message"]
+        assert {field: agent.subentry.data[field] for field in damaged} == damaged
+        assert (await command("policy"))["policy"]["readable_entity_count"] == 0
+
+    await command("save_policy", revision=before["revision"], config=before["config"], confirm=True)
+    saved = await command("get")
+    assert "policy_repair" not in saved
+    assert saved["revision"] != before["revision"]
+    policy = (await command("policy"))["policy"]
+    assert policy["readable_entity_count"] == 2
+    assert policy["controllable_entity_count"] == 1
+
+
+async def test_guest_migration_retires_damaged_legacy_only_after_valid_replacement(
+    hass, hass_ws_client
+):
+    from tests_real_ha.test_management_backend_acceptance import (
+        _admin_client,
+        _management_call,
+        _management_response,
+    )
+
+    damaged = {"guest_readable_entities": "light.private", "guest_shared_memory_read": 1}
+    agent = await _agent(hass, guest_readable_labels=["retained"], **damaged)
+    client = await _admin_client(hass, hass_ws_client)
+
+    async def command(action, section="guest_mode", **payload):
+        return await _management_call(
+            client, entry=agent.entry, section=section, action=action, **payload
+        )
+
+    before = await command("get")
+    assert before["legacy_policy"]
+    raw = dict(agent.subentry.data)
+    for config in (
+        {"guest_mode_enabled": False},
+        {"guest_policy_version": 2, "guest_excluded_entities": ["light.private"]},
+        {**before["config"], "guest_excluded_entities": "light.private"},
+    ):
+        response = await _management_response(
+            client, entry=agent.entry, section="guest_mode", action="save_policy",
+            revision=before["revision"], config=config,
+        )
+        assert not response["success"]
+        assert agent.subentry.data == raw
+
+    await command("save_policy", revision=before["revision"], config=before["config"])
+    assert not (await command("get"))["legacy_policy"]
+    assert damaged.keys().isdisjoint(agent.subentry.data)
+    assert all(
+        agent.subentry.data.get(key) == value
+        for key, value in raw.items()
+        if key not in damaged and key not in before["config"]
+    )
+    assert (await command("create", section="backup"))["document"]["agent"]
+
+
+@pytest.mark.parametrize("permission", [1, "false"])
+async def test_guest_activation_repair_runs_real_provider_admission(
+    hass, hass_ws_client, permission
+):
+    from tests_real_ha.test_management_backend_acceptance import (
+        _admin_client,
+        _management_call,
+        _management_response,
+    )
+
+    agent = await _agent(
+        hass, chat_model="gpt-6-astra", reasoning_effort="low",
+        guest_policy_version=2, guest_mode_enabled=permission,
+    )
+    client = await _admin_client(hass, hass_ws_client)
+
+    async def command(action, **payload):
+        return await _management_call(
+            client, entry=agent.entry, section="guest_mode", action=action, **payload
+        )
+
+    before = await command("get")
+    assert before["config"]["guest_mode_enabled"] is False
+    assert request.build_provider_request_snapshot(
+        agent.subentry.data, agent.entry.data
+    ).api_mode == API_MODE_CHAT_COMPLETIONS
+    tools = request.assemble_integration_function_tools(
+        agent.subentry.data, set(), memory_scope_available=False,
+        temporary_scope_available=False, knowledge_available=False,
+    )
+    assert all(tool["function"]["type"] != "guest_mode" for tool in tools)
+    with pytest.raises(RuntimeError, match="Guest Mode is unavailable"):
+        await agent._async_execute_guest_mode_tool({})
+    response = await _management_response(
+        client, entry=agent.entry, section="guest_mode", action="save_policy",
+        revision=before["revision"], config={"guest_mode_enabled": True},
+    )
+    assert not response["success"]
+    assert "function" in response["error"]["message"].lower()
+    assert type(agent.subentry.data["guest_mode_enabled"]) is type(permission)
+    assert (await command("get"))["revision"] == before["revision"]
+
+    await command("save_policy", revision=before["revision"], config={"guest_mode_enabled": False})
+    assert agent.subentry.data["guest_mode_enabled"] is False

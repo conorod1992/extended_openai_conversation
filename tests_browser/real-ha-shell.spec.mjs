@@ -571,11 +571,18 @@ test("cold native Guest and Request Rule editors receive HA context and discard 
   page.on("pageerror",error=>errors.push(error.message));
   await panel.evaluate(host=>host._navigate("capabilities","guest-mode"));
   await expect(panel.locator(".guest-intro")).toBeVisible();
-  if (await panel.locator("#guest-review-converted").count()) await panel.locator("#guest-review-converted").click();
+  const review = panel.locator("#guest-review-converted");
+  const reviewingLegacy = await review.count() > 0;
+  if (reviewingLegacy) await review.click();
   expect(await panel.evaluate(host=>host.hass===host._hass)).toBe(true);
   const guestSelector=panel.locator("ha-selector[data-guest-key]").first();
   await expect.poll(()=>guestSelector.evaluate(selector=>Boolean(selector.shadowRoot?.firstElementChild))).toBe(true);
   expect(await guestSelector.evaluate(selector=>Boolean(selector.hass?.locale&&selector.hass?.localize))).toBe(true);
+  if (reviewingLegacy) {
+    await expect(panel.locator("#save-page")).toBeEnabled();
+    await panel.locator("#discard-page").click();
+    await expect(review).toBeVisible();
+  }
   await panel.evaluate(host=>host._navigate("capabilities","request-rules"));
   await expect(panel.locator("#rule-add")).toBeVisible();
   const name="Cold native cancelled YAML regression";

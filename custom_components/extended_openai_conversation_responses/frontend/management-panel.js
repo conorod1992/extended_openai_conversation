@@ -14,6 +14,9 @@ import {settleSecondaryRead, trackSecondaryRead, publishSecondaryResult} from ".
 import {configurationDestinations} from "./management-config-destinations.js";
 import {
   bindPageDrafts,
+  emptyGuestMetrics,
+  guestDetailsForStatus,
+  guestPolicyNeedsReview,
   initializePageDraft,
   refreshPageSaveBar,
   savePageChanges,
@@ -1586,7 +1589,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         // Authoring mode belongs to the accepted policy read, just as its
         // values do. A late response from another assistant cannot reset it.
         if (!this._unsavedState?.scopes.get(view)?.isCurrent?.()) this._guestDraft = clone(result.config || {});
-        if (!result.legacy_policy) {
+        if (!guestPolicyNeedsReview(result)) {
           this._guestMigrationReview = false;
           this._guestStartingFresh = false;
         }
@@ -1605,6 +1608,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       }
       if (guestDetailsSecondary) {
         trackSecondaryRead(this, () => ownsLoad() && this._viewKey() === view, ...guestDetailsSecondary, settled => {
+          if (settled.status === "fulfilled") settled.value = guestDetailsForStatus(this, result.status, settled.value);
           publishSecondaryResult(this, "details", "Guest Mode capabilities", settled, true);
           this._render();
         });
@@ -2202,11 +2206,12 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
   }
 
   async _startFreshGuestPolicy() {
+    const owner = this._retainedMutationOwner();
     if (!await this._confirm(
       "Start a fresh Guest policy?",
-      "Starting fresh means guests will be able to use all Home Assistant entities normally available to this assistant unless you add exclusions. The existing policy remains enforced until you save.",
+      "Guests can use the entities available to this assistant unless you add exclusions. The saved policy stays in effect until you save.",
       "Start fresh",
-    )) return;
+    ) || !this._ownsRetainedMutation(owner)) return;
     this._guestDraft = getRouteFeature("memory-browser")?.freshGuestPolicyDraft(this._guestDraft);
     this._guestMigrationReview = true;
     this._guestStartingFresh = true;
@@ -2239,7 +2244,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     const agent = this._data?.agents?.find((item) => item.subentry_id === agentId);
     if (agent) agent.guest_mode = {...(agent.guest_mode || {}), ...status};
     if (this._agentId === agentId && this._viewKey() === "capabilities/guest-mode" && this._result) {
-      this._result = {...this._result, status: {...(this._result.status || {}), ...status}};
+      this._result = {...this._result, status: {...(this._result.status || {}), ...status},
+        ...(status.state === "unavailable" ? emptyGuestMetrics : {})};
     }
   }
 
@@ -2250,13 +2256,18 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     const current = () => configurationSubmissionIsCurrent(this, submission)
       && this._agentId === agentId && this._viewKey() === "capabilities/guest-mode" && this._loadToken === loadToken;
     this._patchGuestModeStatus(agentId, mutationResult?.status);
-    this._result = {...this._result, policy:null, loading: {...(this._result?.loading || {}), details: true}};
+    if (mutationResult?.status?.state === "unavailable") {
+      getRouteFeature("capabilities/guest-mode")?.refreshTimedStatus(this);
+      return;
+    }
+    this._result = {...this._result, ...emptyGuestMetrics, loading: {...(this._result?.loading || {}), details: true}};
+    const status = this._result.status;
     this._error = null;
     this._render();
     try {
       const details = await this._call("guest_mode", "details");
       if (!current()) return;
-      this._result = {...this._result, ...details, loading: {...this._result.loading, details: false},
+      this._result = {...this._result, ...guestDetailsForStatus(this, status, details), loading: {...this._result.loading, details: false},
         load_errors: (this._result.load_errors || []).filter(issue => issue.key !== "details")};
     } catch (err) {
       if (!current()) return;
@@ -2268,19 +2279,18 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
   }
 
   async _recoverSavedGuestSchedule(agentId, submission, intervalSubmission = null) {
+    void this._refreshGuestModeMutation(agentId, {status:{state:"unavailable", currently_active:null}});
+    const visit = this._loadToken;
+    const current = () => configurationSubmissionIsCurrent(this, submission) && this._loadToken === visit;
     try {
       const result = await this._call("guest_mode", "get");
-      if (!configurationSubmissionIsCurrent(this, submission)) return;
+      if (!current()) return;
       if (typeof result?.status?.state !== "string") throw new Error();
-      if (intervalSubmission) getRouteFeature("capabilities/guest-mode")?.acknowledgeGuestInterval(this, intervalSubmission, result.status);
-      void this._refreshGuestModeMutation(agentId, result).catch(() => {});
-    } catch {
-      if (!configurationSubmissionIsCurrent(this, submission)) return;
-      this._patchGuestModeStatus(agentId, {state:"unavailable", currently_active:null});
-      if (this._viewKey() === "capabilities/guest-mode") {
-        getRouteFeature("capabilities/guest-mode")?.refreshTimedStatus(this);
+      if (intervalSubmission && result.status.state !== "unavailable") {
+        getRouteFeature("capabilities/guest-mode")?.acknowledgeGuestInterval(this, intervalSubmission, result.status);
       }
-    }
+      void this._refreshGuestModeMutation(agentId, result).catch(() => {});
+    } catch { /* Leave status unavailable until the next successful read. */ }
   }
 
   async _presentGuestModeAcknowledgement(agentId, submission, message, result, acknowledgeInterval = null) {

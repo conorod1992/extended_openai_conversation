@@ -10,7 +10,7 @@ for(const bundled of [false,true]) for(const outcome of ["partial","lost","not c
   await panel.evaluate(async (host,outcome) => {
     host.hass={...host.hass,user:{id:"interval-read-owner",is_admin:true},config:{...host.hass.config,time_zone:"UTC"}};
     const send=host.hass.callWS.bind(host.hass);
-    window.intervalRead={status:{active_from:null,active_until:null,indefinite:false},reads:0,writes:0};
+    window.intervalRead={status:{state:"inactive",active_from:null,active_until:null,indefinite:false},reads:0,writes:0};
     host.hass.callWS=async request => {
       if(request.section !== "guest_mode") return send(request);
       if(request.action === "get") {intervalRead.reads++;return {...await send(request),status:structuredClone(intervalRead.status)};}
@@ -19,7 +19,7 @@ for(const bundled of [false,true]) for(const outcome of ["partial","lost","not c
       if(outcome !== "not committed") {
         await send(request);
         const instant=key => request[key] ? request.local_times?.[key] ? `${request[key]}:00Z` : request[key] : null;
-        intervalRead.status={active_from:instant("active_from"),active_until:instant("active_until"),indefinite:request.indefinite};
+        intervalRead.status={state:"scheduled",scheduled:true,active_from:instant("active_from"),active_until:instant("active_until"),indefinite:request.indefinite};
       }
       intervalRead.entered=true;await new Promise(resolve => {intervalRead.release=resolve;});
       if(outcome !== "partial") throw {code:3,message:"Connection lost"};
@@ -61,7 +61,7 @@ for(const bundled of [false,true]) for(const read of ["section","timed"]) test(`
   await panel.evaluate(async host => {
     host.hass={...host.hass,user:{id:"interval-read-lifetime-owner",is_admin:true},config:{...host.hass.config,time_zone:"UTC"}};
     const send=host.hass.callWS.bind(host.hass);
-    window.intervalReadOwnership={status:{active_from:"2027-06-04T12:00:00Z",active_until:"2027-06-04T15:00:00Z",indefinite:false},writes:0};
+    window.intervalReadOwnership={status:{state:"scheduled",scheduled:true,active_from:"2027-06-04T12:00:00Z",active_until:"2027-06-04T15:00:00Z",indefinite:false},writes:0};
     host.hass.callWS=async request => {
       if(request.section !== "guest_mode") return send(request);
       if(request.action === "get") {
@@ -103,7 +103,7 @@ for(const bundled of [false,true]) for(const outcome of ["partial","lost"]) for(
   await panel.evaluate(async (host,outcome) => {
     host.hass={...host.hass,user:{id:"interval-discard-owner",is_admin:true},config:{...host.hass.config,time_zone:"UTC"}};
     const send=host.hass.callWS.bind(host.hass);
-    window.intervalDiscard={status:{active_from:"2027-06-04T12:00:00Z",active_until:"2027-06-04T15:00:00Z",indefinite:false},writes:0};
+    window.intervalDiscard={status:{state:"scheduled",scheduled:true,active_from:"2027-06-04T12:00:00Z",active_until:"2027-06-04T15:00:00Z",indefinite:false},writes:0};
     host.hass.callWS=async request => {
       if(request.section !== "guest_mode") return send(request);
       if(request.action === "get") return {...await send(request),status:structuredClone(intervalDiscard.status)};
@@ -139,14 +139,14 @@ for(const bundled of [false,true]) for(const first of ["partial","lost"]) for(co
   await panel.evaluate(async (host,first) => {
     host.hass={...host.hass,user:{id:"interval-retry-owner",is_admin:true},config:{...host.hass.config,time_zone:"UTC"}};
     const send=host.hass.callWS.bind(host.hass);
-    window.intervalRetry={status:{active_from:"2027-06-04T12:00:00Z",active_until:"2027-06-04T15:00:00Z",indefinite:false},writes:0};
+    window.intervalRetry={status:{state:"scheduled",scheduled:true,active_from:"2027-06-04T12:00:00Z",active_until:"2027-06-04T15:00:00Z",indefinite:false},writes:0};
     host.hass.callWS=async request => {
       if(request.section !== "guest_mode") return send(request);
       if(request.action === "get") return {...await send(request),status:structuredClone(intervalRetry.status)};
       if(request.action !== "update") return send(request);
       if(++intervalRetry.writes === 1) {
         const instant=key => request.local_times?.[key] ? `${request[key]}:00Z` : request[key];
-        intervalRetry.status={active_from:instant("active_from"),active_until:request.indefinite ? null : instant("active_until"),indefinite:request.indefinite};
+        intervalRetry.status={...intervalRetry.status,active_from:instant("active_from"),active_until:request.indefinite ? null : instant("active_until"),indefinite:request.indefinite};
         if(first === "partial") return {status:{state:"active"}};
       }
       throw {code:3,message:"Connection lost"};

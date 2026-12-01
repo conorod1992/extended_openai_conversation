@@ -43,7 +43,6 @@ from .const import (
     DEFAULT_ARCHIVE_MODEL_SEARCH_ENABLED,
     DEFAULT_CHAT_MODEL,
     DEFAULT_MAX_TOKENS,
-    DEFAULT_PERSISTED_GUEST_MODE_ENABLED,
     DEFAULT_REASONING_EFFORT,
     DEFAULT_SERVICE_TIER,
     DEFAULT_TEMPERATURE,
@@ -468,13 +467,12 @@ def _configured_tools_required(options: Mapping[str, Any]) -> bool:
         return True
     if options.get(CONF_FUNCTION_GROUPS):
         return True
-    return any(
+    return options.get(CONF_GUEST_MODE_ENABLED) is True or any(
         bool(options.get(key))
         for key in (
             CONF_MEMORY_ENABLED,
             CONF_KNOWLEDGE_ENABLED,
             CONF_ARCHIVE_ENABLED,
-            CONF_GUEST_MODE_ENABLED,
         )
     )
 
@@ -938,7 +936,7 @@ def assemble_integration_function_tools(
                 + ", ".join(sorted(conflicts))
             )
         result.extend(knowledge_tools())
-    if options.get(CONF_GUEST_MODE_ENABLED, DEFAULT_PERSISTED_GUEST_MODE_ENABLED):
+    if options.get(CONF_GUEST_MODE_ENABLED) is True:
         if GUEST_MODE_RESTRICT_TOOL_NAME in configured_names:
             raise HomeAssistantError(
                 f"Reserved Guest Mode tool name configured: {GUEST_MODE_RESTRICT_TOOL_NAME}"

@@ -102,7 +102,7 @@ for (const bundled of [false, true]) for (const mode of ["review", "fresh"]) {
     });
     await reviewPolicy(panel,mode);
     await panel.locator("#agent").selectOption("scale-agent-1");
-    if(mode === "fresh") await acceptConfirmation(panel);
+    await acceptConfirmation(panel);
     await expect(panel.locator("#agent")).toHaveValue("scale-agent-1");
     await expect(panel.locator("#guest-review-converted")).toBeVisible();
     await expect(panel.locator('[data-guest-mode="guest_function_policy"]')).toHaveCount(0);
@@ -110,3 +110,75 @@ for (const bundled of [false, true]) for (const mode of ["review", "fresh"]) {
     await expectHarnessClean(page,errors);
   });
 }
+
+for (const mode of ["review", "fresh"]) {
+  test(`administrator can save an unchanged Guest ${mode} replacement`, async ({page}) => {
+    const errors = trackPageErrors(page);
+    await page.goto(fixtureUrl("capabilities/guest-mode", "&bundle=1"));
+    const panel = page.locator("extended-openai-management-panel");
+    await expect(panel.locator("#guest-web-search")).toBeAttached();
+    await panel.evaluate(async host => {
+      const {freshGuestPolicyDraft} = await import("/custom_components/extended_openai_conversation_responses/frontend/guest-mode-ui.js");
+      const send = host.hass.callWS.bind(host.hass);
+      host.hass.callWS = async request => {
+        const result = await send(request);
+        if (request.section !== "guest_mode" || request.action !== "get") return result;
+        return {...result, legacy_policy:true, config:freshGuestPolicyDraft({guest_policy_version:2})};
+      };
+      await host._loadSectionData();
+    });
+    await expect(panel.locator("#guest-review-converted")).toBeVisible();
+    await expect(panel.locator("#save-page")).toHaveCount(0);
+    await reviewPolicy(panel, mode);
+    await expect(panel.locator("#save-page")).toBeEnabled();
+    await panel.locator("#discard-page").click();
+    await expect(panel.locator("#guest-review-converted")).toBeVisible();
+    await expect(panel.locator("#save-page")).toHaveCount(0);
+    const writes = () => page.evaluate(() => browserHarness.calls.filter(call => call.section === "guest_mode" && call.action === "save_policy"));
+    expect(await writes()).toEqual([]);
+    await reviewPolicy(panel, mode);
+    expect(await panel.evaluate(host => {
+      const scope = host._unsavedState.scopes.get("capabilities/guest-mode");
+      return scope.read();
+    })).toEqual(await panel.evaluate(host => host._unsavedState.scopes.get("capabilities/guest-mode").baseline));
+    await panel.locator("#save-page").click();
+    await expect(panel.locator("#save-page")).toHaveCount(0);
+    await expect(panel.locator(".legacy-migration")).toHaveCount(0);
+    expect(await writes()).toEqual([expect.objectContaining({revision:"guest-1", config:expect.objectContaining({
+      guest_policy_version:2, guest_mode_enabled:true, guest_excluded_entities:[],
+    })})]);
+    await expectHarnessClean(page, errors);
+  });
+}
+
+test("damaged Guest restrictions require review and retain recoverable exclusions", async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.goto(fixtureUrl("capabilities/guest-mode", "&bundle=1"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.locator("#guest-web-search")).toBeAttached();
+  await panel.evaluate(async host => {
+    const send = host.hass.callWS.bind(host.hass);
+    host.hass.callWS = async request => {
+      const result = await send(request);
+      if (request.section === "guest_mode" && request.action === "get") {
+        return {...result, policy_repair:["guest_excluded_entities"], config:{
+          ...result.config, guest_excluded_entities:["light.keep_private"],
+        }};
+      }
+      return result;
+    };
+    await host._loadSectionData();
+  });
+  await expect(panel.locator(".legacy-migration")).toContainText("Guest policy needs repair");
+  await expect(panel.locator(".legacy-migration")).toContainText("excluded entities");
+  await expect(panel.locator("#save-page")).toHaveCount(0);
+  await expect(panel.locator("#guest-web-search")).toHaveCount(0);
+  await panel.getByRole("button", {name:"Review repair"}).click();
+  await expect(panel.locator("#save-page")).toBeEnabled();
+  await panel.locator("#save-page").click();
+  await expect(panel.locator(".legacy-migration")).toHaveCount(0);
+  expect(await page.evaluate(() => browserHarness.calls.filter(call => call.section === "guest_mode" && call.action === "save_policy"))).toEqual([
+    expect.objectContaining({confirm:true, revision:"guest-1", config:expect.objectContaining({guest_excluded_entities:["light.keep_private"]})}),
+  ]);
+  await expectHarnessClean(page, errors);
+});

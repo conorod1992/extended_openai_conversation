@@ -185,7 +185,7 @@ test("Guest metrics restart when the invalidated read settles before the Assista
   panel._cacheGeneration++;
   reads[0]({revision:"v2", policy:{readable_entity_count:99}});
   await scope.refreshPromise;
-  assert.equal(panel._result.policy, undefined);
+  assert.equal(panel._result.policy, null);
 
   panel._configData = {revision:"v3"};
   acknowledgeGuestConfigurationRevision(panel, {agentId:"a", revision:"v2", fields:[]}, "v3");

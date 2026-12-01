@@ -38,6 +38,7 @@ from .agent_config import (
     function_tool_editor_payload,
     function_tool_enabled,
     function_tool_yaml,
+    guest_policy_repair_fields,
     has_current_guest_policy,
     merge_agent_config,
     model_capabilities,
@@ -446,11 +447,25 @@ async def _async_validate_configuration_request(
     return config
 
 
+def _require_guest_policy_repair(
+    request: _ManagementRequest, updates: Mapping[str, Any]
+) -> None:
+    damaged_fields = guest_policy_repair_fields(request.subentry.data)
+    if damaged_fields and (
+        request.message.get("confirm") is not True
+        or not updates.keys() >= set(damaged_fields)
+    ):
+        raise HomeAssistantError(
+            "Review the Guest policy repair and confirm a replacement for every "
+            "damaged field before saving"
+        )
+
+
 async def _async_validate_capability_activation(
     request: _ManagementRequest, config: dict[str, Any], field: str
 ) -> None:
     """Admit a newly enabled tool without blocking restrictive-only writes."""
-    if not config.get(field) or request.subentry.data.get(field):
+    if config.get(field) is not True or request.subentry.data.get(field) is True:
         return
     revision = persisted_config_projection(request.subentry).revision
     model_generation = catalog_generation()
@@ -1184,6 +1199,8 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
                 else None
             ),
         }
+        if is_admin and (damaged_fields := guest_policy_repair_fields(subentry.data)):
+            primary_result["policy_repair"] = list(damaged_fields)
         return primary_result
 
     if action in {"details", "policy"}:
@@ -1342,6 +1359,7 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
         guest_fields = GUEST_V2_FIELDS | {CONF_GUEST_MODE_ENABLED}
         if set(updates) - guest_fields:
             raise HomeAssistantError("Guest policy contains unknown fields")
+        _require_guest_policy_repair(request, updates)
         if (
             updates.keys() & GUEST_V2_FIELDS
             and CONF_GUEST_POLICY_VERSION not in updates
@@ -1499,6 +1517,8 @@ async def _async_prepare_configuration_write(
     phase = perf_counter()
     repair_issues: dict[str, str] = {}
     try:
+        if updates.keys() & (GUEST_V2_FIELDS | {CONF_GUEST_MODE_ENABLED}):
+            _require_guest_policy_repair(request, updates)
         if field_only:
             _, normalized = merge_unchanged_function_configuration(
                 subentry, updates, provider=provider, repair_issues=repair_issues

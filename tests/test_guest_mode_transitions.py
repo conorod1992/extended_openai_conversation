@@ -135,6 +135,54 @@ async def test_backwards_clock_republishes_expired_schedule(env):
     assert not env.timers.pending
 
 
+@pytest.mark.parametrize("failure", ["boundary", "watchdog"])
+async def test_first_listener_registration_failure_still_allows_teardown(
+    env, monkeypatch, caplog, failure
+):
+    manager = env.manager
+    await manager.async_initialize()
+    await manager.async_replace_backup(env.schedule(10, 20))
+    observed = []
+
+    def fail(*args):
+        raise RuntimeError("timer registration failed")
+
+    with monkeypatch.context() as fault:
+        if failure == "boundary":
+            fault.setattr(guest_mode, "async_track_point_in_utc_time", fail)
+        else:
+            fault.setattr(manager.hass.loop.call_later, "side_effect", fail)
+        remove = manager.async_add_listener(lambda: observed.append(manager.status()["state"]))
+    assert "Could not register Guest Mode transition notifications" in caplog.text
+    assert manager.status()["state"] == "scheduled"
+    assert not env.timers.pending
+    if failure == "boundary":
+        watchdog = manager._clock_check
+        queued = manager.hass.loop.call_later.call_args.args[1]
+        queued()
+        watchdog.cancel.assert_called_once()
+        env.next_at(10)
+        assert observed == ["scheduled"]
+
+    remove()
+    assert not env.timers.pending
+    assert manager._clock_check is None
+    if failure == "boundary":
+        queued()
+        assert not env.timers.pending
+
+    reloaded = []
+    remove = manager.async_add_listener(lambda: reloaded.append(manager.status()["state"]))
+    start = env.next_at(10)
+    env.clock[0] = start.when
+    assert manager.is_active()
+    env.timers.fire(start)
+    assert reloaded == ["active"]
+    assert observed == (["scheduled"] if failure == "boundary" else [])
+    remove()
+    assert not env.timers.pending
+
+
 @pytest.mark.parametrize(
     "start,end,state,next_minutes",
     [

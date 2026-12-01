@@ -20,6 +20,7 @@ async function holdReply(panel, action, reply) {
     host.hass.callWS=async request => {
       const result=await send(request);
       if (request.section === "guest_mode" && request.action === "get" && action === "disable" && guestSave.committed) {
+        if (guestSave.failStatus) throw Error("Status read failed");
         return {...result,status:{state:"inactive", currently_active:false, active_from:null,active_until:null,indefinite:false}};
       }
       if(request.section !== "guest_mode" || request.action !== action) return result;
@@ -75,6 +76,114 @@ test("unconfirmed Guest deactivation checks saved status without replacing draft
     const disable = calls.findIndex(call => call.action === "disable");
     return calls[disable + 1]?.action;
   })).toBe("get");
+  await expectHarnessClean(page,errors);
+});
+
+for (const cause of ["status refresh", "unconfirmed deactivation"]) {
+  test(`Guest metrics disappear after failed ${cause} and recover with both drafts`, async ({page}) => {
+    await page.clock.install();
+    const {panel,errors} = await openGuest(page,true);
+    const status = panel.locator("[data-guest-live-status]");
+    const metrics = panel.locator("[data-guest-policy-metrics]");
+    const label = panel.locator("[data-guest-policy-label]");
+    const missing = panel.locator("[data-guest-unresolved]");
+    await panel.evaluate(async host => {
+      const send = host.hass.callWS.bind(host.hass);
+      window.guestRead = {outage:false, recovered:false};
+      host.hass.callWS = async request => {
+        const result = await send(request);
+        if (request.section !== "guest_mode") return result;
+        if (request.action === "get") {
+          if (guestRead.outage) throw Error("Status read failed");
+          return {...result, status:{state:"scheduled", scheduled:true, currently_active:false,
+            active_from:"2099-01-01T10:00:00Z", active_until:null, indefinite:true}};
+        }
+        if (["details","policy"].includes(request.action)) {
+          return {...result, policy_preview:true, unresolved_exclusions:[guestRead.recovered ? "light.new_missing" : "light.old_missing"],
+            policy:{readable_entity_count:guestRead.recovered ? 64 : 27, controllable_entity_count:0, configured_tool_count:0}};
+        }
+        return result;
+      };
+      await host._loadSectionData();
+    });
+    await expect(metrics).toContainText("27");
+    await expect(label).toContainText("Saved policy preview");
+    await expect(missing).toContainText("light.old_missing");
+    await panel.locator("#guest-start").fill("2028-04-04T10:00");
+    await panel.locator('[data-guest-mode="guest_function_policy"]').selectOption("custom");
+    if (cause === "unconfirmed deactivation") {
+      await holdReply(panel,"disable","lost");
+      await panel.evaluate(host => {
+        guestSave.failStatus = true;
+        host._confirm = async () => true;
+        void host._disableGuestMode();
+      });
+      await expect.poll(() => page.evaluate(() => guestSave.committed)).toBe(true);
+      await page.evaluate(() => guestSave.release());
+    } else {
+      await page.evaluate(() => { guestRead.outage = true; });
+      await page.clock.fastForward(61000);
+    }
+
+    await expect(status).toContainText("Status unavailable");
+    await expect(metrics).toContainText("—");
+    await expect(metrics).not.toContainText(/27|Refreshing/);
+    await expect(label).toBeEmpty();
+    await expect(missing).toBeHidden();
+    await expect(missing).toBeEmpty();
+    expect(await panel.evaluate(host => [host._result.policy, host._result.policy_preview, host._result.unresolved_exclusions])).toEqual([null, false, []]);
+    await expect(panel.locator("#guest-start")).toHaveValue("2028-04-04T10:00");
+    await expect(panel.locator('[data-guest-mode="guest_function_policy"]')).toHaveValue("custom");
+
+    await page.evaluate(() => {
+      guestRead.outage = false;
+      guestRead.recovered = true;
+      if (window.guestSave) guestSave.failStatus = false;
+    });
+    await page.clock.fastForward(61000);
+    await expect(status).toContainText(cause === "status refresh" ? "Scheduled" : "Inactive");
+    await expect(metrics).toContainText("64");
+    await expect(label).toContainText("Saved policy preview");
+    await expect(missing).toContainText("light.new_missing");
+    await expect(panel.locator("#guest-start")).toHaveValue("2028-04-04T10:00");
+    await expect(panel.locator('[data-guest-mode="guest_function_policy"]')).toHaveValue("custom");
+    await expectHarnessClean(page,errors);
+  });
+}
+
+test("Guest details started before a status outage cannot replace recovered metrics", async ({page}) => {
+  await page.clock.install();
+  const {panel,errors} = await openGuest(page,true);
+  const metrics = panel.locator("[data-guest-policy-metrics]");
+  await panel.evaluate(async host => {
+    const send = host.hass.callWS.bind(host.hass);
+    window.guestRead = {outage:false};
+    host.hass.callWS = async message => {
+      const response = await send(message);
+      if (message.section !== "guest_mode") return response;
+      if (message.action === "get") {
+        if (guestRead.outage) throw Error("Status read failed");
+        return {...response, status:{state:"inactive", currently_active:false}};
+      }
+      if (message.action === "details") {
+        await new Promise(resolve => {guestRead.release = resolve;});
+        return {...response, policy_preview:true, policy:{readable_entity_count:27}};
+      }
+      if (message.action === "policy") return {...response, policy_preview:true, policy:{readable_entity_count:64}};
+      return response;
+    };
+    await host._loadSectionData();
+  });
+  await expect.poll(() => page.evaluate(() => Boolean(guestRead.release))).toBe(true);
+  await page.evaluate(() => { guestRead.outage = true; });
+  await page.clock.fastForward(61000);
+  await expect(panel.locator("[data-guest-live-status]")).toContainText("Status unavailable");
+  await page.evaluate(() => { guestRead.outage = false; });
+  await page.clock.fastForward(61000);
+  await expect(metrics).toContainText("64");
+  await page.evaluate(() => guestRead.release());
+  await expect(panel.getByText("Loading Guest capability details…")).toHaveCount(0);
+  await expect(metrics).toContainText("64");
   await expectHarnessClean(page,errors);
 });
 

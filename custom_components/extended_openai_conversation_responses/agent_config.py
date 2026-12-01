@@ -401,6 +401,21 @@ GUEST_EXCLUSION_FIELDS = (
     CONF_GUEST_CONTROL_EXCLUDED_AREAS,
     CONF_GUEST_CONTROL_EXCLUDED_LABELS,
 )
+_LEGACY_GUEST_SELECTOR_FIELDS = (
+    CONF_GUEST_READABLE_ENTITIES,
+    CONF_GUEST_CONTROLLABLE_ENTITIES,
+    CONF_GUEST_READABLE_DOMAINS,
+    CONF_GUEST_CONTROLLABLE_DOMAINS,
+    CONF_GUEST_READABLE_AREAS,
+    CONF_GUEST_CONTROLLABLE_AREAS,
+    CONF_GUEST_READABLE_LABELS,
+    CONF_GUEST_CONTROLLABLE_LABELS,
+)
+_LEGACY_GUEST_BOOLEAN_FIELDS = (
+    CONF_GUEST_SHARED_MEMORY_READ,
+    CONF_GUEST_SHARED_MEMORY_WRITE,
+    CONF_GUEST_KNOWLEDGE_ENABLED,
+)
 
 
 def has_current_guest_policy(data: Mapping[str, Any]) -> bool:
@@ -431,6 +446,53 @@ def valid_guest_exclusion(field: str, value: str) -> bool:
     if field.endswith("_domains"):
         return valid_entity_id(f"{value}.entity")
     return True
+
+
+def guest_policy_repair_fields(data: Mapping[str, Any]) -> tuple[str, ...]:
+    """Identify damaged v2 fields that make policy enforcement deny all."""
+    if not has_current_guest_policy(data):
+        return ()
+    damaged = []
+    for field in GUEST_EXCLUSION_FIELDS:
+        values = data.get(field, [])
+        if not isinstance(values, list) or not all(
+            isinstance(value, str) and valid_guest_exclusion(field, value)
+            for value in values
+        ):
+            damaged.append(field)
+    if not isinstance(data.get(CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS, False), bool):
+        damaged.append(CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS)
+    return tuple(damaged)
+
+
+def _superseded_legacy_guest_fields(
+    current: Mapping[str, Any], updates: Mapping[str, Any]
+) -> set[str]:
+    """Retire only inherited, malformed legacy fields on explicit replacement."""
+    if not (
+        not has_current_guest_policy(current)
+        and has_current_guest_policy(updates)
+        and updates.keys() >= GUEST_V2_FIELDS
+    ):
+        return set()
+    damaged = {
+        field
+        for field in _LEGACY_GUEST_SELECTOR_FIELDS
+        if field in current and not _is_list_of_nonblank_strings(current[field])
+    }
+    damaged.update(
+        field
+        for field in _LEGACY_GUEST_BOOLEAN_FIELDS
+        if field in current and not isinstance(current[field], bool)
+    )
+    return damaged - updates.keys()
+
+
+def _is_list_of_nonblank_strings(values: Any) -> bool:
+    """Accept an empty list or a list of non-blank strings."""
+    return isinstance(values, list) and all(
+        isinstance(value, str) and value.strip() for value in values
+    )
 
 
 def preserve_legacy_guest_policy(
@@ -517,7 +579,10 @@ def project_agent_config_updates(
     changed = set(updates)
     if _agent_reasoning_model_changed(current, updates, provider):
         changed.add(CONF_REASONING_EFFORT)
-    return project_agent_config_fields(current, changed, normalized)
+    persisted = project_agent_config_fields(current, changed, normalized)
+    for field in _superseded_legacy_guest_fields(current, updates):
+        persisted.pop(field)
+    return persisted
 
 
 def project_agent_config_transfer(
@@ -1288,14 +1353,7 @@ def agent_config_value_snapshot(
     )
     for key in (
         CONF_LOCAL_INTENT_EXCLUSIONS,
-        CONF_GUEST_READABLE_ENTITIES,
-        CONF_GUEST_CONTROLLABLE_ENTITIES,
-        CONF_GUEST_READABLE_DOMAINS,
-        CONF_GUEST_CONTROLLABLE_DOMAINS,
-        CONF_GUEST_READABLE_AREAS,
-        CONF_GUEST_CONTROLLABLE_AREAS,
-        CONF_GUEST_READABLE_LABELS,
-        CONF_GUEST_CONTROLLABLE_LABELS,
+        *_LEGACY_GUEST_SELECTOR_FIELDS,
         CONF_GUEST_EXCLUDED_ENTITIES,
         CONF_GUEST_EXCLUDED_DOMAINS,
         CONF_GUEST_EXCLUDED_AREAS,
@@ -1308,9 +1366,7 @@ def agent_config_value_snapshot(
         CONF_GUEST_ALLOWED_GROUP_IDS,
     ):
         values = result.get(key, [])
-        if not isinstance(values, list) or not all(
-            isinstance(value, str) and value.strip() for value in values
-        ):
+        if not _is_list_of_nonblank_strings(values):
             raise AgentConfigError(key, "must be a list of non-empty strings")
         result[key] = list(dict.fromkeys(value.strip() for value in values))
         if key in GUEST_EXCLUSION_FIELDS and not all(
@@ -1455,9 +1511,7 @@ def normalize_agent_config(
             CONF_FUNCTION_TOOL_ERROR_RECOVERY,
             CONF_GUEST_MODE_ENABLED,
             CONF_GUEST_WEB_SEARCH,
-            CONF_GUEST_SHARED_MEMORY_READ,
-            CONF_GUEST_SHARED_MEMORY_WRITE,
-            CONF_GUEST_KNOWLEDGE_ENABLED,
+            *_LEGACY_GUEST_BOOLEAN_FIELDS,
             CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS,
             CONF_SPEECH_PROCESSING_ENABLED,
             CONF_SPEECH_STRIP_MARKDOWN,
@@ -1669,6 +1723,8 @@ def merge_agent_config(
     if CONF_GUEST_POLICY_VERSION in updates:
         validate_guest_policy_migration(current, updates)
     known = {key: value for key, value in current.items() if key in AGENT_CONFIG_FIELDS}
+    for field in _superseded_legacy_guest_fields(current, updates):
+        known.pop(field)
     known = {**PERSISTED_AGENT_DEFAULT_OVERRIDES, **known}
     if CONF_FUNCTION_TOOLS not in updates and validated_functions is None:
         # Untouched fields belong to an existing agent, not a new collection edit.
