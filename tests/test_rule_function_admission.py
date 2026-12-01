@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 import yaml
+from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.extended_openai_conversation_responses import management_ui as ui
 from custom_components.extended_openai_conversation_responses.request_rules import (
@@ -17,6 +18,62 @@ from tests.test_function_acknowledgement_recovery import (
     send,
 )
 from tests.test_request_rules import local_rule
+
+
+async def test_rule_group_availability_checked_on_create_and_enable(function_agent):
+    hass, entry, subentry, rules, _ = function_agent
+    name = "native_probe"
+    group = {
+        "id": "local-tools",
+        "name": "Local tools",
+        "description": "Tools",
+        "enabled": False,
+        "loading_mode": "on_demand",
+        "functions": [name],
+    }
+    subentry.data = {**subentry.data, "function_groups": [group]}
+    candidate = local_rule("Candidate")
+    candidate["action"]["actions"] = [
+        {
+            "if": [{"condition": "template", "value_template": "{{ false }}"}],
+            "then": [
+                {
+                    "action": "extended_openai_conversation_responses.call_function",
+                    "data": {"function": name, "arguments": {}},
+                }
+            ],
+        }
+    ]
+    command = {
+        "section": "request_rules",
+        "action": "create",
+        "entry_id": entry.entry_id,
+        "subentry_id": subentry.subentry_id,
+        "rule": candidate,
+    }
+    for action in ("create", "update"):
+        command.update(action=action, revision=rules.revision())
+        with pytest.raises(
+            HomeAssistantError, match="Function Group `local-tools` is disabled"
+        ):
+            await ui.async_management_command(hass, "admin", True, command)
+        if action == "create":
+            saved = await ui.async_management_command(
+                hass,
+                "admin",
+                True,
+                {
+                    **command,
+                    "rule": {**candidate, "enabled": False},
+                },
+            )
+            assert saved["rule"]["enabled"] is False
+            command["rule_id"] = saved["rule"]["id"]
+    subentry.data = {**subentry.data, "function_groups": [{**group, "enabled": True}]}
+    command["revision"] = rules.revision()
+    assert (await ui.async_management_command(hass, "admin", True, command))["rule"][
+        "enabled"
+    ]
 
 
 @pytest.mark.parametrize("action", ["create", "update"])

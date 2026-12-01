@@ -56,7 +56,7 @@ test("Request Rules distinguish an emptied group from a failed text search", asy
   await panel.locator("#rule-group").selectOption("");
   await panel.locator("#rule-save").click();
   await expect(panel.locator("#rule-dialog")).not.toHaveJSProperty("open", true);
-  await panel.locator("#rule-group-filter").selectOption(group);
+  await panel.locator("#rule-group-filter").selectOption({label:"Temporary group"});
   const empty = panel.locator("[data-eoc-rule-search-empty]");
   await expect(empty).toHaveText("No rules in this group");
   await panel.locator("#rule-search").fill("uniquenonexistentterm");
@@ -69,7 +69,7 @@ test("Request Rules distinguish an emptied group from a failed text search", asy
   await panel.locator(".rule-delete").click();
   await acceptConfirmation(panel);
   await expect(panel.locator(".request-rule-card")).toHaveCount(0);
-  await panel.locator("#rule-group-filter").selectOption(group);
+  await panel.locator("#rule-group-filter").selectOption({label:"Temporary group"});
   await expect(empty).toHaveText("No rules in this group");
   await expectHarnessClean(page, errors);
 });

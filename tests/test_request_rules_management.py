@@ -107,6 +107,43 @@ async def test_initialize_preserves_invalid_sections_and_duplicate_rule_ids() ->
     assert store.data["rules"] == [first, duplicate]
 
 
+async def test_malformed_wording_blocks_routing_until_restore(hass) -> None:
+    rule = {**local_rule(), "phrases": ["turn on lamps"]}
+    damaged = {
+        "wording_groups": [{"canonical": "turn on", "alternatives": "activate"}],
+        "rules": [rule],
+    }
+    store = MemoryStore(damaged)
+    rules = rr.RequestRules(store)
+    await rules.async_initialize()
+    assert not rules.routing_available
+    assert rules.snapshot()["rules"][0]["id"] == rule["id"]
+    with pytest.raises(HomeAssistantError, match=rr.REQUEST_RULES_UNAVAILABLE):
+        await rr.async_evaluate_rule(
+            hass, rules, rr.RequestRuleRuntime(), "switch on lamps", "session"
+        )
+    assert store.data == damaged and store.saves == 0
+    await rules.async_replace_backup({"rules": [rule], "wording_groups": []})
+    assert rules.routing_available and store.saves == 1
+    assert rules.match("switch on lamps") is None
+    assert rules.match("turn on lamps") is not None
+
+
+@pytest.mark.parametrize(
+    "version", [True, None, "1", 1.0, [], 0, -1, rr.STORAGE_VERSION + 1]
+)
+def test_backup_rejects_invalid_request_rule_section_version(version):
+    with pytest.raises(ValueError, match="storage_version"):
+        rr.RequestRules.validate_backup_data({"storage_version": version, "rules": []})
+
+
+@pytest.mark.parametrize("version", range(1, rr.STORAGE_VERSION + 1))
+def test_backup_accepts_supported_request_rule_section_versions(version):
+    assert rr.RequestRules.validate_backup_data({"storage_version": version}) == (
+        rr.RequestRules.validate_backup_data({})
+    )
+
+
 async def test_initialize_migrates_complete_legacy_request_route_once() -> None:
     store = MemoryStore(
         {

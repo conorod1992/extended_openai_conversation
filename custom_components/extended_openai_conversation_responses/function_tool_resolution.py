@@ -66,16 +66,23 @@ def configured_function_tool_for_execution(
         current_tools,
         options=latest_data,
     )
-    current_group = next(
-        (group for group in current_groups if tool_name in group.get("functions", [])),
+    require_enabled_function_group(tool_name, current_groups)
+    return current_tool
+
+
+def require_enabled_function_group(
+    tool_name: str, groups: list[dict[str, Any]]
+) -> None:
+    """Reject disabled membership without requiring on-demand groups to load."""
+    group = next(
+        (group for group in groups if tool_name in group.get("functions", [])),
         None,
     )
-    if current_group is not None and current_group.get("enabled", True) is not True:
+    if group is not None and group.get("enabled", True) is not True:
         raise HomeAssistantError(
             f"Function Tool `{tool_name}` is unavailable because Function Group "
-            f"`{current_group['id']}` is disabled"
+            f"`{group['id']}` is disabled"
         )
-    return current_tool
 
 
 def latest_function_tool_for_execution(

@@ -1,0 +1,1 @@
+function e(e,t){return!String(e||``).trim()&&t&&t!==`all`?`<h2>No rules in this group</h2>`:`<h2>No rules match your search</h2><p>Try a different phrase or rule name.</p>`}function t(t,n,r){if(!t)return;let i=e(n,r);t.innerHTML!==i&&(t.innerHTML=i)}function n(e){return`group:${e}`}function r(e,t){return!e||e===`all`||e===(t?n(t):`ungrouped`)}export{t as i,n,r,e as t};

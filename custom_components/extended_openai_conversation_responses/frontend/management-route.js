@@ -1,4 +1,4 @@
-import {updateRequestRuleEmptyState} from "./request-rule-empty-state.js";
+import {requestRuleGroupMatches, updateRequestRuleEmptyState} from "./request-rule-empty-state.js";
 import {ensureGuideModule} from "./guide-page.js";
 import {ensureOverviewModule, startOverviewDetailReads} from "./overview-page.js";
 import {readOptionalStorage, writeOptionalStorage} from "./browser-storage.js";
@@ -299,16 +299,16 @@ export function applyRequestRuleSearch(panel, root = panel?.shadowRoot) {
   const normalized = query.trim().toLocaleLowerCase();
   const rules = panel._result?.rules || [];
   const entries = requestRuleSearchEntries(panel, root, rules);
+  const filter = panel._ruleGroupFilter || "all";
   let visible = 0;
 
   for (const {rule, card, searchText} of entries) {
-    const filter = panel._ruleGroupFilter || "all";
-    const matches = (!normalized || searchText.includes(normalized)) && (filter === "all" || (filter === "ungrouped" ? !rule?.group_id : rule?.group_id === filter));
+    const matches = (!normalized || searchText.includes(normalized)) && requestRuleGroupMatches(filter, rule?.group_id);
     if (card.hidden === matches) card.hidden = !matches;
     if (matches) visible += 1;
   }
 
-  const canReorder = !normalized && (panel._ruleGroupFilter || "all") === "all";
+  const canReorder = !normalized && filter === "all";
   const boundaries = new Map();
   root.querySelectorAll?.("[data-rule-key]").forEach((card) => {
     if (card.draggable !== canReorder) card.draggable = canReorder;
@@ -333,13 +333,13 @@ export function applyRequestRuleSearch(panel, root = panel?.shadowRoot) {
   const empty = list?.querySelector("[data-eoc-rule-search-empty]");
   if (empty) {
     updateRequestRuleEmptyState(empty, query, panel._ruleGroupFilter);
-    empty.hidden = visible > 0 || !rules.length && (panel._ruleGroupFilter || "all") === "all" && !normalized;
+    empty.hidden = visible > 0 || !rules.length && filter === "all" && !normalized;
   }
 
   const count = root.querySelector(".rule-toolbar .count");
   if (count) {
     const total = rules.length;
-    count.hidden = !String(query).trim() && (panel._ruleGroupFilter || "all") === "all";
+    count.hidden = !normalized && filter === "all";
     count.textContent = `Showing ${visible} of ${total} rules`;
   }
   return visible;

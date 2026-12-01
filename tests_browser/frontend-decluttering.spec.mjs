@@ -11,6 +11,33 @@ async function seed(page, route, update) {
   return host(page);
 }
 
+test("Request Rule group filters distinguish stored IDs from special choices", async ({page}) => {
+  const errors = trackPageErrors(page);
+  const panel = await seed(page, "capabilities/request-rules", () => {
+    const state = browserHarness.getState();
+    const first = state.requestRules.rules[0];
+    first.group_id = "all";
+    state.requestRules.groups = [{id:"all",name:"All rooms"}, {id:"ungrouped",name:"Other rooms"}];
+    state.requestRules.rules.push(
+      {...structuredClone(first), id:"rule-2", name:"Other group rule", order:1, group_id:"ungrouped"},
+      {...structuredClone(first), id:"rule-3", name:"Without group", order:2, group_id:null},
+    );
+    localStorage.setItem("extended-openai-browser-harness-state-v3", JSON.stringify(state));
+  });
+  const filter = panel.getByLabel("Group filter");
+  const visible = panel.locator(".request-rule-card:visible");
+  await expect(visible).toHaveCount(3);
+  for (const [label, id] of [["All rooms", "rule-1"], ["Other rooms", "rule-2"], ["Ungrouped", "rule-3"]]) {
+    await filter.selectOption({label});
+    await expect(visible).toHaveCount(1);
+    await expect(visible).toHaveAttribute("data-rule-key", id);
+    await expect(visible).toHaveAttribute("draggable", "false");
+  }
+  await filter.selectOption({label:"All"});
+  await expect(visible).toHaveCount(3);
+  await expectHarnessClean(page, errors);
+});
+
 test("rule movement is compact, keyboard-accessible, dismissible, and disabled when filtered", async ({page}) => {
   const errors = trackPageErrors(page);
   const panel = await seed(page, "capabilities/request-rules", () => {

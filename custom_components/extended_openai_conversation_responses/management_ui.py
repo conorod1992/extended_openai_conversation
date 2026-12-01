@@ -86,6 +86,7 @@ from .const import (
     CONF_USAGE_RUN_RETENTION_DAYS,
     DEFAULT_CHAT_MODEL,
     DEFAULT_CONVERSATION_TIMEOUT_MINUTES,
+    DEFAULT_FUNCTION_GROUPS,
     DEFAULT_SHARED_MEMORY_MODE,
     DOMAIN,
     GUEST_POLICY_VERSION,
@@ -110,6 +111,11 @@ from .function_dependency_integrity import (
 )
 from .function_groups import get_function_group_runtime
 from .function_reference_inspection import inspect_function_references
+from .function_tool_quarantine import (
+    _runtime_configured_function_tools,
+    _runtime_validate_function_groups,
+)
+from .function_tool_resolution import require_enabled_function_group
 from .functions import FUNCTIONS
 from .functions.security import FunctionSecurity, classify_tool
 from .guest_mode import (
@@ -803,9 +809,16 @@ async def _async_validate_request_rule_mutation(
         await _validate_request_rule_conditions(
             hass, rule, validate_dependencies=not retained_conditions
         )
-        await async_validate_request_rule_functions(
-            hass, rule, _request_rule_function_tools(rule, source)
-        )
+        referenced_tools = _request_rule_function_tools(rule, source)
+        await async_validate_request_rule_functions(hass, rule, referenced_tools)
+        if referenced_tools and rule.get("enabled", True):
+            groups = _runtime_validate_function_groups(
+                source.get(CONF_FUNCTION_GROUPS, list(DEFAULT_FUNCTION_GROUPS)),
+                _runtime_configured_function_tools(source),
+                options=source,
+            )
+            for tool in referenced_tools:
+                require_enabled_function_group(tool["spec"]["name"], groups)
 
     def check_configuration() -> None:
         # HA replaces this immutable mapping on each configuration change. Check

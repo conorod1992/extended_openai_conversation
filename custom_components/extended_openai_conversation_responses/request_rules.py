@@ -125,6 +125,12 @@ JINJA_SLOT_REFERENCE = re.compile(
     r'|request\.slots\["([A-Za-z_][A-Za-z0-9_]{0,63})"\]'
     r"|([A-Za-z_][A-Za-z0-9_]{0,63}))\s*\}\}"
 )
+DETERMINISTIC_CAPTURE_REFERENCE = re.compile(
+    JINJA_SLOT_REFERENCE.pattern
+    + "|"
+    + SLOT_REFERENCE.pattern
+    + r"|(?P<template_marker>\{\{|\{%|\{#)"
+)
 ROUTING_SCOPES = ("request", "conversation")
 _REQUEST_RESET_SENTINEL = "__request_rule_reset__"
 DEFAULT_MATCHING = {
@@ -566,10 +572,10 @@ class RequestRules:
                         )
                     except ValueError:
                         _LOGGER.warning(
-                            "Ignoring invalid stored Request Rule wording groups"
+                            "Stored Request Rule wording groups require repair"
                         )
                         migrated = True
-                        self._repair_required = True
+                        self._repair_required = self._routing_repair_required = True
                     stored_rules = stored.get("rules", [])
                     if not isinstance(stored_rules, Sequence) or isinstance(
                         stored_rules, (str, bytes)
@@ -794,6 +800,9 @@ class RequestRules:
         }
         if unknown:
             raise ValueError("unknown request_rules fields")
+        version = value.get("storage_version", 1)
+        if type(version) is not int or not 1 <= version <= STORAGE_VERSION:
+            raise ValueError("unsupported request_rules.storage_version")
         defaults = validate_matching_settings(value.get("defaults", DEFAULT_MATCHING))
         wording_groups = validate_wording_groups(
             value.get("wording_groups", DEFAULT_WORDING_GROUPS), strict=False
@@ -2690,6 +2699,7 @@ def _prepare_concrete_captures(
     validation: bool = False,
     concrete: bool = False,
     key: str | None = None,
+    lazy_capture: Callable[[re.Match[str]], str] | None = None,
     _selectors: dict[int, frozenset[str]] | None = None,
 ) -> Any:
     """Resolve concrete HA selectors; leave native lazy fields to HA templates."""
@@ -2704,6 +2714,7 @@ def _prepare_concrete_captures(
                 validation=validation,
                 key=str(name),
                 concrete=name in selector_fields,
+                lazy_capture=lazy_capture,
                 _selectors=_selectors,
             )
             for name, item in value.items()
@@ -2716,6 +2727,7 @@ def _prepare_concrete_captures(
                 validation=validation,
                 concrete=concrete,
                 key=key,
+                lazy_capture=lazy_capture,
                 _selectors=_selectors,
             )
             for item in value
@@ -2725,23 +2737,10 @@ def _prepare_concrete_captures(
     if concrete:
 
         def capture(match: re.Match[str]) -> str:
-            name = match.group(1)
-            if validation:
-                if slots is not None and name not in slots:
-                    raise ValueError(
-                        f"Home Assistant {key} requires a capture available before execution"
-                    )
-                return "request_rule_template"
-            if slots is None or name not in slots:
-                raise ValueError(f"Captured selector {name} is unavailable")
-            return slots[name]
-
-        rendered = SLOT_REFERENCE.sub(capture, value)
-
-        # Deterministic authored slot expressions have the same concrete contract.
-        def concrete_jinja(match: re.Match[str]) -> str:
-            name = next(name for name in match.groups() if name is not None)
-            if match.group(4) is not None and (slots is None or name not in slots):
+            name = next((name for name in match.groups()[:5] if name is not None), None)
+            if name is None or (
+                match.group(4) is not None and (slots is None or name not in slots)
+            ):
                 raise ValueError(
                     f"Home Assistant {key} requires a concrete selector; use a capture"
                 )
@@ -2755,11 +2754,7 @@ def _prepare_concrete_captures(
                 raise ValueError(f"Captured selector {name} is unavailable")
             return slots[name]
 
-        rendered = JINJA_SLOT_REFERENCE.sub(concrete_jinja, rendered)
-        if any(marker in rendered for marker in ("{{", "{%", "{#")):
-            raise ValueError(
-                f"Home Assistant {key} requires a concrete selector; use a capture"
-            )
+        rendered = DETERMINISTIC_CAPTURE_REFERENCE.sub(capture, value)
         if (
             validation
             and key in {"entity_id", "scene", "zone"}
@@ -2774,7 +2769,7 @@ def _prepare_concrete_captures(
         return SLOT_REFERENCE.sub(
             lambda match: "{{ request.slots[" + repr(match.group(1)) + "] }}", value
         )
-    return value
+    return SLOT_REFERENCE.sub(lazy_capture, value) if lazy_capture else value
 
 
 def _validate_script_complexity(value: Any, *, depth: int = 0) -> int:
@@ -2939,24 +2934,15 @@ def _native_action_sequence(
     """Resolve selectors and pass exact request captures to native templates."""
     slot_lookup_name = f"__eoai_slot_text_{uuid4().hex}"
 
-    def native_templates(value: Any) -> Any:
-        if isinstance(value, str):
-            return SLOT_REFERENCE.sub(
-                lambda match: (
-                    "{{ " + slot_lookup_name + "(" + repr(match.group(1)) + ") }}"
-                    if match.group(1) in slots
-                    else match.group(0)
-                ),
-                value,
-            )
-        if isinstance(value, Mapping):
-            return {key: native_templates(item) for key, item in value.items()}
-        if isinstance(value, list):
-            return [native_templates(item) for item in value]
-        return value
+    def lazy_capture(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name in slots:
+            return "{{ " + slot_lookup_name + "(" + repr(name) + ") }}"
+        return match.group(0)
 
     return [
-        native_templates(_prepare_concrete_captures(step, slots)) for step in actions
+        _prepare_concrete_captures(step, slots, lazy_capture=lazy_capture)
+        for step in actions
     ]
 
 
@@ -3003,27 +2989,39 @@ def _outcome_probes(
     return sequence, completed, stopped
 
 
-def _resolve_guest_slot_templates(value: Any, slots: Mapping[str, str]) -> Any:
+def _resolve_guest_slot_templates(
+    value: Any, slots: Mapping[str, str], *, include_legacy: bool = False
+) -> Any:
     """Resolve only deterministic captured-value templates for Guest preflight."""
 
     def replace_slot(match: re.Match[str]) -> str:
-        name = next(name for name in match.groups() if name is not None)
-        if name not in slots:
+        if match.group(5) is not None and not include_legacy:
+            return match.group(0)
+        name = next((name for name in match.groups()[:5] if name is not None), None)
+        if name is None or name not in slots:
             raise GuestModeDenied(GUEST_MODE_UNAVAILABLE)
         return slots[name]
 
     if isinstance(value, str):
-        rendered = JINJA_SLOT_REFERENCE.sub(replace_slot, value)
-        if "{{" in rendered or "{%" in rendered or "{#" in rendered:
-            raise GuestModeDenied(GUEST_MODE_UNAVAILABLE)
-        return rendered
+        return DETERMINISTIC_CAPTURE_REFERENCE.sub(replace_slot, value)
     if isinstance(value, Mapping):
+        if (
+            include_legacy
+            and set(value) == {"value_from", "slot"}
+            and value.get("value_from") == "slot"
+        ):
+            return slots[str(value["slot"])]
         return {
-            key: _resolve_guest_slot_templates(item, slots)
+            key: _resolve_guest_slot_templates(
+                item, slots, include_legacy=include_legacy
+            )
             for key, item in value.items()
         }
     if isinstance(value, list):
-        return [_resolve_guest_slot_templates(item, slots) for item in value]
+        return [
+            _resolve_guest_slot_templates(item, slots, include_legacy=include_legacy)
+            for item in value
+        ]
     return value
 
 
@@ -3145,8 +3143,8 @@ async def _async_guest_functions_allowed(
                 for tool in tools
                 if function_tool_enabled(tool) and tool["spec"]["name"] not in disabled
             ]
-        data = resolve_slot_values(
-            _resolve_guest_slot_templates(effective_service_payload(step), slots), slots
+        data = _resolve_guest_slot_templates(
+            effective_service_payload(step), slots, include_legacy=True
         )
         if not isinstance(data, Mapping):
             return False
@@ -3719,7 +3717,7 @@ async def _async_evaluate_matched_rule(
             action_token = _ACTIVE_RULE_ACTION.set(action_execution)
             execution = StopReason()
             execution_token = script_execution_cv.set(execution)
-            cancelled = failed = False
+            cancelled = failed = completed = False
             try:
                 run_result = await async_run_script(
                     script,
@@ -3736,12 +3734,14 @@ async def _async_evaluate_matched_rule(
                         variables.get(completion_marker) or variables.get(stop_marker)
                     )
                 ):
+                    failed = True
                     return RuleEvaluation(
                         match,
                         True,
                         resolve_slot_values(action["failure_response"], match.slots),
                         successful=False,
                     )
+                completed = True
                 conversation_response = run_result.conversation_response
                 if (
                     conversation_response is not UNDEFINED
@@ -3771,7 +3771,9 @@ async def _async_evaluate_matched_rule(
                 # Script.async_unload was added after our minimum supported HA.
                 # Older Script releases expose async_stop for the same final
                 # run cleanup; keep using async_unload where it is available.
-                await async_cleanup_script(script, cancelled=cancelled, failed=failed)
+                await async_cleanup_script(
+                    script, cancelled=cancelled, failed=failed, completed=completed
+                )
         except (EffectOutcomeUnknown, EffectResultUnavailable) as err:
             return RuleEvaluation(
                 match, True, str(err), successful=False, terminal=True

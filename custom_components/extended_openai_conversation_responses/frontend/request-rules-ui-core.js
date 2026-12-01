@@ -2,7 +2,7 @@ import {requestRuleMutationNeedsRecovery, requireRequestRuleAcknowledgement} fro
 import {localRuleActionSummary} from "./request-rule-response-summary.js";
 import {formatWordingAlternatives} from "./wording-alternatives.js";
 import {adoptKeyedElements, elementFromMarkup, keyedElement, placeChildren, pruneKeys} from "./keyed-collection.js";
-import {requestRuleEmptyContent, updateRequestRuleEmptyState} from "./request-rule-empty-state.js";
+import {requestRuleEmptyContent, requestRuleGroupFilterValue, requestRuleGroupMatches, updateRequestRuleEmptyState} from "./request-rule-empty-state.js";
 import {captureConfigurationOwner, configurationSubmissionIsCurrent, presentAcknowledgedMutation} from "./configuration-acknowledgement.js";
 import {beginOperation, invalidateOperation} from "./operation-ownership.js";
 import {bindOwnedEvent} from "./management-owned-events.js";
@@ -144,11 +144,13 @@ function globalRuleMarkup(panel, filtered) {
 }
 
 function groupFilterOptions(panel, groups) {
-  return [{id:"all",name:"All"},{id:"ungrouped",name:"Ungrouped"},...groups].map((group) => `<option value="${panel._e(group.id)}" ${panel._ruleGroupFilter === group.id ? "selected" : ""}>${panel._e(group.name)}</option>`).join("");
+  const options = [{value:"all",name:"All"},{value:"ungrouped",name:"Ungrouped"},
+    ...groups.map(({id,name}) => ({value:requestRuleGroupFilterValue(id),name}))];
+  return options.map(({value,name}) => `<option value="${panel._e(value)}" ${panel._ruleGroupFilter === value ? "selected" : ""}>${panel._e(name)}</option>`).join("");
 }
 
 function ruleVisible(rule, groupFilter, search) {
-  const groupMatches = groupFilter === "all" || !groupFilter || (groupFilter === "ungrouped" ? !rule.group_id : rule.group_id === groupFilter);
+  const groupMatches = requestRuleGroupMatches(groupFilter, rule.group_id);
   return groupMatches && (!search || `${rule.name} ${rule.phrases.join(" ")} ${rule.action_type}`.toLowerCase().includes(search));
 }
 
@@ -330,7 +332,12 @@ export function bindRequestRulesCore(panel,{openEditor,activateSafeTester,activa
         const cacheKey=panel._sectionCacheKey?.();if(cacheKey)panel._sectionCache?.delete(cacheKey);
         syncScopeRevision(panel,result);
         acknowledgeRuleGroupControls(panel,groupManager,submitted);
-        const filter=root.querySelector("#rule-group-filter");if(filter){filter.innerHTML=groupFilterOptions(panel,result.groups);if(!["all","ungrouped"].includes(panel._ruleGroupFilter)&&!result.groups.some(group=>group.id===panel._ruleGroupFilter))panel._ruleGroupFilter="all";filter.value=panel._ruleGroupFilter;}
+        const filter = root.querySelector("#rule-group-filter");
+        if (filter) {
+          filter.innerHTML = groupFilterOptions(panel, result.groups);
+          filter.value = panel._ruleGroupFilter || "all";
+          if (!filter.value) filter.value = panel._ruleGroupFilter = "all";
+        }
         if (!reconcileRequestRules(panel)) panel._render();
         panel._toast("Groups saved");
         },"Unable to save groups");

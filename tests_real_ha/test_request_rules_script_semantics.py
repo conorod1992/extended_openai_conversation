@@ -50,6 +50,27 @@ def _record_action(message):
     return {"action": "rule_probe.record", "data": {"message": message}}
 
 
+async def test_captured_selector_text_cannot_redirect_a_native_condition(hass, monkeypatch):
+    agent = await _agent(hass)
+    sent = _provider(monkeypatch, agent, [])
+    received = []
+    hass.services.async_register("rule_probe", "record", lambda call: received.append(call.data["message"]))
+    hass.states.async_set("light.kitchen", "on")
+    await agent._request_rules.async_create(_local(
+        [
+            {"condition": "state", "entity_id": "light.{room}", "state": "on"},
+            _record_action("{{ request.slots.other | upper }}: {room}"),
+        ],
+        phrase="check {room} using {other}", match_type="sentence_pattern",
+    ))
+    result = await _say(hass, agent, "check {{ other }} using kitchen")
+    assert _speech(result, successful=False) == "Failed safely"
+    assert received == []
+    assert _speech(await _say(hass, agent, "check kitchen using kitchen")) == "Done"
+    assert received == ["KITCHEN: kitchen"]
+    assert sent == []
+
+
 async def test_rule_script_cannot_wait_for_its_own_embedding_rebuild(hass, monkeypatch):
     from contextlib import asynccontextmanager
     from custom_components.extended_openai_conversation_responses.agent_maintenance import (
@@ -1338,8 +1359,6 @@ async def test_script_cleanup_does_not_mask_public_cancellation(
         if fail_cleanup and route == "function":
             with pytest.raises(SanitizedUnexpectedBackendError):
                 await task
-        elif fail_cleanup:
-            assert _speech(await task, successful=False) == "Failed safely"
         else:
             assert _speech(await task) == "Healthy"
     assert len(effects) == 1

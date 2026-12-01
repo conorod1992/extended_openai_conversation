@@ -209,6 +209,8 @@ Inactive legacy rules can be disabled and repaired individually without blocking
 
 A rule can call an enabled Function Tool directly without sending the request to the AI provider. In Home Assistant's native action editor, add **Call configured function**, supply the exact configured **Function tool** name and provide an **Arguments** object. Arguments may contain fixed values or supported templates for captured request values; use the native YAML editor when that is clearer. The tool does not open a schema-generated per-argument form.
 
+Saving or enabling a rule requires its named Function Tools and their groups to be enabled. An enabled on-demand group is available to a local rule without loading it for AI. You can save the rule while it is disabled to repair its dependencies.
+
 For example, match `Show {entity_id} attributes`, add **Call configured function**, set **Function tool** to `get_attributes`, and set **Arguments** to `entity_id: "{{ entity_id }}"`. Direct execution uses the same implementation, argument validation, current enabled state, Guest Mode policy, and entity-access checks as a model-initiated call.
 
 ### Branch and reply using a Function result
@@ -282,6 +284,8 @@ The selected capture must be present on every trigger variant and every possible
 ### Moving Request Rules between installations
 
 Use **Usage & Maintenance → Backup & Restore** to export a **Custom (private)** backup with **Request Rules** selected. On the destination, restore the Request Rules section to replace the assistant's saved rules, groups, priority order, matching settings, and wording alternatives. The restore preserves each rule's saved enabled state, subject to validation. Review enabled rules before restoring and check their Home Assistant entities, scripts, and services. Restore configuration too if you need the matching Function Tools. See [Backup & Restore](backup-restore.md).
+
+If stored matching defaults or wording alternatives are malformed, Request Rules routing stops and the original data is preserved. Restore a valid Request Rules section to recover.
 
 ## Request Rules compared with native automations
 

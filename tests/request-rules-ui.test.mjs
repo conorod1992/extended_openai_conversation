@@ -42,7 +42,16 @@ assert.match(html, /#1 <span class="rule-group-chip">Ungrouped/);
 assert.match(html, /id="rule-group-filter"/);
 assert.match(html, /Evaluated in the order shown/);
 assert.doesNotMatch(html, /rule-group-section/);
-const grouped = {...panel, _ruleGroupFilter:"lighting", _result:{...panel._result, groups:[{id:"lighting",name:"Lighting"}], rules:[
+const reservedGroups = {...panel, _result: {...panel._result,
+  groups: [{id:"all",name:"All rooms"}, {id:"ungrouped",name:"Ungrouped rooms"}],
+  rules: [{...panel._result.rules[0],group_id:"all"}, {...panel._result.rules[1],group_id:"ungrouped"}],
+}};
+const reservedGroupOptions = renderRequestRules(reservedGroups);
+assert.match(reservedGroupOptions, /value="group:all"[^>]*>All rooms/);
+assert.match(reservedGroupOptions, /value="group:ungrouped"[^>]*>Ungrouped rooms/);
+assert.doesNotMatch(renderRequestRules({...reservedGroups,_ruleGroupFilter:"group:all"}), /data-rule-key="two"/);
+assert.doesNotMatch(renderRequestRules({...reservedGroups,_ruleGroupFilter:"group:ungrouped"}), /data-rule-key="one"/);
+const grouped = {...panel, _ruleGroupFilter:"group:lighting", _result:{...panel._result, groups:[{id:"lighting",name:"Lighting"}], rules:[
   {...panel._result.rules[0], group_id:"lighting"},
   {...panel._result.rules[1], group_id:null},
 ]}};
@@ -53,7 +62,7 @@ assert.match(groupedHtml, /Set Group to All and clear Search rules to change pri
 const ungroupedHtml=renderRequestRules({...grouped,_ruleGroupFilter:"ungrouped"});
 assert.match(ungroupedHtml, /#2 <span class="rule-group-chip">Ungrouped/);
 assert.doesNotMatch(ungroupedHtml, /data-rule-key="one"/);
-assert.match(renderRequestRules({...grouped,_ruleGroupFilter:"lighting",_query:"missing"}), /No rules match your search/);
+assert.match(renderRequestRules({...grouped,_ruleGroupFilter:"group:lighting",_query:"missing"}), /No rules match your search/);
 assert.match(html, /Move to top/);
 assert.match(html, /Move to bottom/);
 assert.match(html, /<h2 id="rules-title">Rules \(2\)<\/h2>/);
