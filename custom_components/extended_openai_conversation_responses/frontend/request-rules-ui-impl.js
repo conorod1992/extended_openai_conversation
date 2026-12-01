@@ -69,7 +69,7 @@ export function requestRulesDialog() {
 <label>Group<select id="rule-group"><option value="">Ungrouped</option></select></label>
 <section>
 <h3>What will you say?</h3>
-<label>Trigger phrases or patterns<textarea id="rule-phrases" required placeholder="Add {item} to my shopping list"></textarea><small>One trigger per line. Use the same capture names in each sentence pattern.</small></label>
+<label>Trigger phrases or patterns<textarea id="rule-phrases" required aria-describedby="rule-slot-help" placeholder="Add {item} to my shopping list"></textarea><small>One trigger per line. Use the same capture names in each sentence pattern.</small></label>
 <p id="rule-slot-help" class="help" hidden><span id="rule-slot-list"></span></p>
 <label>How should it match?<select id="rule-match"><option value="equals">Equals</option><option value="starts_with">Starts with</option><option value="ends_with">Ends with</option><option value="contains">Contains</option><option value="sentence_pattern">Sentence pattern</option></select></label>
 <div id="sentence-pattern-builder" class="section-actions" hidden><span class="help">Insert pattern:</span><button type="button" class="secondary pattern-helper" data-pattern-helper="optional">Optional</button><button type="button" class="secondary pattern-helper" data-pattern-helper="choice">Choice</button><button type="button" class="secondary pattern-helper" data-pattern-helper="variable">Capture</button><button type="button" class="secondary pattern-helper" data-pattern-helper="range">Number range</button></div>
@@ -141,12 +141,32 @@ export function capturedSlotNames(text) {
   return [...names];
 }
 
-export function commonCapturedSlotNames(text) {
-  const variants = String(text || "").split("\n").map((line) => line.trim()).filter(Boolean);
+const MAX_TRIGGER_VARIANTS = 25;
+const MAX_TRIGGER_CHARACTERS = 200;
+const MAX_PATTERN_DEPTH = 8;
+const TRIGGER_LENGTH_HELP = "Use up to 25 triggers and 200 characters per trigger.";
+
+export function commonCapturedSlotNames(text, reportLimit = () => {}) {
+  const source = String(text || "");
+  // Bound raw drafts before splitting, including UTF-16 surrogate pairs and CRLF.
+  if (source.length > MAX_TRIGGER_VARIANTS * (MAX_TRIGGER_CHARACTERS * 2 + 2)) {
+    reportLimit(TRIGGER_LENGTH_HELP);
+    return [];
+  }
+  const variants = source.split("\n").map(line => line.trim()).filter(Boolean);
+  if (variants.length > MAX_TRIGGER_VARIANTS ||
+      variants.some(variant => Array.from(variant).length > MAX_TRIGGER_CHARACTERS)) {
+    reportLimit(TRIGGER_LENGTH_HELP);
+    return [];
+  }
   if (!variants.length) return [];
   const required=(variant)=>{
     let index=0;
-    const sequence=(closing=null)=>{
+    const sequence=(closing=null,depth=0)=>{
+      if (depth > MAX_PATTERN_DEPTH) {
+        reportLimit("Use at most 8 nesting levels in a sentence pattern.");
+        return null;
+      }
       const branches=[];
       let closed=false;
       let names=new Set();
@@ -157,7 +177,7 @@ export function commonCapturedSlotNames(text) {
         if(char===")"||char==="]")return null;
         if(char==="|"&&closing===")"){branches.push(names);names=new Set();continue;}
         if(char==="("||char==="["){
-          const nested=sequence(char==="("?")":"]");
+          const nested=sequence(char==="("?")":"]",depth+1);
           if(nested===null)return null;
           if(char==="(")for(const name of nested)names.add(name);
           continue;
@@ -356,9 +376,12 @@ function refreshEditor(panel) {
   const settingsOnly = behaviour === "conversation_settings";
   const handoff = local ? q("#rule-local-continue-to-ai").checked : !settingsOnly;
   const grammar = q("#rule-match").value === "sentence_pattern";
-  const phrases = q("#rule-phrases").value;
-  const slots = grammar ? capturedSlotNames(phrases) : [];
-  const common = grammar ? commonCapturedSlotNames(phrases) : [];
+  const phrases = q("#rule-phrases");
+  let patternLimit = "";
+  const common = grammar ? commonCapturedSlotNames(phrases.value, message => { patternLimit = message; }) : [];
+  const slots = grammar && !patternLimit ? capturedSlotNames(phrases.value) : [];
+  if (patternLimit) phrases.setAttribute("aria-invalid","true");
+  else phrases.removeAttribute("aria-invalid");
   q("#rule-local-config").hidden=!local;
   q("#rule-routing-config").hidden=local;
   q("#rule-routing-scope-help").hidden=!settingsOnly;
@@ -367,8 +390,8 @@ function refreshEditor(panel) {
   q("#rule-routing-response").hidden=!settingsOnly;
   q("#sentence-pattern-help").hidden=!grammar;
   q("#sentence-pattern-builder").hidden=!grammar;
-  q("#rule-slot-help").hidden=!slots.length;
-  q("#rule-slot-list").textContent=`Captured values: ${slots.join(", ")}`;
+  q("#rule-slot-help").hidden=!patternLimit && !slots.length;
+  q("#rule-slot-list").textContent=patternLimit || `Captured values: ${slots.join(", ")}`;
   q("#rule-action-slot-help").hidden=!slots.length;
   q("#rule-action-slot-list").textContent=slots.map(name=>`{{ ${name} }}`).join(", ");
   q("#rule-advanced").hidden=grammar;

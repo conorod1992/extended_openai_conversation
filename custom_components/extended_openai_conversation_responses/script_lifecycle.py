@@ -71,13 +71,14 @@ async def async_cleanup_script(
     try:
         task.result()
     except asyncio.CancelledError as err:
-        if not cancelled and not failed:
+        if not (cancelled or failed or completed):
             raise cancellation or err from None
-        _LOGGER.warning(
-            "Script cleanup was cancelled during cancellation"
-            if cancelled or cancellation is not None
-            else "Script cleanup was cancelled after execution failed"
-        )
+        if cancelled or cancellation is not None:
+            _LOGGER.warning("Script cleanup was cancelled during cancellation")
+        elif failed:
+            _LOGGER.warning("Script cleanup was cancelled after execution failed")
+        else:
+            _LOGGER.warning("Script cleanup was cancelled after completed execution")
     except Exception:
         if not (cancelled or failed or completed or cancellation is not None):
             raise

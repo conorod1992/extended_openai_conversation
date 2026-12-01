@@ -532,3 +532,147 @@ async def test_legacy_dynamic_route_repair_through_registered_management(
     assert [msg["content"] for msg in wire[0]["messages"] if msg["role"] == "user"] == [
         "why the dishwasher smells"
     ]
+
+
+async def test_native_group_enable_then_call_has_management_admission(
+    hass, monkeypatch
+):
+    from homeassistant.components import conversation
+    from homeassistant.core import Context
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.extended_openai_conversation_responses.const import DOMAIN
+    from tests_real_ha.test_cross_feature_acceptance import _agent, _say, _speech
+    from tests_real_ha.test_request_rules_script_semantics import _local
+
+    tool = {
+        "spec": {
+            "name": "echo",
+            "description": "Echo a value",
+            "parameters": {"type": "object", "properties": {}},
+        },
+        "function": {"type": "template", "value_template": "{{ 'Function ran' }}"},
+    }
+    group = {
+        "id": "local-tools",
+        "name": "Local tools",
+        "description": "Enable before calling",
+        "enabled": False,
+        "loading_mode": "on_demand",
+        "functions": ["echo"],
+    }
+    agent = await _agent(hass, functions=[tool], function_groups=[group])
+    wire = _install_wire(monkeypatch, agent, [])
+    target = {
+        "config_entry": agent.entry.entry_id,
+        "agent_id": agent.subentry.subentry_id,
+        "function_groups": [group["id"]],
+    }
+    enable = {"action": f"{DOMAIN}.enable_function_groups", "data": target}
+    disable = {"action": f"{DOMAIN}.disable_function_groups", "data": target}
+    call = {
+        "action": f"{DOMAIN}.call_function",
+        "data": {"function": "echo", "arguments": {}},
+        "response_variable": "answer",
+    }
+    respond = {"set_conversation_response": "{{ answer.result }}"}
+
+    async def create(*actions):
+        return await _manage_rule_boundary(
+            hass, agent, "request_rules", "create", rule=_local(list(actions))
+        )
+
+    # Exercise HA independently of the Management admission decision.
+    rule = await agent._request_rules.async_create(
+        _local([enable, call, respond, disable])
+    )
+    assert _speech(await _say(hass, agent, "run rule")) == "Function ran"
+    await agent._request_rules.async_delete(rule["id"])
+    assert agent.subentry.data["function_groups"][0]["enabled"] is False
+    for sequence in (
+        [call],
+        [call, enable],
+        [{**enable, "enabled": False}, call],
+        [{**enable, "continue_on_error": True}, call],
+        [{**enable, "data": {**target, "agent_id": "another-agent"}}, call],
+        [{"if": "{{ false }}", "then": [enable]}, call],
+        [enable, disable, call],
+        [enable, {"if": "{{ true }}", "then": [disable]}, call],
+    ):
+        with pytest.raises(HomeAssistantError, match="Function Group.*disabled"):
+            await create(*sequence)
+
+    skipped = await create({"enabled": False, "sequence": [call, respond]})
+    assert _speech(await _say(hass, agent, "run rule")) == "Done"
+    await agent._request_rules.async_delete(skipped["rule"]["id"])
+
+    saved = await create(enable, {"if": "{{ true }}", "then": [call, respond]}, disable)
+    duplicated = await _manage_rule_boundary(
+        hass, agent, "request_rules", "duplicate", rule_id=saved["rule"]["id"]
+    )
+    assert duplicated["rule"]["enabled"]
+    await hass.auth.async_create_user("Owner", group_ids=["system-admin"])
+    member = await hass.auth.async_create_user("Regular user", group_ids=["system-users"])
+    assert not member.is_admin
+    denied = await conversation.async_converse(
+        hass=hass,
+        text="run rule",
+        conversation_id=None,
+        context=Context(user_id=member.id),
+        language="en",
+        agent_id=agent.entry.entry_id,
+    )
+    assert _speech(denied, successful=False) == "Failed safely"
+    assert agent.subentry.data["function_groups"][0]["enabled"] is False
+    assert _speech(await _say(hass, agent, "run rule")) == "Function ran"
+    assert agent.subentry.data["function_groups"][0]["enabled"] is False
+    assert not wire.requests
+
+
+@pytest.mark.parametrize("cancel_request", [False, True])
+async def test_completed_native_rule_owns_independently_cancelled_cleanup(
+    hass, monkeypatch, cancel_request
+):
+    from homeassistant.helpers.script import Script
+
+    from tests_real_ha.test_cross_feature_acceptance import _agent, _say, _speech
+    from tests_real_ha.test_request_rules_script_semantics import _local, _record_action
+
+    agent = await _agent(hass)
+    wire = _install_wire(monkeypatch, agent, [])
+    effects = []
+    unloaded, release = asyncio.Event(), asyncio.Event()
+    real_unload = Script.async_unload
+
+    async def record(call):
+        effects.append(call.data["message"])
+
+    async def unload(script):
+        await real_unload(script)
+        unloaded.set()
+        await release.wait()
+        raise asyncio.CancelledError("independent cleanup cancellation")
+
+    hass.services.async_register("rule_probe", "record", record)
+    await agent._request_rules.async_create(_local([_record_action("once")]))
+    monkeypatch.setattr(Script, "async_unload", unload)
+    request = asyncio.create_task(_say(hass, agent, "run rule"))
+    try:
+        await asyncio.wait_for(unloaded.wait(), 5)
+        if cancel_request:
+            request.cancel("public request cancellation")
+            await asyncio.sleep(0)
+            assert not request.done()
+        release.set()
+        if cancel_request:
+            with pytest.raises(
+                asyncio.CancelledError, match="public request cancellation"
+            ):
+                await request
+        else:
+            assert _speech(await request) == "Done"
+        assert effects == ["once"]
+        assert not wire.requests
+    finally:
+        release.set()
+        await asyncio.gather(request, return_exceptions=True)

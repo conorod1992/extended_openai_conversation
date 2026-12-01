@@ -182,3 +182,58 @@ async def test_rule_rejects_changed_function_baseline_before_write_and_next_save
         reloaded.rule_snapshot(existing["id"])["action"]["actions"]
         == saved["rule"]["action"]["actions"]
     )
+
+
+@pytest.mark.parametrize("operation", ["duplicate", "disable"])
+async def test_duplicate_and_disable_a_rule_with_a_broken_dependency(
+    function_agent, operation
+):
+    hass, entry, subentry, rules, _ = function_agent
+    original = rules.rule_snapshot("invoke-probe")
+
+    async def command(action, **fields):
+        return await ui.async_management_command(
+            hass,
+            "admin",
+            True,
+            {
+                "section": "request_rules",
+                "action": action,
+                "entry_id": entry.entry_id,
+                "subentry_id": subentry.subentry_id,
+                "rule_id": "invoke-probe",
+                "revision": rules.revision(),
+                **fields,
+            },
+        )
+
+    tool = yaml.safe_load(subentry.data["functions"])[0]
+    tool["spec"]["parameters"] = {
+        "type": "object",
+        "properties": {"count": {"type": "integer"}},
+        "required": ["count"],
+    }
+    available = subentry.data
+    subentry.data = {**available, "functions": yaml.safe_dump([tool])}
+    before = await rules.async_backup_data()
+    if operation == "duplicate":
+        with pytest.raises(HomeAssistantError, match="Missing required"):
+            await command("duplicate")
+        assert await rules.async_backup_data() == before
+        return
+
+    with pytest.raises(ValueError, match="changed"):
+        await command("update", rule={"enabled": False}, revision="stale")
+    disabled = (await command("update", rule={"enabled": False}))["rule"]
+    assert disabled == {**original, "enabled": False}
+    duplicate = (await command("duplicate"))["rule"]
+    assert not duplicate["enabled"]
+    assert duplicate["action"] == original["action"]
+    assert [rule["id"] for rule in rules.snapshot()["rules"]] == [
+        original["id"],
+        duplicate["id"],
+    ]
+    with pytest.raises(HomeAssistantError, match="Missing required"):
+        await command("update", rule={"enabled": True})
+    subentry.data = available
+    assert (await command("update", rule={"enabled": True}))["rule"]["enabled"]

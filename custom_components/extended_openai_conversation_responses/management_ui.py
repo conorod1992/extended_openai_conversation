@@ -110,7 +110,10 @@ from .function_dependency_integrity import (
     group_reference_updates,
 )
 from .function_groups import get_function_group_runtime
-from .function_reference_inspection import inspect_function_references
+from .function_reference_inspection import (
+    FunctionReference,
+    inspect_function_references,
+)
 from .function_tool_quarantine import (
     _runtime_configured_function_tools,
     _runtime_validate_function_groups,
@@ -652,7 +655,9 @@ def _request_rule_function_tools(
     from .function_dependency_integrity import _rule_script_actions
 
     names = set()
-    for reference in inspect_function_references(_rule_script_actions(rule)):
+    for reference in inspect_function_references(
+        _rule_script_actions(rule, skip_disabled=True)
+    ):
         if reference.operation != "call":
             continue
         call = reference.payload
@@ -680,6 +685,75 @@ def _request_rule_function_tools(
 
         return isolated_function_tools({CONF_FUNCTION_TOOLS: selected})[0]
     return validate_function_tools(selected)
+
+
+def _validate_request_rule_group_dependencies(
+    hass: HomeAssistant,
+    rule: Mapping[str, Any],
+    groups: list[dict[str, Any]],
+    entry_id: str,
+    subentry_id: str,
+) -> None:
+    """Credit only an earlier unconditional, local group enable."""
+    groups = [group for group in groups if group.get("enabled", True) is not True]
+    if not groups:
+        return
+
+    from .script_structure import iter_script_actions
+    from .services import FUNCTION_GROUP_STATE_SCHEMA, resolve_memory_agent
+
+    def local_groups(reference: FunctionReference) -> set[str] | None:
+        # Only known service data can prove which assistant and groups are affected.
+        if reference.payload is None:
+            return None
+        try:
+            target = FUNCTION_GROUP_STATE_SCHEMA(reference.payload)
+            owner = resolve_memory_agent(
+                hass, target["config_entry"], target["agent_id"]
+            )
+        except vol.Invalid, HomeAssistantError:
+            return None
+        if owner != (entry_id, subentry_id):
+            return set()
+        return set(target["function_groups"])
+
+    actions = rule["action"]["actions"]
+    enabled_here: set[str] = set()
+    for step in actions:
+        references = tuple(
+            inspect_function_references(iter_script_actions([step], skip_disabled=True))
+        )
+        for reference in references:
+            if (
+                reference.field == "function_groups"
+                and reference.operation == "disable"
+            ):
+                # A nested disable can take effect in a branch or repeat. Forget
+                # that group's credit for the whole step and for later steps.
+                affected = local_groups(reference)
+                if affected is None:
+                    enabled_here.clear()
+                else:
+                    enabled_here.difference_update(affected)
+
+        available_groups = (
+            [group for group in groups if group["id"] not in enabled_here]
+            if enabled_here
+            else groups
+        )
+        for reference in references:
+            if reference.operation == "call" and reference.payload is not None:
+                require_enabled_function_group(
+                    reference.payload["function"], available_groups
+                )
+            if (
+                reference.action is step
+                and reference.field == "function_groups"
+                and reference.operation == "enable"
+                and step.get("enabled", True) is True
+                and step.get("continue_on_error", False) is False
+            ):
+                enabled_here.update(local_groups(reference) or ())
 
 
 async def _validate_request_rule_conditions(
@@ -793,32 +867,33 @@ def _request_rule_mutation_result(rules: Any, rule: dict[str, Any]) -> dict[str,
 
 
 async def _async_validate_request_rule_mutation(
-    hass: HomeAssistant,
+    request: _ManagementRequest,
     rule: Mapping[str, Any],
-    entry: Any,
-    subentry: Any,
-    user_id: str | None = None,
     *,
     retained_conditions: bool = False,
 ) -> Callable[[], None]:
     """Validate dependencies and retain their configuration owner for admission."""
     from .request_rules import request_rule_repair, validate_rule_model_request
 
+    hass, subentry = request.hass, request.subentry
     source = subentry.data
     if not (rule.get("enabled") is False and request_rule_repair(rule)):
         await _validate_request_rule_conditions(
             hass, rule, validate_dependencies=not retained_conditions
         )
         referenced_tools = _request_rule_function_tools(rule, source)
-        await async_validate_request_rule_functions(hass, rule, referenced_tools)
+        await async_validate_request_rule_functions(
+            hass, rule, referenced_tools, skip_disabled_actions=True
+        )
         if referenced_tools and rule.get("enabled", True):
             groups = _runtime_validate_function_groups(
                 source.get(CONF_FUNCTION_GROUPS, list(DEFAULT_FUNCTION_GROUPS)),
                 _runtime_configured_function_tools(source),
                 options=source,
             )
-            for tool in referenced_tools:
-                require_enabled_function_group(tool["spec"]["name"], groups)
+            _validate_request_rule_group_dependencies(
+                hass, rule, groups, request.entry_id, request.subentry_id
+            )
 
     def check_configuration() -> None:
         # HA replaces this immutable mapping on each configuration change. Check
@@ -837,10 +912,10 @@ async def _async_validate_request_rule_mutation(
         and not action.get("reset")
         and (action.get("model") or action.get("azure_model"))
     ):
-        ha_snapshot = await _async_capacity_ha_snapshot(hass, source, user_id)
+        ha_snapshot = await _async_capacity_ha_snapshot(hass, source, request.user_id)
         check_configuration()
         validate_rule_model_request(
-            rule, source, getattr(entry, "data", {}), ha_snapshot=ha_snapshot
+            rule, source, getattr(request.entry, "data", {}), ha_snapshot=ha_snapshot
         )
     else:
         check_configuration()
@@ -949,13 +1024,13 @@ async def async_request_rules_command(request: _ManagementRequest) -> dict[str, 
         return group_result
     if action == "create":
         candidate = _prepare_request_rule(message.get("rule"))
-        check_configuration = await _async_validate_request_rule_mutation(
-            hass, candidate, request.entry, subentry, request.user_id
+        check_create_configuration = await _async_validate_request_rule_mutation(
+            request, candidate
         )
         rule = await rules.async_create(
             candidate,
             expected_revision=message.get("revision"),
-            check_configuration=check_configuration,
+            check_configuration=check_create_configuration,
         )
         return _request_rule_mutation_result(rules, rule)
     rule_id = message.get("rule_id")
@@ -976,18 +1051,18 @@ async def async_request_rules_command(request: _ManagementRequest) -> dict[str, 
             raw,
             confirm_function_response_change=confirm_function_response_change,
         )
-        previous = rules.rule_snapshot(rule_id)
-        check_configuration = await _async_validate_request_rule_mutation(
-            hass,
-            candidate,
-            request.entry,
-            subentry,
-            request.user_id,
-            retained_conditions=(
-                candidate.get("enabled") is False
-                and candidate.get("conditions", []) == previous.get("conditions", [])
-            ),
-        )
+        check_configuration: Callable[[], None] | None = None
+        if not (set(raw) == {"enabled"} and raw["enabled"] is False):
+            previous = rules.rule_snapshot(rule_id)
+            check_configuration = await _async_validate_request_rule_mutation(
+                request,
+                candidate,
+                retained_conditions=(
+                    candidate.get("enabled") is False
+                    and candidate.get("conditions", [])
+                    == previous.get("conditions", [])
+                ),
+            )
         rule = await rules.async_update(
             rule_id,
             raw,
@@ -1008,8 +1083,21 @@ async def async_request_rules_command(request: _ManagementRequest) -> dict[str, 
             **rules.diagnostic_snapshot(),
         }
     if action == "duplicate":
+        from .request_rules import request_rule_repair
+
+        duplicate_revision = message.get("revision")
+        if duplicate_revision is None:
+            duplicate_revision = rules.revision()
+        source = rules.rule_snapshot(rule_id)
+        check_configuration = None
+        if source["enabled"] and not request_rule_repair(source):
+            check_configuration = await _async_validate_request_rule_mutation(
+                request, source
+            )
         rule = await rules.async_duplicate(
-            rule_id, expected_revision=message.get("revision")
+            rule_id,
+            expected_revision=duplicate_revision,
+            check_configuration=check_configuration,
         )
         return _request_rule_mutation_result(rules, rule)
     if action == "move":

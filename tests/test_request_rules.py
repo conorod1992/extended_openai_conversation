@@ -2465,3 +2465,59 @@ async def test_conversation_effort_validates_retained_model(
             await pending
         assert runtime.peek("kitchen") == before
         assert runtime._conversation_overrides == state
+
+
+@pytest.mark.parametrize("reset", [False, True])
+async def test_ai_handoff_preserves_unused_acknowledgement(reset):
+    raw = routing_rule(scope="conversation", reset=reset, match_type="sentence_pattern")
+    raw["phrases"] = ["think carefully about {removed}"]
+    raw["action"].update(continue_to_ai=False, success_response="Updated {removed}")
+    rules = await manager(raw)
+    rule_id = raw["id"]
+    replacement = {
+        **raw,
+        "phrases": ["think carefully"],
+        "match_type": "equals",
+        "action": {**raw["action"], "continue_to_ai": True},
+    }
+    await rules.async_update(rule_id, replacement)
+    rules = await manager(*(await rules.async_backup_data())["rules"])
+    result = await async_evaluate_rule(
+        SimpleNamespace(), rules, RequestRuleRuntime(), "think carefully", "session"
+    )
+    assert result is not None and not result.consume and result.response is None
+    assert (
+        rules.rule_snapshot(rule_id)["action"]["success_response"]
+        == "Updated {removed}"
+    )
+    replacement["action"]["continue_to_ai"] = False
+    with pytest.raises(ValueError, match="unknown captured value: removed"):
+        validate_rule(replacement)
+
+
+@pytest.mark.parametrize("reset", [False, True])
+async def test_acknowledgement_resolves_before_changing_retained_route(
+    reset, monkeypatch
+):
+    raw = routing_rule(scope="conversation", reset=reset, match_type="sentence_pattern")
+    raw["phrases"] = ["think carefully [about {topic}]"]
+    raw["action"].update(continue_to_ai=False, success_response="Updated {topic}")
+    rules = await manager(raw)
+    runtime = RequestRuleRuntime()
+    runtime.set("session", {CONF_CHAT_MODEL: "gpt-4o"}, 20)
+    from custom_components.extended_openai_conversation_responses import (
+        request_rules as rr,
+    )
+
+    resolve = rr.resolve_slot_values
+
+    def before_routing(response, slots):
+        assert runtime.peek("session")[CONF_CHAT_MODEL] == "gpt-4o"
+        return resolve(response, slots)
+
+    monkeypatch.setattr(rr, "resolve_slot_values", before_routing)
+    result = await async_evaluate_rule(
+        SimpleNamespace(), rules, runtime, "think carefully about light", "session"
+    )
+    assert result is not None and result.consume and result.response == "Updated light"
+    assert runtime.peek("session").get(CONF_CHAT_MODEL) == (None if reset else "gpt-5")

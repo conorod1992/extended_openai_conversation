@@ -383,8 +383,8 @@ async def test_rule_mutation_owner_retains_strict_dependency_validation(
         seen.append("strict")
         return []
 
-    async def validate(_hass, value, tools):
-        assert value is candidate and tools == []
+    async def validate(_hass, value, tools, *, skip_disabled_actions):
+        assert value is candidate and tools == [] and skip_disabled_actions
         seen.append("validate")
         raise HomeAssistantError("Strict validation rejected before persistence")
 

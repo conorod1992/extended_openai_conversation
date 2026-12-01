@@ -117,6 +117,8 @@ async def test_malformed_wording_blocks_routing_until_restore(hass) -> None:
     rules = rr.RequestRules(store)
     await rules.async_initialize()
     assert not rules.routing_available
+    assert rules.snapshot()["storage_repair_required"] is True
+    assert rules.snapshot()["routing_unavailable"] is True
     assert rules.snapshot()["rules"][0]["id"] == rule["id"]
     with pytest.raises(HomeAssistantError, match=rr.REQUEST_RULES_UNAVAILABLE):
         await rr.async_evaluate_rule(
@@ -125,6 +127,8 @@ async def test_malformed_wording_blocks_routing_until_restore(hass) -> None:
     assert store.data == damaged and store.saves == 0
     await rules.async_replace_backup({"rules": [rule], "wording_groups": []})
     assert rules.routing_available and store.saves == 1
+    assert "storage_repair_required" not in rules.snapshot()
+    assert "routing_unavailable" not in rules.snapshot()
     assert rules.match("switch on lamps") is None
     assert rules.match("turn on lamps") is not None
 

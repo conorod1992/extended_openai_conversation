@@ -391,7 +391,7 @@ async def async_validate_static_function_arguments(
         await _async_validate_static_descendants(hass, arguments, parameters)
 
 
-def _rule_script_actions(rule: Mapping[str, Any]):
+def _rule_script_actions(rule: Mapping[str, Any], *, skip_disabled: bool = False):
     action = rule.get("action")
     actions = action.get("actions", []) if isinstance(action, Mapping) else []
     if not isinstance(actions, Sequence) or isinstance(actions, (str, bytes)):
@@ -400,6 +400,7 @@ def _rule_script_actions(rule: Mapping[str, Any]):
         cast(Sequence[Mapping[str, Any]], actions),
         max_depth=request_rules.MAX_SCRIPT_DEPTH,
         max_nodes=request_rules.MAX_SCRIPT_NODES,
+        skip_disabled=skip_disabled,
     )
 
 
@@ -570,6 +571,7 @@ async def async_validate_request_rule_functions(
     quarantined_names: Collection[str] = (),
     require_ready: bool | None = None,
     allow_disabled: bool = False,
+    skip_disabled_actions: bool = False,
 ) -> None:
     """Validate saved structure; require available dependencies on activation."""
     if require_ready is None:
@@ -579,7 +581,9 @@ async def async_validate_request_rule_functions(
         for tool in configured_tools
         if not require_ready or allow_disabled or function_tool_enabled(tool)
     }
-    for reference in inspect_function_references(_rule_script_actions(rule)):
+    for reference in inspect_function_references(
+        _rule_script_actions(rule, skip_disabled=skip_disabled_actions)
+    ):
         if reference.operation != "call":
             continue
         data = reference.payload

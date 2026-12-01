@@ -768,6 +768,7 @@ class RequestRules:
                 else {}
             ),
             **({"storage_repair_required": True} if self._repair_required else {}),
+            **({"routing_unavailable": True} if self._routing_repair_required else {}),
         }
 
     def rule_snapshot(self, rule_id: str) -> dict[str, Any]:
@@ -1108,11 +1109,17 @@ class RequestRules:
         return True
 
     async def async_duplicate(
-        self, rule_id: str, *, expected_revision: str | None = None
+        self,
+        rule_id: str,
+        *,
+        expected_revision: str | None = None,
+        check_configuration: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Duplicate one rule immediately after its source."""
         async with self._lock:
             self._require_revision_locked(expected_revision)
+            if check_configuration is not None:
+                check_configuration()
             if len(self._rules) >= MAX_RULES:
                 raise ValueError("Request Rule limit reached")
             source_index = self._index(rule_id)
@@ -1134,8 +1141,10 @@ class RequestRules:
                 prospective,
                 inactive_rule_ids=self._inactive_diagnostic_ids(),
             )
+            if check_configuration is not None:
+                check_configuration()
             self._rules = prospective
-            await self._async_sort_and_compile()
+            await self._async_sort_and_compile(check_configuration)
             await self._async_save_locked()
         return self.rule_snapshot(rule["id"])
 
@@ -2243,7 +2252,11 @@ def validate_rule(
     if group_id is not None:
         group_id = _clean(group_id, 64, "group id")
     if action_type == "model_routing":
-        referenced_slots = _referenced_slots(action["success_response"])
+        referenced_slots = (
+            set()
+            if action["continue_to_ai"]
+            else _referenced_slots(action["success_response"])
+        )
     else:
         referenced_slots = _referenced_slots(action) | _legacy_action_slots(raw_action)
     response_version = value.get(FUNCTION_RESPONSE_VERSION_FIELD)
@@ -3950,6 +3963,12 @@ async def _async_evaluate_matched_rule(
             )
         return RuleEvaluation(match, True, response, terminal=stopped)
 
+    consume = not action["continue_to_ai"]
+    response = (
+        resolve_slot_values(action["success_response"], match.slots)
+        if consume
+        else None
+    )
     if action["reset"]:
         if action["scope"] == "conversation" and (
             can_retain_conversation_route is None or can_retain_conversation_route()
@@ -3960,8 +3979,8 @@ async def _async_evaluate_matched_rule(
             request_override = {_REQUEST_RESET_SENTINEL: "1"}
         return RuleEvaluation(
             match,
-            not action["continue_to_ai"],
-            resolve_slot_values(action["success_response"], match.slots),
+            consume,
+            response,
             request_override,
             provider_input=provider_input,
         )
@@ -4027,15 +4046,10 @@ async def _async_evaluate_matched_rule(
         request_override = None
     else:
         request_override = override
-    consume = not action["continue_to_ai"]
     return RuleEvaluation(
         match,
         consume,
-        (
-            resolve_slot_values(action["success_response"], match.slots)
-            if consume
-            else None
-        ),
+        response,
         request_override,
         provider_input=provider_input,
     )

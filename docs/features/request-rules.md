@@ -187,13 +187,13 @@ The same parser, compiled matcher, input bounds, winner-selection rules, and agg
 
 Deterministic candidates are evaluated in displayed rule order. Matching stops at the first eligible rule. An unresolved sentence-pattern candidate that could determine the next match causes evaluation to fail safely if it exceeds the work budget.
 
-If a live request is larger than the matching limit or matching exceeds its work budget, the original request continues through the normal AI path without running a Request Rule action. The matcher never treats an interrupted higher-priority rule as a failed match and then executes a lower-priority local action. Preview match reports the limit as an error.
+Requests outside the supported character or word limits skip Request Rules and follow normal Assist processing. If the matcher exhausts its work budget while determining the winning rule, Assist reports a local error before running actions or handing off to another handler. Preview match reports which limit prevented a match.
 
 If an existing stored sentence pattern is no longer accepted by the documented grammar or its safety bounds, it is preserved rather than silently deleted. The Request Rules screen marks that rule inactive with an actionable diagnostic so it can be edited or removed.
 
 Inactive legacy rules can be disabled and repaired individually without blocking unrelated changes. Backups preserve them too; restoring a backup applies the same activation limits and diagnostics as loading stored rules. New or re-enabled rules must satisfy the current grammar and limits.
 
-Requests outside the supported character or word limits follow normal Assist processing. If the matcher reaches its work limit while determining which rule wins, Assist reports a local error before running actions or handing off to another handler.
+If stored Request Rules data needs repair, the page reports that changes cannot be saved and whether Request Rule matching remains available. Restore a valid **Request Rules** section through **Backup & Restore**, then reload the page.
 
 A saved rule with a valid trigger and an action sequence that fails current Home Assistant validation keeps its priority. Assist reports a repair error when the trigger matches and **Only when** conditions pass. You can move the rule or disable it while you repair the action sequence. An invalid trigger remains inactive.
 
@@ -201,7 +201,7 @@ A saved rule with a valid trigger and an action sequence that fails current Home
 
 A rule can call an enabled Function Tool directly without sending the request to the AI provider. In Home Assistant's native action editor, add **Call configured function**, supply the exact configured **Function tool** name and provide an **Arguments** object. Arguments may contain fixed values or supported templates for captured request values; use the native YAML editor when that is clearer. The tool does not open a schema-generated per-argument form.
 
-Saving or enabling a rule requires its named Function Tools and their groups to be enabled. An enabled on-demand group is available to a local rule without loading it for AI. You can save the rule while it is disabled to repair its dependencies.
+Saving, enabling, or duplicating an enabled rule checks the Function Tools called by its active actions. An enabled on-demand group is available to a local rule without loading it for AI. To call a Function in a disabled group, place **Enable Function Groups** as an earlier top-level action with a fixed target for the same assistant and group. Conditional enables do not establish availability for later steps. Home Assistant still checks permissions and the current Function and group state when each action runs. You can disable a rule with broken dependencies and retain its actions for repair.
 
 For example, match `Show {entity_id} attributes`, add **Call configured function**, set **Function tool** to `get_attributes`, and set **Arguments** to `entity_id: "{{ entity_id }}"`. Direct execution uses the same implementation, argument validation, current enabled state, Guest Mode policy, and entity-access checks as a model-initiated call.
 

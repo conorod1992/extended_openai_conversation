@@ -350,6 +350,7 @@ async def test_request_rule_test_defaults_duplicate_move_and_errors(
     rules = SimpleNamespace(
         async_set_defaults=AsyncMock(return_value={"case_sensitive": True}),
         async_duplicate=AsyncMock(return_value={"id": "copy"}),
+        rule_snapshot=lambda _rule_id: {"enabled": False},
         diagnostic_snapshot=lambda: {
             "diagnostics": {"rule": "Use a native response variable."},
             "matching_diagnostic_ids": ["rule"],
@@ -389,6 +390,9 @@ async def test_request_rule_test_defaults_duplicate_move_and_errors(
         _message("request_rules", "move", rule_id="rule", direction="up"),
     )
     assert duplicated["rule"]["id"] == "copy"
+    rules.async_duplicate.assert_awaited_once_with(
+        "rule", expected_revision="revision-2", check_configuration=None
+    )
     assert moved["rule"]["priority"] == 2
     for result in (duplicated, moved):
         assert result["diagnostics"] == {"rule": "Use a native response variable."}
