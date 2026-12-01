@@ -107,6 +107,9 @@ def _tool(name: str) -> dict:
     }
 
 
+# The request double does not supply HA's template schema context. Use the
+# shared fixture before configuration validation inspects the default tools.
+@pytest.mark.usefixtures("hass")
 @pytest.mark.parametrize(
     ("section", "action", "key"),
     [
@@ -484,6 +487,7 @@ async def test_backup_preview_and_diagnostics_success_routes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("hass")
 @pytest.mark.parametrize("preview_action", ("prompt_preview", "request_preview", "speech_preview"))
 @pytest.mark.parametrize(
     ("entry_data", "updates", "expected_effort"),
