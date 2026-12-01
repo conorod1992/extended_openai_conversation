@@ -16,11 +16,33 @@ from ijson.common import JSONError, ObjectBuilder
 from homeassistant.exceptions import UnsupportedStorageVersionError
 from homeassistant.helpers.storage import Store
 
+from .backup_input import (
+    MAX_DECODED_BYTES,
+    MAX_DEPTH,
+    MAX_TOKEN_BYTES,
+    BackupInputLimit,
+    JSONInputBudget,
+)
 from .strict_json import strict_json_events
 
 ARCHIVE_DISK_THRESHOLD = 16 * 1024 * 1024
 _SURROGATE_ESCAPE = re.compile(rb"\\u[dD][89a-fA-F][0-9a-fA-F]{2}")
 RESTORE_STAGING_SUFFIX = ".restore-staging"
+# Historical HA Store files are indented and contain two complete generations.
+# Leave room for their indentation, escaped tokens and provider settings. The
+# decoded budget is much tighter on files with many small JSON values.
+MAX_JOURNAL_WIRE_BYTES = 16 * MAX_DECODED_BYTES
+
+
+class JournalInputBudget(JSONInputBudget):
+    """Budget the complete native Store envelope before building its JSON tree."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            max_decoded_bytes=4 * MAX_DECODED_BYTES,
+            max_depth=2 * MAX_DEPTH,
+            max_token_bytes=6 * MAX_TOKEN_BYTES,
+        )
 
 
 def large_archive_document(document: dict[str, Any]) -> bool:
@@ -68,22 +90,24 @@ def _check_json_round_trip(value: Any) -> None:
 
 def read_large_journal(stream: IO[bytes]) -> Any:
     """Decode a recovery journal without first allocating a full source string."""
-    return _read_journal_events(stream, _contains_surrogate_escape(stream))
-
-
-def _contains_surrogate_escape(stream: IO[bytes]) -> bool:
-    """Select the preserving parser for escapes YAJL can silently repair."""
+    budget = JournalInputBudget()
+    preserve_escapes = False
     tail = b""
-    try:
-        while chunk := stream.read(256 * 1024):
-            if _SURROGATE_ESCAPE.search(chunk) or _SURROGATE_ESCAPE.search(
-                tail + chunk[:5]
-            ):
-                return True
+    remaining = MAX_JOURNAL_WIRE_BYTES
+    while chunk := stream.read(256 * 1024):
+        remaining -= len(chunk)
+        if remaining < 0:
+            raise BackupInputLimit("The restore journal exceeds the size safety limit")
+        budget.feed(chunk)
+        if not preserve_escapes:
+            # YAJL can silently repair certain malformed escapes.
+            preserve_escapes = bool(
+                _SURROGATE_ESCAPE.search(chunk)
+                or _SURROGATE_ESCAPE.search(tail + chunk[:5])
+            )
             tail = (tail + chunk)[-5:] if len(chunk) < 5 else chunk[-5:]
-        return False
-    finally:
-        stream.seek(0)
+    stream.seek(0)
+    return _read_journal_events(stream, preserve_escapes)
 
 
 def _read_journal_events(stream: IO[bytes], preserve_escapes: bool) -> Any:
@@ -119,7 +143,11 @@ def require_supported_store_version(store: Store[dict[str, Any]]) -> None:
 
 
 def write_verified_store(
-    store: Store[dict[str, Any]], data: dict[str, Any], *, max_bytes: int
+    store: Store[dict[str, Any]],
+    data: dict[str, Any],
+    *,
+    max_bytes: int,
+    journal_budget: JournalInputBudget | None = None,
 ) -> None:
     """Write the native Store envelope incrementally and verify it from disk."""
     if store._read_only or store._load_empty:
@@ -151,6 +179,8 @@ def write_verified_store(
                     raise ValueError(
                         "Restore data exceeds the private storage safety limit"
                     )
+                if journal_budget is not None:
+                    journal_budget.feed(chunk)
                 file.write(chunk)
                 digest.update(chunk)
             file.flush()

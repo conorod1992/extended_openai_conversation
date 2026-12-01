@@ -1917,20 +1917,16 @@ async def async_restore_transfer(
         _async_run_exclusive_operation,
         get_agent_maintenance_gate,
     )
-    from .provider_credentials import (
-        request_provider_reload_after_update,
-        require_provider_restore_complete,
-    )
+    from .provider_credentials import request_provider_reload_after_update
     from .restore_recovery import (
         async_finish_restore_reload,
         async_restore_backup_recoverably,
-        require_catalogue_ready_for_restore,
+        require_new_restore_ready,
     )
 
     async def restore_exclusively_owned() -> dict[str, Any]:
-        require_provider_restore_complete(hass, entry.entry_id)
         # Check admission before the upload precondition can consume its session.
-        require_catalogue_ready_for_restore(hass)
+        require_new_restore_ready(hass, entry.entry_id)
         if precondition is not None:
             await precondition()
         if (

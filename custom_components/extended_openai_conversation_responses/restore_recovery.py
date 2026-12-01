@@ -51,6 +51,8 @@ from .operation_settlement import async_settle_owned_operation
 from .operational_errors import log_handled_failure
 from .record_timestamps import parse_datetime
 from .restore_disk import (
+    MAX_JOURNAL_WIRE_BYTES,
+    JournalInputBudget,
     large_archive_document,
     read_large_journal,
     remove_restore_staging,
@@ -127,6 +129,19 @@ def _sync_journal_directory(path: str) -> None:
 class _RestoreJournalStore(PropagatingWriteStore):
     """Propagate write failures and preserve strict on-disk recovery evidence."""
 
+    def _prepare_data(self, data: dict[str, Any]) -> tuple[str, str | bytes]:
+        mode, payload = super()._prepare_data(data)
+        budget = JournalInputBudget()
+        remaining = MAX_JOURNAL_WIRE_BYTES
+        for offset in range(0, len(payload), 64 * 1024):
+            chunk = payload[offset : offset + 64 * 1024]
+            encoded = chunk.encode("utf-8") if isinstance(chunk, str) else chunk
+            remaining -= len(encoded)
+            if remaining < 0:
+                raise ValueError("The restore journal exceeds the size safety limit")
+            budget.feed(encoded)
+        return mode, payload
+
     async def async_load(self) -> dict[str, Any] | None:
         """Read the file, never HA's pending-save or shared load cache."""
         result = await self._async_load_data()
@@ -155,11 +170,18 @@ class _RestoreJournalStore(PropagatingWriteStore):
         def read() -> dict[str, Any] | None:
             try:
                 with Path(self.path).open("rb") as file:
-                    if os.fstat(file.fileno()).st_size >= _STREAM_JOURNAL_BYTES:
+                    size = os.fstat(file.fileno()).st_size
+                    if size > MAX_JOURNAL_WIRE_BYTES:
+                        raise ValueError(
+                            "The restore journal exceeds the size safety limit"
+                        )
+                    if size >= _STREAM_JOURNAL_BYTES:
                         envelope = read_large_journal(file)
                     else:
+                        payload = file.read()
+                        JournalInputBudget().feed(payload)
                         envelope = strict_json_loads(
-                            file.read().decode("utf-8"), reject_duplicate_keys=True
+                            payload.decode("utf-8"), reject_duplicate_keys=True
                         )
             except FileNotFoundError:
                 return None
@@ -468,7 +490,13 @@ async def _async_write_journal_verified(
         ):
             await store.hass.async_add_executor_job(
                 lambda: write_verified_store(
-                    store, journal, max_bytes=2 * backup.MAX_BACKUP_BYTES + 1024 * 1024
+                    store,
+                    journal,
+                    max_bytes=min(
+                        MAX_JOURNAL_WIRE_BYTES,
+                        2 * backup.MAX_BACKUP_BYTES + 1024 * 1024,
+                    ),
+                    journal_budget=JournalInputBudget(),
                 )
             )
             return True
@@ -909,10 +937,6 @@ def reset_restored_runtime(
         if isinstance(fallback, usage.UsageManager):
             fallback.dispose_maintenance()
 
-    statuses = hass.data.get(SUBSYSTEM_STATUS_KEY)
-    if isinstance(statuses, dict):
-        statuses.pop(key, None)
-
 
 def _persisted_subentry_matches(
     value: Any,
@@ -1259,7 +1283,6 @@ async def _rollback_transaction(
     entry: Any,
     subentry: Any,
     managers: backup.AgentDataParticipants,
-    store: Store[dict[str, Any]],
     rollback: backup.PreparedRestore,
 ) -> None:
     """Durably return every category to the pre-restore snapshot."""
@@ -1277,7 +1300,16 @@ async def _rollback_transaction(
         reset_native_history=False,
     )
     await _update_configuration(hass, entry, subentry, rollback)
-    await store.async_remove()
+
+
+async def _async_retire_live_journal(store: Store[dict[str, Any]]) -> None:
+    """Attempt retirement and leave its final receipt to the owned absence check."""
+    try:
+        await store.async_remove()
+    except Exception as err:
+        log_handled_failure(
+            _LOGGER, "Restore journal retirement was not acknowledged", err
+        )
 
 
 async def _recover_failed_apply(
@@ -1291,7 +1323,7 @@ async def _recover_failed_apply(
 ) -> None:
     """Rollback an uncommitted apply or leave its journal for startup recovery."""
     try:
-        await _rollback_transaction(hass, entry, subentry, managers, store, rollback)
+        await _rollback_transaction(hass, entry, subentry, managers, rollback)
     except Exception:
         _LOGGER.exception(
             "Restore rollback did not finish; entry=%s assistant=%s. Restart Home Assistant to resume recovery before editing this assistant",
@@ -1311,6 +1343,7 @@ async def _recover_failed_apply(
         f"Agent restore failed entry={entry.entry_id} assistant={subentry.subentry_id}; rollback=recovered",
         original_error,
     )
+    await _async_retire_live_journal(store)
     raise mark_mutation_failure(
         backup.BackupError("Restore failed; the previous agent state was recovered"),
         "rejected",
@@ -1460,10 +1493,12 @@ async def _async_destination_archive_liveness(
     return frozenset(live)
 
 
-def require_catalogue_ready_for_restore(hass: HomeAssistant) -> None:
+def require_new_restore_ready(hass: HomeAssistant, entry_id: str) -> None:
     """Check admission while the caller owns exclusive assistant maintenance."""
     from .model_catalog_manager import require_catalogue_publication_complete
+    from .provider_credentials import require_provider_restore_complete
 
+    require_provider_restore_complete(hass, entry_id)
     try:
         require_catalogue_publication_complete(hass)
     except HomeAssistantError as err:
@@ -1487,7 +1522,7 @@ async def _async_restore_backup_recoverably(
     only the backup lock; both full and selective restores share its journal and
     rollback implementation without nesting maintenance-gate ownership.
     """
-    require_catalogue_ready_for_restore(hass)
+    require_new_restore_ready(hass, entry.entry_id)
     prepared = await backup.async_inspect_backup(value, subentry.subentry_id)
     entry_id = entry.entry_id
     subentry_id = subentry.subentry_id
@@ -1642,6 +1677,7 @@ async def _async_restore_backup_recoverably(
 
         # This is the write-ahead boundary. If it cannot be verified, no category
         # has changed and a possibly-written journal remains harmless recovery data.
+        require_new_restore_ready(hass, entry_id)
         if connections:
             if entry.data != connections["rollback"]:
                 raise backup.BackupError(
@@ -1727,7 +1763,6 @@ async def _async_restore_backup_recoverably(
                 prepared,
                 **context,
             )
-            await store.async_remove()
         except Exception as err:
             _LOGGER.exception(
                 "Restore committed but completion remains pending; entry=%s assistant=%s. Restart Home Assistant to finish the committed restore",
@@ -1742,6 +1777,7 @@ async def _async_restore_backup_recoverably(
                 "committed",
                 recovery_pending=True,
             ) from err
+        await _async_retire_live_journal(store)
 
     return {"status": "restored", "summary": prepared.summary()}
 
@@ -1860,7 +1896,7 @@ async def _async_recovery_operation[T](
         with gate.recovery_work():
             failure: Exception | None = None
             try:
-                return await operation()
+                result = await operation()
             except Exception as err:
                 failure = err
                 raise
@@ -1889,7 +1925,9 @@ async def _async_recovery_operation[T](
                     if evidence is not None or not absent:
                         mark_mutation_failure(
                             failure,
-                            evidence.outcome if evidence is not None else "uncertain",
+                            evidence.outcome
+                            if evidence is not None
+                            else ("uncertain" if quarantine_on_entry else "rejected"),
                             recovery_pending=not absent,
                         )
                 statuses = hass.data.setdefault(SUBSYSTEM_STATUS_KEY, {})
@@ -1909,6 +1947,21 @@ async def _async_recovery_operation[T](
                     status := statuses.get((entry.entry_id, subentry.subentry_id))
                 ) is not None:
                     status.pop("restore_recovery", None)
+            if not absent:
+                if not quarantine_on_entry:
+                    raise mark_mutation_failure(
+                        backup.BackupError(
+                            "Restore committed, but recovery is still pending because "
+                            "journal absence could not be verified; restart Home Assistant"
+                        ),
+                        "committed",
+                        recovery_pending=True,
+                    )
+                raise backup.BackupError(
+                    "Restore recovery is still pending because journal absence could "
+                    "not be verified; restart Home Assistant to finish recovery"
+                )
+            return result
 
     if gate.owns_exclusive():
         return await run()

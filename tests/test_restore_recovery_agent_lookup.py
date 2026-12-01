@@ -213,13 +213,15 @@ def test_runtime_reset_reconciles_distinct_registry_and_agent_objects(
             request_rules._RUNTIMES: {key: registry_rules},
             function_groups._RUNTIMES: {key: registry_groups},
             usage._VOLATILE_USAGE_MANAGERS: {key: fallback_usage},
-            restore_recovery.SUBSYSTEM_STATUS_KEY: {key: {"status": "degraded"}},
+            restore_recovery.SUBSYSTEM_STATUS_KEY: {
+                key: {"knowledge": {"configured": True, "status": "failed"}}
+            },
         }
     )
     managers = participants(
         memory=object(),
         temporary=object(),
-        knowledge=object(),
+        knowledge=None,
         archive=object(),
         usage=durable_usage,
         guest_mode=object(),
@@ -247,4 +249,6 @@ def test_runtime_reset_reconciles_distinct_registry_and_agent_objects(
     assert key not in hass.data[usage._VOLATILE_USAGE_MANAGERS]
     # Only the exact volatile fallback pointer may be replaced.
     assert agent._usage is unrelated_usage
-    assert key not in hass.data[restore_recovery.SUBSYSTEM_STATUS_KEY]
+    assert hass.data[restore_recovery.SUBSYSTEM_STATUS_KEY][key] == {
+        "knowledge": {"configured": True, "status": "failed"}
+    }

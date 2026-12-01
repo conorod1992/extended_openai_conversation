@@ -53,8 +53,20 @@ class JSONInputBudget:
     for the width required for its largest code point, as in a Python string.
     """
 
-    def __init__(self) -> None:
-        self.remaining = MAX_DECODED_BYTES
+    def __init__(
+        self,
+        *,
+        max_decoded_bytes: int | None = None,
+        max_depth: int | None = None,
+        max_token_bytes: int | None = None,
+    ) -> None:
+        self.remaining = (
+            MAX_DECODED_BYTES if max_decoded_bytes is None else max_decoded_bytes
+        )
+        self.max_depth = MAX_DEPTH if max_depth is None else max_depth
+        self.max_token_bytes = (
+            MAX_TOKEN_BYTES if max_token_bytes is None else max_token_bytes
+        )
         self.depth = 0
         self._in_string = False
         self._escaped = False
@@ -70,7 +82,7 @@ class JSONInputBudget:
 
     def open_container(self) -> None:
         self.depth += 1
-        if self.depth > MAX_DEPTH:
+        if self.depth > self.max_depth:
             raise BackupInputLimit("The backup exceeds the nesting safety limit")
         self.charge(_CONTAINER_COST)
 
@@ -84,18 +96,18 @@ class JSONInputBudget:
         self._text_width = max(width, self._text_width)
         self._text_length += length
         size = self._text_length * self._text_width
-        if size > MAX_TOKEN_BYTES:
+        if size > self.max_token_bytes:
             raise BackupInputLimit("The backup contains an oversized JSON token")
         self.charge(size - previous_size)
 
     def _text_span(self, span: bytes) -> None:
-        self._measure_token(len(span), MAX_TOKEN_BYTES)
+        self._measure_token(len(span), self.max_token_bytes)
         self._text(*_utf8_shape(span))
 
     def _scan_string(self, data: bytes, offset: int) -> int:
         if self._unicode_escape is not None:
             end = min(len(data), offset + 4 - len(self._unicode_escape))
-            self._measure_token(end - offset, MAX_TOKEN_BYTES)
+            self._measure_token(end - offset, self.max_token_bytes)
             self._unicode_escape.extend(data[offset:end])
             if len(self._unicode_escape) == 4:
                 try:
@@ -114,7 +126,7 @@ class JSONInputBudget:
             return end
         if self._escaped:
             self._escaped = False
-            self._measure_token(1, MAX_TOKEN_BYTES)
+            self._measure_token(1, self.max_token_bytes)
             if data[offset] == ord("u"):
                 self._unicode_escape = bytearray()
             else:
@@ -129,7 +141,7 @@ class JSONInputBudget:
             self._in_string = False
             self._token_bytes = 0
         else:
-            self._measure_token(1, MAX_TOKEN_BYTES)
+            self._measure_token(1, self.max_token_bytes)
             self._escaped = True
         return end + 1
 

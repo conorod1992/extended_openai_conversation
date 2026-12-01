@@ -95,10 +95,10 @@ async def test_recovery_keeps_agent_quarantined_when_journal_readback_fails(
         ),
     )
     operation = AsyncMock(return_value="finished")
-    assert (
+    with pytest.raises(
+        HomeAssistantError, match="journal absence could not be verified"
+    ):
         await recovery._async_recovery_operation(hass, entry, subentry, operation)
-        == "finished"
-    )
     gate = get_agent_maintenance_gate(hass, "entry", "agent")
     assert gate.recovery_required
     assert (

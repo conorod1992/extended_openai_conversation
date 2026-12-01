@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from tests.ha_store_test_helpers import disk_write_boundary
-from tests.malformed_json_corpus import DUPLICATE_JSON_KEYS, NONFINITE_JSON_NUMBERS
-
-from custom_components.extended_openai_conversation_responses import restore_recovery
+from custom_components.extended_openai_conversation_responses import (
+    restore_disk,
+    restore_recovery,
+)
 from custom_components.extended_openai_conversation_responses.restore_recovery import (
     _async_write_journal_verified,
     _journal_store,
@@ -15,6 +15,8 @@ from custom_components.extended_openai_conversation_responses.restore_recovery i
     _UnreadableRestoreJournal,
 )
 from homeassistant.core import CoreState
+from tests.ha_store_test_helpers import disk_write_boundary
+from tests.malformed_json_corpus import DUPLICATE_JSON_KEYS, NONFINITE_JSON_NUMBERS
 
 
 async def test_pending_ram_candidate_is_not_disk_evidence(hass):
@@ -90,4 +92,32 @@ async def test_invalid_journal_wire_is_preserved(
     path.write_bytes(evidence)
     with pytest.raises(_UnreadableRestoreJournal):
         await store.async_load()
+    assert path.read_bytes() == evidence
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("limit", ["size", "depth", "decoded"])
+async def test_reader_and_writers_share_journal_resource_limits(
+    hass, monkeypatch, streaming, limit
+):
+    store = _journal_store(hass, "entry", "agent")
+    data = {"many": [None] * 100}
+    await store.async_save(data)
+    path = Path(store.path)
+    evidence = path.read_bytes()
+    assert await store.async_load() == data
+
+    if limit == "size":
+        monkeypatch.setattr(restore_recovery, "MAX_JOURNAL_WIRE_BYTES", 160)
+    elif limit == "depth":
+        monkeypatch.setattr(restore_disk, "MAX_DEPTH", 1)
+    else:
+        monkeypatch.setattr(restore_disk, "MAX_DECODED_BYTES", 150)
+    if streaming:
+        monkeypatch.setattr(restore_recovery, "_STREAM_JOURNAL_BYTES", 1)
+        monkeypatch.setattr(restore_recovery, "large_archive_document", lambda _: True)
+    with pytest.raises(_UnreadableRestoreJournal):
+        await store.async_load()
+    with pytest.raises(_JournalVerificationUnavailable):
+        await _async_write_journal_verified(store, data)
     assert path.read_bytes() == evidence
