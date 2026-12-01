@@ -21,7 +21,7 @@ Configure and enable the native `send_broadcast` Function Tool for the selected 
 Create a Request Rule with:
 
 1. **Trigger phrases or patterns:** `tell the kitchen {message}`.
-2. **How should it match?:** **ExtendedOpenAI sentence pattern**.
+2. **How should it match?:** **Sentence pattern**.
 3. **Behaviour:** **Run actions locally**. Add the **Call configured function** Home Assistant action (`extended_openai_conversation_responses.call_function`). Set **Function tool** to `send_broadcast`.
 4. **Arguments:** fixed destination `kitchen`, captured message `message`. The current editor uses an Arguments object; enter the action below in its YAML editor. `{{ message }}` reads the request capture.
 5. Leave **Continue to AI** off, use **Success response:** `Broadcast queued.`, then save the rule enabled.

@@ -190,13 +190,18 @@ async def test_invalid_legacy_action_is_retained_for_repair():
         {"action": "invalid-service", "target": {"entity_id": "light.x"}}
     ]
     store = MemoryStore({"rules": [rule]})
-    for _ in range(2):
+    for enabled in (True, False):
         manager = rr.RequestRules(store)
         await manager.async_initialize()
         saved = manager.snapshot()["rules"][0]
         assert saved["action"]["actions"] == rule["action"]["actions"]
         assert saved["id"] in manager.snapshot()["diagnostics"]
-        assert manager.match("good night") is None
+        match = manager.match("good night")
+        if enabled:
+            assert match is not None and match.rule[rr.MATCH_REPAIR]
+            assert manager.snapshot()["matching_diagnostic_ids"] == [saved["id"]]
+        else:
+            assert match is None
         await manager.async_update(saved["id"], {**saved, "enabled": False})
     repaired = deepcopy(saved)
     repaired.update(enabled=True)
@@ -205,7 +210,7 @@ async def test_invalid_legacy_action_is_retained_for_repair():
     assert manager.match("good night") is not None
 
 
-async def test_inactive_legacy_action_survives_backup_restore_and_reload():
+async def test_repair_blocked_legacy_action_survives_backup_restore_and_reload():
     rule = local_rule()
     rule["action"]["actions"] = [{"action": "invalid-service"}]
     original = rr.RequestRules(MemoryStore({"rules": [rule]}))
@@ -221,7 +226,9 @@ async def test_inactive_legacy_action_survives_backup_restore_and_reload():
             {"action": "invalid-service"}
         ]
         assert rule["id"] in snapshot["diagnostics"]
-        assert manager.match("good night") is None
+        match = manager.match("good night")
+        assert match is not None and match.rule[rr.MATCH_REPAIR]
+        assert snapshot["matching_diagnostic_ids"] == [rule["id"]]
 
 
 async def test_unrelated_save_returns_supported_model_reasoning(

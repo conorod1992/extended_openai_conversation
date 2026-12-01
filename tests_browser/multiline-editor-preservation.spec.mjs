@@ -30,7 +30,7 @@ for (const bundled of [false, true]) for (const actionType of ["local_action", "
     // An intentional visible edit remains authored text rather than being
     // replaced with the older CRLF snapshot on the next save.
     await panel.locator(".rule-edit").first().click();
-    if (actionType === "model_routing") await panel.locator("#rule-continue-to-ai").uncheck();
+    if (actionType === "model_routing") await panel.locator("#rule-action-type").selectOption("conversation_settings");
     await panel.locator(actionType === "local_action" ? "#rule-success" : "#rule-routing-success").fill("New\nresponse");
     await panel.locator("#rule-save").click();
     await expect(panel.locator("#rule-dialog")).not.toHaveJSProperty("open",true);

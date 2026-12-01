@@ -25,7 +25,7 @@ const guideContentSource = await readFile(
 const requestRulesStart = guideContentSource.indexOf('id: "request-rules"');
 const requestRulesEnd = guideContentSource.indexOf("\n  {\n    id:", requestRulesStart + 1);
 const requestRulesGuide = guideContentSource.slice(requestRulesStart, requestRulesEnd);
-assert.match(requestRulesGuide, /ExtendedOpenAI sentence patterns/);
+assert.match(requestRulesGuide, /Sentence patterns/);
 assert.match(requestRulesGuide, /continue to AI using the current model/);
 assert.match(requestRulesGuide, /Captured value/);
 assert.match(requestRulesGuide, /Backup & Restore/);

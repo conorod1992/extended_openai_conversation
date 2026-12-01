@@ -129,6 +129,7 @@ assert.doesNotMatch(terminal, /AI input|Second/);
 for (const type of ["local_action", "model_routing"]) {
   const repair = formatRequestRuleMatchResult(panel, {
     matched:true,rule:{name:"Legacy rule",match_type:"equals",action_type:type},
+    execution:{status:"blocked",diagnostics:["This rule needs repair."]},
     would_do:{type,action_count:0,terminal:true,consumed:true,needs_repair:true,provider_input:"none"},
   });
   assert.match(repair, /needs repair/);

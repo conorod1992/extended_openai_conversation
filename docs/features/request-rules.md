@@ -2,7 +2,7 @@
 
 Request Rules examine text received by Extended OpenAI Conversation before its normal provider request. They provide deterministic local voice shortcuts and AI-routing commands without asking a model to interpret the trigger.
 
-Open **Extended OpenAI > Capabilities > Request Rules**. Rules, groups, matching defaults, and wording alternatives are stored locally per conversation agent and included in that agent's backup.
+Open **Extended OpenAI > Capabilities > Request Rules**. Rules, groups, matching defaults, and equivalent phrases are stored locally per conversation agent and included in that agent's backup.
 
 Request Rules only see text that Home Assistant routes to this conversation agent. If a native intent or sentence-trigger automation handles a sentence first, the rule is not involved.
 
@@ -16,7 +16,7 @@ The editor follows the way a command is usually designed:
 2. Optionally add **Only when** conditions with Home Assistant's native condition editor.
 3. Choose what should happen.
 4. Choose what the assistant should say.
-5. Open **Advanced matching and action configuration** only when the defaults or friendly action fields are not enough.
+5. Open **Advanced matching settings** to customise text matching.
 
 ## Only when conditions
 
@@ -34,7 +34,7 @@ Existing `target` and `data` values are preserved when a rule is edited. Use Hom
 
 If the native script fails or aborts, the remaining actions do not run and the configured failure response is returned. An action with `continue_on_error: true` may recover according to Home Assistant semantics; if the script then completes, the rule succeeds. While Guest Mode is active, the sequence is checked before the first action runs; an initial policy rejection prevents the sequence from starting. Relevant permissions and Guest policy are also checked as actions execute. A later denial, including a policy change during a delay or wait, stops remaining work without undoing earlier effects. Authorization denials cannot be bypassed with `continue_on_error`.
 
-Turn on **Continue to AI** when the local sequence should run first and the provider should then answer. **AI input** defaults to **Original request**; choose **Captured value** to send one named Sentence Pattern capture instead. A rule follows this order after Home Assistant runs its native action sequence:
+Turn on **Continue to AI** when the local sequence should run first and the provider should then answer. See [What should be sent to AI?](#what-should-be-sent-to-ai) for the input choices. Home Assistant evaluates the native sequence in this order.
 
 1. A failed or aborted script, including **Stop** with `error: true` or a false top-level condition action, returns the rule's failure response. It never calls AI.
 2. A final **Set conversation response** value returns that response, overriding the generic success response. It never calls AI. Home Assistant's latest effective setter wins; parallel setters can be timing dependent.
@@ -51,42 +51,30 @@ A condition inside `if`, `choose`, `repeat`, or another nested sequence halts on
 - Action: `script.turn_on` targeting the Goodnight script
 - Response: `Good night`
 
-## AI routing
+## AI input and settings {#ai-routing}
 
-An **AI routing** rule saves a fixed model, reasoning effort, or both. Leaving a choice blank keeps the current value. Matching and request flow are separate choices: **Equals**, **Starts with**, **Ends with**, **Contains**, and **ExtendedOpenAI sentence pattern** decide only whether a rule matches.
+Choose **Send request to AI** to send the original request, a captured value, or a custom request. Leave the AI settings blank to use the current conversation settings. This behaviour needs no local actions.
 
-You can disable or edit a disabled rule even when its saved model is incompatible with the provider. Enabling a rule with a fixed model checks it against the current provider and assistant tools. Reasoning-only routes are checked against the effective model when they run.
+Choose **Change AI settings for this conversation** for a command such as “Use low reasoning.” Set the model or reasoning effort, or turn on **Reset AI settings to defaults**. The rule acknowledges the change locally. It applies the settings to later requests in that conversation.
 
-Use **Continue to AI** to choose what happens after a routing rule matches:
+When sending a request to AI, use **Apply settings to** if the rule changes any AI settings.
 
-- **On** applies the routing settings and sends the selected AI input to the provider. The default is the unchanged original request. **This request only** applies the selected model/reasoning throughout this user turn, including tool continuations, and expires before the next user turn. **Rest of this conversation** applies it to this turn and later requests in the same conversation.
-- **Off** treats the phrase as a standalone routing command. ExtendedOpenAI acknowledges it locally and does not send that command to the provider. Because there is no provider request to modify, standalone commands use **Rest of this conversation** scope.
+- **This request only** applies the changes through the current user turn, including tool continuations. The next request inherits the existing conversation settings.
+- **This and subsequent requests in the conversation** applies the changes now and keeps them for the current conversation.
 
-Routing precedence for a provider request is:
+The provider uses request settings first, then conversation settings, then the agent defaults. Conversation overrides are tied to the conversation identity, expire after inactivity and are bounded in memory. Ending the conversation clears its overrides.
 
-`single-request override > conversation override > configured agent default`
+Use **Model** for ordinary providers and **Deployment name** for Azure. Leave the field blank to keep the current model. For a different Azure deployment with a custom name, enter its **Underlying Azure model**. An exact catalogued model name can supply its own identity. Routing to the configured deployment can use its saved binding. Reasoning effort is validated against the effective model, including an inherited model, and accepts model-specific values where supported.
 
-Conversation overrides use the current conversation/continuity identity and expire with it. They do not change the saved agent configuration.
+A request-only reset uses the configured defaults for that turn. A conversation reset clears the conversation override. Both also restore the configured Azure deployment/model pair where applicable.
 
-For Azure, a routed deployment and its underlying model travel together. Enter **Underlying Azure model** (`azure_model` in the action JSON) when routing to a different custom deployment name. An exact catalogued model name can supply its own identity; routing to the configured deployment reuses that deployment’s saved binding. A different unknown deployment alias without a binding is rejected before changing the conversation route. Request-only and conversation resets restore the corresponding configured deployment/model pair.
-
-A reset follows the same explicit flow choice. With **Continue to AI** on and **This request only**, the configured agent defaults apply throughout this user turn, including tool continuations, while any saved conversation override remains in place for the next normal request. A **Rest of this conversation** reset clears the saved conversation override.
-
-Existing routing rules created before this option was added retain their previous behaviour when first loaded: Equals and Sentence pattern rules remain standalone, while Starts with, Ends with, and Contains rules continue to the provider. Once normalized, that choice is stored explicitly and no longer changes when the match type changes.
-
-Reasoning effort is validated against the model that will actually receive it, including a model supplied by another active conversation override. Model-specific values are supported where the model allows them; for example, GPT-6 Astra routing can use `xhigh` and `max` in addition to the normal reasoning levels.
-
-### Example: deep think about a question
-
-Create a sentence-pattern rule with the trigger `deep think about {question}`. Choose the model and set **Reasoning effort** to **High** if that model supports it. Turn on **Continue to AI** and choose **Captured value** with **question** as the AI input. Saying “Deep think about why the dishwasher smells” sends “why the dishwasher smells” with the saved model and effort. **This request only** applies these settings for that answer.
-
-For a standalone “Use low reasoning” command, leave the model blank, choose **Low**, and turn off **Continue to AI**. The effort applies to the rest of the conversation if the active model supports it. To select different models or efforts by voice, create a rule for each choice and give it one or more phrases.
+Previously saved routing rules keep their behaviour. Editing the trigger or match type does not change whether a saved rule calls AI. You can disable or edit a disabled rule even if its model is incompatible. Enabling a rule with a fixed model validates it against the current provider and tools.
 
 ### Repair rules that captured a routing choice
 
 Older rules that used a capture in **Model**, **Underlying Azure model**, or **Reasoning effort** retain their values when loaded or restored. An enabled affected rule that matches and passes its **Only when** conditions stops with a repair message before changing routes, trying lower-priority rules, or sending a request to AI.
 
-Open the rule and replace the previous captures with fixed values. You can also explicitly choose **Reset to configured defaults**. Save and check **Preview match**. Captures in trigger phrases, acknowledgement text, and the selected AI input remain available. Disable the rule to let lower-priority rules handle the request while you repair it.
+Open the rule and replace the previous captures with fixed values. You can also explicitly choose **Reset AI settings to defaults**. Save and check **Preview match**. Captures in trigger phrases, acknowledgement text, and the selected AI input remain available. Disable the rule to let lower-priority rules handle the request while you repair it.
 
 ## Matching modes
 
@@ -94,22 +82,22 @@ Open the rule and replace the previous captures with fixed values. You can also 
 
 **Equals**, **Starts with**, **Ends with**, and **Contains** are case-insensitive and normalize punctuation and whitespace. Trigger text must still contain searchable text after normalization. Use **Sentence pattern** to match literal symbols. Existing triggers that normalize to empty are skipped. Rules can inherit the defaults or customize:
 
-- **Normalize word forms** handles conservative English forms such as `light/lights`.
-- **Wording alternatives** map different ways of saying the same thing to a main phrase. The seeded alternatives preserve the previous built-in behavior, such as `switch on` to `turn on` and `television` to `tv`. Alternatives can be added, edited, and removed. Ambiguous duplicate phrases are rejected.
+- **Match singular and plural words** handles conservative English forms such as `light/lights`.
+- **Recognise equivalent phrases** maps different ways of saying the same thing to a main phrase. The seeded alternatives preserve the previous built-in behavior, such as `switch on` to `turn on` and `television` to `tv`. Alternatives can be added, edited, and removed. Ambiguous duplicate phrases are rejected.
 
 Deterministic rules are evaluated from top to bottom in the order shown on the Request Rules screen. The first eligible match handles the request, regardless of match type.
 
-Optional fuzzy matching was retired in 7.0.0. Saved 6.8.3 rules and backups remain loadable: legacy `fuzzy` and `fuzzy_threshold` settings are accepted and discarded, while all other rule settings are preserved. Previously fuzzy-only phrases now follow the normal unmatched-request route. Add explicit trigger phrases or wording alternatives for variations you want to accept. Newly saved configurations and exports omit the retired settings.
+Optional fuzzy matching was retired in 7.0.0. Saved 6.8.3 rules and backups remain loadable: legacy `fuzzy` and `fuzzy_threshold` settings are accepted and discarded, while all other rule settings are preserved. Previously fuzzy-only phrases now follow the normal unmatched-request route. Add explicit trigger phrases or equivalent phrases for variations you want to accept. Newly saved configurations and exports omit the retired settings.
 
 Eligibility is checked before a candidate runs: a candidate whose **Only when** conditions are false is skipped, while conditions are never evaluated for rules whose text did not match. Once a rule is eligible, its actions or routing determine how to handle the request.
 
 For example, if an earlier **Contains** rule and a later **Equals** rule both match the same request, the earlier rule wins. Move the Equals rule above it when that more specific case should take priority.
 
-### ExtendedOpenAI sentence patterns
+### Sentence patterns {#extendedopenai-sentence-patterns}
 
-Choose **ExtendedOpenAI sentence pattern** when parts of a command can vary. The editor provides **Optional**, **Choice**, **Variable**, and **Number range** insertion helpers; they build the same raw syntax shown below, which remains fully editable. This is a small syntax owned by ExtendedOpenAI; it is not a promise of compatibility with Home Assistant/Hassil grammar. Patterns are parsed and compiled when rules are loaded or saved, then matched by a bounded finite-state matcher.
+Choose **Sentence pattern** when parts of a command can vary. The editor provides **Optional**, **Choice**, **Capture**, and **Number range** insertion helpers; they build the same raw syntax shown below, which remains fully editable. This is a small syntax owned by ExtendedOpenAI; it is not a promise of compatibility with Home Assistant/Hassil grammar. Patterns are parsed and compiled when rules are loaded or saved, then matched by a bounded finite-state matcher.
 
-Sentence patterns are case-insensitive but otherwise use their own exact grammar path. Wording alternatives and word-form normalization do not apply.
+Sentence patterns are case-insensitive but otherwise use their own exact grammar path. The text-matching switches are hidden for sentence patterns.
 
 Literal spelling and constrained choices use the same Unicode and whitespace normalization as the input. Sentence-ending punctuation (`.`, `!`, `?`, `。`, and `؟`, including fullwidth equivalents) may follow a complete command. Punctuation explicitly written in a pattern still has to match; punctuation in the middle of a command is literal.
 
@@ -256,7 +244,7 @@ Review separately stored Home Assistant scripts or custom actions that call the 
 
 ### Example: targeted Broadcast
 
-Use `tell the kitchen {message}` with **ExtendedOpenAI sentence pattern** and **Run actions locally**. The native **Call configured function** action uses **Function tool:** `send_broadcast`, with **Arguments** `destination: kitchen` (fixed) and `message: "{{ message }}"` (captured). Leave **Continue to AI** off. The tool and any containing Function Group must be configured and enabled, and Broadcast must be globally enabled. See the [complete Broadcast example](broadcast.md#custom-phrase-tell-the-kitchen) for the current editor fields and YAML.
+Use `tell the kitchen {message}` with **Sentence pattern** and **Run actions locally**. The native **Call configured function** action uses **Function tool:** `send_broadcast`, with **Arguments** `destination: kitchen` (fixed) and `message: "{{ message }}"` (captured). Leave **Continue to AI** off. The tool and any containing Function Group must be configured and enabled, and Broadcast must be globally enabled. See the [complete Broadcast example](broadcast.md#custom-phrase-tell-the-kitchen) for the current editor fields and YAML.
 
 ## Groups and priority
 
@@ -268,7 +256,7 @@ To change priority, set **Group** to **All** and clear **Search rules**. Drag a 
 
 Rules that already had **Continue to AI** enabled keep their behavior. Other rules that used **Continue matching** are preserved in storage and backups and flagged for repair. When an enabled affected rule matches and its **Only when** conditions pass, Assist reports that it needs repair before running any actions or calling AI. Disable it to allow lower-priority rules to handle the request while you work on the repair.
 
-Put any steps that should run together in one local rule. For example, combine two action sequences in one rule, or use native **Choose** and conditions to decide which steps to run. Enable **Continue to AI** if the rule should send the selected input after running its actions. It uses the current conversation model. You can change that model with a separate **Model routing** command scoped to the rest of the conversation. Review the updated rule in Preview match before using it.
+Put any steps that should run together in one local rule. For example, combine two action sequences in one rule, or use native **Choose** and conditions to decide which steps to run. Enable **Continue to AI** if the rule should send the selected input after running its actions. It uses the current conversation model. You can change that model with a separate **Change AI settings for this conversation** rule. Review the updated rule in Preview match before using it.
 
 ### Preview match {#match-preview}
 
@@ -278,20 +266,29 @@ Preview match uses the real matcher and current Only when conditions without run
 
 Preview does not interpret nested branches, loops, parallel actions, service outcomes or action templates. When those actions could stop the script or set a final response, the AI handoff is marked **conditional**. Use **Run live request** (with confirmation) or Assist to observe execution.
 
-### AI handoff
+### What should be sent to AI?
 
-In a local rule, enable **Continue to AI** to send the selected input after the actions complete successfully. A native Script Stop or a final non-null conversation response consumes the request locally. A local handoff uses the current conversation model.
+The following choices apply to **Send request to AI** and to local rules with **Continue to AI** enabled.
 
+- **Original request** sends the spoken request.
+- **Send only a captured value** sends one named capture from a **Sentence pattern**. With `deep think {question}`, saying “deep think why is the sky blue?” sends `why is the sky blue?`.
+- **Send a custom request** sends the text you enter. It can be fixed or use captures in `{name}` form.
 
-For any rule with **Continue to AI** on, **Original request** sends the user's full request, as existing rules do. **Captured value** sends only the chosen named value from a Sentence Pattern trigger. For example, `deep think {question}` can send `why is the sky blue?` from `deep think why is the sky blue?`.
+| Trigger | Custom request |
+| --- | --- |
+| `Morning briefing` | `Summarise today's weather, appointments, reminders and unusual household conditions.` |
+| `Explain simply {topic}` | `Explain {topic} using accessible language and practical examples.` |
+| `Research {topic}` | `Research {topic} using reliable sources and provide a balanced assessment.` |
 
-The selected capture must be present on every trigger variant and every possible match of those variants. If editing a trigger removes it, the editor keeps the selection visible and requires you to fix the trigger or switch back to **Original request**. Preview match shows the exact selected AI input, marked conditional when the handoff depends on action outcomes. It does not run local actions or call the provider.
+Each referenced capture must be available on every possible match of every trigger. The custom request must contain text and can have up to 2,048 characters before substitution and 4,096 after substitution. Text inserted from a capture stays literal. Custom input uses plain text without Jinja, and the resulting text goes directly to AI without matching it against other rules.
+
+**Preview match** shows the resolved input. It marks the handoff as conditional when native actions can stop the rule before the provider call. The provider, memory retrieval and conversation history use the resolved input. Conversation Archive records the spoken request.
 
 ### Moving Request Rules between installations
 
-Use **Usage & Maintenance → Backup & Restore** to export a **Custom (private)** backup with **Request Rules** selected. On the destination, restore the Request Rules section to replace the assistant's saved rules, groups, priority order, matching settings, and wording alternatives. The restore preserves each rule's saved enabled state, subject to validation. Review enabled rules before restoring and check their Home Assistant entities, scripts, and services. Restore configuration too if you need the matching Function Tools. See [Backup & Restore](backup-restore.md).
+Use **Usage & Maintenance → Backup & Restore** to export a **Custom (private)** backup with **Request Rules** selected. On the destination, restore the Request Rules section to replace the assistant's saved rules, groups, priority order, matching settings, and equivalent phrases. The restore preserves each rule's saved enabled state, subject to validation. Review enabled rules before restoring and check their Home Assistant entities, scripts, and services. Restore configuration too if you need the matching Function Tools. See [Backup & Restore](backup-restore.md).
 
-If stored matching defaults or wording alternatives are malformed, Request Rules routing stops and the original data is preserved. Restore a valid Request Rules section to recover.
+If stored matching defaults or equivalent phrases are malformed, Request Rules routing stops and the original data is preserved. Restore a valid Request Rules section to recover.
 
 ## Request Rules compared with native automations
 

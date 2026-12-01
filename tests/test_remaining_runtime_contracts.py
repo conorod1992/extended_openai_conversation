@@ -71,6 +71,38 @@ async def test_local_intent_error_is_recorded_and_never_falls_through_to_provide
     entity._fire_conversation_finished.assert_called_once()
 
 
+@pytest.mark.parametrize("delayed_text", ["original", "expanded"])
+async def test_rewritten_handoff_enforces_native_delayed_recognition_for_both_inputs(
+    hass, monkeypatch, delayed_text,
+):
+    entity = _agent(hass)
+    entity._async_handle_message_with_ha_tools = AsyncMock()
+    checked = []
+
+    async def recognize(_hass, user_input, _log, *, intent_filter):
+        checked.append(user_input.text)
+        if user_input.text == delayed_text:
+            assert intent_filter(SimpleNamespace(
+                intent=SimpleNamespace(name=intent.INTENT_START_TIMER),
+                entities={"conversation_command": object()},
+            ))
+        return None
+
+    monkeypatch.setattr(conversation, "async_handle_intents", recognize)
+    original = SimpleNamespace(text="original")
+    expanded = SimpleNamespace(text="expanded")
+    log = SimpleNamespace(content=[])
+    options = {module.CONF_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI: True}
+    await entity._async_dispatch_message(
+        expanded, log, options, try_locally=False, guest_active=True,
+        original_user_input=original,
+    )
+    assert checked == (["original"] if delayed_text == "original" else ["original", "expanded"])
+    entity._async_handle_message_with_ha_tools.assert_awaited_once_with(
+        expanded, log, options, recognized_delayed=True,
+    )
+
+
 async def test_local_intent_failure_without_speech_uses_error_message(hass):
     entity = _agent(hass)
     entity._usage = SimpleNamespace(mark_current_run_failed=Mock())

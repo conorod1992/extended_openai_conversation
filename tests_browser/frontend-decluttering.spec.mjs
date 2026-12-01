@@ -124,24 +124,23 @@ test("rule conditions preserve values, reveal validation errors, and reset visib
   await expectHarnessClean(page, errors);
 });
 
-test("pattern and substitution reference stays reachable without hiding response precedence", async ({page}) => {
+test("pattern help and field-specific capture guidance stay reachable", async ({page}) => {
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("capabilities/request-rules"));
   const panel = host(page);
   await panel.locator("#rule-add").click();
   await panel.locator("#rule-match").selectOption("sentence_pattern");
-  await expect(panel.locator("#sentence-pattern-help > .help")).toContainText("[please]");
+  await panel.locator("#rule-phrases").fill("ask {topic}");
   const pattern = panel.locator("#sentence-pattern-help details");
   await expect(pattern).toHaveJSProperty("open", false);
   await pattern.locator("summary").focus();
   await page.keyboard.press("Enter");
-  await expect(pattern.locator("p")).toContainText("named expansions and permutations are not supported");
-  await expect(panel.locator("#rule-local-responses")).toContainText("Set conversation response overrides it");
-  const response = panel.locator("#rule-response-reference");
-  await expect(response).toHaveJSProperty("open", false);
-  await response.locator("summary").click();
-  await expect(response.locator("p")).toContainText("{{ battery.result.level }}");
-  await expect(response.locator("p")).toContainText("Set conversation response");
+  await expect(pattern.locator("p")).toContainText("[optional words]");
+  await expect(panel.locator("#rule-local-config")).toContainText("Set conversation response");
+  await expect(panel.locator("#rule-local-responses")).toContainText("Available captures: {topic}");
+  await panel.locator("#rule-local-continue-to-ai").check();
+  await expect(panel.locator("#rule-success")).toBeVisible();
+  await expect(panel.locator("#rule-response-reference")).toHaveCount(0);
   await expectHarnessClean(page, errors);
 });
 

@@ -135,6 +135,11 @@ def request_rule_match_preview(match: RuleMatch | None) -> dict[str, Any]:
             "scope": action.get("scope"),
             "consumed": consumed,
             "provider_input": "none" if consumed else "original",
+            **(
+                {"routing_changes": False}
+                if not request_rules.request_rule_changes_routing(rule)
+                else {}
+            ),
         }
 
     return {
@@ -237,11 +242,21 @@ async def async_request_rule_match_preview(
         summary["execution"] = _execution_readiness(
             hass, match, action, request_options
         )
-        ai_input = (
-            _preview_ai_input(match, text)
-            if action["provider_input"] != "none"
-            else None
-        )
+        ai_input = None
+        if not action.get("needs_repair") and (
+            action["provider_input"] != "none"
+            or match.rule.get("ai_input_mode") in {"capture", "custom"}
+        ):
+            try:
+                resolved = _preview_ai_input(match, text)
+            except HomeAssistantError as err:
+                summary["execution"] = {"status": "blocked", "diagnostics": [str(err)]}
+                action.update(consumed=True, provider_input="none")
+                action.pop("conditional", None)
+                summary.pop("conditional", None)
+            else:
+                if action["provider_input"] != "none":
+                    ai_input = resolved
         if ai_input is not None and action.get("conditional"):
             ai_input["conditional"] = True
         items.append(

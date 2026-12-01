@@ -24,7 +24,7 @@ test("nightly capture and native response transitions remain stable across repea
   await panel.locator("#rule-match").selectOption("sentence_pattern");
   await panel.locator("#rule-action-type").selectOption("model_routing");
   await panel.locator("#rule-model").fill("gpt-5-mini");
-  await panel.locator("#rule-continue-to-ai").check();
+  await panel.locator("#rule-action-type").selectOption("model_routing");
   await panel.locator("#rule-ai-input-mode").selectOption("capture");
   await expect(panel.locator("#rule-ai-input-capture")).toHaveValue("question");
   await panel.locator("#rule-save").click();

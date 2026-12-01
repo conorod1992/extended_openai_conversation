@@ -128,7 +128,7 @@ try {
   html = renderRequestRules(emptyOwner);
   assert.match(html, /id="rule-empty-add"/);
   assert.match(html, /data-eoc-rule-search-empty hidden/);
-  assert.match(requestRulesDialog(), /id="rule-continue-to-ai"[^>]*checked/);
+  assert.match(requestRulesDialog(), /value="model_routing">Send request to AI/);
   assert.match(requestRulesDialog(), /id="rule-action-sequence-host"/);
   const guide = renderGuide({...panel(),_guideTopic:"backup-restore"});
   assert.match(guide, /id="guide-backup-restore" open/);

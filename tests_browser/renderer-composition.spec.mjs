@@ -55,7 +55,7 @@ test("Request Rules render diagnostics, search and global reorder boundaries", a
   expect(result.query).toBe("Middle");
   expect(result.state).toBe("Middle");
   expect(result.diagnostic).toContain("Old <pattern>");
-  for (const id of ["rule-action-sequence-host", "rule-continue-to-ai", "sentence-pattern-builder", "rule-routing-scope-help"]) expect(result.dialog).toContain(`id="${id}"`);
+  for (const id of ["rule-action-sequence-host", "rule-action-type", "sentence-pattern-builder", "rule-routing-scope-help"]) expect(result.dialog).toContain(`id="${id}"`);
 });
 
 test("configuration emits the shipped local, exposed-attribute, group and transfer presentation", async ({page}) => {

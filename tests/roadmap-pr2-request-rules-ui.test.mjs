@@ -30,7 +30,7 @@ test("Guide explains current Request Rules matching and AI handoff", async () =>
 
   assert.match(source, /Original request/i);
   assert.match(source, /Captured value/i);
-  assert.match(source, /ExtendedOpenAI sentence patterns/i);
+  assert.match(source, /Sentence patterns/i);
   assert.match(source, /global priority order/i);
   assert.doesNotMatch(source, /Fuzzy matching/i);
   assert.doesNotMatch(source, /Home Assistant sentence patterns|Hassil sentence format/i);

@@ -59,7 +59,62 @@ export function applySentencePatternHelper(value, selectionStart, selectionEnd, 
 }
 
 export function requestRulesDialog() {
-  return `<dialog id="rule-dialog" class="editor-dialog wide request-rule-dialog" aria-labelledby="rule-dialog-title"><form id="rule-form"><div class="dialog-header"><h2 id="rule-dialog-title">Create Request Rule</h2><button type="button" class="icon rule-close" aria-label="Close">×</button></div><div class="dialog-body"><div id="rule-action-repair" class="notice warning" hidden><strong>Review this rule</strong><p id="rule-action-repair-message"></p><label id="rule-native-response-repair" hidden><input id="rule-native-response-reviewed" type="checkbox">I reviewed how the rule uses Function responses</label></div><div id="rule-matching-repair" class="notice" hidden><strong>This rule used Continue matching</strong><p>Combine the steps you still need in this rule. Enable Continue to AI if the rule should send the request to AI after the actions. With Continue to AI off, a routing rule changes the rest of the conversation.</p><label><input id="rule-matching-repair-confirm" type="checkbox">Save this as a first-match rule</label></div><label>Rule name<input id="rule-name" required maxlength="120" placeholder="Shopping list"></label><label>Group<select id="rule-group"><option value="">Ungrouped</option></select><small>Groups organize rules; the global top-to-bottom order still determines priority.</small></label><section><h3>1. What will you say?</h3><label>Trigger phrases or patterns<textarea id="rule-phrases" required placeholder="Add {item} to my shopping list"></textarea><small>One alternative per line. Alternatives must use the same variable names.</small></label><div id="rule-slot-help" class="notice" hidden><strong>Variable values</strong><p>Variable values let part of the request change each time. Use them in actions or responses.</p><p id="rule-slot-list"></p></div><label>How should it match?<select id="rule-match"><option value="equals">Equals</option><option value="starts_with">Starts with</option><option value="ends_with">Ends with</option><option value="contains">Contains</option><option value="sentence_pattern">ExtendedOpenAI sentence pattern</option></select></label><div id="sentence-pattern-builder" class="section-actions" hidden><span class="help">Insert pattern:</span><button type="button" class="secondary pattern-helper" data-pattern-helper="optional">Optional</button><button type="button" class="secondary pattern-helper" data-pattern-helper="choice">Choice</button><button type="button" class="secondary pattern-helper" data-pattern-helper="variable">Variable</button><button type="button" class="secondary pattern-helper" data-pattern-helper="range">Number range</button></div><div id="sentence-pattern-help" hidden><p class="help">Example: <code>[please] set {room} to {level=0..100}</code>.</p><details class="eoc-details-base"><summary>Sentence-pattern syntax reference</summary><p>Use <code>[optional words]</code>, <code>(one|two)</code>, free-text values such as <code>{room}</code>, constrained values such as <code>{room=kitchen|bedroom}</code>, and integer ranges such as <code>{level=0..100}</code>. Escape syntax characters with <code>\\</code>, including <code>\\|</code> inside choices. Sentence-ending punctuation is tolerated. ExtendedOpenAI syntax; named expansions and permutations are not supported.</p></details></div></section><section id="rule-conditions-section"><h3>2. Only when</h3><button type="button" class="secondary" id="rule-add-conditions" aria-controls="rule-conditions-body">Add conditions — optional</button><div id="rule-conditions-body" hidden><p class="help">When these Home Assistant conditions are false, skip to the next rule.</p><div id="rule-condition-host"></div></div></section><section><h3>3. What should happen?</h3><label>Behaviour<select id="rule-action-type"><option value="local_action">Run actions locally</option><option value="model_routing">Route through AI with different settings</option></select></label><div id="rule-local-config"><p class="help">Run Home Assistant actions locally before optional AI continuation. Conditions, delays, choose, repeat, parallel and templates use the native script editor and syntax.</p><div id="rule-action-sequence-host"></div><label class="matching-setting"><span class="matching-copy"><span class="matching-title">Continue to AI</span><small>Send the selected AI input after actions finish, unless an action sets a conversation response or stops the script.</small></span><span class="switch-control"><input id="rule-local-continue-to-ai" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span></span></label><div id="rule-action-slot-help" class="notice" hidden><strong>Captured values in actions</strong><p id="rule-action-slot-list"></p><p>Use captures as script variables (<code>{{ item }}</code>) or via <code>request.slots</code>.</p><p>Call an enabled Function with <code>extended_openai_conversation_responses.call_function</code>, its name and arguments.</p></div></div><div id="rule-routing-config" hidden><p class="help" id="rule-routing-scope-help"></p><label class="matching-setting"><span class="matching-copy"><span class="matching-title">Continue to AI</span><small>After applying these routing settings, send the selected AI input.</small></span><span class="switch-control"><input id="rule-continue-to-ai" type="checkbox" checked role="switch"><span class="switch-track" aria-hidden="true"></span></span></label><div class="form-grid"><label>Model<input id="rule-model" placeholder="gpt-5-mini"><small>Enter a fixed model or deployment name, or leave blank to keep the current model.</small></label><label id="rule-azure-model-label" hidden>Underlying Azure model<input id="rule-azure-model" placeholder="gpt-4.1-mini"><small>Required for a different deployment with a custom name. Use the model deployed behind that name.</small></label><label>Reasoning effort<select id="rule-reasoning"><option value="">Keep current</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label><label>Scope<select id="rule-scope"><option value="request">This request only</option><option value="conversation">Rest of this conversation</option></select></label><label class="config-toggle setting"><strong>Reset to configured defaults</strong><span class="switch-control"><input id="rule-reset" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span></span></label></div></div><div id="rule-ai-input-settings"><label>AI input<select id="rule-ai-input-mode"><option value="original">Original request</option><option value="capture">Captured value</option></select></label><label id="rule-ai-capture-label" hidden>Captured value<select id="rule-ai-input-capture"></select></label><p id="rule-ai-input-help" class="help" hidden></p></div></section><section><h3>4. What should the assistant say?</h3><div id="rule-local-responses" class="form-grid"><label>Success response<textarea id="rule-success" rows="2">Done</textarea><small>Used after local actions or successful Stop. Set conversation response overrides it. Example: <code>Added {item}</code>.</small></label><label>Failure response<textarea id="rule-failure" rows="2">Sorry, that did not work</textarea></label></div><p id="rule-routing-ai-response" class="help" hidden>The AI provider will generate the response.</p><label id="rule-routing-response" hidden>Acknowledgement<textarea id="rule-routing-success" rows="2">Updated</textarea></label><details id="rule-response-reference" class="eoc-details-base rule-response-reference"><summary>Response substitution reference</summary><p>Use request captures such as <code>{item}</code> in these response fields. For a reply based on a Function result, set a response variable such as <code>battery</code> on the Function action and use <strong>Set conversation response</strong> with a template such as <code>{{ battery.result.level }}</code>.</p></details></section><details id="rule-advanced" class="advanced-context-formatting eoc-details-base"><summary>Advanced matching and action configuration</summary><label>Matching behaviour<select id="rule-matching-behavior"><option value="defaults">Use default settings</option><option value="custom">Customize for this rule</option></select></label>${matchingControls("rule", {word_forms:true,wording_alternatives:true}, true)}<p id="rule-pattern-matching-help" class="help" hidden>Sentence patterns use ExtendedOpenAI's bounded matcher; wording alternatives and word-form normalization do not apply.</p><p class="help">Advanced Home Assistant JSON can use <code>{slot}</code> in text values.</p></details><div id="rule-error" class="inline-error" role="alert"></div></div><div class="dialog-actions"><button type="button" class="secondary rule-close">Cancel</button><button type="submit" id="rule-save">Save</button></div></form></dialog>`;
+  return `<dialog id="rule-dialog" class="editor-dialog wide request-rule-dialog" aria-labelledby="rule-dialog-title">
+<form id="rule-form">
+<div class="dialog-header"><h2 id="rule-dialog-title">Create Request Rule</h2><button type="button" class="icon rule-close" aria-label="Close">×</button></div>
+<div class="dialog-body">
+<div id="rule-action-repair" class="notice warning" hidden><strong>Review this rule</strong><p id="rule-action-repair-message"></p><label id="rule-native-response-repair" hidden><input id="rule-native-response-reviewed" type="checkbox">I reviewed how the rule uses Function responses</label></div>
+<div id="rule-matching-repair" class="notice" hidden><strong>This rule used Continue matching</strong><p>Combine the steps you still need in this rule.</p><label><input id="rule-matching-repair-confirm" type="checkbox">Save this as a first-match rule</label></div>
+<label>Rule name<input id="rule-name" required maxlength="120" placeholder="Shopping list"></label>
+<label>Group<select id="rule-group"><option value="">Ungrouped</option></select></label>
+<section>
+<h3>What will you say?</h3>
+<label>Trigger phrases or patterns<textarea id="rule-phrases" required placeholder="Add {item} to my shopping list"></textarea><small>One trigger per line. Use the same capture names in each sentence pattern.</small></label>
+<p id="rule-slot-help" class="help" hidden><span id="rule-slot-list"></span></p>
+<label>How should it match?<select id="rule-match"><option value="equals">Equals</option><option value="starts_with">Starts with</option><option value="ends_with">Ends with</option><option value="contains">Contains</option><option value="sentence_pattern">Sentence pattern</option></select></label>
+<div id="sentence-pattern-builder" class="section-actions" hidden><span class="help">Insert pattern:</span><button type="button" class="secondary pattern-helper" data-pattern-helper="optional">Optional</button><button type="button" class="secondary pattern-helper" data-pattern-helper="choice">Choice</button><button type="button" class="secondary pattern-helper" data-pattern-helper="variable">Capture</button><button type="button" class="secondary pattern-helper" data-pattern-helper="range">Number range</button></div>
+<div id="sentence-pattern-help" hidden><details class="eoc-details-base"><summary>Sentence-pattern syntax reference</summary><p>Use <code>[optional words]</code>, <code>(one|two)</code>, <code>{room}</code>, <code>{room=kitchen|bedroom}</code>, or <code>{level=0..100}</code>. Escape syntax characters with <code>\\</code>.</p></details></div>
+</section>
+<section id="rule-conditions-section"><h3>Only when</h3><button type="button" class="secondary" id="rule-add-conditions" aria-controls="rule-conditions-body">Add conditions — optional</button><div id="rule-conditions-body" hidden><p class="help">When these Home Assistant conditions are false, skip to the next rule.</p><div id="rule-condition-host"></div></div></section>
+<section>
+<h3>What should happen?</h3>
+<label>Behaviour<select id="rule-action-type"><option value="local_action">Run actions locally</option><option value="model_routing">Send request to AI</option><option value="conversation_settings">Change AI settings for this conversation</option></select></label>
+<div id="rule-local-config">
+<div id="rule-action-sequence-host"></div>
+<p class="help">To generate a reply using action results or templates, add a <strong>Set conversation response</strong> action.</p>
+<p id="rule-action-slot-help" class="help" hidden>Capture variables in actions <code id="rule-action-slot-list"></code></p>
+<label class="matching-setting"><span class="matching-copy"><span class="matching-title">Continue to AI</span><small>Send the request after actions complete normally.</small></span><span class="switch-control"><input id="rule-local-continue-to-ai" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span></span></label>
+</div>
+<div id="rule-routing-config" hidden>
+<p class="help" id="rule-routing-scope-help" hidden>The assistant acknowledges the change locally. These settings apply for the rest of this conversation.</p>
+<label class="config-toggle setting"><strong>Reset AI settings to defaults</strong><span class="switch-control"><input id="rule-reset" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span></span></label>
+<div class="form-grid rule-routing-fields">
+<label><span id="rule-model-title">Model</span><input id="rule-model" placeholder="Keep current model" aria-labelledby="rule-model-title" aria-describedby="rule-model-help"><small id="rule-model-help"></small></label>
+<label>Reasoning effort<select id="rule-reasoning"><option value="">Keep current</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+<label id="rule-azure-model-label" hidden>Underlying Azure model<input id="rule-azure-model" placeholder="gpt-4.1-mini"><small>Enter the model behind a custom deployment name.</small></label>
+<label id="rule-routing-scope-label">Apply settings to<select id="rule-scope"><option value="request">This request only</option><option value="conversation">This and subsequent requests in the conversation</option></select></label>
+</div></div>
+<div id="rule-ai-input-settings" hidden>
+<label>What should be sent to AI?<select id="rule-ai-input-mode"><option value="original">Original request</option><option value="capture">Send only a captured value</option><option value="custom">Send a custom request</option></select></label>
+<label id="rule-ai-capture-label" hidden>Captured value<select id="rule-ai-input-capture" aria-describedby="rule-ai-input-help"></select></label>
+<p id="rule-ai-input-help" class="help" hidden></p>
+<label id="rule-ai-custom-label" hidden><span id="rule-ai-custom-title">Custom request</span><textarea id="rule-ai-input-custom" rows="4" maxlength="2048" aria-labelledby="rule-ai-custom-title" aria-describedby="rule-ai-custom-help"></textarea><small id="rule-ai-custom-help"></small></label>
+</div>
+</section>
+<section id="rule-response-section">
+<h3>What should the assistant say?</h3>
+<div id="rule-local-responses" class="form-grid">
+<label>Success response<textarea id="rule-success" rows="2">Done</textarea><small>Used after successful local completion or Stop.<span data-rule-response-captures></span></small></label>
+<label>Failure response<textarea id="rule-failure" rows="2">Sorry, that did not work</textarea><small>Used when a local action fails.<span data-rule-response-captures></span></small></label>
+</div>
+<label id="rule-routing-response" hidden>Acknowledgement<textarea id="rule-routing-success" rows="2">Updated</textarea><small>Spoken when the settings change.<span data-rule-response-captures></span></small></label>
+</section>
+<details id="rule-advanced" class="advanced-context-formatting eoc-details-base"><summary>Advanced matching settings</summary><label>Matching behaviour<select id="rule-matching-behavior"><option value="defaults">Use default settings</option><option value="custom">Customize for this rule</option></select></label>${matchingControls("rule", {word_forms:true,wording_alternatives:true}, true)}</details>
+<div id="rule-error" class="inline-error" role="alert"></div>
+</div>
+<div class="dialog-actions"><button type="button" class="secondary rule-close">Cancel</button><button type="submit" id="rule-save">Save</button></div>
+</form>
+</dialog>`;
 }
 
 
@@ -129,7 +184,8 @@ export function commonCapturedSlotNames(text) {
     const names=sequence();
     return names===null?[]:[...names];
   };
-  return required(variants[0]).filter((name) => variants.every((variant) => required(variant).includes(name)));
+  const requiredByVariant = variants.map(required);
+  return requiredByVariant[0].filter(name => requiredByVariant.every(names => names.includes(name)));
 }
 
 
@@ -293,50 +349,51 @@ function captureRuleEditorOwner(panel) {
   return ()=>ownsIntent() && configurationSubmissionIsCurrent(panel,owner);
 }
 
-function defaultRoutingHandoff(matchType) {
-  return matchType !== "equals" && matchType !== "sentence_pattern";
-}
-
 function refreshEditor(panel) {
   const root=panel.shadowRoot, q=(selector)=>root.querySelector(selector);
-  const local=q("#rule-action-type").value==="local_action";
-  const grammar=q("#rule-match").value==="sentence_pattern";
-  const slots=capturedSlotNames(q("#rule-phrases").value);
+  const behaviour = q("#rule-action-type").value;
+  const local = behaviour === "local_action";
+  const settingsOnly = behaviour === "conversation_settings";
+  const handoff = local ? q("#rule-local-continue-to-ai").checked : !settingsOnly;
+  const grammar = q("#rule-match").value === "sentence_pattern";
+  const phrases = q("#rule-phrases").value;
+  const slots = grammar ? capturedSlotNames(phrases) : [];
+  const common = grammar ? commonCapturedSlotNames(phrases) : [];
   q("#rule-local-config").hidden=!local;
-  const continueToAi=q("#rule-continue-to-ai").checked;
   q("#rule-routing-config").hidden=local;
+  q("#rule-routing-scope-help").hidden=!settingsOnly;
+  q("#rule-response-section").hidden=!local && !settingsOnly;
   q("#rule-local-responses").hidden=!local;
-  q("#rule-routing-response").hidden=local||continueToAi;
-  q("#rule-routing-ai-response").hidden=local ? !q("#rule-local-continue-to-ai").checked : !continueToAi;
+  q("#rule-routing-response").hidden=!settingsOnly;
   q("#sentence-pattern-help").hidden=!grammar;
-  q("#rule-pattern-matching-help").hidden=!grammar;
   q("#sentence-pattern-builder").hidden=!grammar;
   q("#rule-slot-help").hidden=!slots.length;
-  q("#rule-slot-list").textContent=slots.length?`Captured values: ${slots.join(", ")}`:"";
+  q("#rule-slot-list").textContent=`Captured values: ${slots.join(", ")}`;
   q("#rule-action-slot-help").hidden=!slots.length;
-  q("#rule-action-slot-list").textContent=slots.length?slots.map((name)=>`{{ ${name} }}`).join(", "):"";
-  q("#rule-matching-behavior").disabled=grammar;
+  q("#rule-action-slot-list").textContent=slots.map(name=>`{{ ${name} }}`).join(", ");
+  q("#rule-advanced").hidden=grammar;
   q("#rule-matching-controls").hidden=grammar||q("#rule-matching-behavior").value!=="custom";
-  const handoff=local ? q("#rule-local-continue-to-ai").checked : continueToAi;
-  q("#rule-response-reference").hidden=!local && handoff;
   const aiSettings=q("#rule-ai-input-settings"), mode=q("#rule-ai-input-mode"), capture=q("#rule-ai-input-capture"), label=q("#rule-ai-capture-label"), help=q("#rule-ai-input-help");
-  aiSettings.hidden=!handoff && mode.value!=="capture";
-  const common=q("#rule-match").value==="sentence_pattern" ? commonCapturedSlotNames(q("#rule-phrases").value) : [];
+  aiSettings.hidden=!handoff;
+  q("#rule-ai-custom-label").hidden=mode.value!=="custom";
+  const captureHelp = common.length ? ` Available captures: ${common.map(name=>`{${name}}`).join(", ")}.` : "";
+  q("#rule-ai-custom-help").textContent=captureHelp || "Enter the request to send.";
+  root.querySelectorAll("[data-rule-response-captures]").forEach(node => { node.textContent=captureHelp; });
   const previous=capture.value;
   capture.replaceChildren(...common.map((name)=>{const option=document.createElement("option");option.value=name;option.textContent=name;return option;}));
   if(previous && !common.includes(previous)){const option=document.createElement("option");option.value=previous;option.textContent=`${previous} (unavailable)`;capture.prepend(option);}
   capture.value=previous || (common.length===1 ? common[0] : "");
   label.hidden=mode.value!=="capture";
-  const invalid=mode.value==="capture" && (!handoff || !common.length || !common.includes(capture.value));
+  const invalid=mode.value==="capture" && !common.includes(capture.value);
   capture.setAttribute("aria-invalid",String(invalid));
   help.hidden=!invalid;
-  help.textContent=!handoff ? "Enable Continue to AI or choose Original request." : !grammar ? "Captured input requires Sentence Pattern matching." : common.length ? "Choose a value captured by every trigger or choose Original request." : "No captured values are available for every trigger. Add the same capture to each trigger, such as {question}.";
+  help.textContent="Choose a capture present in every possible match.";
   const efforts = [...q("#rule-reasoning").options].filter(option => !option.disabled).map(option => option.value).filter(Boolean);
   const model=requestRuleCapabilityModel(panel,q("#rule-model").value.trim(),q("#rule-azure-model").value.trim());
   const state=editorState(panel), latest=beginOperation(panel,"rule-model-lookup");
   const retainUnavailable = state.retainSavedRoutingEffort;
   syncRequestRuleRoutingControls(root, efforts, null, retainUnavailable);
-  if(local)return;
+  if(local || q("#rule-reset").checked)return;
   const ownsEditor=captureRuleEditorOwner(panel), current=()=>latest() && ownsEditor() && state.dialog.open;
   void ensureModelCatalog().then((module)=>current() ? module.lookupModelData(panel,model,"lookup",current) : null).then((data)=>{
     if(current() && data) syncRequestRuleRoutingControls(root,data.reasoning_effort_options,null,retainUnavailable);
@@ -372,14 +429,7 @@ export function bindRequestRuleEditor(panel) {
     if (q("#rule-conditions-body").contains(event.target)) showRuleConditions(panel);
   }, true);
   q("#rule-action-type")?.addEventListener("change",()=>refreshEditor(panel));
-  q("#rule-match")?.addEventListener("change",()=>{
-    if (!state.routingHandoffEdited) q("#rule-continue-to-ai").checked=defaultRoutingHandoff(q("#rule-match").value);
-    refreshEditor(panel);
-  });
-  q("#rule-continue-to-ai")?.addEventListener("change",()=>{
-    state.routingHandoffEdited=true;
-    refreshEditor(panel);
-  });
+  q("#rule-match")?.addEventListener("change",()=>refreshEditor(panel));
   q("#rule-local-continue-to-ai")?.addEventListener("change",()=>refreshEditor(panel));
   const routingModelChanged = () => {
     editorState(panel).retainSavedRoutingEffort = false;
@@ -389,8 +439,8 @@ export function bindRequestRuleEditor(panel) {
   q("#rule-azure-model")?.addEventListener("input",routingModelChanged);
   q("#rule-ai-input-mode")?.addEventListener("change",()=>refreshEditor(panel));
   q("#rule-ai-input-capture")?.addEventListener("change",()=>refreshEditor(panel));
-  q("#rule-scope")?.addEventListener("change",()=>syncRequestRuleRoutingControls(root));
-  q("#rule-reset")?.addEventListener("change",()=>syncRequestRuleRoutingControls(root));
+  q("#rule-reasoning")?.addEventListener("change",()=>syncRequestRuleRoutingControls(root));
+  q("#rule-reset")?.addEventListener("change",()=>refreshEditor(panel));
   root.querySelectorAll(".pattern-helper").forEach((button)=>button.addEventListener("click",()=>{
     const textarea=q("#rule-phrases");
     const result=applySentencePatternHelper(textarea.value,textarea.selectionStart,textarea.selectionEnd,button.dataset.patternHelper);
@@ -410,14 +460,20 @@ export function bindRequestRuleEditor(panel) {
     }
     panel._setSaving(save,true);
     try{
-      const actionType=q("#rule-action-type").value;
-      if (actionType === "local_action") assertSelectorYamlReady(state.actionSelector);
+      const behaviour = q("#rule-action-type").value;
+      const local = behaviour === "local_action";
+      const settingsOnly = behaviour === "conversation_settings";
+      const handoff = local ? q("#rule-local-continue-to-ai").checked : !settingsOnly;
+      if (local) assertSelectorYamlReady(state.actionSelector);
       assertSelectorYamlReady(state.conditionSelector);
-      const actions=readRequestRuleActions(state.actionSelector);
-      if(actionType==="local_action"&&!actions.length)throw new Error("Add at least one action before saving this rule.");
+      const actions = local ? readRequestRuleActions(state.actionSelector) : [];
+      if(local&&!actions.length)throw new Error("Add at least one action before saving this rule.");
       const previous=(panel._result?.rules||[]).find((item)=>item.id===panel._editingRuleId);
       const rules=panel._result?.rules||[];
-      if(q("#rule-ai-input-mode").value==="capture" && (q("#rule-ai-input-settings").hidden || q("#rule-ai-input-capture").getAttribute("aria-invalid")==="true")) throw new Error(q("#rule-ai-input-help").textContent || "Choose a capture available in every trigger.");
+      const inputMode = handoff ? q("#rule-ai-input-mode").value : "original";
+      const custom = q("#rule-ai-input-custom").value;
+      if(inputMode==="capture" && q("#rule-ai-input-capture").getAttribute("aria-invalid")==="true") throw new Error(q("#rule-ai-input-help").textContent);
+      if(inputMode==="custom" && !custom.trim()) throw new Error("Enter a custom request.");
       if(!q("#rule-matching-repair").hidden && !q("#rule-matching-repair-confirm").checked) {
         throw new Error("Confirm the repaired rule is ready to handle the request on its own.");
       }
@@ -426,17 +482,31 @@ export function bindRequestRuleEditor(panel) {
         throw new Error("Confirm that you reviewed how this rule uses Function responses.");
       }
       let routingAction;
-      if (actionType === "model_routing") {
+      if (!local) {
         const reset=q("#rule-reset").checked;
         const model=reset ? "" : q("#rule-model").value;
         const azureModel=reset ? "" : (q("#rule-azure-model")?.value.trim() || "");
         const effort=reset ? "" : q("#rule-reasoning").value;
+        if (settingsOnly && !reset && !model.trim() && !effort) {
+          throw new Error("Choose a model or reasoning effort, or reset to defaults.");
+        }
         if ([model, azureModel, effort].some(hasRoutingCapture)) {
           throw new Error("Replace routing captures with a fixed model and reasoning choice.");
         }
-        routingAction={model,...(azureModel?{azure_model:azureModel}:{}),reasoning_effort:effort,scope:q("#rule-scope").value,reset,continue_to_ai:q("#rule-continue-to-ai").checked,success_response:ruleResponseValue(q("#rule-routing-success").value,previous?.action?.success_response)};
+        routingAction={model,...(azureModel?{azure_model:azureModel}:{}),reasoning_effort:effort,scope:settingsOnly?"conversation":q("#rule-scope").value,reset,continue_to_ai:handoff,success_response:ruleResponseValue(q("#rule-routing-success").value,previous?.action?.success_response)};
       }
-      const rule={ai_input_mode:q("#rule-ai-input-mode").value,ai_input_capture:q("#rule-ai-input-mode").value==="capture"?q("#rule-ai-input-capture").value:null,name:q("#rule-name").value,enabled:previous?.enabled??true,phrases:phraseEditorValues(q("#rule-phrases").value,state.originalPhrases),match_type:q("#rule-match").value,action_type:actionType,action:actionType==="local_action"?{actions,success_response:ruleResponseValue(q("#rule-success").value,previous?.action?.success_response),failure_response:ruleResponseValue(q("#rule-failure").value,previous?.action?.failure_response),continue_to_ai:q("#rule-local-continue-to-ai").checked}:routingAction,matching_behavior:q("#rule-matching-behavior").value,matching:{word_forms:q("#rule-word-forms").checked,wording_alternatives:q("#rule-wording").checked},order:rules.find((item)=>item.id===panel._editingRuleId)?.order??rules.length,conditions:state.conditionSelector.value||[],group_id:q("#rule-group").value||null};
+      const rule={
+        ai_input_mode:inputMode,
+        ai_input_capture:inputMode==="capture"?q("#rule-ai-input-capture").value:null,
+        ...(inputMode==="custom" ? {ai_input_custom:ruleResponseValue(custom,previous?.ai_input_custom)} : {}),
+        name:q("#rule-name").value,enabled:previous?.enabled??true,
+        phrases:phraseEditorValues(q("#rule-phrases").value,state.originalPhrases),match_type:q("#rule-match").value,
+        action_type:local?"local_action":"model_routing",
+        action:local?{actions,success_response:ruleResponseValue(q("#rule-success").value,previous?.action?.success_response),failure_response:ruleResponseValue(q("#rule-failure").value,previous?.action?.failure_response),continue_to_ai:handoff}:routingAction,
+        matching_behavior:q("#rule-matching-behavior").value,
+        matching:{word_forms:q("#rule-word-forms").checked,wording_alternatives:q("#rule-wording").checked},
+        order:previous?.order??rules.length,conditions:state.conditionSelector.value||[],group_id:q("#rule-group").value||null,
+      };
       const action=panel._editingRuleId?"update":"create";
       const ruleId=panel._editingRuleId, revision=state.revision, baseline=panel._result;
       const submitted=dialogState(dialog);
@@ -514,10 +584,14 @@ export function openRequestRuleEditor(panel,id=null) {
   q("#rule-matching-repair-confirm").checked=false;
   q("#rule-ai-input-mode").value=rule?.ai_input_mode||"original";
   q("#rule-ai-input-capture").innerHTML=rule?.ai_input_capture?`<option value="${panel._e(rule.ai_input_capture)}">${panel._e(rule.ai_input_capture)}</option>`:"";
+  q("#rule-ai-input-custom").value=rule?.ai_input_custom||"";
   state.originalPhrases=[...(rule?.phrases||[])];
   q("#rule-phrases").value=phraseEditorText(state.originalPhrases);
   q("#rule-match").value=rule?.match_type||"equals";
-  q("#rule-action-type").value=rule?.action_type||"local_action";
+  const legacyContinuation = !["equals","sentence_pattern"].includes(rule?.match_type);
+  q("#rule-action-type").value = rule?.action_type === "model_routing"
+    ? (rule.action?.continue_to_ai ?? legacyContinuation) ? "model_routing" : "conversation_settings"
+    : "local_action";
   q("#rule-success").value=rule?.action?.success_response||"Done";
   q("#rule-failure").value=rule?.action?.failure_response||"Sorry, that did not work";
   q("#rule-local-continue-to-ai").checked=rule?.action_type==="local_action" ? Boolean(rule?.action?.continue_to_ai) : false;
@@ -528,18 +602,17 @@ export function openRequestRuleEditor(panel,id=null) {
   groupSelect.value=rule?.group_id||"";
   q("#rule-model").value=rule?.action?.model||"";
   q("#rule-azure-model").value=rule?.action?.azure_model||"";
-  q("#rule-azure-model-label").hidden=panel._result?.api_provider!=="azure" && !q("#rule-azure-model").value;
+  const azure = panel._result?.api_provider === "azure";
+  q("#rule-model-title").textContent = azure ? "Deployment name" : "Model";
+  q("#rule-model-help").textContent = azure ? "Enter the Azure deployment name." : "Enter an exact model name.";
+  q("#rule-azure-model-label").hidden=!azure && !q("#rule-azure-model").value;
   const savedEffort = rule?.action?.reasoning_effort || "";
   state.retainSavedRoutingEffort = Boolean(savedEffort);
   // Keep a saved effort representable while its model's catalogue is loading.
   const initialEfforts = [...q("#rule-reasoning").options].map(option => option.value).filter(Boolean);
   setReasoningOptions(root, [...new Set([...initialEfforts, ...(savedEffort ? [savedEffort] : [])])], savedEffort);
-  const scope=q("#rule-scope");
-  scope.disabled=false;
-  scope.value=rule?.action?.scope||"request";
+  q("#rule-scope").value=rule?.action?.scope||"request";
   q("#rule-reset").checked=rule?.action?.reset||false;
-  state.routingHandoffEdited=rule?.action_type==="model_routing" && typeof rule.action?.continue_to_ai==="boolean";
-  q("#rule-continue-to-ai").checked=state.routingHandoffEdited ? rule.action.continue_to_ai : defaultRoutingHandoff(q("#rule-match").value);
   q("#rule-routing-success").value=rule?.action?.success_response||"Updated";
   q("#rule-matching-behavior").value=rule?.matching_behavior||"defaults";
   q("#rule-word-forms").checked=rule?.matching?.word_forms??true;

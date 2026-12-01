@@ -16,7 +16,7 @@ export function requestRuleSummary(rule = {}, defaults = {}) {
   const phraseLabel = `${phrases.length} trigger phrase${phrases.length === 1 ? "" : "s"}`;
   let matching;
   if (rule.match_type === "sentence_pattern") {
-    matching = `${phraseLabel} · ExtendedOpenAI sentence pattern`;
+    matching = `${phraseLabel} · Sentence pattern`;
   } else {
     const source = rule.matching_behavior === "defaults" ? "Default matching" : "Custom matching";
     matching = `${phraseLabel} · ${match} · ${source}`;
@@ -33,6 +33,7 @@ export function requestRuleSummary(rule = {}, defaults = {}) {
     matching,
     hiddenPhrases: Math.max(0, phrases.length - 4),
   };
+  if (rule.action?.continue_to_ai && !rule.action.model && !rule.action.reasoning_effort) return {action:"Sends to AI using current settings",matching,hiddenPhrases:Math.max(0,phrases.length-4)};
   const model = rule.action?.model ? `Model: ${rule.action.model}` : "Keep current model";
   const reasoning = rule.action?.reasoning_effort ? `${titleCase(rule.action.reasoning_effort)} reasoning` : "Keep current reasoning";
   const scope = rule.action?.scope === "conversation" ? "rest of conversation" : "this request only";
@@ -117,11 +118,11 @@ function acknowledgeRuleGroupControls(panel, dialog, submitted) {
   if (newName.value === submitted.newName) newName.value = "";
 }
 
-export const matchingControls = (prefix, values, hidden = false) => `<div id="${prefix}-matching-controls" class="matching-settings" ${hidden ? "hidden" : ""}><label class="matching-setting"><span class="matching-copy"><span class="matching-title">Normalize word forms</span><small>Treats simple variations such as “light” and “lights” as the same.</small></span><span class="switch-control"><input id="${prefix}-word-forms" type="checkbox" ${values.word_forms ? "checked" : ""} role="switch"><span class="switch-track" aria-hidden="true"></span></span></label><label class="matching-setting"><span class="matching-copy"><span class="matching-title">Wording alternatives</span><small>Uses your saved alternative phrases, such as “switch on” matching “turn on”.</small></span><span class="switch-control"><input id="${prefix}-wording" type="checkbox" ${values.wording_alternatives ? "checked" : ""} role="switch"><span class="switch-track" aria-hidden="true"></span></span></label></div>`;
+export const matchingControls = (prefix, values, hidden = false) => `<div id="${prefix}-matching-controls" class="matching-settings" ${hidden ? "hidden" : ""}><label class="matching-setting"><span class="matching-copy"><span class="matching-title">Match singular and plural words</span><small>Matches “light” and “lights”.</small></span><span class="switch-control"><input id="${prefix}-word-forms" type="checkbox" ${values.word_forms ? "checked" : ""} role="switch"><span class="switch-track" aria-hidden="true"></span></span></label><label class="matching-setting"><span class="matching-copy"><span class="matching-title">Recognise equivalent phrases</span><small>Matches “switch on” and “turn on” when saved as equivalents.</small></span><span class="switch-control"><input id="${prefix}-wording" type="checkbox" ${values.wording_alternatives ? "checked" : ""} role="switch"><span class="switch-track" aria-hidden="true"></span></span></label></div>`;
 
-const wordingEditor = (panel, groups) => `<details class="wording-editor eoc-details-base"><summary>Edit wording alternatives</summary><p class="help">Add different ways of saying the same thing. Separate alternatives with commas; put phrases containing commas inside double quotes.</p><div id="wording-groups">${groups.map((group) => `<div class="wording-group"><label>Main phrase<textarea class="wording-canonical" rows="2" maxlength="100">
+const wordingEditor = (panel, groups) => `<details class="wording-editor eoc-details-base"><summary>Edit equivalent phrases</summary><p class="help">Add different ways of saying the same thing. Separate alternatives with commas; put phrases containing commas inside double quotes.</p><div id="wording-groups">${groups.map((group) => `<div class="wording-group"><label>Main phrase<textarea class="wording-canonical" rows="2" maxlength="100">
 ${panel._e(group.canonical)}</textarea></label><label>Other ways to say it<textarea class="wording-alternatives" rows="2" placeholder="Comma-separated alternatives">
-${panel._e(group.alternatives_raw ?? formatWordingAlternatives(group.alternatives))}</textarea>${group.validation_error ? `<small class="wording-error" role="alert">${panel._e(group.validation_error)}</small>` : ""}</label><button type="button" class="icon wording-remove" aria-label="Remove wording alternative">×</button></div>`).join("")}</div><div class="section-actions"><button type="button" class="secondary" id="wording-add">Add wording alternative</button></div></details>`;
+${panel._e(group.alternatives_raw ?? formatWordingAlternatives(group.alternatives))}</textarea>${group.validation_error ? `<small class="wording-error" role="alert">${panel._e(group.validation_error)}</small>` : ""}</label><button type="button" class="icon wording-remove" aria-label="Remove equivalent phrase">×</button></div>`).join("")}</div><div class="section-actions"><button type="button" class="secondary" id="wording-add">Add equivalent phrase</button></div></details>`;
 const groupManagerRows = (panel, groups, rules = []) => groups.map((group) => {
   const count = rules.filter((rule) => rule.group_id === group.id).length;
   return `<div class="rule-group-row" data-group-id="${panel._e(group.id)}"><label><span class="sr-only">Group name</span><input class="rule-group-name" value="${panel._e(group.name)}" aria-label="Group name"></label><span class="rule-group-count">${count} rule${count === 1 ? "" : "s"}</span><button type="button" class="secondary rule-group-rename" data-id="${panel._e(group.id)}">Rename</button><button type="button" class="danger secondary-danger rule-group-delete" data-id="${panel._e(group.id)}">Delete</button></div>`;
@@ -170,8 +171,8 @@ function renderRulesPage(panel, {query = panel._query || "", inPlaceSearch = fal
       <p class="help rule-filter-help" ${groupFilter === "all" && !search ? "hidden" : ""}>Set Group to All and clear Search rules to change priority.</p>
       <section class="rule-list">${globalRuleMarkup(panel,filtered)} ${rules.length || scoped ? "" : EMPTY_RULES_MARKUP}<section class="content-card empty-state" data-eoc-rule-search-empty ${inPlaceSearch || filtered.length || !rules.length && !scoped ? "hidden" : ""}>${requestRuleEmptyContent(query, groupFilter)}</section></section>
     </section>
-    <section class="content-card rule-settings" aria-labelledby="rule-matching-title"><div class="section-heading"><div><h2 id="rule-matching-title">Matching defaults</h2><p>Used by rules that have not chosen custom matching.</p></div></div><details class="eoc-details-base"><summary>Show default settings</summary><p class="help">Matching uses normalized text and explicitly authored alternatives.</p>${matchingControls("rules-default",defaults)}</details></section>
-    <section class="content-card rule-wording" aria-labelledby="rule-wording-title"><div class="section-heading"><div><h2 id="rule-wording-title">Wording alternatives</h2><p>Manage different ways of saying the same thing.</p></div></div>${wordingEditor(panel,(panel._rulesSettingsDraft || result).wording_groups || [])}</section>
+    <section class="content-card rule-settings" aria-labelledby="rule-matching-title"><div class="section-heading"><div><h2 id="rule-matching-title">Matching defaults</h2><p>Used by rules that have not chosen custom matching.</p></div></div><details class="eoc-details-base"><summary>Show default settings</summary><p class="help">Defaults apply to text matching.</p>${matchingControls("rules-default",defaults)}</details></section>
+    <section class="content-card rule-wording" aria-labelledby="rule-wording-title"><div class="section-heading"><div><h2 id="rule-wording-title">Equivalent phrases</h2><p>Manage phrases that mean the same thing.</p></div></div>${wordingEditor(panel,(panel._rulesSettingsDraft || result).wording_groups || [])}</section>
     <section class="content-card rule-test-tools" aria-labelledby="rule-test-title"><div class="section-heading"><div><h2 id="rule-test-title">Test rules</h2><p>Preview a match safely before choosing to run a live request.</p></div></div>${SAFE_TESTER}${LIVE_TESTER}</section>
     ${groupManager(panel,result)}`;
 }
@@ -280,7 +281,7 @@ function bindWordingEditor(panel){
   const bindRemove=()=>root.querySelectorAll(".wording-remove").forEach(button=>bindOwnedEvent(button,"click","wording-remove",()=>button.closest(".wording-group")?.remove()));
   bindRemove();
   const add=root.querySelector("#wording-add");
-  bindOwnedEvent(add,"click","wording-add",()=>{const wrapper=document.createElement("div");wrapper.className="wording-group";wrapper.innerHTML='<label>Main phrase<textarea class="wording-canonical" rows="2" maxlength="100"></textarea></label><label>Other ways to say it<textarea class="wording-alternatives" rows="2" placeholder="Comma-separated alternatives"></textarea></label><button type="button" class="icon wording-remove" aria-label="Remove wording alternative">×</button>';root.querySelector("#wording-groups")?.append(wrapper);bindRemove();});
+  bindOwnedEvent(add,"click","wording-add",()=>{const wrapper=document.createElement("div");wrapper.className="wording-group";wrapper.innerHTML='<label>Main phrase<textarea class="wording-canonical" rows="2" maxlength="100"></textarea></label><label>Other ways to say it<textarea class="wording-alternatives" rows="2" placeholder="Comma-separated alternatives"></textarea></label><button type="button" class="icon wording-remove" aria-label="Remove equivalent phrase">×</button>';root.querySelector("#wording-groups")?.append(wrapper);bindRemove();});
 }
 
 export function bindRequestRulesCore(panel,{openEditor,activateSafeTester,activateLiveTester}={}) {

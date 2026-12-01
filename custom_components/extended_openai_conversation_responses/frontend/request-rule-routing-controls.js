@@ -1,33 +1,18 @@
-const unforcedScopes = new WeakMap();
 export const hasRoutingCapture = value => /\{(?:[A-Za-z_][A-Za-z0-9_]{0,63}\}|[{%#])/.test(value);
 
 export function syncRequestRuleRoutingControls(root, efforts = null, selectedEffort = null, retainUnavailable = false) {
-  const actionType = root?.querySelector?.("#rule-action-type");
-  const scope = root?.querySelector?.("#rule-scope");
-  const continueToAi = root?.querySelector?.("#rule-continue-to-ai");
-  const reasoning = root?.querySelector?.("#rule-reasoning");
-  const help = root?.querySelector?.("#rule-routing-scope-help");
-  if (!actionType || !scope) return;
-  const consumed = actionType.value === "model_routing"
-    && !(continueToAi?.checked ?? false);
-  const requestOption = scope.querySelector('option[value="request"]');
-  if (requestOption) requestOption.disabled = consumed;
-  if (consumed) {
-    if (!scope.disabled) unforcedScopes.set(scope, scope.value);
-    scope.value = "conversation";
-  } else if (scope.disabled) {
-    scope.value = unforcedScopes.get(scope);
-  }
-  scope.disabled = consumed;
+  const q = selector => root?.querySelector?.(selector);
+  const reasoning = q("#rule-reasoning");
+  const reset = Boolean(q("#rule-reset")?.checked);
+  const fields = [q("#rule-model"), q("#rule-azure-model"), reasoning];
+  for (const field of fields) if (field) field.disabled = reset;
   if (reasoning && Array.isArray(efforts)) {
     const desired = selectedEffort ?? reasoning.value;
     setReasoningOptions(root, efforts, desired, retainUnavailable);
   }
-  if (help) help.textContent = consumed
-    ? "This command is acknowledged locally. It must change or reset the rest of the conversation."
-    : continueToAi?.checked
-      ? `This sends the ${root.querySelector("#rule-ai-input-mode")?.value === "capture" ? "captured value" : "original request"} to the AI after applying the route.`
-      : "";
+  const scope = q("#rule-routing-scope-label");
+  if (scope) scope.hidden = q("#rule-action-type")?.value !== "model_routing"
+    || !(reset || fields.some(field => field?.value.trim()));
 }
 
 export function setReasoningOptions(root, efforts, selected = "", retainUnavailable = false) {

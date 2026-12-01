@@ -102,7 +102,7 @@ from .template_diagnostics import private_template_diagnostics
 
 _LOGGER = logging.getLogger(__name__)
 
-STORAGE_VERSION = 6
+STORAGE_VERSION = 7
 FUNCTION_RESPONSE_VERSION = 2
 FUNCTION_RESPONSE_VERSION_FIELD = "function_response_version"
 _RETIRED_FUNCTION_RESULT_FIELDS = frozenset({"result_alias", "step_id"})
@@ -114,6 +114,8 @@ MAX_RULES = 500
 MAX_PHRASES = 25
 MAX_ACTIONS = 20
 MAX_RULE_NAME_LENGTH = 120
+MAX_CUSTOM_AI_INPUT_CHARS = 2048
+MAX_EXPANDED_AI_INPUT_CHARS = 4096
 _MAX_INACTIVE_ROUTING_SESSIONS = 512
 MATCH_TYPES = ("equals", "starts_with", "ends_with", "contains", "sentence_pattern")
 ACTION_TYPES = ("local_action", "model_routing")
@@ -326,7 +328,7 @@ class RequestRuleStore(PropagatingWriteStore):
                 "wording_groups": _copy_wording_groups(DEFAULT_WORDING_GROUPS),
                 **old_data,
             }
-        if old_major_version in {2, 3, 4, 5}:
+        if old_major_version in {2, 3, 4, 5, 6}:
             return old_data
         raise NotImplementedError
 
@@ -996,6 +998,7 @@ class RequestRules:
                     "conditions",
                     "ai_input_mode",
                     "ai_input_capture",
+                    "ai_input_custom",
                 )
             )
         )
@@ -2099,6 +2102,7 @@ def validate_rule(
         "continue_matching",
         "ai_input_mode",
         "ai_input_capture",
+        "ai_input_custom",
         FUNCTION_RESPONSE_VERSION_FIELD,
     }
     unknown = set(value) - allowed
@@ -2182,33 +2186,51 @@ def validate_rule(
     if not isinstance(ai_input_mode, str) or ai_input_mode not in {
         "original",
         "capture",
+        "custom",
     }:
-        raise ValueError("AI input must be Original request or Captured value")
+        raise ValueError(
+            "AI input must be Original request, Captured value or Custom input"
+        )
     ai_input_capture = value.get("ai_input_capture")
+    ai_input_custom = value.get("ai_input_custom")
+    input_references: set[str] = set()
     if ai_input_mode == "capture":
         if match_type != "sentence_pattern" or not isinstance(ai_input_capture, str):
             raise ValueError("Captured AI input requires a Sentence Pattern capture")
-        if sentence_valid and ai_input_capture not in slot_names:
-            raise ValueError("Captured AI input must exist in every trigger")
+        input_references = {ai_input_capture}
+    elif ai_input_capture is not None:
+        raise ValueError(
+            f"{'Original' if ai_input_mode == 'original' else 'Custom'} AI input cannot select a capture"
+        )
+    if ai_input_mode == "custom":
+        ai_input_custom = _validate_ai_input_text(
+            ai_input_custom, MAX_CUSTOM_AI_INPUT_CHARS, "Custom AI input"
+        )
+        input_references = set(SLOT_REFERENCE.findall(ai_input_custom))
+    elif ai_input_custom is not None:
+        raise ValueError("Only Custom input can include a custom request")
+    input_label = (
+        "Captured AI input" if ai_input_mode == "capture" else "Custom AI input"
+    )
+    if input_references and sentence_valid:
+        if input_references - set(slot_names):
+            raise ValueError(f"{input_label} must exist in every trigger")
         required_phrases = (
             compiled_phrases
             if validate_sentence_pattern
             else [_compile_sentence_pattern(phrase) for phrase in phrases]
-            if sentence_valid
-            else []
         )
         if any(
-            ai_input_capture
-            not in cast(
-                CompiledSentencePattern, item.sentence_pattern
-            ).required_capture_names
+            input_references.difference(
+                cast(
+                    CompiledSentencePattern, item.sentence_pattern
+                ).required_capture_names
+            )
             for item in required_phrases
         ):
-            raise ValueError("Captured AI input must be present on every match")
-        if not action["continue_to_ai"]:
-            raise ValueError("Captured AI input requires Continue to AI")
-    elif ai_input_capture is not None:
-        raise ValueError("Original AI input cannot select a capture")
+            raise ValueError(f"{input_label} must be present on every match")
+    if ai_input_mode != "original" and not action["continue_to_ai"]:
+        raise ValueError(f"{input_label} requires Continue to AI")
     conditions = value.get("conditions", [])
     if not isinstance(conditions, list) or len(conditions) > MAX_ACTIONS:
         raise ValueError("Only when conditions must be a list of at most 20 conditions")
@@ -2281,6 +2303,7 @@ def validate_rule(
         **({"continue_matching": True} if needs_matching_repair else {}),
         "ai_input_mode": ai_input_mode,
         "ai_input_capture": ai_input_capture,
+        **({"ai_input_custom": ai_input_custom} if ai_input_mode == "custom" else {}),
         **(
             {FUNCTION_RESPONSE_VERSION_FIELD: response_version}
             if response_version is not None
@@ -2419,7 +2442,12 @@ def _validate_action(
         model = ""
         underlying_model = ""
         effort = ""
-    if not reset and not model and not effort:
+    if (
+        not reset
+        and not model
+        and not effort
+        and (value.get("continue_to_ai") is not True or underlying_model)
+    ):
         raise ValueError("model routing must set a model or reasoning effort")
     if effort and not dynamic and effort not in all_reasoning_efforts():
         raise ValueError("unsupported reasoning effort")
@@ -3410,6 +3438,14 @@ def validate_routed_request_options(
     )
 
 
+def request_rule_changes_routing(rule: Mapping[str, Any]) -> bool:
+    """Whether the rule applies or resets an AI setting."""
+    action = rule.get("action", {})
+    return rule.get("action_type") == "model_routing" and any(
+        action.get(key) for key in ("reset", *ROUTING_CHOICE_FIELDS)
+    )
+
+
 def validate_rule_model_request(
     rule: Mapping[str, Any],
     options: Mapping[str, Any],
@@ -3419,7 +3455,7 @@ def validate_rule_model_request(
     reserve_ha_tools: bool = False,
 ) -> None:
     """Reject statically invalid routes at every Request Rule write boundary."""
-    if rule.get("action_type") != "model_routing" or request_rule_repair(rule):
+    if not request_rule_changes_routing(rule) or request_rule_repair(rule):
         return
     action = rule["action"]
     if action.get("reset"):
@@ -3493,10 +3529,40 @@ def _validate_effective_reasoning(
         )
 
 
+def _validate_ai_input_text(value: Any, maximum: int, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field} is required")
+    if len(value) > maximum:
+        raise ValueError(f"{field} is too long (maximum {maximum} characters)")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as err:
+        raise ValueError(f"{field} contains invalid Unicode") from err
+    return value
+
+
 def rule_provider_input(match: RuleMatch, original_text: str) -> str | None:
-    """Resolve only an explicitly selected, validated capture at handoff."""
+    """Resolve selected captures once, before local actions or routing changes."""
     rule = match.rule
-    if rule.get("ai_input_mode", "original") != "capture":
+    mode = rule.get("ai_input_mode", "original")
+    if mode == "custom":
+        try:
+            authored = _validate_ai_input_text(
+                rule.get("ai_input_custom"),
+                MAX_CUSTOM_AI_INPUT_CHARS,
+                "Custom AI input",
+            )
+            expanded = resolve_slot_values(authored, match.slots)
+            return _validate_ai_input_text(
+                expanded, MAX_EXPANDED_AI_INPUT_CHARS, "Expanded custom AI input"
+            )
+        except KeyError as err:
+            raise HomeAssistantError(
+                "A capture used in the custom AI input is unavailable"
+            ) from err
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+    if mode != "capture":
         return None
     capture = rule.get("ai_input_capture")
     if not isinstance(capture, str):
@@ -3643,6 +3709,11 @@ async def _async_evaluate_matched_rule(
             successful=False,
             terminal=True,
         )
+    provider_input = (
+        rule_provider_input(match, original_text)
+        if action.get("continue_to_ai")
+        else None
+    )
     if rule["action_type"] == "local_action":
         policy = guest_policy or GuestCapabilityPolicy.unrestricted()
         executable_actions = action["actions"]
@@ -3837,9 +3908,7 @@ async def _async_evaluate_matched_rule(
                 successful=False,
             )
         if action["continue_to_ai"] and not stopped:
-            return RuleEvaluation(
-                match, False, provider_input=rule_provider_input(match, original_text)
-            )
+            return RuleEvaluation(match, False, provider_input=provider_input)
         try:
             response = resolve_slot_values(action["success_response"], match.slots)
         except (ValueError, KeyError, TypeError) as err:
@@ -3894,12 +3963,11 @@ async def _async_evaluate_matched_rule(
             not action["continue_to_ai"],
             resolve_slot_values(action["success_response"], match.slots),
             request_override,
-            provider_input=(
-                rule_provider_input(match, original_text)
-                if action["continue_to_ai"]
-                else None
-            ),
+            provider_input=provider_input,
         )
+
+    if not request_rule_changes_routing(rule):
+        return RuleEvaluation(match, False, provider_input=provider_input)
 
     model = action.get("model")
     effort = action.get("reasoning_effort")
@@ -3969,9 +4037,7 @@ async def _async_evaluate_matched_rule(
             else None
         ),
         request_override,
-        provider_input=(
-            rule_provider_input(match, original_text) if not consume else None
-        ),
+        provider_input=provider_input,
     )
 
 

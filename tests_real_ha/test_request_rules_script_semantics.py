@@ -97,6 +97,56 @@ async def test_exhausted_matching_stops_before_lower_rule_and_provider(hass, mon
     assert not effects and len(sent) == 1
 
 
+async def test_custom_ai_only_uses_retained_model_and_preserves_original_archive(hass, hass_admin_user, monkeypatch):
+    from custom_components.extended_openai_conversation_responses.request_context import _ACTIVE_INVOCATION
+
+    agent = await _agent(hass, archive_enabled=True)
+    retained = await agent._request_rules.async_create(_rule(
+        "model_routing", {"model": "gpt-4o", "scope": "conversation", "continue_to_ai": False},
+        phrase="switch model",
+    ))
+    await agent._request_rules.async_create({
+        **_rule("model_routing", {"continue_to_ai": True}, phrase="morning briefing"),
+        "order": 1, "ai_input_mode": "custom", "ai_input_custom": "Summarise the household.",
+    })
+    await agent._request_rules.async_create({
+        **_local([{"stop": "unreachable"}], phrase="Summarise the household.", success="Wrong rule"),
+        "order": 2,
+    })
+    sent = _provider(monkeypatch, agent, ["Briefing answer", "Follow-up answer"])
+    create = agent._client.chat.completions.create
+    sources = []
+
+    async def observe_create(**kwargs):
+        state = _ACTIVE_INVOCATION.get()
+        sources.append((state.routing_rule, state.retained_routing_rules))
+        return await create(**kwargs)
+
+    monkeypatch.setattr(agent._client.chat.completions, "create", observe_create)
+    retrieve = AsyncMock(wraps=agent._async_retrieve_memories)
+    monkeypatch.setattr(agent, "_async_retrieve_memories", retrieve)
+
+    async def say(text, conversation_id=None):
+        return await conversation.async_converse(
+            hass=hass, text=text, conversation_id=conversation_id,
+            context=Context(user_id=hass_admin_user.id), language="en",
+            agent_id=agent.entry.entry_id,
+        )
+
+    first = await say("switch model")
+    assert _speech(first) == "Updated"
+    result = await say("morning briefing", first.conversation_id)
+    assert _speech(result) == "Briefing answer"
+    assert sent[0]["model"] == "gpt-4o"
+    assert sent[0]["messages"][-1]["content"] == "Summarise the household."
+    assert retrieve.await_args.args[1] == "Summarise the household."
+    assert sources == [(None, (retained["id"],))]
+    assert _speech(await say("what next", result.conversation_id)) == "Follow-up answer"
+    assert any(item.get("content") == "Summarise the household." for item in sent[1]["messages"])
+    saved = await agent._archive.async_backup_data()
+    assert [turn["user_text"] for turn in saved["turns"]] == ["switch model", "morning briefing", "what next"]
+
+
 async def test_rule_script_cannot_wait_for_its_own_embedding_rebuild(hass, monkeypatch):
     from contextlib import asynccontextmanager
     from custom_components.extended_openai_conversation_responses.agent_maintenance import (

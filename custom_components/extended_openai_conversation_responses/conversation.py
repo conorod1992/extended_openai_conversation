@@ -279,6 +279,7 @@ from .request_rules import (
     async_evaluate_rule,
     async_get_request_rules,
     get_request_rule_runtime,
+    request_rule_changes_routing,
     request_rule_session_id,
 )
 from .request_static_cache import formatted_tool_cache, tools_for_available_skills
@@ -1475,10 +1476,8 @@ class ExtendedOpenAIAgentEntity(
                             if self._request_rule_runtime is not None
                             else dict(self.subentry.data)
                         )
-                        if (
-                            evaluation is not None
-                            and evaluation.match.rule.get("action_type")
-                            == "model_routing"
+                        if evaluation is not None and request_rule_changes_routing(
+                            evaluation.match.rule
                         ):
                             routing_rule = evaluation.match.rule["id"]
                         if isinstance(self._request_rule_runtime, RequestRuleRuntime):
@@ -1492,6 +1491,9 @@ class ExtendedOpenAIAgentEntity(
                             retained_rules = ()
                         if routing_rule or retained_rules:
                             set_invocation_routing_rule(routing_rule, retained_rules)
+                        original_user_input = (
+                            user_input if model_input is not user_input else None
+                        )
                         if self._usage is None:
                             result = await self._async_dispatch_message(
                                 model_input,
@@ -1499,6 +1501,7 @@ class ExtendedOpenAIAgentEntity(
                                 request_options,
                                 try_locally=evaluation is None,
                                 guest_active=request_policy.guest_active,
+                                original_user_input=original_user_input,
                             )
                             if (
                                 result.response.error_code is None
@@ -1522,6 +1525,7 @@ class ExtendedOpenAIAgentEntity(
                             request_options,
                             try_locally=evaluation is None,
                             guest_active=request_policy.guest_active,
+                            original_user_input=original_user_input,
                         )
                         await self._async_archive_turn(
                             archive_session,
@@ -1600,6 +1604,7 @@ class ExtendedOpenAIAgentEntity(
         *,
         try_locally: bool,
         guest_active: bool,
+        original_user_input: ConversationInput | None = None,
     ) -> ConversationResult:
         """Dispatch within the caller's run; a local failure never retries via AI."""
         record_debug_phase("local_routing")
@@ -1623,7 +1628,16 @@ class ExtendedOpenAIAgentEntity(
                             self._effective_guest_policy().guest_active
                         ),
                     )
-                if local_intent is None:
+                if use_eoai_delay and original_user_input is not None:
+                    await async_try_handle_local_intent(
+                        self.hass,
+                        original_user_input,
+                        chat_log,
+                        {**request_options, CONF_LOCAL_INTENTS_ENABLED: False},
+                        guest_active=guest_active,
+                        on_delayed_action=require_delay,
+                    )
+                if local_intent is None and (not recognized_delayed or try_locally):
                     local_intent = await async_try_handle_local_intent(
                         self.hass,
                         user_input,

@@ -82,7 +82,7 @@ test("HA native components and actual Assist path remain compatible", async ({co
   await panel.locator("#rule-match").selectOption("equals");
   await panel.locator("#rule-action-type").selectOption("model_routing");
   await panel.locator("#rule-model").fill("gpt-5-mini");
-  await panel.locator("#rule-continue-to-ai").check();
+  await panel.locator("#rule-action-type").selectOption("model_routing");
   await panel.locator("#rule-add-conditions").click();
   const selector = panel.locator("#rule-condition-host > ha-selector");
   await expect(selector).toBeVisible();

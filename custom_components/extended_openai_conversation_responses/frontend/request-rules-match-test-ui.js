@@ -14,6 +14,7 @@ function localActionSummary(response) {
 
 function routingSummary(response) {
   const action = response?.would_do || {};
+  if (action.routing_changes === false) return "Would send the selected AI input using current settings.";
   const consumed = Boolean(action.consumed);
   const conversation = action.scope === "conversation";
   if (action.reset) {
@@ -38,14 +39,14 @@ export function formatRequestRuleMatchResult(panel, response) {
   }
   const rule = response.rule || {};
   const captured = Object.entries(response.captured_values || {});
-  const actionType = rule.action_type === "local_action" ? "Local command" : "AI routing";
-  const wouldDo = response.would_do?.needs_repair
-    ? "The matched rule needs repair. The request would stop here."
+  const actionType = rule.action_type === "local_action" ? "Local command" : "AI rule";
+  const execution = response.execution;
+  const wouldDo = execution?.status === "blocked" || response.would_do?.needs_repair
+    ? "The request would stop here."
     : rule.action_type === "local_action" ? localActionSummary(response) : routingSummary(response);
   const aiInput = response.matched_rules?.[0]?.ai_input;
-  const inputDetail = aiInput ? `<div><dt>${aiInput.conditional ? "Possible AI input" : "AI input"}</dt><dd>${aiInput.mode === "capture" ? panel._e(aiInput.capture) : "Original request"} → ${panel._e(aiInput.provider_input)}</dd></div>` : "";
-  const execution = response.execution;
-  const readiness = execution ? `<div><dt>Execution readiness</dt><dd>${execution.status === "blocked" ? "Requires repair." : "Checked at runtime."} ${panel._e(execution.diagnostics.join(" "))}</dd></div>` : "";
+  const inputDetail = aiInput ? `<div><dt>${aiInput.conditional ? "Possible AI input" : "AI input"}</dt><dd>${aiInput.mode === "capture" ? panel._e(aiInput.capture) : aiInput.mode === "custom" ? "Custom request" : "Original request"} → ${panel._e(aiInput.provider_input)}</dd></div>` : "";
+  const readiness = execution ? `<div><dt>Execution readiness</dt><dd>${execution.status === "blocked" ? "Blocked." : "Checked at runtime."} ${panel._e(execution.diagnostics.join(" "))}</dd></div>` : "";
   return `<div class="notice on rule-match-preview"><strong>Matched: ${panel._e(rule.name || "Unnamed rule")}</strong><p>${actionType} · ${panel._e(matchLabel(rule.match_type))}</p><dl class="match-preview-details"><div><dt>Matched phrase</dt><dd>${panel._e(response.matched_phrase || "—")}</dd></div>${captured.length ? `<div><dt>Captured values</dt><dd>${captured.map(([name,value]) => `${panel._e(name)} → ${panel._e(value)}`).join("<br>")}</dd></div>` : ""}${skipped ? `<div><dt>Skipped</dt><dd>${panel._e(skipped)}: Only when conditions were false</dd></div>` : ""}${readiness}${inputDetail}<div><dt>Would happen</dt><dd>${panel._e(wouldDo)}</dd></div></dl></div>`;
 }
 

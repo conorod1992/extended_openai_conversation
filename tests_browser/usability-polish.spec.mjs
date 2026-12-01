@@ -123,19 +123,20 @@ for (const bundled of [false, true]) {
     await expect(normalize).toBeFocused();
     await panel.locator("#rule-add").click();
     await panel.locator("#rule-advanced > summary").click();
-    await expect(panel.locator("#rule-pattern-matching-help")).toBeHidden();
+    await expect(panel.locator("#rule-advanced")).toBeVisible();
+    await expect(panel.locator("#rule-local-continue-to-ai")).toHaveAttribute("role", "switch");
     await panel.locator("#rule-match").selectOption("sentence_pattern");
-    await expect(panel.locator("#rule-pattern-matching-help")).toBeVisible();
+    await expect(panel.locator("#rule-advanced")).toBeHidden();
     await expect(panel.locator("#rule-matching-controls")).toBeHidden();
-    await panel.locator("#rule-action-type").selectOption("model_routing");
-    await expect(panel.locator("#rule-routing-scope-help")).toContainText("acknowledged locally");
+    await panel.locator("#rule-action-type").selectOption("conversation_settings");
+    await expect(panel.locator("#rule-routing-scope-help")).toContainText("acknowledges the change locally");
     await panel.locator("#rule-match").selectOption("contains");
-    await expect(panel.locator("#rule-pattern-matching-help")).toBeHidden();
-    await expect(panel.locator("#rule-routing-scope-help")).toContainText("sends the original request");
-    for (const id of ["rule-continue-to-ai","rule-reset"]) {
-      await expect(panel.locator(`#${id}`)).toHaveAttribute("role", "switch");
-      await expect(panel.locator(`#${id}`)).toHaveAccessibleName(/\S+/);
-    }
+    await expect(panel.locator("#rule-advanced")).toBeVisible();
+    await panel.locator("#rule-action-type").selectOption("model_routing");
+    await expect(panel.locator("#rule-routing-scope-help")).toBeHidden();
+    await expect(panel.locator("#rule-ai-input-mode")).toHaveAccessibleName("What should be sent to AI?");
+    await expect(panel.locator("#rule-reset")).toHaveAttribute("role", "switch");
+    await expect(panel.locator("#rule-reset")).toHaveAccessibleName("Reset AI settings to defaults");
   });
 
   test(`Memory selection is navigation and collapsed metadata round-trips untouched (${bundled})`, async ({page}) => {
