@@ -745,7 +745,7 @@ def _timestamp_run(run_id: str, started_at: object) -> dict:
         UsageRun(
             run_id=run_id,
             started_at=started_at,  # type: ignore[arg-type]
-            completed_at=None,
+            completed_at=started_at,  # type: ignore[arg-type]
             duration_ms=10,
             agent_subentry_id="agent",
             home_assistant_conversation_id=None,

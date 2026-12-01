@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from homeassistant.core import CoreState
-
 from custom_components.extended_openai_conversation_responses import usage
+from custom_components.extended_openai_conversation_responses.management_history_queries import (
+    usage_daily_page,
+)
+from homeassistant.core import CoreState
+from homeassistant.exceptions import HomeAssistantError
 from tests.test_usage_accounting_recovery import FakeStorage
 
 
@@ -20,6 +24,118 @@ from tests.test_usage_accounting_recovery import FakeStorage
 def test_invalid_aggregate_usage_envelopes_need_repair(stored):
     assert usage._stored_totals_need_repair(stored)
     assert not usage._stored_totals_need_repair({"totals": {"input_tokens": 1}})
+
+
+@pytest.mark.parametrize(
+    ("store_index", "data"),
+    [
+        (0, {}),
+        (0, {"old_unknown_field": 10}),
+        (0, {"totals": {"total_tokens": 6}, "damaged": [1]}),
+        (1, {}),
+        (1, {"totals": {"total_tokens": 6}}),
+        (1, {"days": {}, "old_unknown_field": [1]}),
+        (1, {"days": {"2026-W01-1": {"total_tokens": 9}}}),
+        (1, {"days": {"2026-01-01": {}}}),
+        (2, {}),
+        (2, {"requests": [], "misspelled_runs": ["valuable data"]}),
+    ],
+)
+async def test_unrecognized_usage_payloads_are_never_overwritten(store_index, data):
+    stores = [FakeStorage() for _ in range(3)]
+    stores[store_index].data = data
+    manager = usage.UsageManager(*stores)
+    await manager.async_initialize()
+    assert manager.persistence_status()["storage_repair_required"]
+    await manager.async_record_request(successful=True, usage=usage.RequestUsage())
+    await manager.async_shutdown()
+    assert not stores[store_index].save_calls
+    assert stores[store_index].data == data
+
+
+async def test_legacy_partial_rows_keep_canonical_dates_and_management_sentinels():
+    day = "0001-01-02"
+    manager = usage.UsageManager(
+        FakeStorage({"total_tokens": 7}),
+        FakeStorage({"days": {day: {"total_tokens": 7}}}),
+        FakeStorage({"requests": []}),
+    )
+    await manager.async_initialize()
+    assert manager.daily_available
+    assert manager.month_summary("0001-01")["total_tokens"] == 7
+    page = usage_daily_page(manager, start_date="0000-01-01", end_date="9999-12-31")
+    assert [row["date"] for row in page["days"]] == [day]
+    with pytest.raises(HomeAssistantError, match="start date"):
+        usage_daily_page(manager, start_date="2026-W01-1", end_date="9999-12-31")
+    with pytest.raises(HomeAssistantError, match="end date"):
+        usage_daily_page(manager, start_date="0000-01-01", end_date="2026-W01-1")
+
+
+def test_usage_invariants_allow_saturation_legacy_gaps_and_independent_tokens():
+    maximum = usage._MAX_USAGE_COUNT
+    date = "2026-09-01"
+    totals = asdict(
+        usage.UsageTotals(
+            api_request_count=maximum,
+            successful_request_count=maximum,
+            failed_request_count=3,
+            cached_input_tokens=41,
+            reasoning_tokens=17,
+        )
+    )
+    day = usage._empty_day(date)
+    day.update(api_request_count=8, successful_request_count=2, failed_request_count=3)
+    backup = {"totals": totals, "daily": {date: day}, "requests": [], "runs": []}
+    loaded, daily, _, _ = usage.UsageManager.validate_backup_data(backup, "target")
+    assert loaded.total_tokens == 0 and loaded.cached_input_tokens == 41
+    assert daily[date]["api_request_count"] == 8
+    totals["api_request_count"] = maximum - 1
+    assert usage._stored_totals_need_repair(totals)
+    with pytest.raises(ValueError, match="outcomes exceed api_request_count"):
+        usage.UsageManager.validate_backup_data(backup, "target")
+    day.update(run_count=2, successful_run_count=2, failed_run_count=1)
+    with pytest.raises(ValueError, match="outcomes exceed run_count"):
+        usage._validate_usage_day(date, day)
+    day.update(failed_run_count=0, web_search_run_count=3)
+    with pytest.raises(ValueError, match="web search runs exceed"):
+        usage._validate_usage_day(date, day)
+
+
+async def test_incomplete_or_contradictory_runs_never_publish_as_last_response():
+    base = asdict(
+        usage.UsageRun(
+            run_id="last",
+            started_at="2026-09-01T10:00:00+00:00",
+            completed_at="2026-09-01T10:00:01+00:00",
+            duration_ms=1000,
+            agent_subentry_id="agent",
+            home_assistant_conversation_id=None,
+            source_device_id=None,
+        )
+    )
+    for candidate, error in [
+        ({**base, "completed_at": None}, "completed timestamp"),
+        ({**base, "failed_request_count": 1}, "outcomes exceed request_count"),
+    ]:
+        detail = FakeStorage({"runs": [candidate]})
+        manager = usage.UsageManager(
+            FakeStorage(), detail_storage=detail, run_retention_days=None
+        )
+        await manager.async_initialize()
+        assert manager.latest_run is None
+        assert not manager.runs
+        with pytest.raises(ValueError, match=error):
+            usage.UsageManager.validate_backup_data(
+                {
+                    "totals": asdict(usage.UsageTotals()),
+                    "daily": {},
+                    "requests": [],
+                    "runs": [candidate],
+                },
+                "target",
+            )
+        await manager.async_clear_details(confirm=True)
+        assert manager.dashboard_storage_warning is None
 
 
 def test_usage_optional_count_capture_does_not_invoke_unbounded_fallback():
@@ -113,7 +229,9 @@ async def test_usage_store_flushes_explicit_save_during_shutdown(
 
 
 @pytest.mark.asyncio
-async def test_usage_store_does_not_force_flush_while_running(hass, monkeypatch) -> None:
+async def test_usage_store_does_not_force_flush_while_running(
+    hass, monkeypatch
+) -> None:
     parent_save = AsyncMock()
     parent_write = AsyncMock()
     monkeypatch.setattr(usage.PropagatingWriteStore, "async_save", parent_save)

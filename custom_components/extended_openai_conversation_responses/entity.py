@@ -1823,6 +1823,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             api_mode=api_mode,
                             duration_ms=duration_ms,
                             request_stage=stage,
+                            tool_calls_requested=request_usage.tool_calls_requested,
                             error_type=type(err).__name__,
                             web_search_used=request_usage.web_search_used,
                         )
@@ -1884,7 +1885,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                 request_stage=(
                                     "initial" if n_requests == 0 else "after_tool"
                                 ),
-                                tool_calls_requested=len(pending_tool_calls),
+                                tool_calls_requested=request_usage.tool_calls_requested,
                                 error_type=type(missing_answer).__name__
                                 if missing_answer
                                 else None,
@@ -2786,6 +2787,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 await async_validate_tool_call_ids_with_usage(
                     tool_calls_list, result, request_usage
                 )
+                if request_usage is not None:
+                    request_usage.tool_calls_requested += len(tool_calls_list)
                 yield {"tool_calls": tool_calls_list}
                 current_tool_calls.clear()
             if finish_reason in {
@@ -3028,6 +3031,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         await async_validate_tool_call_ids_with_usage(
                             completed_calls, result, request_usage
                         )
+                        if request_usage is not None:
+                            request_usage.tool_calls_requested += 1
                         yield {
                             # SDK-native calls retain their original provider item ID
                             # and arguments, alongside HA's executable call record.

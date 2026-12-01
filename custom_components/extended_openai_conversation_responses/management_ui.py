@@ -3010,7 +3010,10 @@ async def async_usage_command(request: _ManagementRequest) -> dict[str, Any]:
         }
     if action == "clear_details":
         _require_admin(is_admin)
-        return await usage.async_clear_details(confirm=message.get("confirm") is True)
+        cleared = await usage.async_clear_details(
+            confirm=message.get("confirm") is True
+        )
+        return {**cleared, "storage_warning": usage.dashboard_storage_warning}
 
     return _unknown_management_action(request)
 

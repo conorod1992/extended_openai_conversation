@@ -345,12 +345,20 @@ def _stored_totals_need_repair(stored: Any) -> bool:
         return False
     if not isinstance(stored, dict):
         return True
+    if "totals" in stored and stored.keys() != {"totals"}:
+        return True
     source = stored.get("totals", stored)
     if not isinstance(source, dict):
         return True
     try:
-        keys = {item.name for item in fields(UsageTotals)} - {"details"}
-        _validate_counter_mapping(source, keys & source.keys())
+        keys = {item.name for item in fields(UsageTotals)}
+        supplied = keys & source.keys()
+        if not supplied or source.keys() - keys - {_TOTALS_REVISION}:
+            return True
+        if _TOTALS_REVISION in source and not isinstance(source[_TOTALS_REVISION], str):
+            return True
+        _validate_counter_mapping(source, supplied - {"details"})
+        _validate_outcome_counts(source, "api_request_count", "request")
         if "details" in source:
             _validate_breakdown(source["details"], "usage details")
     except ValueError:
@@ -520,26 +528,29 @@ class UsageManager:
 
             daily_needs_repair = False
             totals_data: dict[str, Any] | None
-            daily_data: dict[str, Any] = {}
+            daily_data: dict[str, Any] | None = None
             if self._daily_storage is not None:
                 loaded_daily = await self._daily_storage.async_load()
-                daily_data = loaded_daily if loaded_daily is not None else {}
-                if not isinstance(daily_data, dict):
+                if isinstance(loaded_daily, dict):
+                    daily_data = loaded_daily
+                elif loaded_daily is not None:
                     daily_needs_repair = True
-                    daily_data = {}
 
-            if "totals" in daily_data:
+            canonical_totals = daily_data is not None and "totals" in daily_data
+            if daily_data is not None and canonical_totals:
                 totals_data = {"totals": daily_data["totals"]}
                 staged_totals = _totals_from_storage(totals_data)
             else:
                 totals_data = await self._storage.async_load()
                 staged_totals = _totals_from_storage(totals_data)
             totals_need_repair = _stored_totals_need_repair(totals_data)
-            revision = daily_data.get(_TOTALS_REVISION)
+            revision = (
+                daily_data.get(_TOTALS_REVISION) if daily_data is not None else None
+            )
             # Unmarked snapshots predate provenance. The flat mirror alone
             # cannot distinguish a legacy write from an incomplete modern write.
             if (
-                "totals" in daily_data
+                canonical_totals
                 and isinstance(revision, str)
                 and not totals_need_repair
             ):
@@ -930,24 +941,29 @@ class UsageManager:
             return
         details = await asyncio.to_thread(_serialize_usage_detail_store, requests, runs)
         readback_outcome: MutationFailure | None = None
+        published = False
 
         def publish() -> None:
+            nonlocal published
             self.requests = requests
             self.runs = runs
             self._details_need_repair = False
+            self._detail_records_repairable = False
             self._detail_retention_dirty = False
+            published = True
 
         def invalidate() -> None:
-            nonlocal readback_outcome
+            nonlocal published, readback_outcome
             self.requests = []
             self.runs = []
             self._details_need_repair = True
             self._detail_records_repairable = False
             self._detail_retention_dirty = False
             readback_outcome = MutationFailure("uncertain", recovery_pending=True)
+            published = True
 
         async def reconcile() -> None:
-            nonlocal readback_outcome
+            nonlocal published, readback_outcome
             raw = (
                 await storage.async_read_persisted_details()
                 if isinstance(storage, _UsageStore)
@@ -996,6 +1012,7 @@ class UsageManager:
             self._details_need_repair = damaged
             self._detail_records_repairable = repairable
             self._detail_retention_dirty = inline_dates or any(expired.values())
+            published = True
 
         # Install the committed candidate inside settlement, including when a
         # caller is cancelled after the Store has acknowledged the write.
@@ -1008,8 +1025,10 @@ class UsageManager:
                 invalidate,
                 record_execution=False,
             )
-        except Exception as err:
-            if readback_outcome is not None:
+        except BaseException as err:
+            if published:
+                self._notify()
+            if isinstance(err, Exception) and readback_outcome is not None:
                 mark_mutation_failure(
                     err,
                     readback_outcome.outcome,
@@ -1343,6 +1362,7 @@ class UsageManager:
         if not isinstance(totals_raw, dict) or set(totals_raw) != allowed_totals:
             raise ValueError("usage totals are invalid")
         _validate_counter_mapping(totals_raw, allowed_totals - {"details"})
+        _validate_outcome_counts(totals_raw, "api_request_count", "request")
         details = {
             key: value
             for key, value in _validate_breakdown(
@@ -1535,8 +1555,22 @@ def _validate_counter_mapping(data: dict[str, Any], keys: set[str]) -> None:
             raise ValueError(f"usage counter {key} is invalid")
 
 
+def _validate_outcome_counts(
+    data: dict[str, Any], total_key: str, outcome: str
+) -> None:
+    # Older snapshots can lack outcome counters and later be saved with those
+    # counters defaulted to zero. Saturation can also make their raw sum exceed
+    # the maximum persisted counter. Neither changes the guaranteed lower bound.
+    classified = add_usage_counts(
+        data.get(f"successful_{outcome}_count", 0),
+        data.get(f"failed_{outcome}_count", 0),
+    )
+    if classified > data.get(total_key, 0):
+        raise ValueError(f"usage {outcome} outcomes exceed {total_key}")
+
+
 def _prepare_usage_history(
-    daily: dict[str, Any],
+    daily: dict[str, Any] | None,
     details: Any,
     request_days: int | None,
     run_days: int | None,
@@ -1580,19 +1614,31 @@ def _validate_breakdown(value: Any, label: str) -> dict[str, int]:
 
 
 def _load_stored_usage_days(
-    data: dict[str, Any],
+    data: dict[str, Any] | None,
 ) -> tuple[dict[str, dict[str, Any]], bool]:
     """Read compatible snapshots and earlier generations of the daily Store."""
-    raw_days = data.get("days", {})
+    if data is None:
+        return {}, False
+    raw_days = data.get("days")
     if not isinstance(raw_days, dict):
         return {}, True
     attribution = data.get(_DAILY_RUN_ATTRIBUTION, {})
     authoritative = "totals" in data
-    repair_required = not isinstance(attribution, dict) or (
+    invalid_attribution = not isinstance(attribution, dict) or (
         bool(attribution) and not authoritative
     )
-    if repair_required:
+    if invalid_attribution:
         attribution = {}
+    repair_required = (
+        invalid_attribution
+        or bool(
+            data.keys() - {"days", "totals", _DAILY_RUN_ATTRIBUTION, _TOTALS_REVISION}
+        )
+        or (
+            _TOTALS_REVISION in data
+            and (not authoritative or not isinstance(data[_TOTALS_REVISION], str))
+        )
+    )
     repair_required |= not attribution.keys() <= raw_days.keys()
 
     days = {}
@@ -1627,14 +1673,10 @@ def _load_stored_usage_days(
 def _validate_usage_day(
     date: str, value: Any, *, stored: bool = False
 ) -> dict[str, Any]:
-    if not isinstance(date, str) or len(date) != 10:
+    if not is_usage_day_key(date):
         raise ValueError("daily usage date is invalid")
-    try:
-        datetime.fromisoformat(date)
-    except ValueError as err:
-        raise ValueError("daily usage date is invalid") from err
     expected = _empty_day(date)
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or not value:
         raise ValueError("daily usage record is invalid")
     if _RUN_ATTRIBUTION_COUNTERS.isdisjoint(value):
         # Legacy run details lack the local day assigned at completion.
@@ -1663,6 +1705,10 @@ def _validate_usage_day(
     ):
         counter_keys.discard("average_tokens_per_completed_run")
     _validate_counter_mapping(value, counter_keys)
+    _validate_outcome_counts(value, "api_request_count", "request")
+    _validate_outcome_counts(value, "run_count", "run")
+    if value["web_search_run_count"] > value["run_count"]:
+        raise ValueError("daily usage web search runs exceed completed runs")
     if value["unattributed_run_count"] > value["run_count"]:
         raise ValueError("daily usage attribution exceeds completed runs")
     for key in (
@@ -1713,6 +1759,10 @@ def _decode_usage_detail_store(
         details_need_repair = True
         detail_data = {}
     requests = detail_data.get("requests")
+    recognized = bool(
+        detail_data.keys() & {"requests", "runs"}
+    ) and detail_data.keys() <= {"requests", "runs", _RUN_ACCOUNTING_DATES}
+    details_need_repair |= loaded_details is not None and not recognized
     details_need_repair |= "requests" in detail_data and not isinstance(requests, list)
     for raw in requests if isinstance(requests, list) else []:
         try:
@@ -1752,8 +1802,7 @@ def _decode_usage_detail_store(
     )
     details_need_repair |= not valid_run_dates
     detail_records_repairable = (
-        isinstance(loaded_details, dict)
-        and detail_data.keys() <= {"requests", "runs", _RUN_ACCOUNTING_DATES}
+        recognized
         and ("requests" not in detail_data or isinstance(requests, list))
         and ("runs" not in detail_data or isinstance(runs, list))
         and valid_run_dates
@@ -1875,9 +1924,11 @@ def _usage_run_from_record(raw: Any) -> UsageRun:
         raise ValueError("usage run metadata is invalid")
     if run.accounting_date is not None:
         _validate_run_accounting_date(run.accounting_date, run.completed_at)
-    _validate_counter_mapping(
-        {key: getattr(run, key) for key in counter_keys}, counter_keys
-    )
+    if run.completed_at is None:
+        raise ValueError("historical usage run requires a completed timestamp")
+    counts = {key: getattr(run, key) for key in counter_keys}
+    _validate_counter_mapping(counts, counter_keys)
+    _validate_outcome_counts(counts, "request_count", "request")
     return run
 
 
@@ -2055,6 +2106,16 @@ def _calculate_averages(day: dict[str, Any]) -> None:
 def _local_day_key(timestamp: datetime) -> str:
     """Return the Home Assistant local calendar date for an event timestamp."""
     return dt_util.as_local(timestamp).date().isoformat()
+
+
+def is_usage_day_key(value: object) -> TypeGuard[str]:
+    """Recognize the canonical calendar date shared by storage and management."""
+    if not isinstance(value, str) or len(value) != 10:
+        return False
+    try:
+        return calendar_date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
 
 
 def _parse_time(value: Any) -> datetime:

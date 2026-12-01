@@ -9,9 +9,6 @@ from typing import Any
 import pytest
 
 from custom_components.extended_openai_conversation_responses import usage
-from homeassistant.components import conversation
-from tests_real_ha.test_entry_point_contract_matrix import _management
-
 from custom_components.extended_openai_conversation_responses.const import (
     CONF_CONVERSATION_CONTINUITY,
     CONVERSATION_CONTINUITY_DEVICE,
@@ -19,15 +16,11 @@ from custom_components.extended_openai_conversation_responses.const import (
 from custom_components.extended_openai_conversation_responses.mutation_outcomes import (
     mutation_failure,
 )
+from homeassistant.components import conversation
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.intent import IntentResponseErrorCode
-
-from tests_real_ha.test_cross_feature_acceptance import (
-    _agent,
-    _provider,
-    _say,
-    _speech,
-)
+from tests_real_ha.test_cross_feature_acceptance import _agent, _provider, _say, _speech
+from tests_real_ha.test_entry_point_contract_matrix import _management
 
 _DEVICE_ID = "usage-accounting-failure-device"
 
@@ -61,6 +54,10 @@ async def test_native_detail_checkpoint_settles_before_later_accounting(
     await manager._async_save_details()
     pending = await record(5)
     assert store._checkpoint_deadline is not None
+    observed_states = []
+    manager.async_add_listener(
+        lambda: observed_states.append([item.request_id for item in manager.requests])
+    )
     native_write = store._async_write_data
     committed = asyncio.Event()
     finish = asyncio.Event()
@@ -91,6 +88,7 @@ async def test_native_detail_checkpoint_settles_before_later_accounting(
                 "rejected" if failure == "before" else "committed"
             )
 
+    assert observed_states == ([] if failure == "before" else [[]])
     survivor = await record(7)
     await manager._async_save_details()
     assert manager.totals.total_tokens == 15

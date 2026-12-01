@@ -33,13 +33,21 @@ export function dateParts(value) {
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  const date = new Date(Date.UTC(year, month - 1, day));
+  const date = utcUsageDate({year, month, day});
   if (
+    !year ||
     date.getUTCFullYear() !== year ||
     date.getUTCMonth() !== month - 1 ||
     date.getUTCDate() !== day
   ) return null;
   return {year, month, day};
+}
+
+function utcUsageDate({year, month, day}, hour = 0) {
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour);
+  return date;
 }
 
 function dateKeyFromUtc(date) {
@@ -49,7 +57,7 @@ function dateKeyFromUtc(date) {
 export function addUsageCalendarDays(value, amount) {
   const parts = dateParts(value);
   if (!parts || !Number.isInteger(amount)) return null;
-  const date = new Date(Date.UTC(parts.year, parts.month - 1, parts.day));
+  const date = utcUsageDate(parts);
   date.setUTCDate(date.getUTCDate() + amount);
   return dateKeyFromUtc(date);
 }
@@ -82,7 +90,7 @@ export function usageWindowBounds(window, today) {
 export function formatUsageDate(value, locales = undefined, monthOnly = false) {
   const parts = dateParts(monthOnly ? `${value}-01` : value);
   if (!parts) return String(value || "");
-  const date = new Date(Date.UTC(parts.year, parts.month - 1, parts.day, 12));
+  const date = utcUsageDate(parts, 12);
   try {
     const options = monthOnly
       ? {year: "numeric", month: "short", timeZone: "UTC"}
@@ -98,4 +106,21 @@ export function usageCalendarToday(panel) {
   // summary reads describe usage; neither can establish today's date or the
   // bounds of a subsequent read after a failed or delayed refresh.
   return localUsageDateKey(new Date(), panel?._hass?.config?.time_zone);
+}
+
+export function usageWindowProvenance(panel, window, today = usageCalendarToday(panel)) {
+  const {id, startDate, endDate} = usageWindowBounds(window, today);
+  return {
+    requested_window: id,
+    start_date: startDate,
+    end_date: endDate,
+    time_zone: id === "all" ? null : panel?._hass?.config?.time_zone ?? null,
+  };
+}
+
+export function usageDaysMatchWindow(panel, days, window = panel._usageHistoryWindow, today) {
+  if (!Array.isArray(days?.days)) return false;
+  const expected = usageWindowProvenance(panel, window, today);
+  return (expected.requested_window !== "all" || days.complete_history === true)
+    && Object.entries(expected).every(([key, value]) => days.window_provenance?.[key] === value);
 }

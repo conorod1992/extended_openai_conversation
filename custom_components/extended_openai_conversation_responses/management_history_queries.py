@@ -36,7 +36,7 @@ from .management_result_limits import (
     page_metadata,
 )
 from .runtime_hardening import MAX_MODEL_TOOL_RESULT_CHARACTERS
-from .usage import UsageRun, add_usage_counts, is_usage_count
+from .usage import UsageRun, add_usage_counts, is_usage_count, is_usage_day_key
 
 MAX_MANAGEMENT_HISTORY_OFFSET = 10_000
 
@@ -156,6 +156,7 @@ def usage_daily_page(
     offset: int = 0,
 ) -> dict[str, Any]:
     """Return one bounded page of daily aggregate history."""
+    _validate_usage_range(start_date, end_date)
     safe_limit = max(1, min(int(limit), MANAGEMENT_DAILY_PAGE_MAX))
     safe_offset = max(0, int(offset))
     matching_dates = iter(
@@ -253,6 +254,7 @@ def usage_breakdowns(
     end_date: str | None = None,
 ) -> dict[str, Any]:
     """Aggregate breakdowns with an independent bound on distinct dimensions."""
+    _validate_usage_range(start_date, end_date)
     output_fields = {
         "providers": "provider_breakdown",
         "models": "model_breakdown",
@@ -293,6 +295,13 @@ def usage_breakdowns(
     for key, bucket in result.items():
         metadata[key]["returned"] = len(bucket)
     return {**result, "breakdown_meta": metadata}
+
+
+def _validate_usage_range(start_date: str | None, end_date: str | None) -> None:
+    if start_date and start_date != "0000-01-01" and not is_usage_day_key(start_date):
+        raise HomeAssistantError("Usage start date must be YYYY-MM-DD")
+    if end_date and not is_usage_day_key(end_date):
+        raise HomeAssistantError("Usage end date must be YYYY-MM-DD")
 
 
 def _validate_archive_page(offset: int, limit: int, maximum: int) -> tuple[int, int]:

@@ -65,6 +65,7 @@ class RequestTokenMeasurements:
     reported: RequestUsage = dataclass_field(default_factory=RequestUsage)
     context_estimate: int | None = None
     web_search_used: bool = False
+    tool_calls_requested: int = 0
     reported_headlines: int = 0
     reported_cache: bool = False
 

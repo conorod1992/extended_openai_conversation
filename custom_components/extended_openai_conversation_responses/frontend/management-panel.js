@@ -38,6 +38,7 @@ import {retainPanelDrafts, restorePanelDrafts, stopDraftRecovery} from "./manage
 import {bindGuide, renderGuide} from "./guide-page.js";
 import {bindOverview, bindOverviewBroadcast, renderOverview, enhanceOverviewHealthClarity, startOverviewDetailReads} from "./overview-page.js";
 import {formatUsageNumber} from "./usage-format.js";
+import {usageDaysMatchWindow} from "./usage-calendar.js";
 import {
   bindStateSafety,
   cleanupStateSafety,
@@ -1364,7 +1365,12 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     if (showCached) {
       this._contentData = null;
       this._result = view === "usage-maintenance/usage"
-        ? {...cache.result, loading: {runs: true, retention: true}} : cache.result;
+        ? {...cache.result, loading: {
+          summary: !cache.fresh || !cache.result.summary,
+          days: !cache.fresh || !usageDaysMatchWindow(this, cache.result.days),
+          runs: true,
+          retention: true,
+        }} : cache.result;
       this._error = null;
       this._busy = false;
       this._render();
@@ -1440,9 +1446,11 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
           : overview;
       } else if (view === "usage-maintenance/usage") {
         const usageWindow = this._usageHistoryWindow;
-        const summaryPromise = cache.fresh && cache.result?.summary
+        const cachedSummary = cache.fresh && cache.result?.summary;
+        const cachedDays = cache.fresh && usageDaysMatchWindow(this, cache.result?.days);
+        const summaryPromise = cachedSummary
           ? Promise.resolve(cache.result.summary) : this._call("usage", "summary");
-        const daysPromise = cache.fresh && cache.result?.days
+        const daysPromise = cachedDays
           ? Promise.resolve(cache.result.days) : this._call("usage", "daily");
         const runs = () => this._call("usage", "runs", {limit: 30});
         const retention = () => this._call("usage", "retention");
@@ -1455,7 +1463,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
           settledPrimary.days = this._result?.days;
           settledPrimary.load_errors = settledPrimary.load_errors.filter(issue => issue.key !== "days");
         }
-        usagePrimaryComplete = !windowChanged && settledPrimary.load_errors.length === 0;
+        usagePrimaryComplete = !windowChanged && settledPrimary.load_errors.length === 0
+          && usageDaysMatchWindow(this, settledPrimary.days) && !(cachedSummary && cachedDays);
         result = {
           ...(showCached ? cache.result : {}),
           ...settledPrimary,
@@ -1598,7 +1607,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       this._contentData = contentData;
       this._result = result;
       if (view === "usage-maintenance/usage") {
-        if (usagePrimaryComplete && result?.summary && result?.days && !cache.fresh) {
+        if (usagePrimaryComplete && result.summary) {
           writeSectionCache(this, cacheKey, {summary: result.summary, days: result.days});
         }
       } else if (view !== "overview") writeSectionCache(this, cacheKey, result);
@@ -3058,20 +3067,13 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       const response = await this._call("usage", "clear_details", { confirm: true });
       if (!this._ownsRetainedMutation(owner)) return;
       requireMutationAcknowledgement([response?.deleted_requests, response?.deleted_runs].every(value => Number.isInteger(value) && value >= 0), "clearing usage details");
-      return await presentAcknowledgedMutation(this, submission, "Recent usage details cleared", () => {
+      return await presentAcknowledgedMutation(this, submission, "Recent usage details cleared", async () => {
+        const {clearedUsageProjection} = await import("./usage-data.js");
+        if (!this._ownsRetainedMutation(owner)) return;
         this._usageDetailGeneration = (this._usageDetailGeneration || 0) + 1;
-        const {summary, days, load_errors = []} = this._result;
-        const failed = key => load_errors.some(issue => issue.key === key);
-        this._result = {...this._result, summary: summary && {...summary, latest: null},
-          days: days?.local_run_summary
-            ? {...days, local_run_summary: {...days.local_run_summary, count: 0}} : days,
-          runs: {...this._result.runs, runs: [], total: 0},
-          load_errors: load_errors.filter(issue => issue.key !== "runs"),
-          loading: {...this._result.loading, runs: false}};
-        writeSectionCache(this, this._sectionCacheKey(), {
-          summary: failed("summary") ? undefined : this._result.summary,
-          days: failed("days") ? undefined : this._result.days,
-        });
+        const {current, cached} = clearedUsageProjection(this._result, response);
+        this._result = current;
+        writeSectionCache(this, this._sectionCacheKey(), cached);
         this.shadowRoot.querySelector("#usage-request-dialog")?.close();
         this._render();
         getRouteFeature("usage-maintenance/usage")?.reconcileUsageSecondary(this, "runs");
