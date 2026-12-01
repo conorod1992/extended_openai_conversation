@@ -158,10 +158,18 @@ class SkillManager:
         )
 
     @classmethod
-    def get_loaded_instance(cls) -> SkillManager | None:
+    def get_loaded_instance(
+        cls, hass: HomeAssistant | None = None
+    ) -> SkillManager | None:
         """Return an initialized singleton without triggering discovery."""
         manager = cls._instance
-        return manager if manager is not None and manager._initialized else None
+        return (
+            manager
+            if manager is not None
+            and manager._initialized
+            and (hass is None or manager._hass is hass)
+            else None
+        )
 
     @classmethod
     async def async_get_instance(

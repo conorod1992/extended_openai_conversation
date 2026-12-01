@@ -110,6 +110,17 @@ assert.equal(nodes.get('#restore-transfer-apply').disabled, false);
 assert.equal(nodes.get('#restore-summary').innerHTML, '<li>1 persistent memories</li>');
 assert.deepEqual(restorePreviewSummaryLines({selected_sections:['configuration','knowledge'], knowledge_sources:2, persistent_memories:99}),
   ['Agent configuration and Function Tools','2 Knowledge sources']);
+assert.deepEqual(restorePreviewSummaryLines({validation_complete:false, selected_sections:['request_rules']}), []);
+assert.deepEqual(restorePreviewSummaryLines({
+  selected_sections:['knowledge'], knowledge_sources:0,
+  replacement_impact:{current:{knowledge_sources:2}, cleared_sections:['knowledge']},
+  user_scope_mapping:{merged_personal_data_destinations:1},
+  compatibility_warnings:[{summary:'A literal service is unavailable.'}],
+}), [
+  'Knowledge sources (2 current → 0 after restore). Existing data will be cleared.',
+  'A literal service is unavailable.',
+  'These mappings combine personal data from different source users under one destination user. Each destination user can access the data assigned to them.',
+]);
 
 section.value = 'knowledge';
 validationFails = true;

@@ -1358,7 +1358,10 @@ async def async_backup_command(request: _ManagementRequest) -> dict[str, Any]:
     if action == "create":
         return await async_create_backup(hass, entry, subentry)
     if action == "inspect":
-        from .restore_references import async_restore_destination_references
+        from .restore_references import (
+            async_restore_compatibility_warnings,
+            async_restore_destination_references,
+        )
 
         async with async_backup_import_admission(hass):
             prepared = await async_settle_owned_operation(
@@ -1369,12 +1372,22 @@ async def async_backup_command(request: _ManagementRequest) -> dict[str, Any]:
             references = await async_settle_owned_operation(
                 async_restore_destination_references(hass, prepared.config or {})
             )
+            compatibility = await async_settle_owned_operation(
+                async_restore_compatibility_warnings(
+                    hass,
+                    prepared.config,
+                    prepared.request_rules,
+                    user_id=request.user_id,
+                    subentry_id=subentry.subentry_id,
+                )
+            )
             return {
                 "valid": True,
                 "destination_validated": False,
                 "title": prepared.title,
                 "summary": prepared.summary(),
                 **({"destination_references": references} if references else {}),
+                **({"compatibility_warnings": compatibility} if compatibility else {}),
             }
     if action == "restore":
         if message.get("confirm") is not True:

@@ -228,7 +228,7 @@ async def test_import_can_be_inspected_then_restored_and_consumes_staging_file(
         assert actual_prepared is prepared
         assert sections == frozenset({section})
         assert current_snapshot is not None
-        assert archive_retention_at is None
+        assert (archive_retention_at is not None) is shortens_retention
         preview = {"changes": 1, "selected_sections": [section]}
         if shortens_retention:
             preview["shortened_usage_retention"] = {"usage_request_retention_days": 7}
@@ -245,7 +245,7 @@ async def test_import_can_be_inspected_then_restored_and_consumes_staging_file(
         assert actual_prepared is prepared
         assert sections == [section]
         assert provider_connection is expected_provider_data is None
-        assert archive_retention_at is None
+        assert (archive_retention_at is not None) is shortens_retention
         assert confirm_destination_references is False
         assert expected_destination_reference_revision == ""
         assert require_existing_owners is True

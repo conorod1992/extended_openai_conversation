@@ -414,7 +414,7 @@ async def test_backup_preview_and_diagnostics_success_routes(
     entry, subentry = _entry_pair()
     hass = _hass(entry)
     monkeypatch.setattr(management_ui, "entry_and_agent", lambda *_: (entry, subentry))
-    prepared = SimpleNamespace(title="Backup", config={}, summary=lambda: {"agents": 1})
+    prepared = SimpleNamespace(title="Backup", config={}, request_rules=None, summary=lambda: {"agents": 1})
     inspect = AsyncMock(return_value=prepared)
     restore = AsyncMock(return_value={"restored": True})
     preview = AsyncMock(return_value={"preview": True})

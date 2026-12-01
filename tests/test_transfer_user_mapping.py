@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -191,3 +192,54 @@ async def test_restore_mapping_rejects_unknown_destination_user() -> None:
             _prepared().available_sections,
             {"source-a": "missing-user"},
         )
+
+
+@pytest.mark.parametrize(
+    "ineligible", [{"is_active": False}, {"system_generated": True}]
+)
+async def test_personal_data_cannot_be_explicitly_mapped_to_ineligible_account(
+    ineligible,
+):
+    hass = SimpleNamespace(
+        auth=_Auth(
+            [
+                SimpleNamespace(id="blocked", name="Blocked", **ineligible),
+                SimpleNamespace(id="active", name="Active"),
+            ]
+        )
+    )
+    selected = [transfer.SECTION_PERSISTENT_MEMORY]
+    plan = await transfer.async_user_scope_mapping_plan(hass, _prepared(), selected)
+    assert plan["destination_users"] == [{"user_id": "active", "name": "Active"}]
+    with pytest.raises(
+        backup.BackupError, match="unavailable for personal data ownership"
+    ):
+        await transfer.async_user_scope_mapping_plan(
+            hass, _prepared(), selected, {"source-a": "blocked"}
+        )
+
+
+async def test_ownership_merge_counts_distinct_personal_data_sources_even_with_same_id_destination():
+    hass = SimpleNamespace(
+        auth=_Auth([SimpleNamespace(id="source-a", name="Existing owner")])
+    )
+    prepared = _prepared()
+    prepared.temporary_memories = [
+        replace(
+            prepared.temporary_memories[0],
+            owner_scope_id="user:source-b",
+            scope_id="user:source-b",
+        )
+    ]
+    plan = await transfer.async_user_scope_mapping_plan(
+        hass, prepared, prepared.available_sections, {"source-b": "source-a"}
+    )
+    assert plan["resolved"] == {"source-a": "source-a", "source-b": "source-a"}
+    assert plan["merged_personal_data_destinations"] == 1
+    no_merge = await transfer.async_user_scope_mapping_plan(
+        hass,
+        prepared,
+        [transfer.SECTION_CONFIGURATION, transfer.SECTION_TEMPORARY_MEMORY],
+        {"source-b": "source-a"},
+    )
+    assert "merged_personal_data_destinations" not in no_merge

@@ -17,6 +17,7 @@ from custom_components.extended_openai_conversation_responses.conversation_archi
     ArchiveTurn,
 )
 from homeassistant.util import dt as dt_util
+from tests.test_backup import _document
 from tests.test_restore_recovery import _states
 from tests.test_selective_restore_concurrency import RestoreHarness
 
@@ -101,6 +102,79 @@ async def test_restore_preview_uses_effective_archive_retention(monkeypatch, inc
         "recent",
     ]
     assert len(tx.imported.archive_turns) == 3
+
+
+async def test_preview_counts_legacy_redacted_rules_after_destination_resolution(
+    monkeypatch,
+):
+    tx = RestoreHarness(monkeypatch)
+    document = _document()
+    rule = document["request_rules"]["rules"][0]
+    rule["action"]["actions"][0]["data"] = {"password": "synthetic-local-credential"}
+    tx.state.request_rules = transfer.RequestRules.validate_backup_data(
+        document["request_rules"]
+    )
+    document["request_rules"] = deepcopy(tx.state.request_rules)
+    imported = transfer.inspect_transfer(
+        backup.finalize_backup_snapshot(document)["document"], tx.subentry.subentry_id
+    )
+    assert imported.request_rules is None
+    target, preview = await transfer.async_materialize_restore(
+        tx.hass,
+        tx.entry,
+        tx.subentry,
+        imported,
+        sections=[transfer.SECTION_REQUEST_RULES],
+        current_snapshot=tx.state,
+    )
+    assert preview["replacement_impact"] == {
+        "current": {"request_rules": 1},
+        "cleared_sections": [],
+    }
+    assert preview["request_rules"] == len(target.request_rules["rules"]) == 1
+    assert preview["preserved_sensitive_field_count"] == 1
+    assert "persistent_memories" not in preview
+
+
+async def test_preview_shows_empty_replacement_and_materializes_filtered_usage(
+    monkeypatch,
+):
+    tx = RestoreHarness(monkeypatch)
+    now = dt_util.utcnow()
+    tx.state.config["usage_request_retention_days"] = 7
+    imported = replace(
+        tx.imported,
+        available_sections=frozenset(
+            {transfer.SECTION_KNOWLEDGE, transfer.SECTION_USAGE}
+        ),
+        usage_totals=tx.state.usage_totals,
+        usage_daily=tx.state.usage_daily,
+        usage_requests=[
+            replace(
+                tx.state.usage_requests[0],
+                timestamp=(now - timedelta(days=8)).isoformat(),
+            )
+        ],
+        usage_runs=[],
+    )
+    target, preview = await transfer.async_materialize_restore(
+        tx.hass,
+        tx.entry,
+        tx.subentry,
+        imported,
+        current_snapshot=tx.state,
+        archive_retention_at=now,
+    )
+    assert preview["replacement_impact"]["current"]["knowledge_sources"] == 1
+    assert preview["replacement_impact"]["current"]["usage_requests"] == 1
+    assert set(preview["replacement_impact"]["cleared_sections"]) == {
+        "knowledge",
+        "usage",
+    }
+    assert preview["usage_requests"] == 0
+    assert preview["usage_retention"] == {"expired_requests": 1, "expired_runs": 0}
+    assert target.usage_requests == []
+    assert target.usage_totals == tx.state.usage_totals
 
 
 async def test_archive_restore_failure_preserves_expired_rollback_snapshot(monkeypatch):

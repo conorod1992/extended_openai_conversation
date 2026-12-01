@@ -2078,9 +2078,10 @@ def retained_usage_details(
     *,
     request_days: int | None,
     run_days: int | None,
+    now: datetime | None = None,
 ) -> tuple[list[UsageRequest], list[UsageRun], dict[str, int]]:
     """Project the same retained details for restore review and storage."""
-    now = dt_util.utcnow()
+    now = dt_util.utcnow() if now is None else now
     request_cutoff = _detail_cutoff(now, request_days or 0)
     run_cutoff = _detail_cutoff(now, run_days or 0)
     retained_requests = [

@@ -1597,6 +1597,7 @@ async def _async_restore_backup_recoverably(
                 subentry,
                 imported,
                 current_snapshot=rollback,
+                include_compatibility_warnings=False,
                 **ownership_options,
             )
             if (

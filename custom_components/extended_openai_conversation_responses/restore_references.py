@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Set
+from collections.abc import Mapping, Sequence, Set
+from contextlib import suppress
 from hashlib import sha256
 from itertools import chain
 import json
+import re
 from typing import Any
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import (
     area_registry as ar,
     device_registry as dr,
@@ -18,6 +21,7 @@ from homeassistant.helpers import (
 )
 
 from .const import (
+    CONF_FUNCTION_GROUPS,
     CONF_GUEST_CONTROL_EXCLUDED_AREAS,
     CONF_GUEST_CONTROL_EXCLUDED_ENTITIES,
     CONF_GUEST_CONTROL_EXCLUDED_LABELS,
@@ -32,6 +36,7 @@ from .const import (
     CONF_GUEST_READABLE_ENTITIES,
     CONF_GUEST_READABLE_LABELS,
     CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS,
+    CONF_SKILLS,
     CONF_VOICE_DEVICE_MAPPINGS,
     CONF_VOICE_SCOPE_POLICY,
     GUEST_POLICY_VERSION,
@@ -43,6 +48,7 @@ CONFIRM_DESTINATION_REFERENCES = (
 )
 _REFERENCE_SAMPLE_LIMIT = 25
 _REFERENCE_DISPLAY_LIMIT = 256
+_STATIC_ID = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
 _GUEST_REFERENCE_FIELDS = (
     (
         "entity",
@@ -86,9 +92,7 @@ async def async_restore_destination_references(
     if "entity" in kinds:
         # State-only entities can also be selected. A registry row remains a
         # valid reference while an entity is offline or disabled.
-        inventory["entity"] = set(hass.states.async_entity_ids()).union(
-            item.entity_id for item in er.async_get(hass).entities.values()
-        )
+        inventory["entity"] = _entity_ids(hass)
     if "area" in kinds:
         inventory["area"] = {item.id for item in ar.async_get(hass).async_list_areas()}
     if "label" in kinds:
@@ -101,6 +105,174 @@ async def async_restore_destination_references(
         entries = devices.values() if isinstance(devices, Mapping) else devices
         inventory["device"] = {item.id for item in entries}
     return await asyncio.to_thread(_reference_report, config, inventory)
+
+
+def _entity_ids(hass: HomeAssistant) -> set[str]:
+    return set(hass.states.async_entity_ids()).union(
+        item.entity_id for item in er.async_get(hass).entities.values()
+    )
+
+
+def _static_action_references(sequences: list[Any]) -> tuple[set[str], set[str]]:
+    """Recognize saved literal services, scenes and entity targets only."""
+    from .script_payload import literal_service_name
+    from .script_structure import iter_script_actions
+
+    services: set[str] = set()
+    entities: set[str] = set()
+    for sequence in sequences:
+        if not isinstance(sequence, list) or not all(
+            isinstance(item, Mapping) for item in sequence
+        ):
+            continue
+        with suppress(ValueError):
+            for step in iter_script_actions(sequence, skip_disabled=True):
+                if (
+                    isinstance(scene := step.get("scene"), str)
+                    and scene.startswith("scene.")
+                    and _STATIC_ID.fullmatch(scene)
+                ):
+                    entities.add(scene)
+                service = literal_service_name(step)
+                if service is None or not _STATIC_ID.fullmatch(service):
+                    continue
+                services.add(service)
+                target = step.get("target")
+                entity_ids = (
+                    target.get("entity_id") if isinstance(target, Mapping) else None
+                )
+                if isinstance(entity_ids, str):
+                    entity_ids = [entity_ids]
+                if isinstance(entity_ids, (list, tuple)):
+                    entities.update(
+                        item
+                        for item in entity_ids
+                        if isinstance(item, str) and _STATIC_ID.fullmatch(item)
+                    )
+    return services, entities
+
+
+def _compatibility_warning(kind: str, values: set[str], message: str) -> dict[str, Any]:
+    sample = sorted(values)[:_REFERENCE_SAMPLE_LIMIT]
+    display = ", ".join(value[:_REFERENCE_DISPLAY_LIMIT] for value in sample)
+    if len(values) > len(sample):
+        display += f" and {len(values) - len(sample)} more"
+    return {"kind": kind, "count": len(values), "summary": f"{message} ({display})."}
+
+
+async def async_restore_compatibility_warnings(
+    hass: HomeAssistant,
+    config: Mapping[str, Any] | None,
+    request_rules: Mapping[str, Any] | None,
+    *,
+    user_id: str | None,
+    subentry_id: str,
+) -> list[dict[str, Any]]:
+    """Report exact dependencies using the destination's current inventory."""
+    from .agent_config import function_tool_enabled
+    from .ha_llm_tools import async_discover, preview_context, reference_key
+    from .management_function_quarantine import (
+        inspect_function_groups,
+        inspect_function_tools,
+    )
+    from .request import ha_tool_discovery_references
+    from .skills import SkillManager
+
+    warnings = []
+    sequences: list[Any] = []
+    if config is not None:
+        skills = config.get(CONF_SKILLS)
+        if (
+            isinstance(skills, Sequence)
+            and not isinstance(skills, str)
+            and (manager := SkillManager.get_loaded_instance(hass)) is not None
+        ):
+            missing = {
+                name
+                for name in skills
+                if isinstance(name, str) and manager.get_skill(name) is None
+            }
+            if missing:
+                warnings.append(
+                    _compatibility_warning(
+                        "skill", missing, "Skills missing on this installation"
+                    )
+                )
+
+        with suppress(HomeAssistantError, ValueError, TypeError):
+            tools = inspect_function_tools(config)
+            sequences.extend(
+                function["sequence"]
+                for tool in tools
+                if function_tool_enabled(tool)
+                and (function := tool["function"]).get("type") == "script"
+            )
+            groups = inspect_function_groups(
+                config.get(CONF_FUNCTION_GROUPS, []), tools
+            )
+            references = ha_tool_discovery_references(tools, groups, config)
+            if references:
+                # Discovery is optional. Failed sources cannot establish absence.
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(3):
+                        discovered = await async_discover(
+                            hass,
+                            preview_context(hass, user_id, subentry_id=subentry_id),
+                            references,
+                        )
+                    unavailable = set(discovered.unavailable_sources)
+                    missing = {
+                        f"{ref['api_id']}/{ref['source_id']}/{ref['tool_name']}"
+                        for ref in references
+                        if reference_key(ref) not in discovered.tools
+                        and ref["api_id"] not in unavailable
+                        and f"{ref['api_id']}/{ref['source_id']}" not in unavailable
+                    }
+                    if missing:
+                        warnings.append(
+                            _compatibility_warning(
+                                "ha_tool",
+                                missing,
+                                "Home Assistant tools unavailable in this destination preview",
+                            )
+                        )
+
+    if request_rules is not None:
+        sequences.extend(
+            rule["action"]["actions"]
+            for rule in request_rules.get("rules", [])
+            if rule.get("enabled", True) and rule.get("action_type") == "local_action"
+        )
+    if sequences:
+        services, entities = await asyncio.to_thread(
+            _static_action_references, sequences
+        )
+        has_service = getattr(getattr(hass, "services", None), "has_service", None)
+        if callable(has_service):
+            missing = {
+                name for name in services if not has_service(*name.split(".", 1))
+            }
+            if missing:
+                warnings.append(
+                    _compatibility_warning(
+                        "service",
+                        missing,
+                        "Literal Home Assistant actions currently unavailable",
+                    )
+                )
+        if (
+            entities
+            and getattr(hass, "states", None) is not None
+            and (missing := entities - _entity_ids(hass))
+        ):
+            warnings.append(
+                _compatibility_warning(
+                    "entity",
+                    missing,
+                    "Literal entity targets missing on this installation",
+                )
+            )
+    return warnings
 
 
 def _reference_report(

@@ -1,10 +1,16 @@
 """Destination reference review follows the incoming privacy policy."""
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
-from custom_components.extended_openai_conversation_responses import restore_references
+from custom_components.extended_openai_conversation_responses import (
+    ha_llm_tools,
+    management_function_quarantine,
+    restore_references,
+    skills,
+)
 from custom_components.extended_openai_conversation_responses.restore_references import (
     _REFERENCE_SAMPLE_LIMIT,
     _reference_report,
@@ -86,3 +92,122 @@ async def test_destination_device_references_work_across_registry_shapes(
     assert report is not None
     assert report["requires_acknowledgement"] is True
     assert [issue["ids"] for issue in report["issues"]] == [["missing"]]
+
+
+async def test_compatibility_warnings_check_only_exact_known_dependencies(
+    hass, monkeypatch
+):
+    def reference(name, source="registered", api="api"):
+        return {
+            "type": ha_llm_tools.TOOL_TYPE,
+            "source_type": "api",
+            "source_id": source,
+            "api_id": api,
+            "tool_name": name,
+        }
+
+    present, missing, unavailable = (
+        reference("present"),
+        reference("missing"),
+        reference("unconfirmed", api="failed-api"),
+    )
+    monkeypatch.setattr(
+        management_function_quarantine,
+        "inspect_function_tools",
+        lambda _: [
+            {"spec": {"name": ref["tool_name"]}, "function": ref}
+            for ref in (present, missing, unavailable)
+        ],
+    )
+    monkeypatch.setattr(
+        ha_llm_tools,
+        "async_discover",
+        AsyncMock(
+            return_value=ha_llm_tools.ToolSnapshot(
+                tools={ha_llm_tools.reference_key(present): object()},
+                unavailable_sources=["failed-api"],
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        skills.SkillManager,
+        "get_loaded_instance",
+        lambda _: SimpleNamespace(
+            get_skill=lambda name: object() if name == "installed" else None
+        ),
+    )
+    monkeypatch.setattr(
+        restore_references.er,
+        "async_get",
+        lambda _: SimpleNamespace(
+            entities={"light.offline": SimpleNamespace(entity_id="light.offline")}
+        ),
+    )
+    hass.states.async_entity_ids.return_value = []
+    hass.services.has_service.side_effect = lambda domain, service: (
+        (domain, service) == ("light", "turn_on")
+    )
+    rules = {
+        "rules": [
+            {
+                "enabled": True,
+                "action_type": "local_action",
+                "action": {
+                    "actions": [
+                        {
+                            "action": "light.turn_on",
+                            "target": {
+                                "entity_id": [
+                                    "light.offline",
+                                    "light.missing",
+                                    "{{ chosen_entity }}",
+                                ]
+                            },
+                        },
+                        {
+                            "sequence": [
+                                {"action": "script.removed"},
+                                {"action": "{{ dynamic_service }}"},
+                            ]
+                        },
+                        {"action": "script.disabled", "enabled": False},
+                        {
+                            "action": "light.turn_on",
+                            "data": {"action": "script.lookalike"},
+                        },
+                    ]
+                },
+            }
+        ]
+    }
+
+    warnings = await restore_references.async_restore_compatibility_warnings(
+        hass,
+        {"skills": ["installed", "missing-skill"]},
+        rules,
+        user_id="admin",
+        subentry_id="agent",
+    )
+    assert {warning["kind"]: warning["count"] for warning in warnings} == {
+        "skill": 1,
+        "ha_tool": 1,
+        "service": 1,
+        "entity": 1,
+    }
+    summaries = " ".join(warning["summary"] for warning in warnings)
+    for name in (
+        "missing-skill",
+        "api/registered/missing",
+        "script.removed",
+        "light.missing",
+    ):
+        assert name in summaries
+    for name in (
+        "present",
+        "unconfirmed",
+        "dynamic_service",
+        "script.disabled",
+        "script.lookalike",
+        "light.offline",
+    ):
+        assert name not in summaries

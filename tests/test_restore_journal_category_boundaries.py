@@ -142,4 +142,5 @@ def test_archive_retention_clears_reference_to_expired_imported_session(monkeypa
         target, now=datetime(2026, 12, 1, tzinfo=UTC)
     )
     assert target.archive_active == {"scope-b": "remaining"}
-    assert result["archive_sessions"] == result["archive_turns"] == 1
+    assert len(target.archive_sessions) == len(target.archive_turns) == 1
+    assert result["archive_retention"]["expired_sessions"] == 1

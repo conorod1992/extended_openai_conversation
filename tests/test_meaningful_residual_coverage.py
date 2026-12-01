@@ -588,7 +588,8 @@ def test_restore_runtime_rebinds_live_agent_and_clears_transient_state(
     hass.data[request_rules._RUNTIMES] = {key: registry_rules}
     hass.data[function_groups._RUNTIMES] = {key: registry_groups}
     hass.data[usage._VOLATILE_USAGE_MANAGERS] = {key: fallback_usage}
-    hass.data[restore_recovery.SUBSYSTEM_STATUS_KEY] = {key: {"x": 1}}
+    status = {"knowledge": {"configured": True, "status": "failed"}}
+    hass.data[restore_recovery.SUBSYSTEM_STATUS_KEY] = {key: status}
     managers = participants(
         memory=None, temporary=None, knowledge=None, archive=None, usage=durable_usage
     )
@@ -615,7 +616,9 @@ def test_restore_runtime_rebinds_live_agent_and_clears_transient_state(
     assert hass.data[function_groups._RUNTIMES][key] is agent_groups
     assert agent._usage is durable_usage
     assert key not in hass.data[usage._VOLATILE_USAGE_MANAGERS]
-    assert key not in hass.data[restore_recovery.SUBSYSTEM_STATUS_KEY]
+    assert hass.data[restore_recovery.SUBSYSTEM_STATUS_KEY][key] == {
+        "knowledge": {"configured": True, "status": "failed"}
+    }
     rebind.assert_called_once_with(
         hass, "agent", fallback_usage, durable_usage
     )

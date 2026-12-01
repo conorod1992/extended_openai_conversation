@@ -46,16 +46,16 @@ Installed Skill files, external Home Assistant scripts/files/services, integrati
 
 Temporary runtime state such as requests currently in progress, Function Groups loaded only for the active conversation, caches and locks is excluded. Historical backup versions excluded parent credentials and redacted recognized inline secrets; their import semantics remain unchanged.
 
-Provider restoration requires an explicit shared-connection choice because other agents may use that connection. It runs after agent restoration and refuses to overwrite concurrent connection edits. External HA scripts/files/services and expired credentials may still require attention. See [credential security](credential-security.md) for scope, format versions and limitations.
+Provider restoration requires an explicit shared-connection choice because other agents may use that connection. The restore verifies the connection and agent configuration as part of the same transaction. External HA scripts, files, services and expired credentials may still require attention. See [credential security](credential-security.md) for scope, format versions and limitations.
 
 ## What happens when you restore
 
 1. Select the destination conversation agent and choose **Choose file** under **Import / Restore**. The panel accepts Extended OpenAI JSON exports and ZIP backups.
-2. Review the validated summary and select **Sections to replace**. Only sections present in the file are offered. If Usage is selected, the preview shows the request and run counts after the effective retention policy is applied and how many details will expire. If restoring Configuration shortens retention while Usage is unselected, the preview shows how many destination details will expire. Retention preserves daily and lifetime Usage totals.
+2. Select **Sections to replace**, then review the validated summary. The preview compares current and restored counts and calls out empty replacements that clear existing data. If Usage is selected, it shows the request and run counts after the effective retention policy is applied and how many details will expire. If restoring Configuration shortens retention while Usage is unselected, the preview shows how many destination details will expire. Retention preserves daily and lifetime Usage totals.
    If Conversation archive is selected, the preview shows how many imported conversations and turns will remain after retention and warns about immediate expiry. If it is unselected, Configuration restore preserves the destination's retention period when the incoming period would shorten it.
-3. If the backup contains personal data for users missing from this installation, map each source user to a destination Home Assistant user.
+3. If the backup needs user mappings, choose an eligible Home Assistant user for each source user. The preview warns when separate source users' personal data would become accessible to the same destination user.
 4. Choose whether to **Also restore the provider connection**, if the file contains one. This affects all agents sharing that connection.
-5. Review any unresolved destination references listed in the preview. If Guest access or Voice Identity ownership could change, acknowledge the warnings when confirming the restore.
+5. Review any unresolved destination references listed in the preview. Compatibility warnings can identify missing selected Skills, unavailable HA tool references, and missing literal service or entity references. If Guest access or Voice Identity ownership could change, acknowledge the warnings when confirming the restore.
 6. Choose **Restore selected sections** and confirm the replacement.
 
 Validation checks the combined destination configuration, including Request Rule references to Function Tools. An incompatible combination of selected and unselected sections must be resolved before restore. Temporary memories that have already expired are discarded. If configuration is selected, restoring it replaces any unsaved configuration draft for the destination agent.
@@ -72,7 +72,7 @@ Delayed Function Tools are paused behind the same restore operation, so a due ac
 
 Before restoring a shared provider connection, Extended OpenAI checks every assistant that uses it and their enabled AI routing rules. When the replacement connection introduces a function-tool limit, the check reserves space for eligible saved Home Assistant tool references even if the current user cannot resolve them. If any assistant is incompatible, restore stops before applying changes.
 
-The shared provider connection is updated separately after the agent restore. Extended OpenAI verifies the connection on disk before reporting it as restored. If verification fails, check the shared connection before retrying. The completed agent restore stays committed.
+Extended OpenAI verifies the restored shared provider connection and the assistant configuration on disk before confirming the restore. If configuration publication fails after the commit decision, recovery completes the saved transaction before releasing the affected provider.
 
 ## Interrupted restore or uncertain result
 
@@ -80,7 +80,7 @@ The integration keeps a private local recovery record for configuration and the 
 
 An unreadable recovery journal can hide whether the restore changed shared provider credentials. The affected provider stays unavailable until recovery can establish the journal's scope or verify its absence. Assistants on other providers can continue to load.
 
-If the panel reports **Restore recovery is pending** or that completion is pending, restart Home Assistant as directed and resolve any reported storage problem before trying another restore. Keep the recovery files intact. If the browser loses the result and reports **Restore outcome is unknown**, refresh the agent's saved state before deciding whether another restore is needed; losing the response does not prove that nothing changed.
+If the panel reports pending recovery, restart Home Assistant as directed and resolve any reported storage problem before trying another restore. Keep the recovery files intact. If the browser reports **Restore outcome is unknown**, refresh the agent's saved state before deciding whether another restore is needed. If the restore committed and a follow-up refresh or reload failed, check the assistant's saved state before retrying.
 
 ## Damaged saved data
 

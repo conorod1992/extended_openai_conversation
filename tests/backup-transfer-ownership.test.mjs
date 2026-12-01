@@ -47,6 +47,24 @@ for (const outcome of ["committed", "uncertain", "rejected"]) {
   });
 }
 
+test("committed restore with a reload failure does not claim recovery is pending", async () => {
+  const h = harness();
+  await h.upload();
+  h.panel._eocBackupTransferCleanup();
+  h.panel._backupTransferSession = {session_id:"agent-A", owner:{entry_id:"entry-A", subentry_id:"agent-A"}};
+  h.panel._backupTransferPreviewToken = "validated";
+  h.nodes.get("#restore-transfer-apply").disabled = false;
+  h.panel._hass.callWS = async ({action}) => {
+    if (action === "import_restore") throw {code:"eoai_mutation_committed", message:"Reload failed"};
+    return {cancelled:true};
+  };
+  await h.nodes.get("#restore-transfer-apply").handlers.click();
+  const status = h.nodes.get("#restore-transfer-status");
+  assert.match(status.textContent, /Restore committed.*Reload failed.*Refresh/);
+  assert.doesNotMatch(status.textContent, /Recovery is pending/);
+  assert.equal(h.panel._backupTransferPreviewToken, null);
+});
+
 function harness(bind = bindBackupTransfer) {
   let agent = {entry_id:"entry-A", subentry_id:"agent-A"};
   const calls = [], nodes = new Map();
@@ -204,7 +222,7 @@ test("restore acknowledgement sensitivity detects cache errors escaping the tran
   const mutant = source.replace(guarded, 'panel._invalidateAfterMutation?.(agent.subentry_id, "backup", "restore")')
     .replace(/(from\s+["'])(\.[^"']+)(["'])/g, (_match, before, path, after) => before + new URL(path, url).href + after);
   const {bindBackupTransfer: bind} = await import(`data:text/javascript;base64,${Buffer.from(mutant).toString("base64")}`);
-  await assert.rejects(() => restoreAcknowledgementWitness("cache", bind), /consume its session|retire its preview|presentation must not reject/);
+  await assert.rejects(() => restoreAcknowledgementWitness("cache", bind), /consume its session|retire its preview|retire its old local draft|presentation must not reject/);
 });
 
 for (const cleanup of ["cancel", "picker", "preview", "navigation", "disconnect", "escape", "close"]) for (const connection of ["original", "replacement", "disconnected"]) {

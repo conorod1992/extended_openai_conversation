@@ -288,6 +288,20 @@ def transfer_user_scope_ids(
 ) -> frozenset[str]:
     """Return source-installation HA users referenced by selected portable sections."""
     selected_set = frozenset(selected)
+    user_ids = _personal_data_owner_ids(
+        prepared, selected_set, expired_archive_sessions
+    )
+    if SECTION_CONFIGURATION in selected_set and prepared.config is not None:
+        user_ids.update(_configured_voice_owner_ids(prepared.config))
+    return frozenset(user_ids)
+
+
+def _personal_data_owner_ids(
+    prepared: PreparedTransfer,
+    selected_set: frozenset[str],
+    expired_archive_sessions: frozenset[str],
+) -> set[str]:
+    """Find owners of content that will survive the selected restore."""
     user_ids: set[str] = set()
 
     if SECTION_PERSISTENT_MEMORY in selected_set:
@@ -312,10 +326,7 @@ def transfer_user_scope_ids(
             if user_id := _portable_user_id(session.scope_id, prefixed_only=True):
                 user_ids.add(user_id)
 
-    if SECTION_CONFIGURATION in selected_set and prepared.config is not None:
-        user_ids.update(_configured_voice_owner_ids(prepared.config))
-
-    return frozenset(user_ids)
+    return user_ids
 
 
 async def async_user_scope_mapping_plan(
@@ -340,8 +351,8 @@ async def async_user_scope_mapping_plan(
                 now=archive_retention_at,
             )
         )
-    source_ids = transfer_user_scope_ids(
-        prepared, selected, expired_archive_sessions=expired
+    personal_sources = await asyncio.to_thread(
+        _personal_data_owner_ids, prepared, selected, expired
     )
     users = await hass.auth.async_get_users()
     destinations = {
@@ -354,7 +365,8 @@ async def async_user_scope_mapping_plan(
         if SECTION_CONFIGURATION in selected and prepared.config is not None
         else set()
     )
-    ineligible_voice_destinations = {
+    source_ids = personal_sources | voice_sources
+    ineligible_destinations = {
         str(user.id)
         for user in users
         if getattr(user, "id", None) is not None
@@ -368,27 +380,36 @@ async def async_user_scope_mapping_plan(
         raise backup.BackupError("User ownership mappings must be an object")
 
     required = sorted(
-        (source_ids - destinations.keys())
-        | (voice_sources & ineligible_voice_destinations)
+        (source_ids - destinations.keys()) | (voice_sources & ineligible_destinations)
     )
-    resolved = {user_id: user_id for user_id in source_ids - set(required)}
+    required_set = set(required)
+    resolved = {user_id: user_id for user_id in source_ids - required_set}
     for source_id, destination_id in supplied.items():
-        if source_id not in required:
+        if source_id not in required_set:
             continue
         if destination_id not in destinations:
             raise backup.BackupError(
                 f"Mapped Home Assistant user does not exist: {destination_id}"
             )
-        if (
-            source_id in voice_sources
-            and destination_id in ineligible_voice_destinations
-        ):
+        if destination_id in ineligible_destinations:
+            purpose = (
+                "Voice Identity"
+                if source_id in voice_sources
+                else "personal data ownership"
+            )
             raise backup.BackupError(
-                f"Mapped Home Assistant user is unavailable for Voice Identity: {destination_id}"
+                f"Mapped Home Assistant user is unavailable for {purpose}: {destination_id}"
             )
         resolved[source_id] = destination_id
 
     missing = [source_id for source_id in required if source_id not in resolved]
+    personal_owner_counts: dict[str, int] = {}
+    for source_id in personal_sources:
+        if destination_id := resolved.get(source_id):
+            personal_owner_counts[destination_id] = (
+                personal_owner_counts.get(destination_id, 0) + 1
+            )
+    merged_destinations = sum(count > 1 for count in personal_owner_counts.values())
     return {
         "required_source_user_ids": required,
         "missing_source_user_ids": missing,
@@ -397,16 +418,22 @@ async def async_user_scope_mapping_plan(
             for user_id, name in sorted(
                 destinations.items(), key=lambda item: (item[1].casefold(), item[0])
             )
+            if user_id not in ineligible_destinations
         ],
         "resolved": {source_id: resolved[source_id] for source_id in sorted(resolved)},
+        **(
+            {"merged_personal_data_destinations": merged_destinations}
+            if merged_destinations
+            else {}
+        ),
         **(
             {
                 "voice_source_user_ids": sorted(voice_sources),
                 "ineligible_voice_destination_user_ids": sorted(
-                    ineligible_voice_destinations
+                    ineligible_destinations
                 ),
             }
-            if voice_sources and ineligible_voice_destinations
+            if voice_sources and ineligible_destinations
             else {}
         ),
     }
@@ -1463,34 +1490,81 @@ def _apply_archive_restore_retention(
                 for key, session_id in target.archive_active.items()
                 if session_id not in expired
             }
-    result: dict[str, Any] = {
-        "archive_sessions": len(target.archive_sessions),
-        "archive_turns": len(target.archive_turns),
-    }
-    if expired:
-        result["archive_retention"] = {
-            "days": days,
-            "expired_sessions": len(expired),
-            "expired_turns": original_turns - len(target.archive_turns),
+        return {
+            "archive_retention": {
+                "days": days,
+                "expired_sessions": len(expired),
+                "expired_turns": original_turns - len(target.archive_turns),
+            }
         }
-    return result
+    return {}
 
 
-def _usage_restore_preview(target: backup.PreparedRestore) -> dict[str, Any]:
+def _apply_usage_restore_retention(
+    target: backup.PreparedRestore, *, now: datetime | None = None
+) -> dict[str, Any]:
+    """Use the retained Usage lists for both review and the journaled target."""
     retention = usage_retention_policy(target.config)
-    requests, runs, expired = retained_usage_details(
+    target.usage_requests, target.usage_runs, expired = retained_usage_details(
         target.usage_requests,
         target.usage_runs,
         request_days=retention["request_retention_days"],
         run_days=retention["run_retention_days"],
+        now=now,
     )
-    counts: dict[str, Any] = {"usage_requests": len(requests), "usage_runs": len(runs)}
-    if any(expired.values()):
-        counts["usage_retention"] = {
-            "expired_requests": expired["deleted_requests"],
-            "expired_runs": expired["deleted_runs"],
+    return (
+        {
+            "usage_retention": {
+                "expired_requests": expired["deleted_requests"],
+                "expired_runs": expired["deleted_runs"],
+            }
         }
-    return counts
+        if any(expired.values())
+        else {}
+    )
+
+
+_REPLACEMENT_METRICS = {
+    SECTION_REQUEST_RULES: ("request_rules",),
+    SECTION_PERSISTENT_MEMORY: ("persistent_memories",),
+    SECTION_TEMPORARY_MEMORY: (
+        "temporary_memories",
+        "unassigned_legacy_temporary_memories",
+    ),
+    SECTION_KNOWLEDGE: ("knowledge_sources",),
+    SECTION_CONVERSATION_ARCHIVE: ("archive_sessions", "archive_turns"),
+    SECTION_USAGE: ("usage_requests", "usage_runs"),
+    SECTION_GUEST_MODE: ("guest_mode_scheduled",),
+}
+
+
+def _replacement_impact(
+    current: backup.PreparedRestore,
+    target: backup.PreparedRestore,
+    selected: frozenset[str],
+    current_usage: dict[str, int],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    before = {**current.summary(), **current_usage}
+    after = target.summary()
+    if SECTION_CONVERSATION_ARCHIVE in selected:
+        # Local privacy markers can carry forward without a saved transcript.
+        before["archive_sessions"] = sum(
+            item.can_record_content for item in current.archive_sessions
+        )
+        after["archive_sessions"] = sum(
+            item.can_record_content for item in target.archive_sessions
+        )
+    current_counts: dict[str, Any] = {}
+    cleared: list[str] = []
+    for section, metrics in _REPLACEMENT_METRICS.items():
+        if section not in selected:
+            continue
+        current_counts.update((key, before[key]) for key in metrics)
+        if any(before[key] for key in metrics) and not any(
+            after[key] for key in metrics
+        ):
+            cleared.append(section)
+    return after, {"current": current_counts, "cleared_sections": cleared}
 
 
 def _prepared_restore_from_selection(
@@ -1707,6 +1781,7 @@ async def async_materialize_restore(
     provider_connection: Mapping[str, Any] | None = None,
     archive_retention_at: datetime | None = None,
     require_existing_owners: bool = False,
+    include_compatibility_warnings: bool = True,
 ) -> tuple[backup.PreparedRestore, dict[str, Any]]:
     """Build and validate a complete restore target from a selective transfer."""
     prepared = await async_inspect_transfer(
@@ -1862,6 +1937,18 @@ async def async_materialize_restore(
         references := await async_restore_destination_references(hass, target.config)
     ):
         preview["destination_references"] = references
+    if include_compatibility_warnings and not SETUP_SECTIONS.isdisjoint(selected):
+        from .restore_references import async_restore_compatibility_warnings
+
+        warnings = await async_restore_compatibility_warnings(
+            hass,
+            target.config if SECTION_CONFIGURATION in selected else None,
+            target.request_rules if SECTION_REQUEST_RULES in selected else None,
+            user_id=user_id,
+            subentry_id=subentry.subentry_id,
+        )
+        if warnings:
+            preview["compatibility_warnings"] = warnings
     preview.update(
         {
             "selected_sections": [
@@ -1895,6 +1982,8 @@ async def async_materialize_restore(
         shortened = shortened_usage_retention(current.config, target.config)
         if shortened:
             preview["shortened_usage_retention"] = shortened
+    current_usage: dict[str, int] = {}
+    impact_sections = selected
     if "usage" in data_sections:
         if not current.usage_snapshotted:
             # A configuration-only restore can still change Usage retention.
@@ -1914,7 +2003,27 @@ async def async_materialize_restore(
                 ) = await asyncio.to_thread(
                     UsageManager.validate_backup_data, usage_data, subentry.subentry_id
                 )
-        preview.update(await asyncio.to_thread(_usage_restore_preview, target))
+                current_usage = {
+                    "usage_requests": len(target.usage_requests),
+                    "usage_runs": len(target.usage_runs),
+                }
+        usage_preview = await asyncio.to_thread(
+            _apply_usage_restore_retention, target, now=archive_retention_at
+        )
+        preview.update(usage_preview)
+        if usage_preview:
+            impact_sections = selected | {SECTION_USAGE}
+    counts, impact = await asyncio.to_thread(
+        _replacement_impact, current, target, impact_sections, current_usage
+    )
+    for metrics in _REPLACEMENT_METRICS.values():
+        for key in metrics:
+            if key in impact["current"]:
+                preview[key] = counts[key]
+            else:
+                preview.pop(key, None)
+    preview["configuration"] = SECTION_CONFIGURATION in selected
+    preview["replacement_impact"] = impact
     target.journaled_sections = frozenset(data_sections)
     target.validates_provider_routes = validates_routes
     return target, preview
@@ -1975,6 +2084,7 @@ async def async_restore_transfer(
             sections=sections,
             archive_retention_at=archive_retention_at,
             require_existing_owners=require_existing_owners,
+            include_compatibility_warnings=False,
             **provider_options,
         )
         references = preview.get("destination_references", {})

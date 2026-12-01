@@ -1565,10 +1565,18 @@ async def _inspect_import_admitted(
                 ),
             )
         )
-        archive_retention_at = None
+        archive_retention_at = (
+            dt_util.utcnow()
+            if selected
+            & {
+                transfer.SECTION_CONVERSATION_ARCHIVE,
+                transfer.SECTION_USAGE,
+                transfer.SECTION_CONFIGURATION,
+            }
+            else None
+        )
         archive_config = None
         if transfer.SECTION_CONVERSATION_ARCHIVE in selected:
-            archive_retention_at = dt_util.utcnow()
             archive_config = (
                 (prepared.config or {})
                 if transfer.SECTION_CONFIGURATION in selected
@@ -1584,13 +1592,14 @@ async def _inspect_import_admitted(
                 archive_retention_at=archive_retention_at,
             )
         )
+        preview: dict[str, Any]
         if mapping_plan["missing_source_user_ids"]:
             preview = {
-                **prepared.summary(),
                 "selected_sections": [
                     section for section in transfer.SECTION_ORDER if section in selected
                 ],
                 "user_scope_mapping": mapping_plan,
+                "validation_complete": False,
             }
             async with _registry_lock(hass):
                 if _imports(hass).get(session.session_id) is not session:
@@ -1630,6 +1639,7 @@ async def _inspect_import_admitted(
                 )
             )
             preview["user_scope_mapping"] = mapping_plan
+            preview["validation_complete"] = True
             token = uuid4().hex
             revision = await async_settle_owned_operation(
                 asyncio.to_thread(
