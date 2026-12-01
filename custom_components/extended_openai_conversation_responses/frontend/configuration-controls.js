@@ -60,6 +60,7 @@ export function configurationControlValue(control) {
 export function applyConfigurationControl(panel, control, preserveText = true) {
   if (!panel._draft || !control) return null;
   const key = configKeyForControl(control);
+  if (control.selectedOptions?.[0]?.hasAttribute("data-invalid-saved-value")) return {key, changed:false};
   let value = configurationControlValue(control);
   // A partial timeout edit belongs to the input, while the draft retains
   // the last valid value for saving when its parent setting is disabled.
@@ -104,13 +105,20 @@ export function applyConfigurationControl(panel, control, preserveText = true) {
 // A noncommitting read is a preview snapshot, preserving draft/model ownership.
 export function readConfigurationDraft(panel, commit = true) {
   const root = panel.shadowRoot;
+  const baseline = configurationDraftBaseline(panel) || panel._result;
   const state = {_draft:clone(panel._draft || panel._result?.config || {}), _draftTitle:panel._draftTitle, _configData:panel._configData};
   if (root.querySelector("#local-intent-list")) state._draft.local_intent_exclusions = [];
   if (root.querySelector("#regex-rules")) {
     state._draft.speech_regex_replacements = [...root.querySelectorAll(".rule-row")].map((_, index) =>
       clone(state._draft.speech_regex_replacements?.[index] || {pattern:"", replacement:""}));
   }
-  root.querySelectorAll(CONFIGURATION_CONTROLS).forEach((control) => applyConfigurationControl(state, control));
+  root.querySelectorAll(CONFIGURATION_CONTROLS).forEach((control) => {
+    const key = configKeyForControl(control);
+    // Repair controls can display a placeholder or an unchecked switch for a
+    // damaged value. Only a targeted edit may replace the saved projection.
+    if (baseline?.configuration_repair?.[key] && same(state._draft[key], baseline.config?.[key])) return;
+    applyConfigurationControl(state, control);
+  });
   if (commit) {
     panel._eocPendingModelPreparation?.rebindDraft?.(panel._draft, state._draft);
     panel._draft = state._draft;

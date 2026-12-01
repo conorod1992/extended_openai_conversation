@@ -4,9 +4,9 @@ import {requireMutationAcknowledgement, captureConfigurationDraftOwner, captureC
 import {CONFIG_OWNER_BY_KEY} from "./management-config-owners.js";
 import {SETTING_LOOKUP} from "./management-setting-lookup.js";
 import {focusManagementSetting} from "./frontend-navigation.js";
-import {captureVoiceMappingDraft, voiceMappingDeviceKey, voiceMappingDraft, voiceMappingDraftDirty, voiceMappingDraftError} from "./voice-mapping-draft.js";
+import {captureVoiceMappingDraft, knownVoiceMappingDeviceKey, voiceMappingDraftDirty, voiceMappingDraftError} from "./voice-mapping-draft.js";
 import {broadensPersonalVoiceAccess, unavailableVoiceUser} from "./voice-identity-policy.js";
-import {configKeyForControl, isOptionalSamplingKey, isTimeoutKey, validTimeout} from "./configuration-controls.js";
+import {configKeyForControl, configurationControlValue, isOptionalSamplingKey, isTimeoutKey, validTimeout} from "./configuration-controls.js";
 import {pendingRetentionFields} from "./management-state-safety.js";
 import {resumeSecondaryReads} from "./management-secondary-reads.js";
 import {updateAgentPicker} from "./management-renderer.js";
@@ -183,7 +183,7 @@ async function saveConfiguration(panel, button) {
       return;
     }
     if (timeout
-      ? (value || panel._draft[key] != null) && !validTimeout(Number(value))
+      ? (value || panel._draft[key] != null) && !validTimeout(configurationControlValue(control))
       : !value && !isOptionalSamplingKey(key) && panel._eocDirtyConfigKeys?.has(key)) {
       showErrors(panel, {[key]: value ? "Use 1 to 1440 minutes." : "Enter a number."});
       focusManagementSetting(control);
@@ -261,11 +261,10 @@ async function saveConfiguration(panel, button) {
         return;
       }
     }
-    const voice = submission.fields.some(key => key.startsWith("voice_")) ? voiceMappingDraft(panel) : null;
-    if (voice &&
+    if (submission.fields.some(key => key.startsWith("voice_")) &&
         broadensPersonalVoiceAccess(
           submission.baseline, {...submission.baseline, ...changed},
-          source => voiceMappingDeviceKey(voice, source),
+          source => knownVoiceMappingDeviceKey(panel, source),
           user => unavailableVoiceUser(panel, user),
         )) {
       if (!await panel._confirm(

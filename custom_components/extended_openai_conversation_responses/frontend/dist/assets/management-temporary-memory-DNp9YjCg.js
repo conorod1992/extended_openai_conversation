@@ -1,1 +1,0 @@
-import"./management-core-CJ6ZlPqh.js";import{s as e}from"./management-temporary-memory-DrPp_-pm.js";export{e as openTemporaryMemory};

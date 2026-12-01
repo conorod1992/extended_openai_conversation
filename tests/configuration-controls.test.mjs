@@ -104,6 +104,19 @@ assert.deepEqual(readConfigurationPreview(tierPanel), {prompt:"New prompt", serv
 assert.equal(tierPanel._draft, tierDraft);
 assert.equal(tierDraft.service_tier, "default");
 
+const savedRepair = {current_datetime_enabled:null};
+const repairSwitch = {dataset:{config:"current_datetime_enabled", type:"boolean"}, checked:false};
+const repairPanel = {
+  _draft:{...savedRepair},
+  _configData:{config:savedRepair, configuration_repair:{current_datetime_enabled:"must be a bool"}},
+  shadowRoot:{querySelector:() => null, querySelectorAll:() => [repairSwitch]},
+};
+assert.deepEqual(readConfigurationPreview(repairPanel), {});
+assert.deepEqual(readConfigurationDraft(repairPanel), savedRepair);
+repairSwitch.checked = true;
+assert.equal(applyConfigurationControl(repairPanel, repairSwitch).changed, true);
+assert.deepEqual(readConfigurationPreview(repairPanel), {current_datetime_enabled:true});
+
 
 let validityPrompts = 0;
 const unfinishedNumber = {

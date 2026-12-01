@@ -139,12 +139,10 @@ for (const {route, key, parent, settings, options, disable, disabledValue} of [
     disable: control => control.selectOption("ha_default"), disabledValue:"ha_default",
   },
 ]) {
-  test(`Saving disabled ${parent} preserves the last valid timeout`, async ({page}) => {
-    const errors = trackPageErrors(page);
+  async function openTimeout(page) {
     await page.goto(fixtureUrl(route));
     const panel = page.locator("extended-openai-management-panel");
     const toggle = panel.locator(`[data-config="${parent}"]`);
-    const timeout = panel.locator(`[data-config="${key}"]`);
     await expect(toggle).toBeAttached();
     await panel.evaluate((host, settings) => host._call("configuration", "save", {
       config:settings, revision:host._configData.revision,
@@ -156,6 +154,29 @@ for (const {route, key, parent, settings, options, disable, disabledValue} of [
       host._render();
     }, options);
     if (parent === "conversation_continuity") await panel.locator("#conversation-timeout-preset").selectOption("custom");
+    const timeout = panel.locator(`[data-config="${key}"]`);
+    return {panel, toggle, timeout};
+  }
+
+  test(`Saving ${key} rejects rounded values and preserves exact legacy decimals`, async ({page}) => {
+    const {panel, timeout} = await openTimeout(page);
+    const writes = () => page.evaluate(() => browserHarness.calls.filter(call => call.section === "configuration" && call.action === "save").map(call => call.config));
+    await timeout.fill("47");
+    for (const invalid of ["1e2", "30.0000000000000001"]) {
+      await timeout.fill(invalid);
+      await panel.locator("#save-config").click();
+      await expect(timeout).toBeFocused();
+      await expect(panel.locator(`[data-error="${key}"]`)).toHaveText("Use 1 to 1440 minutes.");
+      expect(await writes()).toEqual([]);
+    }
+    await timeout.fill("90.0");
+    await panel.locator("#save-config").click();
+    await expect.poll(writes).toEqual([{[key]:90}]);
+  });
+
+  test(`Saving disabled ${parent} preserves the last valid timeout`, async ({page}) => {
+    const errors = trackPageErrors(page);
+    const {panel, toggle, timeout} = await openTimeout(page);
     await timeout.fill("47");
     await timeout.fill("");
     await panel.locator("#save-config").click();

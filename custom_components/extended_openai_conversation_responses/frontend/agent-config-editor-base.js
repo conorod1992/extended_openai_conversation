@@ -75,11 +75,14 @@ export const select = (panel, key, label, value, options, description = "", disa
   disabled = !presentation.repairable && (forceVisible || disabled);
   value = presentation.value ?? value;
   options = presentation.options ?? options;
+  const choiceValue = (item) => typeof item === "object" ? item.value : item;
+  const invalid = panel._result?.configuration_repair?.[key] && !options.some(item => choiceValue(item) === value);
+  const invalidOption = invalid ? '<option value="" selected disabled data-invalid-saved-value>Invalid saved value</option>' : "";
   // Numeric choices keep numeric draft values; DOM option values are strings.
-  const numeric = options.length > 0 && options.every(item => typeof (typeof item === "object" ? item.value : item) === "number");
-  return `<div class="setting ${forceVisible ? "is-disabled eoc-unavailable-model-setting" : ""}" data-field="${key}" data-setting data-search="${panel._e(settingSearch(label, description, key, helpKey))}">${labelRow(panel, label, key, helpKey, false, value, disabled)}<select id="config-${key}" data-config="${key}" ${numeric ? 'data-type="number"' : ""} ${disabled ? "disabled" : ""}>${options.map((item) => {
-    const choice = typeof item === "object" ? item.value : item;
-    return option(panel, choice, value, friendlySettingValue(key, choice) || (typeof item === "string" ? null : item.label), presentation.disabledOption?.(choice));
+  const numeric = options.length > 0 && options.every(item => typeof choiceValue(item) === "number");
+  return `<div class="setting ${forceVisible ? "is-disabled eoc-unavailable-model-setting" : ""}" data-field="${key}" data-setting data-search="${panel._e(settingSearch(label, description, key, helpKey))}">${labelRow(panel, label, key, helpKey, false, value, disabled)}<select id="config-${key}" data-config="${key}" ${numeric ? 'data-type="number"' : ""} ${disabled ? "disabled" : ""}>${invalidOption}${options.map((item) => {
+    const choice = choiceValue(item);
+    return option(panel, choice, invalid ? undefined : value, friendlySettingValue(key, choice) || (typeof item === "string" ? null : item.label), presentation.disabledOption?.(choice));
   }).join("")}</select>${description ? `<small>${description}</small>` : ""}<span class="field-error" data-error="${key}"></span>${modelFieldNotes(panel, presentation)}</div>`;
 };
 export const toggle = (panel, key, label, value, description = "", disabled = false, helpKey = null) => {
@@ -158,7 +161,7 @@ export function renderConfiguration(panel, {voiceIdentity = null, renderExposedA
   const cleanOnly = panel._configDirty ? "disabled title=\"Save or revert the shared draft first\"" : "";
   const continuity = config.conversation_continuity !== "ha_default";
   const timeoutChoices = choices("conversation_timeout_minutes");
-  const timeoutPreset = timeoutChoices.some((item) => Number(item.value) === Number(config.conversation_timeout_minutes)) ? String(config.conversation_timeout_minutes) : "custom";
+  const timeoutPreset = timeoutChoices.some((item) => String(item.value) === String(config.conversation_timeout_minutes)) ? String(config.conversation_timeout_minutes) : "custom";
   const timeoutControl = `<div class="setting" data-field="conversation_timeout_minutes" data-setting data-search="${panel._e(settingSearch("Conversation timeout", "Starts a fresh conversation after this much inactivity.", "conversation_timeout_minutes", "conversation_timeout"))}">${labelRow(panel,"Conversation timeout","conversation_timeout_minutes","conversation_timeout")}<select aria-label="Conversation timeout preset" id="conversation-timeout-preset" ${continuity ? "" : "disabled"}>${timeoutChoices.map((item) => option(panel,String(item.value),timeoutPreset,item.label)).join("")}${option(panel,"custom",timeoutPreset,"Custom")}</select><input id="config-conversation_timeout_minutes" data-config="conversation_timeout_minutes" data-type="number" type="number" min="1" max="1440" value="${panel._e(config.conversation_timeout_minutes)}" ${continuity && timeoutPreset === "custom" ? "" : "hidden"} ${continuity ? "" : "disabled"}><small>Starts a fresh conversation after this much inactivity.</small><span class="field-error" data-error="conversation_timeout_minutes"></span></div>`;
   const jumps = [["general","General"],["conversation","Conversation"],["local","Local handling"],["prompt","Prompt"],["capabilities","Capabilities"],["archive","Archive"],["voice","Voice"],["speech","Speech"],["context","Context"],["model","Model"],["retention","Retention"],["backup","Backup & Restore"]];
   panel._configSectionFilter = new Set(panel._configSections || jumps.map(([id]) => id));

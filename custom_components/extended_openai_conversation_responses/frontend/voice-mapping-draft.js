@@ -166,6 +166,10 @@ export function voiceMappingDeviceKey(state, id) {
   return state?.aliases.get(id)?.entry?.device_id || id;
 }
 
+export function knownVoiceMappingDeviceKey(panel, id) {
+  return voiceMappingDeviceKey(states.get(panel)?.get(key(owner(panel))), id);
+}
+
 function validateRows(rows, state) {
   const result = Object.create(null);
   const devices = new Set();
