@@ -159,22 +159,79 @@ def _implementation(tool: llm.Tool) -> str:
     return f"{cls.__module__}.{cls.__qualname__}"
 
 
+def _validate_schema_structure(schema: Any) -> None:
+    """Check schema positions without interpreting HA-owned constraints or annotations."""
+    if isinstance(schema, bool):
+        return
+    if not isinstance(schema, Mapping):
+        raise ValueError("HA tool schema nodes must be objects or booleans")
+
+    if "type" in schema:
+        types = schema["type"]
+        types = types if isinstance(types, list) else [types]
+        if not types or any(
+            item
+            not in ("array", "boolean", "integer", "null", "number", "object", "string")
+            for item in types
+        ):
+            raise ValueError("HA tool schema must declare valid JSON types")
+    if "required" in schema:
+        required = schema["required"]
+        if not isinstance(required, list) or not all(
+            isinstance(name, str) for name in required
+        ):
+            raise ValueError("HA tool required properties must be a list of names")
+
+    for key in (
+        "properties",
+        "patternProperties",
+        "$defs",
+        "definitions",
+        "dependentSchemas",
+    ):
+        if key in schema:
+            children = schema[key]
+            if not isinstance(children, dict):
+                raise ValueError(f"HA tool schema {key} must map names to schemas")
+            for child in children.values():
+                _validate_schema_structure(child)
+
+    for key in ("allOf", "anyOf", "oneOf", "prefixItems", "items"):
+        if key in schema:
+            children = schema[key]
+            if key == "items" and not isinstance(children, list):
+                # Accept both the current schema form and legacy tuple schemas.
+                _validate_schema_structure(children)
+                continue
+            if not isinstance(children, list) or not children:
+                raise ValueError(
+                    f"HA tool schema {key} must be a nonempty schema array"
+                )
+            for child in children:
+                _validate_schema_structure(child)
+
+    for key in (
+        "additionalItems",
+        "additionalProperties",
+        "contains",
+        "else",
+        "if",
+        "not",
+        "propertyNames",
+        "then",
+        "unevaluatedItems",
+        "unevaluatedProperties",
+    ):
+        if key in schema:
+            _validate_schema_structure(schema[key])
+
+
 def _schema(tool: llm.Tool, serializer: Callable[[Any], Any] | None) -> dict[str, Any]:
     # Core migrated from voluptuous-openapi to probatio in 2026. Both converters
     # must receive the source serializer (not a separately reconstructed schema).
     parameters = compatible_to_openapi(tool.parameters, custom_serializer=serializer)
     if not isinstance(parameters, Mapping) or parameters.get("type") != "object":
         raise ValueError("HA tool parameters must describe an object")
-    properties = parameters.get("properties", {})
-    if not isinstance(properties, dict) or not all(
-        isinstance(child, (dict, bool)) for child in properties.values()
-    ):
-        raise ValueError("HA tool properties must map names to schemas")
-    required = parameters.get("required", [])
-    if not isinstance(required, list) or not all(
-        isinstance(name, str) for name in required
-    ):
-        raise ValueError("HA tool required properties must be a list of names")
     return dict(parameters)
 
 
@@ -502,6 +559,7 @@ def _add_tools(
                 "strict": False,
             }
             validate_provider_spec(spec)
+            _validate_schema_structure(spec["parameters"])
         except Exception:
             _LOGGER.warning("HA LLM tool schema unavailable from %s", source_label)
             continue

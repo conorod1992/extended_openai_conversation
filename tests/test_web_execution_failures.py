@@ -597,3 +597,128 @@ async def test_rest_reports_effect_phase_after_remote_mutation(
     assert [receipt.outcome for receipt in attempt.receipts] == [
         "completed" if completed else "uncertain"
     ]
+
+
+@pytest.mark.parametrize(
+    ("stage", "receipt_outcome"),
+    [
+        ("pre_dispatch", None),
+        ("disconnect", "uncertain"),
+        ("status", "uncertain"),
+        ("truncated", "completed"),
+        ("extraction", "completed"),
+        ("cancel", "uncertain"),
+    ],
+)
+async def test_scrape_post_owns_one_http_effect_and_blocks_cross_tool_replay(
+    hass, aiohttp_server, socket_enabled, monkeypatch, stage, receipt_outcome
+):
+    from types import SimpleNamespace
+
+    from custom_components.extended_openai_conversation_responses.exceptions import (
+        EffectOutcomeUnknown,
+        EffectReplayBlocked,
+        EffectResultUnavailable,
+    )
+    from custom_components.extended_openai_conversation_responses.execution_outcomes import (
+        execute_backend,
+        execution_attempt,
+    )
+    from custom_components.extended_openai_conversation_responses.tool_replay_guard import (
+        bind_effect_replay_scope,
+        replay_safety,
+    )
+    from homeassistant.helpers import llm
+
+    posted = []
+    received, release = asyncio.Event(), asyncio.Event()
+
+    async def mutate(request):
+        posted.append(await request.text())
+        received.set()
+        if stage == "cancel":
+            await release.wait()
+        if stage == "status":
+            return http_web.Response(status=500, text="private response")
+        if stage == "truncated":
+            response = http_web.StreamResponse(headers={"Content-Length": "50"})
+            await response.prepare(request)
+            await response.write(b"incomplete")
+        if stage in {"disconnect", "truncated"}:
+            request.transport.close()
+        return http_web.Response(text="<p>applied</p>", content_type="text/html")
+
+    app = http_web.Application()
+    app.router.add_post("/mutate", mutate)
+    server = await aiohttp_server(app)
+    url = str(server.make_url("/mutate"))
+    function = web.ScrapeFunction()
+    config = function.validate_schema(
+        {
+            "type": "scrape",
+            "method": "POST",
+            "resource_template": "{{ url }}",
+            "payload": "once",
+            "sensor": [{"select": "[" if stage == "extraction" else "p"}],
+        }
+    )
+    arguments = {
+        "url": url.replace("http://", "ftp://") if stage == "pre_dispatch" else url
+    }
+    tool = {"function": config}
+    entity = SimpleNamespace()
+    call = llm.ToolInput(id="first", tool_name="scrape_one", tool_args=arguments)
+
+    async with aiohttp.ClientSession() as session:
+        monkeypatch.setattr(web, "async_get_clientsession", lambda *_a, **_kw: session)
+        with execution_attempt(entity, call, tool) as attempt:
+            if stage == "cancel":
+                task = asyncio.create_task(
+                    execute_backend(function, hass, config, arguments, None, [])
+                )
+                try:
+                    async with asyncio.timeout(5):
+                        await received.wait()
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                finally:
+                    release.set()
+            else:
+                expected = {
+                    "pre_dispatch": HomeAssistantError,
+                    "disconnect": EffectOutcomeUnknown,
+                    "status": EffectOutcomeUnknown,
+                    "truncated": EffectResultUnavailable,
+                    "extraction": EffectResultUnavailable,
+                }[stage]
+                with pytest.raises(expected) as raised:
+                    await execute_backend(function, hass, config, arguments, None, [])
+                assert "ftp://" not in str(raised.value)
+                if stage == "status":
+                    assert "HTTP 500" in str(raised.value)
+                    assert "private response" not in str(raised.value)
+                if stage == "pre_dispatch":
+                    assert not isinstance(
+                        raised.value, (EffectOutcomeUnknown, EffectResultUnavailable)
+                    )
+
+        dispatched = [receipt for receipt in attempt.receipts if receipt.signature]
+        if stage == "pre_dispatch":
+            assert not dispatched and not posted
+            assert attempt.outcome == "rejected"
+            return
+        assert [(receipt.kind, receipt.outcome) for receipt in dispatched] == [
+            ("rest", receipt_outcome)
+        ]
+        if stage in {"disconnect", "extraction"}:
+            replay_safety(entity).effects["continued"] = {dispatched[0].signature}
+            retry = llm.ToolInput(id="retry", tool_name="scrape_two", tool_args=arguments)
+            with (
+                bind_effect_replay_scope(entity, "continued"),
+                execution_attempt(entity, retry, tool) as blocked,
+                pytest.raises(EffectReplayBlocked),
+            ):
+                await execute_backend(function, hass, config, arguments, None, [])
+            assert all(not receipt.signature for receipt in blocked.receipts)
+        assert posted == ["once"]

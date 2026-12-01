@@ -807,7 +807,7 @@ async def test_typed_and_exact_text_results_survive_local_and_provider_consumers
     assert is_text is isinstance(value, str)
     assert type(actual) is type(value) and actual == value
     assert execute.await_count == 2
-async def _rest_effect_tool(aiohttp_server, failure):
+async def _rest_effect_tool(aiohttp_server, failure, backend="rest"):
     from aiohttp import web
 
     effects = []
@@ -819,25 +819,27 @@ async def _rest_effect_tool(aiohttp_server, failure):
         if failure == "disconnect":
             request.transport.close()
             return web.Response()
+        if backend == "scrape":
+            return web.Response(text="<p>applied</p>", content_type="text/html")
         return web.Response(text="<unclosed>", content_type="application/xml")
 
     app = web.Application()
     app.router.add_post("/first", remote_action)
     app.router.add_post("/sibling", remote_action)
     server = await aiohttp_server(app)
-    return _tool(
-        {
-            "type": "composite",
-            "sequence": [
-                {
-                    "type": "rest",
-                    "method": "POST",
-                    "resource": str(server.make_url(path)),
-                }
-                for path in ("/first", "/sibling")
-            ],
-        }
-    ), effects
+    first = {
+        "type": backend,
+        "method": "POST",
+        "resource": str(server.make_url("/first")),
+    }
+    if backend == "scrape":
+        first["sensor"] = [{"select": "p", "value_template": "{{ 1 / 0 }}"}]
+    sibling = {
+        "type": "rest",
+        "method": "POST",
+        "resource": str(server.make_url("/sibling")),
+    }
+    return _tool({"type": "composite", "sequence": [first, sibling]}), effects
 
 
 def _rest_provider_call(mode, streaming, call_id):
@@ -891,13 +893,21 @@ def _rest_provider_call(mode, streaming, call_id):
 
 @pytest.mark.parametrize("mode", ["chat_completions", "responses"])
 @pytest.mark.parametrize("streaming", [True, False], ids=["streamed", "completed"])
-@pytest.mark.parametrize("failure", ["disconnect", "xml"])
+@pytest.mark.parametrize(
+    ("backend", "failure"),
+    [
+        pytest.param("rest", "disconnect", id="disconnect"),
+        pytest.param("rest", "xml", id="xml"),
+        pytest.param("scrape", "disconnect", id="scrape-disconnect"),
+        pytest.param("scrape", "extraction", id="scrape-extraction"),
+    ],
+)
 async def test_rest_effect_failure_stops_composite_and_blocks_replay(
-    hass, monkeypatch, aiohttp_server, socket_enabled, mode, streaming, failure
+    hass, monkeypatch, aiohttp_server, socket_enabled, mode, streaming, backend, failure
 ):
     from dataclasses import replace
 
-    tool, effects = await _rest_effect_tool(aiohttp_server, failure)
+    tool, effects = await _rest_effect_tool(aiohttp_server, failure, backend)
     agent = await _agent(hass, api_mode=mode, **{CONF_FUNCTION_TOOLS: [tool]})
     text = _chat_sse_text if mode == "chat_completions" else _responses_sse_text
     _install_wire(monkeypatch, agent, [text("Ready")])
@@ -933,10 +943,16 @@ async def test_rest_effect_failure_stops_composite_and_blocks_replay(
 
 
 @pytest.mark.parametrize(
-    ("failure", "outcome"), [("disconnect", "indeterminate"), ("xml", "partial")]
+    ("backend", "failure", "outcome"),
+    [
+        pytest.param("rest", "disconnect", "indeterminate", id="disconnect-indeterminate"),
+        pytest.param("rest", "xml", "partial", id="xml-partial"),
+        pytest.param("scrape", "disconnect", "indeterminate", id="scrape-disconnect"),
+        pytest.param("scrape", "extraction", "partial", id="scrape-extraction"),
+    ],
 )
 async def test_detached_rest_failure_settles_without_running_sibling(
-    hass, aiohttp_server, socket_enabled, freezer, caplog, failure, outcome
+    hass, aiohttp_server, socket_enabled, freezer, caplog, backend, failure, outcome
 ):
     import logging
     from types import SimpleNamespace
@@ -947,7 +963,7 @@ async def test_detached_rest_failure_settles_without_running_sibling(
     from homeassistant.core import Context
     from tests_real_ha.test_delayed_tool_due_reauthorization import _execute_now
 
-    tool, effects = await _rest_effect_tool(aiohttp_server, failure)
+    tool, effects = await _rest_effect_tool(aiohttp_server, failure, backend)
     agent = await _agent(hass, **{CONF_FUNCTION_TOOLS: [tool]})
     configured = agent._configured_function_tools_from_data(agent.subentry.data)[0]
     manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
@@ -964,3 +980,37 @@ async def test_detached_rest_failure_settles_without_running_sibling(
         await _execute_now(hass, manager, action.call_id, freezer)
     assert effects == ["/first"]
     assert f"outcome={outcome}" in caplog.text
+
+
+@pytest.mark.parametrize("failure", ["disconnect", "extraction"])
+async def test_request_rule_keeps_scrape_effect_failure_after_native_continuation(
+    hass, monkeypatch, aiohttp_server, socket_enabled, failure
+):
+    tool, effects = await _rest_effect_tool(aiohttp_server, failure, "scrape")
+    agent = await _agent(hass, **{CONF_FUNCTION_TOOLS: [tool]})
+    sent = _provider(monkeypatch, agent, [])
+    continued = []
+
+    async def record(call):
+        continued.append(call.data["message"])
+
+    hass.services.async_register("rule_probe", "record", record)
+    await agent._request_rules.async_create(
+        _local(
+            [
+                {
+                    "action": f"{DOMAIN}.{SERVICE_CALL_FUNCTION}",
+                    "data": {"function": "effect", "arguments": {}},
+                    "continue_on_error": True,
+                },
+                _record_action("continued"),
+            ]
+        )
+    )
+    result = await _say(hass, agent, "run rule")
+    assert (
+        "may have taken effect" if failure == "disconnect" else "acknowledged the request"
+    ) in _speech(result, successful=False)
+    assert effects == ["/first"]
+    assert continued == ["continued"]
+    assert not sent

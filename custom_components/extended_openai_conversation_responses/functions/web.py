@@ -42,6 +42,7 @@ from homeassistant.util.json import JSON_DECODE_EXCEPTIONS, json_loads
 from ..const import CONF_PAYLOAD_TEMPLATE
 from ..exceptions import (
     EffectOutcomeUnknown,
+    EffectReplayBlocked,
     EffectResultUnavailable,
     FunctionResponseParseError,
 )
@@ -587,6 +588,31 @@ def _render_value(
     return value_template.async_render(variables, parse_result=False)
 
 
+def _http_effect_failure(
+    rest_data: rest.data.RestData, error: Exception, *, backend: str = "REST"
+) -> EffectOutcomeUnknown | EffectResultUnavailable | None:
+    """Classify a failure using the shared HTTP adapter's dispatch evidence."""
+    phase = getattr(rest_data, "_eoai_request_phase", None)
+    if phase == "dispatched":
+        detail = (
+            str(error).removesuffix(".")
+            if isinstance(error, (SanitizedRequestError, CrossOriginRedirectBlocked))
+            else f"{backend} request completion could not be confirmed"
+        )
+        return EffectOutcomeUnknown(detail)
+    if phase == "acknowledged":
+        if isinstance(error, ExpatError):
+            detail = f"{backend} response parsing failed: ExpatError"
+        elif isinstance(error, TemplateError):
+            detail = "Template rendering failed"
+        elif isinstance(error, (_ResponseBodyError, InvalidScrapeSelector)):
+            detail = str(error).removesuffix(".")
+        else:
+            detail = f"{backend} response processing failed"
+        return EffectResultUnavailable(f"{detail}. The server acknowledged the request")
+    return None
+
+
 class RestFunction(Function):
     """REST tool for HTTP API calls."""
 
@@ -623,28 +649,8 @@ class RestFunction(Function):
                 value = _render_value(value_template, value, arguments)
             return value
         except Exception as error:
-            phase = getattr(rest_data, "_eoai_request_phase", None)
-            if phase == "dispatched":
-                detail = (
-                    str(error).removesuffix(".")
-                    if isinstance(
-                        error, (SanitizedRequestError, CrossOriginRedirectBlocked)
-                    )
-                    else "REST request completion could not be confirmed"
-                )
-                raise EffectOutcomeUnknown(detail) from None
-            if phase == "acknowledged":
-                if isinstance(error, ExpatError):
-                    detail = "REST response parsing failed: ExpatError"
-                elif isinstance(error, TemplateError):
-                    detail = "Template rendering failed"
-                elif isinstance(error, _ResponseBodyError):
-                    detail = str(error)
-                else:
-                    detail = "REST response processing failed"
-                raise EffectResultUnavailable(
-                    f"{detail}. The server acknowledged the request"
-                ) from None
+            if outcome := _http_effect_failure(rest_data, error):
+                raise outcome from None
             if isinstance(error, (aiohttp.ClientError, TimeoutError)):
                 raise HomeAssistantError(
                     f"REST request failed: {type(error).__name__}"
@@ -704,6 +710,7 @@ class ScrapeFunction(Function):
             )
         )
 
+    @owns_execution_receipts
     @private_template_diagnostics
     async def execute(
         self,
@@ -738,37 +745,51 @@ class ScrapeFunction(Function):
             {},
             scrape.const.DEFAULT_SCAN_INTERVAL,
         )
-        await coordinator.async_refresh()
-        if coordinator.data is None:
-            # HA's coordinator retains the safe HTTP status, even though its
-            # refresh API absorbs the original exception. Never forward an
-            # arbitrary coordinator exception: it may contain a private URL.
-            if isinstance(
-                (last_error := getattr(coordinator, "last_exception", None)),
-                (SanitizedRequestError, CrossOriginRedirectBlocked),
+        try:
+            await coordinator.async_refresh()
+            if coordinator.data is None:
+                # The coordinator absorbs refresh errors. Recover only known safe
+                # errors; transport details are used for classification below.
+                if isinstance(
+                    (last_error := getattr(coordinator, "last_exception", None)),
+                    (
+                        SanitizedRequestError,
+                        CrossOriginRedirectBlocked,
+                        EffectReplayBlocked,
+                    ),
+                ):
+                    raise last_error
+                raise HomeAssistantError("Remote scrape response is unavailable")
+
+            new_arguments = dict(arguments)
+            for extraction_index, (sensor_config, name) in enumerate(
+                zip(sensors, names, strict=True)
             ):
-                raise last_error
-            raise HomeAssistantError("Remote scrape response is unavailable")
+                value = await self._async_update_from_rest_data(
+                    hass, coordinator.data, sensor_config, arguments, extraction_index
+                )
+                new_arguments["value"] = value
+                if name:
+                    new_arguments[name] = value
 
-        new_arguments = dict(arguments)
-
-        for extraction_index, (sensor_config, name) in enumerate(
-            zip(sensors, names, strict=True)
-        ):
-            value = await self._async_update_from_rest_data(
-                hass, coordinator.data, sensor_config, arguments, extraction_index
-            )
-            new_arguments["value"] = value
-            if name:
-                new_arguments[name] = value
-
-        result = new_arguments["value"]
-        value_template = function_config.get(CONF_VALUE_TEMPLATE)
-
-        if value_template is not None:
-            result = _render_value(value_template, result, new_arguments)
-
-        return result
+            result = new_arguments["value"]
+            value_template = function_config.get(CONF_VALUE_TEMPLATE)
+            if value_template is not None:
+                result = _render_value(value_template, result, new_arguments)
+            return result
+        except EffectReplayBlocked:
+            raise
+        except Exception as error:
+            method = function_config.get(CONF_METHOD, rest.const.DEFAULT_METHOD)
+            if method != rest.const.DEFAULT_METHOD and (
+                outcome := _http_effect_failure(
+                    rest_data,
+                    getattr(rest_data, "last_exception", None) or error,
+                    backend="Scrape",
+                )
+            ):
+                raise outcome from None
+            raise
 
     async def _async_update_from_rest_data(
         self,
