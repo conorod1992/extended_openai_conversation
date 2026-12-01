@@ -1021,8 +1021,7 @@
     "voice_unmapped_policy": [
       "unretained",
       "shared",
-      "default_user",
-      "device_mapping"
+      "default_user"
     ],
     "voice_device_mappings": [
       "none",

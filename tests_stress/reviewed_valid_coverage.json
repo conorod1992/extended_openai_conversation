@@ -168,6 +168,6 @@
     "ModelCapabilityError:o3-pro does not support reasoning_effort; omit the setting.": 7,
     "ModelCapabilityError:o3-pro has no supported API path for function/tool calling.": 16
   },
-  "obligation_count": 8057,
-  "obligation_digest": "10c12daf16762c6d76f9ff355059ceb000c8119d67a6e36c33c38207c0926c6b"
+  "obligation_count": 7931,
+  "obligation_digest": "7acdfb2087ca4f505ef28a2db6ae96114414ff6a40e22037260199bd3185a132"
 }

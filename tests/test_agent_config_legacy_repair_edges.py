@@ -43,7 +43,7 @@ def test_legacy_number_overflow_can_preserve_repairable_usage_value():
         ("top_p", "-1e-5000"),
     ],
 )
-def test_agent_config_rejects_lossy_or_extreme_numbers(field, value):
+def test_agent_config_rejects_lossy_or_extreme_numbers(hass, field, value):
     with pytest.raises(agent_config.AgentConfigError, match=field):
         agent_config.normalize_agent_config({field: value})
     assert agent_config.normalize_agent_config(
@@ -67,7 +67,7 @@ def test_new_voice_config_rejects_invalid_values(config):
         agent_config.normalize_agent_config(config)
 
 
-def test_historical_voice_config_is_preserved_in_an_unrelated_merge():
+def test_historical_voice_config_is_preserved_in_an_unrelated_merge(hass):
     raw = {
         "voice_default_user_id": " alice ",
         "voice_device_mappings": {"stale device": "user:", "other-device": "user:opaque ID"},
@@ -92,7 +92,7 @@ def test_negative_function_call_budget_requires_explicit_legacy_admission():
 @pytest.mark.parametrize(
     "field", ["conversation_timeout_minutes", "archive_session_timeout_minutes"]
 )
-def test_timeouts_accept_exact_legacy_decimals_and_reject_lossy_text(field):
+def test_timeouts_accept_exact_legacy_decimals_and_reject_lossy_text(hass, field):
     assert agent_config.normalize_agent_config({field: " 90.0 "})[field] == 90
     for raw in ("1e2", "30.0000000000000001"):
         with pytest.raises(agent_config.AgentConfigError, match=field):
