@@ -20,18 +20,17 @@ MARKER = """    // MARK: - Helpers
 
 HELPERS = r'''
     private func openExtendedOpenAIAndEditAgent() {
-        let settings = webElement(labelContaining: "settings")
+        let extendedOpenAI = webElement(labelContaining: "extended openai")
         tapEOAIElement(
             webElement(labelContaining: "sidebar toggle"),
-            until: settings,
-            "frontend sidebar"
+            until: extendedOpenAI,
+            "frontend sidebar",
+            requireHittable: false
         )
 
         // A custom panel can be below the visible portion of the mobile drawer.
-        // Prove the drawer itself opened using the same Settings target as the
-        // upstream E2E test, then scroll the drawer until EOAI is hittable.
-        let extendedOpenAI = webElement(labelContaining: "extended openai")
-        wait(for: extendedOpenAI, timeout: Timeout.frontend, "Extended OpenAI sidebar entry")
+        // The sidebar exposes the entry before it can be tapped. Scroll the
+        // open drawer instead of toggling it again while the entry is off-screen.
         var sidebarScrolls = 0
         while !extendedOpenAI.isHittable, sidebarScrolls < 6 {
             app.webViews.firstMatch.swipeUp()
@@ -124,13 +123,18 @@ HELPERS = r'''
         wait(for: savedField, timeout: Timeout.frontend, "saved EOAI Agent name")
     }
 
-    private func tapEOAIElement(_ element: XCUIElement, until target: XCUIElement, _ description: String) {
+    private func tapEOAIElement(
+        _ element: XCUIElement, until target: XCUIElement, _ description: String,
+        requireHittable: Bool = true
+    ) {
         let deadline = Date().addingTimeInterval(Timeout.frontend)
         repeat {
             dismissLateNotificationPrompts()
-            if target.exists && target.isHittable { return }
+            if target.exists && (!requireHittable || target.isHittable) { return }
             if element.exists && element.isHittable { element.tap() }
-            if isHittable(target, within: Timeout.optional) { return }
+            if requireHittable {
+                if isHittable(target, within: Timeout.optional) { return }
+            } else if target.waitForExistence(timeout: Timeout.optional) { return }
         } while Date() < deadline
         XCTFail("The \(description) did not open after handling notification prompts")
     }

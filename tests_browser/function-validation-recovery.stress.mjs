@@ -191,8 +191,10 @@ function:
   });
 
   await openFunctionAddMenu(panel, "#add-tool");
-  await expect(panel.locator("#tool-error")).toContainText("Built-in catalogue unavailable");
-  await expect(panel.locator("#tool-save")).toBeDisabled();
+  await expect(panel.locator("#built-in-function")).toContainText("Built-in functions unavailable");
+  await expect(panel.locator("#built-in-function")).toBeDisabled();
+  await expect(panel.locator("#tool-yaml")).toBeEnabled();
+  await expect(panel.locator("#tool-save")).toBeEnabled();
   await panel.locator("#tool-cancel").click();
 
   const editor = await openAddTool(panel);

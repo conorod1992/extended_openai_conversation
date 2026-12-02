@@ -1,5 +1,6 @@
 """Contract checks for iOS Companion-app acceptance."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -106,7 +107,11 @@ def test_ios_e2e_patcher_extends_the_upstream_onboarding_test():
         'tapWebElement(labelContaining: "save changes"'
     )
     assert "-collect-test-diagnostics never" in patcher
-    assert "until: settings" in patcher
+    assert (
+        'until: extendedOpenAI,\n            "frontend sidebar",\n            requireHittable: false'
+        in patcher
+    )
+    assert "XCTAssertTrue(extendedOpenAI.isHittable" in patcher
     assert "sidebarScrolls < 6" in patcher
     assert "let pageSelector = webView.descendants(matching: .any)" in patcher
     assert (
@@ -248,8 +253,11 @@ def test_ios_fixture_uses_a_dashboard_with_an_unobstructed_header(tmp_path):
     assert "--classic-dashboard" in startup["run"]
     write_configuration(tmp_path, classic_dashboard=True)
     config = yaml.safe_load((tmp_path / "configuration.yaml").read_text())
-    assert config["lovelace"]["mode"] == "yaml"
-    dashboard = yaml.safe_load((tmp_path / "ui-lovelace.yaml").read_text())
+    store = json.loads((tmp_path / ".storage" / "frontend.system_data").read_text())
+    default_panel = store["data"]["core"]["default_panel"]
+    dashboard_entry = config["lovelace"]["dashboards"][default_panel]
+    assert dashboard_entry["mode"] == "yaml"
+    dashboard = yaml.safe_load((tmp_path / dashboard_entry["filename"]).read_text())
     assert dashboard["views"][0]["cards"][0]["type"] == "markdown"
 
 
@@ -259,6 +267,7 @@ def test_default_companion_fixture_keeps_its_existing_dashboard(tmp_path):
         (tmp_path / "configuration.yaml").read_text()
     )
     assert not (tmp_path / "ui-lovelace.yaml").exists()
+    assert not (tmp_path / ".storage" / "frontend.system_data").exists()
 
 
 def test_diagnostics_patch_targets_e2e_instead_of_the_first_unit_lane(tmp_path):

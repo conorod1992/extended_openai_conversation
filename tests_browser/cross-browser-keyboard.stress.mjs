@@ -151,7 +151,8 @@ test("keyboard-only Request Rule journey creates, edits and deletes a routing ru
   await page.keyboard.type("keyboard routing phrase");
   const actionType = panel.locator("#rule-action-type");
   await tabTo(page, actionType);
-  await page.keyboard.press("End");
+  await expect(actionType).toHaveValue("local_action");
+  await page.keyboard.press("ArrowDown");
   await expect(actionType).toHaveValue("model_routing");
   await tabTo(page, panel.locator("#rule-model"));
   await page.keyboard.type("gpt-5-mini");

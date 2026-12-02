@@ -90,7 +90,15 @@ def write_configuration(config_dir: Path, *, classic_dashboard: bool = False) ->
         # The generated Overview welcome banner overlaps the sidebar control
         # in the iOS WebView. Use an ordinary populated Lovelace dashboard for
         # this fixture so the native journey can operate the visible HA shell.
-        config += "lovelace:\n  mode: yaml\n"
+        config += (
+            "lovelace:\n"
+            "  dashboards:\n"
+            "    companion-acceptance:\n"
+            "      mode: yaml\n"
+            "      filename: ui-lovelace.yaml\n"
+            "      title: Companion acceptance\n"
+            "      show_in_sidebar: true\n"
+        )
         (config_dir / "ui-lovelace.yaml").write_text(
             "title: Companion acceptance\n"
             "views:\n"
@@ -99,6 +107,19 @@ def write_configuration(config_dir: Path, *, classic_dashboard: bool = False) ->
             "    cards:\n"
             "      - type: markdown\n"
             "        content: Welcome to Companion acceptance\n",
+            encoding="utf-8",
+        )
+        storage = config_dir / ".storage"
+        storage.mkdir(exist_ok=True)
+        (storage / "frontend.system_data").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "minor_version": 1,
+                    "key": "frontend.system_data",
+                    "data": {"core": {"default_panel": "companion-acceptance"}},
+                }
+            ),
             encoding="utf-8",
         )
     (config_dir / "configuration.yaml").write_text(config, encoding="utf-8")
