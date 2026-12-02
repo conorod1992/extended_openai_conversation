@@ -5,7 +5,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-from probatio.error import MultipleInvalid
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUser
 
@@ -30,6 +29,9 @@ from custom_components.extended_openai_conversation_responses.const import (
 )
 from custom_components.extended_openai_conversation_responses.memory import (
     async_get_memory,
+)
+from custom_components.extended_openai_conversation_responses.schema_errors import (
+    SCHEMA_ERRORS,
 )
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_API_KEY
@@ -366,7 +368,7 @@ async def test_memory_service_schema_and_manager_failures_surface_through_regist
     user.add_to_hass(hass)
     base = {"config_entry": entry.entry_id, "agent_id": subentry.subentry_id}
 
-    with pytest.raises(MultipleInvalid):
+    with pytest.raises(SCHEMA_ERRORS, match="limit"):
         await _response_service_call(
             hass,
             SERVICE_MEMORY_LIST,
@@ -634,7 +636,7 @@ async def test_query_image_service_rejects_malformed_images_before_provider_call
     entry = _entry()
     await _setup_entry(hass, entry)
 
-    with pytest.raises(MultipleInvalid):
+    with pytest.raises(SCHEMA_ERRORS, match="images"):
         await _response_service_call(
             hass,
             SERVICE_QUERY_IMAGE,
