@@ -24,6 +24,7 @@ from .exceptions import (
 )
 from .function_tool_recovery import strict_execution_failures_enabled
 from .ha_tool_result_compat import BackendExecutionFailure
+from .schema_references import local_pointer_parts, resolve_pointer
 
 if TYPE_CHECKING:
     from .action_timing import ActionTiming
@@ -312,14 +313,14 @@ def validate_strict_function_schema(schema: Mapping[str, Any]) -> None:
         )
 
     def resolve_reference(reference: Any) -> Mapping[str, Any]:
-        if not isinstance(reference, str) or not (
-            reference == "#" or reference.startswith("#/")
-        ):
-            raise _schema_error("strict $ref must be a local schema reference")
-        target: Any = schema
-        for part in reference[2:].split("/") if reference != "#" else ():
-            key = part.replace("~1", "/").replace("~0", "~")
-            target = target.get(key) if isinstance(target, Mapping) else None
+        try:
+            parts = local_pointer_parts(reference)
+        except ValueError as err:
+            raise _schema_error("strict $ref must be a local schema reference") from err
+        try:
+            target = resolve_pointer(schema, parts)
+        except KeyError, IndexError, TypeError, ValueError:
+            target = None
         if not isinstance(target, Mapping):
             raise _schema_error(
                 f"strict $ref `{reference}` does not resolve to a schema"

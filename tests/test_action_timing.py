@@ -146,6 +146,24 @@ def test_unsafe_opt_in_rejected_with_actionable_error(change, error):
         validate_function_tools([tool])
 
 
+@pytest.mark.parametrize("reference", ["#/properties/delay", "#/properties/del%61y"])
+def test_timing_opt_in_rejects_references_to_removed_legacy_delay(reference):
+    from jsonschema import Draft202012Validator
+
+    tool = deepcopy(_LEGACY_DEFAULT_CONF_FUNCTION_TOOLS[0])
+    tool["spec"]["parameters"]["properties"]["duration"] = {"$ref": reference}
+    for api in (API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS):
+        (wire,) = format_function_tools([tool], api)
+        if api == API_MODE_CHAT_COMPLETIONS:
+            wire = wire["function"]
+        schema = wire["parameters"]
+        Draft202012Validator.check_schema(schema)
+        assert Draft202012Validator(schema).is_valid({"list": [], "duration": {"seconds": 8}})
+    tool["action_timing"] = True
+    with pytest.raises(AgentConfigError, match=r"action_timing.*references.*'delay'"):
+        validate_function_tools([tool])
+
+
 @pytest.mark.parametrize(
     ("wall", "utc"),
     [

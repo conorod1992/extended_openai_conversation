@@ -6,9 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 import json
 import logging
-import re
 from typing import Any
-from urllib.parse import unquote
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -81,6 +79,7 @@ from .model_capabilities import (
 )
 from .model_payload import count_model_function_tools, prepare_model_function_tools
 from .scheduled_action_tools import scheduled_action_tools
+from .schema_references import local_pointer_parts, resolve_pointer
 from .temporary_memory import TEMPORARY_MEMORY_TOOL_NAMES, temporary_memory_tools
 
 _LOGGER = logging.getLogger(__name__)
@@ -249,35 +248,15 @@ def _has_optional_or_open_properties(schema: Any) -> bool:
         if "$dynamicRef" in node or "$recursiveRef" in node:
             return True
         if "$ref" in node:
-            reference = node["$ref"]
-            if not isinstance(reference, str) or not reference.startswith("#"):
-                return True
             try:
-                if re.search(r"%(?![0-9a-fA-F]{2})", reference):
-                    return True
-                pointer = unquote(reference[1:], errors="strict")
-                if pointer and (
-                    not pointer.startswith("/") or re.search(r"~(?:[^01]|$)", pointer)
-                ):
-                    return True
-                parts = pointer[1:].split("/") if pointer else []
+                parts = local_pointer_parts(node["$ref"])
                 if len(parts) > 32:
                     return True
-                target = schema
-                for part in parts:
-                    key = part.replace("~1", "/").replace("~0", "~")
-                    if (
-                        isinstance(target, list)
-                        and re.fullmatch(r"0|[1-9][0-9]*", key) is None
-                    ):
-                        return True
-                    target = (
-                        target[int(key)] if isinstance(target, list) else target[key]
-                    )
+                target = resolve_pointer(schema, parts)
                 if not isinstance(target, (dict, bool)):
                     return True
                 pending.append(target)
-            except KeyError, IndexError, TypeError, ValueError, UnicodeError:
+            except KeyError, IndexError, TypeError, ValueError:
                 return True
         properties = node.get("properties")
         types = node.get("type")

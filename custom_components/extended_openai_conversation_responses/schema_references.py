@@ -1,0 +1,35 @@
+"""Resolve local JSON Pointer fragments in configured Function Tool schemas."""
+
+from collections.abc import Mapping, Sequence
+import re
+from typing import Any
+from urllib.parse import unquote
+
+
+def local_pointer_parts(reference: object) -> tuple[str, ...]:
+    """Decode a local URI fragment and its JSON Pointer escapes."""
+    if not isinstance(reference, str) or not reference.startswith("#"):
+        raise ValueError("Expected a local reference")
+    if re.search(r"%(?![0-9a-fA-F]{2})", reference):
+        raise ValueError("Invalid URI escape in local reference")
+    pointer = unquote(reference[1:], errors="strict")
+    if not pointer:
+        return ()
+    if not pointer.startswith("/") or re.search(r"~(?:[^01]|$)", pointer):
+        raise ValueError("Invalid JSON Pointer in local reference")
+    return tuple(
+        part.replace("~1", "/").replace("~0", "~") for part in pointer[1:].split("/")
+    )
+
+
+def resolve_pointer(schema: Mapping[str, Any], parts: Sequence[str]) -> Any:
+    """Follow decoded keys and canonical array indices within a schema."""
+    target: Any = schema
+    for key in parts:
+        if isinstance(target, Mapping):
+            target = target[key]
+        elif isinstance(target, list) and re.fullmatch(r"0|[1-9][0-9]*", key):
+            target = target[int(key)]
+        else:
+            raise TypeError("Invalid target in local reference")
+    return target

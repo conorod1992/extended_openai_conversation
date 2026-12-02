@@ -13,6 +13,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
 from .local_time import wall_time_instants
+from .schema_references import local_pointer_parts
 
 ACTION_TIMING_OPTION = "action_timing"
 _WALL_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}")
@@ -64,6 +65,60 @@ def uses_action_timing(tool: Mapping[str, Any]) -> bool:
     return tool.get(ACTION_TIMING_OPTION) is True
 
 
+def _references_legacy_delay(schema: Any) -> bool:
+    """Look for local references to the property in retained schema positions."""
+    pending = [schema]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(node)
+        if not isinstance(node, Mapping):
+            continue
+        for keyword in ("$ref", "$dynamicRef", "$recursiveRef"):
+            if keyword not in node:
+                continue
+            try:
+                parts = local_pointer_parts(node[keyword])
+            except ValueError:
+                continue
+            if parts[:2] == ("properties", "delay"):
+                return True
+        for keyword in (
+            "properties",
+            "patternProperties",
+            "dependentSchemas",
+            "dependencies",
+            "$defs",
+            "definitions",
+        ):
+            children = node.get(keyword)
+            if isinstance(children, Mapping):
+                pending.extend(children.values())
+        pending.extend(
+            node[keyword]
+            for keyword in (
+                "allOf",
+                "anyOf",
+                "oneOf",
+                "not",
+                "if",
+                "then",
+                "else",
+                "items",
+                "prefixItems",
+                "contains",
+                "propertyNames",
+                "additionalProperties",
+                "additionalItems",
+                "unevaluatedItems",
+                "unevaluatedProperties",
+                "contentSchema",
+            )
+            if keyword in node
+        )
+    return False
+
+
 def model_timing_spec(spec: dict[str, Any]) -> dict[str, Any]:
     """Project a compatible authored object schema without editing it."""
     from .function_execution import supports_function_tool_delay
@@ -102,6 +157,11 @@ def model_timing_spec(spec: dict[str, Any]) -> dict[str, Any]:
                 "path. Make 'delay' optional or leave action_timing off"
             )
         del properties["delay"]
+        if _references_legacy_delay(parameters):
+            raise ActionTimingError(
+                "Action timing cannot replace the legacy input while the schema "
+                "references 'delay'. Move references to a separate schema or leave action_timing off"
+            )
     properties["timing"] = {
         "type": "object",
         "properties": deepcopy(_TIMING_PROPERTIES),
