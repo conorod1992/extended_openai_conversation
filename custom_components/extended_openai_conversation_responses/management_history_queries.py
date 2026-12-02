@@ -36,7 +36,13 @@ from .management_result_limits import (
     page_metadata,
 )
 from .runtime_hardening import MAX_MODEL_TOOL_RESULT_CHARACTERS
-from .usage import UsageRun, add_usage_counts, is_usage_count, is_usage_day_key
+from .usage import (
+    OMITTED_PROVIDER_USAGE_DETAILS,
+    UsageRun,
+    add_usage_counts,
+    is_usage_count,
+    is_usage_day_key,
+)
 
 MAX_MANAGEMENT_HISTORY_OFFSET = 10_000
 
@@ -93,6 +99,9 @@ def usage_summary(manager: Any) -> dict[str, Any]:
         lifetime.get("details", {}), max_keys=MANAGEMENT_USAGE_BREAKDOWN_KEYS
     )
     lifetime["details"] = details
+    if getattr(manager, "provider_details_omitted", False) is True:
+        details_meta["has_more"] = True
+        details_meta["collection_omitted"] = True
     lifetime["details_meta"] = details_meta
     latest = manager.latest_run
     return {
@@ -230,10 +239,16 @@ def usage_requests_page(
     requests: list[dict[str, Any]] = []
     for request in page:
         item = asdict(request)
+        collection_omitted = bool(
+            item["details"].pop(OMITTED_PROVIDER_USAGE_DETAILS, 0)
+        )
         details, details_meta = _bounded_mapping(
             item.get("details", {}), max_keys=MANAGEMENT_USAGE_BREAKDOWN_KEYS
         )
         item["details"] = details
+        if collection_omitted:
+            details_meta["has_more"] = True
+            details_meta["collection_omitted"] = True
         item["details_meta"] = details_meta
         requests.append(item)
     return {

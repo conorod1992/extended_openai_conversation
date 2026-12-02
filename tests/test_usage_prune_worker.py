@@ -123,3 +123,31 @@ async def test_pruning_allows_loop_work_while_survivor_conversion_is_pending(
         result = await task
     assert result == {"deleted_requests": 1, "deleted_runs": 0}
     assert len(manager.requests) == 30000 and len(manager.runs) == 10000
+
+
+async def test_failed_retention_prune_retries_during_inactivity(monkeypatch):
+    from tests.test_usage_accounting_recovery import (
+        FailingCheckpointStorage,
+        _wait_for_checkpoint,
+    )
+
+    monkeypatch.setattr(usage, "_USAGE_PRUNE_RETRY_SECONDS", 0.03)
+    store = FailingCheckpointStorage()
+    manager = _manager(store, request_retention_days=7, run_retention_days=7)
+    manager.requests = [
+        _request("expired", (dt_util.utcnow() - timedelta(days=8)).isoformat()),
+        _request("retained", dt_util.utcnow().isoformat()),
+    ]
+    store.remaining_failures = 1
+    await manager._async_prune_usage_if_due()
+    await manager._prune_task
+    assert [record.request_id for record in manager.requests] == ["expired", "retained"]
+    assert manager._prune_retry_handle is not None
+    await _wait_for_checkpoint(
+        lambda: store.data is not None and len(manager.requests) == 1
+    )
+    assert [record["request_id"] for record in store.data["requests"]] == ["retained"]
+    assert [record.request_id for record in manager.requests] == ["retained"]
+    assert store.attempted_writes == 2
+    assert manager._prune_retry_handle is None
+    await manager.async_prepare_for_deletion()

@@ -227,7 +227,7 @@ const fullResult = {days:fullDays, summary:{lifetime}, runs:{runs:[
 const partialTokens = renderUsagePage(allPanel, fullResult);
 assert.match(partialTokens, /saved daily history and cumulative lifetime counters differ/);
 assert.match(partialTokens, /41 cached input · Uncached unavailable/);
-assert.match(partialTokens, /<td>0<\/td><td>41<\/td><td>—<\/td>/);
+assert.match(partialTokens, /<td>—<\/td><td>41<\/td><td>—<\/td>/);
 assert.match(partialTokens, /41 cached input tokens reported\. Cache share unavailable/);
 for (const state of [
   {...fullResult, days:{...fullDays, complete_history:false}},
@@ -259,6 +259,7 @@ const requestsPanel = {
 bindUsageDiagnostics(requestsPanel);
 await requestButton.onclick();
 assert.match(requestBody.innerHTML, /34 input.*6 output.*17 cached.*2 reasoning/);
+assert.match(requestBody.innerHTML, /— total tokens/);
 assert.match(requestBody.innerHTML, /1 tool call requested/);
 assert.match(requestBody.innerHTML, /input_audio_tokens: 8/);
 assert.match(requestBody.innerHTML, /Some provider measurements were omitted/);

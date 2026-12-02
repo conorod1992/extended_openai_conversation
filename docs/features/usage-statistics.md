@@ -100,7 +100,11 @@ When a daily model, provider or API mode breakdown exceeds its entry limit, the 
 
 If a clear or retention write loses its acknowledgement, the integration checks what reached disk before saving further details. If the detail store cannot be read, new detail writes are suspended until storage can be reloaded. Healthy daily and lifetime totals continue to be recorded.
 
+Routine checkpoint failures trigger up to three background retries, including when the assistant is idle. A retry uses current accounting and retention. Clears and restores settle under their own storage transactions. Background retention also retries after its cooldown within a daily budget. Diagnostics distinguish pending writes, failed checkpoints, retry activity, and persistence. A failed legacy compatibility copy can leave older totals visible after a rollback.
+
 Recent-run timestamps are displayed in Home Assistant's configured timezone using the browser's locale, while the exact provider timestamp remains available on the semantic time element. **Cached input** is request content the provider has seen before and can reuse. It remains part of total tokens rather than additional usage, and may cost less than uncached input when the provider supports discounted caching.
+
+A dash marks a token counter that can be zero or unavailable in the retained data. Reported token fields can be available independently, including cached input when no total is available. The integration keeps previously recorded provider-specific counters and standard measurements. It limits new optional provider-defined fields and indicates when some measurements were omitted.
 
 Detailed request and run records are content-free. They never contain prompts, replies, tool arguments, tool results, memories, knowledge text, attachments, provider payloads, web-search bodies, or hidden reasoning.
 

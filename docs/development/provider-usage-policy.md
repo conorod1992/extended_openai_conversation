@@ -26,9 +26,12 @@ completeness rules; an unexplained provider total is retained until those rules
 allow replacement. Local estimates never participate in that calculation.
 
 With no usable report, accounting retains zero provider tokens and still records
-the request's existing success/failure and duration metadata. Stored aggregate,
-daily, run and request formats, historical records, pricing interpretation and
-the token-only management UI are unchanged. No storage migration is needed.
+the request's success, failure and duration metadata. In management, a dash
+marks retained token measurements for which zero and unavailable are
+indistinguishable. Optional provider-defined details are bounded during capture
+and in lifetime accounting. Previously saved counters and standard measurements
+remain available. Omission flags use the existing optional detail map, so this
+change needs no storage migration.
 
 ## Context selection
 

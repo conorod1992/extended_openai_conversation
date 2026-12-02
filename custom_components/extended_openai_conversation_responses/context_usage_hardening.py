@@ -12,11 +12,13 @@ import math
 from typing import Any
 
 from .usage import (
-    MAX_PROVIDER_USAGE_DETAIL_FIELDS,
+    OMITTED_PROVIDER_USAGE_DETAILS,
+    STANDARD_PROVIDER_USAGE_DETAILS,
     RequestUsage,
     extract_usage,
     is_usage_count,
     provider_usage_detail_counts,
+    set_optional_usage_detail,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -130,6 +132,8 @@ def _merge_provider_usage(
     previous = target.reported
     """Update supplied cumulative fields without adding repeated snapshots."""
     merged = replace(previous, details=dict(previous.details))
+    if normalized.details.get(OMITTED_PROVIDER_USAGE_DETAILS):
+        merged.details[OMITTED_PROVIDER_USAGE_DETAILS] = 1
     components_updated: set[str] = set()
     for field, aliases in (
         ("input_tokens", ("input_tokens", "prompt_tokens")),
@@ -170,16 +174,12 @@ def _merge_provider_usage(
             setattr(merged, field, getattr(normalized, field))
             if prefix == "input":
                 target.reported_cache = True
-        for name, value in provider_usage_detail_counts(details, supplied_only=True):
-            detail_key = f"{prefix}_{name}"
-            if value:
-                if (
-                    detail_key in merged.details
-                    or len(merged.details) < 2 * MAX_PROVIDER_USAGE_DETAIL_FIELDS
-                ):
-                    merged.details[detail_key] = value
-            else:
-                merged.details.pop(detail_key, None)
+        for name, value in provider_usage_detail_counts(
+            details,
+            supplied_only=True,
+            standard=STANDARD_PROVIDER_USAGE_DETAILS[prefix],
+        ):
+            set_optional_usage_detail(merged.details, f"{prefix}_{name}", value)
     return merged
 
 
@@ -204,7 +204,11 @@ def _capture_provider_usage(
             if any(is_usage_count(_usage_value(raw_usage, name)) for name in names):
                 target.reported_headlines |= mask
     normalized = extract_usage(raw_usage)
-    if _has_token_count(normalized) or _has_reported_details(raw_usage):
+    if (
+        _has_token_count(normalized)
+        or normalized.details.get(OMITTED_PROVIDER_USAGE_DETAILS)
+        or _has_reported_details(raw_usage)
+    ):
         target.reported = _merge_provider_usage(target, raw_usage, normalized)
         if target.reported.input_tokens > 0:
             target.context_estimate = None

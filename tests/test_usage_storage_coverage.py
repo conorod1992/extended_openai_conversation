@@ -11,6 +11,8 @@ import pytest
 from custom_components.extended_openai_conversation_responses import usage
 from custom_components.extended_openai_conversation_responses.management_history_queries import (
     usage_daily_page,
+    usage_requests_page,
+    usage_summary,
 )
 from homeassistant.core import CoreState
 from homeassistant.exceptions import HomeAssistantError
@@ -144,6 +146,47 @@ def test_usage_optional_count_capture_does_not_invoke_unbounded_fallback():
 
     details = SimpleNamespace(model_dump=broken_dump, accepted_prediction_tokens=4)
     assert list(usage.provider_usage_detail_counts(details)) == []
+
+
+@pytest.mark.parametrize("legacy_growth", [-1, 4])
+async def test_provider_detail_budget_preserves_history_and_standard_measurements(legacy_growth):
+    maximum = usage.MAX_LIFETIME_PROVIDER_USAGE_DETAIL_FIELDS
+    stored = {f"input_provider_{index}": 1 for index in range(maximum + legacy_growth)}
+    mirror, days, details = FakeStorage({"details": stored}), FakeStorage(), FakeStorage()
+    manager = usage.UsageManager(mirror, days, details)
+    await manager.async_initialize()
+    await manager.async_record_request(
+        successful=True,
+        usage=usage.RequestUsage(details={"input_provider_0": 3, "input_new": 5}),
+    )
+    raw = {
+        "cached_tokens": 9,
+        **{f"vendor_{index}": 2 for index in range(512)},
+        "audio_tokens": 17,
+    }
+    await manager.async_record_request(
+        successful=True, usage=usage.extract_usage({"input_tokens_details": raw})
+    )
+    counts = manager.as_dict()["details"]
+    assert stored.keys() <= counts.keys()
+    assert counts["input_provider_0"] == 4
+    assert counts["input_cached_tokens"] == 9
+    assert counts["input_audio_tokens"] == 17
+    assert len(counts) == max(maximum, len(stored)) + 2
+    assert manager.provider_details_omitted
+    assert usage.OMITTED_PROVIDER_USAGE_DETAILS not in counts
+    assert usage_summary(manager)["lifetime"]["details_meta"]["collection_omitted"]
+    request = usage_requests_page(manager, None)["requests"][0]
+    assert request["details"]["input_audio_tokens"] == 17
+    assert request["details_meta"]["has_more"] and request["details_meta"]["collection_omitted"]
+    assert usage.OMITTED_PROVIDER_USAGE_DETAILS not in request["details"]
+    exported = await manager.async_backup_data()
+    restored_totals, *_ = usage.UsageManager.validate_backup_data(exported, "updated")
+    assert restored_totals.details[usage.OMITTED_PROVIDER_USAGE_DETAILS] == 1
+    fresh = usage.UsageManager(mirror, days, details)
+    await fresh.async_initialize()
+    assert fresh.as_dict()["details"] == counts and fresh.provider_details_omitted
+    await manager.async_prepare_for_deletion()
 
 
 async def test_usage_readback_refuses_a_quarantined_native_store(hass, monkeypatch):

@@ -419,24 +419,33 @@ class DelayedStorage:
 
 
 @pytest.mark.parametrize("expired", [False, True])
-async def test_failed_startup_retention_cleanup_preserves_pending_checkpoint(expired):
+async def test_failed_startup_retention_cleanup_preserves_pending_checkpoint(expired, monkeypatch):
+    monkeypatch.setattr(usage_module, "_USAGE_CHECKPOINT_RETRY_SECONDS", 0.03)
+
     class FailingPruneStore(usage_module._UsageStore):
         def __init__(self, data):
             self.data = data
             self.pending = None
+            self._load_empty = False
+            self.fail = True
 
         async def async_load(self):
             return deepcopy(self.data)
 
         def async_delay_save(self, callback, delay):
             self.pending = callback
+            self._checkpoint_deadline = asyncio.get_running_loop().time() + delay
 
         async def async_save(self, data):
             self.pending = None
-            raise OSError("prune write failed")
+            self._checkpoint_deadline = None
+            if self.fail:
+                raise OSError("prune write failed")
+            self.data = deepcopy(data)
 
         async def async_read_persisted_details(self):
             self.pending = None
+            self._checkpoint_deadline = None
             return await self.async_load()
 
     timestamp = dt_util.utcnow() - timedelta(days=10 if expired else 0)
@@ -462,9 +471,14 @@ async def test_failed_startup_retention_cleanup_preserves_pending_checkpoint(exp
         await manager.async_prune_details()
 
     assert mutation_failure(error.value).outcome == "rejected"
-    assert details.pending() == before
+    assert manager.persistence_status()["detail_checkpoint_retry_pending"]
     assert len(manager.requests) == len(manager.runs) == persisted_count + 1
     assert manager.totals.total_tokens == 9
+    details.fail = False
+    async with asyncio.timeout(5):
+        while details.data != before:
+            await asyncio.sleep(0.01)
+    await manager.async_prepare_for_deletion()
 
 
 async def test_routine_usage_persistence_is_owned_and_coalesced_by_manager() -> None:

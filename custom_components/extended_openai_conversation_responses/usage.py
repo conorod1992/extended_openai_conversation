@@ -12,7 +12,7 @@ from collections.abc import (
     Mapping,
 )
 from contextlib import asynccontextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date as calendar_date, datetime, timedelta
@@ -71,6 +71,8 @@ _USAGE_MANAGERS = f"{DOMAIN}.usage_managers"
 _VOLATILE_USAGE_MANAGERS = f"{DOMAIN}.volatile_usage_managers"
 _USAGE_GETTER_LOCKS = f"{DOMAIN}.usage_getter_locks"
 _USAGE_SAVE_DELAY_SECONDS = 5.0
+_USAGE_CHECKPOINT_RETRY_SECONDS = 15.0
+_USAGE_CHECKPOINT_MAX_RETRIES = 3
 _USAGE_PRUNE_RETRY_SECONDS = 300.0
 _USAGE_PRUNE_MAX_ATTEMPTS_PER_DAY = 2
 _RUN_ACCOUNTING_DATES = "run_accounting_dates"
@@ -82,7 +84,23 @@ _RUN_ATTRIBUTION_COUNTERS = frozenset(
 )
 MAX_RECENT_LIMIT = 200
 MAX_PROVIDER_USAGE_DETAIL_FIELDS = 128
+MAX_LIFETIME_PROVIDER_USAGE_DETAIL_FIELDS = 512
 _MAX_PROVIDER_USAGE_DETAIL_KEY_CHARACTERS = 256
+OMITTED_PROVIDER_USAGE_DETAILS = "__eoai_usage_omitted_details_v1"
+STANDARD_PROVIDER_USAGE_DETAILS = {
+    "input": ("cached_tokens", "audio_tokens"),
+    "output": (
+        "reasoning_tokens",
+        "audio_tokens",
+        "accepted_prediction_tokens",
+        "rejected_prediction_tokens",
+    ),
+}
+_STANDARD_PROVIDER_USAGE_KEYS = frozenset(
+    f"{prefix}_{name}"
+    for prefix, names in STANDARD_PROVIDER_USAGE_DETAILS.items()
+    for name in names
+)
 # Home Assistant's JSON encoder supports unsigned 64-bit counters.
 _MAX_USAGE_COUNT = (1 << 64) - 1
 _TOKEN_FIELDS = (
@@ -115,14 +133,29 @@ class _UsageStore(PropagatingWriteStore):
 
     _null_payload_label = "Usage"
     _checkpoint_deadline: float | None = None
+    _checkpoint_writing = False
     checkpoint_failed = False
+    checkpoint_report: Callable[[bool], None] | None = None
+
+    @property
+    def checkpoint_pending(self) -> bool:
+        return self._checkpoint_deadline is not None or self._checkpoint_writing
+
+    @property
+    def checkpoint_writable(self) -> bool:
+        return not (
+            self._load_empty
+            or self.rejected_payload
+            or self._newer_version
+            or (self._recovery_gate is not None and self._recovery_gate.deleted)
+        )
 
     @callback
     def async_delay_save(
         self, data_func: Callable[[], dict[str, Any]], delay: float = 0
     ) -> None:
         """Replace pending data while holding its original checkpoint deadline."""
-        if self.rejected_payload or self._newer_version is not None:
+        if not self.checkpoint_writable:
             # Canonical daily aggregates can continue after a mirror rejection.
             return
         now = self.hass.loop.time()
@@ -134,12 +167,26 @@ class _UsageStore(PropagatingWriteStore):
         # Store has consumed the pending data. A load may evaluate the data
         # callback too, so evaluating a snapshot cannot retire this deadline.
         self._checkpoint_deadline = None
+        self._checkpoint_writing = True
+        succeeded = None
         try:
             await super()._async_write_data(data)
         except OSError:
-            self.checkpoint_failed = True
+            if not _EXPLICIT_USAGE_SAVE.get():
+                self.checkpoint_failed = True
+            succeeded = False
             raise
-        self.checkpoint_failed = False
+        else:
+            self.checkpoint_failed = False
+            succeeded = True
+        finally:
+            self._checkpoint_writing = False
+            if (
+                succeeded is not None
+                and self.checkpoint_report is not None
+                and not _EXPLICIT_USAGE_SAVE.get()
+            ):
+                self.checkpoint_report(succeeded)
 
     async def async_save(self, data: dict[str, Any]) -> None:
         token = _EXPLICIT_USAGE_SAVE.set(True)
@@ -402,13 +449,21 @@ def _reconcile_legacy_usage_totals(
 
 
 def provider_usage_detail_counts(
-    details: Any, *, supplied_only: bool = False
+    details: Any,
+    *,
+    supplied_only: bool = False,
+    standard: tuple[str, ...] = (),
+    on_limit: Callable[[], None] | None = None,
 ) -> Iterator[tuple[str, int]]:
     """Read a bounded set of optional counts without dumping SDK structures."""
     supplied = getattr(details, "model_fields_set", None) if supplied_only else None
     entries: Iterator[tuple[Any, Any]]
+    read: Callable[[str, Any], Any]
     if isinstance(details, BaseModel):
-        entries = chain(vars(details).items(), (details.model_extra or {}).items())
+        declared, extras = vars(details), details.model_extra or {}
+        entries = chain(declared.items(), extras.items())
+        source_size = len(declared) + len(extras)
+        read = partial(getattr, details)
     else:
         if hasattr(details, "model_dump"):
             try:
@@ -420,15 +475,40 @@ def provider_usage_detail_counts(
         if not isinstance(details, Mapping):
             return
         entries = iter(details.items())
+        source_size = len(details)
+        read = details.get
+    if source_size > MAX_PROVIDER_USAGE_DETAIL_FIELDS and on_limit is not None:
+        on_limit()
+    for name in standard:
+        if (not isinstance(supplied, set) or name in supplied) and is_usage_count(
+            value := read(name, None)
+        ):
+            yield name, value
     for name, value in islice(entries, MAX_PROVIDER_USAGE_DETAIL_FIELDS):
         if (
             isinstance(name, str)
             and len(name) <= _MAX_PROVIDER_USAGE_DETAIL_KEY_CHARACTERS
+            and name not in standard
             and (not isinstance(supplied, set) or name in supplied)
             and is_usage_detail_key(name)
             and is_usage_count(value)
         ):
             yield name, value
+
+
+def set_optional_usage_detail(details: dict[str, int], name: str, amount: int) -> None:
+    """Keep normal measurements even if custom fields have exhausted their budget."""
+    if not amount:
+        details.pop(name, None)
+    elif (
+        name in details
+        or name in _STANDARD_PROVIDER_USAGE_KEYS
+        or len(details)
+        < 2 * MAX_PROVIDER_USAGE_DETAIL_FIELDS - len(_STANDARD_PROVIDER_USAGE_KEYS) - 1
+    ):
+        details[name] = amount
+    else:
+        details[OMITTED_PROVIDER_USAGE_DETAILS] = 1
 
 
 def extract_usage(usage: Any) -> RequestUsage:
@@ -454,9 +534,12 @@ def extract_usage(usage: Any) -> RequestUsage:
     reasoning_tokens = _integer(_value(output_details, "reasoning_tokens"))
     details: dict[str, int] = {}
     for prefix, detail_source in (("input", input_details), ("output", output_details)):
-        for key, amount in provider_usage_detail_counts(detail_source):
-            if amount:
-                details[f"{prefix}_{key}"] = amount
+        for key, amount in provider_usage_detail_counts(
+            detail_source,
+            standard=STANDARD_PROVIDER_USAGE_DETAILS[prefix],
+            on_limit=lambda: details.update({OMITTED_PROVIDER_USAGE_DETAILS: 1}),
+        ):
+            set_optional_usage_detail(details, f"{prefix}_{key}", amount)
     return RequestUsage(
         input_tokens,
         output_tokens,
@@ -517,6 +600,23 @@ class UsageManager:
         self._prune_attempt_date: str | None = None
         self._prune_attempt_count = 0
         self._prune_task: asyncio.Task[Any] | None = None
+        self._prune_retry_handle: asyncio.TimerHandle | None = None
+        self._checkpoint_retry_handle: asyncio.TimerHandle | None = None
+        self._checkpoint_retry_task: asyncio.Task[None] | None = None
+        self._checkpoint_recovering: str | None = None
+        self._checkpoint_failures: dict[str, int] = {}
+        self._mirror_candidate: dict[str, Any] | None = None
+        self._mirror_needs_repair = False
+        self._checkpoint_stores: dict[str, UsageStorage] = {}
+        if daily_storage is None:
+            self._checkpoint_stores["aggregate"] = storage
+        else:
+            self._checkpoint_stores.update(aggregate=daily_storage, mirror=storage)
+        if detail_storage is not None:
+            self._checkpoint_stores["detail"] = detail_storage
+        for role, store in self._checkpoint_stores.items():
+            if isinstance(store, _UsageStore):
+                store.checkpoint_report = partial(self._report_routine_checkpoint, role)
 
     async def async_initialize(self) -> None:
         """Load persisted state transactionally and make retries idempotent."""
@@ -544,16 +644,13 @@ class UsageManager:
                 totals_data = await self._storage.async_load()
                 staged_totals = _totals_from_storage(totals_data)
             totals_need_repair = _stored_totals_need_repair(totals_data)
+            mirror_needs_repair = False
             revision = (
                 daily_data.get(_TOTALS_REVISION) if daily_data is not None else None
             )
             # Unmarked snapshots predate provenance. The flat mirror alone
             # cannot distinguish a legacy write from an incomplete modern write.
-            if (
-                canonical_totals
-                and isinstance(revision, str)
-                and not totals_need_repair
-            ):
+            if canonical_totals and not totals_need_repair:
                 try:
                     mirror = await self._storage.async_load()
                 except (
@@ -562,6 +659,7 @@ class UsageManager:
                     NotImplementedError,
                     OSError,
                     StorageRepairRequired,
+                    UnsupportedStorageVersionError,
                 ) as error:
                     log_handled_failure(
                         _LOGGER,
@@ -570,9 +668,11 @@ class UsageManager:
                         level=logging.DEBUG,
                     )
                 else:
-                    staged_totals = _reconcile_legacy_usage_totals(
-                        staged_totals, revision, mirror
-                    )
+                    mirror_needs_repair = _stored_totals_need_repair(mirror)
+                    if isinstance(revision, str) and not mirror_needs_repair:
+                        staged_totals = _reconcile_legacy_usage_totals(
+                            staged_totals, revision, mirror
+                        )
 
             load_failed = False
             loaded_details = None
@@ -623,6 +723,7 @@ class UsageManager:
             self._detail_retention_dirty = detail_retention_dirty
             self._totals_need_repair = totals_need_repair
             self._daily_needs_repair = daily_needs_repair
+            self._mirror_needs_repair = mirror_needs_repair
             self._details_need_repair = details_need_repair
             self._detail_records_repairable = detail_records_repairable
             if self._aggregates_need_repair:
@@ -649,6 +750,9 @@ class UsageManager:
             )
             try:
                 await self._async_save_aggregates()
+            except Exception:
+                self._mark_checkpoint_failed("aggregate")
+                raise
             finally:
                 # Preserve this API's save errors and in-memory accounting;
                 # observers must see the changed counter even if saving fails.
@@ -697,11 +801,8 @@ class UsageManager:
         The coordinator must first drain request readers under its exclusive
         maintenance lease, and must remove the owned stores afterward.
         """
-        task = self._prune_task
-        if task is not None and not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
         self.dispose_maintenance()
+        await self._async_cancel_maintenance_tasks()
 
     def dispose_maintenance(self) -> None:
         """Release callbacks without flushing data during permanent deletion."""
@@ -710,6 +811,8 @@ class UsageManager:
 
     def _cancel_maintenance(self) -> None:
         """Release timer and stop listeners without changing recovery state."""
+        self._cancel_prune_retry()
+        self._cancel_checkpoint_retry()
         if self._cancel_retention is not None:
             self._cancel_retention()
             self._cancel_retention = None
@@ -717,9 +820,24 @@ class UsageManager:
             self._cancel_stop()
             self._cancel_stop = None
 
+    async def _async_cancel_maintenance_tasks(self) -> None:
+        tasks = [
+            task
+            for task in (self._prune_task, self._checkpoint_retry_task)
+            if task is not None
+            and not task.done()
+            and task is not asyncio.current_task()
+        ]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def async_shutdown(self, _event: Any = None) -> None:
         """Cancel active request owners and durably flush their normal finalizers."""
+        self._stopping = True
         self._cancel_maintenance()
+        await self._async_cancel_maintenance_tasks()
         gate = (
             self._storage._recovery_gate
             if isinstance(self._storage, RecoveryGuardedStore)
@@ -729,7 +847,6 @@ class UsageManager:
             return
         try:
             async with async_storage_lock(self._storage, self._shutdown_lock):
-                self._stopping = True
                 tasks = set(self._active_runs.values()) - {asyncio.current_task()}
                 for task in tasks:
                     if not task.done():
@@ -744,24 +861,41 @@ class UsageManager:
                         "Usage flush deferred while assistant restore recovery is pending"
                     )
                     return
-                if not self._aggregates_need_repair:
-                    await self._async_save_aggregates()
-                if not self._repair_required:
-                    await self._async_save_details()
+                async with self._lock:
+                    errors: list[Exception] = []
+                    if not self._aggregates_need_repair:
+                        try:
+                            await self._async_save_aggregates()
+                        except Exception as error:
+                            self._mark_checkpoint_failed("aggregate")
+                            errors.append(error)
+                    if not self._repair_required:
+                        try:
+                            await self._async_retry_detail_checkpoint()
+                        except Exception as error:
+                            self._mark_checkpoint_failed("detail")
+                            errors.append(error)
+                    if len(errors) == 1:
+                        raise errors[0]
+                    if errors:
+                        raise ExceptionGroup(
+                            "Usage shutdown checkpoints failed", errors
+                        )
         except HomeAssistantError:
             if gate is None or not gate.deleted:
                 raise
 
     def current_run(self) -> UsageRun | None:
-        return self._current_run.get()
+        run = self._current_run.get()
+        return run if run is not None and run.completed_at is None else None
 
     def current_primary_request_model(self) -> str | None:
         """Return the latest model used for the active conversation or AI Task."""
-        run = self._current_run.get()
+        run = self.current_run()
         return self._primary_request_models.get(run.run_id) if run is not None else None
 
     def mark_current_run_failed(self, error_type: str) -> None:
-        if run := self._current_run.get():
+        if run := self.current_run():
             run.successful = False
             run.error_type = error_type[:128]
             record_current_run_failure(run.error_type)
@@ -809,7 +943,7 @@ class UsageManager:
                     api_mode=api_mode,
                 )
 
-            run = self._current_run.get()
+            run = self.current_run()
             if run is not None:
                 if request_stage in {"initial", "after_tool"} and model:
                     self._primary_request_models[run.run_id] = model
@@ -939,6 +1073,9 @@ class UsageManager:
         storage = self._detail_storage
         if storage is None:
             return
+        pending_checkpoint = (
+            isinstance(storage, _UsageStore) and storage.checkpoint_pending
+        )
         details = await asyncio.to_thread(_serialize_usage_detail_store, requests, runs)
         readback_outcome: MutationFailure | None = None
         published = False
@@ -950,6 +1087,9 @@ class UsageManager:
             self._details_need_repair = False
             self._detail_records_repairable = False
             self._detail_retention_dirty = False
+            self._clear_checkpoint_failure("detail")
+            if isinstance(storage, _UsageStore):
+                storage.checkpoint_failed = False
             published = True
 
         def invalidate() -> None:
@@ -1002,10 +1142,8 @@ class UsageManager:
                     )
                 )
             ):
-                if isinstance(storage, _UsageStore) and not self._stopping:
-                    self._schedule_store_snapshot(
-                        storage, lambda: self._usage_snapshot("details")
-                    )
+                if pending_checkpoint:
+                    self._mark_checkpoint_failed("detail")
                 readback_outcome = MutationFailure("rejected")
                 return
             self.requests, self.runs = retained_requests, retained_runs
@@ -1052,6 +1190,7 @@ class UsageManager:
             self.runs = runs
             self._last_prune_date = dt_util.utcnow().date().isoformat()
             self._next_prune_retry = 0.0
+            self._cancel_prune_retry()
         self._notify()
         return result
 
@@ -1082,6 +1221,9 @@ class UsageManager:
 
     async def _async_prune_usage_if_due(self) -> None:
         """Schedule bounded daily retention maintenance outside the response path."""
+        self._schedule_usage_prune_if_due()
+
+    def _schedule_usage_prune_if_due(self) -> None:
         if self._stopping or self._repair_required:
             return
         today = dt_util.utcnow().date().isoformat()
@@ -1100,6 +1242,7 @@ class UsageManager:
         if isinstance(current, asyncio.Task) and not current.done():
             return
 
+        self._cancel_prune_retry()
         self._prune_attempt_date = today
         self._prune_attempt_count = attempts + 1
 
@@ -1108,10 +1251,12 @@ class UsageManager:
                 await self.async_prune_details(save=True)
             except Exception:
                 self._next_prune_retry = time.monotonic() + _USAGE_PRUNE_RETRY_SECONDS
+                if self._prune_attempt_count < _USAGE_PRUNE_MAX_ATTEMPTS_PER_DAY:
+                    self._schedule_prune_retry()
                 _LOGGER.exception("Background usage retention maintenance failed")
 
         task = asyncio.create_task(
-            run(), name="extended_openai_usage_retention_maintenance"
+            run(), name="extended_openai_usage_retention_maintenance", context=Context()
         )
         self._prune_task = task
 
@@ -1120,6 +1265,28 @@ class UsageManager:
                 self._prune_task = None
 
         task.add_done_callback(done)
+
+    def _cancel_prune_retry(self) -> None:
+        if self._prune_retry_handle is not None:
+            self._prune_retry_handle.cancel()
+            self._prune_retry_handle = None
+
+    def _schedule_prune_retry(self) -> None:
+        if (
+            self._stopping
+            or self._repair_required
+            or self._prune_retry_handle is not None
+        ):
+            return
+
+        def retry() -> None:
+            self._prune_retry_handle = None
+            self._next_prune_retry = 0.0
+            self._schedule_usage_prune_if_due()
+
+        self._prune_retry_handle = asyncio.get_running_loop().call_later(
+            _USAGE_PRUNE_RETRY_SECONDS, retry, context=Context()
+        )
 
     def summary_for_date(self, date: str) -> dict[str, Any]:
         return dict(self.daily.get(date, _empty_day(date)))
@@ -1229,7 +1396,13 @@ class UsageManager:
         return lambda: self._listeners.discard(listener)
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self.totals)
+        result = asdict(self.totals)
+        result["details"].pop(OMITTED_PROVIDER_USAGE_DETAILS, None)
+        return result
+
+    @property
+    def provider_details_omitted(self) -> bool:
+        return bool(self.totals.details.get(OMITTED_PROVIDER_USAGE_DETAILS))
 
     @property
     def is_volatile(self) -> bool:
@@ -1257,23 +1430,35 @@ class UsageManager:
     def persistence_status(self) -> dict[str, Any]:
         """Expose only persistence state, without request or conversation details."""
         volatile = self.is_volatile
-        aggregate_failed = any(
-            isinstance(store, _UsageStore) and store.checkpoint_failed
-            for store in (self._storage, self._daily_storage)
-        )
-        details_failed = (
-            isinstance(self._detail_storage, _UsageStore)
-            and self._detail_storage.checkpoint_failed
-        )
-        return {
+        status = {
             "mode": "volatile" if volatile else "durable",
-            "survives_restart": not (
-                volatile or self._repair_required or aggregate_failed or details_failed
-            ),
+            "survives_restart": not (volatile or self._repair_required),
             **({"storage_repair_required": True} if self._repair_required else {}),
-            **({"aggregate_checkpoint_failed": True} if aggregate_failed else {}),
-            **({"detail_checkpoint_failed": True} if details_failed else {}),
         }
+        for role, store in self._checkpoint_stores.items():
+            native = store if isinstance(store, _UsageStore) else None
+            pending = native is not None and native.checkpoint_pending
+            failed = role in self._checkpoint_failures or (
+                native is not None and native.checkpoint_failed
+            )
+            unavailable = (role == "mirror" and self._mirror_needs_repair) or (
+                native is not None and not native.checkpoint_writable
+            )
+            if pending:
+                status[f"{role}_checkpoint_pending"] = True
+            if failed:
+                status[f"{role}_checkpoint_failed"] = True
+            if unavailable:
+                status[f"{role}_checkpoint_unavailable"] = True
+            if self._checkpoint_recovering == role:
+                status[f"{role}_checkpoint_recovering"] = True
+            if (self._checkpoint_retry_handle or self._checkpoint_retry_task) and (
+                self._can_retry_checkpoint(role)
+            ):
+                status[f"{role}_checkpoint_retry_pending"] = True
+            if role != "mirror" and (pending or failed or unavailable):
+                status["survives_restart"] = False
+        return status
 
     @property
     def dashboard_storage_warning(self) -> str | None:
@@ -1289,6 +1474,10 @@ class UsageManager:
             return "The latest Usage totals checkpoint failed. Recent accounting may be lost on restart."
         if status.get("detail_checkpoint_failed"):
             return "The latest Usage details checkpoint failed. Recent requests and runs may be lost on restart."
+        if status.get("mirror_checkpoint_failed") or status.get(
+            "mirror_checkpoint_unavailable"
+        ):
+            return "The legacy Usage compatibility copy is out of date. Rolling back may show older totals."
         return None
 
     def _require_writable(self) -> None:
@@ -1321,7 +1510,7 @@ class UsageManager:
             self._require_writable()
             # Export must enforce the same cutoff between scheduled prunes.
             requests, runs, _ = await asyncio.to_thread(self._pruned_detail_state)
-            totals, daily = self.as_dict(), deepcopy(self.daily)
+            totals, daily = asdict(self.totals), deepcopy(self.daily)
 
             def snapshot() -> tuple[dict[str, Any], str | None]:
                 aggregates = {"totals": totals, "daily": daily}
@@ -1400,6 +1589,10 @@ class UsageManager:
     ) -> None:
         """Replace usage accounting and reapply current retention policies."""
         async with async_storage_lock(self._storage, self._lock):
+            # A restore owns this generation and its own journal settlement.
+            self._checkpoint_failures.clear()
+            self._cancel_checkpoint_retry()
+            self._mirror_candidate = None
             self.totals = totals
             self.daily = deepcopy(daily)
             self.requests = list(requests)
@@ -1422,16 +1615,26 @@ class UsageManager:
             )
         if isinstance(target, UsageTotals):
             for key, value in usage.details.items():
-                target.details[key] = add_usage_counts(
-                    target.details.get(key, 0), value
-                )
+                if key == OMITTED_PROVIDER_USAGE_DETAILS:
+                    target.details[key] = 1
+                elif (
+                    key in target.details
+                    or key in _STANDARD_PROVIDER_USAGE_KEYS
+                    or len(target.details) < MAX_LIFETIME_PROVIDER_USAGE_DETAIL_FIELDS
+                ):
+                    target.details[key] = add_usage_counts(
+                        target.details.get(key, 0), value
+                    )
+                else:
+                    target.details[OMITTED_PROVIDER_USAGE_DETAILS] = 1
 
     async def _async_save_totals(self, *, replacing: bool = False) -> None:
         if not replacing:
             self._require_aggregates_writable()
         if not self._initialized:
             raise RuntimeError("usage statistics have not been initialized")
-        await self._storage.async_save(self.as_dict())
+        await self._storage.async_save(asdict(self.totals))
+        self._clear_checkpoint_failure("aggregate")
 
     async def _async_save_aggregates(self, *, replacing: bool = False) -> None:
         """Persist lifetime and daily aggregates in one authoritative snapshot."""
@@ -1443,16 +1646,25 @@ class UsageManager:
             await self._async_save_totals(replacing=replacing)
             return
         mirror, daily_payload = await asyncio.to_thread(
-            _serialize_usage_aggregate_snapshots, self.as_dict(), self.daily
+            _serialize_usage_aggregate_snapshots, asdict(self.totals), self.daily
         )
         await self._daily_storage.async_save(daily_payload)
+        self._clear_checkpoint_failure("aggregate")
+        if self._mirror_needs_repair and not replacing:
+            return
+        self._mirror_candidate = mirror
         try:
             await self._storage.async_save(mirror)
         except Exception:
+            if not replacing:
+                self._mark_checkpoint_failed("mirror")
             _LOGGER.exception(
                 "Unable to update legacy usage totals mirror; aggregate snapshot "
                 "remains current"
             )
+        else:
+            self._clear_checkpoint_failure("mirror")
+            self._mirror_needs_repair = False
 
     async def _async_save_details(self, *, replacing: bool = False) -> None:
         if not replacing:
@@ -1462,11 +1674,12 @@ class UsageManager:
                 _serialize_usage_detail_store, list(self.requests), list(self.runs)
             )
             await self._detail_storage.async_save(details)
+            self._clear_checkpoint_failure("detail")
 
     def _usage_snapshot(self, category: str) -> dict[str, Any]:
         """Capture the current Usage state for one persistence category."""
         if category == "totals":
-            return self.as_dict()
+            return asdict(self.totals)
         if category == "details":
             return _serialize_usage_detail_store(self.requests, self.runs)
         raise ValueError(f"Unknown usage persistence category: {category}")
@@ -1500,8 +1713,10 @@ class UsageManager:
         )
         # Schedule the compatibility mirror first. If the authoritative daily
         # schedule then fails, immediate persistence below leaves daily state current.
-        self._schedule_store_snapshot(self._storage, lambda: mirror)
+        if not self._mirror_needs_repair:
+            self._schedule_store_snapshot(self._storage, lambda: mirror)
         self._schedule_store_snapshot(self._daily_storage, lambda: daily_snapshot)
+        self._mirror_candidate = mirror
         return True
 
     async def _async_save_safely(self, label: str, save: Callable[[], Any]) -> None:
@@ -1512,14 +1727,12 @@ class UsageManager:
         ):
             return
         try:
-            if self._stopping:
-                await save()
-                return
-            if aggregate:
+            if not self._stopping and aggregate:
                 if await self._schedule_aggregate_snapshots():
                     return
             elif (
-                label in {"request details", "run details"}
+                not self._stopping
+                and label in {"request details", "run details"}
                 and self._detail_storage is not None
                 and self._schedule_store_snapshot(
                     self._detail_storage, lambda: self._usage_snapshot("details")
@@ -1536,10 +1749,152 @@ class UsageManager:
         try:
             await save()
         except Exception:
+            self._mark_checkpoint_failed("aggregate" if aggregate else "detail")
             _LOGGER.exception(
                 "Unable to persist usage %s; in-memory accounting remains current",
                 label,
             )
+
+    def _report_routine_checkpoint(self, role: str, succeeded: bool) -> None:
+        if succeeded:
+            if self._clear_checkpoint_failure(role):
+                self._notify()
+            self._schedule_checkpoint_retry()
+        else:
+            already_failed = role in self._checkpoint_failures
+            self._mark_checkpoint_failed(role)
+            if not already_failed:
+                self._notify()
+
+    def _mark_checkpoint_failed(self, role: str) -> None:
+        if self.is_volatile:
+            return
+        self._checkpoint_failures.setdefault(role, 0)
+        self._schedule_checkpoint_retry()
+
+    def _clear_checkpoint_failure(self, role: str) -> bool:
+        if self._checkpoint_failures.pop(role, None) is None:
+            return False
+        if not self._checkpoint_failures:
+            self._cancel_checkpoint_retry()
+        return True
+
+    def _can_retry_checkpoint(self, role: str) -> bool:
+        attempts = self._checkpoint_failures.get(role)
+        store = self._checkpoint_stores.get(role)
+        if role == "mirror":
+            aggregate = self._checkpoint_stores["aggregate"]
+            if (
+                self._mirror_needs_repair
+                or self._mirror_candidate is None
+                or "aggregate" in self._checkpoint_failures
+                or (
+                    isinstance(aggregate, _UsageStore)
+                    and (
+                        aggregate.checkpoint_pending
+                        or aggregate.checkpoint_failed
+                        or not aggregate.checkpoint_writable
+                    )
+                )
+            ):
+                return False
+        return (
+            self._initialized
+            and not self._stopping
+            and attempts is not None
+            and attempts < _USAGE_CHECKPOINT_MAX_RETRIES
+            and not self._aggregates_need_repair
+            and (role != "detail" or not self._details_need_repair)
+            and store is not None
+            and (
+                not isinstance(store, _UsageStore)
+                or (
+                    store.checkpoint_writable
+                    and not store.recovery_pending
+                    and not store.checkpoint_pending
+                )
+            )
+        )
+
+    def _cancel_checkpoint_retry(self) -> None:
+        if self._checkpoint_retry_handle is not None:
+            self._checkpoint_retry_handle.cancel()
+            self._checkpoint_retry_handle = None
+
+    def _schedule_checkpoint_retry(self) -> None:
+        if (
+            self._checkpoint_retry_handle is not None
+            or self._checkpoint_retry_task is not None
+            or not any(
+                self._can_retry_checkpoint(role) for role in self._checkpoint_failures
+            )
+        ):
+            return
+
+        def start() -> None:
+            self._checkpoint_retry_handle = None
+            self._checkpoint_retry_task = asyncio.create_task(
+                self._async_retry_checkpoints(),
+                name="extended_openai_usage_checkpoints",
+            )
+
+        self._checkpoint_retry_handle = asyncio.get_running_loop().call_later(
+            _USAGE_CHECKPOINT_RETRY_SECONDS, start, context=Context()
+        )
+
+    async def _async_retry_checkpoints(self) -> None:
+        """Retry current routine state under the same ownership as an ordinary write."""
+        attempted = False
+        attempted_aggregate = False
+        try:
+            async with async_storage_lock(self._storage, self._lock):
+                for role in ("aggregate", "mirror", "detail"):
+                    if (
+                        role == "mirror" and attempted_aggregate
+                    ) or not self._can_retry_checkpoint(role):
+                        continue
+                    store = self._checkpoint_stores[role]
+                    mirror = self._mirror_candidate
+                    self._checkpoint_failures[role] += 1
+                    attempted = True
+                    self._checkpoint_recovering = role
+                    try:
+                        if role == "aggregate":
+                            attempted_aggregate = True
+                            await self._async_save_aggregates()
+                        elif role == "mirror" and mirror is not None:
+                            await store.async_save(mirror)
+                            self._clear_checkpoint_failure(role)
+                        else:
+                            await self._async_retry_detail_checkpoint()
+                    except Exception:
+                        _LOGGER.exception(
+                            "Unable to recover the Usage %s checkpoint", role
+                        )
+                    finally:
+                        self._checkpoint_recovering = None
+        except HomeAssistantError as error:
+            log_handled_failure(
+                _LOGGER,
+                "Usage checkpoint recovery deferred",
+                error,
+                level=logging.DEBUG,
+            )
+        finally:
+            self._checkpoint_retry_task = None
+            self._schedule_checkpoint_retry()
+            if attempted:
+                self._notify()
+
+    async def _async_retry_detail_checkpoint(self) -> None:
+        self.request_retention_days, self.run_retention_days = (
+            self._initialization_retention()
+        )
+        requests, runs, expired = await asyncio.to_thread(self._pruned_detail_state)
+        if self._detail_retention_dirty or any(expired.values()):
+            await self._async_persist_detail_state(requests, runs)
+        else:
+            await self._async_save_details()
 
     def _notify(self) -> None:
         for listener in tuple(self._listeners):
@@ -2366,7 +2721,15 @@ async def async_apply_usage_retention(
     policy = _saved_retention(hass, entry_id, subentry_id)
     durable.request_retention_days = policy["request_retention_days"]
     durable.run_retention_days = policy["run_retention_days"]
-    await durable.async_prune_details()
+    try:
+        await durable.async_prune_details()
+    except Exception:
+        # The configuration is already committed. Apply its current policy again
+        # after cooldown even if the assistant remains idle.
+        durable._last_prune_date = None
+        durable._next_prune_retry = time.monotonic() + _USAGE_PRUNE_RETRY_SECONDS
+        durable._schedule_prune_retry()
+        raise
 
 
 async def async_finish_usage_retention_write(

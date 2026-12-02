@@ -118,7 +118,7 @@ assert.match(usageSource, /Cached input<\/strong> is input recognised as cached 
 assert.match(usageSource, /included in total tokens/);
 assert.match(usageSource, /may be billed at a lower rate/);
 assert.match(usageSource, /formatUsageTimestamp\(run\.completed_at, undefined, panel\._hass\?\.config\?\.time_zone\)/);
-assert.match(usageSource, /formatUsageNumber\(tokens\.total\)/);
+assert.match(usageSource, /measuredTokens\(tokens\.total\)/);
 assert.match(panelSource, /Promise\.allSettled/);
 assert.match(usageSource, /_call\("usage", "requests"/);
 assert.match(usageSource, /usage-request-dialog/);

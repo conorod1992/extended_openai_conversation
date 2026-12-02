@@ -105,7 +105,8 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # The management entry and CSS retain their independent limits.
 # Usage calendar provenance, reported measurements and repair projections add
 # roughly 2.6 KiB to the total. Keep the independent entry and CSS limits.
-CEILINGS = {"javascript": 936_950, "css": 65_000, "management_entry": 121_305}
+# Incomplete provider measurement and omission labels add 554 lazy JS bytes.
+CEILINGS = {"javascript": 937_450, "css": 65_000, "management_entry": 121_305}
 
 
 def measure(dist: Path) -> dict[str, int]:

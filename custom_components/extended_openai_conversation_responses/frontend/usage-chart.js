@@ -21,7 +21,15 @@ const breakdownFields = ["provider_breakdown", "model_breakdown", "api_mode_brea
 function tokenMeasurements(totalTokens, cachedInputTokens) {
   const total = tokenCount(totalTokens);
   const cached = tokenCount(cachedInputTokens);
-  return {total, cached, uncached: total >= cached ? total - cached : null};
+  return {total, cached, uncached: cached && total >= cached ? total - cached : null};
+}
+
+function measuredTokens(value) {
+  return tokenCount(value) ? formatUsageNumber(value) : "—";
+}
+
+function aggregateTokens(value, requests) {
+  return value || (requests ? "—" : 0);
 }
 
 function roundedUsageAverage(total, count) {
@@ -55,7 +63,7 @@ export function summarizeUsageDiagnostics(days = []) {
       summary.breakdown_omitted_tokens[field] += tokenCount(day?.breakdown_meta?.[field]?.omitted_total);
     }
   }
-  summary.cache_percent = summary.input_tokens && summary.cached_input_tokens <= summary.input_tokens
+  summary.cache_percent = summary.cached_input_tokens && summary.cached_input_tokens <= summary.input_tokens
     ? summary.cached_input_tokens / summary.input_tokens * 100 : null;
   summary.run_success_percent = summary.run_count ? summary.successful_run_count / summary.run_count * 100 : null;
   summary.request_success_percent = summary.api_request_count ? summary.successful_request_count / summary.api_request_count * 100 : null;
@@ -214,7 +222,10 @@ export function renderUsageDiagnostics(panel, result = {}) {
     ? formatUsageNumber(localRuns.count) : "Unavailable";
   const cacheDetail = summary.cache_percent !== null
     ? `${formatUsageNumber(summary.cached_input_tokens)} of ${formatUsageNumber(summary.input_tokens)} input tokens`
-    : `${formatUsageNumber(summary.cached_input_tokens)} cached input tokens reported. Cache share unavailable.`;
+    : summary.cached_input_tokens
+      ? `${formatUsageNumber(summary.cached_input_tokens)} cached input tokens reported. Cache share unavailable.`
+      : "Cache share unavailable.";
+  const tokenTotal = value => aggregateTokens(value, summary.api_request_count);
 
   return `<style>
       .usage-diagnostics{display:grid;gap:22px}
@@ -245,11 +256,11 @@ export function renderUsageDiagnostics(panel, result = {}) {
       </div>
       <div class="usage-diagnostic-columns">
         <section class="usage-diagnostic-panel"><h3>Token mix</h3><div class="usage-facts">
-          <div class="usage-fact"><span>Input</span><strong>${formatUsageNumber(summary.input_tokens)}</strong></div>
-          <div class="usage-fact"><span>Output</span><strong>${formatUsageNumber(summary.output_tokens)}</strong></div>
-          <div class="usage-fact"><span>Cached input</span><strong>${formatUsageNumber(summary.cached_input_tokens)}</strong></div>
-          <div class="usage-fact"><span>Reasoning</span><strong>${formatUsageNumber(summary.reasoning_tokens)}</strong></div>
-          <div class="usage-fact"><span>Average total / run</span><strong>${summary.average_tokens_per_run === null ? "Unavailable" : formatUsageNumber(summary.average_tokens_per_run)}</strong></div>
+          <div class="usage-fact"><span>Input</span><strong>${formatUsageNumber(tokenTotal(summary.input_tokens))}</strong></div>
+          <div class="usage-fact"><span>Output</span><strong>${formatUsageNumber(tokenTotal(summary.output_tokens))}</strong></div>
+          <div class="usage-fact"><span>Cached input</span><strong>${formatUsageNumber(tokenTotal(summary.cached_input_tokens))}</strong></div>
+          <div class="usage-fact"><span>Reasoning</span><strong>${formatUsageNumber(tokenTotal(summary.reasoning_tokens))}</strong></div>
+          <div class="usage-fact"><span>Average total / run</span><strong>${summary.average_tokens_per_run === null || (!summary.run_total_tokens && summary.run_request_count) ? "Unavailable" : formatUsageNumber(summary.average_tokens_per_run)}</strong></div>
           <div class="usage-fact"><span>Request success</span><strong>${panel._e(formatPercent(summary.request_success_percent))}</strong></div>
         </div></section>
         <section class="usage-diagnostic-panel"><h3>Activity</h3><div class="usage-facts">
@@ -287,7 +298,7 @@ function renderRequestDetails(panel, requests, offset = 0, all = false) {
     const providerMeasurements = Object.entries(request.details || {}).map(([name, count]) =>
       `<span>${panel._e(name)}: ${panel._e(formatUsageNumber(count))}</span>`).join("");
     const omitted = request.details_meta?.has_more ? "<span>Some provider measurements were omitted.</span>" : "";
-    return `<article class="usage-request-card"><h3>Request ${offset + index + 1} · ${panel._e(request.successful ? "Success" : request.error_type || "Failed")}</h3><p>${panel._e(request.provider || "Unknown provider")} · ${panel._e(request.model || "Unknown model")} · ${panel._e(request.api_mode || "Unknown API mode")}</p><div class="usage-request-meta"><span>${panel._e(timestamp.display)}</span><span>${panel._e(request.request_stage || "other")}</span><span>${formatUsageNumber(tokens.total)} total tokens</span><span>${formatUsageNumber(request.input_tokens)} input</span><span>${formatUsageNumber(request.output_tokens)} output</span><span>${formatUsageNumber(tokens.cached)} cached</span><span>${formatUsageNumber(request.reasoning_tokens || 0)} reasoning</span><span>${panel._e(formatDuration(request.duration_ms))}</span>${request.tool_calls_requested ? `<span>${formatUsageNumber(request.tool_calls_requested)} tool call${request.tool_calls_requested === 1 ? "" : "s"} requested</span>` : ""}${request.web_search_used ? `<span>Web search</span>` : ""}${providerMeasurements}${omitted}</div></article>`;
+    return `<article class="usage-request-card"><h3>Request ${offset + index + 1} · ${panel._e(request.successful ? "Success" : request.error_type || "Failed")}</h3><p>${panel._e(request.provider || "Unknown provider")} · ${panel._e(request.model || "Unknown model")} · ${panel._e(request.api_mode || "Unknown API mode")}</p><div class="usage-request-meta"><span>${panel._e(timestamp.display)}</span><span>${panel._e(request.request_stage || "other")}</span><span>${measuredTokens(tokens.total)} total tokens</span><span>${measuredTokens(request.input_tokens)} input</span><span>${measuredTokens(request.output_tokens)} output</span><span>${measuredTokens(tokens.cached)} cached</span><span>${measuredTokens(request.reasoning_tokens)} reasoning</span><span>${panel._e(formatDuration(request.duration_ms))}</span>${request.tool_calls_requested ? `<span>${formatUsageNumber(request.tool_calls_requested)} tool call${request.tool_calls_requested === 1 ? "" : "s"} requested</span>` : ""}${request.web_search_used ? `<span>Web search</span>` : ""}${providerMeasurements}${omitted}</div></article>`;
   }).join("")}</div>`;
 }
 
@@ -298,7 +309,7 @@ function renderUsageBar(panel, bucket, max) {
   const cachedShare = total ? cached / total * 100 : 0;
   const uncachedShare = total ? uncached / total * 100 : 0;
   const period = bucket.firstDate === bucket.lastDate ? bucket.firstDate : `${bucket.firstDate} to ${bucket.lastDate}`;
-  const details = `${period} · ${formatUsageNumber(reported.total)} total · ${formatUsageNumber(reported.cached)} cached input · ${reported.uncached === null ? "Uncached unavailable" : `${formatUsageNumber(reported.uncached)} uncached`}`;
+  const details = `${period} · ${measuredTokens(reported.total)} total · ${measuredTokens(reported.cached)} cached input · ${reported.uncached === null ? "Uncached unavailable" : `${formatUsageNumber(reported.uncached)} uncached`}`;
   return `<span class="chart-column" tabindex="0" aria-label="${panel._e(details)}" data-tooltip="${panel._e(details)}" style="height:${height}%"><span class="chart-segment cached" style="height:${cachedShare}%"></span><span class="chart-segment uncached" style="height:${uncachedShare}%"></span></span>`;
 }
 
@@ -314,7 +325,7 @@ function usageRecentRows(panel, result) {
     const details = run.request_count > 0 && run.run_id
       ? `<button type="button" class="secondary" data-usage-recent-run-id="${panel._e(run.run_id)}" aria-label="Provider requests for run at ${panel._e(completed.display)}">Requests</button>`
       : "";
-    return `<tr><td><time datetime="${panel._e(completed.datetime)}" title="${panel._e(completed.datetime)}">${panel._e(completed.display)}</time></td><td>${formatUsageNumber(tokens.total)}</td><td>${formatUsageNumber(tokens.cached)}</td><td>${tokens.uncached === null ? "—" : formatUsageNumber(tokens.uncached)}</td><td>${formatUsageNumber(run.request_count)}</td><td>${panel._e(`${formatUsageNumber(run.duration_ms)} ms`)}</td><td>${panel._e(run.successful ? "Success" : run.error_type || "Failed")}</td><td>${details}</td></tr>`;
+    return `<tr><td><time datetime="${panel._e(completed.datetime)}" title="${panel._e(completed.datetime)}">${panel._e(completed.display)}</time></td><td>${formatUsageNumber(aggregateTokens(tokens.total, run.request_count))}</td><td>${formatUsageNumber(aggregateTokens(tokens.cached, run.request_count))}</td><td>${tokens.uncached === null ? "—" : formatUsageNumber(tokens.uncached)}</td><td>${formatUsageNumber(run.request_count)}</td><td>${panel._e(`${formatUsageNumber(run.duration_ms)} ms`)}</td><td>${panel._e(run.successful ? "Success" : run.error_type || "Failed")}</td><td>${details}</td></tr>`;
   }).join("");
   const state = usageDependency(result, "runs", "Recent runs");
   const notice = state.message ? `<tr><td colspan="8" role="status">${panel._e(state.message)}</td></tr>` : "";
@@ -351,7 +362,7 @@ export function renderUsagePage(panel, result = {}) {
   const chartMax = Math.max(1, ...buckets.map((bucket) => bucket.total_tokens));
   const chartByMonth = ["year", "all"].includes(history.id);
   const chartAxis = buckets.length ? `<div class="chart-axis" aria-hidden="true"><span>${panel._e(formatUsageDate(buckets[0].label, undefined, chartByMonth))}</span><span>${panel._e(formatUsageDate(buckets[Math.floor((buckets.length - 1) / 2)].label, undefined, chartByMonth))}</span><span>${panel._e(formatUsageDate(buckets.at(-1).label, undefined, chartByMonth))}</span></div>` : "";
-  const cachedMeta = (value) => `${formatUsageNumber(value || 0)} cached input`;
+  const cachedMeta = (value, requests) => `${formatUsageNumber(aggregateTokens(value, requests))} cached input`;
   const availableText = !dailyState.available ? dailyState.message : history.availableStart
     ? `${formatUsageDate(history.availableStart)} to ${formatUsageDate(history.availableEnd)}`
     : "No daily usage history yet";
@@ -367,13 +378,14 @@ export function renderUsagePage(panel, result = {}) {
     <section class="content-card usage-range-card"><div class="usage-range-copy"><h2>Usage period</h2><p>Totals, charts and breakdowns use this Home Assistant local-calendar period; lifetime totals are cumulative.</p><small>${panel._e(historyRangeLabel(history))}</small></div><label class="usage-range-control">History window<select id="usage-window">${options}</select></label></section>
     ${(dailyState.message || summaryState.message) ? `<p class="help" role="status">${panel._e([dailyState.message, summaryState.message].filter(Boolean).join(" "))}${staleWindow && !dailyState.loading && !dailyState.failed ? ' <button type="button" class="secondary" data-usage-retry>Refresh usage history</button>' : ""}</p>` : ""}
     <section class="metric-grid compact">
-      ${panel._metric(history.label, dailyState.available ? summary.total_tokens || 0 : "—", dailyState.available ? cachedMeta(summary.cached_input_tokens) : "Daily usage unavailable")}
-      ${panel._metric("Input tokens", dailyState.available ? summary.input_tokens || 0 : "—", dailyState.available ? `${formatUsageNumber(summary.output_tokens || 0)} output` : "Daily usage unavailable")}
+      ${panel._metric(history.label, dailyState.available ? aggregateTokens(summary.total_tokens, summary.api_request_count) : "—", dailyState.available ? cachedMeta(summary.cached_input_tokens, summary.api_request_count) : "Daily usage unavailable")}
+      ${panel._metric("Input tokens", dailyState.available ? aggregateTokens(summary.input_tokens, summary.api_request_count) : "—", dailyState.available ? `${formatUsageNumber(aggregateTokens(summary.output_tokens, summary.api_request_count))} output` : "Daily usage unavailable")}
       ${panel._metric("Provider requests", dailyState.available ? summary.api_request_count || 0 : "—", dailyState.available ? `${formatUsageNumber(summary.run_count || 0)} conversation runs` : "Daily usage unavailable")}
-      ${panel._metric("Lifetime tokens", summaryState.available ? lifetime.total_tokens || 0 : "—", summaryState.available ? "Separate cumulative counter" : "Usage summary unavailable")}
-      ${panel._metric("Latest response", latest?.total_tokens ?? "—", latest ? cachedMeta(latest.cached_input_tokens) : "Saved individual run")}
+      ${panel._metric("Lifetime tokens", summaryState.available ? aggregateTokens(lifetime.total_tokens, lifetime.api_request_count) : "—", summaryState.available ? "Separate cumulative counter" : "Usage summary unavailable")}
+      ${panel._metric("Latest response", latest ? aggregateTokens(latest.total_tokens, latest.request_count) : "—", latest ? cachedMeta(latest.cached_input_tokens, latest.request_count) : "Saved individual run")}
     </section>
-    <section class="content-card"><div class="card-heading"><h2>Tokens by ${chartByMonth ? "month" : "recorded day"}</h2><div class="chart-legend" aria-label="Token categories"><span><i class="legend-swatch uncached"></i>Uncached</span><span><i class="legend-swatch cached"></i>Cached input</span></div></div><div class="chart" tabindex="0" role="region" aria-label="Token usage for the selected period; cached input tokens are included within each total">${buckets.map((bucket) => renderUsageBar(panel, bucket, chartMax)).join("") || panel._empty(dailyState.available ? "No daily usage is recorded in this period." : dailyState.message)}</div>${chartAxis}<p class="chart-note"><strong>Cached input</strong> is input recognised as cached by the provider. It is included in total tokens and may be billed at a lower rate.</p></section>
+    ${lifetime.details_meta?.collection_omitted ? '<p class="help">Some provider-specific measurements were omitted from lifetime history.</p>' : ""}
+    <section class="content-card"><div class="card-heading"><h2>Tokens by ${chartByMonth ? "month" : "recorded day"}</h2><div class="chart-legend" aria-label="Token categories"><span><i class="legend-swatch uncached"></i>Remaining total</span><span><i class="legend-swatch cached"></i>Cached input</span></div></div><div class="chart" tabindex="0" role="region" aria-label="Token usage for the selected period">${buckets.map((bucket) => renderUsageBar(panel, bucket, chartMax)).join("") || panel._empty(dailyState.available ? "No daily usage is recorded in this period." : dailyState.message)}</div>${chartAxis}<p class="chart-note"><strong>Cached input</strong> is input recognised as cached by the provider. It is included in total tokens and may be billed at a lower rate. A dash indicates a measurement that could be zero or unavailable.</p></section>
     <section class="notice usage-history-note"><strong>Daily usage history: ${panel._e(availableText)}</strong><p>You’re viewing ${panel._e(selectedText)}. Older daily history is loaded only when you choose a longer history range. “All available” means all stored daily history.</p>${lifetimeDiffers ? "<p>The saved daily history and cumulative lifetime counters differ. Older activity can be present in lifetime totals without a daily record.</p>" : ""}</section>
     <div data-eoc-usage-diagnostics>${renderUsageDiagnostics(panel, result)}</div>
     <section class="content-card"><div class="card-heading"><div><h2>Recent runs</h2><p>This table shows saved individual runs. Changing the history range above does not load additional detailed records.</p></div>${panel._data?.is_admin ? `<button type="button" class="secondary" data-usage-all-requests>Browse retained requests</button>` : ""}</div><div class="table"><table><thead><tr>${["Completed", "Total", "Cached input", "Uncached", "Requests", "Duration", "Result", "Details"].map((header) => `<th>${header}</th>`).join("")}</tr></thead><tbody data-eoc-usage-runs>${usageRecentRows(panel, result)}</tbody></table></div></section>

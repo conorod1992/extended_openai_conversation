@@ -282,6 +282,7 @@ async def test_persistence_failure_keeps_successful_request_and_run_in_memory(
     assert manager.totals.conversation_count == 1
     assert manager.totals.total_tokens == 5
     assert "Unable to persist usage" in caplog.text
+    await manager.async_prepare_for_deletion()
 
 
 class CoverageMemoryStorage:
@@ -776,6 +777,7 @@ async def test_legacy_totals_mirror_failure_is_non_fatal(caplog) -> None:
 
     assert daily.data["totals"]["conversation_count"] == 1
     assert "legacy usage totals mirror" in caplog.text
+    await manager.async_prepare_for_deletion()
 
 
 async def test_save_guards_and_listener_failures_do_not_escape(caplog) -> None:

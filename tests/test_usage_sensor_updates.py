@@ -63,6 +63,7 @@ async def test_compatibility_counter_notifies_even_when_save_raises(failed_save)
     assert len(observed) == 1
     assert observed[0]["conversation_count"] == 1
     remove()
+    await manager.async_prepare_for_deletion()
 
 
 async def test_compatibility_counter_preserves_cancellation_and_notifies():

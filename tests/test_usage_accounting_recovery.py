@@ -57,6 +57,117 @@ class FlakyLoadStorage(FakeStorage):
         return deepcopy(self.data)
 
 
+class FailingCheckpointStorage(FakeStorage):
+    remaining_failures = 0
+    attempted_writes = 0
+
+    async def async_save(self, data):
+        self.attempted_writes += 1
+        if self.remaining_failures:
+            self.remaining_failures -= 1
+            raise OSError("checkpoint unavailable")
+        await super().async_save(data)
+
+
+async def _wait_for_checkpoint(condition):
+    async with asyncio.timeout(5):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+async def test_idle_aggregate_checkpoint_saves_the_latest_live_generation(monkeypatch):
+    monkeypatch.setattr(usage_module, "_USAGE_CHECKPOINT_RETRY_SECONDS", 0.03)
+    mirror, daily, details = FakeStorage(), FailingCheckpointStorage(), FakeStorage()
+    manager = UsageManager(mirror, daily, details)
+    await manager.async_initialize()
+    daily.remaining_failures = 2
+    for tokens in (9, 17):
+        await manager.async_record_request(
+            successful=True, usage=RequestUsage(total_tokens=tokens)
+        )
+    assert daily.data is None
+    assert manager.persistence_status()["aggregate_checkpoint_retry_pending"]
+    assert len(details.data["requests"]) == 2
+    await _wait_for_checkpoint(lambda: daily.data is not None)
+    assert daily.data["totals"]["total_tokens"] == 26
+    assert mirror.data["totals_revision"] == daily.data["totals_revision"]
+    assert manager.persistence_status()["survives_restart"]
+    fresh = UsageManager(mirror, daily, details)
+    await fresh.async_initialize()
+    assert fresh.totals.total_tokens == 26
+    assert fresh.totals.api_request_count == len(fresh.requests) == 2
+    await manager.async_prepare_for_deletion()
+
+
+async def test_checkpoint_retry_budget_ends_without_busy_loop(monkeypatch):
+    monkeypatch.setattr(usage_module, "_USAGE_CHECKPOINT_RETRY_SECONDS", 0.01)
+    storage = FailingCheckpointStorage()
+    manager = UsageManager(storage)
+    await manager.async_initialize()
+    storage.remaining_failures = 20
+    await manager.async_record_request(successful=False)
+    writes = 1 + usage_module._USAGE_CHECKPOINT_MAX_RETRIES
+    await _wait_for_checkpoint(
+        lambda: storage.attempted_writes == writes
+        and manager._checkpoint_retry_task is None
+    )
+    assert manager._checkpoint_retry_handle is None
+    assert manager.persistence_status()["aggregate_checkpoint_failed"]
+    assert "aggregate_checkpoint_retry_pending" not in manager.persistence_status()
+    storage.remaining_failures = 0
+    await manager.async_record_request(successful=True)
+    assert storage.data["api_request_count"] == 2
+    assert manager.persistence_status()["survives_restart"]
+    await manager.async_prepare_for_deletion()
+
+
+async def test_shutdown_reports_aggregate_failure_after_independent_detail_flush():
+    mirror, daily, details = FakeStorage(), FailingCheckpointStorage(), FakeStorage()
+    manager = UsageManager(mirror, daily, details)
+    await manager.async_initialize()
+    await manager.async_record_request(successful=True, usage=RequestUsage(total_tokens=7))
+    saved_details = details.save_calls
+    daily.remaining_failures = 1
+    with pytest.raises(OSError, match="checkpoint unavailable"):
+        await manager.async_shutdown()
+    assert details.save_calls == saved_details + 1
+    assert details.data["requests"][0]["total_tokens"] == 7
+    assert manager.persistence_status()["aggregate_checkpoint_failed"]
+    assert manager._checkpoint_retry_handle is None
+
+
+async def test_late_inherited_run_context_records_one_independent_request():
+    manager = UsageManager(FakeStorage(), FakeStorage(), FakeStorage())
+    await manager.async_initialize()
+    release = asyncio.Event()
+
+    async def continue_in_background():
+        await release.wait()
+        assert manager.current_run() is None
+        assert manager.current_primary_request_model() is None
+        manager.mark_current_run_failed("late background failure")
+        await manager.async_record_request(
+            successful=False, usage=RequestUsage(total_tokens=11),
+            request_stage="initial", tool_calls_requested=2,
+        )
+
+    async with manager.async_run() as run:
+        await manager.async_record_request(
+            successful=True, usage=RequestUsage(total_tokens=5)
+        )
+        task = asyncio.create_task(continue_in_background())
+    finalized = asdict(run)
+    release.set()
+    await task
+    assert asdict(run) == finalized
+    assert manager.latest_run is run and run.successful
+    assert [request.run_id for request in manager.requests] == [run.run_id, None]
+    assert manager.totals.total_tokens == 16
+    assert manager.today_summary()["run_total_tokens"] == 5
+    assert manager.today_summary()["tool_call_count"] == 0
+    await manager.async_prepare_for_deletion()
+
+
 async def test_continuous_accounting_keeps_a_fixed_checkpoint_deadline(hass, monkeypatch):
     clock = 10.0
     hass.loop = SimpleNamespace(time=lambda: clock)
@@ -72,6 +183,7 @@ async def test_continuous_accounting_keeps_a_fixed_checkpoint_deadline(hass, mon
         def __init__(self):
             self.hass = hass
             self.data = None
+            self._load_empty = False
 
         async def async_load(self):
             return deepcopy(self.data)
@@ -233,7 +345,7 @@ async def test_unmarked_aggregate_remains_authoritative(count, tokens) -> None:
 
     assert manager.totals.api_request_count == 2
     assert manager.totals.total_tokens == 17
-    assert primary.load_calls == 0
+    assert primary.load_calls == 1  # Read-only validation preserves damaged mirrors.
 
 
 def _write_legacy_totals(primary, **changes):
@@ -290,7 +402,8 @@ async def test_matching_legacy_mirror_recovers_standalone_usage_once():
     assert primary.data["totals_revision"] == daily.data["totals_revision"]
 
 
-async def test_corrupt_legacy_usage_mirror_cannot_replace_valid_daily_totals():
+@pytest.mark.parametrize("with_provenance", [True, False])
+async def test_corrupt_legacy_usage_mirror_cannot_replace_valid_daily_totals(with_provenance):
     primary, daily = FakeStorage(), FakeStorage()
     manager = UsageManager(primary, daily)
     await manager.async_initialize()
@@ -298,6 +411,8 @@ async def test_corrupt_legacy_usage_mirror_cannot_replace_valid_daily_totals():
         successful=True, usage=RequestUsage(total_tokens=23)
     )
     _write_legacy_totals(primary, successful_request_count=True, total_tokens=900)
+    if not with_provenance:
+        daily.data.pop("totals_revision")
     mirror, canonical = deepcopy(primary.data), deepcopy(daily.data)
 
     restarted = UsageManager(primary, daily)
@@ -306,6 +421,17 @@ async def test_corrupt_legacy_usage_mirror_cannot_replace_valid_daily_totals():
     assert restarted.as_dict() == manager.as_dict()
     assert restarted.totals.total_tokens == 23
     assert primary.data == mirror and daily.data == canonical
+    await restarted.async_record_request(
+        successful=True, usage=RequestUsage(total_tokens=5)
+    )
+    assert daily.data["totals"]["total_tokens"] == 28
+    assert primary.data == mirror
+    assert restarted.persistence_status() == {
+        "mode": "durable",
+        "survives_restart": True,
+        "mirror_checkpoint_unavailable": True,
+    }
+    await restarted.async_prepare_for_deletion()
 
 
 @pytest.mark.parametrize(

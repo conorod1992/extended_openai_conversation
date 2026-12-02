@@ -103,6 +103,129 @@ async def test_native_detail_checkpoint_settles_before_later_accounting(
     )
 
 
+@pytest.mark.parametrize("role", ["aggregate", "mirror", "detail"])
+async def test_native_failed_routine_checkpoint_recovers_while_idle(
+    hass, real_store_io, monkeypatch, role
+):
+    agent = await _agent(hass)
+    manager = agent._usage
+    failing = manager._checkpoint_stores[role]
+    original_write = usage.PropagatingWriteStore._async_write_data
+    attempts = {store: 0 for store in manager._checkpoint_stores.values()}
+    monkeypatch.setattr(usage, "_USAGE_SAVE_DELAY_SECONDS", 60)
+    monkeypatch.setattr(usage, "_USAGE_CHECKPOINT_RETRY_SECONDS", 0.06)
+
+    async def write(store, data):
+        attempts[store] += 1
+        if store is failing and attempts[store] == 1:
+            raise OSError("native checkpoint fault")
+        await original_write(store, data)
+
+    monkeypatch.setattr(usage.PropagatingWriteStore, "_async_write_data", write)
+    await manager.async_record_request(
+        successful=True, usage=usage.RequestUsage(total_tokens=23)
+    )
+    pending = manager.persistence_status()
+    assert pending[f"{role}_checkpoint_pending"]
+    assert not pending["survives_restart"]
+    for store in manager._checkpoint_stores.values():
+        if store is not failing:
+            await store._async_handle_write_data()
+    await failing._async_handle_write_data()
+    failed = manager.persistence_status()
+    assert failed[f"{role}_checkpoint_failed"]
+    assert failed[f"{role}_checkpoint_retry_pending"]
+    assert failed["survives_restart"] is (role == "mirror")
+    async with asyncio.timeout(5):
+        while manager.persistence_status().get(f"{role}_checkpoint_failed"):
+            await asyncio.sleep(0.01)
+    assert manager.persistence_status()["survives_restart"]
+    assert attempts[failing] >= 2
+    if role == "mirror":
+        assert attempts[manager._daily_storage] == 1
+    mirror, daily, detail = usage._durable_usage_stores(
+        hass, agent.entry.entry_id, agent.subentry.subentry_id
+    )
+    fresh = usage.UsageManager(mirror, daily, detail)
+    await fresh.async_initialize()
+    assert fresh.totals.total_tokens == fresh.requests[0].total_tokens == 23
+
+
+async def test_native_pending_checkpoint_cannot_resurrect_a_completed_clear(
+    hass, real_store_io, monkeypatch
+):
+    agent = await _agent(hass)
+    manager = agent._usage
+    detail = manager._detail_storage
+    original_write = usage.PropagatingWriteStore._async_write_data
+    attempted_detail_writes = 0
+    monkeypatch.setattr(usage, "_USAGE_SAVE_DELAY_SECONDS", 60)
+    monkeypatch.setattr(usage, "_USAGE_CHECKPOINT_RETRY_SECONDS", 0.06)
+
+    async def write(store, data):
+        nonlocal attempted_detail_writes
+        if store is detail:
+            attempted_detail_writes += 1
+            if attempted_detail_writes == 1:
+                raise OSError("native detail checkpoint fault")
+        await original_write(store, data)
+
+    monkeypatch.setattr(usage.PropagatingWriteStore, "_async_write_data", write)
+    await manager.async_record_request(successful=True)
+    await detail._async_handle_write_data()
+    assert manager.persistence_status()["detail_checkpoint_retry_pending"]
+    assert (await manager.async_clear_details(confirm=True))["deleted_requests"] == 1
+    await asyncio.sleep(0.15)
+    assert not manager.requests
+    assert (await detail.async_read_persisted_details())["requests"] == []
+    assert attempted_detail_writes == 2  # Failed checkpoint and committed clear.
+    assert "detail_checkpoint_failed" not in manager.persistence_status()
+
+
+@pytest.mark.parametrize("barrier", ["retention", "quarantine"])
+async def test_native_detail_recovery_obeys_current_policy_and_restore_gate(
+    hass, real_store_io, monkeypatch, barrier
+):
+    agent = await _agent(hass)
+    manager = agent._usage
+    detail = manager._detail_storage
+    gate = detail._recovery_gate
+    original_write = usage.PropagatingWriteStore._async_write_data
+    attempts = 0
+    monkeypatch.setattr(usage, "_USAGE_SAVE_DELAY_SECONDS", 60)
+    monkeypatch.setattr(usage, "_USAGE_CHECKPOINT_RETRY_SECONDS", 0.06)
+
+    async def write(store, data):
+        nonlocal attempts
+        if store is detail:
+            attempts += 1
+            if attempts == 1:
+                raise OSError("native detail checkpoint fault")
+        await original_write(store, data)
+
+    monkeypatch.setattr(usage.PropagatingWriteStore, "_async_write_data", write)
+    await manager.async_record_request(successful=True)
+    await detail._async_handle_write_data()
+    assert manager.persistence_status()["detail_checkpoint_retry_pending"]
+    if barrier == "retention":
+        monkeypatch.setattr(manager, "_read_retention", lambda: (0, 0))
+    else:
+        gate.recovery_required = True
+    try:
+        async with asyncio.timeout(5):
+            while manager._checkpoint_retry_handle or manager._checkpoint_retry_task:
+                await asyncio.sleep(0.01)
+        if barrier == "retention":
+            assert attempts == 2
+            assert not manager.requests
+            assert (await detail.async_read_persisted_details())["requests"] == []
+        else:
+            assert attempts == 1
+            assert manager.persistence_status()["detail_checkpoint_failed"]
+    finally:
+        gate.recovery_required = False
+
+
 def _assert_recovered_totals(
     usage: Any,
     *,
