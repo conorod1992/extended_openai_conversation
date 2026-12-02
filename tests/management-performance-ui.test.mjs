@@ -276,7 +276,8 @@ for (const readDuringMutation of [false, true]) {
 }
 
 const configResult = (projection, title = "A") => ({
-  projection, title, revision:`${title}-r1`, config:{usage_request_retention_days:30, ...(projection === "retention" ? {} : {chat_model:"gpt-4o", api_mode:"responses", prompt:"", functions:[], function_groups:[]})},
+  projection, title, revision:`${title}-r1`, config:{usage_request_retention_days:30, usage_run_retention_days:30,
+    ...(projection === "retention" ? {} : {chat_model:"gpt-4o", api_mode:"responses", prompt:"", functions:[], function_groups:[]})},
 });
 
 {
@@ -535,7 +536,8 @@ const configResult = (projection, title = "A") => ({
   await panel._loadConfigDraft();
   assert.deepEqual(reads, ["agent-a", "agent-b"], "the original agent can reuse its own revision");
   panel._eocLiveMetadataCache = new Map([["local_handling", {
-    agentId:"agent-a", revision:"r1", epoch:panel._eocLiveMetadataEpoch || 0, activeToken:panel._loadToken,
+    agentId:"agent-a", entryId:panel._selectedAgent()?.entry_id, authenticated:() => true,
+    revision:"r1", epoch:panel._eocLiveMetadataEpoch || 0, activeToken:panel._loadToken,
     value:{intents:["cached"]},
   }]]);
   panel._clearConfigDraft();

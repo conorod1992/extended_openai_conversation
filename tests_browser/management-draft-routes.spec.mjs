@@ -120,9 +120,14 @@ for (const [scenario, title] of [
         const state = browserHarness.getState();
         const saved = await call({...request, revision:request.section === "guest_mode" ? state.guest.revision : state.configuration.revision});
         revision = saved.revision;
-        return saved;
+        return request.section === "configuration"
+          ? {...saved, config:{...state.guest.config, ...saved.config}}
+          : saved;
       }
       const response = await call(request);
+      if (request.section === "configuration" && request.action === "get") {
+        return {...response, revision, config:{...browserHarness.getState().guest.config, ...response.config}};
+      }
       if (request.section !== "guest_mode") return response;
       if (request.action === "get") return {...response, revision};
       if (request.action !== "policy") return response;

@@ -14,7 +14,7 @@ function freshState() {
     configuration: {
       title: "Jarvis", revision: "fixture-7",
       config: {
-        chat_model: "gpt-5-mini", api_mode: "responses", max_tokens: 1200, temporary_memory: "off",
+        chat_model: "gpt-5-mini", api_mode: "responses", prompt: "", max_tokens: 1200, temporary_memory: "off",
         web_search_context: "medium",
         max_function_calls_per_conversation: 8, function_tool_error_recovery: true,
         continue_conversation: "never",

@@ -33,8 +33,16 @@ const selectedFor = (panel, reference, fallback = []) => {
   return fallback;
 };
 
+function exposureFailure(panel) {
+  const failure = panel?._eocLiveMetadataErrors?.get("exposed_attribute_catalog");
+  return failure && failure.agentId === panel._agentId && failure.entryId === panel._selectedAgent()?.entry_id
+    && failure.epoch === (panel._eocLiveMetadataEpoch || 0) && failure.activeToken === panel._loadToken
+    && failure.revision === panel._configData?.revision && failure.authenticated() ? failure : null;
+}
+
 const catalogFor = (panel) => panel?._result?.exposed_attribute_catalog
   || panel?._configData?.exposed_attribute_catalog
+  || exposureFailure(panel)?.lastKnown
   || null;
 
 function attributeChoice(panel, entity, name, selected, missing = false) {
@@ -89,10 +97,7 @@ function savedUnexposed(panel, item) {
 
 export function renderExposedAttributeSettings(panel) {
   const catalog = catalogFor(panel);
-  const failure = panel?._eocLiveMetadataErrors?.get("exposed_attribute_catalog");
-  const refreshFailed = failure && failure.agentId === panel._agentId
-    && failure.epoch === (panel._eocLiveMetadataEpoch || 0) && failure.activeToken === panel._loadToken
-    && failure.revision === panel._configData?.revision;
+  const refreshFailed = exposureFailure(panel);
   const catalogAvailable = Array.isArray(catalog?.entities);
   const entities = Array.isArray(catalog?.entities) ? catalog.entities : [];
   const saved = (Array.isArray(catalog?.saved_unexposed) ? catalog.saved_unexposed : [])
@@ -221,7 +226,6 @@ export function bindExposedAttributeSettings(panel) {
   const root = panel?.shadowRoot;
   if (!root) return;
   root.querySelector("[data-retry-exposed-catalog]")?.addEventListener("click", async () => {
-    panel._eocLiveMetadataCache?.delete("exposed_attribute_catalog");
     await panel._loadConfigurationLiveMetadata("assistant/prompt-context");
     panel._render?.();
   });

@@ -52,6 +52,19 @@ test("a malformed response for a retired owner cannot fail the new route", async
   assert.equal(host._configData, null);
 });
 
+test("Retention requires both projected windows and preserves damaged values for repair", async () => {
+  const host = panel();
+  host._viewKey = () => "usage-maintenance/retention";
+  const config = {usage_request_retention_days:[0], usage_run_retention_days:{toString:null}};
+  const response = {title:"Assistant", revision:"retention-1", projection:"retention", config};
+  host._call = async () => ({...response, config:{usage_request_retention_days:30}});
+  await assert.rejects(host._loadConfigDraft(), /invalid assistant configuration/);
+  assert.equal(host._configData, null);
+  host._call = async () => response;
+  await host._loadConfigDraft();
+  assert.deepEqual(host._draft, config);
+});
+
 test("an empty configuration object remains a valid response", async () => {
   const host = panel();
   host._call = async () => ({title:"Assistant", revision:"valid", config:{}});

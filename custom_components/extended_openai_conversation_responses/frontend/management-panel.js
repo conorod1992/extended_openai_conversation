@@ -912,8 +912,12 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
   }
 
   async _handleRouteChange(route, waitForLoad = true) {
+    if (this.isConnected === false || this._eocPresentationBlocked) return;
+    const authenticated = captureAuthentication(this);
     const destination = route.section ? `${route.page}/${route.section}` : route.page;
-    if (!await confirmStateSafeNavigation(this, destination)) {
+    const accepted = await confirmStateSafeNavigation(this, destination);
+    if (this.isConnected === false || !authenticated()) return;
+    if (!accepted) {
       history.pushState({}, "", routePath(this._page, this._subsection));
       return;
     }
@@ -1877,6 +1881,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     for (const key of this._configurationLiveMetadataKeys(view)) {
       const record = cache.get(key);
       if (!record || record.agentId !== this._agentId
+          || record.entryId !== this._selectedAgent()?.entry_id || !record.authenticated()
           || record.epoch !== (this._eocLiveMetadataEpoch || 0)
           || record.revision !== this._configData.revision
           || record.activeToken !== this._loadToken
@@ -1894,21 +1899,23 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     this._eocLiveMetadataCache ||= new Map();
     this._eocLiveMetadataPending ||= new Map();
     const agentId = this._agentId;
+    const entryId = this._selectedAgent()?.entry_id;
     const epoch = this._eocLiveMetadataEpoch || 0;
     const revision = this._configData.revision;
     if (this._viewKey() !== view) return;
     const activeToken = this._loadToken;
     const authenticated = captureAuthentication(this);
+    const owner = {agentId, entryId, epoch, revision, activeToken, authenticated};
+    const mine = record => record && record.agentId === agentId && record.entryId === entryId
+      && record.epoch === epoch && record.revision === revision && record.authenticated();
     const pending = requested.map(key => {
       const cached = this._eocLiveMetadataCache.get(key);
       // HA owns this metadata independently of the configuration revision.
       // Reuse a result and coalesce pending work only within the owning visit.
-      if (cached?.agentId === agentId && cached.epoch === epoch && cached.revision === revision
-          && cached.activeToken === activeToken && activeToken !== null) return null;
+      if (mine(cached) && cached.activeToken === activeToken) return null;
       const existing = this._eocLiveMetadataPending.get(key);
-      if (existing?.agentId === agentId && existing.epoch === epoch && existing.revision === revision
-          && existing.activeToken === activeToken) return existing.promise;
-      const record = {agentId, epoch, revision, activeToken, promise: null};
+      if (mine(existing) && existing.activeToken === activeToken) return existing.promise;
+      const record = {...owner, promise: null};
       this._eocLiveMetadataErrors ||= new Map();
       this._eocLiveMetadataErrors.delete(key);
       record.promise = this._call("configuration", "live_metadata", {metadata_keys: [key]})
@@ -1917,14 +1924,15 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
           if (this._eocLiveMetadataPending.get(key) !== record
               || !authenticated() || this.isConnected === false
               || this._viewKey() !== view || activeToken !== this._loadToken
-              || agentId !== this._agentId || epoch !== (this._eocLiveMetadataEpoch || 0)
+              || agentId !== this._agentId || entryId !== this._selectedAgent()?.entry_id
+              || epoch !== (this._eocLiveMetadataEpoch || 0)
               || (revision !== this._configData?.revision && revision !== cleanRevision)) return;
           const value = metadata?.[key];
           const valid = key === "local_handling" ? typeof value?.supported === "boolean"
             && Array.isArray(value.intents) && Array.isArray(value.pipeline_conflicts)
             : Array.isArray(value?.entities) && (value.saved_unexposed == null || Array.isArray(value.saved_unexposed));
           if (!valid) throw new Error("Missing live configuration metadata");
-          this._eocLiveMetadataCache.set(key, {agentId, epoch, revision, activeToken, value});
+          this._eocLiveMetadataCache.set(key, {...owner, value});
           if (this._viewKey() !== view || record.activeToken !== this._loadToken) return;
           const previous = this._configData;
           if (this._applyConfigurationLiveMetadata(view) && this._result === previous) {
@@ -1937,10 +1945,13 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         })
         .catch(() => {
           if (!authenticated() || this.isConnected === false || this._eocLiveMetadataPending.get(key) !== record
-              || agentId !== this._agentId || epoch !== (this._eocLiveMetadataEpoch || 0)
+              || agentId !== this._agentId || entryId !== this._selectedAgent()?.entry_id
+              || epoch !== (this._eocLiveMetadataEpoch || 0)
               || revision !== this._configData?.revision || this._viewKey() !== view
               || activeToken !== this._loadToken) return;
-          this._eocLiveMetadataErrors.set(key, {agentId, epoch, revision, activeToken});
+          this._eocLiveMetadataErrors.set(key, {...owner,
+            lastKnown: key === "exposed_attribute_catalog" && mine(cached) ? cached.value : null,
+          });
           this._render();
           if (key === "exposed_attribute_catalog") void this._hydrateExposedAttributes();
         })

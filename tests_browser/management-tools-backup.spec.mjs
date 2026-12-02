@@ -59,7 +59,7 @@ test("agent A restore completion preserves agent B's pending Overview", async ({
       }
       if (message.section === "overview" && message.action === "primary" && message.subentry_id === "scale-agent-1") {
         await new Promise(resolve => pendingOverviewB.push(resolve));
-        return {...result, reviewAgentBOverview:true};
+        return {...result, agent:{...result.agent, title:"Assistant B’s confirmed Overview", model:"assistant-b-model"}};
       }
       return result;
     };
@@ -75,8 +75,10 @@ test("agent A restore completion preserves agent B's pending Overview", async ({
   await page.evaluate(() => window.releaseRestoreA());
   await expect.poll(() => panel.evaluate(host => host._backupRestoreOperations.size)).toBe(0);
   await page.evaluate(() => pendingOverviewB.splice(0).forEach(resolve => resolve()));
-  await expect.poll(() => panel.evaluate(host => host._result?.reviewAgentBOverview === true && !host._busy)).toBe(true);
+  await expect(panel.getByRole("heading", {name:"Assistant B’s confirmed Overview", level:1})).toBeVisible();
+  await expect(panel.locator('[data-overview-section="basics"]')).toContainText("assistant-b-model");
   await expect(panel.locator("#agent")).toHaveValue("scale-agent-1");
+  await expect(panel.locator("#agent option:checked")).toHaveText("Assistant B’s confirmed Overview");
   await expectHarnessClean(page, errors);
 });
 

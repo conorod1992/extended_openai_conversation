@@ -51,14 +51,26 @@ for (const bundled of [false, true]) {
 }
 
 test("failed exposure refresh warns about cached entities and retries without losing edits", async ({page}) => {
-  await page.goto(fixtureUrl("assistant/prompt-context"));
+  await page.goto(fixtureUrl("assistant/basics", "&agents=2"));
   const panel = page.locator("extended-openai-management-panel");
-  await expect.poll(() => panel.evaluate(host => Boolean(host._result?.exposed_attribute_catalog))).toBe(true);
+  await expect(panel.locator('[data-config="__title"]')).toBeVisible();
+  await panel.evaluate(host => {
+    host.hass = {...host.hass, user:{id:"exposure-owner", is_admin:true}};
+    const original = host.hass.callWS.bind(host.hass);
+    host.hass.callWS = message => message.action === "live_metadata" && message.metadata_keys.includes("exposed_attribute_catalog")
+      ? Promise.resolve({exposed_attribute_catalog:{entities:[{entity_id:"light.cached", name:"Cached light",
+        reference:"registry:cached", attributes:["brightness"], durable_selection_available:true}], saved_unexposed:[]}})
+      : original(message);
+    return host._navigate("assistant", "prompt-context");
+  });
+  const retainedEntity = panel.locator('#exposed-entity-picker-fallback option[value="light.cached"]');
+  await expect(retainedEntity).toHaveCount(1);
   await panel.evaluate(host => host._navigate("assistant", "basics"));
   await page.evaluate(() => {
-    const original = browserHarness.hass.callWS.bind(browserHarness.hass);
+    const hass = browserHarness.panel.hass;
+    const original = hass.callWS.bind(hass);
     window.failExposureRefresh = true;
-    browserHarness.hass.callWS = message => {
+    hass.callWS = message => {
       if (message.action === "live_metadata" && message.metadata_keys.includes("exposed_attribute_catalog")) {
         return window.failExposureRefresh ? Promise.reject(new Error("Exposure unavailable"))
           : Promise.resolve({exposed_attribute_catalog:{entities:[], saved_unexposed:[]}});
@@ -68,7 +80,14 @@ test("failed exposure refresh warns about cached entities and retries without lo
   });
   await panel.evaluate(host => host._navigate("assistant", "prompt-context"));
   await expect(panel.getByText("Unable to refresh Assist exposure.", {exact:true})).toBeVisible();
-  await expect(panel.getByText("Showing the last known catalogue", {exact:false})).toBeVisible();
+  const lastKnown = panel.getByText("Showing the last known catalogue", {exact:false});
+  await expect(lastKnown).toBeVisible();
+  await expect(retainedEntity).toHaveCount(1);
+  await panel.locator("#agent").selectOption("scale-agent-1");
+  await expect(panel.getByText("The current entity catalogue is unavailable.", {exact:false})).toBeVisible();
+  await expect(retainedEntity).toHaveCount(0);
+  await panel.locator("#agent").selectOption("agent-1");
+  await expect(panel.getByText("Unable to refresh Assist exposure.", {exact:true})).toBeVisible();
   await panel.locator("#prompt-editor").fill("Keep my unsaved prompt");
   await page.evaluate(() => { window.failExposureRefresh = false; });
   await panel.getByRole("button", {name:"Retry exposure refresh"}).click();
@@ -117,7 +136,7 @@ test("production bundle paints resident configuration before metadata completes"
   await expect(panel.locator('[data-local-intent-exclusion][value="HassTurnOn"]')).toHaveCount(1);
 });
 
-test("same-revision live metadata survives unrelated navigation", async ({page}) => {
+test("same-revision live metadata refreshes once per owning visit", async ({page}) => {
   await page.goto(fixtureUrl("assistant/basics"));
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator('[data-config="__title"]')).toBeVisible();
@@ -131,12 +150,12 @@ test("same-revision live metadata survives unrelated navigation", async ({page})
   await expect(panel.locator("#usage-window")).toBeVisible();
   await panel.evaluate(host => host._navigate("capabilities", "home-assistant"));
   await expect(panel.locator('[data-config="local_intents_enabled"]')).toBeVisible();
-  expect(await page.evaluate(() => browserHarness.calls.filter(
+  await expect.poll(() => page.evaluate(() => browserHarness.calls.filter(
     call => call.section === "configuration" && call.action === "live_metadata",
-  ).length)).toBe(1);
+  ).map(call => call.metadata_keys))).toEqual([["local_handling"], ["local_handling"]]);
 });
 
-test("intent warming reuses one request when its route opens", async ({page}) => {
+test("intent warming is asset-only and one live metadata request serves the owning visit", async ({page}) => {
   await page.goto(fixtureUrl("assistant/basics"));
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator('[data-config="__title"]')).toBeVisible();
@@ -157,9 +176,11 @@ test("intent warming reuses one request when its route opens", async ({page}) =>
     host._warmNavigationTarget(target);
     host._warmNavigationTarget(target);
   });
-  await expect.poll(() => page.evaluate(() => metadataReads.length)).toBe(1);
+  expect(await page.evaluate(() => metadataReads)).toEqual([]);
   await panel.evaluate(host => host._navigate("capabilities", "home-assistant"));
   await expect(panel.locator('[data-config="local_intents_enabled"]')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => metadataReads)).toEqual([["local_handling"]]);
+  await panel.evaluate(host => { void host._loadConfigurationLiveMetadata(); });
   expect(await page.evaluate(() => metadataReads)).toEqual([["local_handling"]]);
   await page.evaluate(metadata => window.resolveLocalMetadata(metadata), localMetadata);
   await expect(panel.locator('[data-local-intent-exclusion][value="HassTurnOn"]')).toHaveCount(1);

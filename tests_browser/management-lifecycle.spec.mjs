@@ -381,6 +381,7 @@ test("configuration live metadata is fetched only by routes that use it", async 
   await expect.poll(calls).toEqual([
     ["local_handling"],
     ["exposed_attribute_catalog"],
+    ["local_handling"],
   ]);
   await expectHarnessClean(page, errors);
 });

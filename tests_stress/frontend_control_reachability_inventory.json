@@ -2,7 +2,7 @@
   "schema_version": 1,
   "purpose": "Reviewed source-level tripwire for interactive frontend markup. Runtime reachability is exercised by tests_browser/control-reachability.spec.mjs.",
   "interactive_marker_pattern": "<(?:button|input|select|textarea|summary|a)\\\\b|<ha-selector\\\\b|role=[\\\"'](?:button|switch|checkbox|link|tab)[\\\"']",
-  "expected_total_markers": 468,
+  "expected_total_markers": 476,
   "viewports": [
     {
       "name": "small-phone",
@@ -31,7 +31,7 @@
     }
   ],
   "files": {
-    "agent-config-editor-base.js": 52,
+    "agent-config-editor-base.js": 53,
     "agent-config-help-content.js": 1,
     "agent-config-help.js": 2,
     "agent-config-sections-capabilities.js": 3,
@@ -62,16 +62,16 @@
     "management-memory-feature.js": 8,
     "management-navigation-search.js": 3,
     "management-overview-health-clarity.js": 1,
-    "management-panel.js": 35,
+    "management-panel.js": 36,
     "management-provider-credentials.js": 6,
-    "management-renderer.js": 3,
+    "management-renderer.js": 7,
     "management-scheduled-actions.js": 3,
     "management-temporary-memory.js": 18,
     "memory-settings-ui.js": 5,
     "model-catalog.js": 2,
     "overview-broadcast.js": 14,
     "overview-onboarding.js": 2,
-    "overview-page-impl.js": 3,
+    "overview-page-impl.js": 5,
     "overview-page.js": 1,
     "quiet-hours-ui.js": 9,
     "request-rules-match-test-ui.js": 2,
@@ -253,6 +253,41 @@
         "#test-result [data-recovery]"
       ],
       "browser_spec": "tests_browser/control-reachability.spec.mjs"
+    },
+    {
+      "source": "management-renderer.js",
+      "scenario": "Failed permission refresh and removed-assistant draft review",
+      "selectors": [
+        "#retry-assistant-access",
+        "[data-dismiss-recovery-copy]",
+        "[data-recovery-copy] > summary"
+      ],
+      "browser_spec": "tests_browser/control-reachability.spec.mjs"
+    },
+    {
+      "source": "overview-page-impl.js",
+      "scenario": "Full refresh and independent recovery after a failed Overview detail",
+      "selectors": [
+        "[data-overview-refresh=\"\"]",
+        "[data-overview-refresh=\"usage\"]"
+      ],
+      "browser_spec": "tests_browser/control-reachability.spec.mjs"
+    },
+    {
+      "source": "agent-config-editor-base.js",
+      "scenario": "Failed Local Handling metadata can be retried during the visit",
+      "selectors": [
+        "#retry-local-handling"
+      ],
+      "browser_spec": "tests_browser/management-lazy-ownership.spec.mjs"
+    },
+    {
+      "source": "management-panel.js",
+      "scenario": "Lazy section load failure gives a reload action alongside route retry",
+      "selectors": [
+        "#reload-frontend"
+      ],
+      "browser_spec": "tests_browser/management-lazy-ownership.spec.mjs"
     }
   ]
 }

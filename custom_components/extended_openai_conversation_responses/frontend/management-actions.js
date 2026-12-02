@@ -232,8 +232,16 @@ async function saveConfiguration(panel, button) {
   syncSharedConfigurationBar(panel);
   try {
     const destructive = [["usage_request_retention_days", "request details"], ["usage_run_retention_days", "run details"]]
-      .filter(([key]) => Object.hasOwn(changed, key) && Number(changed[key]) === 0 && Number(submission.baseline[key]) > 0)
-      .map(([, label]) => label);
+      .flatMap(([key, label]) => {
+        if (!Object.hasOwn(changed, key)) return [];
+        const days = changed[key], saved = submission.baseline[key];
+        const choices = panel._configData?.options?.[key];
+        const suspended = Object.hasOwn(submission.baseline, key) && (Array.isArray(choices)
+          ? !choices.some(option => (option?.value ?? option) === saved)
+          : !Number.isSafeInteger(saved) || saved < 0);
+        if (!Number.isSafeInteger(days) || days < 0 || !suspended && !(days === 0 && Number.isSafeInteger(saved) && saved > 0)) return [];
+        return [days === 0 ? `all ${label}` : `${label} older than ${days} days`];
+      });
     const conflicts = (panel._eocConfigurationConflictFields || []).filter(key => dirty.has(key)
       || key === "model_settings" && ["chat_model", "azure_model", "reasoning_effort"].some(field => dirty.has(field)));
     if (conflicts.length) {
@@ -242,7 +250,7 @@ async function saveConfiguration(panel, button) {
           || !same(panel._draft, submitted) || panel._draftTitle !== submittedTitle) return;
     }
     if (destructive.length) {
-      if (!await panel._confirm("Delete stored usage details?", `Saving Disabled retention deletes existing ${destructive.join(" and ")} for this assistant. Overall usage totals are kept.`, "Save and delete details")) return;
+      if (!await panel._confirm("Delete stored usage details?", `Saving these retention choices deletes ${destructive.join(" and ")} for this assistant. Overall usage totals are kept.`, "Save and delete details")) return;
       if (!configurationSubmissionIsCurrent(panel, submission)) return;
       if (!same(panel._draft, submitted) || panel._draftTitle !== submittedTitle) {
         panel._toast("Settings changed while confirmation was open. Review your changes and save again.");

@@ -231,6 +231,68 @@ for (const viewport of reachabilityInventory.viewports) {
     expect(await panel.evaluate(host => host._draft.voice_device_mappings))
       .toEqual({"device-kitchen":"user:test-user"});
   });
+
+  test(`assistant access, draft recovery and Overview controls remain reachable (${viewport.name})`, async ({page}) => {
+    await page.setViewportSize({width:viewport.width, height:viewport.height});
+    await page.goto(fixtureUrl("assistant/basics", "&agents=2&bundle=1"));
+    const panel = page.locator("extended-openai-management-panel");
+    const tokens = panel.locator("#config-max_tokens");
+    await expect(tokens).toBeVisible();
+    await panel.evaluate(host => {
+      const original = host.hass.callWS.bind(host.hass);
+      window.accessReachability = {admin:true, fail:false, removed:false, usageFailed:true};
+      host.hass = {...host.hass, user:{id:"reachability-owner", is_admin:true}, callWS:async request => {
+        if (request.action === "agents") {
+          if (accessReachability.fail) throw new Error("Catalogue refresh unavailable");
+          const result = await original(request);
+          return {...result, is_admin:accessReachability.admin,
+            agents:accessReachability.removed ? result.agents.slice(1) : result.agents};
+        }
+        if (request.section === "overview" && request.kind === "usage" && accessReachability.usageFailed) {
+          throw new Error("Usage detail unavailable");
+        }
+        return original(request);
+      }};
+      window.setReachabilityRole = admin => {
+        accessReachability.admin = admin;
+        host.hass = {...host.hass, user:{id:"reachability-owner", is_admin:admin}};
+      };
+    });
+    await tokens.fill("1571");
+    await page.evaluate(() => { accessReachability.fail = true; setReachabilityRole(false); });
+    const retryAccess = panel.locator("#retry-assistant-access");
+    await expect(retryAccess).toBeVisible();
+    await auditControls(page, panel, viewport.name + "/assistant access", retryAccess.locator(".."));
+    await expect(tokens).toHaveCount(0);
+    await page.evaluate(() => { accessReachability.fail = false; });
+    await retryAccess.click();
+    await expect(retryAccess).toHaveCount(0);
+    await page.evaluate(() => setReachabilityRole(true));
+    await expect(tokens).toHaveValue("1571");
+
+    await panel.evaluate(async host => {
+      accessReachability.removed = true;
+      await host._loadAgents(host._agentId);
+    });
+    const removed = panel.getByRole("region", {name:"Assistant removed"});
+    await expect(removed.getByRole("textbox")).toHaveValue(/"max_tokens": 1571/);
+    await auditControls(page, panel, viewport.name + "/removed assistant draft", removed);
+    await removed.locator("[data-dismiss-recovery-copy]").click();
+    await expect(panel.locator("#agent")).toHaveValue("scale-agent-1");
+    await expect(removed).toHaveCount(0);
+
+    await panel.evaluate(host => host._navigate("overview"));
+    const retryUsage = panel.locator('[data-overview-refresh="usage"]');
+    await expect(retryUsage).toBeVisible();
+    await auditControls(page, panel, viewport.name + "/Overview detail retry", panel.locator(".overview-warnings"));
+    await page.evaluate(() => { accessReachability.usageFailed = false; });
+    await retryUsage.click();
+    await expect(panel.locator('[data-overview-section="usage"]')).toContainText("1,234 tokens today");
+    const refresh = panel.locator('[data-overview-refresh=""]');
+    await auditControls(page, panel, viewport.name + "/Overview refresh", panel.locator("main > .page-intro"));
+    await refresh.click();
+    await expect(panel.locator('[data-overview-section="usage"]')).toContainText("1,234 tokens today");
+  });
 }
 
 function identityFor(index, meta) {

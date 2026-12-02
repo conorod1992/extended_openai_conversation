@@ -10,6 +10,9 @@ import pytest
 from custom_components.extended_openai_conversation_responses import (
     management_loading_performance as loading,
 )
+from custom_components.extended_openai_conversation_responses.const import (
+    CONF_KNOWLEDGE_ENABLED,
+)
 from homeassistant.exceptions import HomeAssistantError
 from tests.test_management_loading_performance import _hass_with_agent
 
@@ -29,6 +32,8 @@ async def test_catalogue_retains_unavailable_assistant_and_healthy_sibling(
     monkeypatch, failure
 ):
     hass, entry, broken = _hass_with_agent()
+    if failure.startswith("knowledge"):
+        broken.data[CONF_KNOWLEDGE_ENABLED] = True
     healthy = SimpleNamespace(
         subentry_id="healthy",
         subentry_type="conversation",
@@ -45,6 +50,7 @@ async def test_catalogue_retains_unavailable_assistant_and_healthy_sibling(
 
     class Library:
         initialized = failure == "knowledge-read"
+        needs_storage_repair = False
 
         @property
         def source_count(self):

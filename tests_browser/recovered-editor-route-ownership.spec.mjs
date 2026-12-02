@@ -43,10 +43,14 @@ for (const bundled of [false, true]) {
   test(`recovered-copy modal follows Back/Forward ownership (${bundled ? "bundle" : "source"})`, async ({page}) => {
     const errors = trackPageErrors(page);
     const panel = await openRecoveredCopy(page, bundled);
+    await page.evaluate(() => window.addEventListener("popstate", () => {
+      // A late route property update can still be queued for the retiring host.
+      recoveredCopySource.route = {path:location.pathname};
+    }));
     await page.goBack();
-    await expect.poll(() => panel.evaluate(host => host._viewKey())).toBe("assistant/basics");
-    await expect(recovered(panel)).toHaveCount(0);
     await expect(panel.locator('[data-config="__title"]')).toBeVisible();
+    await expect(page).toHaveURL(/\/assistant\/basics$/);
+    await expect(recovered(panel)).toHaveCount(0);
     expect(await page.evaluate(() => recoveredCopySource.shadowRoot.querySelector("#rule-dialog").open)).toBe(true);
     await page.goForward();
     await expect(recovered(panel)).toBeVisible();

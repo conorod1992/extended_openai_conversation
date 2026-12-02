@@ -9,8 +9,8 @@ export function isConfigurationSnapshot(response, projection = "full", {baseline
   const keys = Object.keys(response.config);
   const retention = key => ["usage_request_retention_days", "usage_run_retention_days"].includes(key);
   if (projection === "retention") {
-    return response.projection === "retention" && keys.length > 0 && keys.every(retention)
-      && keys.every(key => Number.isSafeInteger(response.config[key]) && response.config[key] >= 0);
+    // The backend deliberately projects raw damaged windows for repair.
+    return response.projection === "retention" && keys.length === 2 && keys.every(retention);
   }
   if (response.projection != null && response.projection !== "full") return false;
   const previous = Object.keys(baseline || {}).filter(key => !optionalModelFields.has(key));

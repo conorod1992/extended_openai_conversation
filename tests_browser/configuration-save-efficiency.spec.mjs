@@ -60,7 +60,7 @@ test("Leaving the Retention projection loads the full configuration editor", asy
   await expectHarnessClean(page, errors);
 });
 
-test("Suspended Usage retention keeps Disabled an explicit choice", async ({page}) => {
+for (const replacement of [0, 7]) test(`Suspended Usage retention requires explicit replacement and deletion review (${replacement})`, async ({page}) => {
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("usage-maintenance/usage", "&bundle=1"));
   const panel = page.locator("extended-openai-management-panel");
@@ -84,12 +84,22 @@ test("Suspended Usage retention keeps Disabled an explicit choice", async ({page
   await expect(run.locator("option:checked")).toHaveText(/Suspended/);
   await request.dispatchEvent("change");
   await expect(panel.locator("#save-config")).toHaveCount(0);
-  await request.selectOption("0");
-  await panel.locator("#save-config").click();
-  const save = await page.evaluate(() => browserHarness.calls.find(
+  const writes = () => page.evaluate(() => browserHarness.calls.filter(
     call => call.section === "configuration" && call.action === "save",
   ));
-  expect(save.config).toEqual({usage_request_retention_days:0});
+  expect(await writes()).toEqual([]);
+  await request.selectOption(String(replacement));
+  await panel.locator("#save-config").click();
+  const confirmation = panel.locator("#confirm-dialog");
+  await expect(confirmation).toContainText(replacement ? "request details older than 7 days" : "all request details");
+  await panel.locator("#confirm-cancel").click();
+  expect(await writes()).toEqual([]);
+  await expect(request).toHaveValue(String(replacement));
+  await expect(run.locator("option:checked")).toHaveText(/Suspended/);
+  await panel.locator("#save-config").click();
+  await panel.locator("#confirm-accept").click();
+  await expect(panel.locator("#toast")).toContainText("Changes saved");
+  expect((await writes()).map(write => write.config)).toEqual([{usage_request_retention_days:replacement}]);
   await expectHarnessClean(page, errors);
 });
 

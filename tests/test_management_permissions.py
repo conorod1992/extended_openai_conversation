@@ -90,12 +90,18 @@ async def test_overview_bounds_and_sanitizes_usage_once(
     monkeypatch.setattr(
         loading,
         "async_get_memory",
-        AsyncMock(return_value=SimpleNamespace(memory_count=2)),
+        AsyncMock(
+            return_value=SimpleNamespace(memory_count=2, needs_storage_repair=False)
+        ),
     )
     monkeypatch.setattr(
         loading,
         "async_get_knowledge",
-        AsyncMock(return_value=SimpleNamespace(source_count=0, total_source_count=0)),
+        AsyncMock(
+            return_value=SimpleNamespace(
+                source_count=0, total_source_count=0, needs_storage_repair=False
+            )
+        ),
     )
     monkeypatch.setattr(
         loading,
@@ -108,6 +114,8 @@ async def test_overview_bounds_and_sanitizes_usage_once(
     assert result["usage"]["today"]["total_tokens"] == 42
     assert result["usage"]["latest"] == ({"run_id": "private"} if is_admin else None)
     assert result["agent"]["memory_count"] == 2
+    assert result["agent"]["knowledge_source_count"] == 0
+    assert result["load_errors"] == []
     get_usage.assert_awaited_once()
 
 

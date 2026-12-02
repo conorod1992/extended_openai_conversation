@@ -238,7 +238,10 @@ test("a cold lazy import failure reaches the section error and a fresh load reco
   await expect(panel.locator("main [role=alert]")).toContainText("Unable to load this frontend section");
   expect(await page.evaluate(() => browserHarness.rejections)).toEqual([]);
   await page.unroute("**/management-guest-feature.js");
-  await page.goto(fixtureUrl("capabilities/guest-mode"));
+  await page.route("**/extended-openai/capabilities/guest-mode", route => route.fulfill({
+    path:"tests_browser/fixture.html", contentType:"text/html",
+  }));
+  await panel.locator("#reload-frontend").click();
   await expect(panel.locator("#guest-now")).toBeVisible();
 });
 
