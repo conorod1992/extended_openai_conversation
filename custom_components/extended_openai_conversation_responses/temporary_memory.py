@@ -30,6 +30,7 @@ from .persistence_hardening import (
     _async_settle_transactional_save,
 )
 from .record_timestamps import parse_datetime, stored_timestamp_instant
+from .retrieval_text import bounded_phrase
 from .scope import SHARED_HOUSEHOLD_SCOPE_ID
 from .storage_namespaces import TEMPORARY_MEMORY_PREFIX as STORAGE_KEY_PREFIX
 from .strict_store import PropagatingWriteStore, async_storage_lock
@@ -51,6 +52,8 @@ MAX_INJECT_CHARACTERS = 6_000
 MAX_TEMPORARY_SEARCH_QUERY = 512
 MAX_TEMPORARY_SEARCH_RESULTS = 10
 _SEARCH_WORDS = re.compile(r"\w+")
+# These scripts also commonly omit word separators. CJK is handled by bounded_phrase.
+_UNSEGMENTED_WORD = re.compile(r"[\u0e01-\u0eff\u1000-\u109f\u1780-\u17ff]+")
 
 TEMPORARY_MEMORY_TOOL_NAMES = runtime_function_tool_names("temporary_memory")
 
@@ -761,6 +764,7 @@ class TemporaryMemory:
         terms = set(_SEARCH_WORDS.findall(phrase))
         if not terms:
             return []
+        unsegmented = bool(_UNSEGMENTED_WORD.fullmatch(phrase))
         async with async_storage_lock(self, self._lock):
             await self._async_initialize_locked()
             records = self._records_for_owner(owner)
@@ -770,8 +774,11 @@ class TemporaryMemory:
                 "NFC", f"{record.content} {record.category}"
             ).casefold()
             matched_terms = len(terms.intersection(_SEARCH_WORDS.findall(text)))
-            if matched_terms or phrase in text:
-                matches.append((phrase in text, matched_terms, record))
+            phrase_match = (
+                phrase in text if unsegmented else bounded_phrase(phrase, text)
+            )
+            if matched_terms or phrase_match:
+                matches.append((phrase_match, matched_terms, record))
         matches.sort(key=lambda result: (result[0], result[1]), reverse=True)
         return [record for _, _, record in matches[:limit]]
 

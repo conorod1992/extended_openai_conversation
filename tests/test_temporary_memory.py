@@ -55,6 +55,21 @@ class Storage:
         self.data = data
 
 
+async def test_temporary_search_ranks_whole_words_and_keeps_unspaced_search():
+    memory = TemporaryMemory(Storage())
+    for owner, content in (
+        ("user:alice", "My bus travel pass expires Friday"),
+        ("user:alice", "The minibus passengers are arriving Thursday"),
+        ("user:bob", "I bought a bus pass"),
+        ("user:alice", "我明天要搭巴士去上班"),
+    ):
+        await memory.async_add_owned(owner, content, future())
+    (best,) = await memory.async_search("bus pass", limit=1, owner_scope_id="user:alice")
+    assert best.content == "My bus travel pass expires Friday"
+    (best,) = await memory.async_search("巴士", limit=1, owner_scope_id="user:alice")
+    assert best.content == "我明天要搭巴士去上班"
+
+
 async def test_search_finds_active_owned_facts_outside_injection_after_restart():
     now = dt_util.utcnow()
     expires = (now + timedelta(hours=2)).isoformat()
