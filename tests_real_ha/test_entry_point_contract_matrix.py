@@ -548,13 +548,8 @@ async def test_ai_task_final_flow_paths_share_invalid_request_contract(
                 **changes,
             },
         )
-        if advanced:
-            assert flow["step_id"] == "advanced"
-            flow = await hass.config_entries.subentries.async_configure(
-                flow["flow_id"],
-                {},
-            )
         assert flow["type"] is FlowResultType.FORM
+        assert flow["step_id"] == "init"
         assert flow["errors"] == {"base": "invalid_request"}
         assert flow["description_placeholders"]["reason"]
         assert {

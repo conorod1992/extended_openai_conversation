@@ -816,7 +816,7 @@ async def test_options_flow_management_and_agent_test_round_trip(
 @pytest.mark.parametrize("advanced", [False, True])
 @pytest.mark.parametrize("invalid", ["web_search", "output_limit"])
 async def test_ai_task_flow_rejects_incompatible_request_before_persistence(hass, advanced, invalid):
-    """Both final flow paths validate the full provider request before saving."""
+    """Keep invalid Basic fields editable even when Advanced is requested."""
     entry = _make_entry()
     await _setup_entry(hass, entry)
     try:
@@ -835,18 +835,31 @@ async def test_ai_task_flow_rejects_incompatible_request_before_persistence(hass
                 CONF_ADVANCED_OPTIONS: advanced,
             },
         )
-        if advanced:
-            assert result["type"] is FlowResultType.FORM
-            assert result["step_id"] == "advanced"
-            result = await hass.config_entries.subentries.async_configure(
-                result["flow_id"],
-                {CONF_TOP_P: 0.8, CONF_TEMPERATURE: 0.3, CONF_SHORTEN_TOOL_CALL_ID: True},
-            )
         assert result["type"] is FlowResultType.FORM
-        assert result["step_id"] == ("advanced" if advanced else "init")
+        assert result["step_id"] == "init"
         assert result["errors"] == {"base": "invalid_request"}
         assert result["description_placeholders"]["reason"]
         assert set(entry.subentries) == existing_ids
+
+        result = await hass.config_entries.subentries.async_configure(
+            result["flow_id"],
+            {
+                CONF_NAME: "Corrected Task",
+                CONF_CHAT_MODEL: "gpt-4o",
+                CONF_API_MODE: "chat_completions",
+                CONF_MAX_TOKENS: 500,
+                CONF_WEB_SEARCH: False,
+                CONF_ADVANCED_OPTIONS: advanced,
+            },
+        )
+        if advanced:
+            assert result["step_id"] == "advanced"
+            result = await hass.config_entries.subentries.async_configure(
+                result["flow_id"], {CONF_SHORTEN_TOOL_CALL_ID: True}
+            )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        (saved_id,) = set(entry.subentries) - existing_ids
+        assert entry.subentries[saved_id].data[CONF_MAX_TOKENS] == 500
     finally:
         await _unload_entry(hass, entry)
 
