@@ -158,7 +158,7 @@ assert.deepEqual(restorePreviewSummaryLines({
   usage_runs: 1,
   usage_requests: 0,
   usage_retention: {expired_runs: 0, expired_requests: 3},
-}), ["Usage history (1 runs, 0 requests)", "Usage retention removes 0 runs and 3 requests. Usage totals will be kept."]);
+}), ["Usage history (1 runs, 0 requests)", "Usage retention removes 0 runs and 3 requests. The backup’s lifetime totals and daily history are retained through pruning."]);
 assert.deepEqual(restorePreviewSummaryLines({
   selected_sections: ["configuration"],
   usage_runs: 1,

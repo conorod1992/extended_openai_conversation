@@ -1573,6 +1573,12 @@ _REPLACEMENT_METRICS = {
     SECTION_USAGE: ("usage_requests", "usage_runs"),
     SECTION_GUEST_MODE: ("guest_mode_scheduled",),
 }
+_USAGE_AGGREGATE_METRICS = (
+    "usage_conversations",
+    "usage_api_requests",
+    "usage_tokens",
+    "usage_days",
+)
 
 
 def _replacement_impact(
@@ -1583,6 +1589,20 @@ def _replacement_impact(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     before = {**current.summary(), **current_usage}
     after = target.summary()
+    if target.replaces_usage:
+        for summary, snapshot in ((before, current), (after, target)):
+            totals = snapshot.usage_totals
+            summary.update(
+                usage_conversations=totals.conversation_count,
+                usage_api_requests=totals.api_request_count,
+                usage_tokens=totals.total_tokens,
+                usage_days=len(snapshot.usage_daily),
+            )
+        before_days, after_days = current.usage_daily, target.usage_daily
+        after["usage_daily_changed_days"] = sum(
+            before_days.get(day) != after_days.get(day)
+            for day in before_days.keys() | after_days.keys()
+        )
     if SECTION_CONVERSATION_ARCHIVE in selected:
         # Local privacy markers can carry forward without a saved transcript.
         before["archive_sessions"] = sum(
@@ -1597,9 +1617,22 @@ def _replacement_impact(
         if section not in selected:
             continue
         current_counts.update((key, before[key]) for key in metrics)
-        if any(before[key] for key in metrics) and not any(
-            after[key] for key in metrics
-        ):
+        had_data = any(before[key] for key in metrics)
+        keeps_data = any(after[key] for key in metrics)
+        if section == SECTION_USAGE:
+            if not target.replaces_usage:
+                continue
+            current_counts.update(
+                (key, before[key]) for key in _USAGE_AGGREGATE_METRICS
+            )
+            # Aggregates can outlive all detail and include provider breakdowns.
+            had_data |= (
+                bool(current.usage_daily) or current.usage_totals != UsageTotals()
+            )
+            keeps_data |= (
+                bool(target.usage_daily) or target.usage_totals != UsageTotals()
+            )
+        if had_data and not keeps_data:
             cleared.append(section)
     return after, {"current": current_counts, "cleared_sections": cleared}
 
@@ -2062,6 +2095,11 @@ async def async_materialize_restore(
             else:
                 preview.pop(key, None)
     preview["configuration"] = SECTION_CONFIGURATION in selected
+    for key in _USAGE_AGGREGATE_METRICS:
+        if key in impact["current"]:
+            preview[key] = counts[key]
+    if target.replaces_usage:
+        preview["usage_daily_changed_days"] = counts["usage_daily_changed_days"]
     preview["replacement_impact"] = impact
     target.journaled_sections = frozenset(data_sections)
     target.validates_provider_routes = validates_routes

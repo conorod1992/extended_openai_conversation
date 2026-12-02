@@ -310,7 +310,7 @@ function restoreRetentionNotice(preview) {
   const usage = preview?.usage_retention;
   return [
     archive && `Archive retention (${archive.days} days) removes ${archive.expired_sessions} conversations and ${archive.expired_turns} turns from the backup.`,
-    usage ? `Usage retention removes ${usage.expired_runs} runs and ${usage.expired_requests} requests. Usage totals will be kept.`
+    usage ? `Usage retention removes ${usage.expired_runs} runs and ${usage.expired_requests} requests. ${preview.selected_sections?.includes("usage") ? "The backup’s lifetime totals and daily history are retained through pruning." : "Usage totals will be kept."}`
       : usageRetentionDeletionNotice(preview?.shortened_usage_retention),
   ].filter(Boolean).join(" ");
 }
@@ -319,6 +319,13 @@ function ownershipMergeNotice(preview) {
   const count = preview?.user_scope_mapping?.merged_personal_data_destinations;
   return count > 0
     ? `These mappings combine personal data from different source users under ${count === 1 ? "one destination user" : `${count} destination users`}. Each destination user can access the data assigned to them.`
+    : "";
+}
+
+function usageClearNotice(preview) {
+  return preview?.selected_sections?.includes("usage")
+    && preview.replacement_impact?.cleared_sections?.includes("usage")
+    ? "Existing Usage will be cleared."
     : "";
 }
 
@@ -342,7 +349,7 @@ export function restorePreviewSummaryLines(preview = {}) {
   if (current) {
     const cleared = new Set(preview.replacement_impact?.cleared_sections || []);
     const row = (section, label, before, after) => {
-      if (sections.has(section)) summary.push(`${label} (${before} current → ${after} after restore).${cleared.has(section) ? " Existing data will be cleared." : ""}`);
+      if (sections.has(section)) summary.push(`${label} (${before} current → ${after} after restore).${cleared.has(section) && section !== "usage" ? " Existing data will be cleared." : ""}`);
     };
     summary.length = 0;
     if (sections.has("configuration")) summary.push("Agent configuration and Function Tools");
@@ -356,6 +363,17 @@ export function restorePreviewSummaryLines(preview = {}) {
     row("knowledge", "Knowledge sources", current.knowledge_sources, count("knowledge_sources"));
     row("conversation_archive", "Conversation Archive", `${current.archive_sessions} conversations, ${current.archive_turns} turns`, `${count("archive_sessions")} conversations, ${count("archive_turns")} turns`);
     row("usage", "Usage details", `${current.usage_runs} runs, ${current.usage_requests} requests`, `${count("usage_runs")} runs, ${count("usage_requests")} requests`);
+    if (preview.selected_sections?.includes("usage") && "usage_days" in current) {
+      const lifetime = (values) => `${Number(values.usage_conversations).toLocaleString()} conversations, ${Number(values.usage_api_requests).toLocaleString()} API requests, ${Number(values.usage_tokens).toLocaleString()} tokens`;
+      row("usage", "Lifetime Usage", lifetime(current), lifetime(preview));
+      row("usage", "Daily Usage history", `${current.usage_days} days`, `${count("usage_days")} days`);
+      const changedDays = count("usage_daily_changed_days");
+      if (changedDays && current.usage_days === count("usage_days")) {
+        summary.push(`Daily totals change for ${changedDays} ${changedDays === 1 ? "day" : "days"}.`);
+      }
+    }
+    const usageNotice = usageClearNotice(preview);
+    if (usageNotice) summary.push(usageNotice);
     row("guest_mode", "Guest Mode schedule", current.guest_mode_scheduled ? "present" : "none", preview.guest_mode_scheduled ? "present" : "none");
   }
   if (sections.has("temporary_memory")) {
@@ -699,11 +717,12 @@ export function bindBackupTransfer(panel) {
     const restoredDraft = captureConfigurationSubmission(panel);
     const retentionNotice = restoreRetentionNotice(panel._backupTransferPreview);
     const ownershipNotice = ownershipMergeNotice(panel._backupTransferPreview);
+    const usageNotice = usageClearNotice(panel._backupTransferPreview);
     if (panel._confirm) {
       const losesDraft = panel._configDirty && panel._draftAgentId === panel._agentId && sections.includes("configuration");
       const confirmed = await panel._confirm(
         "Restore selected sections?",
-        [`Replace ${labels} for this agent.`, restoreProvider && "This replaces the provider connection and credentials for all its agents.", losesDraft && "Unsaved configuration changes will be lost.", retentionNotice, ownershipNotice, referenceAcknowledgement].filter(Boolean).join(" "),
+        [`Replace ${labels} for this agent.`, restoreProvider && "This replaces the provider connection and credentials for all its agents.", losesDraft && "Unsaved configuration changes will be lost.", usageNotice, retentionNotice, ownershipNotice, referenceAcknowledgement].filter(Boolean).join(" "),
         referenceAcknowledgement ? "Acknowledge and restore" : retentionNotice ? "Restore and delete" : "Restore",
       );
       if (!confirmed) return;

@@ -3282,6 +3282,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
           const sessions = (current.sessions || []).filter((item) => item.session_id !== sessionId);
           const removed = (current.sessions || []).length - sessions.length;
           const searching = this._eocHistoryMode === "search";
+          const offset = Number(current.offset || 0);
+          const previousPage = removed && !sessions.length && offset > 0;
           this._contentData = {
             ...this._contentData,
             // Search pages contain turns: the deleted conversation may also
@@ -3300,9 +3302,11 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
             },
           };
           if (removed) this._adjustConversationScopeCount(-1);
-          this._render();
-          if (searching) {
-            if (!await getRouteFeature("data-memory/conversations").loadConversationPage(this, 0)) throw new Error("Conversation history could not be refreshed.");
+          if (searching || previousPage) {
+            const nextPage = searching ? 0 : Math.max(0, offset - Number(current.limit || 50));
+            if (!await getRouteFeature("data-memory/conversations").loadConversationPage(this, nextPage)) throw new Error("Conversation history could not be refreshed.");
+          } else {
+            this._render();
           }
         }
       }, response);

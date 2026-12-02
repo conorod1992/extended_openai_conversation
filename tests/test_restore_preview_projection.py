@@ -13,6 +13,7 @@ from custom_components.extended_openai_conversation_responses import (
     backup_transfer as bt,
     transfer,
     voice_identity_runtime,
+    usage,
 )
 from custom_components.extended_openai_conversation_responses.agent_config import AgentConfigError
 from custom_components.extended_openai_conversation_responses.conversation_archive import (
@@ -192,12 +193,56 @@ async def test_preview_shows_empty_replacement_and_materializes_filtered_usage(
     assert preview["replacement_impact"]["current"]["usage_requests"] == 1
     assert set(preview["replacement_impact"]["cleared_sections"]) == {
         "knowledge",
-        "usage",
     }
     assert preview["usage_requests"] == 0
     assert preview["usage_retention"] == {"expired_requests": 1, "expired_runs": 0}
     assert target.usage_requests == []
     assert target.usage_totals == tx.state.usage_totals
+
+
+@pytest.mark.parametrize("with_daily", [False, True])
+@pytest.mark.parametrize("selected", [False, True])
+async def test_usage_preview_covers_aggregates_without_detail(
+    monkeypatch, with_daily, selected
+):
+    tx = RestoreHarness(monkeypatch)
+    tx.state.usage_totals = (
+        usage.UsageTotals()
+        if with_daily
+        else usage.UsageTotals(conversation_count=45, total_tokens=16500)
+    )
+    tx.state.usage_daily = {"2026-11-18": {"total_tokens": 25}} if with_daily else {}
+    tx.state.usage_requests.clear()
+    tx.state.usage_runs.clear()
+    imported = replace(
+        tx.imported,
+        available_sections=frozenset({transfer.SECTION_KNOWLEDGE, transfer.SECTION_USAGE}),
+        usage_totals=usage.UsageTotals(),
+        usage_daily={},
+        usage_requests=[],
+        usage_runs=[],
+    )
+    selected_sections = [transfer.SECTION_KNOWLEDGE]
+    if selected:
+        selected_sections.append(transfer.SECTION_USAGE)
+    target, preview = await transfer.async_materialize_restore(
+        tx.hass, tx.entry, tx.subentry, imported,
+        sections=selected_sections, current_snapshot=tx.state,
+    )
+    impact = preview["replacement_impact"]
+    if selected:
+        assert target.usage_totals == usage.UsageTotals()
+        assert target.usage_daily == {}
+        assert impact["current"]["usage_conversations"] == (0 if with_daily else 45)
+        assert impact["current"]["usage_tokens"] == (0 if with_daily else 16500)
+        assert impact["current"]["usage_days"] == int(with_daily)
+        assert preview["usage_conversations"] == preview["usage_tokens"] == preview["usage_days"] == 0
+        assert transfer.SECTION_USAGE in impact["cleared_sections"]
+    else:
+        assert target.usage_totals == tx.state.usage_totals
+        assert target.usage_daily == tx.state.usage_daily
+        assert "usage_days" not in preview
+        assert transfer.SECTION_USAGE not in impact["cleared_sections"]
 
 
 async def test_archive_restore_failure_preserves_expired_rollback_snapshot(monkeypatch):

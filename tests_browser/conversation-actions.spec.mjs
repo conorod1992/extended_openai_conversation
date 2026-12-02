@@ -1,6 +1,41 @@
 import {expect, test} from "@playwright/test";
 import {acceptConfirmation, expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
 
+for (const size of [51, 1]) test(`Shipped Archive deletion shows the remaining browse page (${size} records)`, async ({page}) => {
+  const errors = trackPageErrors(page);
+  const url = fixtureUrl("data-memory/conversations", "&seed_conversations=1&bundle=1");
+  await page.goto(url);
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.getByRole("heading", {name:"Kitchen project"})).toBeVisible();
+  await page.evaluate(size => {
+    const state = browserHarness.getState();
+    const original = state.conversations.sessions[0];
+    state.conversations.sessions = Array.from({length:size}, (_, i) => ({
+      ...structuredClone(original), session_id:`session-${i+1}`, title:`Archive ${i+1}`,
+    }));
+    localStorage.setItem("extended-openai-browser-harness-state-v3", JSON.stringify(state));
+  }, size);
+  await page.goto(url);
+  const pager = panel.locator(".eoc-history-pager");
+  await expect(pager).toContainText(size === 51 ? "1–50 of 51 conversations" : "1–1 of 1 conversations");
+  if (size === 51) {
+    await pager.getByRole("button", {name:"Next", exact:true}).click();
+    await expect(pager).toContainText("51–51 of 51 conversations");
+  }
+  await panel.locator(".delete-session").click();
+  await acceptConfirmation(panel);
+  const empty = panel.getByText("No retained conversations in this scope.", {exact:true});
+  if (size === 51) {
+    await expect(pager).toContainText("1–50 of 50 conversations");
+    await expect(empty).toHaveCount(0);
+    await expect(panel.locator(".delete-session")).toHaveCount(50);
+  } else {
+    await expect(empty).toBeVisible();
+    await expect(pager).toContainText("0 of 0 conversations");
+  }
+  await expectHarnessClean(page, errors);
+});
+
 for (const bundled of [false, true]) test(`Archive browse limit keeps backward navigation available (${bundled})`, async ({page}) => {
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("data-memory/conversations", `&seed_conversations=1${bundled ? "&bundle=1" : ""}`));

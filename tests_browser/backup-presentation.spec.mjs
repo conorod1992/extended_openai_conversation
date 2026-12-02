@@ -1,6 +1,50 @@
 import {expect, test} from "@playwright/test";
 import {expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
 
+for (const withDaily of [false, true]) test(`Shipped restore preview shows aggregate-only Usage (daily=${withDaily})`, async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.goto(fixtureUrl("usage-maintenance/backup-restore", "&bundle=1"));
+  const panel = page.locator("extended-openai-management-panel");
+  const downloading = page.waitForEvent("download");
+  await panel.locator("#create-backup-transfer").click();
+  const path = await (await downloading).path();
+  await page.evaluate(withDaily => {
+    const send = browserHarness.hass.callWS.bind(browserHarness.hass);
+    browserHarness.hass.callWS = async message => {
+      const result = await send(message);
+      if (message.action !== "import_inspect") return result;
+      const selected = message.data.sections || [];
+      const includeUsage = selected.includes("usage");
+      const after = {usage_conversations:0, usage_api_requests:0, usage_tokens:0, usage_days:0, usage_runs:0, usage_requests:0};
+      return {...result, available_sections:["configuration", "usage"], preview:{
+        ...result.preview,
+        selected_sections:selected,
+        ...(includeUsage ? after : {}),
+        replacement_impact:{
+          current:includeUsage ? {...after, ...(withDaily ? {usage_days:2} : {usage_conversations:45, usage_tokens:16500})} : {},
+          cleared_sections:includeUsage ? ["usage"] : [],
+        },
+      }};
+    };
+  }, withDaily);
+  await panel.locator("#backup-file-transfer").setInputFiles(path);
+  const summary = panel.locator("#restore-summary");
+  await expect(summary).toContainText("Existing Usage will be cleared.");
+  await expect(summary).toContainText(withDaily
+    ? "Daily Usage history (2 days current → 0 days after restore)"
+    : "45 conversations, 0 API requests, 16,500 tokens current → 0 conversations");
+  const usage = panel.locator('.transfer-restore-section[value="usage"]');
+  await usage.uncheck();
+  await expect(panel.locator("#restore-transfer-apply")).toBeEnabled();
+  await expect(summary).toContainText("Agent configuration and Function Tools");
+  await expect(summary).not.toContainText("Daily Usage history");
+  await expect(summary).not.toContainText("Existing Usage will be cleared.");
+  await usage.check();
+  await panel.locator("#restore-transfer-apply").click();
+  await expect(panel.locator("#confirm-dialog")).toContainText("Existing Usage will be cleared.");
+  await expectHarnessClean(page, errors);
+});
+
 for (const bundled of [false, true]) for (const mobile of [false, true]) {
   test(`Backup choices explain the active mode and preserve accessible controls (bundle: ${bundled}, mobile: ${mobile})`, async ({page}) => {
     const errors = trackPageErrors(page);
