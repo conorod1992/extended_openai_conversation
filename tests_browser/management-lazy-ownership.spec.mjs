@@ -610,3 +610,114 @@ test("credential diagnostics result handler is disposed on disconnect and restor
   expect(result).toEqual({removed:1,cleared:true,restarted:true,afterNavigation:true});
   await expectHarnessClean(page, errors);
 });
+
+test("configuration conflicts refresh the baseline and require review before a second write", async ({page}) => {
+  await page.goto(fixtureUrl("assistant/basics", "&bundle=1"));
+  const panel = page.locator("extended-openai-management-panel");
+  const title = panel.locator('[data-config="__title"]');
+  await title.fill("My title");
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    window.conflictReads = {writes:[], reads:0};
+    host.hass.callWS = async request => {
+      if (request.section !== "configuration") return call(request);
+      if (request.action === "get") {
+        conflictReads.reads++;
+        return {...await call(request), title:"Another administrator's title", revision:"conflict-fresh"};
+      }
+      if (request.action !== "save") return call(request);
+      conflictReads.writes.push(request.revision);
+      if (conflictReads.writes.length === 1) throw {code:"invalid_request", message:"Configuration changed in another tab. Reload the latest saved settings before saving."};
+      return {...browserHarness.getState().configuration, valid:true, title:request.title, revision:"saved-after-review"};
+    };
+  });
+  const save = panel.locator("#save-config");
+  await save.click();
+  await expect(panel.locator("#toast")).toContainText("load the latest settings for review");
+  await expect(title).toHaveValue("My title");
+  expect(await page.evaluate(() => conflictReads.writes.length)).toBe(1);
+  await save.click();
+  await expect(panel.locator("#toast")).toContainText("Configuration refreshed");
+  await expect(title).toHaveValue("My title");
+  expect(await page.evaluate(() => conflictReads.writes.length)).toBe(1);
+  await save.click();
+  await expect(panel.getByRole("heading", {name:"Save over newer settings?"})).toBeVisible();
+  await panel.getByRole("button", {name:"Save my changes"}).click();
+  await expect(panel.locator("#toast")).toContainText("Changes saved");
+  expect(await page.evaluate(() => conflictReads.writes)).toEqual(["fixture-7", "conflict-fresh"]);
+});
+
+test("authoritative catalogue retirement hides protected settings and preserves a removed assistant draft", async ({page}) => {
+  await page.goto(fixtureUrl("assistant/basics", "&bundle=1"));
+  const panel = page.locator("extended-openai-management-panel");
+  const title = panel.locator('[data-config="__title"]');
+  await title.fill("Unsaved original assistant");
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    const agents = structuredClone(host._data.agents);
+    const available = {...agents[0], subentry_id:"other-available-agent", title:"Available assistant"};
+    window.membership = {mode:"malformed", dispatches:0};
+    host.hass.callWS = async request => {
+      if (request.action === "agents") {
+        if (membership.mode === "malformed") return {agents:[null], is_admin:true};
+        return {agents:membership.mode === "removed" ? [available] : [...agents, available], is_admin:membership.mode !== "denied"};
+      }
+      if (request.section === "configuration" && request.action === "save") membership.dispatches++;
+      return call(request);
+    };
+  });
+  const refresh = () => panel.evaluate(async host => {
+    try { return Boolean(await host._loadAgents(host._agentId, null, null, {preserveAuthoringOnFailure:true})); }
+    catch (_) { return false; }
+  });
+  expect(await refresh()).toBe(false);
+  await expect(title).toHaveValue("Unsaved original assistant");
+  await page.evaluate(() => { membership.mode = "denied"; });
+  expect(await refresh()).toBe(true);
+  await expect(title).toHaveCount(0);
+  await expect(panel.locator("#save-config")).toHaveCount(0);
+  await expect(panel.getByText("Administrator permission is required for this section.")).toBeVisible();
+  await page.evaluate(() => { membership.mode = "restored"; });
+  expect(await refresh()).toBe(true);
+  await expect(title).toHaveValue("Unsaved original assistant");
+  await page.evaluate(() => { membership.mode = "removed"; });
+  expect(await refresh()).toBe(true);
+  await expect(panel.getByRole("heading", {name:"Assistant removed"})).toBeVisible();
+  await expect(panel.getByRole("textbox", {name:/Unsaved values for/})).toHaveValue(/Unsaved original assistant/);
+  await expect(panel.locator("#save-config")).toHaveCount(0);
+  await panel.locator("#agent").selectOption("other-available-agent");
+  await panel.getByRole("button", {name:"Choose assistant"}).click();
+  await expect(title).not.toHaveValue("Unsaved original assistant");
+  expect(await page.evaluate(() => membership.dispatches)).toBe(0);
+});
+
+test("Local Handling retries missing metadata and reads it again on the next visit", async ({page}) => {
+  await page.goto(fixtureUrl("assistant/basics", "&bundle=1"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.locator('[data-config="__title"]')).toBeVisible();
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    window.localMetadataReads = 0;
+    host.hass.callWS = async request => {
+      if (request.section !== "configuration" || request.action !== "live_metadata" || !request.metadata_keys?.includes("local_handling")) {
+        return call(request);
+      }
+      localMetadataReads++;
+      if (localMetadataReads === 1) return {};
+      return {local_handling:{supported:localMetadataReads === 2, intents:[], pipeline_conflicts:[]}};
+    };
+    return host._navigate("capabilities", "home-assistant");
+  });
+  const retry = panel.getByRole("button", {name:"Retry command list"});
+  await expect(retry).toBeVisible();
+  await expect(panel.getByText("No Home Assistant command types are currently registered.")).toHaveCount(0);
+  await retry.click();
+  await expect(retry).toHaveCount(0);
+  await expect(panel.locator(".local-handling-layout")).toContainText("No Home Assistant command types are currently registered.");
+  await panel.evaluate(async host => {
+    await host._navigate("overview");
+    await host._navigate("capabilities", "home-assistant");
+  });
+  await expect(panel.getByText("Local handling is not available", {exact:true})).toBeVisible();
+  expect(await page.evaluate(() => localMetadataReads)).toBe(3);
+});

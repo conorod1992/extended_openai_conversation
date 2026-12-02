@@ -9,7 +9,7 @@ globalThis.customElements = {define() {}, get(name) { return name === "ha-select
 globalThis.CSS = {escape:value => value};
 
 export const {ExtendedOpenAIManagementPanel} = await import("../custom_components/extended_openai_conversation_responses/frontend/management-panel.js");
-export const {saveConfiguration, saveConfigurationAcrossRestart} = await import("../custom_components/extended_openai_conversation_responses/frontend/management-actions.js");
+export const {saveConfiguration} = await import("../custom_components/extended_openai_conversation_responses/frontend/management-actions.js");
 export const {discardConfigurationDraft} = await import("../custom_components/extended_openai_conversation_responses/frontend/configuration-acknowledgement.js");
 export const {captureConfigurationSubmission, configurationSubmissionIsCurrent, reconcileConfigurationAcknowledgement} = await import("../custom_components/extended_openai_conversation_responses/frontend/configuration-acknowledgement.js");
 export const {retainPanelDrafts, restorePanelDrafts, stopDraftRecovery} = await import("../custom_components/extended_openai_conversation_responses/frontend/management-draft-lifecycle.js");

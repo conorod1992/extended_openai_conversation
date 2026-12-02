@@ -54,7 +54,7 @@ test("a malformed response for a retired owner cannot fail the new route", async
 
 test("an empty configuration object remains a valid response", async () => {
   const host = panel();
-  host._call = async () => ({revision:"valid", config:{}});
+  host._call = async () => ({title:"Assistant", revision:"valid", config:{}});
   await host._loadConfigDraft();
   assert.deepEqual(host._draft, {});
 });

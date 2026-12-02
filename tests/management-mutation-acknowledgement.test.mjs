@@ -644,7 +644,7 @@ for (const mode of ["current", "new"]) {
     panel._importRevision = "r1";
     panel._configData = {revision:"r1"};
     let writes = 0, discarded = 0;
-    panel._call = async () => { writes++; return {status:mode === "current" ? "updated" : "created", subentry_id:"imported"}; };
+    panel._call = async () => { writes++; return {status:mode === "current" ? "updated" : "created", subentry_id:mode === "current" ? panel._agentId : "imported"}; };
     panel._clearConfigDraft = () => { discarded++; };
     await applyConfigurationImport(panel, panel.shadowRoot);
     assert.equal(panel._importDocument, null);

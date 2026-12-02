@@ -101,7 +101,14 @@ export function section(panel, id, title, description, keywords, body, includeHe
 }
 
 export function renderLocalHandling(panel, config) {
-  const state = panel._result?.local_handling || {};
+  const failure = panel._eocLiveMetadataErrors?.get("local_handling");
+  const unavailable = failure?.activeToken === panel._loadToken && failure?.agentId === panel._agentId
+    && failure?.epoch === (panel._eocLiveMetadataEpoch || 0) && failure?.revision === panel._configData?.revision;
+  const known = panel._eocLiveMetadataCache?.get("local_handling");
+  const current = !panel._loadConfigurationLiveMetadata || known?.activeToken === panel._loadToken
+    && known?.agentId === panel._agentId && known?.revision === panel._configData?.revision
+    && known?.epoch === (panel._eocLiveMetadataEpoch || 0);
+  const state = current && !unavailable ? panel._result?.local_handling || {} : {};
   const intents = state.intents || [];
   const excluded = new Set(config.local_intent_exclusions || []);
   const savedExclusionCount = excluded.size;
@@ -114,6 +121,7 @@ export function renderLocalHandling(panel, config) {
     ? `The Assist pipeline “${conflictNames[0]}” still has Home Assistant's Prefer local handling turned on.`
     : `${conflictNames.length} Assist pipelines using this agent still have Home Assistant's Prefer local handling turned on: ${conflictNames.join(", ")}.`;
   return `<div class="config-stack local-handling-layout">
+    ${unavailable ? '<p role="status">Home Assistant command types are unavailable. <button type="button" class="secondary" id="retry-local-handling">Retry command list</button></p>' : ""}
     ${toggle(panel,"local_intents_enabled","Use Extended OpenAI local handling",config.local_intents_enabled,"Request Rules run first, then built-in commands. Unmatched or excluded commands continue to Function Tools or the AI model.",state.supported === false)}
     ${state.supported === false ? `<div class="notice warning local-handling-warning" role="status"><div class="local-handling-warning-title"><ha-icon icon="mdi:alert-outline" aria-hidden="true"></ha-icon><strong>Local handling is not available</strong></div><p>This Home Assistant version does not provide the local command interface this feature needs. Extended OpenAI will continue to use the AI path normally.</p></div>` : ""}
     ${conflicts.length ? `<div class="notice warning local-handling-warning" role="status"><div class="local-handling-warning-title"><ha-icon icon="mdi:alert-outline" aria-hidden="true"></ha-icon><strong>Home Assistant is already handling some commands first</strong></div><p>${panel._e(conflictText)} Those commands may be completed before they reach this agent, so the choices below cannot apply to them. Turn off <strong>Prefer local handling</strong> for ${conflicts.length === 1 ? "that pipeline" : "those pipelines"} if you want Extended OpenAI to control this order.</p></div>` : ""}
@@ -132,7 +140,7 @@ export function renderLocalHandling(panel, config) {
         <div class="local-handling-review-content">
           <div class="setting-group" data-setting data-search="local handling exceptions always send command types ai home assistant intents">
             <div class="subheading"><h3>Send these command types to AI</h3><p>Choose any commands that should skip local handling and continue to your Function Tools or AI model.</p></div>
-            ${intents.length ? `<label class="tool-search"><span class="sr-only">Find a command type</span><input id="local-intent-search" type="search" placeholder="Find a command type..." aria-label="Find a command type" ${config.local_intents_enabled ? "" : "disabled"}></label><div id="local-intent-list" class="group-function-choices">${intents.map((item) => `<label class="group-function-choice ${item.available === false ? "is-disabled" : ""}" data-local-intent-choice data-choice-search="${panel._e(`${item.label} ${item.intent}`.toLowerCase())}"><input type="checkbox" data-local-intent-exclusion value="${panel._e(item.intent)}" ${excluded.has(item.intent) ? "checked" : ""} ${config.local_intents_enabled ? "" : "disabled"}><span><strong>${panel._e(item.label)}</strong><small><code>${panel._e(item.intent)}</code>${item.intent === "HassBroadcast" ? " · Legacy Broadcast shortcut opt-out; EOAI never delegates this HA intent." : item.available === false ? " · Not currently available in Home Assistant" : ""}</small></span></label>`).join("")}</div><div id="local-intents-empty" class="empty" hidden>No command types match this search. <button type="button" class="secondary compact-button" id="local-intents-clear">Clear search</button></div>` : `<p class="help">No Home Assistant command types are currently registered.</p>`}
+            ${intents.length ? `<label class="tool-search"><span class="sr-only">Find a command type</span><input id="local-intent-search" type="search" placeholder="Find a command type..." aria-label="Find a command type" ${config.local_intents_enabled ? "" : "disabled"}></label><div id="local-intent-list" class="group-function-choices">${intents.map((item) => `<label class="group-function-choice ${item.available === false ? "is-disabled" : ""}" data-local-intent-choice data-choice-search="${panel._e(`${item.label} ${item.intent}`.toLowerCase())}"><input type="checkbox" data-local-intent-exclusion value="${panel._e(item.intent)}" ${excluded.has(item.intent) ? "checked" : ""} ${config.local_intents_enabled ? "" : "disabled"}><span><strong>${panel._e(item.label)}</strong><small><code>${panel._e(item.intent)}</code>${item.intent === "HassBroadcast" ? " · Legacy Broadcast shortcut opt-out; EOAI never delegates this HA intent." : item.available === false ? " · Not currently available in Home Assistant" : ""}</small></span></label>`).join("")}</div><div id="local-intents-empty" class="empty" hidden>No command types match this search. <button type="button" class="secondary compact-button" id="local-intents-clear">Clear search</button></div>` : unavailable ? "" : `<p class="help">${Array.isArray(state.intents) ? "No Home Assistant command types are currently registered." : "Loading Home Assistant command types…"}</p>`}
             <span class="field-error" data-error="local_intent_exclusions"></span>
           </div>
         <p class="help">While Guest Mode is active, requests use its safeguards instead of this local shortcut.</p>

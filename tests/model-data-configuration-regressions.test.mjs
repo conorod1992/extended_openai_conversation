@@ -82,6 +82,7 @@ function refreshingFixture(action) {
   const panel = Object.assign(new ExtendedOpenAIManagementPanel(),fixtureData.panel);
   fixtureData.panel = panel;
   panel._data={agents:[{entry_id:'entry',subentry_id:'agent'}],is_admin:true};
+  panel._canAccessView=()=>true;
   panel._selectedAgent=()=>panel._data.agents[0];
   panel._draftAgentId='agent';
   panel._configData={revision:'r1',title:'Saved',config:{...panel._draft,prompt:'Saved'}};

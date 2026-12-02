@@ -276,7 +276,7 @@ for (const readDuringMutation of [false, true]) {
 }
 
 const configResult = (projection, title = "A") => ({
-  projection, title, revision:`${title}-r1`, config:{usage_request_retention_days:30, chat_model:"gpt-4o"},
+  projection, title, revision:`${title}-r1`, config:{usage_request_retention_days:30, ...(projection === "retention" ? {} : {chat_model:"gpt-4o"})},
 });
 
 {
@@ -535,14 +535,19 @@ const configResult = (projection, title = "A") => ({
   await panel._loadConfigDraft();
   assert.deepEqual(reads, ["agent-a", "agent-b"], "the original agent can reuse its own revision");
   panel._eocLiveMetadataCache = new Map([["local_handling", {
-    agentId:"agent-a", revision:"r1", epoch:panel._eocLiveMetadataEpoch || 0,
+    agentId:"agent-a", revision:"r1", epoch:panel._eocLiveMetadataEpoch || 0, activeToken:panel._loadToken,
     value:{intents:["cached"]},
   }]]);
   panel._clearConfigDraft();
   await panel._loadConfigDraft();
   assert.equal(panel._applyConfigurationLiveMetadata("capabilities/home-assistant"), true);
   assert.deepEqual(panel._configData.local_handling.intents, ["cached"],
-    "same-revision live metadata survives unrelated navigation");
+    "same-visit live metadata can be reapplied to the saved projection");
+  const currentProjection = panel._configData;
+  panel._configData = {...currentProjection, local_handling:undefined};
+  ++panel._loadToken;
+  assert.equal(panel._applyConfigurationLiveMetadata("capabilities/home-assistant"), false,
+    "a later visit cannot adopt old HA-owned metadata even at the same configuration revision");
 
   const key = panel._configurationSnapshotKey("agent-a", "full");
   panel._cleanConfigSnapshots.get(key).loadedAt -= 31_000;
@@ -573,7 +578,7 @@ const configResult = (projection, title = "A") => ({
   panel._hass = {callWS: async (message) => {
     assert.equal(message.action, "get");
     assert.equal(message.subentry_id, "agent-b");
-    return {title:"B", config:{model:"fresh"}};
+    return {title:"B", revision:"b-r1", config:{model:"fresh"}};
   }};
   panel.renderStates = [];
   await panel._loadSection();

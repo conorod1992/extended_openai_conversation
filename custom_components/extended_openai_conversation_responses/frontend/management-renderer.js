@@ -11,12 +11,25 @@ export function renderMemoriesIntro(panel) {
 }
 
 export function renderManagementRoute(panel, agent) {
+  if (panel._eocRemovedAssistant) {
+    const recovery = panel._eocRemovedAssistant;
+    const mayReview = !recovery.isAdmin || panel._data?.is_admin === true;
+    const draft = mayReview ? JSON.stringify({title: panel._draftTitle, config: panel._draft,
+      pages: recovery.pages, editors: recovery.editors}, null, 2) : "";
+    return `<section class="content-card" aria-label="Assistant removed"><h1>Assistant removed</h1><p>The selected assistant is no longer available. Choose an available assistant to continue.</p>${draft ? `<label class="field"><span>Unsaved values for ${panel._e(recovery.title || "the removed assistant")}</span><textarea rows="12" readonly>${panel._e(draft)}</textarea></label>` : ""}</section>`;
+  }
+  if (panel._canAccessView?.(panel._page, panel._subsection) === false && panel._data?.is_admin === false) {
+    return panel._empty("Administrator permission is required for this section.");
+  }
   if (panel._error) return panel._routeError(panel._error);
   if (!agent && !["overview", "guide", "capabilities/quiet-hours"].includes(panel._viewKey())) {
     return panel._empty("No conversation agents configured.");
   }
   if (panel._busy) return panel._loadingContent?.(agent) || panel._loading();
-  return panel._content(agent);
+  const copy = agent && panel._data?.is_admin === true
+    && panel._eocPermissionDrafts?.get(JSON.stringify([agent.entry_id, agent.subentry_id]));
+  const recovered = copy?.length ? `<details class="content-card" data-permission-draft-copy><summary>Recovered editor values</summary><label class="field"><span>Unsaved values from before the permission change</span><textarea rows="8" readonly>${panel._e(JSON.stringify(copy, null, 2))}</textarea></label><button type="button" class="secondary" data-dismiss-permission-draft>Dismiss recovered values</button></details>` : "";
+  return recovered + panel._content(agent);
 }
 
 function navigationFor(panel) {
@@ -141,6 +154,12 @@ function bindDynamicBase(panel) {
 
   root.addEventListener("click", (event) => {
     const target = event.target;
+    if (target?.closest?.("[data-dismiss-permission-draft]")) {
+      const agent = panel._selectedAgent();
+      if (agent) panel._eocPermissionDrafts?.delete(JSON.stringify([agent.entry_id, agent.subentry_id]));
+      target.closest("[data-permission-draft-copy]")?.remove();
+      return;
+    }
     const pageButton = target?.closest?.(".top-nav button[data-page]");
     if (pageButton) {
       void panel._navigate(pageButton.dataset.page);
@@ -176,7 +195,12 @@ function bindDynamicBase(panel) {
     if (control?.id === "agent") {
       const nextAgent = control.value;
       control.value = panel._agentId;
-      if (!await panel._confirmUnsavedNavigation(null)) return;
+      if (!panel._data?.agents.some(agent => agent.subentry_id === nextAgent)) return;
+      if (panel._eocRemovedAssistant) {
+        if ((!panel._eocRemovedAssistant.isAdmin || panel._data?.is_admin === true)
+            && !await panel._confirm("Leave recovered draft?", "Copy the unsaved values before selecting another assistant. Continuing closes this recovery view.", "Choose assistant")) return;
+        panel._eocRemovedAssistant = null;
+      } else if (!await panel._confirmUnsavedNavigation(null)) return;
       control.value = nextAgent;
       // Editor protection belongs to the panel, not the selected assistant.
       // The confirmed transition closed its old dialogs; future editors still
@@ -275,7 +299,7 @@ function renderDynamicRegions(panel) {
   if (main) main.toggleAttribute("data-eoc-guide-layout", panel._page === "guide");
   const dialogs = panel._dialogs();
   const route = `${panel._agentId}|${panel._viewKey()}`;
-  if (agent && !panel._busy && !panel._error && route === panel._eocRenderedRoute
+  if (agent && panel._canAccessView(panel._page, panel._subsection) && !panel._busy && !panel._error && route === panel._eocRenderedRoute
       && !root.querySelector("dialog[open]") && panel._reconcileCollectionView?.()) {
     panel._eocDeferredEditorRender = false;
     if (dialogs !== panel._eocDialogMarkup) {

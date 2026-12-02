@@ -62,7 +62,7 @@ export function retainPanelDrafts(panel) {
 }
 
 export function restorePanelDrafts(panel) {
-  if (panel._eocPresentationBlocked) return;
+  if (panel._eocPresentationBlocked || panel._eocRemovedAssistant) return;
   const key = owner(panel), sources = retained.get(key);
   for (const source of sources || []) {
     if (owner(source) !== key) { sources.delete(source); continue; }
@@ -108,7 +108,8 @@ export function restorePanelDrafts(panel) {
 }
 
 function restoreDraftSource(panel, source, key) {
-  if (!source || owner(source) !== key || source.isConnected || !panel.isConnected || panel._busy || panel._error) return;
+  if (!source || owner(source) !== key || source.isConnected || !panel.isConnected || panel._busy || panel._error
+      || source._data?.is_admin === true && panel._data?.is_admin === false) return;
   // Do not transfer ownership of a mutation still awaiting acknowledgement.
   if ([source, panel].some(value => hasOwnPendingWork(value)
       || pageCoordinator(value).scopes.get("retained-drafts")?.pending)) {
@@ -162,6 +163,11 @@ function restoreDraftSource(panel, source, key) {
       if (plan?.preserveTargetModel) panel._eocPendingModelPreparation?.rebindDraft?.(target.draft, recovered.draft);
       panel._draft = recovered.draft;
       panel._draftTitle = recovered.title;
+      if (source._eocConfigurationConflictFields?.length) {
+        panel._eocConfigurationConflictFields = [...new Set([...(panel._eocConfigurationConflictFields || []),
+          ...source._eocConfigurationConflictFields])];
+        source._eocConfigurationConflictFields = null;
+      }
       panel._draftAgentId = panel._agentId;
       if (!plan?.preserveTargetModel) {
         if (source._eocPendingModelPreparation) source._eocPendingModelPreparation.transferTo?.(panel);

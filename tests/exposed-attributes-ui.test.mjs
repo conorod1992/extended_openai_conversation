@@ -198,7 +198,7 @@ const basePanel = () => ({
     _result: {},
   };
   const html = renderExposedAttributeSettings(panel);
-  assert.match(html, /Unable to load exposed entity attributes/);
+  assert.match(html, /Loading Assist-exposed entity choices/);
   assert.doesNotMatch(html, /No entities are currently exposed to Assist/);
 }
 
