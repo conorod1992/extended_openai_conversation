@@ -50,6 +50,7 @@ test("clearing Usage details preserves aggregates, retention, and history select
   await page.goto(fixtureUrl("usage-maintenance/usage"));
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator("#clear-details")).toBeVisible();
+  await expect.poll(() => panel.evaluate(host => Object.values(host._result?.loading || {}).some(Boolean))).toBe(false);
   const before = await panel.evaluate(host => {
     host._usageHistoryWindow = "year";
     host._result = {
@@ -64,14 +65,21 @@ test("clearing Usage details preserves aggregates, retention, and history select
     window.usageCalls = [];
     host._hass.callWS = message => {
       if (message.section === "usage") usageCalls.push(message.action);
-      if (message.section === "usage" && message.action === "clear_details") return Promise.resolve({deleted_runs: 1, deleted_requests: 2});
+      if (message.section === "usage" && message.action === "clear_details") {
+        return new Promise(resolve => {
+          window.finishClearingUsage = () => resolve({deleted_runs: 1, deleted_requests: 2});
+        });
+      }
       return original(message);
     };
     return {summary: structuredClone(host._result.summary), days: structuredClone(host._result.days), retention: structuredClone(host._result.retention)};
   });
   await panel.locator("#clear-details").click();
   await acceptConfirmation(panel);
-  await expect.poll(() => page.evaluate(() => usageCalls.length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => usageCalls)).toEqual(["clear_details"]);
+  expect(await panel.evaluate(host => host._result.summary)).toEqual(before.summary);
+  await page.evaluate(() => finishClearingUsage());
+  await expect(panel.locator("#toast")).toContainText("Recent usage details cleared");
   const after = await panel.evaluate(host => ({
     summary: host._result.summary, days: host._result.days, retention: host._result.retention,
     runs: host._result.runs, window: host._usageHistoryWindow,
