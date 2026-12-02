@@ -232,7 +232,8 @@ def history_as_summary_text(items: list[conversation.Content]) -> str:
             role != "assistant" or classify_provider_output(native) == "answer"
         ):
             lines.append(f"{role}: {content}")
-        for tool_call in getattr(item, "tool_calls", None) or []:
+        tool_calls = getattr(item, "tool_calls", None) or []
+        for tool_call in tool_calls:
             lines.append(
                 f"assistant tool call {tool_call.tool_name}: "
                 f"{json.dumps(tool_call.tool_args, ensure_ascii=False)}"
@@ -252,6 +253,17 @@ def history_as_summary_text(items: list[conversation.Content]) -> str:
             if isinstance(native, dict) and native.get("type") in (
                 "reasoning",
                 "message",
+            ):
+                continue
+            if (
+                isinstance(native, dict)
+                and native.get("type") == "function_call"
+                and isinstance(call_id := native.get("call_id"), str)
+                and any(
+                    getattr(call, "id", None) == call_id
+                    and call.tool_name == native.get("name")
+                    for call in tool_calls
+                )
             ):
                 continue
             lines.append(

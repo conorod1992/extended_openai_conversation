@@ -243,6 +243,27 @@ def test_history_as_summary_text_renders_native_model_dump_without_content() -> 
     )
 
 
+def test_summary_renders_one_copy_of_responses_tool_arguments():
+    from openai.types.responses import ResponseFunctionToolCall
+
+    native = ResponseFunctionToolCall(
+        type="function_call", call_id="call-1", name="get_state",
+        arguments='{"entity_id":"light.kitchen"}',
+    )
+    assistant = conversation.AssistantContent(
+        agent_id="agent", native=native,
+        tool_calls=[SimpleNamespace(id="call-1", tool_name="get_state", tool_args={"entity_id": "light.kitchen"})],
+    )
+    native_only = conversation.AssistantContent(
+        agent_id="agent",
+        native=native.model_copy(update={"call_id": "call-2", "arguments": '{"entity_id":"light.hall"}'}),
+    )
+    transcript = context.history_as_summary_text([assistant, native_only])
+    assert transcript.splitlines()[0] == 'assistant tool call get_state: {"entity_id": "light.kitchen"}'
+    assert transcript.count("light.kitchen") == 1
+    assert transcript.count("light.hall") == 1
+
+
 def test_history_as_summary_text_renders_plain_native_value() -> None:
     """Native values without model_dump are still serialized safely."""
     assistant = conversation.AssistantContent(

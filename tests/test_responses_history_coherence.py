@@ -222,10 +222,9 @@ async def exercise_interrupted_response_history(
     )
     assert any(item.get("id") == "rs_completed" for item in outgoing)
     assert any(item.get("id") == "fc_completed" for item in outgoing)
-    assert any(
+    assert not any(
         item.get("type") == "message"
         and item.get("content") == "I will check the light."
-        and "id" not in item
         for item in outgoing
     )
     assert (

@@ -832,7 +832,17 @@ def _convert_content_to_responses_param(
             getattr(content, "attachments", None)
         )
         text_content = getattr(content, "content", None)
-        if (text_content or has_attachments) and native_type != "message":
+        # A compatible stream can leave a phase marker without a replayable item.
+        # Only answer text can use the unphased fallback representation.
+        commentary = (
+            isinstance(content, conversation.AssistantContent)
+            and classify_provider_output(content.native) == "commentary"
+        )
+        if (
+            (text_content or has_attachments)
+            and native_type != "message"
+            and not commentary
+        ):
             items.append(
                 {
                     "type": "message",

@@ -28,6 +28,40 @@ async def stream(events):
         yield value
 
 
+async def test_delta_only_commentary_does_not_replay_as_an_answer(hass):
+    from openai.types.responses import ResponseOutputMessage, ResponseOutputText
+
+    from custom_components.extended_openai_conversation_responses.entity import (
+        ExtendedOpenAIBaseLLMEntity,
+        _convert_content_to_responses_param,
+    )
+    from homeassistant.components import conversation
+
+    commentary = SimpleNamespace(type="message", phase="commentary", id="msg_progress")
+    answer = ResponseOutputMessage(
+        type="message", phase="final_answer", id="msg_final", role="assistant",
+        status="completed",
+        content=[ResponseOutputText(type="output_text", text="The kitchen light is on.", annotations=[])],
+    )
+    frames = [
+        event("response.output_item.added", output_index=0, item=commentary),
+        event("response.output_text.delta", output_index=0, delta="Checking the kitchen."),
+        event("response.output_item.done", output_index=0, item=commentary),
+        event("response.output_item.added", output_index=1, item=answer),
+        event("response.output_item.done", output_index=1, item=answer),
+        event("response.completed", response=SimpleNamespace(usage=None)),
+    ]
+    entity = ExtendedOpenAIBaseLLMEntity.__new__(ExtendedOpenAIBaseLLMEntity)
+    log = conversation.ChatLog(hass, "commentary-replay")
+    retained = [
+        item async for item in log.async_add_delta_content_stream(
+            "conversation.test", entity._transform_responses_stream(log, stream(frames))
+        )
+    ]
+    assert [item.content for item in retained] == ["Checking the kitchen.", "The kitchen light is on."]
+    assert _convert_content_to_responses_param(retained) == [answer.model_dump(exclude_none=True)]
+
+
 async def test_leading_item_still_streams_before_completion():
     first = event("response.output_item.added", output_index=0)
     text = event("response.output_text.delta", output_index=0, delta="Live")
