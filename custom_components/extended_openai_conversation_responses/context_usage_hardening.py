@@ -110,16 +110,23 @@ def _usage_value(source: Any, key: str) -> Any:
 
 def _has_reported_details(raw: Any) -> bool:
     """Accept sparse detail reports, including explicit zero corrections."""
-    for alias, headline in (
-        ("input_tokens_details", "cached_tokens"),
-        ("prompt_tokens_details", "cached_tokens"),
-        ("output_tokens_details", "reasoning_tokens"),
-        ("completion_tokens_details", "reasoning_tokens"),
+    for direction, alias, headline in (
+        ("input", "input_tokens_details", "cached_tokens"),
+        ("input", "prompt_tokens_details", "cached_tokens"),
+        ("output", "output_tokens_details", "reasoning_tokens"),
+        ("output", "completion_tokens_details", "reasoning_tokens"),
     ):
         details = _usage_value(raw, alias)
         if (
             is_usage_count(_usage_value(details, headline))
-            or next(provider_usage_detail_counts(details, supplied_only=True), None)
+            or next(
+                provider_usage_detail_counts(
+                    details,
+                    supplied_only=True,
+                    standard=STANDARD_PROVIDER_USAGE_DETAILS[direction],
+                ),
+                None,
+            )
             is not None
         ):
             return True
