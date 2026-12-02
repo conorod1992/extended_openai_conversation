@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import importlib
 from importlib.metadata import version
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -53,9 +55,20 @@ def main() -> int:
     if options.core_root:
         return run_pytest(options.core_root, args)
     sha = resolve_ha_dev_sha(options.core_sha)
-    with tempfile.TemporaryDirectory(prefix="eoai-dev-fixtures-") as temporary:
-        core_root = Path(temporary) / "core"
-        extract_source("home-assistant/core", sha, core_root)
+    with ExitStack() as cleanup:
+        if source_path := os.environ.get("EOAI_HA_CORE_SOURCE"):
+            core_root = Path(source_path)
+            checkout = subprocess.check_output(
+                ["git", "-C", str(core_root), "rev-parse", "HEAD"], text=True
+            ).strip()
+            if checkout != sha:
+                raise RuntimeError(f"Retained Home Assistant checkout must match {sha}")
+        else:
+            temporary = cleanup.enter_context(
+                tempfile.TemporaryDirectory(prefix="eoai-dev-fixtures-")
+            )
+            core_root = Path(temporary) / "core"
+            extract_source("home-assistant/core", sha, core_root)
         # Core renamed this package; cached dev images still own the previous
         # immutable source layout. Never substitute fixtures from another SHA.
         plugin_sources = [

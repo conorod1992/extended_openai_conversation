@@ -148,10 +148,28 @@ test.describe("nightly ownership", () => {
     const user = row.locator("ha-user-picker");
     await user.locator("ha-picker-field").click();
     await selectNativePickerOption(user, process.env.REAL_HA_PICKER_USER_NAME);
-    await panel.locator("#save-config").click();
-    await expect(panel.locator("#confirm-dialog")).toContainText("Allow voice requests to use personal retained data?");
-    await panel.locator("#confirm-accept").click();
-    await expect(panel.locator(".save-bar")).toHaveCount(0);
+    const save = panel.locator("#save-config");
+    const saveBar = panel.locator(".save-bar");
+    const status = panel.locator("#toast");
+    const confirmSave = async () => {
+      await save.click();
+      await expect(panel.locator("#confirm-dialog")).toContainText("Allow voice requests to use personal retained data?");
+      await panel.locator("#confirm-accept").click();
+    };
+    await confirmSave();
+    await expect.poll(async () => {
+      if (!await saveBar.isVisible()) return "saved";
+      return (await status.textContent()).includes("The saved configuration changed")
+        ? "revision-conflict" : "pending";
+    }).toMatch(/^(saved|revision-conflict)$/);
+    if (await saveBar.isVisible()) {
+      await save.click();
+      await expect(status).toContainText("Configuration refreshed");
+      await expect(row.locator(".voice-device-id")).toHaveValue(process.env.REAL_HA_NEW_DEVICE);
+      await expect(row.locator("ha-user-picker")).toHaveJSProperty("value", process.env.REAL_HA_SMOKE_USER_ID);
+      await confirmSave();
+    }
+    await expect(saveBar).toHaveCount(0);
     const payloads = await page.evaluate(() => window.__voicePayloads);
     expect(payloads.length).toBeGreaterThan(0);
     expect(payloads.at(-1).config.voice_device_mappings[process.env.REAL_HA_NEW_DEVICE]).toBe(`user:${process.env.REAL_HA_SMOKE_USER_ID}`);
@@ -229,7 +247,7 @@ test.describe("nightly native", () => {
     const tool = {spec:{name:"native_composite_probe", description:"Rejected depth draft", parameters:{type:"object", properties:{}}}, function:functionBody};
     await replaceNativeYaml(page, panel.locator("#tool-yaml-native"), JSON.stringify(tool));
     await panel.locator("#tool-validate").click();
-    await expect(panel.locator("#tool-error")).toContainText(/depth|nested/i);
+    await expect(panel.locator("#tool-error")).toContainText(/depth|nest(?:ed|ing)/i);
     await panel.locator("#tool-save").click();
     await expect(panel.locator("#tool-dialog")).toHaveJSProperty("open", true);
     await expect(panel.locator("#tool-save")).toBeEnabled();
@@ -460,7 +478,7 @@ test.describe("nightly native", () => {
       await expect.poll(() => panel.evaluate(host => host._configDirty)).toBe(false);
       expected.set(identity, finalTitle);
       await stale.locator("#save-config").click();
-      await expect(stale.locator("#toast")).toContainText("changed in another tab");
+      await expect(stale.locator("#toast")).toContainText("The saved configuration changed");
       await expect(stale.locator('[data-config="__title"]')).toHaveValue("Stale native owner draft");
       await expect(stale.locator("#save-config")).toBeEnabled();
       for (const [identity, title] of expected) {

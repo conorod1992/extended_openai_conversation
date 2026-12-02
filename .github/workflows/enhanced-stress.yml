@@ -1020,9 +1020,17 @@ jobs:
         env:
           HA_DEV_SHA: ${{ steps.python.outputs.sha }}
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip
           python -m pip install -r requirements_test.txt
-          python -m pip install "git+https://github.com/home-assistant/core.git@$HA_DEV_SHA"
+          # Keep the exact pip VCS checkout for its native test fixtures.
+          source_dir="$(mktemp -d "$RUNNER_TEMP/eoai-core-source.XXXXXX")"
+          TMPDIR="$source_dir" python -m pip install --no-clean --no-cache-dir \
+            "git+https://github.com/home-assistant/core.git@$HA_DEV_SHA"
+          shopt -s nullglob
+          checkouts=("$source_dir"/pip-req-build-*/.git)
+          test "${#checkouts[@]}" -eq 1
+          echo "EOAI_HA_CORE_SOURCE=${checkouts[0]%/.git}" >> "$GITHUB_ENV"
           python ci/install_ha_dependencies.py --manifest custom_components/extended_openai_conversation_responses/manifest.json
           python ci/check_ha_dev_environment.py
           python -c 'from importlib.metadata import version; print("homeassistant=" + version("homeassistant"))'
