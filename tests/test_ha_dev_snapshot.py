@@ -77,10 +77,22 @@ def test_standalone_resolution_rejects_ambiguous_or_invalid_identity(
     "error",
     [subprocess.TimeoutExpired("git", 30), subprocess.CalledProcessError(1, "git")],
 )
-def test_standalone_resolution_failure_is_not_silently_ignored(monkeypatch, error):
-    monkeypatch.setattr(ha_dev_snapshot.subprocess, "run", Mock(side_effect=error))
-    with pytest.raises(type(error)):
-        ha_dev_snapshot.resolve_ha_dev_sha()
+@pytest.mark.parametrize("recovers", [False, True])
+def test_standalone_resolution_failure_is_not_silently_ignored(
+    monkeypatch, error, recovers
+):
+    results = [error, error, SimpleNamespace(stdout=f"{DEV_SHA}\trefs/heads/dev\n")]
+    lookup = Mock(side_effect=results if recovers else error)
+    waits = Mock()
+    monkeypatch.setattr(ha_dev_snapshot.subprocess, "run", lookup)
+    monkeypatch.setattr(ha_dev_snapshot, "sleep", waits)
+    if recovers:
+        assert ha_dev_snapshot.resolve_ha_dev_sha() == DEV_SHA
+    else:
+        with pytest.raises(type(error)):
+            ha_dev_snapshot.resolve_ha_dev_sha()
+    assert lookup.call_count == 3
+    assert [call.args[0] for call in waits.call_args_list] == [5, 10]
 
 
 def test_full_cohort_dispatches_one_pin_to_every_dev_consumer(monkeypatch, tmp_path):

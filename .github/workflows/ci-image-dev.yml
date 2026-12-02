@@ -10,6 +10,8 @@ on:
       - "ci/Dockerfile.typecheck"
       - "ci/typecheck_image_key.py"
       - "ci/check_ha_dev_image.py"
+      - "ci/ha_core_metadata.sh"
+      - "ci/ha_dev_snapshot.py"
       - "ci/environment_fingerprint.py"
       - "ci/run_prebuilt_ha_dev.sh"
       - "ci/check_ha_dev_runtime.sh"
@@ -46,10 +48,14 @@ jobs:
 
       - name: Resolve current Home Assistant dev snapshot
         id: ha
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          HA_CORE_SHA="$(git ls-remote "https://github.com/${HA_CORE_REPO}.git" refs/heads/dev | awk '{print $1}')"
+          set -euo pipefail
+          source ci/ha_core_metadata.sh
+          HA_CORE_SHA="$(python3 ci/ha_dev_snapshot.py)"
           test -n "$HA_CORE_SHA"
-          PYTHON_VERSION="$(curl -fsSL "https://raw.githubusercontent.com/${HA_CORE_REPO}/$HA_CORE_SHA/.python-version" | tr -d '\n')"
+          PYTHON_VERSION="$(read_ha_core_file "$HA_CORE_REPO" "$HA_CORE_SHA" .python-version | tr -d '\n')"
           test -n "$PYTHON_VERSION"
           echo "sha=$HA_CORE_SHA" >> "$GITHUB_OUTPUT"
           echo "python-version=$PYTHON_VERSION" >> "$GITHUB_OUTPUT"
@@ -59,10 +65,10 @@ jobs:
             echo "$manifest" | grep -o "\"$package==[^\"]*\"" | sed "s/\"$package==//;s/\"//"
           }
 
-          OPENAI_MANIFEST="$(curl -fsSL "https://raw.githubusercontent.com/${HA_CORE_REPO}/$HA_CORE_SHA/homeassistant/components/openai_conversation/manifest.json")"
-          CONVERSATION_MANIFEST="$(curl -fsSL "https://raw.githubusercontent.com/${HA_CORE_REPO}/$HA_CORE_SHA/homeassistant/components/conversation/manifest.json")"
-          REST_MANIFEST="$(curl -fsSL "https://raw.githubusercontent.com/${HA_CORE_REPO}/$HA_CORE_SHA/homeassistant/components/rest/manifest.json")"
-          SCRAPE_MANIFEST="$(curl -fsSL "https://raw.githubusercontent.com/${HA_CORE_REPO}/$HA_CORE_SHA/homeassistant/components/scrape/manifest.json")"
+          OPENAI_MANIFEST="$(read_ha_core_file "$HA_CORE_REPO" "$HA_CORE_SHA" homeassistant/components/openai_conversation/manifest.json)"
+          CONVERSATION_MANIFEST="$(read_ha_core_file "$HA_CORE_REPO" "$HA_CORE_SHA" homeassistant/components/conversation/manifest.json)"
+          REST_MANIFEST="$(read_ha_core_file "$HA_CORE_REPO" "$HA_CORE_SHA" homeassistant/components/rest/manifest.json)"
+          SCRAPE_MANIFEST="$(read_ha_core_file "$HA_CORE_REPO" "$HA_CORE_SHA" homeassistant/components/scrape/manifest.json)"
 
           OPENAI_VERSION="$(get_package_version "$OPENAI_MANIFEST" "openai")"
           HASSIL_VERSION="$(get_package_version "$CONVERSATION_MANIFEST" "hassil")"

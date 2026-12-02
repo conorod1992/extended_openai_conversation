@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import re
 import subprocess
+from time import sleep
 
 
 def resolve_ha_dev_sha(requested: str = "") -> str:
@@ -12,18 +13,25 @@ def resolve_ha_dev_sha(requested: str = "") -> str:
     if requested:
         sha = requested
     else:
-        result = subprocess.run(
-            [
-                "git",
-                "ls-remote",
-                "https://github.com/home-assistant/core.git",
-                "refs/heads/dev",
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+        for attempt in range(3):
+            try:
+                result = subprocess.run(
+                    [
+                        "git",
+                        "ls-remote",
+                        "https://github.com/home-assistant/core.git",
+                        "refs/heads/dev",
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                break
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                if attempt == 2:
+                    raise
+                sleep(5 * (attempt + 1))
         fields = result.stdout.split()
         if len(fields) != 2 or fields[1] != "refs/heads/dev":
             raise ValueError(

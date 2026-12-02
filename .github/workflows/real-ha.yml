@@ -111,11 +111,14 @@ jobs:
       - name: Resolve Home Assistant Core dev snapshot
         id: versions
         env:
+          GH_TOKEN: ${{ github.token }}
           REQUESTED_HA_DEV_SHA: ${{ inputs.ha_dev_sha }}
         run: |
+          set -euo pipefail
+          source ci/ha_core_metadata.sh
           HA_CORE_SHA="$(python3 ci/ha_dev_snapshot.py --sha "$REQUESTED_HA_DEV_SHA")"
           test -n "$HA_CORE_SHA"
-          PYTHON_VERSION="$(curl -fsSL "https://raw.githubusercontent.com/${{ env.HA_CORE_REPO }}/$HA_CORE_SHA/.python-version" | tr -d '\n')"
+          PYTHON_VERSION="$(read_ha_core_file "$HA_CORE_REPO" "$HA_CORE_SHA" .python-version | tr -d '\n')"
           test -n "$PYTHON_VERSION"
           echo "ha-core-sha=$HA_CORE_SHA" >> "$GITHUB_OUTPUT"
           echo "python-version=$PYTHON_VERSION" >> "$GITHUB_OUTPUT"

@@ -987,11 +987,14 @@ jobs:
       - name: Resolve exact HA dev commit and Python version
         id: python
         env:
+          GH_TOKEN: ${{ github.token }}
           REQUESTED_HA_DEV_SHA: ${{ inputs.ha_dev_sha }}
         run: |
+          set -euo pipefail
+          source ci/ha_core_metadata.sh
           SHA="$(python3 ci/ha_dev_snapshot.py --sha "$REQUESTED_HA_DEV_SHA")"
           test -n "$SHA"
-          VERSION="$(curl -fsSL --retry 5 --retry-delay 5 --retry-max-time 120 "https://raw.githubusercontent.com/home-assistant/core/$SHA/.python-version" | tr -d '\n')"
+          VERSION="$(read_ha_core_file home-assistant/core "$SHA" .python-version | tr -d '\n')"
           test -n "$VERSION"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
