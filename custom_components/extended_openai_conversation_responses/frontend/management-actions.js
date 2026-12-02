@@ -351,12 +351,7 @@ export function bindSingleRequestSave(panel) {
     const route = CONFIG_OWNER_BY_KEY[key];
     if (!route) return;
     const [page, section] = route.split("/");
-    panel._pendingSettingFocus = `config-${key}`;
-    await panel._navigate(page, section);
-    if (panel._viewKey?.() === route && panel._pendingSettingFocus) {
-      const control = root.getElementById(`config-${key}`);
-      if (control) { panel._pendingSettingFocus = null; focusManagementSetting(control); }
-    }
+    await panel._navigate(page, section, {focus:`config-${key}`});
   });
   root.addEventListener("click", (event) => {
     if (event.target?.closest?.("#revert-config")) {

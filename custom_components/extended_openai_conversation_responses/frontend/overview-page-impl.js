@@ -2,7 +2,7 @@ import {OVERVIEW_DETAILS, overviewCount} from "./overview-snapshot.js";
 import {buildSetupHealth} from "./overview-health.js";
 
 function card(panel, title, status, detail, page, section, action, icon, tone = "neutral", warning = "") {
-  return `<article class="dashboard-card dashboard-tone-${tone}" data-overview-section="${section}"><div class="dashboard-card-main"><span class="dashboard-icon" aria-hidden="true"><ha-icon icon="${panel._e(icon)}"></ha-icon></span><div><h3>${panel._e(title)}</h3><strong>${panel._e(String(status))}</strong><p>${panel._e(detail)}</p>${warning ? `<p role="status">${panel._e(warning)}</p>` : ""}</div></div>${panel._canAccessView?.(page, section) === false ? "" : `<button type="button" class="secondary dashboard-action" data-page="${page}" data-subsection="${section}">${action}</button>`}</article>`;
+  return `<article class="dashboard-card dashboard-tone-${tone}" data-overview-section="${section}"><div class="dashboard-card-main"><span class="dashboard-icon" aria-hidden="true"><ha-icon icon="${panel._e(icon)}"></ha-icon></span><div><h3>${panel._e(title)}</h3><strong>${panel._e(String(status))}</strong><p>${panel._e(detail)}</p>${warning ? `<p role="status">${panel._e(warning)}</p>` : ""}</div></div>${panel._canAccessView?.(page, section) === false ? "" : `<button type="button" class="secondary dashboard-action" data-overview-focus="dashboard:${section}" data-page="${page}" data-subsection="${section}">${action}</button>`}</article>`;
 }
 
 const HEALTH_ICONS = {
@@ -24,7 +24,7 @@ function healthAction(panel, health, check) {
     knowledge: "Manage",
     web_search: check.state === "warning" ? "Fix" : "Configure",
   }[check.id] || "Review";
-  return `<button type="button" class="secondary setup-health-action" data-page="${panel._e(check.action.page || "")}" data-subsection="${panel._e(check.action.subsection || "")}" data-target="${panel._e(check.action.target || "")}">${panel._e(label)}</button>`;
+  return `<button type="button" class="secondary setup-health-action" data-overview-focus="health:${panel._e(check.id)}" data-page="${panel._e(check.action.page || "")}" data-subsection="${panel._e(check.action.subsection || "")}" data-target="${panel._e(check.action.target || "")}">${panel._e(label)}</button>`;
 }
 
 function setupHealthMarkup(panel, health, cards) {
@@ -55,7 +55,7 @@ function setupHealthMarkup(panel, health, cards) {
     </div>
     ${health.checks.some(check => ["error", "warning"].includes(check.state)) ? `<ul class="configuration-health-issues" aria-label="Health issues">${health.checks.filter(check => ["error", "warning"].includes(check.state)).map(check => `<li><strong>${panel._e(check.title)}:</strong> ${panel._e(check.value)}${healthAction(panel, health, check)}</li>`).join("")}</ul>` : ""}
     ${cards}
-    <details class="eoc-details-base" id="overview-health-details"><summary>Detailed health checks</summary>
+    <details class="eoc-details-base" id="overview-health-details"><summary data-overview-focus="health-details">Detailed health checks</summary>
     <div class="setup-health-grid">
       ${health.checks.map((check) => {
         const checkState = HEALTH_ICONS[check.state] ? check.state : "unknown";
@@ -140,7 +140,7 @@ export function renderOverview(panel, agent) {
       .setup-health-footnote{display:flex;align-items:flex-start;gap:7px;margin:13px 0 0;color:var(--secondary-text-color);font-size:12px;line-height:1.45}.setup-health-footnote ha-icon{flex:0 0 auto;--mdc-icon-size:17px}
       @media (max-width:800px){.setup-health-grid{grid-template-columns:1fr}.setup-health-heading{display:grid}.setup-health-summary{min-width:0}.setup-health-check{grid-template-columns:auto minmax(0,1fr)}.setup-health-action{grid-column:2;justify-self:start}}
     </style>
-    <section class="page-intro"><h1>${panel._e(snapshot.title)}</h1><p>Review your assistant’s settings and current status.</p><button type="button" class="secondary" data-overview-refresh="" ${result.refreshing ? "aria-disabled=true" : ""}>${result.refreshing ? "Refreshing Overview…" : "Refresh Overview"}</button></section>
+    <section class="page-intro"><h1>${panel._e(snapshot.title)}</h1><p>Review your assistant’s settings and current status.</p><button type="button" class="secondary" data-overview-refresh="" data-overview-focus="refresh" ${result.refreshing ? "aria-disabled=true" : ""}>${result.refreshing ? "Refreshing Overview…" : "Refresh Overview"}</button></section>
     ${setupHealthMarkup(panel, setupHealth, `<section class="dashboard-grid" aria-label="Assistant overview">
       ${card(panel,"Assistant",`${snapshot.provider} · ${snapshot.model}`,`${runtime?.state === "error" ? "Provider needs attention" : runtime?.state === "ready" ? "Provider runtime loaded" : !panel._result ? "Loading provider status…" : "Provider status unavailable"} · ${checks.instructions?.value || "Instructions unavailable"}`,"assistant","basics","Configure","mdi:robot-outline")}
       ${card(panel,"Capabilities",`${overviewCount(snapshot.effective_function_count)
@@ -153,7 +153,7 @@ export function renderOverview(panel, agent) {
       ${card(panel,"Usage",usageStatus,usageDetail,"usage-maintenance","usage","View","mdi:chart-line",usage.storage_warning || usage.totals_available === false ? "warning" : "neutral",usage.storage_warning || (usage.totals_available === false ? "Stored totals could be incomplete." : ""))}
       ${card(panel,"Web Search",web?.value || (!panel._result ? "Loading…" : "Status unavailable"),web?.detail || (!panel._result ? "Checking Web Search availability." : "Web Search status could not be loaded."),web?.action?.page || "capabilities",web?.action?.subsection || "web-skills","Configure","mdi:web",web?.state === "warning" ? "warning" : web?.state === "ready" ? "positive" : "neutral")}
     </section>`)}
-    <section class="overview-warnings" aria-label="Actionable warnings" ${warnings.length || unrestrictedGuest(guest) ? "" : "hidden"}><div data-overview-guest-warning>${guestWarning(guest)}</div>${warnings.map(({key, label, partial}) => `<div class="notice warning"><strong>Review recommended</strong><p>${panel._e(label)} ${partial ? "is partially available." : "could not be loaded."}</p>${loadErrors.some(issue => issue.key === key) ? `<button type="button" class="secondary" data-overview-refresh="${Object.hasOwn(OVERVIEW_DETAILS, key) ? key : ""}" ${loading(key) ? "aria-disabled=true" : ""}>Retry ${panel._e(label)}</button>` : ""}</div>`).join("")}</section>
+    <section class="overview-warnings" aria-label="Actionable warnings" ${warnings.length || unrestrictedGuest(guest) ? "" : "hidden"}><div data-overview-guest-warning>${guestWarning(guest)}</div>${warnings.map(({key, label, partial}) => `<div class="notice warning"><strong>Review recommended</strong><p>${panel._e(label)} ${partial ? "is partially available." : "could not be loaded."}</p>${loadErrors.some(issue => issue.key === key) ? `<button type="button" class="secondary" data-overview-focus="retry:${panel._e(key)}" data-overview-refresh="${Object.hasOwn(OVERVIEW_DETAILS, key) ? key : ""}" ${loading(key) ? "aria-disabled=true" : ""}>Retry ${panel._e(label)}</button>` : ""}</div>`).join("")}</section>
 
     ${broadcastCard}`;
 }
@@ -183,8 +183,7 @@ export function bindOverview(panel, refreshOverview) {
   }
   panel.shadowRoot.querySelectorAll(".dashboard-action").forEach((button) => button.addEventListener("click", () => panel._navigate(button.dataset.page, button.dataset.subsection)));
   panel.shadowRoot.querySelectorAll(".setup-health-action").forEach((button) => button.addEventListener("click", async () => {
-    panel._pendingSettingFocus = button.dataset.target || "";
-    await panel._navigate(button.dataset.page, button.dataset.subsection || null);
+    await panel._navigate(button.dataset.page, button.dataset.subsection || null, {focus:button.dataset.target});
   }));
 }
 

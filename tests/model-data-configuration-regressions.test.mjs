@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {bindConfiguration} from '../custom_components/extended_openai_conversation_responses/frontend/agent-config-editor-base.js';
-import {modelDataControls, lookupModelData, observeCatalogGeneration} from '../custom_components/extended_openai_conversation_responses/frontend/model-catalog.js';
+import {modelDataControls, lookupModelData, modelDataOperationState, observeCatalogGeneration} from '../custom_components/extended_openai_conversation_responses/frontend/model-catalog.js';
 import {modelFieldPresentation} from '../custom_components/extended_openai_conversation_responses/frontend/agent-config-model-presentation.js';
 import {renderManagement} from '../custom_components/extended_openai_conversation_responses/frontend/management-renderer.js';
+import {prefetchIntentRead, consumeIntentRead} from '../custom_components/extended_openai_conversation_responses/frontend/management-route.js';
+import {mutationResponseError} from '../custom_components/extended_openai_conversation_responses/frontend/mutation-response.js';
+import {cacheOverviewSnapshot} from '../custom_components/extended_openai_conversation_responses/frontend/overview-snapshot.js';
 import {writeSectionCache} from '../custom_components/extended_openai_conversation_responses/frontend/management-cache.js';
 
 function fixture(action, oldEffort='low', newEffort='low') {
@@ -203,8 +206,12 @@ for (const action of ['apply','reset']) {
   test(`a successful ${action} from a stale view still invalidates every agent's catalogue snapshots`,async()=>{
     const {panel}=refreshingFixture('check');
     const previousPresentation=panel._modelCatalogData;
-    panel._hass={async callWS(){return {catalog_generation:3,catalog_version:3,model_capabilities:{}};}};
-    await lookupModelData(panel,'old-model',action,()=>false);
+    let release, current = true;
+    panel._hass={callWS(){return new Promise(resolve => { release = resolve; });}};
+    const pending = lookupModelData(panel,'old-model',action,()=>current);
+    current = false;
+    release({catalog_generation:3,catalog_version:3,update_available:false,model_capabilities:{}});
+    await pending;
     assert.equal(panel._eocCatalogGeneration,3);
     assert.equal(panel._cleanConfigSnapshots.size,0);
     assert.equal(panel._configDataStale,true);
@@ -339,4 +346,80 @@ test('capability gates follow the draft catalogue after saved baseline replaceme
   assert.equal(modelCapabilitiesForDraft(panel), saved);
   delete panel._draft;
   assert.equal(modelCapabilitiesForDraft(panel), saved);
+});
+
+
+test('an observed catalogue change retires Overview intent reads and rejects their late cache writes', async () => {
+  const {panel}=refreshingFixture('check');
+  panel._eocCatalogGeneration = 1;
+  panel._configDirty = false;
+  let release, calls = 0;
+  panel._call = () => ++calls === 1 ? new Promise(resolve => { release = resolve; }) : Promise.resolve({marker:"current"});
+  const old = prefetchIntentRead(panel, "overview");
+  observeCatalogGeneration(panel, {catalog_version:2, catalog_generation:2});
+  const fresh = await consumeIntentRead(panel, "overview", "overview", "primary");
+  release({marker:"superseded"});
+  await old;
+  assert.equal(fresh.marker, "current");
+  assert.equal(calls, 2);
+  assert.equal(panel._eocPendingRouteReads.size, 0);
+  cacheOverviewSnapshot(panel, {agent:panel._selectedAgent(), catalogueEpoch:0, load_errors:[]});
+  assert.equal(panel._sectionCache.has(panel._sectionCacheKey("overview")), false);
+});
+
+test('a malformed mutation reply requires a complete authoritative lookup and no replay', async () => {
+  const {panel}=refreshingFixture('check');
+  const calls = [];
+  let unavailable = true;
+  panel._hass = {async callWS(request) {
+    calls.push(request.action);
+    if (request.action === "apply") return {};
+    return unavailable ? {catalog_version:1} : {catalog_version:1, update_available:true};
+  }};
+  await assert.rejects(lookupModelData(panel, "model", "apply"), /did not confirm/);
+  assert.equal(modelDataOperationState(panel).recovery.outcome, "uncertain");
+  await assert.rejects(lookupModelData(panel, "model", "apply"), /Refresh the current/);
+  await lookupModelData(panel, "model");
+  assert.ok(modelDataOperationState(panel).recovery);
+  unavailable = false;
+  await lookupModelData(panel, "model");
+  assert.equal(modelDataOperationState(panel).recovery, null);
+  assert.deepEqual(calls, ["apply", "lookup", "lookup"]);
+});
+
+
+test('a retired Model Data operation releases the replacement and requires recovery', async () => {
+  const {panel:source} = refreshingFixture('check');
+  const {panel:replacement} = refreshingFixture('check');
+  const connection = {};
+  let loseReply;
+  let renders = 0;
+  source._hass = {connection, callWS: () => new Promise((_resolve, reject) => { loseReply = reject; })};
+  replacement._hass = {connection, async callWS() { throw new Error("Unexpected automatic read"); }};
+  replacement._render = () => { renders++; };
+  const mutation = lookupModelData(source, "old-model", "apply");
+  const state = modelDataOperationState(replacement);
+  assert.ok(state.pending);
+  source.isConnected = false;
+  loseReply(new Error("Connection lost"));
+  await assert.rejects(mutation, /outcome is unknown/);
+  assert.equal(state.pending, null);
+  assert.equal(state.recovery.outcome, "uncertain");
+  assert.equal(renders, 1);
+  assert.equal(replacement._modelCatalogData, null);
+  assert.equal(replacement._cleanConfigSnapshots.size, 0);
+});
+
+test('Model Data acknowledgement survives a failed presentation invalidation', async () => {
+  const {panel} = refreshingFixture('check');
+  const committed = {catalog_version:2, catalog_generation:2, update_available:false};
+  panel._hass = {async callWS() { return committed; }};
+  writeSectionCache(panel, panel._sectionCacheKey("overview"), {marker:"old"});
+  panel._invalidateCleanConfiguration = () => { throw new Error("Presentation failed"); };
+  const result = await lookupModelData(panel, "model", "apply");
+  assert.equal(result, committed);
+  assert.match(mutationResponseError(result).message, /Presentation failed/);
+  assert.equal(modelDataOperationState(panel).recovery, null);
+  assert.equal(panel._sectionCache.size, 0);
+  assert.equal(panel._configDataStale, true);
 });

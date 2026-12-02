@@ -1,3 +1,4 @@
+import {showFrontendAssetFailure} from "./frontend-assets-ui.js";
 import {captureAuthentication, ownAuthenticationRead} from "./authentication-presentation.js";
 import {cacheOverviewSnapshot, OVERVIEW_DETAILS, overviewDetailPatch, overviewIssue, settleOverviewDetail} from "./overview-snapshot.js";
 
@@ -40,6 +41,7 @@ function queueRender(panel) {
         || panel._agentId !== agentId) return;
     if (failure.length) {
       const [err] = failure;
+      panel._eocFrontendFailureView = "overview";
       panel._error = `Unable to load Overview: ${err.message || String(err)}`;
     }
     panel._render?.();
@@ -57,7 +59,7 @@ function overviewMemoryStatus(agent) {
 }
 
 function snapshotCard(panel, title, status, detail, pageName, section, action) {
-  return `<article class="dashboard-card eoc-overview-snapshot-card"><div><h3>${panel._e(title)}</h3><strong>${panel._e(String(status))}</strong><p>${panel._e(detail)}</p></div>${panel._canAccessView?.(pageName, section) === false ? "" : `<button type="button" class="secondary dashboard-action" data-page="${pageName}" data-subsection="${section}">${action}</button>`}</article>`;
+  return `<article class="dashboard-card eoc-overview-snapshot-card"><div><h3>${panel._e(title)}</h3><strong>${panel._e(String(status))}</strong><p>${panel._e(detail)}</p></div>${panel._canAccessView?.(pageName, section) === false ? "" : `<button type="button" class="secondary dashboard-action" data-overview-focus="dashboard:${section}" data-page="${pageName}" data-subsection="${section}">${action}</button>`}</article>`;
 }
 
 export function renderOverviewSnapshot(panel, agent) {
@@ -92,8 +94,7 @@ function ensureOnboardingModule() {
       .then((module) => {
         onboardingModule = module;
         return module;
-      })
-      .finally(() => { onboardingPromise = null; });
+      });
   }
   return onboardingPromise;
 }
@@ -105,8 +106,7 @@ function ensureOverviewHealthClarityModule() {
       .then((module) => {
         healthClarityModule = module;
         return module;
-      })
-      .finally(() => { healthClarityPromise = null; });
+      });
   }
   return healthClarityPromise;
 }
@@ -155,7 +155,9 @@ export function bindOverview(panel) {
     .then((module) => {
       if (panel?._viewKey?.() === "overview") module.bindGettingStarted(panel);
     })
-    .catch(() => {});
+    .catch(() => {
+      if (panel?._viewKey?.() === "overview") showFrontendAssetFailure(panel, "onboarding", "Getting Started could not load.");
+    });
 }
 
 export function enhanceOverviewHealthClarity(panel) {
@@ -164,7 +166,9 @@ export function enhanceOverviewHealthClarity(panel) {
     .then((module) => {
       if (panel?._viewKey?.() === "overview") module.enhanceOverviewHealthClarity(panel);
     })
-    .catch(() => {});
+    .catch(() => {
+      if (panel?._viewKey?.() === "overview") showFrontendAssetFailure(panel, "model-data", "The Model Data card could not load.");
+    });
 }
 
 
@@ -232,10 +236,7 @@ export function startOverviewDetailReads(panel, {loadToken, cacheGeneration, kin
         if (patch.agent.configuration_issue) selected.configuration_issue = patch.agent.configuration_issue;
         else if (selected.configuration_issue?.field === "functions") delete selected.configuration_issue;
       }
-      const guestAction = '[data-overview-section="guest-mode"] .dashboard-action';
-      const keepGuestFocus = live && panel.shadowRoot?.activeElement?.matches(guestAction);
       panel._render?.();
-      if (keepGuestFocus) panel.shadowRoot.querySelector(guestAction)?.focus({preventScroll: true});
     } catch (reason) {
       console.error("Unable to publish Overview detail", kind, reason);
       if (current()) {

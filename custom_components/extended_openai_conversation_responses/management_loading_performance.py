@@ -84,13 +84,16 @@ def _agent_identity(
     entry: Any, subentry: Any, options: dict[str, Any]
 ) -> dict[str, Any]:
     """Catalogue membership is configuration identity, not subsystem health."""
+    provider = entry.data.get(CONF_API_PROVIDER, DEFAULT_API_PROVIDER)
+    azure_model = options.get("azure_model") if provider == "azure" else None
     return {
         "entry_id": entry.entry_id,
         "entry_title": entry.title,
         "subentry_id": subentry.subentry_id,
         "title": subentry.title,
-        "provider": entry.data.get(CONF_API_PROVIDER, DEFAULT_API_PROVIDER),
+        "provider": provider,
         "model": options.get(CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL),
+        **({"azure_model": azure_model} if azure_model else {}),
     }
 
 

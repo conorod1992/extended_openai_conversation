@@ -162,7 +162,8 @@ export function settleOverviewDetail(snapshot, kind, patch, failure) {
 export function cacheOverviewSnapshot(panel, snapshot) {
   const key = panel._sectionCacheKey?.("overview");
   if (!key || !panel._sectionCache || !panel._eocSectionCacheTimes
-      || !overviewSnapshotMatches(snapshot, panel._selectedAgent?.())) return;
+      || !overviewSnapshotMatches(snapshot, panel._selectedAgent?.())
+      || (snapshot.catalogueEpoch || 0) !== (panel._eocModelCatalogueEpoch || 0)) return;
   if (snapshot.load_errors.length || Object.keys(snapshot.stale || {}).length
       || snapshot.usage?.totals_available === false
       || !overviewCount(snapshot.usage?.today?.total_tokens) || !overviewCount(snapshot.usage?.month?.total_tokens)

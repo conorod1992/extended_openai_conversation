@@ -1,0 +1,1 @@
+import"./management-core-BGhTRIQ-.js";import{s as e}from"./management-temporary-memory-Ds-KMGjH.js";export{e as openTemporaryMemory};

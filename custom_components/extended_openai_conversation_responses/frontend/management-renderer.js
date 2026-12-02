@@ -1,3 +1,4 @@
+import {captureOverviewFocus, restoreOverviewFocus} from "./overview-focus.js";
 import {updateDialogs} from "./management-dialogs.js";
 import {NAVIGATION, pageMetadata} from "./frontend-navigation.js";
 import {writeOptionalStorage} from "./browser-storage.js";
@@ -317,8 +318,10 @@ function renderDynamicRegions(panel) {
   }
   panel._eocDeferredEditorRender = false;
   if (main && changed) {
-    const preserveBroadcast = panel._viewKey() === "overview" && route === panel._eocRenderedRoute
-      && updateOverviewAroundBroadcast(main, markup);
+    const updateOverview = panel._viewKey() === "overview" && route === panel._eocRenderedRoute;
+    if (updateOverview) captureOverviewFocus(panel, main);
+    else panel._eocOverviewFocus = null;
+    const preserveBroadcast = updateOverview && updateOverviewAroundBroadcast(main, markup);
     if (!preserveBroadcast) main.innerHTML = markup;
     delete main.dataset.eocInitialLoading;
     panel._eocMainRevision = (panel._eocMainRevision || 0) + 1;
@@ -328,6 +331,10 @@ function renderDynamicRegions(panel) {
     updateDialogs(panel, dialogs, {preserveEditors: preserveBroadcast});
     panel._eocDialogMarkup = dialogs;
     panel._bindActions();
+    if (updateOverview) {
+      const key = panel._eocOverviewFocus?.key || "";
+      restoreOverviewFocus(panel, main, !key.startsWith("onboarding:") && !key.startsWith("model-data:"));
+    }
   }
 
   if (!changed && dialogsChanged) {

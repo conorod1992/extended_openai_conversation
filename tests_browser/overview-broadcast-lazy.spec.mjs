@@ -319,3 +319,149 @@ test("Overview retries malformed details independently and refreshes an expired 
   await expect(usage).toContainText("0 tokens today");
   await expectHarnessClean(page, errors);
 });
+
+test("Overview preserves focus, Getting Started progress and dismissal without storage", async ({page}) => {
+  await page.addInitScript(() => {
+    for (const method of ["getItem", "setItem"]) {
+      const original = Storage.prototype[method];
+      Storage.prototype[method] = function (key, ...args) {
+        if (key.startsWith("extended-openai-getting-started")) throw new DOMException("Storage denied", "SecurityError");
+        return original.call(this, key, ...args);
+      };
+    }
+  });
+  await page.goto(fixtureUrl("guide", "&bundle=1"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.locator(".guide-search")).toBeVisible();
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    window.reviewOverview = {hold:true};
+    host.hass.callWS = async request => {
+      const result = await call(request);
+      if (request.section !== "overview") return result;
+      if (request.kind === "memory" && reviewOverview.hold) {
+        await new Promise(resolve => { reviewOverview.release = resolve; });
+      }
+      if (request.kind === "usage") result.usage.lifetime = {total_tokens:0, api_request_count:0, conversation_count:0};
+      if (request.kind === "setup_health") result.setup_health.exposed_entity_count = 0;
+      if (request.action === "primary") result.setup_health.prompt_state = "starter";
+      return result;
+    };
+    return host._navigate("overview");
+  });
+  const diagnostics = panel.getByRole("button", {name:"Open Diagnostics"});
+  await expect(diagnostics).toBeVisible();
+  await diagnostics.focus();
+  await page.evaluate(() => { reviewOverview.hold = false; reviewOverview.release(); });
+  await expect(panel.locator('[data-overview-section="memories"]')).toContainText("1 memory");
+  await expect(diagnostics).toBeFocused();
+  // A cancelled visit must not mark the step reviewed.
+  await panel.evaluate(host => {
+    const navigate = host._navigate.bind(host);
+    host._navigate = async (...args) => {
+      if (reviewOverview.cancel && args[1] === "diagnostics") return false;
+      return navigate(...args);
+    };
+    reviewOverview.cancel = true;
+  });
+  await diagnostics.click();
+  await expect(diagnostics).toBeVisible();
+  await page.evaluate(() => { reviewOverview.cancel = false; });
+  await diagnostics.click();
+  await expect(panel.locator("#test-agent")).toBeVisible();
+  await panel.locator('.top-nav button[data-page="overview"]').click();
+  await expect(panel.locator("#eoc-getting-started")).toContainText("Diagnostics reviewed");
+  await panel.getByRole("button", {name:"Dismiss", exact:true}).click();
+  await expect(panel.locator("#eoc-getting-started")).toHaveCount(0);
+  await panel.getByRole("button", {name:"Refresh Overview", exact:true}).click();
+  await expect(panel.locator('[data-overview-section="usage"]')).toContainText("1,234 tokens today");
+  await expect(panel.locator("#eoc-getting-started")).toHaveCount(0);
+});
+
+test("Overview Model Data retains one Azure operation across remounts and recovers before retry", async ({page}) => {
+  await page.goto(fixtureUrl("guide", "&bundle=1"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.locator(".guide-search")).toBeVisible();
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    const agent = host._selectedAgent();
+    agent.provider = "azure";
+    agent.model = "current-azure-deployment";
+    agent.azure_model = "gpt-5-mini";
+    host._draftAgentId = "unrelated-assistant";
+    host._configData = {api_provider:"openai", config:{azure_model:"unrelated"}};
+    window.modelOperations = {requests:[], applied:false};
+    host.hass.callWS = async request => {
+      if (request.type.endsWith("/model_catalog")) {
+        modelOperations.requests.push(request);
+        if (request.action === "apply") {
+          if (!modelOperations.release) await new Promise((resolve, reject) => {
+            modelOperations.release = () => reject(new Error("Reply lost"));
+          });
+          modelOperations.applied = true;
+        }
+        return {catalog_version:modelOperations.applied ? 12 : 11, catalog_generation:modelOperations.applied ? 2 : 1,
+          update_available:!modelOperations.applied, available_catalog_version:12, source:"downloaded"};
+      }
+      const result = await call(request);
+      if (request.section === "overview" && request.action === "primary") {
+        Object.assign(result.agent, {provider:agent.provider, model:agent.model, azure_model:agent.azure_model});
+      }
+      return result;
+    };
+    return host._navigate("overview");
+  });
+  await expect(panel.locator('[data-overview-section="basics"]')).toContainText("current-azure-deployment");
+  const card = panel.locator("[data-eoc-model-data-card]");
+  const apply = card.getByRole("button", {name:"Apply v12"});
+  await expect(apply).toBeVisible();
+  await apply.click();
+  await expect(card).toContainText("Model Data update in progress");
+  await panel.evaluate(async host => {
+    await host._navigate("guide");
+    await host._navigate("overview");
+  });
+  await expect(card).toContainText("Model Data update in progress");
+  expect(await page.evaluate(() => modelOperations.requests.filter(request => request.action === "apply").length)).toBe(1);
+  await page.evaluate(() => modelOperations.release());
+  await expect(card).toContainText("Update outcome unknown");
+  await card.getByRole("button", {name:"Refresh Model Data status"}).click();
+  await expect(apply).toBeVisible();
+  expect(await page.evaluate(() => modelOperations.requests.filter(request => request.action === "apply").length)).toBe(1);
+  await apply.click();
+  await expect(card).toContainText("Catalogue v12");
+  const requests = await page.evaluate(() => modelOperations.requests.filter(request => request.action === "apply"));
+  expect(requests.map(({provider, model}) => [provider, model])).toEqual([
+    ["azure", "gpt-5-mini"], ["azure", "gpt-5-mini"],
+  ]);
+});
+
+test("failed styles and optional Overview and Search assets offer reload while core controls work", async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.route(/\/(?:management[-\w]*\.css|overview-onboarding[-\w]*\.js|management-overview-health-clarity[-\w]*\.js|management-navigation-search[-\w]*\.js)$/, route => route.abort());
+  await page.goto(fixtureUrl("overview", "&bundle=1"));
+  const panel = page.locator("extended-openai-management-panel");
+  for (const type of ["styles", "onboarding", "model-data"]) {
+    await expect(panel.locator(`[data-frontend-asset-error="${type}"]`).getByRole("button", {name:"Reload panel"})).toBeVisible();
+  }
+  await panel.locator("#settings-search").fill("temperature");
+  await expect(panel.locator('[data-frontend-asset-error="search"]').getByRole("button", {name:"Reload panel"})).toBeVisible();
+  await panel.getByRole("button", {name:"Refresh Overview", exact:true}).click();
+  await expect(panel.locator('[data-overview-section="usage"]')).toContainText("1,234 tokens today");
+  await panel.evaluate(host => host._navigate("assistant", "basics"));
+  const title = panel.locator('[data-config="__title"]');
+  await title.fill("Keep during failed asset reload");
+  const dismissed = new Promise(resolve => page.once("dialog", async dialog => {
+    expect(dialog.type()).toBe("beforeunload");
+    await dialog.dismiss();
+    resolve();
+  }));
+  await panel.locator('[data-frontend-asset-error="styles"]').getByRole("button", {name:"Reload panel"}).click();
+  await dismissed;
+  await expect(title).toHaveValue("Keep during failed asset reload");
+  const injected = /\/(?:management[-\w]*\.css|overview-onboarding[-\w]*\.js|management-overview-health-clarity[-\w]*\.js|management-navigation-search[-\w]*\.js)(?=:|$)/;
+  expect(errors.requestFailures.filter(item => injected.test(item)).length).toBeGreaterThanOrEqual(4);
+  errors.consoleErrors = errors.consoleErrors.filter(item => !injected.test(item));
+  errors.requestFailures = errors.requestFailures.filter(item => !injected.test(item));
+  await expectHarnessClean(page, errors);
+});

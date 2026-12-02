@@ -48,19 +48,11 @@ test("HA native components and actual Assist path remain compatible", async ({co
     }));
     throw new Error(`${error.message}\nMetadata lifecycle: ${JSON.stringify(metadata)}`);
   }
-  if (process.env.ENHANCED_EXECUTION_EVIDENCE === "1") {
-    await entity.locator("ha-picker-field").click();
-    const choice = entity.getByRole("option", {name:/sensor\.cold_attribute_kitchen/})
-      .or(entity.locator("ha-combo-box-item").filter({hasText:"sensor.cold_attribute_kitchen"}).locator("button")).first();
-    await choice.click();
-    await expect(entity).toHaveJSProperty("value", "sensor.cold_attribute_kitchen");
-  } else {
-    // Preserve the existing PR smoke path; native selection is overnight-only.
-    await entity.evaluate(element => {
-      element.value = "sensor.cold_attribute_kitchen";
-      element.dispatchEvent(new CustomEvent("value-changed", {detail:{value:element.value}, bubbles:true}));
-    });
-  }
+  await entity.locator("ha-picker-field").click();
+  const choice = entity.getByRole("option", {name:/sensor\.cold_attribute_kitchen/})
+    .or(entity.locator("ha-combo-box-item").filter({hasText:"sensor.cold_attribute_kitchen"}).locator("button")).first();
+  await choice.click();
+  await expect(entity).toHaveJSProperty("value", "sensor.cold_attribute_kitchen");
   await expect(panel.locator("[data-exposed-editor]")).toContainText("sensor.cold_attribute_kitchen");
   await panel.locator('[data-exposed-attribute][data-attribute="battery_level"]').check();
   await panel.locator("[data-close-exposed-editor]").click();
@@ -89,6 +81,16 @@ test("HA native components and actual Assist path remain compatible", async ({co
   const selector = panel.locator("#rule-condition-host > ha-selector");
   await expect(selector).toBeVisible();
   expect(await selector.evaluate(element => Boolean(element.hass?.localize))).toBe(true);
+  await expect(selector.locator("ha-automation-condition").getByRole("button", {name:"Add condition", exact:true})).toBeVisible();
+  const condition = [{condition:"and", conditions:[]}];
+  const setConditions = value => selector.evaluate((element, value) => {
+    element.dispatchEvent(new CustomEvent("value-changed", {detail:{value}, bubbles:true, composed:true}));
+  }, value);
+  await setConditions(condition);
+  await expect(selector).toHaveJSProperty("value", condition);
+  await setConditions([]);
+  await expect(selector).toHaveJSProperty("value", []);
+
   await panel.locator("#rule-save").click();
   await expect(panel.locator("#rule-dialog")).toHaveJSProperty("open", false);
   await expect(panel.locator(".request-rule-card").filter({hasText:"Compatibility route"})).toBeVisible();

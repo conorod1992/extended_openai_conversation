@@ -129,7 +129,7 @@ const agent = {
 
 const markup = renderOverview(panel, agent);
 assert.match(markup, /Configuration & health/);
-assert.match(markup, /<summary>Detailed health checks<\/summary>/);
+assert.match(markup, /<summary[^>]*>Detailed health checks<\/summary>/);
 assert.doesNotMatch(markup, /id="overview-health-details" open/);
 assert.match(markup, /Long-term memory off by choice · Knowledge enabled, no sources/);
 assert.match(markup, /Run live test/);
@@ -171,7 +171,7 @@ const source = await readFile(
   new URL("../custom_components/extended_openai_conversation_responses/frontend/overview-page-impl.js", import.meta.url),
   "utf8",
 );
-assert.match(source, /_pendingSettingFocus = button\.dataset\.target/);
+assert.match(source, /focus:button\.dataset\.target/);
 assert.doesNotMatch(source, /diagnostics.*test_agent/s);
 
 const claritySource = await readFile(
@@ -196,12 +196,12 @@ assert.match(claritySource, /The newer catalogue is waiting for approval/);
 assert.match(claritySource, /action: Number\.isInteger\(available\) \? `Apply v\$\{available\}` : "Apply update"/);
 assert.match(
   claritySource,
-  /lookupModelData\(panel, model, "apply"\)/,
+  /lookupModelData\(panel, model, "apply", current, \{provider\}\)/,
   "the Overview apply action must explicitly activate the staged catalogue",
 );
 assert.match(claritySource, /status: "Using the built-in model catalogue"/);
 assert.match(claritySource, /status: "Current"/);
-assert.match(claritySource, /status: "Check failed"/);
+assert.match(claritySource, /"Check failed"/);
 assert.match(
   claritySource,
   /panel\._navigate\("assistant", "model-responses"\)/,
@@ -209,7 +209,7 @@ assert.match(
 );
 assert.match(
   claritySource,
-  /panel\?\._data\?\.is_admin === false/,
+  /panel\?\._data\?\.is_admin !== true/,
   "the Model Data card should respect the existing admin-only management boundary",
 );
 let catalogueReads = 0;

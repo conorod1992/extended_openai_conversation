@@ -1,3 +1,4 @@
+import {showFrontendAssetFailure} from "./frontend-assets-ui.js";
 import {functionUncertainty, requireFunctionAcknowledgement, markFunctionUncertainty, settleFunctionRead} from "./function-acknowledgement.js";
 import {clearRequestRuleUncertainty, requestRuleUncertainty, requireRequestRuleAcknowledgement, markUncertainRuleMutation} from "./request-rule-acknowledgement.js";
 import {mutationEffects} from "./management-mutation-effects.js";
@@ -97,6 +98,7 @@ let functionMutationSequence = 0;
 const functionMutationResults = new WeakMap();
 let navigationSearchModule = null;
 let navigationSearchPromise = null;
+let navigationSearchFailed = false;
 
 function settingsSearchShellMarkup(panel) {
   const query = panel._settingsSearchQuery || "";
@@ -104,6 +106,10 @@ function settingsSearchShellMarkup(panel) {
 }
 
 function ensureNavigationSearchModule(panel) {
+  if (navigationSearchFailed) {
+    showFrontendAssetFailure(panel, "search", "Settings Search could not load.");
+    return Promise.resolve(null);
+  }
   if (navigationSearchModule) {
     navigationSearchModule.enhanceNavigationSearch(panel);
     return Promise.resolve(navigationSearchModule);
@@ -119,6 +125,10 @@ function ensureNavigationSearchModule(panel) {
   return navigationSearchPromise.then((module) => {
     module.enhanceNavigationSearch(panel);
     return module;
+  }, () => {
+    navigationSearchFailed = true;
+    showFrontendAssetFailure(panel, "search", "Settings Search could not load.");
+    return null;
   });
 }
 
@@ -289,6 +299,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       stylesheet.rel = "stylesheet";
       stylesheet.href = MANAGEMENT_STYLESHEET_URL;
       stylesheet.dataset.eocPersistentStyles = "";
+      stylesheet.addEventListener("error", () => showFrontendAssetFailure(this, "styles",
+        "The panel stylesheet could not load. The panel remains usable with limited styling."));
       this.shadowRoot.append(criticalStyle, stylesheet);
     }
     this._eocColdLifecycleMarks = new Set();
@@ -397,7 +409,18 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       getRouteFeature("usage-maintenance/diagnostics")?.enhanceDiagnostics(this);
     }
     this.style.colorScheme = value.themes?.darkMode ? "dark" : "light";
-    this.shadowRoot?.querySelectorAll("ha-selector, ha-entity-picker, ha-user-picker, ha-yaml-editor").forEach(element => { element.hass = value; });
+    this.shadowRoot?.querySelectorAll("ha-selector, ha-entity-picker, ha-user-picker, ha-yaml-editor").forEach(element => {
+      try {
+        element.hass = value;
+        element.removeAttribute?.("data-eoc-ha-context-error");
+      } catch (error) {
+        if (!element.hasAttribute?.("data-eoc-ha-context-error")) {
+          element.setAttribute?.("data-eoc-ha-context-error", "");
+          this._toast?.("A Home Assistant editor could not update. The other panel controls remain available.", true);
+          console.warn("Unable to update Home Assistant editor", element.localName, error);
+        }
+      }
+    });
     this._loadInitialAgents();
     retryPageSaveReadsOnTransport(this);
   }
@@ -415,6 +438,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     this._eocViewAssetToken = (this._eocViewAssetToken || 0) + 1;
     this._eocBroadcastReadToken = (this._eocBroadcastReadToken || 0) + 1;
     this._eocPendingRouteReads?.clear();
+    this._pendingSettingFocus = this._eocNavigationFocus = null;
     this._eocOverviewDetailState = null;
     this._eocLiveMetadataPending?.clear();
     discardStoredConfigurationPrefetch(this, "panel-retired");
@@ -861,6 +885,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     stopLiveStatus(this);
     this._page = route.page;
     this._subsection = route.section;
+    this._pendingSettingFocus = this._eocNavigationFocus = null;
     this._query = "";
     this._result = null;
     if (this._hydrateCleanConfiguration(this._viewKey())) this._render();
@@ -1450,10 +1475,16 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     const cacheGeneration = this._cacheGeneration;
     const scopeCatalogKey = this._prepareScopeCatalogVisit(view);
     const pageRead = capturePageRead(this, view);
+    let catalogueEpoch = this._eocModelCatalogueEpoch || 0;
     const configOnly = this._isDraftView() && view !== "data-memory/conversations" && !["capabilities/request-rules", "usage-maintenance/backup-restore"].includes(view);
     if (configOnly && this._hasConfigurationCatalogGeneration()) {
       try {
-        if (!await this._validateConfigurationCatalog()) return;
+        if (!await this._validateConfigurationCatalog()) {
+          if (ownsLoad() && catalogueEpoch !== (this._eocModelCatalogueEpoch || 0)) {
+            return this._loadSectionData(silent, {refreshOverview, configurationChanged});
+          }
+          return;
+        }
       } catch (error) {
         if (!ownsLoad() || cacheGeneration !== this._cacheGeneration) return;
         this._invalidateCleanConfiguration(this._agentId);
@@ -1463,6 +1494,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         return;
       }
       if (!ownsLoad()) return;
+      catalogueEpoch = this._eocModelCatalogueEpoch || 0;
     }
     if (configOnly && this._configData && !this._configDataStale && this._draftAgentId === this._agentId
         && (this._configData.projection !== "retention" || view === "usage-maintenance/retention")) {
@@ -1475,6 +1507,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       void this._loadConfigurationLiveMetadata(view);
       return;
     }
+    const generationIsCurrent = () => cacheGeneration === this._cacheGeneration
+      && (!(configOnly || view === "overview") || catalogueEpoch === (this._eocModelCatalogueEpoch || 0));
     const needsScopes = ["data-memory/memories", "data-memory/conversations"].includes(view);
     const cache = readSectionCache(this, view);
     const cacheKey = cache.key;
@@ -1576,12 +1610,12 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
           failure = reason || new Error("Overview is unavailable");
         }
         this._markColdLifecycle("overview-summary-complete");
-        if (!ownsLoad() || cacheGeneration !== this._cacheGeneration) return;
+        if (!ownsLoad() || !generationIsCurrent()) return;
         const previous = configurationChanged && previousOverview
           ? {agent: overviewAgent, usage: previousOverview.usage, loading: previousOverview.loading,
             load_errors: previousOverview.load_errors}
           : previousOverview;
-        result = startOverviewSnapshot(overviewAgent, previous, primary, failure, this._data?.is_admin);
+        result = {...startOverviewSnapshot(overviewAgent, previous, primary, failure, this._data?.is_admin), catalogueEpoch};
       } else if (view === "usage-maintenance/usage") {
         const usageWindow = this._usageHistoryWindow;
         const cachedSummary = cache.fresh && cache.result?.summary;
@@ -1732,7 +1766,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         result = null;
       }
       if (!ownsLoad()) return;
-      if (cacheGeneration !== this._cacheGeneration) return;
+      if (!generationIsCurrent()) return;
       if (view === "capabilities/guest-mode") {
         // Authoring mode belongs to the accepted policy read, just as its
         // values do. A late response from another assistant cannot reset it.
@@ -1772,10 +1806,10 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         }
       }
     } catch (err) {
-      if (ownsLoad() && cacheGeneration === this._cacheGeneration) this._error = err.message || String(err);
+      if (ownsLoad() && generationIsCurrent()) this._error = err.message || String(err);
     } finally {
       if (ownsLoad()) {
-        if (cacheGeneration !== this._cacheGeneration) {
+        if (!generationIsCurrent()) {
           // A mutation of this agent superseded the response. Keep loading
           // until a current read settles instead of rendering an empty section.
           queueMicrotask(() => {
@@ -1894,6 +1928,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     const view = this._viewKey();
     const loadToken = this._loadToken;
     const cacheGeneration = this._cacheGeneration;
+    const catalogueEpoch = this._eocModelCatalogueEpoch || 0;
     const generation = this._eocCatalogGeneration ?? this._configData?.catalog_generation;
     const version = this._eocCatalogVersion ?? this._configData?.catalog_version;
     const validated = this._eocCatalogValidation;
@@ -1904,7 +1939,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         && (this._configData?.catalog_version == null || this._configData.catalog_version === version)) return true;
     const result = await this._hass.callWS({type:"extended_openai_conversation_responses/model_catalog", action:"status"});
     if (agentId !== this._agentId || entryId !== this._selectedAgent()?.entry_id || view !== this._viewKey()
-        || loadToken !== this._loadToken || cacheGeneration !== this._cacheGeneration) return false;
+        || loadToken !== this._loadToken || cacheGeneration !== this._cacheGeneration
+        || catalogueEpoch !== (this._eocModelCatalogueEpoch || 0)) return false;
     if (!Number.isInteger(result?.catalog_generation)) throw new Error("Invalid model catalogue generation");
     observeCatalogGeneration(this, result);
     this._eocCatalogValidation = {agentId, entryId, view, loadToken, cacheGeneration, generation:result.catalog_generation, version:result.catalog_version};
@@ -1938,6 +1974,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       const baseline = this._draftAgentId === agentId ? this._configData : null;
       const loadToken = this._loadToken;
       const cacheGeneration = this._cacheGeneration;
+      const catalogueEpoch = this._eocModelCatalogueEpoch || 0;
       const view = this._viewKey();
       // Cold Retention visits stay partial. Refresh an existing full baseline
       // with a full read so its unrelated draft fields cannot disappear.
@@ -2003,7 +2040,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         }
       }
       if (agentId !== this._agentId || entryId !== this._selectedAgent()?.entry_id
-          || loadToken !== this._loadToken || cacheGeneration !== this._cacheGeneration || view !== this._viewKey()) return;
+          || loadToken !== this._loadToken || cacheGeneration !== this._cacheGeneration || view !== this._viewKey()
+          || catalogueEpoch !== (this._eocModelCatalogueEpoch || 0)) return;
       // A detached source may already have transferred its serialized draft.
       // Ordinary route reads must not revive those consumed values either.
       if (!configurationSubmissionIsCurrent(this, readOwner) || this.isConnected === false) return;
@@ -2059,15 +2097,18 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     if (!preserveResult || (this._result === previousResult && previousResult === previousConfig)) this._result = this._configData;
   }
 
-  async _navigate(page, subsection = null) {
+  async _navigate(page, subsection = null, {focus = null} = {}) {
+    const authenticated = captureAuthentication(this);
     const targetSubsection = subsection || this._visibleSubsections(page)[0]?.id || null;
     const destination = targetSubsection ? `${page}/${targetSubsection}` : page;
-    if (!await confirmStateSafeNavigation(this, destination)) {
+    if (!this._canAccessView(page, targetSubsection)
+        || !await confirmStateSafeNavigation(this, destination) || !authenticated() || this.isConnected === false
+        || !this._canAccessView(page, targetSubsection)) {
       const local = this.shadowRoot?.querySelector?.("#local-section");
       const top = this.shadowRoot?.querySelector?.("#top-section-mobile");
       if (local) local.value = this._subsection;
       if (top) top.value = this._page;
-      return;
+      return false;
     }
     return trackAsync(this, NAVIGATION_MARK_PREFIX, async () => {
       stopLiveStatus(this);
@@ -2075,12 +2116,29 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       const resolvedSubsection = subsection || this._visibleSubsections(page)[0]?.id || metadata.sections[0]?.id || null;
       this._page = page;
       this._subsection = resolvedSubsection;
+      const focusIntent = focus ? {} : null;
+      this._eocNavigationFocus = focusIntent;
+      this._pendingSettingFocus = focus || null;
       this._query = "";
       history.pushState({}, "", routePath(page, resolvedSubsection));
       this._result = null;
       if (this._hydrateCleanConfiguration(this._viewKey())) this._render();
       else showPendingDestination(this);
-      await this._loadSection();
+      const route = this._viewKey(), agent = this._agentId;
+      try {
+        await this._loadSection();
+        const landed = authenticated() && this.isConnected !== false && this._viewKey() === route
+          && this._agentId === agent && !this._busy && !this._error && !this._eocRemovedAssistant
+          && this._canAccessView(page, resolvedSubsection) && this._eocRenderedRoute === `${agent}|${route}`;
+        if (!landed && this._eocNavigationFocus === focusIntent) this._eocNavigationFocus = null;
+        if (landed && focus && this._eocNavigationFocus === focusIntent && this._pendingSettingFocus === focus) {
+          focusManagementSetting(this.shadowRoot.getElementById?.(focus));
+        }
+        return landed;
+      } finally {
+        if (focus && (this._eocNavigationFocus === focusIntent || !this._eocNavigationFocus)
+            && this._pendingSettingFocus === focus) this._pendingSettingFocus = null;
+      }
     }, true);
   }
 
@@ -2214,9 +2272,10 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       <div id="eoc-dialog-host">${this._eocDialogMarkup}</div>
       <div id="toast" class="toast" role="status" aria-live="polite"></div>`;
     for (const child of [...this.shadowRoot.children]) {
-      if (!child.matches("style[data-eoc-critical-styles],link[data-eoc-persistent-styles]")) child.remove();
+      if (!child.matches('style[data-eoc-critical-styles],link[data-eoc-persistent-styles],[data-frontend-asset-error="styles"]')) child.remove();
     }
     this.shadowRoot.append(shell.content);
+    if (navigationSearchFailed) showFrontendAssetFailure(this, "search", "Settings Search could not load.");
     this._bindActions();
     this._markColdLifecycle("shell-complete");
     if (this.shadowRoot.querySelector(".page-heading .product-title")
@@ -2585,6 +2644,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       q("#list-search")?.addEventListener("input", (event) => { this._query = event.target.value; this._updateVisibleList(); });
     }
     const view = this._viewKey();
+    q("#reload-frontend")?.addEventListener("click", () => window.location.reload());
     q("#retry-route")?.addEventListener("click", () => {
       const retry = this._agentCatalogRetry;
       if (this._data === null) this._loadInitialAgents(true);
@@ -2630,7 +2690,15 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     if (this._pendingSettingFocus && root.querySelector(`#${CSS.escape(this._pendingSettingFocus)}`)) {
       const target = this._pendingSettingFocus;
       this._pendingSettingFocus = null;
-      requestAnimationFrame(() => focusManagementSetting(this.shadowRoot.getElementById(target)));
+      const agent = this._agentId;
+      const focusIntent = this._eocNavigationFocus;
+      const authenticated = captureAuthentication(this);
+      requestAnimationFrame(() => {
+        if (authenticated() && this._eocNavigationFocus === focusIntent && this.isConnected !== false
+            && this._viewKey() === view && this._agentId === agent && !this._error) {
+          focusManagementSetting(this.shadowRoot.getElementById(target));
+        }
+      });
     }
     if (["data-memory/memories", "capabilities/guest-mode"].includes(view)) {
       getRouteFeature("memory-browser")?.bindMemoryBrowser(this);
@@ -3334,7 +3402,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
   _toggle(id, label, checked) { return `<label class="toggle"><span>${this._e(label)}</span><input id="${id}" type="checkbox" role="switch" ${checked ? "checked" : ""}></label>`; }
   _table(headers, rows) { return `<div class="table"><table><thead><tr>${headers.map((header) => `<th>${this._e(header)}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((value) => `<td>${this._e(typeof value === "number" && Number.isFinite(value) ? formatUsageNumber(value) : String(value))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`; }
   _loading() { return `<div class="loading" role="status"><span class="spinner"></span>Loading…</div>`; }
-  _routeError(message) { return `<section class="route-error-state" role="alert"><div><strong>Unable to load this section</strong><p>${this._e(message)}</p></div><button type="button" class="secondary" id="retry-route">Retry</button></section>`; }
+  _routeError(message) { return `<section class="route-error-state" role="alert"><div><strong>Unable to load this section</strong><p>${this._e(message)}</p></div><button type="button" class="secondary" id="retry-route">Retry</button>${this._eocFrontendFailureView === this._viewKey() ? '<button type="button" class="secondary" id="reload-frontend">Reload panel</button>' : ""}</section>`; }
   _empty(message) { return `<div class="empty">${this._e(message)}</div>`; }
   _label(value) { return value[0].toUpperCase() + value.slice(1); }
   _titleCase(value) { return String(value || "").replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase()); }

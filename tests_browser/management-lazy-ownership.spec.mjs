@@ -721,3 +721,45 @@ test("Local Handling retries missing metadata and reads it again on the next vis
   await expect(panel.getByText("Local handling is not available", {exact:true})).toBeVisible();
   expect(await page.evaluate(() => localMetadataReads)).toBe(3);
 });
+
+test("cancelled Settings Search navigation keeps its query and clears no future focus target", async ({page}) => {
+  await page.goto(fixtureUrl("overview", "&bundle=1"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.locator(".dashboard-grid")).toBeVisible();
+  await panel.evaluate(host => {
+    host._unsavedState.register("search-navigation-test", {
+      dirty: () => true,
+      owns: () => false,
+      discard: () => {},
+    });
+  });
+  const search = panel.locator("#settings-search");
+  await search.fill("temperature");
+  const result = panel.locator('.settings-result[data-target="config-temperature"]').first();
+  await result.click();
+  await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", true);
+  await panel.locator("#confirm-cancel").click();
+  await expect(search).toHaveValue("temperature");
+  await expect(result).toBeVisible();
+  expect(await panel.evaluate(host => host._pendingSettingFocus ?? null)).toBeNull();
+  await expect(panel.locator(".dashboard-grid")).toBeVisible();
+});
+
+test("a native editor context failure leaves assistant settings and drafts usable", async ({page}) => {
+  await page.goto(fixtureUrl("assistant/basics", "&bundle=1"));
+  const panel = page.locator("extended-openai-management-panel");
+  const title = panel.locator('[data-config="__title"]');
+  await title.fill("Keep editing");
+  await panel.evaluate(host => {
+    const picker = document.createElement("ha-entity-picker");
+    Object.defineProperty(picker, "hass", {set() { throw new Error("Injected native setter failure"); }});
+    picker.hidden = true;
+    host.shadowRoot.querySelector("main").append(picker);
+    host.hass = {...host.hass};
+  });
+  await expect(panel.locator("#toast")).toContainText("A Home Assistant editor could not update");
+  await expect(title).toHaveValue("Keep editing");
+  await expect(panel.locator("#save-config")).toBeEnabled();
+  await title.fill("Still editing");
+  await expect(title).toHaveValue("Still editing");
+});

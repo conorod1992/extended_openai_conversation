@@ -173,11 +173,18 @@ const brokenStorage = {
   getItem: () => { throw new Error("storage blocked"); },
   setItem: () => { throw new Error("storage blocked"); },
 };
-assert.deepEqual(readOnboardingReviewState(agent, brokenStorage), {seen:false, completed:false, dismissed:false, reviewed:[]});
-assert.equal(markOnboardingSeen(agent, brokenStorage), false);
-assert.equal(markOnboardingStepReviewed(agent, "instructions", brokenStorage), false);
-assert.equal(completeOnboarding(agent, brokenStorage), false);
-assert.equal(dismissOnboarding(agent, brokenStorage), false);
+const unavailableAgent = {...agent, subentry_id:"unavailable"};
+assert.deepEqual(readOnboardingReviewState(unavailableAgent, brokenStorage), {seen:false, completed:false, dismissed:false, reviewed:[]});
+assert.equal(markOnboardingSeen(unavailableAgent, brokenStorage), true);
+assert.equal(markOnboardingStepReviewed(unavailableAgent, "instructions", brokenStorage), true);
+assert.equal(completeOnboarding(unavailableAgent, brokenStorage), true);
+assert.equal(dismissOnboarding(unavailableAgent, brokenStorage), true);
+assert.deepEqual(readOnboardingReviewState(unavailableAgent, brokenStorage), {seen:true, completed:true, dismissed:true, reviewed:["instructions"]});
+assert.equal(readOnboardingReviewState({...agent, subentry_id:"other"}, brokenStorage).seen, false);
+const writeOnlyStorage = {...brokenStorage, setItem() {}};
+const writeOnlyAgent = {...agent, subentry_id:"write-only"};
+assert.equal(dismissOnboarding(writeOnlyAgent, writeOnlyStorage), true);
+assert.equal(readOnboardingReviewState(writeOnlyAgent, writeOnlyStorage).dismissed, true);
 
 const source = await readFile(
   new URL("../custom_components/extended_openai_conversation_responses/frontend/overview-onboarding.js", import.meta.url),
@@ -188,7 +195,7 @@ assert.match(source, /First-time setup/);
 assert.match(source, /Optional capabilities such as Memory, Knowledge, Web Search and Function Tools are not required here/);
 assert.match(source, /Configuration & health below remains the ongoing source of truth/);
 assert.match(source, /panel\._data\?\.is_admin === true && result\.setup_health\?\.can_manage === true/);
-assert.match(source, /panel\._pendingSettingFocus/);
+assert.match(source, /focus:button\.dataset\.target/);
 assert.match(source, /await panel\._navigate/);
 assert.match(source, /markOnboardingSeen\(agent\)/);
 assert.match(source, /completeOnboarding\(agent\)/);

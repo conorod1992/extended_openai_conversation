@@ -400,6 +400,7 @@ export function loadSectionAlongsideAsset(
       return sectionResult.value;
     }
     panel._busy = false;
+    if (assetResult.status === "rejected") panel._eocFrontendFailureView = view;
     panel._error = `Unable to load this frontend section: ${failure?.message || String(failure)}`;
     panel._render();
     return undefined;
@@ -468,7 +469,8 @@ export const ENTRY_KEY = "extended-openai-agent-entry";
 
 function applyOverviewResult(panel, result) {
   panel._contentData = null;
-  panel._result = startOverviewSnapshot(panel._selectedAgent(), null, result, null, panel._data?.is_admin);
+  panel._result = {...startOverviewSnapshot(panel._selectedAgent(), null, result, null, panel._data?.is_admin),
+    catalogueEpoch: panel._eocModelCatalogueEpoch || 0};
   panel._error = null;
   panel._busy = false;
   panel._render();
@@ -503,6 +505,8 @@ export function startStoredOverviewPrefetch(
   return {
     entryId,
     subentryId,
+    catalogueEpoch: panel._eocModelCatalogueEpoch || 0,
+    cacheGeneration: panel._cacheGeneration,
     overviewAsset,
     overviewPrimary,
     promise: Promise.allSettled([
@@ -560,6 +564,7 @@ export function startStoredConfigurationPrefetch(panel, preferredSubentryId) {
     subentryId,
     action,
     cacheGeneration: panel._cacheGeneration,
+    catalogueEpoch: panel._eocModelCatalogueEpoch || 0,
     detail,
     promise: request.then(
       (value) => { detail.requestStatus = "fulfilled"; finishRead("fulfilled"); return {status: "fulfilled", value}; },
@@ -585,6 +590,7 @@ function storedConfigurationDiscardReason(panel, prefetch, selected) {
   if (!selected || selected.subentry_id !== prefetch.subentryId || selected.entry_id !== prefetch.entryId) return "stored-agent-mismatch";
   if (panel._viewKey?.() !== prefetch.view) return "route-changed";
   if (panel._cacheGeneration !== prefetch.cacheGeneration) return "cache-generation-changed";
+  if ((panel._eocModelCatalogueEpoch || 0) !== prefetch.catalogueEpoch) return "catalogue-changed";
   if (panel._eocRestoredConfiguration) return "restore-draft-retirement";
   if (panel._configDirty) return "dirty-configuration";
   return null;
@@ -756,7 +762,8 @@ export async function loadAgentsWithOverviewPrefetch(panel, selectedId = null, o
     );
     if (!catalogContinuationIsCurrent(panel,load) || panel._viewKey?.() !== "overview" || panel._loadToken !== initialToken
         || panel._agentId !== prefetch.subentryId) return;
-    if (overviewResult.status === "fulfilled") {
+    if (overviewResult.status === "fulfilled" && prefetch.cacheGeneration === panel._cacheGeneration
+        && prefetch.catalogueEpoch === (panel._eocModelCatalogueEpoch || 0)) {
       applyOverviewResult(panel, overviewResult.value);
       void startOverviewDetailReads(panel, {
         loadToken: initialToken,

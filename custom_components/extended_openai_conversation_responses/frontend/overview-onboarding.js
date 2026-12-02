@@ -1,5 +1,9 @@
+import {captureOverviewFocus, restoreOverviewFocus} from "./overview-focus.js";
+import {captureAuthentication} from "./authentication-presentation.js";
+
 const STORAGE_VERSION = 1;
 const STORAGE_PREFIX = `extended-openai-getting-started-v${STORAGE_VERSION}`;
+const fallbackReviews = new Map();
 
 const STEP_ACTIONS = {
   assistant_model: {page: "assistant", subsection: "basics", target: "config-chat_model"},
@@ -49,24 +53,30 @@ export function onboardingStorageKey(agent = {}) {
 
 export function readOnboardingReviewState(agent = {}, storage = defaultStorage()) {
   const key = onboardingStorageKey(agent);
-  if (!key || !storage?.getItem) return normalizedReviewState();
+  if (!key) return normalizedReviewState();
+  const remembered = fallbackReviews.get(key);
+  if (!storage?.getItem || remembered?.unwritten) return normalizedReviewState(remembered?.value);
   try {
     const raw = storage.getItem(key);
     return raw ? normalizedReviewState(JSON.parse(raw)) : normalizedReviewState();
   } catch (_) {
-    return normalizedReviewState();
+    return normalizedReviewState(remembered?.value);
   }
 }
 
 function writeOnboardingReviewState(agent, state, storage = defaultStorage()) {
   const key = onboardingStorageKey(agent);
-  if (!key || !storage?.setItem) return false;
+  if (!key) return false;
+  const value = normalizedReviewState(state);
   try {
-    storage.setItem(key, JSON.stringify(normalizedReviewState(state)));
-    return true;
-  } catch (_) {
-    return false;
-  }
+    if (storage?.setItem) {
+      storage.setItem(key, JSON.stringify(value));
+      fallbackReviews.set(key, {value, unwritten:false});
+      return true;
+    }
+  } catch (_) { /* Keep this document's progress if storage is unavailable. */ }
+  fallbackReviews.set(key, {value, unwritten:true});
+  return true;
 }
 
 export function markOnboardingSeen(agent, storage = defaultStorage()) {
@@ -231,7 +241,7 @@ function renderGettingStarted(panel, model) {
   const steps = model.steps.map((step) => {
     const state = STEP_ICONS[step.state] ? step.state : "pending";
     const action = !step.reviewed
-      ? `<button type="button" class="secondary getting-started-action" data-onboarding-step="${panel._e(step.id)}" data-page="${panel._e(step.action.page)}" data-subsection="${panel._e(step.action.subsection)}" data-target="${panel._e(step.action.target || "")}">${panel._e(step.actionLabel)}</button>`
+      ? `<button type="button" class="secondary getting-started-action" data-overview-focus="onboarding:${panel._e(step.id)}" data-onboarding-step="${panel._e(step.id)}" data-page="${panel._e(step.action.page)}" data-subsection="${panel._e(step.action.subsection)}" data-target="${panel._e(step.action.target || "")}">${panel._e(step.actionLabel)}</button>`
       : "";
     return `<article class="getting-started-step getting-started-step-${state}"><ha-icon class="getting-started-icon" icon="${STEP_ICONS[state]}" aria-hidden="true"></ha-icon><div class="getting-started-copy"><span>${panel._e(step.title)}</span><strong>${panel._e(step.value)}</strong><p>${panel._e(step.detail)}</p></div>${action}</article>`;
   }).join("");
@@ -242,14 +252,14 @@ function renderGettingStarted(panel, model) {
         <div class="getting-started-progress" role="status"><strong>${model.reviewed_count} of ${model.total_count} setup steps reviewed</strong><span>${model.remaining_count} ${model.remaining_count === 1 ? "step" : "steps"} remaining</span></div>
       </div>
       <div class="getting-started-grid">${steps}</div>
-      <div class="getting-started-footer"><p>Configuration & health below remains the ongoing source of truth even after this one-time checklist is dismissed or completed.</p><button type="button" class="secondary getting-started-dismiss" id="eoc-dismiss-getting-started">Dismiss</button></div>
+      <div class="getting-started-footer"><p>Configuration & health below remains the ongoing source of truth even after this one-time checklist is dismissed or completed.</p><button type="button" class="secondary getting-started-dismiss" id="eoc-dismiss-getting-started" data-overview-focus="onboarding:dismiss">Dismiss</button></div>
     </section>`;
 }
 
 export function bindGettingStarted(panel) {
   const root = panel.shadowRoot;
   if (!root) return;
-  root.querySelector("#eoc-getting-started")?.remove();
+  const previous = root.querySelector("#eoc-getting-started");
   const agent = panel._selectedAgent?.();
   const result = panel._result || {};
   const reviewState = readOnboardingReviewState(agent);
@@ -260,29 +270,41 @@ export function bindGettingStarted(panel) {
     reviewState,
     isAdmin: panel._data?.is_admin === true && result.setup_health?.can_manage === true,
   });
-  if (!model) return;
-  if (model.complete) {
-    completeOnboarding(agent);
+  if (!model || model.complete) {
+    if (model?.complete) completeOnboarding(agent);
+    captureOverviewFocus(panel, previous);
+    previous?.remove();
+    if (panel._eocOverviewFocus?.key.startsWith("onboarding:")) restoreOverviewFocus(panel, root, true);
     return;
   }
   const intro = root.querySelector(".page-intro");
   if (!intro) return;
   ensureStyles(panel);
   const host = document.createElement("div");
-  host.innerHTML = renderGettingStarted(panel, model).trim();
+  const markup = renderGettingStarted(panel, model).trim();
+  if (previous?.__eocMarkup === markup) return;
+  host.innerHTML = markup;
   const card = host.firstElementChild;
   if (!card) return;
+  card.__eocMarkup = markup;
+  captureOverviewFocus(panel, previous);
+  previous?.remove();
   intro.insertAdjacentElement("afterend", card);
+  if (panel._eocOverviewFocus?.key.startsWith("onboarding:")) restoreOverviewFocus(panel, root, true);
   markOnboardingSeen(agent);
 
   card.querySelectorAll("[data-onboarding-step]").forEach((button) => button.addEventListener("click", async () => {
-    panel._pendingSettingFocus = button.dataset.target || "";
-    await panel._navigate(button.dataset.page, button.dataset.subsection || null);
-    const stepId = button.dataset.onboardingStep || "";
-    if (stepId) markOnboardingStepReviewed(agent, stepId);
+    const authenticated = captureAuthentication(panel);
+    const visited = await panel._navigate(button.dataset.page, button.dataset.subsection || null, {focus:button.dataset.target});
+    if (visited && authenticated() && panel._agentId === agent?.subentry_id
+        && panel._selectedAgent?.()?.entry_id === agent.entry_id) {
+      markOnboardingStepReviewed(agent, button.dataset.onboardingStep);
+    }
   }));
   card.querySelector("#eoc-dismiss-getting-started")?.addEventListener("click", () => {
     dismissOnboarding(agent);
+    captureOverviewFocus(panel, card);
     card.remove();
+    restoreOverviewFocus(panel, root, true);
   });
 }
