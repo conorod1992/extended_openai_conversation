@@ -638,9 +638,9 @@
     },
     "tests_real_ha/test_exact_action_timing_esphome.py": {
       "workflow": "real-ha.yml",
-      "job": "stable",
-      "selector": "tests_real_ha/",
-      "reason": "The documented satellite example needs Home Assistant 2026.12 timer lists and ESPHome test dependencies. Core exact-time scheduling and correction cases run in the Enhanced functions campaign."
+      "job": "upcoming",
+      "selector": "tests_real_ha/test_exact_action_timing_esphome.py",
+      "reason": "The upcoming Core lane installs ESPHome dependencies and requires the native timer-list example to pass. Core timing and correction cases run in the Enhanced functions campaign."
     },
     "tests_real_ha/test_ai_task_composition_remediation.py": {
       "workflow": "real-ha.yml",

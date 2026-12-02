@@ -290,6 +290,8 @@ jobs:
               "test_release_upgrade_custom_function_tool.py",
               "test_packaged_release.py",
               "test_packaged_process_restart.py",
+              # The upcoming Core lane installs ESPHome and requires timer lists.
+              "test_exact_action_timing_esphome.py",
           }
           process_restart_a = {
               "test_delayed_tool_process_restart.py",
@@ -485,6 +487,7 @@ jobs:
                 --ignore=tests_real_ha/test_release_upgrade_custom_function_tool.py
                 --ignore=tests_real_ha/test_packaged_release.py
                 --ignore=tests_real_ha/test_packaged_process_restart.py
+                --ignore=tests_real_ha/test_exact_action_timing_esphome.py
               )
               for path in "${PROCESS_RESTART_A[@]}" "${PROCESS_RESTART_B[@]}" "${PROCESS_RESTART_C[@]}" "${STATEFUL_SERIAL[@]}"; do
                 TEST_PATHS+=(--ignore="$path")

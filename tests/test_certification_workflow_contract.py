@@ -54,10 +54,24 @@ def test_all_genuine_dev_lanes_use_exact_native_fixtures():
         fallback["env"]["EXPECTED_HA_CORE_SHA"]
         == "${{ needs.prepare.outputs.ha-core-sha }}"
     )
+    upcoming = (ROOT / "ci/run_real_ha_upcoming_tests.sh").read_text()
     assert (
         'python ci/run_ha_dev_pytest.py --core-sha "${EXPECTED_HA_CORE_SHA:?}"'
-        in (ROOT / "ci/run_real_ha_upcoming_tests.sh").read_text()
+        in upcoming
     )
+    assert "bash ci/run_prebuilt_ha_dev.sh upcoming" in "\n".join(
+        step.get("run", "") for step in steps
+    )
+    assert (
+        "exec bash ci/run_real_ha_upcoming_tests.sh"
+        in (ROOT / "ci/run_prebuilt_ha_dev.sh").read_text()
+    )
+    assert "components/esphome/manifest.json" in upcoming
+    assert (
+        'python ci/install_ha_dependencies.py --manifest "$ESPHOME_MANIFEST"'
+        in upcoming
+    )
+    assert "tests_real_ha/test_exact_action_timing_esphome.py" in upcoming
 
 
 def workflow(filename):

@@ -46,6 +46,7 @@ from tests_real_ha.test_delayed_tool_due_reauthorization import (
     _restricted_user,
     _set_control_permission,
 )
+from tests_real_ha.test_function_execution_composition import _responses_sse_tool_calls
 from tests_real_ha.test_provider_wire_e2e import (
     _TOOL_ARGUMENTS,
     _TOOL_CALL_ID,
@@ -130,6 +131,31 @@ def _wire_formats(api_mode):
             _tool_result_from_responses_request,
         )
     return _chat_sse_tool_call, _chat_sse_text, _tool_result_from_chat_request
+
+
+def _wire_batch(api_mode, *calls):
+    if api_mode == API_MODE_RESPONSES:
+        return _responses_sse_tool_calls(list(calls))
+    sample = _chat_sse_tool_call(*calls[0])
+    chunk = json.loads(sample.splitlines()[0].removeprefix(b"data: "))
+    chunk["choices"][0]["delta"]["tool_calls"] = [
+        {
+            "index": index,
+            "id": call_id,
+            "type": "function",
+            "function": {"name": name, "arguments": json.dumps(arguments)},
+        }
+        for index, (call_id, name, arguments) in enumerate(calls)
+    ]
+    return f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
+
+
+def _another_action(hass, entity_id):
+    hass.states.async_set(entity_id, "on")
+    async_expose_entity(hass, conversation.DOMAIN, entity_id, True)
+    action = deepcopy(_TOOL_ARGUMENTS["list"][0])
+    action["service_data"]["entity_id"] = [entity_id]
+    return action
 
 
 def _advertised(request):
@@ -354,6 +380,125 @@ async def test_failed_future_cannot_be_substituted_through_service_alias(
     )
     assert not calls
     assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("mode", ["at", "now"])
+async def test_unmatched_native_list_closes_recovery_without_stopping_sibling(
+    hass,
+    freezer,
+    monkeypatch,
+    api_mode,
+    mode,
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "Europe/Dublin"
+    agent = await _timed_agent(hass, api_mode, recovery=True)
+    calls = await _prepare_service(hass)
+    other = "light.provider_wire_other"
+    independent = _another_action(hass, other)
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    now = {"mode": "now"}
+    at = {"mode": "at", "local_time": "2026-12-02T23:00:00"}
+    timing, switched = (at, now) if mode == "at" else (now, at)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _wire_batch(
+                api_mode,
+                (_TOOL_CALL_ID, _NAME, {"list": "malformed", "timing": timing}),
+                ("independent-now", _NAME, {"list": [independent], "timing": now}),
+            ),
+            emit_call(
+                "unmatched-retry", _NAME, {**_TOOL_ARGUMENTS, "timing": switched}
+            ),
+            emit_text("Done."),
+        ],
+    )
+    result = await _converse(
+        hass, agent, "Turn the first light off and the other light off now"
+    )
+    assert result.response.error_code
+    assert len(wire.requests) == 1
+    assert [call.data["entity_id"] for call in calls] == [[other]]
+    assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("retry_wrapper", ["single", "partial-batch"])
+async def test_future_batch_member_cannot_be_extracted_for_immediate_service(
+    hass,
+    freezer,
+    monkeypatch,
+    api_mode,
+    retry_wrapper,
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "Europe/Dublin"
+    alias = {
+        "spec": {"name": "run_service_alias", "parameters": {"type": "object"}},
+        "function": {
+            "type": "native",
+            "name": (
+                "execute_service_single"
+                if retry_wrapper == "single"
+                else "execute_service"
+            ),
+        },
+    }
+    agent = await _timed_agent(hass, api_mode, recovery=True, additional_tools=[alias])
+    calls = await _prepare_service(hass)
+    extracted = _another_action(hass, "light.provider_wire_batch")
+    other = "light.provider_wire_other"
+    independent = _another_action(hass, other)
+    batch = {"list": [*_TOOL_ARGUMENTS["list"], extracted]}
+    alias_payload = deepcopy(extracted)
+    alias_payload["service"] = alias_payload["service"].upper()
+    (alias_payload["service_data"]["entity_id"],) = alias_payload["service_data"][
+        "entity_id"
+    ]
+    retry_arguments = (
+        alias_payload if retry_wrapper == "single" else {"list": [alias_payload, {}]}
+    )
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    _install_wire(
+        monkeypatch,
+        agent,
+        [
+            emit_call(
+                _TOOL_CALL_ID,
+                _NAME,
+                {**batch, "timing": {"mode": "at", "local_time": "invalid"}},
+            ),
+            _wire_batch(
+                api_mode,
+                ("extracted-now", "run_service_alias", retry_arguments),
+                (
+                    "independent-now",
+                    _NAME,
+                    {"list": [independent], "timing": {"mode": "now"}},
+                ),
+            ),
+            emit_call(
+                "correct-at",
+                _NAME,
+                {
+                    **batch,
+                    "timing": {"mode": "at", "local_time": "2026-12-02T23:00:00"},
+                },
+            ),
+            emit_text("Scheduled the first two lights."),
+        ],
+    )
+    result = await _converse(
+        hass, agent, "Turn off two lights at 11 pm and the other light now"
+    )
+    assert _speech(result) == "Scheduled the first two lights."
+    assert [call.data["entity_id"] for call in calls] == [[other]]
+    (record,) = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records.values()
+    assert record.due_at == "2026-12-02T23:00:00+00:00"
+    assert record.arguments == batch
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])

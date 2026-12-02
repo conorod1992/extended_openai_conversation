@@ -6,7 +6,7 @@ import re
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import pytest
+from aioesphomeapi import VoiceAssistantTimerEventType
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 import yaml
 
@@ -17,7 +17,8 @@ from custom_components.extended_openai_conversation_responses.const import (
 from custom_components.extended_openai_conversation_responses.delayed_tools import (
     DATA_DELAYED_TOOL_MANAGER,
 )
-from homeassistant.components import conversation
+from homeassistant.components import conversation, timer_list
+from homeassistant.components.esphome.timer_list import EsphomeTimerList
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
 from homeassistant.util import dt as dt_util
 from tests_real_ha.test_delayed_tool_due_reauthorization import _execute_now
@@ -32,10 +33,6 @@ from tests_real_ha.test_provider_wire_e2e import (
 
 async def test_documented_alarm_starts_native_esphome_timer(hass, freezer, monkeypatch):
     """Run the published YAML through EOAI and the real 2026.12 timer services."""
-    timer_list = pytest.importorskip("homeassistant.components.timer_list")
-    esphome = pytest.importorskip("homeassistant.components.esphome.timer_list")
-    from aioesphomeapi import VoiceAssistantTimerEventType
-
     guide = (
         Path(__file__).resolve().parents[1] / "docs/features/delayed-function-tools.md"
     ).read_text(encoding="utf-8")
@@ -47,7 +44,7 @@ async def test_documented_alarm_starts_native_esphome_timer(hass, freezer, monke
     hass.config.time_zone = "Europe/Dublin"
     agent = await _timed_agent(hass, API_MODE_RESPONSES, tool=tool)
     client = Mock()
-    timer = esphome.EsphomeTimerList(
+    timer = EsphomeTimerList(
         SimpleNamespace(available=True, client=client), "00:00:00:00:00:01"
     )
     timer.entity_id = target

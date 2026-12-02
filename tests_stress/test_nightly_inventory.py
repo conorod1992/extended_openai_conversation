@@ -60,6 +60,10 @@ def test_every_real_ha_test_is_selected_or_explicitly_excluded() -> None:
         )["jobs"]
         job = jobs[evidence["job"]]
         commands = "\n".join(step.get("run", "") for step in job["steps"])
+        if "ci/run_real_ha_upcoming_tests.sh" in commands:
+            commands += (ROOT / "ci/run_real_ha_upcoming_tests.sh").read_text(
+                encoding="utf-8"
+            )
         if "matrix.test-paths" in commands:
             commands += json.dumps(job["strategy"]["matrix"])
         assert evidence["selector"] in commands, path
