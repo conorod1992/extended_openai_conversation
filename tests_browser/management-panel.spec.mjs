@@ -45,6 +45,12 @@ test("renders the shipped Guide and responds to real browser interactions", asyn
   await expect(recoveryLink).toHaveAttribute("target", "_blank");
   await expect(recoveryLink).toHaveAttribute("rel", "noopener noreferrer");
 
+  await panel.locator('.guide-quick-card[data-guide-topic="scheduled-actions"]').click();
+  const scheduledTopic = panel.locator('[data-guide-group="capabilities"] #guide-scheduled-actions');
+  await expect(scheduledTopic).toHaveJSProperty("open", true);
+  await scheduledTopic.getByRole("button", {name: "Open Scheduled Actions"}).click();
+  await expect(panel.getByRole("heading", {name: "Scheduled Actions", exact: true})).toBeVisible();
+
   await expectHarnessClean(page, pageErrors);
 });
 

@@ -24,9 +24,9 @@ This project began as a fork of [jekalmin/extended_openai_conversation](https://
 - **Conversation continuity & context management** — preserve useful conversational context while keeping long conversations bounded.
 - **Temporary & Persistent Memory** — retain short-lived context with expiry or longer-term useful facts and preferences.
 - **Knowledge Library** — give agents larger local reference material that can be searched on demand.
-- **Request Rules & local handling** — handle familiar phrases locally, run Home Assistant actions and Function Tools, or send selected requests to a chosen AI model. See [Request Rules](https://conorod1992.github.io/extended_openai_conversation/features/request-rules/).
-- **Function Tools & Function Groups** — add custom capabilities and load large tool collections only when needed. When the model requests a batch of Function Tools, Extended OpenAI runs the calls one at a time and returns their results together.
-- **Delayed Function Tools** — persist eligible delayed work, review and cancel pending actions, and re-check current authorization before execution.
+- **Request Rules & local handling** — handle familiar phrases locally, run Home Assistant actions and Function Tools, send original, captured or custom text to AI, or change model and reasoning settings for a turn or conversation. See [Request Rules](https://conorod1992.github.io/extended_openai_conversation/features/request-rules/).
+- **Function Tools & Function Groups** — add custom capabilities and load large tool collections only when needed.
+- **Scheduled Actions & delayed Function Tools** — schedule supported device actions, then review or cancel the pending queue in **Capabilities → Scheduled Actions**.
 - **Voice Identity** — assign retained-data ownership to Assist devices/satellites; device assignments do not identify the person speaking.
 - **Voice follow-ups, speech cleanup & Quiet Hours** — improve spoken conversations and manage satellite behaviour overnight.
 - **Broadcast** — send one-way spoken announcements to selected Assist satellites or the whole home.
@@ -37,6 +37,17 @@ This project began as a fork of [jekalmin/extended_openai_conversation](https://
 - **Usage, request debugging, diagnostics & backups** — inspect operation and maintain or migrate individual agents.
 
 You do **not** need to configure all of these features. A basic conversation agent can be set up with mostly default settings.
+
+## Requests to try after setup
+
+These examples need the linked features to be configured and the relevant
+devices or data to be available to the assistant.
+
+| Say… | Configure… |
+| --- | --- |
+| “Turn off the kitchen light in twenty minutes.” | [A delay-capable Function Tool and EOAI delayed routing](https://conorod1992.github.io/extended_openai_conversation/features/delayed-function-tools/#choose-how-delayed-commands-are-routed) |
+| “Broadcast dinner is ready.” | [Broadcast and its built-in voice command](https://conorod1992.github.io/extended_openai_conversation/features/broadcast/) |
+| “Where are the spare batteries kept?” | [A Knowledge source for household supplies](https://conorod1992.github.io/extended_openai_conversation/features/knowledge-library/) |
 
 ## Before you install
 
@@ -136,7 +147,8 @@ Back up Home Assistant before updating, and check the [release notes](https://co
 | Handle predictable requests specially | [Request Rules](https://conorod1992.github.io/extended_openai_conversation/features/request-rules/) |
 | Add or organise model-callable tools | [Functions](https://conorod1992.github.io/extended_openai_conversation/functions/) and [Function Groups](https://conorod1992.github.io/extended_openai_conversation/features/function-groups/) |
 | Add reusable instructions for a task | [Skills](https://conorod1992.github.io/extended_openai_conversation/features/skills/) and [Manual installation](https://conorod1992.github.io/extended_openai_conversation/skills/discover-skills/) |
-| Schedule, review or cancel a delayed Function Tool | [Delayed Function Tools](https://conorod1992.github.io/extended_openai_conversation/features/delayed-function-tools/) |
+| Schedule, review or cancel a delayed Function Tool | [Scheduled Actions & delayed Function Tools](https://conorod1992.github.io/extended_openai_conversation/features/delayed-function-tools/) |
+| Send a spoken announcement around the home | [Broadcast](https://conorod1992.github.io/extended_openai_conversation/features/broadcast/) |
 | Understand entity exposure and permissions | [Home Assistant access](https://conorod1992.github.io/extended_openai_conversation/features/home-assistant-access/) |
 | Choose whose saved data Assist devices can use | [Voice Identity](https://conorod1992.github.io/extended_openai_conversation/features/voice-identity/) |
 | Keep Assist listening for follow-up speech | [Voice follow-ups](https://conorod1992.github.io/extended_openai_conversation/features/voice-followups/) |
@@ -163,9 +175,9 @@ Optional **Keyword + meaning** memory retrieval also sends eligible memory text 
 
 Memories, Knowledge Library content, Request Rules, optional archived conversations, usage data, and related integration state are stored locally in Home Assistant. Features that complete a request locally can avoid a provider request for that request.
 
-Full backups can contain private prompts, memories, Knowledge content, archived conversations and usage metadata. Treat exported backup files accordingly.
+Memory accepts sensitive content and does not filter out secrets. Keep secrets in a dedicated vault. Saved memories can appear in model requests, private backups and opt-in request debugging.
 
-Private backups preserve provider credentials and are not encrypted. Use **Custom (private)** to move selected sections between installations. Existing Shareable Setup and configuration export files can still be imported. See [Backup & Restore](docs/features/backup-restore.md).
+Private backups can include retained data and credentials. They are unencrypted. **Custom (private)** transfers selected sections. Agent backups exclude Scheduled Actions, global Broadcast and Quiet Hours settings, installed Skill files and external dependencies. See [Backup & Restore](https://conorod1992.github.io/extended_openai_conversation/features/backup-restore/).
 
 ## Provider compatibility
 
@@ -176,6 +188,12 @@ Hosted Web Search requires a recognised direct OpenAI Responses endpoint and a s
 Model capability metadata can be refreshed independently of an integration release, with bundled metadata retained as the fallback. See [Model data](https://conorod1992.github.io/extended_openai_conversation/features/model-data/).
 
 ## Reliability and testing
+
+When changing user-visible behaviour, review the affected README, in-app Guide
+and GitHub Pages articles in the same PR. Check whether setup, troubleshooting
+or migration guidance also needs to change. Run `python scripts/check_docs.py`
+and `mkdocs build --strict`. If you change the Guide, run the frontend checks
+and rebuild the shipped assets with `node scripts/finish-frontend.mjs`.
 
 Contributors and coding agents should run `python scripts/fix.py` before final tests or hand-off. CI checks the committed source with `ruff check custom_components/` and `ruff format --check custom_components/`; it does not apply fixes.
 

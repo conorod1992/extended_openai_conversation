@@ -87,10 +87,14 @@
   "docs": {
     "workflow": "docs.yml",
     "paths": [
+      "README.md",
       "docs/**",
       "mkdocs.yml",
       "requirements-docs.txt",
       "scripts/check_docs.py",
+      "custom_components/extended_openai_conversation_responses/frontend/guide-content.js",
+      "custom_components/extended_openai_conversation_responses/const.py",
+      "custom_components/extended_openai_conversation_responses/helpers.py",
       ".github/workflows/docs.yml",
       "ci/pr_validation.py",
       "ci/pr_workflows.json",

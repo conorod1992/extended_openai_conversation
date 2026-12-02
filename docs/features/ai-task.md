@@ -6,7 +6,13 @@ AI Task is intended for model-backed tasks that do not need the full interactive
 
 ## Configuration
 
-AI Task agents use a deliberately smaller options screen focused on:
+Open **Settings → Devices & services → Extended OpenAI Conversation
+(Responses)** and add or reconfigure an **AI Task agent**. In an automation or
+script, use Home Assistant's **Generate data** action and select the task entity.
+The action can return text or named fields to a response variable for later
+steps. See the [Home Assistant action reference](https://www.home-assistant.io/actions/ai_task.generate_data/).
+
+AI Task agents have a smaller options screen focused on:
 
 - completion model
 - API mode
