@@ -57,7 +57,7 @@ const backupSection = configurationGuide.split("## Backup & Restore")[1].split("
 assert.match(backupSection, /preserve inline credentials and include the parent provider connection/);
 assert.match(backupSection, /when configuration is selected/);
 assert.match(backupSection, /not encrypted/);
-assert.match(backupSection, /explicit shared-connection choice/);
+assert.match(backupSection, /Also restore the provider connection/);
 assert.doesNotMatch(backupSection, /Provider API keys, OAuth tokens, parent config-entry credentials.*are excluded/);
 assert.doesNotMatch(backupSection, /Re-enter provider credentials separately|Reconnect or re-enter provider credentials separately/);
 

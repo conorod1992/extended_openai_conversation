@@ -6,7 +6,13 @@ Persistent memory keeps concise durable facts after chat history ends. It is off
 
 - **Off** disables memory tools and automatic context without deleting stored records.
 - **Manual** creates, updates and deletes only when the current user requests persistent Memory changes, interpreted by the conversation LLM in any language. Simply supplying a changed fact does not request persistence.
-- **Automatic** may also save stable, useful facts and maintain them after clear natural corrections, within the configured access permissions. This includes correcting or retiring explicitly saved facts while preserving provenance. Irrelevance, ambiguous statements, guesses and contradictions between stored records do not justify mutation.
+- **Automatic** may also save stable, useful facts, update them after clear natural corrections, and retire clearly obsolete facts, within the configured access permissions. This includes correcting or retiring explicitly saved facts while preserving provenance. Irrelevance, ambiguous statements, guesses and contradictions between stored records do not justify mutation.
+
+The model interprets what the user is asking to save, change or forget. EOAI
+checks the declared operation against mode, ownership and record safeguards. It
+has no independent confirmation of what the speaker meant. Automatic retention
+depends on what the model recognises and proposes, so review important facts
+in **Data & Memory → Memories**.
 
 **Automatically include memories** is a per-conversation limit from `0` to `10` (default `3`). The first eligible turn that reaches model handling ranks memories once, using its effective AI input (which may be a Request Rule capture). Consumed local commands and Request Rules do not select the bundle. The selected IDs are retained with the existing logical conversation and the same bundle is injected on later turns. Updated records appear with their current content; deleted or newly inaccessible records are omitted. The bundle is discarded when the conversation expires or is replaced. `0` makes persistent memory tool-only, and `memory_search` remains available throughout a conversation.
 

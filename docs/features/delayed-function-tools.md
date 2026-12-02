@@ -16,7 +16,7 @@ delay:
   additionalProperties: false
 ```
 
-For example, `"delay": {"minutes": 10}` schedules the configured operation for later. The integration removes this scheduling object before passing the other arguments to the implementation. With the example schema, omit `delay` or use zero for an immediate tool call. If a different schema explicitly allows `null`, a null duration field counts as omitted. Requests recognised as delayed commands and routed to EOAI still require a positive delay. A non-object parameter named `delay` remains an ordinary tool argument. Home Assistant LLM Tool references cannot use this scheduler.
+For example, `"delay": {"minutes": 10}` schedules the configured operation for later. The integration removes this scheduling object before passing the other arguments to the implementation. With the example schema, omit `delay` or use zero for an immediate tool call. If a different schema explicitly allows `null`, a null duration field counts as omitted. Requests recognised as delayed commands and routed to EOAI still require a positive delay. The scheduling schema must declare an object with at least one of `hours`, `minutes`, or `seconds` as a numeric property and no other named properties. Other shapes remain ordinary Function Tool arguments. Home Assistant LLM Tool references cannot use this scheduler.
 
 ## What happens if Home Assistant restarts?
 
@@ -67,7 +67,7 @@ discarded without running. A saved fingerprint identifies the definition used
 when it was scheduled. Until the action expires or reaches this check, it can
 still appear in **Scheduled Actions** and be cancelled there.
 
-The current fingerprint preserves authored value and key types and mapping order. Pending calls saved with the earlier fingerprint, or without a fingerprint, remain in the queue until their normal expiry or due-time validation. They are discarded before execution because their original definitions cannot be verified. Schedule any still-needed actions again after upgrading. A downgrade likewise rejects calls saved with the newer fingerprint.
+The current fingerprint preserves authored value and key types and mapping order. Pending calls saved with the earlier fingerprint, or without a fingerprint, remain in the queue until their normal expiry or due-time validation. They are discarded before execution because their original definitions cannot be verified. Schedule any still-needed actions again after upgrading. Before downgrading to 6.8.3, cancel pending calls you do not want the older scheduler to run. That release does not check the newer fingerprint or expiry fields.
 
 Delayed execution is also coordinated with maintenance operations such as full Backup & Restore, so a due action is not deliberately run while the agent's configuration or policy is only partly restored.
 
@@ -79,7 +79,7 @@ Open **Extended OpenAI → Capabilities → Scheduled Actions**, then select an 
 
 You can also ask the assistant “What actions are scheduled?” or “Cancel the scheduled command for the living room lights.” The assistant can use an exact action ID from the list or an earlier result. If several actions match, it should ask which one you mean. A successful scheduling result includes the saved ID and execution time. EOAI reserves the tool names `list_scheduled_actions` and `cancel_scheduled_action`. If a custom Function Tool used either name, rename it through the Functions repair view.
 
-Signed-in callers can manage their own actions for the current assistant. Unsigned voice requests can manage unsigned jobs from the same identifiable Assist satellite or device. Anyone using that same voice origin shares this access. Voice Identity assignments for memory and archives do not change it. Requests without an identifiable origin and conversations in Guest Mode have no scheduled action access. The model needs tool support, room for the scheduling tools and an available tool call. Administrators can use **Scheduled Actions** to review or cancel pending actions when voice management is unavailable.
+Signed-in callers can manage their own actions for the current assistant. Unsigned voice requests can manage unsigned jobs from the same identifiable Assist satellite or device. Anyone using that same voice origin shares this access. Voice Identity assignments for memory and archives do not change it. Unsigned requests without an identifiable origin and Guest Mode conversations cannot list or cancel actions through Assist. The model needs tool support, room for the scheduling tools and an available tool call. Administrators can use **Scheduled Actions** to review or cancel pending actions when voice management is unavailable.
 
 The page and the assistant use the same summaries. Native service calls can show service and visible entity identifiers, permitted area, device, floor, or label names, and selected values such as brightness or target temperature. Summaries flag omitted targets. Other tools use their names. Assistant duplication starts with an empty queue. Deleting an assistant removes its queued work.
 

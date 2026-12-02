@@ -10,7 +10,7 @@ The command must start with `Broadcast` (case-insensitive), followed by whitespa
 
 Request Rules run first. A rule that handles the request or routes it to AI takes precedence over this shortcut. After the shortcut, other eligible Home Assistant local intents can run, then normal AI handling. EOAI never delegates `HassBroadcast` through its internal generic local-intent path, including when this shortcut is disabled. Once a command attempts queue admission, a failure is returned locally and never retried through AI. “Broadcast queued” confirms admission, not completed playback.
 
-Administrators can turn **Built-in voice command** off to manage Broadcast phrases entirely with Request Rules or their AI model. This preference is saved globally and independently of **Enable Broadcast**. Disabling it does not disable the typed composer, Home Assistant action, Request Rules or Function Tools. Guest Mode skips the shortcut and retains its existing policy path. If Guest Mode activates or the shortcut is disabled while admission is awaiting authorization, EOAI rechecks before queue insertion and reports the rejection locally without an AI retry. Broadcast excludes the originating satellite or device. For authenticated requests, all resolved destinations require both Home Assistant READ and CONTROL permission.
+Administrators can turn **Built-in voice command** off to manage Broadcast phrases entirely with Request Rules or their AI model. This preference is saved globally and independently of **Enable Broadcast**. Disabling it does not disable the typed composer, Home Assistant action, Request Rules or Function Tools. Guest Mode skips the shortcut and retains its existing policy path. If Guest Mode activates or the shortcut is disabled while admission is awaiting authorization, EOAI rechecks before queue insertion and reports the rejection locally without an AI retry. Broadcast excludes the originating satellite or device. See [Destination permissions](#destination-permissions) for the caller checks.
 
 Home Assistant's pipeline-level **Prefer handling commands locally** (also labelled **Prefer local handling** in some versions) is separate. An upstream Home Assistant intent may execute before EOAI receives a request. Neither EOAI's shortcut switch nor its intent exclusions control that upstream behavior.
 
@@ -58,6 +58,16 @@ Overview checks for externally queued work and changes to settings or satellites
 A delayed native Function Tool call first confirms scheduling. When it runs, Broadcast resolves its destinations and checks permissions before admitting it to the delivery queue.
 
 The action and Function Tool require an explicit destination unless whole-home delivery is requested. Home Assistant access checks apply to target resolution. See [Home Assistant actions](../services.md) and [Native Function Tools](../functions/native-details.md).
+
+### Destination permissions
+
+When Home Assistant attaches an authenticated user, the user must be active and
+have both read and control permission for every resolved destination. A denial
+rejects the send as a whole. Unsigned Assist requests and trusted system actions
+do not have a Home Assistant user whose entity permissions can be checked.
+Destination eligibility, origin exclusion and the applicable EOAI policy still
+apply. A [Voice Identity](voice-identity.md) assignment supplies no Broadcast
+permissions.
 
 ### Retrying a send
 

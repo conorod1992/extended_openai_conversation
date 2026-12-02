@@ -54,7 +54,10 @@ already sent to the configured provider and existing conversation history remain
 
 If Home Assistant reports that Knowledge storage needs repair, Management shows
 the readable sources in a read-only library. You can view and copy those sources
-and turn off assistant access during repair.
+and turn off assistant access during repair. Preserve the affected files and
+check Home Assistant Repairs or Diagnostics. If the original library cannot
+provide a rollback snapshot, [restore a validated backup into a clean
+assistant](backup-restore.md#damaged-saved-data).
 
 Use a clear, specific title and a short description. Structure long content with headings, paragraphs, and one fact or procedure per line where practical. This improves lexical matching.
 
@@ -128,8 +131,8 @@ If expected information is not found:
 - add likely search terms or aliases to the title or description;
 - use explicit headings and terminology in the content;
 - split unrelated large material into focused sources;
-- verify that **Knowledge Library** is On for the same agent selected in the panel;
-- refresh the management panel and confirm the source is marked **Available**.
+- verify that **Allow the assistant to use Knowledge** is on for the selected agent;
+- refresh the management panel and confirm the source is marked **Available to assistant**.
 
 The assistant is instructed to start with short keyword searches, broaden an empty search once, and then use `knowledge_list` without a filter to inspect source metadata before concluding that the library lacks an answer. It must use only exact source IDs returned by Knowledge Library tools. A nonempty source filter containing only empty, unknown, disabled, or forbidden IDs returns no matches. Mixed filters search only the valid, permitted IDs. If discovery still finds nothing relevant, the assistant should report that outcome.
 

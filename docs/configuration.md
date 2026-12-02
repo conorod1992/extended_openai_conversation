@@ -40,9 +40,11 @@ Legacy panel routes such as `/configuration`, `/tools`, `/guest`, `/memories`, `
 
 ## Backup & Restore
 
-Under **Usage & Maintenance → Backup & Restore**, **Full Backup (private)** preserves private configuration and all supported saved-data categories. **Custom (private)** lets you select individual sections. This page also imports existing Shareable Setup and configuration export files. A full backup can contain the saved configuration, Request Rules, persistent memories, active temporary memories with their original absolute expiry, canonical Knowledge source text and metadata, retained archive sessions and turns, the Guest Mode schedule, plus lifetime, daily, request, and run usage data. New private backups preserve inline credentials and include the parent provider connection, including saved API keys and OAuth tokens, when configuration is selected. They are not encrypted. In-flight conversations, loaded Function Groups, caches, locks, installed Skill files, workspace files and other temporary runtime state are excluded. Historical backup versions that excluded parent credentials or redacted inline secrets retain their original import semantics.
+Under **Usage & Maintenance → Backup & Restore**, choose **Full Backup (private)** to export supported saved data for the selected agent, or **Custom (private)** to select sections. Private exports preserve inline credentials and include the parent provider connection when configuration is selected. These files are not encrypted. Existing Shareable Setup and configuration export files remain importable.
 
-Restore first validates the format and every category, drops temporary memories that have expired since the backup was created, and shows a summary. Review **Sections to replace**, then choose **Restore selected sections**. Choosing all offered sections replaces them all. If restoring or overwriting Configuration shortens Usage retention, preview and confirmation disclose the details that will be deleted. Restores do not merge records or add usage totals. Cross-installation restores ask you to resolve missing user identities before applying personal data. Knowledge source data is restored and its derived local search index is rebuilt. If an agent storage write fails, the integration attempts to restore the pre-restore snapshot. Full backups can contain prompts, private memories, Knowledge content, archived conversations, and usage metadata, so store them securely. Restoring the provider connection requires an explicit shared-connection choice because other agents may use it; it runs after agent restoration and refuses to overwrite concurrent connection edits. A separate provider-connection failure does not undo already committed agent data. External Home Assistant scripts, files, Skills and services, or expired credentials, may still need attention after migration. See [Backup & Restore](features/backup-restore.md) for details.
+Restore previews the sections that will replace destination data, any necessary user mappings, and changes that could affect privacy or retention. **Also restore the provider connection** is an explicit choice because the connection may be shared by other assistants. EOAI verifies that those assistants can use the replacement connection and applies it in the same recoverable transaction as the selected agent data. After an interruption, recovery rolls back an uncommitted restore or completes a committed one before the affected assistant or connection can be used again.
+
+If the restore outcome is unknown, refresh and check the saved state before retrying. Agent backups exclude Scheduled Actions, global Broadcast and Quiet Hours settings, installed Skill files and external dependencies. See [Backup & Restore](features/backup-restore.md) for the full scope and recovery procedure.
 
 ## Speech cleanup
 
@@ -160,10 +162,10 @@ See [Knowledge Library](features/knowledge-library.md).
 
 The **Guest Mode** page is the single policy editor. Compact managers for Labels,
 Areas, Domains, and Individual entities keep large exclusion sets out of the main
-page; each manager expands to the native Home Assistant selector. Guests begin with entities
-normally exposed to Assist, then entity, domain, area, and label exclusions are
-subtracted. The advanced **Make some visible entities read-only** option reveals
-the same managers for additional control-only exclusions, which can only narrow
+page. In the current policy, guests start with the normal Assist exposure set,
+minus matching entity, domain, area and label exclusions. Existing allow-lists
+remain in force until an administrator saves a replacement. The advanced
+**Make some visible entities read-only** option reveals the same managers for additional control-only exclusions, which can only narrow
 the readable set.
 Knowledge and Functions support Off, On, or Custom selection; shared-household
 memory supports Off, Read only, or Read & write. Personal memory and owner

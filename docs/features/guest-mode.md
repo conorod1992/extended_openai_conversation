@@ -49,6 +49,23 @@ saving and use area, label, or domain exclusions for groups of future entities.
 The saved allow-list stays in effect until an administrator saves a complete
 replacement. A legacy write-only shared-memory grant converts to **Off**.
 
+Choose **Review converted settings** to inspect a derived draft, or **Start
+fresh** to build a replacement. Neither changes the saved policy. Review the
+effect on current and future exposure before choosing **Save changes**.
+
+### Repair a malformed policy
+
+When Guest Mode applies and its saved exclusions are malformed, EOAI blocks
+guest capabilities instead of treating the damaged settings as empty
+exclusions. If **Guest policy needs repair** appears, choose **Review repair**.
+The repair draft retains valid selectors that can be recovered, including valid
+IDs that Home Assistant cannot currently resolve. Review the affected selectors,
+replace damaged values, and choose **Save changes** to apply the complete policy.
+Opening, reviewing or discarding the draft leaves the saved restrictions in
+effect. If schedule storage itself is unavailable, the status is **Unavailable**
+and requests use restricted handling until EOAI can verify the schedule. Follow
+the reported storage recovery guidance instead of assuming Guest Mode is off.
+
 ## Start, schedule, or end Guest Mode
 
 The **Guest Mode** page shows status, scheduling controls, and non-sensitive resolved
@@ -135,7 +152,7 @@ authoritative schedule again. Uncertain persistence makes the sensor unavailable
 Guest Mode enforcement continues to evaluate the schedule live on every request;
 it does not depend on the sensor or its timer.
 
-## Current limitations
+## Trusted configuration and limitations {#current-limitations}
 
 Native `add_automation`, `get_energy`, and `get_user_from_user_id` are unavailable
 because their effects or results cannot be reliably reduced to the guest entity
@@ -145,8 +162,10 @@ a provider; the next user turn receives the fully rebuilt Guest context.
 Script Functions with templated variables or action data are unavailable in Guest Mode because those templates can read data outside their action targets. Static Script Functions remain eligible; owner execution is unchanged.
 
 
-Administrator-configured system, datetime and exposed-entity templates are trusted
-context. They may deliberately read excluded states with Home Assistant template
+Guest Mode enforces access through EOAI's supported paths. Administrators remain
+responsible for the behaviour of prompts, templates, tools, scripts and
+automations they make available. System, datetime and exposed-entity templates
+are trusted context. They may deliberately read excluded states with Home Assistant template
 helpers. The integration-provided exposed-entity variable and
 `extended_openai.exposed_entities()` are filtered for the active Guest policy.
 Review custom templates before allowing Guest conversations.

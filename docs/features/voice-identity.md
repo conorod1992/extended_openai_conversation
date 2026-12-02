@@ -16,7 +16,7 @@ Extended OpenAI uses the Home Assistant device ID when available. If Assist only
 
 The Voice & identity page lets you configure:
 
-- **Unidentified voice requests** selects the retained-data scope for requests without an authenticated Home Assistant user.
+- Under **Unidentified voice requests**, **Use saved data from** selects the retained-data scope when Home Assistant provides no authenticated user. The default is **Don’t use saved personal data**, which uses no retained data. The default device fallback is the same.
 - **Unassigned-device fallback** applies when device assignment is enabled and there is no usable assignment for the request.
 - **Default voice user** selects the Home Assistant user whose saved data is eligible when the policy uses a default user.
 - **Voice device assignments** assigns a source device to a Home Assistant user, shared household data, or no retained data.
@@ -36,6 +36,16 @@ Management asks for confirmation before saving a change that lets affected voice
 After changing voice hardware or Home Assistant device registrations, review **Voice device assignments** and the **Unassigned-device fallback**. A saved assignment can stop matching its source and send requests through the fallback.
 
 When Home Assistant links a legacy Assist satellite assignment to a device, **Convert to device assignment** lets you explicitly save it under the device ID. If both assignments exist, the device assignment takes precedence. Review both assignments together before removing it, since the satellite assignment may otherwise become active.
+
+## Repair saved Voice Identity settings
+
+A damaged policy or assignment can leave unidentified requests without retained
+data. In **Assistant → Voice & identity**, replace an **Invalid saved policy**
+with a valid choice. When shown, **Clear invalid saved default user** and
+**Clear invalid saved assignments** stage removal of malformed saved values.
+Review **Behaviour with these settings** and any remaining assignment rows,
+then save and confirm any new personal-data access. If an assigned account is
+unavailable, select an eligible user, shared data or no retained data.
 
 ## Relationship to archive and continuity
 
