@@ -23,9 +23,9 @@ async def test_prune_survivors_worker_and_transaction(monkeypatch, scenario):
         threads.add(threading.get_ident())
         return convert(requests, runs)
 
-    def checked_scan(manager):
+    def checked_scan(manager, retention=None):
         scan_threads.add(threading.get_ident())
-        return scan(manager)
+        return scan(manager, retention)
 
     monkeypatch.setattr(usage, "_serialize_usage_details", checked)
     monkeypatch.setattr(usage.UsageManager, "_pruned_detail_state", checked_scan)

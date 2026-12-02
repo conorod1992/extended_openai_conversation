@@ -80,6 +80,7 @@ _USAGE_RETENTION_WORKER_THRESHOLD = 1024
 _RUN_ACCOUNTING_DATES = "run_accounting_dates"
 _DAILY_RUN_ATTRIBUTION = "run_attribution"
 _TOTALS_REVISION = "totals_revision"
+_MIRROR_VERIFICATION = "mirror_verification"
 _MIRROR_DETAIL_PREFIX = "__eoai_usage_mirror_revision_v1:"
 _RUN_ATTRIBUTION_COUNTERS = frozenset(
     {"run_total_tokens", "run_request_count", "unattributed_run_count"}
@@ -116,6 +117,13 @@ _LOGGER = logging.getLogger(__name__)
 _EXPLICIT_USAGE_SAVE: ContextVar[bool] = ContextVar(
     "explicit_usage_save", default=False
 )
+_CHECK_RETENTION_AT_SAVE: ContextVar[Callable[[], None] | None] = ContextVar(
+    "check_usage_retention_at_save", default=None
+)
+
+
+class _StaleUsageRetention(Exception):
+    """The committed policy changed before submission to the Store."""
 
 
 def _settle_accounting[**P](
@@ -200,6 +208,11 @@ class _UsageStore(PropagatingWriteStore):
                 await self._async_handle_write_data()
         finally:
             _EXPLICIT_USAGE_SAVE.reset(token)
+
+    async def _async_save_owned(self, data: dict[str, Any]) -> None:
+        if check := _CHECK_RETENTION_AT_SAVE.get():
+            check()
+        await super()._async_save_owned(data)
 
     async def _async_handle_write_data(self) -> None:
         try:
@@ -426,12 +439,7 @@ def _reconcile_legacy_usage_totals(
         return totals
     # Modern writers also persist a top-level revision. The old writer preserves
     # the nested marker while rewriting only the flat UsageTotals fields.
-    markers = {
-        key: value
-        for key, value in mirror["details"].items()
-        if key.startswith(_MIRROR_DETAIL_PREFIX)
-    }
-    if markers != {f"{_MIRROR_DETAIL_PREFIX}{revision}": 1}:
+    if not _has_mirror_revision(mirror, revision):
         return totals
     if mirror["conversation_count"] != totals.conversation_count:
         return totals
@@ -448,6 +456,44 @@ def _reconcile_legacy_usage_totals(
     ):
         return totals
     return _totals_from_storage(mirror)
+
+
+def _has_mirror_revision(mirror: dict[str, Any], revision: str) -> bool:
+    return {
+        key: value
+        for key, value in mirror["details"].items()
+        if key.startswith(_MIRROR_DETAIL_PREFIX)
+    } == {f"{_MIRROR_DETAIL_PREFIX}{revision}": 1}
+
+
+def _valid_mirror_verification(data: Any) -> bool:
+    return (
+        isinstance(data, dict)
+        and data.keys() == {"revision", "totals"}
+        and (data["revision"] is None or isinstance(data["revision"], str))
+        and isinstance(data["totals"], dict)
+        and data["totals"].keys() == {item.name for item in fields(UsageTotals)}
+        and not _stored_totals_need_repair(data["totals"])
+    )
+
+
+def _verified_mirror_totals(
+    baseline: UsageTotals, revision: str | None, mirror: Any
+) -> UsageTotals | None:
+    """Prove that a previously unreadable mirror can safely be replaced."""
+    if mirror is None:
+        return baseline
+    if revision is None or _stored_totals_need_repair(mirror):
+        return None
+    if mirror.keys() - {_TOTALS_REVISION} != asdict(baseline).keys() or (
+        not _has_mirror_revision(mirror, revision)
+        or mirror.get(_TOTALS_REVISION, revision) != revision
+    ):
+        return None
+    if _totals_from_storage(mirror) == baseline:
+        return baseline
+    recovered = _reconcile_legacy_usage_totals(baseline, revision, mirror)
+    return recovered if recovered is not baseline else None
 
 
 def provider_usage_detail_counts(
@@ -574,6 +620,7 @@ class UsageManager:
         self.run_retention_days = run_retention_days
         self._read_retention = read_retention
         self.totals = UsageTotals()
+        self._accounting_generation: str | None = None
         self.daily: dict[str, dict[str, Any]] = {}
         self.requests: list[UsageRequest] = []
         self.runs: list[UsageRun] = []
@@ -609,6 +656,7 @@ class UsageManager:
         self._checkpoint_failures: dict[str, int] = {}
         self._mirror_candidate: dict[str, Any] | None = None
         self._mirror_needs_repair = False
+        self._mirror_verification: dict[str, Any] | None = None
         self._scheduled_daily_snapshot: dict[str, Any] | None = None
         self._changed_daily_dates: set[str] = set()
         self._checkpoint_stores: dict[str, UsageStorage] = {}
@@ -649,12 +697,17 @@ class UsageManager:
                 staged_totals = _totals_from_storage(totals_data)
             totals_need_repair = _stored_totals_need_repair(totals_data)
             mirror_needs_repair = False
+            mirror_verification = None
             revision = (
                 daily_data.get(_TOTALS_REVISION) if daily_data is not None else None
             )
             # Unmarked snapshots predate provenance. The flat mirror alone
             # cannot distinguish a legacy write from an incomplete modern write.
-            if canonical_totals and not totals_need_repair:
+            if daily_data is not None and _MIRROR_VERIFICATION in daily_data:
+                # Intervening canonical checkpoints can contain more usage than
+                # the original baseline. Keep the two separate across restart.
+                mirror_verification = daily_data[_MIRROR_VERIFICATION]
+            elif canonical_totals and not totals_need_repair:
                 try:
                     mirror = await self._storage.async_load()
                 except (
@@ -665,6 +718,10 @@ class UsageManager:
                     StorageRepairRequired,
                     UnsupportedStorageVersionError,
                 ) as error:
+                    mirror_verification = {
+                        "revision": revision if isinstance(revision, str) else None,
+                        "totals": asdict(staged_totals),
+                    }
                     log_handled_failure(
                         _LOGGER,
                         "Unable to check legacy Usage totals mirror",
@@ -728,6 +785,7 @@ class UsageManager:
             self._totals_need_repair = totals_need_repair
             self._daily_needs_repair = daily_needs_repair
             self._mirror_needs_repair = mirror_needs_repair
+            self._mirror_verification = mirror_verification
             self._details_need_repair = details_need_repair
             self._detail_records_repairable = detail_records_repairable
             if self._aggregates_need_repair:
@@ -739,6 +797,8 @@ class UsageManager:
                     "Usage detail storage needs repair; aggregate persistence continues"
                 )
             self._initialized = True
+            if self._mirror_verification is not None:
+                self._mark_checkpoint_failed("mirror")
 
     def _initialization_retention(self) -> tuple[int | None, int | None]:
         if self._read_retention is not None:
@@ -752,6 +812,7 @@ class UsageManager:
             self.totals.conversation_count = add_usage_counts(
                 self.totals.conversation_count, 1
             )
+            self._accounting_generation = None
             try:
                 await self._async_save_aggregates()
             except Exception:
@@ -930,6 +991,7 @@ class UsageManager:
         completed_at = dt_util.utcnow()
         async with async_storage_lock(self._storage, self._lock):
             if not self._aggregates_need_repair:
+                self._accounting_generation = None
                 self.totals.api_request_count = add_usage_counts(
                     self.totals.api_request_count, 1
                 )
@@ -1042,6 +1104,7 @@ class UsageManager:
                 if (self.run_retention_days or 0) > 0 and not self._repair_required:
                     self.runs.append(run)
                 if not self._aggregates_need_repair:
+                    self._accounting_generation = None
                     self.totals.conversation_count = add_usage_counts(
                         self.totals.conversation_count, 1
                     )
@@ -1068,28 +1131,48 @@ class UsageManager:
 
     def _pruned_detail_state(
         self,
+        retention: tuple[int | None, int | None] | None = None,
     ) -> tuple[list[UsageRequest], list[UsageRun], dict[str, int]]:
         """Build the retained detail state without mutating live accounting."""
+        request_days, run_days = retention or (
+            self.request_retention_days,
+            self.run_retention_days,
+        )
         return retained_usage_details(
             self.requests,
             self.runs,
-            request_days=self.request_retention_days,
-            run_days=self.run_retention_days,
+            request_days=request_days,
+            run_days=run_days,
         )
 
     async def _async_persist_detail_state(
-        self, requests: list[UsageRequest], runs: list[UsageRun]
-    ) -> None:
+        self,
+        requests: list[UsageRequest],
+        runs: list[UsageRun],
+        *,
+        retention: tuple[int | None, int | None] | None = None,
+    ) -> bool:
         """Persist one candidate detail state before publishing it in memory."""
         storage = self._detail_storage
         if storage is None:
-            return
+            return True
         pending_checkpoint = (
             isinstance(storage, _UsageStore) and storage.checkpoint_pending
         )
         details = await asyncio.to_thread(_serialize_usage_detail_store, requests, runs)
         readback_outcome: MutationFailure | None = None
         published = False
+        submitted = False
+
+        async def submit() -> None:
+            nonlocal submitted
+            submitted = await self._async_submit_detail_snapshot(
+                storage, details, retention
+            )
+
+        def remember() -> None:
+            if submitted:
+                publish()
 
         def publish() -> None:
             nonlocal published
@@ -1167,9 +1250,9 @@ class UsageManager:
         # caller is cancelled after the Store has acknowledged the write.
         try:
             await _async_settle_transactional_save(
-                storage.async_save(details),
+                submit(),
                 lambda: None,
-                publish,
+                remember,
                 reconcile,
                 invalidate,
                 record_execution=False,
@@ -1184,31 +1267,91 @@ class UsageManager:
                     recovery_pending=readback_outcome.recovery_pending,
                 )
             raise
+        return submitted
+
+    async def _async_submit_detail_snapshot(
+        self,
+        storage: UsageStorage,
+        details: dict[str, Any],
+        retention: tuple[int | None, int | None] | None,
+    ) -> bool:
+        if retention is None:
+            await storage.async_save(details)
+            return True
+
+        def check() -> None:
+            if retention != self._initialization_retention():
+                raise _StaleUsageRetention
+
+        token = _CHECK_RETENTION_AT_SAVE.set(check)
+        try:
+            check()
+            await storage.async_save(details)
+        except _StaleUsageRetention:
+            return False
+        finally:
+            _CHECK_RETENTION_AT_SAVE.reset(token)
+        return True
 
     async def async_prune_details(self, *, save: bool = True) -> dict[str, int]:
         """Apply retention transactionally, persisting survivors before publication."""
+        return await self._async_prune_details(save=save)
+
+    async def _async_prune_details(
+        self,
+        *,
+        save: bool,
+        restored_policy: tuple[int | None, int | None] | None = None,
+    ) -> dict[str, int]:
         async with async_storage_lock(self._storage, self._lock):
             self._require_writable()
-            requests, runs, result = (
-                await asyncio.to_thread(self._pruned_detail_state)
-                if len(self.requests) + len(self.runs)
-                >= _USAGE_RETENTION_WORKER_THRESHOLD
-                else self._pruned_detail_state()
+            result = await self._async_apply_detail_retention(
+                save=save, restored_policy=restored_policy
             )
-            if save and (
-                self._detail_retention_dirty
-                or requests != self.requests
-                or runs != self.runs
-            ):
-                await self._async_persist_detail_state(requests, runs)
-                self._detail_retention_dirty = False
-            self.requests = requests
-            self.runs = runs
             self._last_prune_date = dt_util.utcnow().date().isoformat()
             self._next_prune_retry = 0.0
             self._cancel_prune_retry()
         self._notify()
         return result
+
+    async def _async_apply_detail_retention(
+        self,
+        *,
+        save: bool,
+        checkpoint: bool = False,
+        restored_policy: tuple[int | None, int | None] | None = None,
+    ) -> dict[str, int]:
+        """Rebuild survivors from the current records after a stale policy."""
+        while True:
+            policy = restored_policy or self._initialization_retention()
+            self.request_retention_days, self.run_retention_days = policy
+            requests, runs, result = (
+                await asyncio.to_thread(self._pruned_detail_state, policy)
+                if checkpoint
+                or len(self.requests) + len(self.runs)
+                >= _USAGE_RETENTION_WORKER_THRESHOLD
+                else self._pruned_detail_state(policy)
+            )
+            if restored_policy is None and policy != self._initialization_retention():
+                continue
+            if save and (self._detail_retention_dirty or any(result.values())):
+                if not await self._async_persist_detail_state(
+                    requests,
+                    runs,
+                    retention=policy if restored_policy is None else None,
+                ):
+                    continue
+                self._detail_retention_dirty = False
+            elif checkpoint:
+                saved = (
+                    await self._async_save_details(retention=policy)
+                    if self._read_retention is not None
+                    else await self._async_save_details()
+                )
+                if saved is False:
+                    continue
+            self.requests, self.runs = requests, runs
+            return result
 
     async def async_clear_details(self, *, confirm: bool) -> dict[str, int]:
         """Clear retained request/run detail only after the durable clear succeeds."""
@@ -1417,6 +1560,15 @@ class UsageManager:
         return result
 
     @property
+    def accounting_generation(self) -> str | None:
+        """Identify comparable live aggregate projections for management reads."""
+        if not (self.lifetime_available and self.daily_available):
+            return None
+        if self._accounting_generation is None:
+            self._accounting_generation = uuid4().hex
+        return self._accounting_generation
+
+    @property
     def provider_details_omitted(self) -> bool:
         return bool(self.totals.details.get(OMITTED_PROVIDER_USAGE_DETAILS))
 
@@ -1466,6 +1618,8 @@ class UsageManager:
                 status[f"{role}_checkpoint_failed"] = True
             if unavailable:
                 status[f"{role}_checkpoint_unavailable"] = True
+            if role == "mirror" and self._mirror_verification is not None:
+                status["mirror_checkpoint_unverified"] = True
             if self._checkpoint_recovering == role:
                 status[f"{role}_checkpoint_recovering"] = True
             if (self._checkpoint_retry_handle or self._checkpoint_retry_task) and (
@@ -1490,6 +1644,8 @@ class UsageManager:
             return "The latest Usage totals checkpoint failed. Recent accounting may be lost on restart."
         if status.get("detail_checkpoint_failed"):
             return "The latest Usage details checkpoint failed. Recent requests and runs may be lost on restart."
+        if status.get("mirror_checkpoint_unverified"):
+            return "The legacy Usage compatibility copy could not be verified. Its original data is being preserved."
         if status.get("mirror_checkpoint_failed") or status.get(
             "mirror_checkpoint_unavailable"
         ):
@@ -1607,13 +1763,19 @@ class UsageManager:
     ) -> None:
         """Replace usage accounting and reapply current retention policies."""
         async with async_storage_lock(self._storage, self._lock):
+            # The full-agent journal applies its selected data and settings as
+            # one generation. The old committed configuration is still visible
+            # while the replacement data is written.
+            restored_policy = self.request_retention_days, self.run_retention_days
             # A restore owns this generation and its own journal settlement.
             self._checkpoint_failures.clear()
             self._cancel_checkpoint_retry()
             self._mirror_candidate = None
+            self._mirror_verification = None
             self._discard_scheduled_daily_snapshot()
             self.totals = totals
             self.daily = deepcopy(daily)
+            self._accounting_generation = None
             self.requests = list(requests)
             self.runs = list(runs)
             await self._async_save_aggregates(replacing=True)
@@ -1622,7 +1784,7 @@ class UsageManager:
             self._totals_need_repair = False
             self._daily_needs_repair = False
             self._details_need_repair = False
-        await self.async_prune_details()
+        await self._async_prune_details(save=True, restored_policy=restored_policy)
 
     @staticmethod
     def _add_tokens(target: Any, usage: RequestUsage) -> None:
@@ -1668,10 +1830,19 @@ class UsageManager:
         mirror, daily_payload = await asyncio.to_thread(
             _serialize_usage_aggregate_snapshots, asdict(self.totals), self.daily
         )
+        if self._mirror_verification is not None:
+            daily_payload[_MIRROR_VERIFICATION] = self._mirror_verification
         await self._daily_storage.async_save(daily_payload)
         self._clear_checkpoint_failure("aggregate")
-        if self._mirror_needs_repair and not replacing:
+        if (
+            self._mirror_needs_repair or self._mirror_verification is not None
+        ) and not replacing:
             return
+        await self._async_update_legacy_mirror(mirror, replacing=replacing)
+
+    async def _async_update_legacy_mirror(
+        self, mirror: dict[str, Any], *, replacing: bool = False
+    ) -> None:
         self._mirror_candidate = mirror
         try:
             await self._storage.async_save(mirror)
@@ -1686,15 +1857,24 @@ class UsageManager:
             self._clear_checkpoint_failure("mirror")
             self._mirror_needs_repair = False
 
-    async def _async_save_details(self, *, replacing: bool = False) -> None:
+    async def _async_save_details(
+        self,
+        *,
+        replacing: bool = False,
+        retention: tuple[int | None, int | None] | None = None,
+    ) -> bool:
         if not replacing:
             self._require_writable()
         if self._detail_storage is not None:
             details = await asyncio.to_thread(
                 _serialize_usage_detail_store, list(self.requests), list(self.runs)
             )
-            await self._detail_storage.async_save(details)
+            if not await self._async_submit_detail_snapshot(
+                self._detail_storage, details, retention
+            ):
+                return False
             self._clear_checkpoint_failure("detail")
+        return True
 
     def _usage_snapshot(self, category: str) -> dict[str, Any]:
         """Capture the current Usage state for one persistence category."""
@@ -1741,7 +1921,9 @@ class UsageManager:
         )
         # Schedule the compatibility mirror first. If the authoritative daily
         # schedule then fails, immediate persistence below leaves daily state current.
-        if not self._mirror_needs_repair:
+        if self._mirror_verification is not None:
+            daily_snapshot[_MIRROR_VERIFICATION] = self._mirror_verification
+        elif not self._mirror_needs_repair:
             self._schedule_store_snapshot(self._storage, lambda: mirror)
         self._schedule_store_snapshot(self._daily_storage, lambda: daily_snapshot)
         self._mirror_candidate = mirror
@@ -1823,11 +2005,12 @@ class UsageManager:
             gate = self._storage._recovery_gate
             if gate is not None and (gate.deleted or gate.recovery_required):
                 return False
-        if role == "mirror":
+        if role == "mirror" and self._mirror_needs_repair:
+            return False
+        if role == "mirror" and self._mirror_verification is None:
             aggregate = self._checkpoint_stores["aggregate"]
             if (
-                self._mirror_needs_repair
-                or self._mirror_candidate is None
+                self._mirror_candidate is None
                 or "aggregate" in self._checkpoint_failures
                 or (
                     isinstance(aggregate, _UsageStore)
@@ -1903,9 +2086,12 @@ class UsageManager:
                         if role == "aggregate":
                             attempted_aggregate = True
                             await self._async_save_aggregates()
-                        elif role == "mirror" and mirror is not None:
-                            await store.async_save(mirror)
-                            self._clear_checkpoint_failure(role)
+                        elif role == "mirror":
+                            if self._mirror_verification is not None:
+                                await self._async_verify_legacy_mirror()
+                            elif mirror is not None:
+                                await store.async_save(mirror)
+                                self._clear_checkpoint_failure(role)
                         else:
                             await self._async_retry_detail_checkpoint()
                     except Exception:
@@ -1928,14 +2114,50 @@ class UsageManager:
                 self._notify()
 
     async def _async_retry_detail_checkpoint(self) -> None:
-        self.request_retention_days, self.run_retention_days = (
-            self._initialization_retention()
+        await self._async_apply_detail_retention(save=True, checkpoint=True)
+
+    async def _async_verify_legacy_mirror(self) -> None:
+        evidence = self._mirror_verification
+        if evidence is None or self._daily_storage is None:
+            return
+        baseline = _totals_from_storage(evidence["totals"])
+        verified = _verified_mirror_totals(
+            baseline, evidence["revision"], await self._storage.async_load()
         )
-        requests, runs, expired = await asyncio.to_thread(self._pruned_detail_state)
-        if self._detail_retention_dirty or any(expired.values()):
-            await self._async_persist_detail_state(requests, runs)
-        else:
-            await self._async_save_details()
+        if verified is None:
+            # Keep the original and the original baseline even after restart.
+            self._mirror_needs_repair = True
+            self._clear_checkpoint_failure("mirror")
+            return
+
+        updated = asdict(self.totals)
+        for name, value in asdict(verified).items():
+            if name == "details":
+                for key, count in value.items():
+                    delta = count - baseline.details.get(key, 0)
+                    updated["details"][key] = add_usage_counts(
+                        updated["details"].get(key, 0), delta
+                    )
+            else:
+                updated[name] = add_usage_counts(
+                    updated[name], value - evidence["totals"][name]
+                )
+        mirror, canonical = await asyncio.to_thread(
+            _serialize_usage_aggregate_snapshots, updated, self.daily
+        )
+        try:
+            await self._daily_storage.async_save(canonical)
+        except Exception:
+            self._mark_checkpoint_failed("aggregate")
+            raise
+        # Commit the reconciled lifetime counters before permission to replace
+        # the mirror. An uncertain canonical write leaves the mirror protected.
+        self._discard_scheduled_daily_snapshot()
+        self._clear_checkpoint_failure("aggregate")
+        self.totals = UsageTotals(**updated)
+        self._accounting_generation = None
+        self._mirror_verification = None
+        await self._async_update_legacy_mirror(mirror)
 
     def _notify(self) -> None:
         for listener in tuple(self._listeners):
@@ -2028,7 +2250,21 @@ def _load_stored_usage_days(
     repair_required = (
         invalid_attribution
         or bool(
-            data.keys() - {"days", "totals", _DAILY_RUN_ATTRIBUTION, _TOTALS_REVISION}
+            data.keys()
+            - {
+                "days",
+                "totals",
+                _DAILY_RUN_ATTRIBUTION,
+                _TOTALS_REVISION,
+                _MIRROR_VERIFICATION,
+            }
+        )
+        or (
+            _MIRROR_VERIFICATION in data
+            and (
+                not authoritative
+                or not _valid_mirror_verification(data[_MIRROR_VERIFICATION])
+            )
         )
         or (
             _TOTALS_REVISION in data

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+from datetime import timedelta
+from pathlib import Path
+from threading import Event
 from typing import Any
 
 import pytest
@@ -11,6 +14,8 @@ import pytest
 from custom_components.extended_openai_conversation_responses import usage
 from custom_components.extended_openai_conversation_responses.const import (
     CONF_CONVERSATION_CONTINUITY,
+    CONF_USAGE_REQUEST_RETENTION_DAYS,
+    CONF_USAGE_RUN_RETENTION_DAYS,
     CONVERSATION_CONTINUITY_DEVICE,
 )
 from custom_components.extended_openai_conversation_responses.mutation_outcomes import (
@@ -19,6 +24,7 @@ from custom_components.extended_openai_conversation_responses.mutation_outcomes 
 from homeassistant.components import conversation
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.intent import IntentResponseErrorCode
+from homeassistant.util import dt as dt_util
 from tests_real_ha.test_cross_feature_acceptance import _agent, _provider, _say, _speech
 from tests_real_ha.test_entry_point_contract_matrix import _management
 
@@ -224,6 +230,155 @@ async def test_native_detail_recovery_obeys_current_policy_and_restore_gate(
             assert manager.persistence_status()["detail_checkpoint_failed"]
     finally:
         gate.recovery_required = False
+
+
+@pytest.mark.parametrize(("before", "after"), [(7, 30), (30, 7)])
+@pytest.mark.parametrize("phase", ["scan", "serialize"])
+async def test_native_detail_retry_rechecks_committed_policy_before_submission(
+    hass, real_store_io, monkeypatch, before, after, phase
+):
+    agent = await _agent(hass, **{
+        CONF_USAGE_REQUEST_RETENTION_DAYS: before,
+        CONF_USAGE_RUN_RETENTION_DAYS: before,
+    })
+    manager = agent._usage
+    detail = manager._detail_storage
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), Event()
+    monkeypatch.setattr(usage, "_USAGE_SAVE_DELAY_SECONDS", 60)
+    monkeypatch.setattr(usage, "_USAGE_CHECKPOINT_RETRY_SECONDS", 0.02)
+    manager._last_prune_date = dt_util.utcnow().date().isoformat()
+    await manager.async_record_request(successful=True)
+    row = manager.requests[0]
+    row.timestamp = (dt_util.utcnow() - timedelta(days=10)).isoformat()
+    await manager._async_save_details()
+
+    native_write = usage.PropagatingWriteStore._async_write_data
+    attempts = 0
+    submitted = []
+
+    async def write(store, data):
+        nonlocal attempts
+        if store is detail:
+            attempts += 1
+            if attempts == 1:
+                raise OSError("native checkpoint fault")
+            submitted.append([record["request_id"] for record in data["data"]["requests"]])
+        await native_write(store, data)
+
+    owner = manager if phase == "scan" else usage
+    method = "_pruned_detail_state" if phase == "scan" else "_serialize_usage_detail_store"
+    original = getattr(owner, method)
+    paused = False
+
+    def pause_candidate(*args):
+        nonlocal paused
+        result = original(*args)
+        if not paused:
+            paused = True
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(5)
+        return result
+
+    monkeypatch.setattr(usage.PropagatingWriteStore, "_async_write_data", write)
+    monkeypatch.setattr(owner, method, pause_candidate)
+    manager._schedule_store_snapshot(detail, lambda: manager._usage_snapshot("details"))
+    await detail._async_handle_write_data()
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        task = manager._checkpoint_retry_task
+        subentry = agent.entry.subentries[agent.subentry.subentry_id]
+        hass.config_entries.async_update_subentry(agent.entry, subentry, data={
+            **subentry.data,
+            CONF_USAGE_REQUEST_RETENTION_DAYS: after,
+            CONF_USAGE_RUN_RETENTION_DAYS: after,
+        })
+        assert manager._initialization_retention() == (after, after)
+    finally:
+        release.set()
+    await asyncio.wait_for(task, 5)
+    expected = [row.request_id] if after == 30 else []
+    assert submitted == [expected]
+    assert [record.request_id for record in manager.requests] == expected
+    disk = await detail.async_read_persisted_details()
+    assert [record["request_id"] for record in disk["requests"]] == expected
+
+
+@pytest.mark.parametrize("matching", [True, False])
+async def test_native_mirror_read_fault_protects_rollback_accounting(
+    hass, real_store_io, monkeypatch, matching
+):
+    agent = await _agent(hass)
+    entry_id, subentry_id = agent.entry.entry_id, agent.subentry.subentry_id
+    producer = agent._usage
+    await producer.async_record_request(successful=True, usage=usage.RequestUsage(total_tokens=5))
+    await producer.async_shutdown()
+
+    def stores():
+        return usage._durable_usage_stores(hass, entry_id, subentry_id)
+
+    mirror, daily, _ = stores()
+    canonical = await daily.async_load()
+    revision = canonical["totals_revision"] if matching else "unrelated-generation"
+    await mirror.async_save({
+        **canonical["totals"],
+        "api_request_count": 2,
+        "successful_request_count": 2,
+        "total_tokens": 14,
+        "details": {f"{usage._MIRROR_DETAIL_PREFIX}{revision}": 1, "input_audio_tokens": 2},
+    })
+    path = Path(mirror.path)
+    rollback_bytes = await asyncio.to_thread(path.read_bytes)
+    original_load = usage._UsageStore.async_load
+    unreadable = True
+    failed_reads = 0
+    monkeypatch.setattr(usage, "_USAGE_SAVE_DELAY_SECONDS", 60)
+    monkeypatch.setattr(usage, "_USAGE_CHECKPOINT_RETRY_SECONDS", 60)
+
+    async def read(store):
+        nonlocal failed_reads
+        if unreadable and store.key == mirror.key:
+            failed_reads += 1
+            raise OSError("transient mirror read fault")
+        return await original_load(store)
+
+    monkeypatch.setattr(usage._UsageStore, "async_load", read)
+    manager = usage.UsageManager(*stores())
+    await manager.async_initialize()
+    assert failed_reads == 1
+    assert manager.persistence_status()["mirror_checkpoint_unverified"]
+    await manager.async_record_request(successful=True, usage=usage.RequestUsage(total_tokens=6))
+    assert not manager._storage.checkpoint_pending
+    await manager._async_save_aggregates()
+    assert await asyncio.to_thread(path.read_bytes) == rollback_bytes
+    assert manager.persistence_status()["survives_restart"] is False  # Detail write pending.
+    await manager.async_shutdown()
+    assert manager.persistence_status()["survives_restart"]
+
+    # The canonical checkpoint may advance while the mirror is unreadable.
+    # Recover the rollback contribution against the persisted original baseline.
+    current = usage.UsageManager(*stores())
+    await current.async_initialize()
+    assert current.totals.total_tokens == 11
+    assert current.persistence_status()["mirror_checkpoint_unverified"]
+    unreadable = False
+    current._cancel_checkpoint_retry()
+    await current._async_retry_checkpoints()
+    assert current.totals.total_tokens == (20 if matching else 11)
+    assert current.totals.api_request_count == (3 if matching else 2)
+    assert sum(day["total_tokens"] for day in current.daily.values()) == 11
+    assert current.persistence_status().get("mirror_checkpoint_unverified", False) is not matching
+    if matching:
+        assert current.totals.details["input_audio_tokens"] == 2
+        refreshed = await mirror.async_read_persisted_details()
+        assert refreshed["total_tokens"] == 20
+    else:
+        assert await asyncio.to_thread(path.read_bytes) == rollback_bytes
+    await current.async_shutdown()
+    restored = usage.UsageManager(*stores())
+    await restored.async_initialize()
+    assert restored.totals.total_tokens == (20 if matching else 11)
+    await restored.async_prepare_for_deletion()
 
 
 def _assert_recovered_totals(

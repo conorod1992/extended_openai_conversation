@@ -130,6 +130,17 @@ assert.deepEqual(pages, [
 ]);
 assert.equal(paged.local_run_summary, undefined, "later pages cannot supply a full-range summary");
 assert.equal(paged.storage_warning, "Usage storage is unavailable");
+const mixedGeneration = await loadAllUsageDays(async (startDate) => ({
+  days:pagedDays.filter(day => day.date >= startDate).slice(0, 3),
+  has_more:startDate < pagedDays[0].date,
+  accounting_generation:startDate < pagedDays[0].date ? "before-request" : "after-request",
+}), {pageSize:3,maxPages:3});
+assert.equal(mixedGeneration.days.length, 5);
+assert.equal(mixedGeneration.accounting_generation, undefined);
+const noEndProof = await loadAllUsageDays(async () => ({
+  days:[pagedDays[0]], accounting_generation:"ordinary",
+}));
+assert.equal(noEndProof.accounting_generation, undefined);
 
 const usageDataImplementation = await readFile(
   new URL("../custom_components/extended_openai_conversation_responses/frontend/usage-data.js", import.meta.url),
@@ -218,10 +229,11 @@ assert.match(recoveryPanel.rendered, /Usage summary unavailable/);
 
 const allPanel = {...tablePanel, _usageHistoryWindow: "all", _call:async () => ({
   days: [{...makeDay("0001-01-02", 0), input_tokens:0, cached_input_tokens:41}],
+  has_more:false, accounting_generation:"same",
 })};
 const fullDays = await loadUsageWindow(allPanel, "all");
 const lifetime = {...matchingLifetime, total_tokens:22};
-const fullResult = {days:fullDays, summary:{lifetime}, runs:{runs:[
+const fullResult = {days:fullDays, summary:{lifetime, accounting_generation:"same"}, runs:{runs:[
   {request_count:1, run_id:"partial", total_tokens:0, cached_input_tokens:41},
 ]}};
 const partialTokens = renderUsagePage(allPanel, fullResult);
@@ -231,6 +243,8 @@ assert.match(partialTokens, /<td>—<\/td><td>41<\/td><td>—<\/td>/);
 assert.match(partialTokens, /41 cached input tokens reported\. Cache share unavailable/);
 for (const state of [
   {...fullResult, days:{...fullDays, complete_history:false}},
+  {...fullResult, days:{...fullDays, accounting_generation:undefined}},
+  {...fullResult, summary:{lifetime, accounting_generation:"cached-older"}},
   {...fullResult, days:{...fullDays, storage_warning:"Usage storage unavailable"}},
   {...fullResult, load_errors:[{key:"summary", message:"Unavailable"}]},
   {...fullResult, loading:{days:true}},

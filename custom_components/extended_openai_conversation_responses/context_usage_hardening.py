@@ -129,11 +129,9 @@ def _has_reported_details(raw: Any) -> bool:
 def _merge_provider_usage(
     target: RequestTokenMeasurements, raw: Any, normalized: RequestUsage
 ) -> RequestUsage:
-    previous = target.reported
     """Update supplied cumulative fields without adding repeated snapshots."""
+    previous = target.reported
     merged = replace(previous, details=dict(previous.details))
-    if normalized.details.get(OMITTED_PROVIDER_USAGE_DETAILS):
-        merged.details[OMITTED_PROVIDER_USAGE_DETAILS] = 1
     components_updated: set[str] = set()
     for field, aliases in (
         ("input_tokens", ("input_tokens", "prompt_tokens")),
@@ -204,14 +202,17 @@ def _capture_provider_usage(
             if any(is_usage_count(_usage_value(raw_usage, name)) for name in names):
                 target.reported_headlines |= mask
     normalized = extract_usage(raw_usage)
-    if (
-        _has_token_count(normalized)
-        or normalized.details.get(OMITTED_PROVIDER_USAGE_DETAILS)
-        or _has_reported_details(raw_usage)
-    ):
+    if _has_token_count(normalized) or _has_reported_details(raw_usage):
         target.reported = _merge_provider_usage(target, raw_usage, normalized)
         if target.reported.input_tokens > 0:
             target.context_estimate = None
+    if normalized.details.get(OMITTED_PROVIDER_USAGE_DETAILS):
+        # Publish omissions independently of measurement eligibility and keep
+        # any previously returned RequestUsage snapshot independent.
+        target.reported = replace(
+            target.reported,
+            details={**target.reported.details, OMITTED_PROVIDER_USAGE_DETAILS: 1},
+        )
     return normalized
 
 

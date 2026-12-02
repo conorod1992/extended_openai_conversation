@@ -80,6 +80,47 @@ def test_optional_provider_details_have_bounded_work_and_retention():
     assert measurements.reported.details["input_custom_0_0"] == 1
 
 
+def test_optional_omission_alone_does_not_make_zero_placeholder_mergeable():
+    from custom_components.extended_openai_conversation_responses.usage import (
+        MAX_PROVIDER_USAGE_DETAIL_FIELDS,
+        OMITTED_PROVIDER_USAGE_DETAILS,
+    )
+
+    measurements = RequestTokenMeasurements()
+    _capture_provider_usage(measurements, {
+        "input_tokens": 40, "output_tokens": 20, "total_tokens": 60,
+        "input_tokens_details": {"cached_tokens": 6},
+    })
+    previous = measurements.reported
+    placeholder = {
+        "input_tokens": 0, "output_tokens": 0, "total_tokens": 0,
+        "input_tokens_details": {
+            f"unsupported_{n}": "unknown"
+            for n in range(MAX_PROVIDER_USAGE_DETAIL_FIELDS + 1)
+        },
+    }
+    _capture_provider_usage(measurements, placeholder)
+    assert measurements.reported.details[OMITTED_PROVIDER_USAGE_DETAILS] == 1
+    assert OMITTED_PROVIDER_USAGE_DETAILS not in previous.details
+    assert (
+        measurements.reported.input_tokens,
+        measurements.reported.output_tokens,
+        measurements.reported.total_tokens,
+        measurements.reported.cached_input_tokens,
+    ) == (40, 20, 60, 6)
+
+    # A supported, explicitly reported detail zero makes the correction usable.
+    placeholder["input_tokens_details"]["cached_tokens"] = 0
+    _capture_provider_usage(measurements, placeholder)
+    assert (
+        measurements.reported.input_tokens,
+        measurements.reported.output_tokens,
+        measurements.reported.total_tokens,
+        measurements.reported.cached_input_tokens,
+    ) == (0, 0, 0, 0)
+    assert measurements.reported.details == {OMITTED_PROVIDER_USAGE_DETAILS: 1}
+
+
 def test_ascii_serialization_skips_python_character_scan(monkeypatch) -> None:
     """ASCII payloads return exact counts without calling ord per character."""
 

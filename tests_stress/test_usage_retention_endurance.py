@@ -100,6 +100,7 @@ async def test_concurrent_usage_writes_survive_retention_jumps_and_reload(
             item.started_at = (base - timedelta(days=45)).isoformat()
         manager.request_retention_days = 30
         manager.run_retention_days = 30
+        monkeypatch.setattr(manager, "_read_retention", lambda: (30, 30))
 
     # Prune and new public writes overlap. The lock must preserve new detail rows
     # while removing only the artificially aged half of each agent's history.
@@ -118,6 +119,7 @@ async def test_concurrent_usage_writes_survive_retention_jumps_and_reload(
         assert len(manager.runs) == turns_per_agent // 2 + 1
         manager.request_retention_days = 10
         manager.run_retention_days = 10
+        monkeypatch.setattr(manager, "_read_retention", lambda: (10, 10))
 
     with monkeypatch.context() as clock:
         clock.setattr(usage_module.dt_util, "utcnow", lambda: base + timedelta(days=5))

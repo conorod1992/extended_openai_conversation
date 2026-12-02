@@ -114,12 +114,18 @@ def usage_summary(manager: Any) -> dict[str, Any]:
         "month": _bounded_usage_day(manager.month_summary()),
         "latest": asdict(latest) if latest is not None else None,
         **_usage_storage_warning(manager),
+        **_usage_accounting_generation(manager),
     }
 
 
 def _usage_storage_warning(manager: Any) -> dict[str, str]:
     warning = getattr(manager, "dashboard_storage_warning", None)
     return {"storage_warning": warning} if isinstance(warning, str) else {}
+
+
+def _usage_accounting_generation(manager: Any) -> dict[str, str]:
+    generation = getattr(manager, "accounting_generation", None)
+    return {"accounting_generation": generation} if isinstance(generation, str) else {}
 
 
 def _legacy_run_in_period(run: UsageRun, start_date: str, end_date: str) -> bool | None:
@@ -183,6 +189,7 @@ def usage_daily_page(
         "days": days,
         "local_run_summary": _local_run_summary(manager, start_date, end_date),
         **_usage_storage_warning(manager),
+        **_usage_accounting_generation(manager),
         **page_metadata(
             offset=safe_offset,
             limit=safe_limit,

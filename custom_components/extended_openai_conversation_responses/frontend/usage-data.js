@@ -18,10 +18,13 @@ export async function loadAllUsageDays(
   const rows = [];
   let localRunSummary;
   let storageWarning;
+  let generation;
   let cursor = startDate;
   for (let page = 0; page < maxPages; page += 1) {
     const response = await callPage(cursor, endDate);
     const current = Array.isArray(response?.days) ? response.days : [];
+    if (page === 0) generation = response?.accounting_generation;
+    if (!Array.isArray(response?.days) || response.accounting_generation !== generation) generation = null;
     // Only the first page covers the whole requested range.
     if (page === 0) localRunSummary = response?.local_run_summary;
     rows.push(...current);
@@ -31,6 +34,7 @@ export async function loadAllUsageDays(
         days: rows,
         ...(localRunSummary ? {local_run_summary: localRunSummary} : {}),
         ...(storageWarning ? {storage_warning: storageWarning} : {}),
+        ...(generation && response.has_more === false ? {accounting_generation: generation} : {}),
       };
     }
     const lastDate = String(current.at(-1)?.date || "");

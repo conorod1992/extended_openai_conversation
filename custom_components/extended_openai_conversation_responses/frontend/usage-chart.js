@@ -357,6 +357,7 @@ export function renderUsagePage(panel, result = {}) {
   const latest = result.summary?.latest || null;
   const lifetimeDiffers = history.id === "all" && !dailyState.message && !summaryState.message
     && !result.summary?.storage_warning && !result.days?.storage_warning
+    && result.days.accounting_generation && result.days.accounting_generation === result.summary.accounting_generation
     && usageLifetimeDiffersFromDaily(lifetime, history.allSummary);
   const buckets = usageChartBuckets(history.days, history.id);
   const chartMax = Math.max(1, ...buckets.map((bucket) => bucket.total_tokens));

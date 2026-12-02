@@ -19,8 +19,10 @@ from custom_components.extended_openai_conversation_responses.context_usage_hard
     _capture_provider_usage,
 )
 from custom_components.extended_openai_conversation_responses.management_history_queries import (
+    usage_daily_page,
     usage_requests_page,
     usage_runs_page,
+    usage_summary,
 )
 from custom_components.extended_openai_conversation_responses.usage import (
     RequestUsage,
@@ -83,6 +85,26 @@ async def _wait_for_checkpoint(condition):
     async with asyncio.timeout(5):
         while not condition():
             await asyncio.sleep(0.01)
+
+
+async def test_usage_projection_generations_change_between_accounting_reads():
+    stores = [FakeStorage({"total_tokens": 10}), FakeStorage(), FakeStorage()]
+    manager = UsageManager(*stores)
+    await manager.async_initialize()
+    before = usage_summary(manager)
+    await manager.async_record_request(successful=True, usage=RequestUsage(total_tokens=5))
+    days = usage_daily_page(manager, start_date="0000-01-01", end_date="9999-12-31")
+    assert before["accounting_generation"] != days["accounting_generation"]
+    after = usage_summary(manager)
+    assert after["accounting_generation"] == days["accounting_generation"]
+    assert after["lifetime"]["total_tokens"] == 15
+    assert sum(day["total_tokens"] for day in days["days"]) == 5
+    await manager.async_clear_details(confirm=True)
+    assert usage_summary(manager)["accounting_generation"] == after["accounting_generation"]
+    fresh = UsageManager(*stores)
+    await fresh.async_initialize()
+    assert fresh.accounting_generation != manager.accounting_generation
+    await manager.async_prepare_for_deletion()
 
 
 async def test_idle_aggregate_checkpoint_saves_the_latest_live_generation(monkeypatch):
@@ -825,6 +847,8 @@ async def test_unreadable_optional_mirror_preserves_authoritative_snapshot(
     await current.async_initialize()
     assert current.totals == manager.totals
     assert current.persistence_status()["mode"] == "durable"
+    assert current.persistence_status()["mirror_checkpoint_unverified"]
+    await current.async_prepare_for_deletion()
 
 
 async def test_request_daily_accounting_is_durable_before_run_finalizes() -> None:

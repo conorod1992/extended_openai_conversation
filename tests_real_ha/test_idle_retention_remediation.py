@@ -19,10 +19,11 @@ from homeassistant.components import conversation
 
 
 @pytest.mark.parametrize("retention", [1, 7, 30])
-async def test_usage_expires_without_another_run(hass, freezer, retention):
+async def test_usage_expires_without_another_run(hass, freezer, retention, monkeypatch):
     await hass.async_start()
     usage = await async_get_usage(hass, "idle-entry", "idle-agent")
     usage.request_retention_days = usage.run_retention_days = retention
+    monkeypatch.setattr(usage, "_read_retention", lambda: (retention, retention))
     now = dt_util.utcnow()
     async with usage.async_run():
         await usage.async_record_request(
