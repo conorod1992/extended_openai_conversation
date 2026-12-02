@@ -288,7 +288,13 @@ def overview_projection(overview: dict[str, Any], *, is_admin: bool) -> dict[str
         result["usage"] = {
             **{
                 key: usage[key]
-                for key in ("lifetime", "today", "month", "storage_warning")
+                for key in (
+                    "lifetime",
+                    "today",
+                    "month",
+                    "storage_warning",
+                    "totals_available",
+                )
                 if key in usage
             },
             **({"latest": None} if "latest" in usage else {}),

@@ -15,14 +15,6 @@ export function formatManagementTimestamp(value, timeZone, timeZoneName = undefi
 }
 
 
-export function unavailableOverview(reason, canManage) {
-  return {
-    setup_health: {unavailable:true, can_manage:canManage === true},
-    loading: {usage:true, memory:true, knowledge:true, guest_mode:true, setup_health:true},
-    load_errors: [{key:"primary", label:"Overview summary", message:reason?.message || String(reason)}],
-  };
-}
-
 export function browserState(panel) {
   if (!panel._managementBrowserState) {
     panel._managementBrowserState = {

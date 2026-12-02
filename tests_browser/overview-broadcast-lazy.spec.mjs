@@ -271,3 +271,51 @@ test("revisiting cached Overview retries a failed initial Broadcast snapshot", a
   expect(await original.evaluate(node => node.isConnected)).toBe(true);
   await expectHarnessClean(page, errors);
 });
+
+test("Overview retries malformed details independently and refreshes an expired snapshot", async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.goto(fixtureUrl("guide", "&bundle=1"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.locator(".guide-search")).toBeVisible();
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    window.overviewRecovery = {calls:[], failing:true};
+    host.hass.callWS = async request => {
+      if (request.section !== "overview") return call(request);
+      overviewRecovery.calls.push(request.kind || request.action);
+      if (request.kind === "usage" && overviewRecovery.failing) {
+        return new Promise(resolve => { overviewRecovery.release = () => resolve({usage:{today:{}}}); });
+      }
+      if (request.kind === "guest_mode" && overviewRecovery.failing) throw Error("Status read failed");
+      const result = await call(request);
+      if (request.action === "primary") {
+        result.agent.guest_mode = {state:"active", currently_active:true, has_home_assistant_restrictions:false};
+      }
+      if (request.kind === "usage") result.usage.today.total_tokens = 0;
+      return result;
+    };
+  });
+  await panel.locator('.top-nav button[data-page="overview"]').click();
+  const usage = panel.locator('[data-overview-section="usage"]');
+  const guest = panel.locator('[data-overview-section="guest-mode"]');
+  await expect(usage).toContainText("Loading usage");
+  await expect(usage).not.toContainText("0 tokens today");
+  await expect(guest).toContainText("Status unavailable");
+  await expect(guest).toHaveClass(/dashboard-tone-neutral/);
+  await expect(panel.getByText("Guest Mode is active without configured Home Assistant exclusions.")).toHaveCount(0);
+  await page.evaluate(() => { overviewRecovery.failing = false; });
+  await panel.getByRole("button", {name:"Retry Guest Mode"}).click();
+  await expect(guest).toContainText("Inactive");
+  await expect(usage).toContainText("Loading usage");
+  await page.evaluate(() => overviewRecovery.release());
+  await expect(usage).toContainText("Usage unavailable");
+  expect(await panel.evaluate(host => host._eocSectionCacheTimes.has(host._sectionCacheKey()))).toBe(false);
+  await panel.getByRole("button", {name:"Retry Usage"}).click();
+  await expect(usage).toContainText("0 tokens today");
+  await expect(panel.getByRole("button", {name:"Retry Usage"})).toHaveCount(0);
+  expect(await page.evaluate(() => overviewRecovery.calls.filter(kind => kind === "memory"))).toEqual(["memory"]);
+  await panel.getByRole("button", {name:"Refresh Overview", exact:true}).click();
+  await expect.poll(() => page.evaluate(() => overviewRecovery.calls.filter(kind => kind === "primary").length)).toBe(2);
+  await expect(usage).toContainText("0 tokens today");
+  await expectHarnessClean(page, errors);
+});

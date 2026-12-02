@@ -8,7 +8,7 @@ import {beginOperation} from "./operation-ownership.js";
 import {updateAuthenticationPresentation} from "./authentication-presentation.js";
 import {stopLiveStatus, pauseLiveStatus, resumeLiveStatus, watchTimedFeatureStatus} from "./management-live-status.js";
 import {bindConfigurationClarity, enhanceConfigurationClarity} from "./management-draft-navigation.js";
-import {formatManagementTimestamp, prepareMemoryBrowser, ensureTemporaryScope, storeRuntimeGuidance, unavailableOverview} from "./management-data-state.js";
+import {formatManagementTimestamp, prepareMemoryBrowser, ensureTemporaryScope, storeRuntimeGuidance} from "./management-data-state.js";
 import {enhanceConfirmationScope} from "./management-confirmation-scope.js";
 import {settleSecondaryRead, trackSecondaryRead, publishSecondaryResult} from "./management-secondary-reads.js";
 import {configurationDestinations} from "./management-config-destinations.js";
@@ -37,6 +37,7 @@ import {clone, same, mergeAcknowledgedDraft} from "./unsaved-state.js";
 import {retainPanelDrafts, restorePanelDrafts, stopDraftRecovery} from "./management-draft-lifecycle.js";
 import {bindGuide, renderGuide} from "./guide-page.js";
 import {bindOverview, bindOverviewBroadcast, renderOverview, enhanceOverviewHealthClarity, startOverviewDetailReads} from "./overview-page.js";
+import {overviewSnapshotMatches, startOverviewSnapshot} from "./overview-snapshot.js";
 import {formatUsageNumber} from "./usage-format.js";
 import {usageDaysMatchWindow} from "./usage-calendar.js";
 import {
@@ -1314,7 +1315,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     return value;
   }
 
-  async _loadSectionData(silent = false) {
+  async _loadSectionData(silent = false, {refreshOverview = false, configurationChanged = false} = {}) {
     if (!this._selectedAgent()) {
       ++this._loadToken;
       this._result = null;
@@ -1361,7 +1362,11 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     // generic read-only section cache's independent freshness window.
     // Policy recovery also requires a fresh accepted read before another save.
     const intervalRead = view === "capabilities/guest-mode" && this._unsavedState?.scopes.get("guest-interval")?.needsRead?.();
-    const showCached = !configOnly && !hasPendingPageSaveRead(this) && !intervalRead && cache.result !== undefined && (cache.fresh || ["overview", "data-memory/knowledge", "usage-maintenance/usage"].includes(view));
+    const overviewAgent = view === "overview" ? this._selectedAgent() : null;
+    const cacheMatchesAgent = !overviewAgent || overviewSnapshotMatches(cache.result, overviewAgent);
+    const previousOverview = overviewAgent && (refreshOverview && overviewSnapshotMatches(this._result, overviewAgent)
+      ? this._result : cacheMatchesAgent ? cache.result : null);
+    const showCached = cacheMatchesAgent && !configOnly && !hasPendingPageSaveRead(this) && !intervalRead && cache.result !== undefined && (cache.fresh || ["overview", "data-memory/knowledge", "usage-maintenance/usage"].includes(view));
     if (showCached) {
       this._contentData = null;
       this._result = view === "usage-maintenance/usage"
@@ -1370,13 +1375,22 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
           days: !cache.fresh || !usageDaysMatchWindow(this, cache.result.days),
           runs: true,
           retention: true,
-        }} : cache.result;
+        }} : overviewAgent && (!cache.fresh || refreshOverview) ? {...cache.result, refreshing: true} : cache.result;
       this._error = null;
       this._busy = false;
       this._render();
-      if (cache.fresh && view !== "usage-maintenance/usage") return;
+      if (cache.fresh && !refreshOverview && view !== "usage-maintenance/usage") return;
       // Expired read-only summaries/lists remain useful while refreshing.
       silent = true;
+    }
+    if (overviewAgent && refreshOverview && !showCached && previousOverview) {
+      this._result = configurationChanged ? {
+        agent: {entry_id: overviewAgent.entry_id, subentry_id: overviewAgent.subentry_id,
+          title: overviewAgent.title, model: overviewAgent.model, provider: overviewAgent.provider},
+        usage: previousOverview.usage, loading: {usage: true, memory: true, knowledge: true, setup_health: true, guest_mode: true},
+        stale: {usage: true}, refreshing: true,
+      } : {...previousOverview, refreshing: true};
+      this._render();
     }
     if (!silent) {
       this._busy = true;
@@ -1386,7 +1400,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     try {
       const adminHistory = view === "data-memory/conversations" && this._data?.is_admin;
       const readHistoryConfig = () => this._loadConfigDraft();
-      const configPromise = adminHistory ? settleSecondaryRead(readHistoryConfig()) : null;
+      const configPromise = adminHistory ? settleSecondaryRead(readHistoryConfig) : null;
       const initialScopeId = needsScopes ? this._scopeId : null;
       const cachedScopeLoadedAt = scopeCatalogKey ? this._eocScopeCatalogTimes.get(scopeCatalogKey) : null;
       const cachedScopes = cacheTimestampIsFresh(cachedScopeLoadedAt, SCOPE_CACHE_TTL_MS)
@@ -1408,9 +1422,9 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         )
         : null;
       const readActiveConversations = () => this._call("conversations", "active");
-      const activeConversationsPromise = adminHistory ? settleSecondaryRead(readActiveConversations()) : null;
+      const activeConversationsPromise = adminHistory ? settleSecondaryRead(readActiveConversations) : null;
       const deferredScopes = view === "data-memory/conversations"
-        ? settleSecondaryRead(scopePromise) : null;
+        ? settleSecondaryRead(() => scopePromise) : null;
       // Memory still waits for an authoritative scope selection. History may
       // render a known selected scope immediately while its archive counts refresh.
       if (needsScopes && view !== "data-memory/conversations") {
@@ -1432,18 +1446,22 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       const usageDetailGeneration = this._usageDetailGeneration || 0;
       let guestDetailsSecondary = null;
       if (view === "overview") {
-        const overviewAgentId = this._agentId;
         this._markColdLifecycle("overview-summary-start");
-        const primary = await consumeIntentRead(this, view, "overview", "primary")
-          .catch(reason => unavailableOverview(reason, this._data?.is_admin));
+        let primary;
+        let failure;
+        try {
+          primary = await (refreshOverview ? this._call("overview", "primary")
+            : consumeIntentRead(this, view, "overview", "primary"));
+        } catch (reason) {
+          failure = reason || new Error("Overview is unavailable");
+        }
         this._markColdLifecycle("overview-summary-complete");
-        if (!ownsLoad() || cacheGeneration !== this._cacheGeneration
-            || overviewAgentId !== this._agentId) return;
-        const {agent, ...overview} = primary;
-        if (agent) Object.assign(this._selectedAgent(), agent);
-        result = showCached
-          ? {...overview, usage: {...(cache.result.usage || {}), ...(overview.usage || {})}}
-          : overview;
+        if (!ownsLoad() || cacheGeneration !== this._cacheGeneration) return;
+        const previous = configurationChanged && previousOverview
+          ? {agent: overviewAgent, usage: previousOverview.usage, loading: previousOverview.loading,
+            load_errors: previousOverview.load_errors}
+          : previousOverview;
+        result = startOverviewSnapshot(overviewAgent, previous, primary, failure, this._data?.is_admin);
       } else if (view === "usage-maintenance/usage") {
         const usageWindow = this._usageHistoryWindow;
         const cachedSummary = cache.fresh && cache.result?.summary;
@@ -1454,8 +1472,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
           ? Promise.resolve(cache.result.days) : this._call("usage", "daily");
         const runs = () => this._call("usage", "runs", {limit: 30});
         const retention = () => this._call("usage", "retention");
-        const runsPromise = settleSecondaryRead(runs());
-        const retentionPromise = settleSecondaryRead(retention());
+        const runsPromise = settleSecondaryRead(runs);
+        const retentionPromise = settleSecondaryRead(retention);
         const primary = await Promise.allSettled([summaryPromise, daysPromise]);
         const settledPrimary = settledSectionResult([["summary", "Usage summary"], ["days", "Daily usage"]], primary);
         const windowChanged = this._usageHistoryWindow !== usageWindow;
@@ -1537,7 +1555,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
             this._contentData = {...this._contentData, loading: {...this._contentData.loading, [key]: true},
               load_errors: this._contentData.load_errors.filter(issue => issue.key !== key)};
             this._render();
-            attach(settleSecondaryRead(read()));
+            attach(settleSecondaryRead(read));
           };
           attach(pending);
         };
@@ -1546,7 +1564,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         const startSessions = (scopeId, pending = null) => {
           const revision = ++sessionsRead;
           const read = () => loadScopedCollection(scopeId);
-          sessionsPending = pending || settleSecondaryRead(read());
+          sessionsPending = pending || settleSecondaryRead(read);
           trackHistory("sessions", "Retained conversations", sessionsPending, read, settled => {
             if (revision === sessionsRead && scopeId === this._scopeId) patchHistory("sessions", settled, "Retained conversations");
           });
@@ -1577,7 +1595,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         result = await this._call("scheduled_actions", "list");
       } else if (view === "capabilities/guest-mode") {
         const details = () => this._call("guest_mode", "details");
-        const detailsPromise = settleSecondaryRead(details());
+        const detailsPromise = settleSecondaryRead(details);
         result = await this._call("guest_mode", "get");
         result = {
           ...result,
@@ -1641,7 +1659,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
           // A mutation of this agent superseded the response. Keep loading
           // until a current read settles instead of rendering an empty section.
           queueMicrotask(() => {
-            if (ownsLoad()) void this._loadSectionData(silent);
+            if (ownsLoad()) void this._loadSectionData(silent, {refreshOverview, configurationChanged});
           });
         } else {
           this._busy = false;

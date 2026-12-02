@@ -96,11 +96,17 @@ export function hasEstablishedUsage(result = {}) {
   const lifetime = result?.usage?.lifetime || {};
   return Number(lifetime.api_request_count || 0) > 0
     || Number(lifetime.conversation_count || 0) > 0
+    || Number(lifetime.total_tokens || 0) > 0
     || Boolean(result?.usage?.latest);
 }
 
 function usageStatusKnown(result = {}) {
-  if (!result?.usage?.lifetime || typeof result.usage.lifetime !== "object") return false;
+  const usage = result?.usage;
+  const lifetime = usage?.lifetime;
+  if (!Number.isSafeInteger(lifetime?.api_request_count) || lifetime.api_request_count < 0
+      || !Number.isSafeInteger(lifetime.conversation_count) || lifetime.conversation_count < 0
+      || usage.totals_available === false || usage.totals_available == null && usage.storage_warning
+      || result.loading?.usage || result.stale?.usage || result.refreshing) return false;
   return !(Array.isArray(result?.load_errors)
     && result.load_errors.some((issue) => issue?.key === "usage"));
 }

@@ -1182,10 +1182,10 @@ async def test_overview_summary_loads_selected_agent_managers_once(monkeypatch) 
         latest_run=None,
     )
     memory = SimpleNamespace(
-        memory_count=7,
+        memory_count=7, needs_storage_repair=False,
         stats=MagicMock(side_effect=AssertionError("overview must not build memory stats")),
     )
-    knowledge = SimpleNamespace(source_count=3, total_source_count=3)
+    knowledge = SimpleNamespace(source_count=3, total_source_count=3, needs_storage_repair=False)
     guest = SimpleNamespace(
         status=lambda: {"state": "scheduled", "currently_active": False}
     )
@@ -1230,12 +1230,12 @@ async def test_overview_reuses_one_function_tool_health_projection(monkeypatch) 
     monkeypatch.setattr(
         loading,
         "async_get_memory",
-        AsyncMock(return_value=SimpleNamespace(memory_count=0)),
+        AsyncMock(return_value=SimpleNamespace(memory_count=0, needs_storage_repair=False)),
     )
     monkeypatch.setattr(
         loading,
         "async_get_knowledge",
-        AsyncMock(return_value=SimpleNamespace(source_count=0, total_source_count=0)),
+        AsyncMock(return_value=SimpleNamespace(source_count=0, total_source_count=0, needs_storage_repair=False)),
     )
     monkeypatch.setattr(
         loading,
@@ -1262,7 +1262,7 @@ async def test_overview_reuses_one_function_tool_health_projection(monkeypatch) 
 
     projection.assert_called_once_with(dict(subentry.data))
     assert result["agent"]["function_count"] == 1
-    assert result["setup_health"]["function_tools"] is health
+    assert result["setup_health"]["function_tools"]["enabled_count"] == health["enabled_count"]
 
 
 async def test_configuration_get_reports_phase_timings(monkeypatch) -> None:
@@ -2133,7 +2133,7 @@ async def test_overview_detail_loads_only_requested_manager(monkeypatch) -> None
         hass, entry, subentry, is_admin=True, kind="memory"
     )
 
-    assert result["agent"]["memory_count"] == 3
+    assert result["agent"]["memory_count"] is None
     assert result["setup_health"]["memory"]["repair_required"] is True
     memory.assert_awaited_once_with(hass, "entry-1", "agent-1")
     usage.assert_not_awaited()
@@ -2168,10 +2168,10 @@ async def test_overview_summary_isolates_each_manager_failure(monkeypatch) -> No
     )
 
     assert result["usage"] == {}
-    assert result["agent"]["memory_count"] == 0
-    assert result["agent"]["knowledge_source_count"] == 0
-    assert result["agent"]["tokens_today"] == 0
-    assert result["agent"]["guest_mode"]["state"] == "unloaded"
+    assert result["agent"]["memory_count"] is None
+    assert result["agent"]["knowledge_source_count"] is None
+    assert result["agent"]["tokens_today"] is None
+    assert result["agent"]["guest_mode"]["state"] == "unavailable"
     assert [error["key"] for error in result["load_errors"]] == [
         "usage",
         "memories",
@@ -2191,7 +2191,7 @@ async def test_overview_summary_uses_exception_type_when_message_is_empty(
 ) -> None:
     """Empty exception messages still produce useful load-error diagnostics."""
     hass, entry, subentry = _hass_with_agent()
-    knowledge = SimpleNamespace(source_count=0, total_source_count=0)
+    knowledge = SimpleNamespace(source_count=0, total_source_count=0, needs_storage_repair=False)
     guest = SimpleNamespace(status=lambda: {"state": "off", "currently_active": False})
     monkeypatch.setattr(loading, "settings_snapshot", lambda config: config)
     monkeypatch.setattr(
@@ -2200,7 +2200,7 @@ async def test_overview_summary_uses_exception_type_when_message_is_empty(
     monkeypatch.setattr(
         loading,
         "async_get_memory",
-        AsyncMock(return_value=SimpleNamespace(memory_count=0)),
+        AsyncMock(return_value=SimpleNamespace(memory_count=0, needs_storage_repair=False)),
     )
     monkeypatch.setattr(
         loading, "async_get_knowledge", AsyncMock(return_value=knowledge)
@@ -2536,7 +2536,7 @@ async def test_overview_storage_details_replace_uncertain_primary_facts(monkeypa
     knowledge_health = knowledge_detail["setup_health"]["knowledge"]
     assert knowledge_health["repair_required"] is True
     assert knowledge_health["enabled"] is True
-    assert knowledge_health["source_count"] == 0
+    assert knowledge_health["source_count"] is None
 
 
 async def test_malformed_knowledge_list_returns_unavailable(monkeypatch):
@@ -2551,3 +2551,43 @@ async def test_malformed_knowledge_list_returns_unavailable(monkeypatch):
          "entry_id": entry.entry_id, "subentry_id": subentry.subentry_id},
     )
     assert result == {"sources_unavailable": True}
+
+@pytest.mark.parametrize("kind", ["usage", "memory", "knowledge", "guest_mode", "setup_health"])
+async def test_overview_summary_isolates_projection_exceptions(hass, monkeypatch, kind):
+    """A loader that succeeded can still fail while projecting its snapshot."""
+    fake_hass, entry, subentry = _hass_with_agent()
+    managers = {
+        "usage": SimpleNamespace(
+            as_dict=lambda: {"total_tokens": 10},
+            today_summary=lambda: {"total_tokens": 1},
+            month_summary=lambda: {"total_tokens": 2},
+            latest_run=None,
+        ),
+        "memory": SimpleNamespace(memory_count=7, needs_storage_repair=False),
+        "knowledge": SimpleNamespace(source_count=3, total_source_count=4, needs_storage_repair=False),
+        "guest_mode": SimpleNamespace(status=lambda: {"state": "inactive", "currently_active": False}),
+    }
+    for name, manager in managers.items():
+        monkeypatch.setattr(loading, f"async_get_{name}", AsyncMock(return_value=manager))
+    project = loading.overview_projection
+
+    def fail_projection(detail, *, is_admin):
+        if detail.get("kind") == kind:
+            raise TypeError("projection failed")
+        return project(detail, is_admin=is_admin)
+
+    monkeypatch.setattr(loading, "overview_projection", fail_projection)
+    result = await loading.async_overview_summary(fake_hass, entry, subentry, is_admin=False)
+    assert [issue["key"] for issue in result["load_errors"]] == ["memories" if kind == "memory" else kind]
+    assert result["agent"]["memory_count"] == (None if kind == "memory" else 7)
+    assert result["agent"]["knowledge_total_source_count"] == (None if kind == "knowledge" else 4)
+    assert result["agent"]["guest_mode"]["state"] == ("unavailable" if kind == "guest_mode" else "inactive")
+    assert result["agent"]["tokens_today"] == (None if kind == "usage" else 1)
+    assert result["setup_health"]["function_tools"].get("unavailable") == (True if kind == "setup_health" else None)
+
+
+async def test_overview_summary_propagates_detail_cancellation(monkeypatch):
+    hass, entry, subentry = _hass_with_agent()
+    monkeypatch.setattr(loading, "async_overview_detail", AsyncMock(side_effect=asyncio.CancelledError))
+    with pytest.raises(asyncio.CancelledError):
+        await loading.async_overview_summary(hass, entry, subentry, is_admin=True)

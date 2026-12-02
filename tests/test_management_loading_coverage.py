@@ -76,7 +76,7 @@ async def test_overview_usage_detail_keeps_latest_for_admin(hass, monkeypatch) -
         kind="usage",
     )
 
-    assert result["agent"]["tokens_today"] == 0
+    assert result["agent"]["tokens_today"] is None
     assert result["usage"]["latest"] == {"request_id": "visible"}
 
 
@@ -246,7 +246,7 @@ async def test_overview_primary_falls_back_when_health_projection_fails(
         lambda _options: {"timeout": 30},
     )
     monkeypatch.setattr(
-        loading,
+        management_setup_health,
         "build_setup_health_facts",
         Mock(side_effect=RuntimeError("health unavailable")),
     )

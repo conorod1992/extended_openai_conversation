@@ -23,10 +23,8 @@ function providerRuntimeCheck(facts, fallback = {}) {
     title: "Provider connection",
     value: `${provider} · ${model}`,
     detail: loaded
-      ? facts.can_manage
-        ? "The provider connection is available. Overview does not make a live provider request; use Diagnostics for an on-demand connection test."
-        : "The provider connection is available. Overview does not make a live provider request; an administrator can run Diagnostics for a live connection test."
-      : "The provider connection is not currently available for this assistant. Your provider and model settings are still saved.",
+      ? "The provider runtime is loaded. Diagnostics can verify the connection with an on-demand request."
+      : "The provider runtime could not be loaded. Your provider and model settings are still saved.",
     action: action("usage-maintenance", "diagnostics"),
   };
 }
@@ -75,8 +73,10 @@ function functionToolsCheck(facts) {
   const invalid = Number(tools.invalid_count || 0);
   const invalidGroups = Number(tools.invalid_group_count || 0);
   const usable = Number(tools.usable_count || 0);
-  const count = Number(tools.effective_count ?? tools.enabled_count ?? 0);
-  const countLabel = `${count} ${count === 1 ? "function" : "functions"} ${tools.effective_count == null ? "individually enabled" : "available"}`;
+  const count = tools.effective_count ?? tools.enabled_count;
+  const countLabel = Number.isSafeInteger(count)
+    ? `${count} ${count === 1 ? "function" : "functions"} ${tools.effective_count == null ? "individually enabled" : "configured"}`
+    : "Configured function count unavailable";
   if (tools.validation_error && tools.isolatable === false) {
     return {
       id: "function_tools",
@@ -109,7 +109,7 @@ function functionToolsCheck(facts) {
   }
   return {
     id: "function_tools",
-    state: "ready",
+    state: Number.isSafeInteger(count) ? "ready" : "unknown",
     title: "Function Tools",
     value: countLabel,
     detail: usable
@@ -294,7 +294,12 @@ function knowledgeCheck(facts) {
       action: action("data-memory", "knowledge"),
     };
   }
-  const count = Number(knowledge.source_count || 0);
+  const count = knowledge.source_count;
+  if (!Number.isSafeInteger(count) || count < 0) return {
+    id: "knowledge", state: "unknown", title: "Knowledge Library",
+    value: "Count unavailable", detail: "Overview could not determine the stored-source count.",
+    action: action("data-memory", "knowledge"),
+  };
   if (count > 0) {
     return {
       id: "knowledge",
@@ -354,8 +359,8 @@ function webSearchCheck(facts) {
     id: "web_search",
     state: "ready",
     title: "Web Search",
-    value: "Available",
-    detail: "The current provider/API configuration can attach hosted Web Search when requested.",
+    value: "Configured",
+    detail: "The current provider and API settings support attaching hosted Web Search. Availability depends on the provider.",
     action: action("capabilities", "web-skills"),
   };
 }

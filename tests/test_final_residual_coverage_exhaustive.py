@@ -139,6 +139,7 @@ def test_knowledge_chunk_overlap_without_newline_uses_exact_overlap() -> None:
 async def test_overview_primary_preserves_known_function_health(hass, monkeypatch) -> None:
     from custom_components.extended_openai_conversation_responses import (
         management_loading_performance as loading,
+        management_setup_health,
     )
 
     health = {"valid": True}
@@ -150,7 +151,7 @@ async def test_overview_primary_preserves_known_function_health(hass, monkeypatc
     )
     monkeypatch.setattr(loading, "settings_snapshot", Mock(return_value={}))
     monkeypatch.setattr(
-        loading,
+        management_setup_health,
         "build_setup_health_facts",
         Mock(return_value={"memory": {}, "knowledge": {}, "function_tools": health}),
     )

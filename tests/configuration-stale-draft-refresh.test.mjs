@@ -278,9 +278,9 @@ test("a background restore cannot discard another agent's pending Overview", asy
   host._invalidateAfterMutation("a", "backup", "restore");
   assert.equal(host._sectionCache.has("a|overview"), false);
   assert.equal(host._eocLiveMetadataPending.get("exposed_attribute_catalog").agentId, "b");
-  read.resolve({agent:{subentry_id:"b"}, title:"Agent B overview", usage:{}});
+  read.resolve({agent:{entry_id:"e",subentry_id:"b",title:"Agent B overview",model:"m",provider:"openai"}, conversations:{archive_enabled:true}, setup_health:{prompt_state:"starter"}});
   await loading;
-  assert.equal(host._result?.title, "Agent B overview");
+  assert.equal(host._result?.agent.title, "Agent B overview");
   assert.equal(host._busy, false);
 });
 
@@ -296,9 +296,9 @@ test("a mutation that supersedes the current Overview automatically retries its 
   const loading = host._loadSectionData();
   host._invalidateAfterMutation("a", "backup", "restore");
   first.resolve({obsolete:true}); await loading; await retried.promise;
-  second.resolve({title:"Fresh Overview", usage:{}});
+  second.resolve({agent:{...host._selectedAgent(),title:"Fresh Overview",model:"m",provider:"openai"}, conversations:{archive_enabled:true}, setup_health:{prompt_state:"starter"}});
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(host._result?.title, "Fresh Overview");
+  assert.equal(host._result?.agent.title, "Fresh Overview");
   assert.equal(host._busy, false);
   assert.equal(reads, 2);
 });

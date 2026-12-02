@@ -22,9 +22,9 @@ assert.equal(defaultHealth.state, "ready");
 assert.equal(defaultHealth.summary, "Ready");
 assert.equal(defaultChecks.provider_runtime.state, "ready");
 assert.equal(defaultChecks.provider_runtime.title, "Provider connection");
-assert.match(defaultChecks.provider_runtime.detail, /does not make a live provider request/);
+assert.match(defaultChecks.provider_runtime.detail, /provider runtime is loaded/);
 const unavailable = buildSetupHealth({...defaultFacts, provider_runtime: {...defaultFacts.provider_runtime, client_loaded: false}}).checks.find(check => check.id === "provider_runtime");
-assert.match(unavailable.detail, /provider connection is not currently available for this assistant/);
+assert.match(unavailable.detail, /provider runtime could not be loaded/);
 assert.equal(defaultChecks.instructions.value, "Starter instructions");
 assert.equal(defaultChecks.home_assistant_exposure.value, "1 entity exposed to Assist");
 assert.equal(defaultChecks.memory.state, "neutral");
@@ -265,10 +265,9 @@ for (const flag of [undefined,null,true,false]) {
 
 const degradedMarkup = renderOverview(panel, {...agent, function_group_count:null, knowledge_source_count:null,
   guest_mode:{state:"unavailable",currently_active:null}, metadata_errors:[{key:"guest_mode",label:"Guest Mode"},{key:"knowledge",label:"Knowledge Library"}]});
-assert.match(degradedMarkup,/Unknown groups/);
-assert.match(degradedMarkup,/Unknown Knowledge sources/);
-assert.match(degradedMarkup,/Knowledge Library could not be loaded/);
-assert.match(degradedMarkup,/Guest Mode could not be loaded/);
+assert.match(degradedMarkup,/Group count unavailable/);
+assert.match(degradedMarkup,/Knowledge count unavailable/);
+assert.match(degradedMarkup,/Status unavailable/);
 assert.match(degradedMarkup,/data-subsection="home-assistant"/);
 
 
@@ -276,4 +275,4 @@ const budgetDisabledCheck = buildSetupHealth({
   ...defaultFacts,
   function_tools: {enabled_count: 3, effective_count: 0, usable_count: 3},
 }).checks.find(check => check.id === "function_tools");
-assert.equal(budgetDisabledCheck.value, "0 functions available");
+assert.equal(budgetDisabledCheck.value, "0 functions configured");

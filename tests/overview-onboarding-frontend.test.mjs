@@ -214,3 +214,11 @@ assert.doesNotMatch(
   /export function bindOverviewBroadcast\(panel[^)]*\)[\s\S]*?loadBroadcast\(panel\);/,
   "Overview binding must consume the already-started Broadcast snapshot rather than start a serial fetch",
 );
+
+for (const usage of [
+  {...freshResult.usage, totals_available:false},
+  {...freshResult.usage, storage_warning:"Usage totals need repair"},
+  {lifetime:{}},
+]) {
+  assert.equal(buildGettingStarted({facts:baseFacts, agent, result:{usage}, isAdmin:true}), null);
+}

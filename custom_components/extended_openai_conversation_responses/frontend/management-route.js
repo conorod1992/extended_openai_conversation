@@ -1,6 +1,7 @@
 import {requestRuleGroupMatches, updateRequestRuleEmptyState} from "./request-rule-empty-state.js";
 import {ensureGuideModule} from "./guide-page.js";
 import {ensureOverviewModule, startOverviewDetailReads} from "./overview-page.js";
+import {startOverviewSnapshot} from "./overview-snapshot.js";
 import {readOptionalStorage, writeOptionalStorage} from "./browser-storage.js";
 import {cacheTimestampIsFresh, readSectionCache} from "./management-cache.js";
 import {captureCatalogLoad, catalogMayPublish, catalogMaySelect, catalogIntentIsCurrent, catalogHasAuthoredWork, captureCatalogContinuation, catalogContinuationIsCurrent, retireAssistantDraft} from "./management-catalog-ownership.js";
@@ -462,24 +463,12 @@ const WS_TYPE = "extended_openai_conversation_responses/management";
 export const AGENT_KEY = "extended-openai-agent";
 export const ENTRY_KEY = "extended-openai-agent-entry";
 
-export function applyOverviewResult(panel, result, {cache = true} = {}) {
-  const agent = panel._selectedAgent?.();
-  if (!agent || !result) return false;
-  if (result.agent) Object.assign(agent, result.agent);
-  const {agent: _agent, ...overview} = result;
+function applyOverviewResult(panel, result) {
   panel._contentData = null;
-  panel._result = overview;
-  if (cache && panel._sectionCacheKey && panel._sectionCache) {
-    const key = panel._sectionCacheKey("overview");
-    if (key) {
-      panel._sectionCache.set(key, overview);
-      panel._eocSectionCacheTimes?.set(key, Date.now());
-    }
-  }
+  panel._result = startOverviewSnapshot(panel._selectedAgent(), null, result, null, panel._data?.is_admin);
   panel._error = null;
   panel._busy = false;
   panel._render();
-  return true;
 }
 
 export function startStoredOverviewPrefetch(
@@ -747,7 +736,7 @@ export async function loadAgentsWithOverviewPrefetch(panel, selectedId = null, o
     if (!catalogContinuationIsCurrent(panel,load) || panel._viewKey?.() !== "overview" || panel._loadToken !== initialToken
         || panel._agentId !== prefetch.subentryId) return;
     if (overviewResult.status === "fulfilled") {
-      applyOverviewResult(panel, overviewResult.value, {cache: false});
+      applyOverviewResult(panel, overviewResult.value);
       void startOverviewDetailReads(panel, {
         loadToken: initialToken,
         cacheGeneration: panel._cacheGeneration,

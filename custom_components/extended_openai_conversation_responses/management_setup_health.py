@@ -81,7 +81,7 @@ def knowledge_health_facts(
     library: KnowledgeLibrary | None,
     *,
     available: bool,
-    source_count: int,
+    source_count: int | None,
     total_source_count: int | None,
     failed: bool = False,
 ) -> dict[str, Any]:
@@ -106,7 +106,7 @@ def build_setup_health_facts(
     subentry: ConfigSubentry,
     *,
     memory_available: bool,
-    knowledge_source_count: int,
+    knowledge_source_count: int | None,
     knowledge_total_source_count: int | None = None,
     knowledge_available: bool,
     is_admin: bool,
@@ -197,6 +197,7 @@ def add_setup_health(
     *,
     is_admin: bool,
     function_tools_health: dict[str, Any] | None = None,
+    progressive: bool = False,
 ) -> dict[str, Any]:
     """Add setup facts without turning a partial Overview into a request failure."""
     try:
@@ -210,16 +211,25 @@ def add_setup_health(
             hass,
             entry,
             subentry,
-            memory_available="memories" not in failed_keys,
-            knowledge_source_count=int(agent.get("knowledge_source_count") or 0),
+            memory_available=not progressive and "memories" not in failed_keys,
+            knowledge_source_count=(
+                agent.get("knowledge_source_count")
+                if progressive
+                else int(agent.get("knowledge_source_count") or 0)
+            ),
             **(
                 {"knowledge_total_source_count": agent["knowledge_total_source_count"]}
                 if "knowledge_total_source_count" in agent
                 else {}
             ),
-            knowledge_available="knowledge" not in failed_keys,
+            knowledge_available=not progressive and "knowledge" not in failed_keys,
             is_admin=is_admin,
             function_tools_health=function_tools_health,
+            **(
+                {"include_exposed_entities": False, "include_function_tools": False}
+                if progressive
+                else {}
+            ),
         )
     except Exception:
         facts = {
@@ -236,4 +246,12 @@ def add_setup_health(
             "can_manage": is_admin,
             "live_provider_tested": False,
         }
+    if progressive:
+        for kind in ("memory", "knowledge"):
+            if kind in facts:
+                facts[kind]["loading"] = True
+        facts["function_tools"] = (
+            facts.get("function_tools") or function_tools_health or {"loading": True}
+        )
+        facts["exposed_entity_count_loading"] = True
     return {**result, "setup_health": facts}

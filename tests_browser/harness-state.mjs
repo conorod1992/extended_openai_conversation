@@ -114,7 +114,7 @@ export function createStateBackend({partialOverview = false, failConfigurationOn
     }
     if (key === "overview/summary") {
       return {
-        usage: {today: {total_tokens: 1234}, month: {total_tokens: 5678}, lifetime: {total_tokens: 9999}},
+        usage: {today: {total_tokens: 1234}, month: {total_tokens: 5678}, lifetime: {total_tokens: 9999, api_request_count: 15, conversation_count: 8}},
         conversations: {archive_enabled: true, archive_retention_days: 30},
         load_errors: partialOverview ? [{key: "knowledge", label: "Knowledge", message: "Knowledge fixture unavailable"}] : [],
       };
@@ -132,7 +132,7 @@ export function createStateBackend({partialOverview = false, failConfigurationOn
         loading: {usage: true, memory: true, knowledge: true, guest_mode: true, setup_health: true},
         setup_health: {
           provider_runtime: {client_loaded: true, provider: state.agent.provider, model: state.agent.model},
-          function_tools: {usable_count: state.agent.function_count || 0, invalid_count: 0},
+          function_tools: {usable_count: state.agent.function_count || 0, enabled_count: state.agent.function_count || 0, invalid_count: 0},
           prompt_state: "custom",
           exposed_entity_count: 2,
           memory: {mode: state.agent.memory_mode || "manual", available: false, loading: true},
@@ -145,22 +145,22 @@ export function createStateBackend({partialOverview = false, failConfigurationOn
     }
     if (key === "overview/detail") {
       if (message.kind === "usage") {
-        return {kind: "usage", usage: {today: {total_tokens: 1234}, month: {total_tokens: 5678}, lifetime: {total_tokens: 9999}}, agent: {tokens_today: 1234}};
+        return {kind: "usage", usage: {today: {total_tokens: 1234}, month: {total_tokens: 5678}, lifetime: {total_tokens: 9999, api_request_count: 15, conversation_count: 8}}, agent: {tokens_today: 1234}};
       }
       if (message.kind === "memory") {
-        return {kind: "memory", agent: {memory_count: state.memories.length}, setup_health: {memory: {available: true, loading: false}}};
+        return {kind: "memory", agent: {memory_count: state.memories.length}, setup_health: {memory: {mode: state.configuration.config.memory_mode || "manual", available: true, loading: false}}};
       }
       if (message.kind === "knowledge") {
         if (partialOverview) throw new Error("Knowledge fixture unavailable");
         const sourceCount = state.knowledgeSources?.length || 0;
-        return {kind: "knowledge", agent: {knowledge_source_count: sourceCount}, setup_health: {knowledge: {source_count: sourceCount, available: true, loading: false}}};
+        return {kind: "knowledge", agent: {knowledge_source_count: sourceCount}, setup_health: {knowledge: {enabled: true, source_count: sourceCount, available: true, loading: false}}};
       }
       if (message.kind === "guest_mode") {
         return {kind: "guest_mode", agent: {guest_mode: {state: "inactive", currently_active: false}}};
       }
       if (message.kind === "setup_health") {
         return {kind:"setup_health", setup_health:{
-          function_tools:{usable_count:state.agent.function_count || 0, invalid_count:0},
+          function_tools:{usable_count:state.agent.function_count || 0, enabled_count:state.agent.function_count || 0, invalid_count:0},
           exposed_entity_count:2, exposed_entity_count_loading:false,
         }};
       }
@@ -168,7 +168,7 @@ export function createStateBackend({partialOverview = false, failConfigurationOn
     }
     if (key === "usage/summary") return seedUsageBoundary
       ? {today: {date: "2026-03-30", total_tokens: 42}, month: {total_tokens: 42}, lifetime: {total_tokens: 42}}
-      : {today: {total_tokens: 1234}, month: {total_tokens: 5678}, lifetime: {total_tokens: 9999}};
+      : {today: {total_tokens: 1234}, month: {total_tokens: 5678}, lifetime: {total_tokens: 9999, api_request_count: 15, conversation_count: 8}};
     if (key === "diagnostics/test_agent") return {status: "passed", checks: [{name: "Model access", status: "passed", message: "Selected model is available"}]};
     if (key === "conversations/settings") return {archive_enabled: true, archive_retention_days: 30, archive_model_search_enabled: false};
     if (key === "knowledge/list") {

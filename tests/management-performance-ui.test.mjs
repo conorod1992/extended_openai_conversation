@@ -715,12 +715,12 @@ const configResult = (projection, title = "A") => ({
 
   resolvers.get("agents")({agents, scopes:initialScopes, is_admin:true});
   resolvers.get("primary")({
-    agent:{...agents[0], guest_mode:{}},
+    agent:{...agents[0], provider:"openai", model:"gpt-test", guest_mode:{}},
     usage:{},
-    conversations:{},
+    conversations:{archive_enabled:true},
     load_errors:[],
     loading:{usage:true,memory:true,knowledge:true,guest_mode:true,setup_health:true},
-    setup_health:{memory:{loading:true},knowledge:{loading:true}},
+    setup_health:{prompt_state:"starter",memory:{mode:"manual",loading:true},knowledge:{enabled:true,loading:true}},
   });
   await loading;
   assert.equal(panel._result?.load_errors?.length, 0);
@@ -729,12 +729,12 @@ const configResult = (projection, title = "A") => ({
   }
   resolvers.get("detail:memory")({kind:"memory",agent:{memory_count:4},setup_health:{memory:{available:true,loading:false}}});
   await Promise.resolve();
-  assert.equal(panel._selectedAgent().memory_count, 4,
+  assert.equal(panel._result.agent.memory_count, 4,
     "a fast detail patches Overview without waiting for slower peers");
   resolvers.get("detail:usage")({kind:"usage",usage:{today:{total_tokens:7},month:{total_tokens:20}},agent:{tokens_today:7}});
   resolvers.get("detail:knowledge")({kind:"knowledge",agent:{knowledge_source_count:2},setup_health:{knowledge:{source_count:2,available:true,loading:false}}});
-  resolvers.get("detail:guest_mode")({kind:"guest_mode",agent:{guest_mode:{state:"inactive"}}});
-  resolvers.get("detail:setup_health")({kind:"setup_health",agent:{function_count:2},setup_health:{function_tools:{usable_count:2},exposed_entity_count:4}});
+  resolvers.get("detail:guest_mode")({kind:"guest_mode",agent:{guest_mode:{state:"inactive",currently_active:false}}});
+  resolvers.get("detail:setup_health")({kind:"setup_health",agent:{function_count:2},setup_health:{function_tools:{usable_count:2,enabled_count:2,invalid_count:0},exposed_entity_count:4}});
   await Promise.resolve();
   await Promise.resolve();
 }
@@ -1042,7 +1042,15 @@ for (const failedKind of ["usage", "memory", "knowledge", "guest_mode", "setup_h
   const panel = panelFor("overview", null);
   const key = panel._sectionCacheKey();
   const pending = new Map();
-  const primary = {conversations:{archive_enabled:true}, usage:{}, loading:{usage:true, memory:true, knowledge:true, guest_mode:true, setup_health:true}};
+  const primary = {agent:{...panel._selectedAgent(), model:"gpt-test", provider:"openai"},
+    conversations:{archive_enabled:true}, setup_health:{prompt_state:"starter"}};
+  const details = {
+    usage:{usage:{today:{total_tokens:7},month:{total_tokens:25}}},
+    memory:{agent:{memory_count:4},setup_health:{memory:{mode:"manual",available:true}}},
+    knowledge:{agent:{knowledge_source_count:2},setup_health:{knowledge:{enabled:true,source_count:2,available:true}}},
+    guest_mode:{agent:{guest_mode:{state:"inactive",currently_active:false}}},
+    setup_health:{setup_health:{function_tools:{usable_count:1,enabled_count:1,invalid_count:0},exposed_entity_count:0}},
+  };
   panel._hass = {callWS:(message) => {
     if (message.section !== "overview") return Promise.resolve({});
     if (message.action === "primary") return Promise.resolve(primary);
@@ -1056,7 +1064,7 @@ for (const failedKind of ["usage", "memory", "knowledge", "guest_mode", "setup_h
   assert.equal(panel._sectionCache.has(key), false, "incomplete primary must not become a fresh cached Overview");
   for (const [kind, read] of pending) {
     if (kind === failedKind) continue;
-    read.resolve(kind === "usage" ? {usage:{today:{total_tokens:7}}} : {});
+    read.resolve(details[kind]);
     await Promise.resolve();
     assert.equal(panel._result.loading[kind], false, "completed details appear independently");
     assert.equal(panel._result.loading[failedKind], true);
@@ -1067,7 +1075,8 @@ for (const failedKind of ["usage", "memory", "knowledge", "guest_mode", "setup_h
   assert.equal(panel._busy, false);
   assert.equal(panel._error, null);
   assert.deepEqual(panel._result.load_errors.map(issue => issue.key), [failedKind]);
-  assert.equal(panel._sectionCache.get(key), panel._result, "cache is published after every detail settles");
+  assert.equal(panel._sectionCache.get(key), panel._result, "partial snapshot is retained after every detail settles");
+  assert.equal(panel._eocSectionCacheTimes.has(key), false, "errors never make a cache fresh");
 }
 
 // Exercise cache ownership through the actual host, with no performance installer.
@@ -1076,24 +1085,36 @@ for (const failedKind of ["usage", "memory", "knowledge", "guest_mode", "setup_h
   const key = panel._sectionCacheKey();
   let resolveRefresh;
   let reads = 0;
+  let tokens = 3;
+  const primary = {agent:{...panel._selectedAgent(), model:"gpt-test", provider:"openai"},
+    conversations:{archive_enabled:true}, setup_health:{prompt_state:"starter"}};
   panel._hass = {callWS: (message) => {
-    if (message.section !== "overview" || message.action === "detail") return Promise.resolve({});
+    if (message.section !== "overview") return Promise.resolve({});
+    if (message.action === "detail") return Promise.resolve({
+      usage:{usage:{today:{total_tokens:tokens},month:{total_tokens:25}}},
+      memory:{agent:{memory_count:4},setup_health:{memory:{mode:"manual",available:true}}},
+      knowledge:{agent:{knowledge_source_count:2},setup_health:{knowledge:{enabled:true,source_count:2,available:true}}},
+      guest_mode:{agent:{guest_mode:{state:"inactive",currently_active:false}}},
+      setup_health:{setup_health:{function_tools:{usable_count:1,enabled_count:1,invalid_count:0},exposed_entity_count:0}},
+    }[message.kind]);
     assert.equal(message.action, "primary");
     reads++;
-    return reads === 1
-      ? Promise.resolve({usage:{today:{total_tokens:3}}})
-      : new Promise((resolve) => { resolveRefresh = resolve; });
+    return reads === 1 ? Promise.resolve(primary) : new Promise(resolve => { resolveRefresh = () => resolve(primary); });
   }};
   await panel._loadSection();
   assert.equal(panel._sectionCache.get(key).usage.today.total_tokens, 3);
+  assert.equal(panel._sectionCache.get(key).agent.memory_count, 4);
+  panel._selectedAgent().memory_count = 0; // A new lightweight catalogue is not the cached Overview.
   await panel._loadSection();
   assert.equal(reads, 1, "a recent Overview return reuses its completed result");
+  assert.equal(panel._result.agent.memory_count, 4);
   panel._eocSectionCacheTimes.set(key, Date.now() - 31_000);
   const refresh = panel._loadSection();
   await Promise.resolve();
   assert.equal(panel._busy, false, "expired Overview stays visible while refreshing");
   assert.equal(panel._result.usage.today.total_tokens, 3);
-  resolveRefresh({usage:{today:{total_tokens:4}}});
+  tokens = 4;
+  resolveRefresh();
   await refresh;
   assert.equal(panel._result.usage.today.total_tokens, 4);
   panel._invalidateAfterMutation("agent-a", "configuration", "save");
