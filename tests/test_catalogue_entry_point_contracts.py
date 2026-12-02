@@ -807,3 +807,37 @@ async def test_catalogue_writers_reuse_one_rule_snapshot_and_activate_for_reques
         assert manager.catalog is None
         with pytest.raises(HomeAssistantError):
             build_provider_request_snapshot(larger_request, entry.data)
+
+
+@pytest.mark.parametrize("route", ["apply", "reset"])
+async def test_catalogue_keeps_current_generation_if_rules_retire_during_discovery(
+    hass, monkeypatch, catalogue_publication, route
+):
+    manager, expanded, candidate = catalogue_publication
+    child = _catalogue_assistant("one")
+    hass.config_entries.async_entries.return_value = [
+        SimpleNamespace(entry_id="entry", data={}, subentries={"one": child})
+    ]
+    rules = RequestRules(RuleStore())
+    await rules.async_initialize()
+    found = asyncio.Event()
+    release = asyncio.Event()
+
+    async def lookup(_hass, _entry_id, _subentry_id):
+        found.set()
+        await release.wait()
+        return rules
+
+    monkeypatch.setattr(runtime, "async_get_request_rules", lookup)
+    publication = asyncio.create_task(_write_catalogue(manager, route))
+    try:
+        await asyncio.wait_for(found.wait(), timeout=5)
+        await rules.async_retire()
+    finally:
+        release.set()
+        result = await publication
+
+    assert result["last_error"]
+    assert manager.catalog == expanded
+    assert manager.available_catalog == candidate
+    assert manager.store.save_calls == 0

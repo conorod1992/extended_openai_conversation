@@ -1973,6 +1973,18 @@ def test_routing_rule_validates_required_captured_provider_input() -> None:
             {"ai_input_mode": "original", "ai_input_capture": "query"},
             "Original AI input cannot select a capture",
         ),
+        (
+            {"ai_input_mode": "original", "ai_input_custom": "New request"},
+            "Only Custom input can include a custom request",
+        ),
+        (
+            {
+                "ai_input_mode": "capture",
+                "ai_input_capture": "query",
+                "ai_input_custom": "New request",
+            },
+            "Only Custom input can include a custom request",
+        ),
     ],
 )
 def test_routing_rule_rejects_invalid_captured_provider_input(
