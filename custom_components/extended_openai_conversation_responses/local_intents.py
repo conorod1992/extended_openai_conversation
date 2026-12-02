@@ -224,10 +224,12 @@ def conflicting_assist_pipelines(
 ) -> list[dict[str, str]]:
     """Return Assist pipelines that can consume local intents before this agent."""
     try:
+        pipelines = _get_assist_pipelines(hass)
+        if not pipelines:
+            return []
         entity_id = _conversation_entity_id(hass, entry_id, subentry_id)
         if entity_id is None:
             return []
-        pipelines = _get_assist_pipelines(hass)
     except ImportError, KeyError, RuntimeError, TypeError:
         return []
     return [

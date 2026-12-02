@@ -663,6 +663,7 @@ async def test_guest_mode_primary_get_skips_heavy_catalogues(monkeypatch) -> Non
 
     assert result["status"]["state"] == "inactive"
     assert result["legacy_policy"] is False
+    assert result["pipeline_conflicts"] == []
     assert "policy" not in result
     assert "knowledge_sources" not in result
 
