@@ -450,11 +450,16 @@ def _has_tracked_duration(condition: Any) -> bool:
     if not isinstance(condition, Mapping) or condition.get("enabled") is False:
         return False
     options = condition.get("options")
-    children = condition.get("conditions")
-    return (isinstance(options, Mapping) and bool(options.get("for"))) or (
-        isinstance(children, list)
-        and any(_has_tracked_duration(child) for child in children)
+    if isinstance(options, Mapping) and options.get("for"):
+        return True
+    # HA accepts shorthand keys and a list under `condition`, as well as a
+    # single child mapping under the compound keys.
+    children = condition.get(
+        "conditions", condition.get("and", condition.get("or", condition.get("not")))
     )
+    if children is None and isinstance(condition.get("condition"), list):
+        children = condition["condition"]
+    return any(_has_tracked_duration(child) for child in cv.ensure_list(children))
 
 
 class RequestRules:
