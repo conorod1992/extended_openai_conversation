@@ -65,8 +65,10 @@ from .memory import async_get_memory, memory_as_dict, memory_user_id
 from .model_capabilities import model_capability_snapshot
 from .operational_errors import log_handled_failure
 from .provider_errors import (
+    clear_provider_authentication_rejection,
     ensure_successful_responses_result,
     log_provider_failure,
+    provider_authentication_snapshot,
     provider_user_message,
     request_reauthentication,
 )
@@ -345,6 +347,14 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             client = getattr(entry, "runtime_data", None)
             if client is None:
                 raise HomeAssistantError("Config entry client is unavailable")
+            client_authentication = getattr(
+                client, "_eoai_authentication_snapshot", None
+            )
+            authentication = (
+                client_authentication
+                if isinstance(client_authentication, tuple)
+                else provider_authentication_snapshot(entry)
+            )
             entry_data = getattr(entry, "data", {})
             model = call.data.get("model")
             if model is None:
@@ -436,6 +446,7 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
                 f"Error generating image: {provider_user_message(err)}"
             )
         else:
+            clear_provider_authentication_rejection(hass, entry, authentication)
             return response_dict
         raise provider_failure from None
 

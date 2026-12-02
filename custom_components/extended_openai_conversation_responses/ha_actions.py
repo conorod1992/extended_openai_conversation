@@ -150,6 +150,7 @@ async def async_dispatch_ha_service(
         execution_refused,
         execution_rejected,
         execution_started,
+        native_service_effect_pending,
     )
 
     try:
@@ -159,6 +160,15 @@ async def async_dispatch_ha_service(
     except _SERVICE_SCHEMA_ERRORS as err:
         execution_refused()
         raise HomeAssistantError(str(err)) from err
+
+    if (
+        native_service_effect_pending()
+        and isinstance(identity_data := prepared["data"], Mapping)
+        and isinstance(entity_id := identity_data.get(ATTR_ENTITY_ID), str)
+    ):
+        # A retry using a singleton list can repeat the same native effect.
+        # Normalize the receipt while dispatch keeps the service's own payload.
+        prepared["data"] = {**identity_data, ATTR_ENTITY_ID: [entity_id]}
 
     recovery_alias = check_alias = ""
     if power := prepared.pop("_power_recovery", None):

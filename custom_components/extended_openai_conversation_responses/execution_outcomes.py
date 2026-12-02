@@ -97,6 +97,16 @@ def execution_is_detached() -> bool:
     return _DETACHED.get()
 
 
+def native_service_effect_pending() -> bool:
+    """Return whether the next dispatch belongs to the active native service tool."""
+    operation = _OPERATION.get()
+    return (
+        operation is not None
+        and operation.kind == "ha_service"
+        and operation.receipt is None
+    )
+
+
 @contextmanager
 def execution_child(index: int) -> Iterator[None]:
     """Retain ordered nesting without changing execution arguments."""

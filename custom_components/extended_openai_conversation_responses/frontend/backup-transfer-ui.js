@@ -353,7 +353,12 @@ export function restorePreviewSummaryLines(preview = {}) {
     };
     summary.length = 0;
     if (sections.has("configuration")) summary.push("Agent configuration and Function Tools");
-    row("request_rules", "Request Rules", current.request_rules, count("request_rules"));
+    const quantity = (amount, label) => `${amount} ${label}${amount === 1 ? "" : "s"}`;
+    const rules = (values) => "request_rule_groups" in values
+      ? [quantity(values.request_rules, "rule"), quantity(values.request_rule_wording_groups, "wording group"), quantity(values.request_rule_groups, "rule group")].join(", ")
+      : values.request_rules;
+    row("request_rules", "Request Rules", rules(current), rules(preview));
+    if (sections.has("request_rules") && preview.request_rule_defaults_changed) summary.push("Request Rule matching defaults will change.");
     row("persistent_memory", "Persistent memories", current.persistent_memories, count("persistent_memories"));
     if (current.unassigned_legacy_temporary_memories || count("unassigned_legacy_temporary_memories")) {
       row("temporary_memory", "Temporary memories", `${current.temporary_memories} active, ${current.unassigned_legacy_temporary_memories} unassigned`, `${count("temporary_memories")} active, ${count("unassigned_legacy_temporary_memories")} unassigned`);

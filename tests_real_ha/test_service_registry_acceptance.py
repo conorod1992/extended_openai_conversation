@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 from probatio.error import MultipleInvalid
@@ -195,6 +196,104 @@ async def _response_service_call(
         context=context if context is not None else Context(user_id=user_id),
         return_response=True,
     )
+
+
+async def test_native_dispatch_preserves_genius_hub_scalar_entity_id(hass, monkeypatch):
+    from importlib import import_module
+    from importlib.util import find_spec, module_from_spec, spec_from_file_location
+    import sys
+
+    from custom_components.extended_openai_conversation_responses.functions.native import (
+        NativeFunction,
+    )
+
+    # Older Core versions define the same service schema in the package itself.
+    # Only its hardware client is replaced, and no Genius Hub is set up.
+    core_package = find_spec("homeassistant.components.geniushub")
+    package_name = "_eoai_test_genius_hub"
+    package_spec = spec_from_file_location(package_name, core_package.origin)
+    package = module_from_spec(package_spec)
+    monkeypatch.setitem(sys.modules, package_name, package)
+    services_module = f"{package_name}.services"
+    if find_spec(services_module) is None:
+        monkeypatch.setitem(
+            sys.modules, "geniushubclient", SimpleNamespace(GeniusHub=object)
+        )
+        package_spec.loader.exec_module(package)
+        schema = package.SET_ZONE_MODE_SCHEMA
+    else:
+        schema = import_module(services_module).SET_ZONE_MODE_SCHEMA
+
+    calls = []
+
+    async def record(call):
+        calls.append(dict(call.data))
+
+    hass.states.async_set("climate.landing", "heat")
+    hass.services.async_register("geniushub", "set_zone_mode", record, schema=schema)
+    data = {"entity_id": "climate.landing", "mode": "timer"}
+    await hass.services.async_call("geniushub", "set_zone_mode", data, blocking=True)
+    tool = NativeFunction()
+    exposed = [{"entity_id": "climate.landing"}]
+    action = {"domain": "geniushub", "service": "set_zone_mode", "service_data": data}
+    assert await tool.execute_service_single(hass, {}, action, None, exposed) == {
+        "success": True
+    }
+    assert await tool.execute_service(hass, {}, {"list": [action]}, None, exposed) == [
+        {"success": True}
+    ]
+    assert calls == [data, data, data]
+
+
+@pytest.mark.parametrize("api_mode", ["chat_completions", "responses"])
+async def test_query_image_clears_only_matching_credentials_rejection(
+    hass, monkeypatch, hass_admin_user, api_mode
+):
+    import httpx
+    from openai import AuthenticationError
+
+    from custom_components.extended_openai_conversation_responses.provider_errors import (
+        provider_authentication_rejected, request_reauthentication,
+    )
+
+    entry = _entry()
+    await _setup_entry(hass, entry)
+    monkeypatch.setattr(MockConfigEntry, "async_start_reauth", lambda *_args: None)
+    rejected = AuthenticationError(
+        "Rejected", response=httpx.Response(401, request=httpx.Request("POST", "https://example.test/")),
+        body={},
+    )
+    response = SimpleNamespace(status="completed", choices=[], model_dump=lambda: {"ok": True})
+    backend = entry.runtime_data.responses if api_mode == "responses" else entry.runtime_data.chat.completions
+    newer = SimpleNamespace(
+        entry_id=entry.entry_id, data={**entry.data, CONF_API_KEY: "new-credential"},
+        async_start_reauth=lambda *_: None,
+    )
+
+    async def outcomes(*_args, **_kwargs):
+        if create.await_count == 1:
+            raise rejected
+        if create.await_count == 3:
+            request_reauthentication(hass, newer, rejected)
+        return response
+
+    create = AsyncMock(side_effect=outcomes)
+    monkeypatch.setattr(backend, "create", create)
+    payload = {
+        "config_entry": entry.entry_id, "model": "gpt-4.1", "api_mode": api_mode,
+        "prompt": "Describe", "images": [{"url": "https://example.test/image.png"}],
+    }
+
+    async def query():
+        return await _response_service_call(hass, SERVICE_QUERY_IMAGE, payload, user_id=hass_admin_user.id)
+
+    with pytest.raises(HomeAssistantError):
+        await query()
+    assert provider_authentication_rejected(hass, entry)
+    assert await query() == {"ok": True}
+    assert not provider_authentication_rejected(hass, entry)
+    assert await query() == {"ok": True}
+    assert provider_authentication_rejected(hass, newer)
 
 
 @pytest.mark.asyncio

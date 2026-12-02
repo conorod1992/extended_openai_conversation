@@ -424,7 +424,7 @@ def _timing_action_keys(
             keys = []
             for call in calls:
                 try:
-                    prepared = prepare_service_arguments(call)
+                    prepared = prepare_service_arguments(call, replay=True)
                     keys.append(
                         effect_signature(
                             "timing_service_action",

@@ -86,6 +86,67 @@ async def test_basic_ai_task_sampling_uses_updated_azure_binding(hass):
     assert "temperature" not in saved and "top_p" not in saved
 
 
+@pytest.mark.parametrize("creation", [True, False])
+@pytest.mark.parametrize(("invalid", "corrected", "reason"), [
+    ({"api_mode": "chat_completions", "web_search": True}, {"web_search": False}, "Web Search requires"),
+    ({"max_tokens": 0}, {"max_tokens": 512}, "greater than zero"),
+])
+async def test_ai_task_basic_errors_are_editable_before_advanced_save(
+    creation, invalid, corrected, reason,
+):
+    original = {"chat_model": "gpt-4.1", "api_mode": "chat_completions"}
+    flow, _ = _reconfigure_task(original, provider="openai")
+    flow._is_new = creation
+    flow.async_create_entry = lambda **kwargs: kwargs
+    displayed = {}
+
+    def remember_values(schema, values):
+        displayed.update(values)
+        return schema
+
+    flow.add_suggested_values_to_schema = remember_values
+    handler = ExtendedOpenAIAITaskSubentryFlowHandler
+    result = await handler.async_step_init(
+        flow, {"chat_model": "gpt-4.1", "advanced_options": True, **invalid}
+    )
+    if result["step_id"] == "advanced":
+        result = await handler.async_step_advanced(flow, {})
+    assert result["step_id"] == "init"
+    assert result["errors"] == {"base": "invalid_request"}
+    assert reason in result["description_placeholders"]["reason"]
+    assert all(displayed[key] == value for key, value in invalid.items())
+    result = await handler.async_step_init(
+        flow, {"chat_model": "gpt-4.1", "advanced_options": True, **invalid, **corrected}
+    )
+    assert result["step_id"] == "advanced"
+    result = await handler.async_step_advanced(flow, {})
+    assert all(result["data"][key] == value for key, value in corrected.items())
+    assert "temperature" not in result["data"]
+    assert "top_p" not in result["data"]
+
+
+async def test_ai_task_advanced_errors_and_basic_recovery_preserve_draft():
+    original = {"chat_model": "gpt-4.1", "api_mode": "chat_completions"}
+    flow, _ = _reconfigure_task(original, provider="openai")
+    handler = ExtendedOpenAIAITaskSubentryFlowHandler
+    flow.async_step_init = lambda **kwargs: handler.async_step_init(flow, **kwargs)
+    flow._temp_data = {"advanced_options": True}
+    result = await handler.async_step_advanced(flow, {"service_tier": "bogus"})
+    assert result["step_id"] == "advanced"
+    assert "processing tier" in result["description_placeholders"]["reason"]
+    flow._temp_data["max_tokens"] = 0
+    result = await handler.async_step_advanced(flow, {"service_tier": "auto", "temperature": 0.4})
+    assert result["step_id"] == "init"
+    assert "greater than zero" in result["description_placeholders"]["reason"]
+    result = await handler.async_step_init(flow, {"max_tokens": 512, "advanced_options": True})
+    assert result["step_id"] == "advanced"
+    saved = await handler.async_step_advanced(flow, {})
+    assert saved["data"]["max_tokens"] == 512
+    assert saved["data"]["temperature"] == 0.4
+    assert "top_p" not in saved["data"]
+    assert flow.options == original
+
+
 @pytest.mark.parametrize("advanced", [False, True])
 async def test_native_ai_task_clears_azure_binding_before_model_resolution(
     hass, advanced

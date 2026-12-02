@@ -66,7 +66,9 @@ from .helpers import effective_api_provider, is_native_openai_connection
 from .knowledge import KNOWLEDGE_TOOL_NAMES, knowledge_tools
 from .memory import MEMORY_TOOL_NAMES, memory_tools
 from .model_capabilities import (
+    APIPathError,
     ModelCapabilityError,
+    OutputTokenLimitError,
     capability_allowed,
     get_model_capabilities,
     model_capability_snapshot,
@@ -350,6 +352,10 @@ def format_function_tools(
     return formatted
 
 
+class BasicProviderSettingError(HomeAssistantError):
+    """A provider request needs a correction to its Basic settings."""
+
+
 def build_web_search_tool(
     options: Mapping[str, Any],
     api_mode: str,
@@ -362,12 +368,12 @@ def build_web_search_tool(
     if not options.get(CONF_WEB_SEARCH, DEFAULT_WEB_SEARCH):
         return None
     if api_mode != API_MODE_RESPONSES:
-        raise HomeAssistantError(
+        raise BasicProviderSettingError(
             "Web Search requires the Responses API. Select Responses API mode or "
             "use a model for which Auto resolves to Responses."
         )
     if not is_native_openai_connection(entry_data, client=client):
-        raise HomeAssistantError(
+        raise BasicProviderSettingError(
             "Web Search is available only with the direct OpenAI Responses API; "
             "Azure and custom base URLs are not supported."
         )
@@ -671,12 +677,12 @@ def build_provider_request_snapshot(
     normalize_agent_numeric_values(options)
     model = str(options.get(CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL))
     if not model.strip():
-        raise HomeAssistantError("A model or deployment name is required")
+        raise BasicProviderSettingError("A model or deployment name is required")
     provider = effective_api_provider(
         entry_data.get(CONF_API_PROVIDER), entry_data.get(CONF_BASE_URL)
     )
     if options.get("azure_model") and provider != "azure":
-        raise HomeAssistantError(
+        raise BasicProviderSettingError(
             "Azure underlying model is only supported with Azure; clear the setting for this provider."
         )
     needs_tools = (
@@ -775,6 +781,8 @@ def build_provider_request_snapshot(
                 or not legacy_processing_tier_was_omitted(model)
             ):
                 api_kwargs["service_tier"] = service_tier
+    except (APIPathError, OutputTokenLimitError) as err:
+        raise BasicProviderSettingError(str(err)) from err
     except ModelCapabilityError as err:
         raise HomeAssistantError(str(err)) from err
 

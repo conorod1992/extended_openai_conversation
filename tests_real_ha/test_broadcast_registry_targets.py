@@ -1,6 +1,7 @@
 """Resolve Broadcast and model entity names against real HA registries."""
 
 import pytest
+from attrs import evolve
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.extended_openai_conversation_responses.helpers import (
@@ -12,8 +13,68 @@ from custom_components.extended_openai_conversation_responses.intercom import (
 )
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
 from homeassistant.const import ATTR_SUPPORTED_FEATURES
+from homeassistant.core import Context
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers import intent, label_registry as lr
+
+
+async def test_broadcast_legacy_composite_targets_live_devices(hass, hass_read_only_user):
+    devices = dr.async_get(hass)
+    config = MockConfigEntry(domain="test")
+    other = MockConfigEntry(domain="test")
+    for entry in (config, other):
+        entry.add_to_hass(hass)
+    first = devices.async_get_or_create(
+        config_entry_id=config.entry_id, identifiers={("test", "first")}
+    )
+    second = devices.async_get_or_create(
+        config_entry_id=other.entry_id, identifiers={("test", "second")}
+    )
+    legacy = "a" * 32
+    expand = getattr(devices, "async_get_devices_for_composite_device_id", None)
+    if expand is not None:
+        # Insert the same indexed entries that a migrated storage load produces.
+        for device in (first, second):
+            devices._devices[device.id] = evolve(device, composite_device_id=legacy)
+        assert {device.id for device in expand(legacy)} == {first.id, second.id}
+
+    def satellite(unique_id, device_id, entry):
+        entity_id = er.async_get(hass).async_get_or_create(
+            "assist_satellite", "test", unique_id, config_entry=entry,
+            device_id=device_id,
+        ).entity_id
+        hass.states.async_set(entity_id, "idle", {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE})
+        return entity_id
+
+    origin = satellite("origin", first.id, config)
+    destination = satellite("destination", second.id, other)
+    manager = await async_get_intercom(hass)
+    if expand is None:
+        assert manager.resolve_targets(device_ids=[legacy]) == []
+        assert manager.resolve_targets(device_ids=[second.id]) == [destination]
+        return
+    if create_child := getattr(devices, "async_get_or_create_child", None):
+        child = create_child(
+            config_entry_id=config.entry_id, identifiers={("test", "child")},
+            parent_device_id=first.id, name="Child satellite",
+        )
+        child_id = satellite("child", child.id, config)
+    else:
+        child_id = destination
+    assert set(manager.resolve_targets(device_ids=[legacy])) == {origin, destination, child_id}
+    mixed = manager.resolve_targets(
+        device_ids=[legacy, second.id, first.id],
+        entity_ids=[destination, origin, child_id],
+        origin_device_id=first.id,
+    )
+    assert sorted(mixed) == sorted({destination, child_id})
+    await manager.async_set_enabled(True)
+    with pytest.raises(HomeAssistantError, match="does not have permission"):
+        await manager.async_send(
+            "Restricted", device_ids=[legacy], context=Context(user_id=hass_read_only_user.id),
+        )
+    assert manager.history() == []
 
 
 async def test_parent_device_and_label_reach_announcing_child(hass):

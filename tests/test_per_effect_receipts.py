@@ -215,9 +215,14 @@ async def test_real_native_batch_records_each_effect_and_prepared_target(
     assert len({r.ordinal for r in effects}) == 3
     call.tool_args["list"][0]["entity_id"] = "light.changed"
     assert effects[0].signature == effects[1].signature
-    assert hass.services.async_call.call_args.kwargs["service_data"] == {
-        "entity_id": ["light.kitchen"]
-    }
+    assert [
+        dispatch.kwargs["service_data"]
+        for dispatch in hass.services.async_call.await_args_list
+    ] == [
+        {"entity_id": "light.kitchen"},
+        {"entity_id": ["light.kitchen"]},
+        {"entity_id": "light.kitchen"},
+    ]
 
 
 @pytest.mark.parametrize("recovery", [False, True])

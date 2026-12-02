@@ -56,7 +56,12 @@ from .private_backup import (
     is_private_document,
 )
 from .record_timestamps import parse_datetime
-from .request_rules import RequestRules, async_get_request_rules
+from .request_rules import (
+    DEFAULT_MATCHING,
+    DEFAULT_WORDING_GROUPS,
+    RequestRules,
+    async_get_request_rules,
+)
 from .restore_references import (
     CONFIRM_DESTINATION_REFERENCES,
     async_restore_destination_references,
@@ -1562,7 +1567,11 @@ def _apply_usage_restore_retention(
 
 
 _REPLACEMENT_METRICS = {
-    SECTION_REQUEST_RULES: ("request_rules",),
+    SECTION_REQUEST_RULES: (
+        "request_rules",
+        "request_rule_wording_groups",
+        "request_rule_groups",
+    ),
     SECTION_PERSISTENT_MEMORY: ("persistent_memories",),
     SECTION_TEMPORARY_MEMORY: (
         "temporary_memories",
@@ -1589,6 +1598,15 @@ def _replacement_impact(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     before = {**current.summary(), **current_usage}
     after = target.summary()
+    if SECTION_REQUEST_RULES in selected:
+        for summary, state in ((before, current), (after, target)):
+            summary["request_rule_wording_groups"] = len(
+                state.request_rules.get("wording_groups", ())
+            )
+            summary["request_rule_groups"] = len(state.request_rules.get("groups", ()))
+        after["request_rule_defaults_changed"] = current.request_rules.get(
+            "defaults", DEFAULT_MATCHING
+        ) != target.request_rules.get("defaults", DEFAULT_MATCHING)
     if target.replaces_usage:
         for summary, snapshot in ((before, current), (after, target)):
             totals = snapshot.usage_totals
@@ -1619,6 +1637,9 @@ def _replacement_impact(
         current_counts.update((key, before[key]) for key in metrics)
         had_data = any(before[key] for key in metrics)
         keeps_data = any(after[key] for key in metrics)
+        if section == SECTION_REQUEST_RULES:
+            had_data = _has_authored_request_rules(current.request_rules)
+            keeps_data = _has_authored_request_rules(target.request_rules)
         if section == SECTION_USAGE:
             if not target.replaces_usage:
                 continue
@@ -1635,6 +1656,16 @@ def _replacement_impact(
         if had_data and not keeps_data:
             cleared.append(section)
     return after, {"current": current_counts, "cleared_sections": cleared}
+
+
+def _has_authored_request_rules(state: Mapping[str, Any]) -> bool:
+    wording = state.get("wording_groups")
+    return bool(
+        state.get("rules")
+        or state.get("groups")
+        or (wording and tuple(wording) != DEFAULT_WORDING_GROUPS)
+        or state.get("defaults", DEFAULT_MATCHING) != DEFAULT_MATCHING
+    )
 
 
 def _prepared_restore_from_selection(
@@ -2100,6 +2131,10 @@ async def async_materialize_restore(
             preview[key] = counts[key]
     if target.replaces_usage:
         preview["usage_daily_changed_days"] = counts["usage_daily_changed_days"]
+    if SECTION_REQUEST_RULES in selected:
+        preview["request_rule_defaults_changed"] = counts[
+            "request_rule_defaults_changed"
+        ]
     preview["replacement_impact"] = impact
     target.journaled_sections = frozenset(data_sections)
     target.validates_provider_routes = validates_routes

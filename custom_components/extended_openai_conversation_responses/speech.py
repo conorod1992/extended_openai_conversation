@@ -498,7 +498,7 @@ class StreamingSpeechSanitizer:
             self._needs_separator = False
         return self._format(link_safe, final=True)
 
-    def _emit(self, output: list[str], text: str) -> None:
+    def _emit(self, output: list[str], text: str, *, fence: bool = False) -> None:
         if self._pending_list_prefix:
             if "\n" in text and text.isspace():
                 prefix = self._pending_list_prefix
@@ -526,9 +526,11 @@ class StreamingSpeechSanitizer:
                         : max(0, _FORMAT_PREFIX_LIMIT - len(self._pending_list_prefix))
                     ]
                 return
-            elif len(self._pending_list_prefix) + len(
-                text
-            ) <= _FORMAT_PREFIX_LIMIT and all(char in "*_~" for char in text):
+            elif (
+                not fence
+                and len(self._pending_list_prefix) + len(text) <= _FORMAT_PREFIX_LIMIT
+                and all(char in "*_~" for char in text)
+            ):
                 # An inline wrapper is not yet readable list content. Keep its
                 # bounded opener with the prefix until text or removal proves it.
                 self._pending_list_prefix += text
@@ -539,7 +541,8 @@ class StreamingSpeechSanitizer:
                     self._suppressed_opener = self._suppressed_closer = None
                 return
             elif (
-                self._pending_list_link
+                not fence
+                and self._pending_list_link
                 and len(self._pending_list_prefix) + len(text) <= _FORMAT_PREFIX_LIMIT
                 and all(char in _URL_TRAILING_PUNCTUATION for char in text)
             ):
@@ -1513,7 +1516,7 @@ class StreamingSpeechSanitizer:
                             ):
                                 break
                             if newline >= 0 or final:
-                                self._emit(output, text[index:end])
+                                self._emit(output, text[index:end], fence=True)
                                 fences[len(output) - 1] = False
                                 self._end_block_fence()
                                 index = tail_end
@@ -1541,7 +1544,7 @@ class StreamingSpeechSanitizer:
                             self._block_quote_prefix = quote_prefix
                             self._block_list_indent = list_indent
                             self._original_list_indent = list_indent
-                            self._emit(output, text[index:end])
+                            self._emit(output, text[index:end], fence=True)
                             fences[len(output) - 1] = True
                             self._inline_scope.block_boundary(True)
                             index = newline

@@ -14,6 +14,7 @@
     "tests_real_ha/test_backup_restore_live_runtime_refresh.py",
     "tests_real_ha/test_backup_transfer_protocol.py",
     "tests_real_ha/test_bounded_ownership_model.py",
+    "tests_real_ha/test_broadcast_registry_targets.py",
     "tests_real_ha/test_browser_all_surfaces_scale_acceptance.py",
     "tests_real_ha/test_browser_compatibility_acceptance.py",
     "tests_real_ha/test_browser_identity_lifecycle_acceptance.py",
@@ -191,6 +192,12 @@
       "job": "stable",
       "selector": "tests_real_ha/",
       "reason": "test_backup_transfer_protocol runs in genuine HA acceptance; Enhanced retains its separate targeted stress campaigns."
+    },
+    "tests_real_ha/test_broadcast_registry_targets.py": {
+      "workflow": "real-ha.yml",
+      "job": "stable",
+      "selector": "tests_real_ha/",
+      "reason": "Broadcast parent, legacy composite, and computed alias regressions use genuine Home Assistant registries."
     },
     "tests_real_ha/test_browser_all_surfaces_scale_acceptance.py": {
       "workflow": "frontend.yml",

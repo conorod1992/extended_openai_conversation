@@ -16,6 +16,7 @@ from custom_components.extended_openai_conversation_responses import (
     usage,
 )
 from custom_components.extended_openai_conversation_responses.agent_config import AgentConfigError
+from custom_components.extended_openai_conversation_responses.request_rules import RequestRules
 from custom_components.extended_openai_conversation_responses.conversation_archive import (
     ArchiveSession,
     ArchiveTurn,
@@ -44,6 +45,48 @@ async def test_restore_cannot_unmask_an_existing_satellite_owner(monkeypatch):
         await transfer.async_materialize_restore(
             tx.hass, tx.entry, tx.subentry, imported, current_snapshot=tx.state,
         )
+
+
+@pytest.mark.parametrize("selection", ["wording", "rule_group", "defaults", "unselected"])
+async def test_request_rule_restore_reports_and_replaces_authored_data(monkeypatch, selection):
+    tx = RestoreHarness(monkeypatch)
+    original = RequestRules.validate_backup_data({
+        "wording_groups": [{"canonical": "garage", "alternatives": ["workshop"]}]
+        if selection in {"wording", "unselected"} else [],
+        "groups": [{"id": "evening", "name": "Evening"}]
+        if selection in {"rule_group", "unselected"} else [],
+        "defaults": {"word_forms": False} if selection in {"defaults", "unselected"} else {},
+    })
+    empty = RequestRules.validate_backup_data({})
+    tx.state.request_rules = deepcopy(original)
+    imported = replace(
+        tx.imported, request_rules=empty,
+        available_sections=frozenset({transfer.SECTION_KNOWLEDGE, transfer.SECTION_REQUEST_RULES}),
+    )
+    sections = [transfer.SECTION_KNOWLEDGE] if selection == "unselected" else [transfer.SECTION_REQUEST_RULES]
+    target, preview = await transfer.async_materialize_restore(
+        tx.hass, tx.entry, tx.subentry, imported,
+        sections=sections, current_snapshot=tx.state,
+    )
+    impact = preview["replacement_impact"]
+    if selection == "unselected":
+        assert target.request_rules == original
+        assert "request_rule_groups" not in preview
+        assert "request_rule_defaults_changed" not in preview
+        assert transfer.SECTION_REQUEST_RULES not in impact["cleared_sections"]
+    else:
+        assert target.request_rules == empty
+        assert impact["current"]["request_rules"] == preview["request_rules"] == 0
+        assert impact["current"]["request_rule_wording_groups"] == len(original["wording_groups"])
+        assert impact["current"]["request_rule_groups"] == len(original["groups"])
+        assert preview["request_rule_wording_groups"] == len(empty["wording_groups"])
+        assert preview["request_rule_groups"] == 0
+        assert preview["request_rule_defaults_changed"] is (selection == "defaults")
+        assert transfer.SECTION_REQUEST_RULES in impact["cleared_sections"]
+    await transfer.async_restore_transfer(
+        tx.hass, tx.entry, tx.subentry, imported, sections=sections,
+    )
+    assert tx.state.request_rules == (original if selection == "unselected" else empty)
 
 
 def _activity(state, category):
@@ -152,7 +195,7 @@ async def test_preview_counts_legacy_redacted_rules_after_destination_resolution
         current_snapshot=tx.state,
     )
     assert preview["replacement_impact"] == {
-        "current": {"request_rules": 1},
+        "current": {"request_rules": 1, "request_rule_wording_groups": 1, "request_rule_groups": 1},
         "cleared_sections": [],
     }
     assert preview["request_rules"] == len(target.request_rules["rules"]) == 1

@@ -451,7 +451,7 @@
         "temporary_add": "authenticated_user_scoped"
       },
       "behavioral_evidence": {
-        "add": "tests_real_ha/test_management_backend_acceptance.py::test_memories_round_trip_through_management_websocket",
+        "add": "tests_real_ha/test_management_backend_acceptance.py::test_manual_shared_memory_creation_uses_selected_owner_when_sharing_is_off",
         "clear": "tests/test_memory_ui_and_modes.py::test_ui_backend_broad_clear_requires_confirmation",
         "delete": "tests_real_ha/test_acceptance_seams.py::test_memory_edit_and_delete_survive_real_reload",
         "list": "tests_real_ha/test_user_ownership_privacy.py::test_management_websocket_lists_only_the_authenticated_users_personal_data",

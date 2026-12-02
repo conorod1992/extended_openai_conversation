@@ -1,6 +1,44 @@
 import {expect, test} from "@playwright/test";
 import {expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
 
+test("Shipped restore preview reports Request Rule group replacement", async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.goto(fixtureUrl("usage-maintenance/backup-restore", "&bundle=1"));
+  const panel = page.locator("extended-openai-management-panel");
+  const downloading = page.waitForEvent("download");
+  await panel.locator("#create-backup-transfer").click();
+  const path = await (await downloading).path();
+  await page.evaluate(() => {
+    const send = browserHarness.hass.callWS.bind(browserHarness.hass);
+    browserHarness.hass.callWS = async message => {
+      const result = await send(message);
+      if (message.action !== "import_inspect") return result;
+      const selected = message.data.sections || [];
+      const rules = selected.includes("request_rules");
+      return {...result, available_sections:["configuration", "request_rules"], preview:{
+        ...result.preview,
+        selected_sections:selected,
+        ...(rules ? {request_rules:0, request_rule_wording_groups:0, request_rule_groups:0, request_rule_defaults_changed:true} : {}),
+        replacement_impact:{
+          current:rules ? {request_rules:0, request_rule_wording_groups:1, request_rule_groups:1} : {},
+          cleared_sections:rules ? ["request_rules"] : [],
+        },
+      }};
+    };
+  });
+  await panel.locator("#backup-file-transfer").setInputFiles(path);
+  const summary = panel.locator("#restore-summary");
+  await expect(summary).toContainText("0 rules, 1 wording group, 1 rule group current");
+  await expect(summary).toContainText("0 rules, 0 wording groups, 0 rule groups after restore");
+  await expect(summary).toContainText("Existing data will be cleared.");
+  await expect(summary).toContainText("Request Rule matching defaults will change.");
+  await panel.locator('.transfer-restore-section[value="request_rules"]').uncheck();
+  await expect(panel.locator("#restore-transfer-apply")).toBeEnabled();
+  await expect(summary).not.toContainText("wording groups");
+  await expect(summary).not.toContainText("Existing data will be cleared.");
+  await expectHarnessClean(page, errors);
+});
+
 for (const withDaily of [false, true]) test(`Shipped restore preview shows aggregate-only Usage (daily=${withDaily})`, async ({page}) => {
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("usage-maintenance/backup-restore", "&bundle=1"));

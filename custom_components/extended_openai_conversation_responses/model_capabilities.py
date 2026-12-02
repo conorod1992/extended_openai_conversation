@@ -28,6 +28,10 @@ class OutputTokenLimitError(ModelCapabilityError):
     """The configured maximum response length is invalid for the model."""
 
 
+class APIPathError(ModelCapabilityError):
+    """The selected API path conflicts with a Basic setting."""
+
+
 _ACTIVE_CAPABILITY_SNAPSHOT: ContextVar[tuple[str, Mapping[str, Any]] | None] = (
     ContextVar("extended_openai_model_capability_snapshot", default=None)
 )
@@ -158,10 +162,10 @@ def validate_api_path(
 ) -> str:
     """Validate API and function-calling support for one selected path."""
     if api not in {API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS}:
-        raise ModelCapabilityError(f"Unknown API path: {api}")
+        raise APIPathError(f"Unknown API path: {api}")
     capabilities = _request_capabilities(model)
     if not capabilities["api"][api]:
-        raise ModelCapabilityError(f"{model} does not support {api}.")
+        raise APIPathError(f"{model} does not support {api}.")
     validate_reasoning_effort(model, effort, api)
     if tools_required and not capability_allowed(model, "function", api, effort=effort):
         raise ModelCapabilityError(
@@ -169,7 +173,7 @@ def validate_api_path(
         )
     if web_search and not capability_allowed(model, "web_search", api, effort=effort):
         if api == API_MODE_CHAT_COMPLETIONS:
-            raise ModelCapabilityError(
+            raise APIPathError(
                 "Web Search requires the Responses API. Select Responses API mode "
                 "or use a model for which Auto resolves to Responses."
             )

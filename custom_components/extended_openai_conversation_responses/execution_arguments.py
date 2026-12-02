@@ -28,7 +28,9 @@ def prepare_service_target(value: Any) -> Any:
     ]
 
 
-def prepare_service_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:
+def prepare_service_arguments(
+    arguments: Mapping[str, Any], *, replay: bool = False
+) -> dict[str, Any]:
     """Resolve native service aliases and target representation before dispatch."""
     if not isinstance(arguments, Mapping) or any(
         not isinstance(key, str) for key in arguments
@@ -60,7 +62,13 @@ def prepare_service_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:
     data = deepcopy(dict(raw_data))
     entity_id = data.get("entity_id", deepcopy(arguments.get("entity_id")))
     if isinstance(entity_id, str):
-        entity_id = prepare_service_target(entity_id)
+        # A scalar is part of the service contract. Recovery still treats
+        # a scalar and a singleton list as the same requested target.
+        entity_id = (
+            prepare_service_target(entity_id)
+            if replay or "," in entity_id
+            else entity_id.strip() or []
+        )
     if entity_id is not None:
         data["entity_id"] = entity_id
     # Indirect selectors and entity-ID lists retain their handler-visible shape.
@@ -101,7 +109,7 @@ def execution_identity(
                 if isinstance(mapping, _ResponseIdentity):
                     return deepcopy(dict(inputs))
             try:
-                return prepare_execution_arguments(config, inputs)
+                return prepare_execution_arguments(config, inputs, replay=True)
             except HomeAssistantError:
                 # Replay comparison cannot prevalidate a later Composite child.
                 # Preserve invalid inputs exactly so dispatch rejects at its own step.
@@ -121,7 +129,10 @@ def execution_identity(
 
 
 def prepare_execution_arguments(
-    function_config: Mapping[str, Any], arguments: Mapping[str, Any]
+    function_config: Mapping[str, Any],
+    arguments: Mapping[str, Any],
+    *,
+    replay: bool = False,
 ) -> dict[str, Any]:
     """Normalize only equivalences implemented by the selected executor.
 
@@ -132,10 +143,10 @@ def prepare_execution_arguments(
         return deepcopy(dict(arguments))
     name = function_config.get("name")
     if name == "execute_service_single":
-        return prepare_service_arguments(arguments)
+        return prepare_service_arguments(arguments, replay=replay)
     if name == "execute_service":
         actions = _validate_execute_service_request(arguments)
-        prepared = [prepare_service_arguments(item) for item in actions]
+        prepared = [prepare_service_arguments(item, replay=replay) for item in actions]
         result = deepcopy(
             {key: value for key, value in arguments.items() if key != "list"}
         )

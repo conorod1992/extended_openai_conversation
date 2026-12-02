@@ -522,6 +522,25 @@ class IntercomManager:
         self._refresh_state_listener()
         entities = set(entity_ids or [])
         devices = set(device_ids or [])
+        if (
+            devices
+            and (
+                expand := getattr(
+                    dr.async_get(self.hass),
+                    "async_get_devices_for_composite_device_id",
+                    None,
+                )
+            )
+            is not None
+        ):
+            resolved_devices: set[str] = set()
+            for device_id in devices:
+                split = expand(device_id)
+                if split:
+                    resolved_devices.update(device.id for device in split)
+                else:
+                    resolved_devices.add(device_id)
+            devices = resolved_devices
         areas = set(area_ids or [])
         floors = set(floor_ids or [])
         labels = set(label_ids or [])

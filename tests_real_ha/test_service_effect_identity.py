@@ -41,11 +41,14 @@ async def _service_owner(hass, schema):
     return entity, log, exchange, effects, validations
 
 
-def _args(amount):
+def _args(amount, *, scalar=False):
     return {
         "domain": "probe",
         "service": "apply",
-        "service_data": {"amount": amount, "entity_id": "sensor.probe"},
+        "service_data": {
+            "amount": amount,
+            "entity_id": "sensor.probe" if scalar else ["sensor.probe"],
+        },
     }
 
 

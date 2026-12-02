@@ -87,6 +87,37 @@ test("Memory revision conflict protects open editor and refresh/reopen uses fres
   await expect(panel.locator('[data-memory-id="memory-1"]')).toContainText("Reopened edit");
 });
 
+test("Shipped Memory editor can create for Shared household from either view while sharing is off", async ({page}) => {
+  const panel = await openDataCollection(page, "persistent", 20, true);
+  const shared = "shared:household";
+  await panel.evaluate((host, scopeId) => {
+    const scopes = [...host._data.scopes, {scope_id:scopeId, scope_type:"shared", display_name:"Shared household", memory_count:0}];
+    const send = browserHarness.hass.callWS.bind(browserHarness.hass);
+    browserHarness.hass.callWS = message => message.section === "scopes" ? Promise.resolve({scopes}) : send(message);
+    host._selectedAgent().shared_memory_mode = "disabled";
+    host._data.scopes = scopes;
+    host._baseScopes = scopes;
+    host._scopeCatalogCache.clear();
+    host._eocScopeCatalogTimes.clear();
+    host._render();
+  }, shared);
+  const owner = panel.locator("#memory-owner");
+  await panel.locator("#add-memory").click();
+  await owner.selectOption(shared);
+  await panel.locator("#memory-content").fill("Household fact added from Personal");
+  await panel.locator("#memory-save").click();
+  await expect(panel.locator("#memory-dialog")).toHaveJSProperty("open", false);
+  await panel.locator("#scope").selectOption(shared);
+  await expect(panel.locator(".memory-list")).toContainText("Household fact added from Personal");
+  await panel.locator("#add-memory").click();
+  await expect(owner).toHaveValue(shared);
+  await panel.locator("#memory-content").fill("Household fact added from Shared household");
+  await panel.locator("#memory-save").click();
+  await expect(panel.locator(".memory-list")).toContainText("Household fact added from Shared household");
+  const calls = await page.evaluate(() => dataCollectionBackend.calls.filter(call => call.action === "add"));
+  expect(calls.map(call => [call.scope_id, call.target_scope_id])).toEqual([["user:test-user", shared], [shared, shared]]);
+});
+
 test("Memory moves use one update, preserve ID, and reconcile both directions", async ({page}) => {
   const panel = await openDataCollection(page, "persistent", 20);
   await page.evaluate(() => {

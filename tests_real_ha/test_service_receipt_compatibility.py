@@ -539,9 +539,11 @@ async def test_precise_unknown_or_partial_effect_guards_only_same_operation(
     hass, failure, changed
 ):
     effects = []
+    targets = []
 
     async def apply(call):
         effects.append(call.data["amount"])
+        targets.append(call.data["entity_id"])
         hass.states.async_set("sensor.probe", str(call.data["amount"]))
         if failure == "handler" and call.data["amount"] == 1:
             raise vol.Invalid("after effect").with_traceback(None)
@@ -551,26 +553,30 @@ async def test_precise_unknown_or_partial_effect_guards_only_same_operation(
         "probe",
         "apply",
         apply,
-        schema=vol.Schema({"amount": int, "entity_id": [str]}),
+        schema=vol.Schema({"amount": int, "entity_id": vol.Any(str, [str])}),
     )
     entity, log, exchange = exchange_owner(
         hass,
         {"type": "native", "name": "execute_service"},
         exposed=[{"entity_id": "sensor.probe"}],
     )
-    first = [_args(1)]
+    first = [_args(1, scalar=True)]
     if failure == "later_schema":
         first.append(_args("invalid"))
     await exchange({"list": first, "noise": "first"})
     guard.remember_unacknowledged_calls(entity, log, set())
     retry = {"list": [_args(2 if changed else 1)], "noise": "retry"}
-    # The whole-call input differs, but only the prepared child controls replay.
+    # The whole-call input differs, and scalar/list forms of the same
+    # requested target must still identify the same possible native effect.
     if changed:
         await exchange(retry)
     else:
         with pytest.raises(HomeAssistantError, match="not acknowledged"):
             await exchange(retry)
     assert effects == ([1, 2] if changed else [1])
+    assert targets == (
+        ["sensor.probe", ["sensor.probe"]] if changed else ["sensor.probe"]
+    )
     assert hass.states.get("sensor.probe").state == ("2" if changed else "1")
 
 
