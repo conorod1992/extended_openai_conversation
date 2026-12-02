@@ -161,6 +161,7 @@ async def test_failed_provider_stream_does_not_publish_pending_speech(
 
 @pytest.mark.parametrize("raw,expected,progressive_expected", [
     ("Result\n5.\nDone", "Result\n5.\nDone", None),
+    ("~~~yaml\nurl: https://example.com/automation\n  delay: 5\n~~~", "url: https://example.com/automation\n  delay: 5", None),
     ("> 5.\n", "5.", None),
     ("The switch is ***off*** [a.com](https://a.com) [b.com](https://b.com) ***now***.", "The switch is off now.", None),
     (r"\![a photograph](https://example.com/image.png)", "!a photograph", None),
@@ -178,7 +179,7 @@ async def test_failed_provider_stream_does_not_publish_pending_speech(
     ("Open **https://example.invalid/guide**,\u2014never press Reset.", "Open,\u2014never press Reset.", None),
     ("Open \u201chttps://example.invalid/guide\u201d\u2014\u201ccontact@example.invalid\u201d can help.", "Open \u2014\u201ccontact@example.invalid\u201d can help.", None),
     ("Open **https://example.invalid/guide**\u2014**never**\u2014press Reset.", "Open \u2014never\u2014press Reset.", None),
-], ids=["standalone-number", "quoted-number", "consecutive-links", "escaped-image", "combined", "escaped-punctuation-code", "setext-equals", "literal-spacing", "single-emphasis-spacing", "nested-emphasis-spacing", "punctuation-attachment", "dashed-url-userinfo", "prose-dash-after-port", "dashed-prose-after-quoted-url", "dashed-prose-after-emphasized-phrase", "comma-before-dashed-negation", "separate-quoted-prose", "separate-emphasized-negation"])
+], ids=["standalone-number", "tilde-fenced-yaml", "quoted-number", "consecutive-links", "escaped-image", "combined", "escaped-punctuation-code", "setext-equals", "literal-spacing", "single-emphasis-spacing", "nested-emphasis-spacing", "punctuation-attachment", "dashed-url-userinfo", "prose-dash-after-port", "dashed-prose-after-quoted-url", "dashed-prose-after-emphasized-phrase", "comma-before-dashed-negation", "separate-quoted-prose", "separate-emphasized-negation"])
 async def test_assist_speech_regressions_preserve_provider_history(
     hass, hass_ws_client, monkeypatch, raw, expected, progressive_expected
 ):

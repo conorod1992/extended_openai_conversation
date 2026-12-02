@@ -385,6 +385,7 @@ class StreamingSpeechSanitizer:
         self._format_previous = ""
         self._format_depth = 0
         self._link_code = 0
+        self._block_fence_char = ""
         self._link_block = False
         self._block_list_indent: int | None = None
         self._format_fences: dict[int, tuple[int, bool]] = {}
@@ -1272,6 +1273,7 @@ class StreamingSpeechSanitizer:
         self._inline_scope.block_boundary(False)
         self._link_block = False
         self._link_code = 0
+        self._block_fence_char = ""
         self._block_quote_prefix = ""
         self._block_list_indent = None
 
@@ -1480,14 +1482,19 @@ class StreamingSpeechSanitizer:
                     continue
             if (
                 self.markdown
-                and char == "`"
+                and (
+                    char == self._block_fence_char
+                    if self._link_block
+                    else char == "`"
+                    or (char == "~" and not self._link_code and not self._inline_only)
+                )
                 and (
                     self._link_code
                     or not self._is_escaped(text, index, self._link_backslashes)
                 )
             ):
                 end = index
-                while end < len(text) and text[end] == "`":
+                while end < len(text) and text[end] == char:
                     end += 1
                 if end == len(text) and not final:
                     break
@@ -1526,10 +1533,11 @@ class StreamingSpeechSanitizer:
                 ):
                     newline = text.find("\n", end, index + self.max_buffer_chars + 1)
                     info_end = newline if newline >= 0 else len(text)
-                    if "`" not in text[end:info_end]:
+                    if char == "~" or "`" not in text[end:info_end]:
                         if newline >= 0:
                             self._link_code = count
                             self._link_block = True
+                            self._block_fence_char = char
                             self._block_quote_prefix = quote_prefix
                             self._block_list_indent = list_indent
                             self._original_list_indent = list_indent
@@ -1540,22 +1548,25 @@ class StreamingSpeechSanitizer:
                             continue
                         if not final and len(text) - index <= self.max_buffer_chars:
                             break
-                if not self._link_code:
-                    has_closer = self._inline_code_has_closer(text, index, end, final)
-                    if has_closer is None:
-                        break
-                    if not has_closer:
-                        if count == 1:
-                            self._emit(output, _RenderedLabel(text[index:end], ()))
-                        index = end
-                        continue
-                    self._link_code = count
-                elif count == self._link_code:
-                    self._link_code = 0
-                    self._block_quote_prefix = ""
-                self._emit(output, text[index:end])
-                index = end
-                continue
+                if char == "`":
+                    if not self._link_code:
+                        has_closer = self._inline_code_has_closer(
+                            text, index, end, final
+                        )
+                        if has_closer is None:
+                            break
+                        if not has_closer:
+                            if count == 1:
+                                self._emit(output, _RenderedLabel(text[index:end], ()))
+                            index = end
+                            continue
+                        self._link_code = count
+                    elif count == self._link_code:
+                        self._link_code = 0
+                        self._block_quote_prefix = ""
+                    self._emit(output, text[index:end])
+                    index = end
+                    continue
             if self._link_code:
                 if (
                     not self._link_block
