@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from sqlalchemy.engine import URL
 
 from custom_components.extended_openai_conversation_responses.functions import (
     sqlite as module,
@@ -37,7 +38,11 @@ async def test_implicit_file_matches_sqlalchemy_semantics(
         "uri": f"sqlite:///{custom.as_uri()}?mode=rw&cache=shared&uri=true&timeout=20",
         "relative_uri": "sqlite:///file:custom.db?uri=true&mode=rw",
         "uri_plain": "sqlite:///custom.db?uri=true",
-        "special": f"sqlite:///{special.as_uri()}?uri=true",
+        # SQLAlchemy 2.1 percent-decodes the outer database component.
+        # Let the installed version serialize the nested SQLite URI.
+        "special": URL.create(
+            "sqlite", database=special.as_uri(), query={"uri": "true"}
+        ).render_as_string(),
     }
     monkeypatch.setattr(
         module.recorder,
