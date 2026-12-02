@@ -119,7 +119,12 @@ test("configuration errors survive navigation and reveal collapsed fields withou
   await panel.locator("#config-max_tokens").fill("-1");
   await panel.getByRole("button", {name:"Usage & Maintenance", exact:true}).click();
   await panel.getByRole("button", {name:"Usage data retention", exact:true}).click();
-  await panel.locator("#save-config").press("Enter");
+  await expect(panel.getByRole("combobox", {name:"Keep request details for"})).toBeVisible();
+  const save = panel.locator("#save-config");
+  await save.focus();
+  await expect(save).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => page.evaluate(() => typeof window.releaseConfigurationErrors)).toBe("function");
   await expect.poll(() => panel.evaluate(host => host.shadowRoot.activeElement?.id || "")).toBe("");
   await page.evaluate(() => window.releaseConfigurationErrors());
   const errors = panel.getByRole("region", {name:"Configuration errors", exact:true});
