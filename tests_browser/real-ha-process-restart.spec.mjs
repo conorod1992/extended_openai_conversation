@@ -173,15 +173,36 @@ test("open Home Assistant page survives a real backend process death and restart
     await expect(panel.getByText("Unsaved changes", {exact: true})).toHaveCount(0, {timeout:30_000});
   }
 
-  await title.fill("After real HA restart");
-  await expect(panel.getByText("Unsaved changes", {exact: true})).toBeVisible();
-  await panel.getByRole("button", {name: "Save changes", exact: true}).click();
-  await expect(panel.getByText("Unsaved changes", {exact: true})).toHaveCount(0, {timeout: 30_000});
+  const afterRestartTitle = "After real HA restart";
+  const unsaved = panel.getByText("Unsaved changes", {exact: true});
+  const save = panel.getByRole("button", {name: "Save changes", exact: true});
+  const status = panel.locator("#toast");
+  await title.fill(afterRestartTitle);
+  await expect(unsaved).toBeVisible();
+  await save.click();
+  // The replacement process starts a new revision lineage. If the panel still
+  // has the old acknowledgement, exercise its conflict recovery in place.
+  await expect.poll(async () => {
+    if (!await unsaved.isVisible()) return "saved";
+    return (await status.textContent()).includes("The saved configuration changed")
+      ? "revision-conflict" : "pending";
+  }, {timeout: 30_000}).toMatch(/^(saved|revision-conflict)$/);
+  if (await unsaved.isVisible()) {
+    await save.click();
+    await expect(status).toContainText("Configuration refreshed");
+    await expect(title).toHaveValue(afterRestartTitle);
+    await expect(unsaved).toBeVisible();
+    await save.click();
+  }
+  await expect(unsaved).toHaveCount(0, {timeout: 30_000});
 
   // A read after the post-restart write proves the recovered panel is not merely
   // rendering stale pre-crash state.
-  await expect(title).toHaveValue("After real HA restart");
-  await expect(panel.locator("#agent option:checked")).toHaveText("After real HA restart");
+  await expect(title).toHaveValue(afterRestartTitle);
+  await expect(panel.locator("#agent option:checked")).toHaveText(afterRestartTitle);
+  expect(await panel.evaluate(async host => (await host._call("configuration", "get")).title))
+    .toBe(afterRestartTitle);
+  expect(await page.evaluate(() => window.__extendedOpenAIRestartSentinel)).toBe(sentinel);
 
   expect(integrationPageErrors).toEqual([]);
   fs.writeFileSync(marker("browser-complete"), "complete\n");

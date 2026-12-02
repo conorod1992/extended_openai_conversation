@@ -1071,7 +1071,7 @@ class ExtendedOpenAIAgentEntity(
                     ),
                     timeout_minutes,
                     namespace=guest_namespace,
-                    native_user_id=user_input.context.user_id,
+                    native_authenticated=user_input.context.user_id is not None,
                 )
                 provisional_claim = ProvisionalConversationIDClaim(
                     getattr(self, "hass", None)

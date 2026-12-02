@@ -761,7 +761,7 @@ async def test_assist_passes_configured_continuity_scope_timeout_and_guest_names
         "namespace": entity._continuity.guest_namespace(
             entity._guest_continuity_access(GuestCapabilityPolicy(guest))
         ),
-        "native_user_id": "alice",
+        "native_authenticated": True,
     }
 
 
@@ -1175,7 +1175,12 @@ async def test_resumed_mapped_voice_archive_keeps_live_private_marker_through_re
     agent_id = tx.subentry.subentry_id
     continuity = entity._continuity = ConversationContinuity(agent_id)
     resolution = await continuity.async_resolve(
-        CONVERSATION_CONTINUITY_DEVICE, scope, device_id, None, 15, native_user_id=None
+        CONVERSATION_CONTINUITY_DEVICE,
+        scope,
+        device_id,
+        None,
+        15,
+        native_authenticated=False,
     )
     log.conversation_id = resolution.conversation_id
     archive = entity._archive = ConversationArchive(FakeArchiveStorage(), agent_id)

@@ -14,7 +14,6 @@ from uuid import uuid4
 from homeassistant.components import conversation
 from homeassistant.components.conversation.chat_log import current_chat_log
 from homeassistant.helpers.chat_session import ChatSession, current_session
-from homeassistant.helpers.typing import UNDEFINED, UndefinedType
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -408,7 +407,7 @@ class ConversationContinuity:
         timeout_minutes: int,
         *,
         namespace: str | None = None,
-        native_user_id: str | UndefinedType | None = UNDEFINED,
+        native_authenticated: bool = True,
     ) -> ContinuityResolution:
         """Resolve the owned session and record opt-in latency diagnostics."""
         import time
@@ -423,7 +422,7 @@ class ConversationContinuity:
             incoming_conversation_id,
             timeout_minutes,
             namespace=namespace,
-            native_user_id=native_user_id,
+            native_authenticated=native_authenticated,
         )
         record_continuity_resolution(
             result,
@@ -446,7 +445,7 @@ class ConversationContinuity:
         timeout_minutes: int,
         *,
         namespace: str | None = None,
-        native_user_id: str | UndefinedType | None = UNDEFINED,
+        native_authenticated: bool,
     ) -> ContinuityResolution:
         """Resolve one request using a small lock and no network I/O."""
         if incoming_conversation_id is not None:
@@ -485,7 +484,7 @@ class ConversationContinuity:
             scope,
             device_id,
             namespace,
-            native_authenticated=native_user_id is not None,
+            native_authenticated=native_authenticated,
         )
         if key is None:
             if namespace is not None:

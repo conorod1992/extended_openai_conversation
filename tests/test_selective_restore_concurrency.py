@@ -605,9 +605,13 @@ async def test_archive_restore_only_extends_privacy_for_verified_destination_ses
     monkeypatch.setattr(restore_recovery, "_active_agent", lambda *_: SimpleNamespace(_continuity=manager))
     scope = user_scope("alice", source="device_mapping" if mapped_voice else "authenticated_user")
     if managed:
-        kwargs = {"native_user_id": None} if mapped_voice else {}
         resolution = await manager.async_resolve(
-            CONVERSATION_CONTINUITY_USER, scope, None, None, 30, **kwargs
+            CONVERSATION_CONTINUITY_USER,
+            scope,
+            None,
+            None,
+            30,
+            native_authenticated=not mapped_voice,
         )
         conversation_id = resolution.conversation_id
         key = f"continuity:{resolution.key}"
