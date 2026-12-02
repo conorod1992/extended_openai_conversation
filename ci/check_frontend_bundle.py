@@ -112,7 +112,8 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # Overview focus, catalogue acknowledgement and frontend recovery add about 10.7 KiB across JS assets.
 # Centering and the document gutter bring total JS to 964,497 bytes, with
 # 129,274 bytes in the management entry.
-CEILINGS = {"javascript": 964_600, "css": 65_000, "management_entry": 129_350}
+# The recovery follow-up adds around 4.4 kB of total JS and 1.8 kB to the entry.
+CEILINGS = {"javascript": 969_100, "css": 65_000, "management_entry": 131_250}
 
 
 def measure(dist: Path) -> dict[str, int]:

@@ -1,6 +1,7 @@
-import {CONFIG_OWNER_BY_KEY} from "./management-config-owners.js";
+const fullSnapshotFields = ["chat_model", "api_mode", "prompt", "functions", "function_groups"];
+const optionalModelFields = new Set(["reasoning_effort", "service_tier"]);
 
-export function isConfigurationSnapshot(response, projection = "full", recovery = false) {
+export function isConfigurationSnapshot(response, projection = "full", {baseline, submitted = [], recovery = false} = {}) {
   const record = value => Boolean(value && typeof value === "object" && !Array.isArray(value));
   if (!record(response) || !record(response.config) || typeof response.title !== "string" || !response.title.trim()
       || typeof response.revision !== "string" || !response.revision.trim()
@@ -11,7 +12,19 @@ export function isConfigurationSnapshot(response, projection = "full", recovery 
     return response.projection === "retention" && keys.length > 0 && keys.every(retention)
       && keys.every(key => Number.isSafeInteger(response.config[key]) && response.config[key] >= 0);
   }
-  return (response.projection == null || response.projection === "full") && (!keys.length ? !recovery : keys.some(key => recovery ? Object.hasOwn(CONFIG_OWNER_BY_KEY, key) && !retention(key) : !retention(key)));
+  if (response.projection != null && response.projection !== "full") return false;
+  const previous = Object.keys(baseline || {}).filter(key => !optionalModelFields.has(key));
+  const has = key => Object.hasOwn(response.config, key);
+  // Current full reads declare a server epoch. Legacy responses can be
+  // narrower, but a refresh must cover the previously established fields.
+  const requiresFullShape = response.projection === "full" || response.server_epoch != null
+    || (recovery && previous.filter(key => !retention(key)).length < 2);
+  if (requiresFullShape && !fullSnapshotFields.every(has)) return false;
+  if (!previous.every(has)) return false;
+  if (!submitted.every(key => has(key) || key === "reasoning_effort" && (
+    typeof response.inactive_reasoning_effort === "string" || response.model_capabilities?.reasoning?.supported === false
+  ))) return false;
+  return !keys.length || keys.some(key => !retention(key));
 }
 
 export function isConfigurationRevisionConflict(error) {

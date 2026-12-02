@@ -8,7 +8,7 @@ for (const conflicts of [false, true]) {
     const latest = state.records.get(agentA);
     latest.revision = "r1";
     latest.server_epoch = "new-process";
-    latest.config.max_tokens = 200;
+    Object.assign(latest.config, {chat_model:"gpt-5-mini", api_mode:"responses", max_tokens:200});
     if (conflicts) latest.config.prompt = "New saved prompt";
     edit(panel, "prompt", "My draft");
     const write = state.holdWrite("conflict"), saving = saveConfiguration(panel);

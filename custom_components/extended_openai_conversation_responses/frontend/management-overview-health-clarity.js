@@ -11,8 +11,9 @@ function overviewModel(panel) {
     ? projection : null;
   const provider = String(snapshot?.provider || agent?.provider || "").toLowerCase().includes("azure") ? "azure" : "openai";
   const config = !panel._configDataStale && panel._draftAgentId === agent?.subentry_id ? panel._configData?.config : null;
-  const model = String((provider === "azure" && (config?.azure_model || snapshot?.azure_model || agent?.azure_model))
-    || snapshot?.model || agent?.model || "");
+  const authoritative = snapshot && panel._result.observedAt != null;
+  const azureBinding = authoritative ? snapshot.azure_model : agent?.azure_model || config?.azure_model;
+  const model = String((provider === "azure" && azureBinding) || snapshot?.model || agent?.model || "");
   return {model, provider};
 }
 
@@ -168,22 +169,13 @@ async function applyOverviewModelData(panel) {
   if (!current()) return;
   if (panel._eocOverviewModelDataRead) panel._eocOverviewModelDataRead.error = null;
   await presentAcknowledgedMutation(panel, current, "Model data update applied", null, result);
-  if (!current()) return;
-  const authenticated = captureAuthentication(panel);
-  const agentId = panel._agentId;
-  const entryId = panel._selectedAgent?.()?.entry_id;
-  try { await panel._loadSectionData?.(true, {refreshOverview:true}); }
-  catch (error) {
-    if (authenticated() && panel.isConnected !== false && panel._page === "overview"
-        && panel._agentId === agentId && panel._selectedAgent?.()?.entry_id === entryId
-        && overviewModel(panel).model === model) {
-      panel._toast?.(`Model data update applied. Overview could not be refreshed: ${error.message || String(error)}`, true);
-    }
-  }
 }
 
 function ensureOverviewModelData(panel, retry = false) {
-  if (panel?._data?.is_admin !== true || panel?._page !== "overview" || modelDataOperationState(panel).pending) return;
+  if (panel?._data?.is_admin !== true || panel?._page !== "overview") return;
+  const {pending, recovery} = modelDataOperationState(panel);
+  if (pending || recovery && !retry || panel._result?.catalogueEpoch != null
+      && panel._result.catalogueEpoch !== (panel._eocModelCatalogueEpoch || 0)) return;
   const owner = captureModelVisit(panel);
   const previous = panel._eocOverviewModelDataRead;
   const epoch = panel._eocModelCatalogueEpoch || 0;

@@ -405,7 +405,8 @@ test("Overview Model Data retains one Azure operation across remounts and recove
       }
       const result = await call(request);
       if (request.section === "overview" && request.action === "primary") {
-        Object.assign(result.agent, {provider:agent.provider, model:agent.model, azure_model:agent.azure_model});
+        Object.assign(result.agent, {provider:"azure", model:"current-azure-deployment"});
+        if (!modelOperations.clearedBinding) result.agent.azure_model = "gpt-5-mini";
       }
       return result;
     };
@@ -434,6 +435,10 @@ test("Overview Model Data retains one Azure operation across remounts and recove
   expect(requests.map(({provider, model}) => [provider, model])).toEqual([
     ["azure", "gpt-5-mini"], ["azure", "gpt-5-mini"],
   ]);
+  await page.evaluate(() => { modelOperations.clearedBinding = true; });
+  await panel.getByRole("button", {name:"Refresh Overview"}).click();
+  await expect.poll(() => page.evaluate(() => modelOperations.requests.some(request =>
+    request.action === "lookup" && request.provider === "azure" && request.model === "current-azure-deployment"))).toBe(true);
 });
 
 test("failed styles and optional Overview and Search assets offer reload while core controls work", async ({page}) => {
@@ -464,4 +469,118 @@ test("failed styles and optional Overview and Search assets offer reload while c
   errors.consoleErrors = errors.consoleErrors.filter(item => !injected.test(item));
   errors.requestFailures = errors.requestFailures.filter(item => !injected.test(item));
   await expectHarnessClean(page, errors);
+});
+
+test("a live Guest Mode refresh leaves other Overview facts on their original freshness window", async ({page}) => {
+  await page.clock.install();
+  await page.goto(fixtureUrl("overview"));
+  const panel = page.locator("extended-openai-management-panel");
+  const guest = panel.locator('[data-overview-section="guest-mode"]');
+  await expect(guest).toContainText("Inactive");
+  await expect.poll(() => panel.evaluate(host => Boolean(host._eocSectionCacheTimes.get(host._sectionCacheKey("overview"))))).toBe(true);
+  const loadedAt = await panel.evaluate(host => {
+    const time = host._eocSectionCacheTimes.get(host._sectionCacheKey("overview"));
+    const call = host.hass.callWS.bind(host.hass);
+    host.hass.callWS = async request => request.action === "detail" && request.kind === "guest_mode"
+      ? {kind:"guest_mode", agent:{guest_mode:{state:"active", currently_active:true}}} : call(request);
+    return time;
+  });
+  await page.clock.fastForward(61_000);
+  await expect(guest).toContainText("Active");
+  expect(await panel.evaluate(host => host._eocSectionCacheTimes.get(host._sectionCacheKey("overview")))).toBe(loadedAt);
+  const primaryReads = () => page.evaluate(() => browserHarness.calls.filter(call => call.section === "overview" && call.action === "primary").length);
+  const before = await primaryReads();
+  await panel.evaluate(async host => {
+    await host._navigate("guide");
+    await host._navigate("overview");
+  });
+  expect(await primaryReads()).toBe(before + 1);
+});
+
+test("Overview refresh updates picker metadata and the Guest Mode state in Settings Search", async ({page}) => {
+  await page.goto(fixtureUrl("overview"));
+  const panel = page.locator("extended-openai-management-panel");
+  const guest = panel.locator('[data-overview-section="guest-mode"]');
+  await expect(guest).toContainText("Inactive");
+  const search = panel.locator("#settings-search");
+  const results = panel.getByRole("listbox", {name:"Settings search results"});
+  await search.fill("assistant name");
+  await expect(results).toContainText("Jarvis");
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    host.hass.callWS = async request => {
+      const result = await call(request);
+      if (request.section === "configuration" && request.action === "get") {
+        return {...result, title:"Updated fixture title", config:{...result.config, chat_model:"updated-fixture-model"}};
+      }
+      if (request.section === "overview" && request.action === "primary") {
+        Object.assign(result.agent, {title:"Updated fixture title", model:"updated-fixture-model"});
+      }
+      if (request.action === "detail" && request.kind === "memory") result.agent.memory_count = 300;
+      if (request.action === "detail" && request.kind === "guest_mode") {
+        result.agent.guest_mode = {state:"active_indefinitely", currently_active:true};
+      }
+      return result;
+    };
+  });
+  await panel.getByRole("button", {name:"Refresh Overview"}).click();
+  await expect(guest).toContainText(/Active indefinitely/i);
+  await expect(panel.locator("#agent option:checked")).toHaveText("Updated fixture title");
+  await expect(panel.locator(".agent-picker small")).toContainText("updated-fixture-model");
+  await expect(results).toContainText("Updated fixture title");
+  await search.fill("guest mode");
+  await expect(results).toContainText(/Active indefinitely/i);
+  await expect(panel.locator('[data-overview-section="memories"]')).toContainText("300");
+  expect(await panel.evaluate(host => host._selectedAgent().memory_count)).toBe(1);
+});
+
+test("a retired Model Data operation wakes the later Overview visit and abandons obsolete detail reads", async ({page}) => {
+  await page.goto(fixtureUrl("overview"));
+  const panel = page.locator("extended-openai-management-panel");
+  const card = panel.locator("[data-eoc-model-data-card]");
+  await expect(card).toContainText("Catalogue v1");
+  await panel.evaluate(async host => {
+    const call = host.hass.callWS.bind(host.hass);
+    window.modelSettlement = {applies:0, lookups:0, applied:false, primary:0};
+    host.hass.callWS = async request => {
+      if (request.type.endsWith("/model_catalog")) {
+        if (request.action === "apply") {
+          modelSettlement.applies++;
+          await new Promise(resolve => { modelSettlement.finish = resolve; });
+          modelSettlement.applied = true;
+        } else modelSettlement.lookups++;
+        return {catalog_version:modelSettlement.applied ? 3 : 2, catalog_generation:modelSettlement.applied ? 3 : 2,
+          update_available:!modelSettlement.applied, available_catalog_version:3, source:"downloaded"};
+      }
+      const result = await call(request);
+      if (request.action === "primary" && request.section === "overview") modelSettlement.primary++;
+      if (request.action === "detail" && request.kind === "guest_mode" && modelSettlement.applies) {
+        if (!modelSettlement.applied) {
+          await new Promise(resolve => { modelSettlement.releaseOldGuest = resolve; });
+          result.agent.guest_mode = {state:"active_indefinitely", currently_active:true};
+        } else result.agent.guest_mode = {state:"scheduled", currently_active:false};
+      }
+      return result;
+    };
+    await host._navigate("guide");
+    host._sectionCache.clear();
+    await host._navigate("overview");
+  });
+  await card.getByRole("button", {name:"Apply v3"}).click();
+  await expect(card).toContainText("Model Data update in progress");
+  await panel.evaluate(async host => {
+    await host._navigate("guide");
+    host._sectionCache.clear();
+    await host._navigate("overview");
+  });
+  await expect.poll(() => page.evaluate(() => Boolean(modelSettlement.releaseOldGuest))).toBe(true);
+  const before = await page.evaluate(() => modelSettlement.lookups);
+  await page.evaluate(() => modelSettlement.finish());
+  await expect(card).toContainText("Catalogue v3");
+  const guest = panel.locator('[data-overview-section="guest-mode"]');
+  await expect(guest).toContainText("Scheduled");
+  await page.evaluate(async () => { modelSettlement.releaseOldGuest(); await new Promise(requestAnimationFrame); });
+  await expect(guest).toContainText("Scheduled");
+  expect(await page.evaluate(() => modelSettlement.lookups)).toBeGreaterThan(before);
+  expect(await page.evaluate(() => modelSettlement.applies)).toBe(1);
 });

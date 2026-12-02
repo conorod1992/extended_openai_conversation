@@ -276,7 +276,7 @@ for (const readDuringMutation of [false, true]) {
 }
 
 const configResult = (projection, title = "A") => ({
-  projection, title, revision:`${title}-r1`, config:{usage_request_retention_days:30, ...(projection === "retention" ? {} : {chat_model:"gpt-4o"})},
+  projection, title, revision:`${title}-r1`, config:{usage_request_retention_days:30, ...(projection === "retention" ? {} : {chat_model:"gpt-4o", api_mode:"responses", prompt:"", functions:[], function_groups:[]})},
 });
 
 {

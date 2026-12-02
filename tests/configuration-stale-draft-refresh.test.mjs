@@ -373,6 +373,7 @@ for (const change of ["agent", "entry", "route", "token", "generation", "revisio
 
 test("refresh merges presence and a revert to baseline using the latest draft", async () => {
   const {host, edit} = panel();
+  host._configData.config.reasoning_effort = host._draft.reasoning_effort = "low";
   edit("prompt", "Local prompt");
   host._configDataStale = true;
   const read = deferred();
@@ -385,13 +386,13 @@ test("refresh merges presence and a revert to baseline using the latest draft", 
   saved.revision = "r2";
   saved.config.prompt = "Remote prompt";
   saved.config.temperature = 0.5;
-  delete saved.config.top_p;
+  delete saved.config.reasoning_effort;
   saved.config.remote_added = null;
   read.resolve(saved);
   await loading;
   assert.equal(host._draft.prompt, "Remote prompt", "a value reverted to baseline has no local delta");
   assert.equal(Object.hasOwn(host._draft, "temperature"), false, "keep a local deletion");
-  assert.equal(Object.hasOwn(host._draft, "top_p"), false, "adopt a remote deletion");
+  assert.equal(Object.hasOwn(host._draft, "reasoning_effort"), false, "adopt an intentional remote omission");
   assert.equal(host._draft.local_added, false);
   assert.equal(host._draft.remote_added, null);
 });

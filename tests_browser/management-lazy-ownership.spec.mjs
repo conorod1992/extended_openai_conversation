@@ -763,3 +763,146 @@ test("a native editor context failure leaves assistant settings and drafts usabl
   await title.fill("Still editing");
   await expect(title).toHaveValue("Still editing");
 });
+
+test("failed observed permission changes can be retried on a restricted route", async ({page}) => {
+  await page.goto(fixtureUrl("assistant/basics"));
+  const panel = page.locator("extended-openai-management-panel");
+  const title = panel.locator('[data-config="__title"]');
+  await expect(title).toBeVisible();
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    window.roleChange = {admin:true, fail:false, reads:0, saves:0};
+    host.hass = {...host.hass, user:{id:"role-user", is_admin:true}, callWS:async request => {
+      if (request.action === "agents") {
+        roleChange.reads++;
+        if (roleChange.fail) throw new Error("Catalogue transport failed");
+        return {...await call(request), is_admin:roleChange.admin};
+      }
+      if (request.section === "configuration" && request.action === "save") roleChange.saves++;
+      return call(request);
+    }};
+    window.changeRole = admin => {
+      Object.assign(roleChange, {admin, fail:true});
+      host.hass = {...host.hass, user:{id:"role-user", is_admin:admin}};
+    };
+  });
+  await title.fill("Original account's unsaved name");
+  await page.evaluate(() => changeRole(false));
+  const retry = panel.getByRole("button", {name:"Retry assistant access"});
+  await expect(retry).toBeVisible();
+  await expect(title).toHaveCount(0);
+  await expect(panel.locator("#save-config")).toHaveCount(0);
+  await page.evaluate(() => { roleChange.fail = false; });
+  await retry.click();
+  await expect(retry).toHaveCount(0);
+  await expect(panel.getByText("Administrator permission is required for this section.")).toBeVisible();
+  await page.evaluate(() => changeRole(true));
+  await expect(retry).toBeVisible();
+  await expect(title).toHaveCount(0);
+  await panel.evaluate(host => {
+    roleChange.fail = false;
+    host.hass = {...host.hass};
+    host.hass = {...host.hass};
+  });
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(title).toHaveValue("Original account's unsaved name");
+  expect(await page.evaluate(() => [roleChange.reads, roleChange.saves])).toEqual([4, 0]);
+});
+
+test("recovered editor and removed assistant copies survive panel replacement under their original owner", async ({page}) => {
+  await page.goto(fixtureUrl("data-memory/memories", "&agents=2"));
+  const panel = page.locator("extended-openai-management-panel");
+  const content = panel.locator("#memory-content");
+  await expect(panel.locator(".memory-edit-button").first()).toBeVisible();
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    window.copyRecovery = {admin:true, removed:false, dispatches:0};
+    host.hass = {...host.hass, user:{id:"copy-owner", is_admin:true}, callWS:async request => {
+      if (request.action === "agents") {
+        const data = await call(request);
+        return {...data, is_admin:copyRecovery.admin, agents:copyRecovery.removed ? data.agents.slice(1) : data.agents};
+      }
+      if (["save", "update", "upsert"].includes(request.action)) copyRecovery.dispatches++;
+      return call(request);
+    }};
+    window.remountRecoveryPanel = (user = "copy-owner") => {
+      const current = browserHarness.panel;
+      const fresh = document.createElement(current.localName);
+      fresh.hass = {...current.hass, user:{id:user, is_admin:copyRecovery.admin}};
+      current.replaceWith(fresh);
+      browserHarness.panel = fresh;
+    };
+  });
+  await panel.locator(".memory-edit-button").first().click();
+  await content.fill("Authored private editor text");
+  await panel.evaluate(async host => {
+    copyRecovery.admin = false;
+    await host._loadAgents(host._agentId);
+    remountRecoveryPanel();
+  });
+  await expect(panel.getByRole("heading", {name:"Long-term memories"})).toBeVisible();
+  await expect(panel.getByText("Recovered editor values")).toHaveCount(0);
+  await page.evaluate(() => { copyRecovery.admin = true; remountRecoveryPanel("other-account"); });
+  await expect(panel.getByRole("heading", {name:"Long-term memories"})).toBeVisible();
+  await expect(panel.getByText("Recovered editor values")).toHaveCount(0);
+  await page.evaluate(() => remountRecoveryPanel());
+  await panel.getByText("Recovered editor values").click();
+  await expect(panel.getByRole("textbox", {name:/before the permission change/})).toHaveValue(/Authored private editor text/);
+  await panel.getByRole("button", {name:"Dismiss recovered values"}).click();
+  await expect(panel.getByText("Recovered editor values")).toHaveCount(0);
+
+  await panel.evaluate(host => host._navigate("assistant", "basics"));
+  await panel.locator('[data-config="__title"]').fill("Unsaved removed identity");
+  await panel.evaluate(host => {
+    Object.assign(copyRecovery, {admin:false, removed:true});
+    host.hass = {...host.hass, user:{id:"copy-owner", is_admin:false}};
+  });
+  await expect(panel.getByRole("heading", {name:"Assistant removed"})).toBeVisible();
+  await expect(panel.getByRole("textbox", {name:/Unsaved values for/})).toHaveCount(0);
+  await page.evaluate(() => { copyRecovery.admin = true; remountRecoveryPanel(); });
+  const copy = panel.getByText("Recovered values for Jarvis");
+  await copy.click();
+  await expect(panel.getByRole("textbox", {name:/Unsaved values for Jarvis/})).toHaveValue(/Unsaved removed identity/);
+  await expect(panel.locator('[data-config="__title"]')).not.toHaveValue("Unsaved removed identity");
+  expect(await page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", {cancelable:true})))).toBe(true);
+  await panel.getByRole("button", {name:"Dismiss recovered values"}).click();
+  await page.evaluate(() => remountRecoveryPanel());
+  await expect(copy).toHaveCount(0);
+  expect(await page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", {cancelable:true})))).toBe(false);
+  expect(await page.evaluate(() => copyRecovery.dispatches)).toBe(0);
+});
+
+test("incomplete full configuration replies retain the draft and require recovery before another write", async ({page}) => {
+  await page.goto(fixtureUrl("assistant/basics"));
+  const panel = page.locator("extended-openai-management-panel");
+  const limit = panel.locator('[data-config="max_tokens"]');
+  await limit.fill("1321");
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    window.configCoverage = {complete:false, writes:0, reads:0};
+    host.hass.callWS = async request => {
+      const result = await call(request);
+      if (request.section !== "configuration" || !["save", "get"].includes(request.action)) return result;
+      if (request.action === "save") configCoverage.writes++;
+      else configCoverage.reads++;
+      return configCoverage.complete ? result
+        : {valid:true, title:result.title, revision:result.revision, config:{chat_model:result.config.chat_model}};
+    };
+  });
+  const save = panel.locator("#save-config");
+  await save.click();
+  await expect(panel.locator("#toast")).toContainText("did not confirm");
+  await expect(limit).toHaveValue("1321");
+  await expect(panel.locator('[data-config="continue_conversation"]')).toHaveValue("never");
+  await save.click();
+  await expect(panel.locator("#toast")).toContainText("invalid assistant configuration");
+  await expect(limit).toHaveValue("1321");
+  expect(await page.evaluate(() => [configCoverage.writes, configCoverage.reads])).toEqual([1, 1]);
+  await page.evaluate(() => { configCoverage.complete = true; });
+  await save.click();
+  await expect(panel.locator("#toast")).toContainText("Configuration refreshed");
+  await expect(limit).toHaveValue("1321");
+  await expect(save).toHaveCount(0);
+  expect(await page.evaluate(() => [configCoverage.writes, configCoverage.reads])).toEqual([1, 2]);
+});

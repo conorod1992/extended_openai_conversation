@@ -197,6 +197,8 @@ export function startOverviewDetailReads(panel, {loadToken, cacheGeneration, kin
   const token = loadToken ?? panel._loadToken;
   const generation = cacheGeneration ?? panel._cacheGeneration;
   const authenticated = captureAuthentication(panel);
+  const catalogueEpoch = panel._result?.catalogueEpoch ?? (panel._eocModelCatalogueEpoch || 0);
+  if (catalogueEpoch !== (panel._eocModelCatalogueEpoch || 0)) return null;
   const previous = panel._eocOverviewDetailState;
   const state = (showLoading || live) && previous?.token === token && previous.generation === generation
     && previous.agentId === agentId ? previous : {agentId, token, generation, remaining: new Set()};
@@ -207,7 +209,7 @@ export function startOverviewDetailReads(panel, {loadToken, cacheGeneration, kin
     && panel.isConnected !== false && panel._agentId === agentId
     && panel._selectedAgent?.()?.entry_id === entryId
     && panel._viewKey?.() === "overview" && panel._loadToken === token
-    && panel._cacheGeneration === generation;
+    && panel._cacheGeneration === generation && catalogueEpoch === (panel._eocModelCatalogueEpoch || 0);
 
   if (showLoading && current()) {
     const loading = {...panel._result?.loading};
@@ -231,6 +233,9 @@ export function startOverviewDetailReads(panel, {loadToken, cacheGeneration, kin
       if (!current()) return;
       const previous = panel._result || {};
       panel._result = settleOverviewDetail(previous, kind, patch, failure);
+      if (kind === "guest_mode") {
+        panel._selectedAgent().guest_mode = panel._result.agent.guest_mode;
+      }
       if (kind === "setup_health" && patch) {
         const selected = panel._selectedAgent();
         if (patch.agent.configuration_issue) selected.configuration_issue = patch.agent.configuration_issue;
@@ -249,7 +254,7 @@ export function startOverviewDetailReads(panel, {loadToken, cacheGeneration, kin
       }
     } finally {
       // A newer generation may explicitly restart these reads before they settle.
-      if (current()) state.remaining.delete(kind);
+      if (current() || catalogueEpoch !== (panel._eocModelCatalogueEpoch || 0)) state.remaining.delete(kind);
       if (current() && !state.remaining.size) {
         try { cacheOverviewSnapshot(panel, panel._result); }
         catch (error) { console.error("Unable to cache Overview", error); }

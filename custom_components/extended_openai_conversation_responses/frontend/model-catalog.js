@@ -1,4 +1,5 @@
 import {callMutation, mutationResponseError, processMutationResponse, requireMutationAcknowledgement} from "./mutation-response.js";
+import {captureAuthentication} from "./authentication-presentation.js";
 
 const catalogueOperations = new WeakMap();
 
@@ -35,6 +36,7 @@ export function observeCatalogGeneration(panel, result = {}, forceInvalidate = f
     for (const key of panel._eocPendingRouteReads?.keys() || []) {
       if (key.endsWith("|overview") || key.endsWith("|usage-maintenance/retention")) panel._eocPendingRouteReads.delete(key);
     }
+    refreshMountedOverview(panel);
   }
   panel._modelCatalogData = null;
   panel._eocDraftModelCapabilities = null;
@@ -65,11 +67,28 @@ export function capabilityModelForPanel(panel, config) {
   return String(binding || config?.chat_model || "");
 }
 
-function refreshCatalogueReplacement(state, source, invalidate) {
+function refreshMountedOverview(panel) {
+  if (panel._viewKey?.() !== "overview" || panel.isConnected === false || panel._eocPresentationBlocked
+      || panel._result?.catalogueEpoch == null || panel._result.refreshing) return;
+  const visit = panel._loadToken;
+  const authenticated = captureAuthentication(panel);
+  // Let the mutation's acknowledgement settle before retiring the visit.
+  setTimeout(() => {
+    if (authenticated() && panel.isConnected !== false && panel._viewKey?.() === "overview" && panel._loadToken === visit
+        && panel._result?.catalogueEpoch != null && panel._result.catalogueEpoch !== panel._eocModelCatalogueEpoch) {
+      void panel._loadSectionData(true, {refreshOverview:true}).catch(error => console.error("Unable to refresh Overview for Model Data", error));
+    }
+  }, 0);
+}
+
+function notifyModelDataSurface(state, source, invalidate) {
   const panel = state.currentPanel?.deref();
-  if (!panel || panel === source || panel.isConnected === false) return;
-  if (invalidate) observeCatalogGeneration(panel, {}, true);
-  panel._render?.();
+  if (!panel || panel.isConnected === false) return;
+  try {
+    if (invalidate && panel !== source) observeCatalogGeneration(panel, {}, true);
+    if (!panel._eocPresentationBlocked && panel._data?.is_admin === true
+        && ["overview", "assistant/model-responses"].includes(panel._viewKey?.())) panel._render?.();
+  } catch (error) { console.error("Unable to refresh Model Data controls", error); }
 }
 
 export async function lookupModelData(panel, model = "", action = "lookup", isCurrent = () => true,
@@ -113,10 +132,7 @@ export async function lookupModelData(panel, model = "", action = "lookup", isCu
       throw error;
     } finally {
       if (state.pending === operation) state.pending = null;
-      if (!acknowledged) {
-        try { refreshCatalogueReplacement(state, panel, Boolean(state.recovery)); }
-        catch (error) { console.error("Unable to refresh Model Data controls", error); }
-      }
+      if (!acknowledged) notifyModelDataSurface(state, panel, Boolean(state.recovery));
     }
   } else result = await send();
 
@@ -127,7 +143,6 @@ export async function lookupModelData(panel, model = "", action = "lookup", isCu
   const publish = () => {
     if (mutation) {
       observeCatalogGeneration(panel, sameEpoch ? result : {}, true);
-      refreshCatalogueReplacement(state, panel, true);
     } else if (current && result && !result.last_error) observeCatalogGeneration(panel, result);
     if (current && result) {
       panel._modelCatalogData = {...result, requested_model: String(model || ""), requested_provider: provider};
@@ -135,7 +150,10 @@ export async function lookupModelData(panel, model = "", action = "lookup", isCu
           && completeModelCatalogueStatus(result) && !result.storage_error_code) state.recovery = null;
     }
   };
-  if (mutation) return processMutationResponse(result, publish);
+  if (mutation) {
+    try { return processMutationResponse(result, publish); }
+    finally { notifyModelDataSurface(state, panel, true); }
+  }
   publish();
   return result;
 }

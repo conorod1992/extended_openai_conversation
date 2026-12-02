@@ -1,5 +1,3 @@
-import {writeSectionCache} from "./management-cache.js";
-
 export const OVERVIEW_DETAILS = {
   usage: "Usage",
   memory: "Memory",
@@ -37,6 +35,7 @@ export function startOverviewSnapshot(agent, previous, primary, failure, canMana
       title: agent.title, provider: agent.provider, model: agent.model,
     },
     conversations: valid ? primary.conversations : {},
+    observedAt: valid && !primary.setup_health.unavailable ? Date.now() : undefined,
     setup_health: valid ? {...primary.setup_health} : {unavailable: true, can_manage: canManage === true},
     loading: Object.fromEntries(detailKinds.map(kind => [kind, true])),
     load_errors: !valid || primary.setup_health.unavailable
@@ -62,6 +61,18 @@ export function startOverviewSnapshot(agent, previous, primary, failure, canMana
     }
   }
   return snapshot;
+}
+
+export function reconcileOverviewCatalogue(panel, snapshot) {
+  const agent = panel._selectedAgent?.();
+  if (!agent || !overviewSnapshotMatches(snapshot, agent) || snapshot.load_errors.some(issue => issue.key === "primary")) return;
+  const {title, model, provider, azure_model: azureModel} = snapshot.agent;
+  const changed = agent.title !== title || agent.model !== model || agent.provider !== provider
+    || agent.azure_model !== azureModel;
+  Object.assign(agent, {title, model, provider, archive_enabled:snapshot.conversations.archive_enabled});
+  if (panel._data?.is_admin === true && typeof azureModel === "string") agent.azure_model = azureModel;
+  else delete agent.azure_model;
+  if (changed) panel._invalidateCleanConfiguration?.(agent.subentry_id);
 }
 
 export function overviewDetailPatch(kind, response, facts = {}) {
@@ -164,12 +175,12 @@ export function cacheOverviewSnapshot(panel, snapshot) {
   if (!key || !panel._sectionCache || !panel._eocSectionCacheTimes
       || !overviewSnapshotMatches(snapshot, panel._selectedAgent?.())
       || (snapshot.catalogueEpoch || 0) !== (panel._eocModelCatalogueEpoch || 0)) return;
-  if (snapshot.load_errors.length || Object.keys(snapshot.stale || {}).length
+  panel._sectionCache.set(key, snapshot);
+  if (typeof snapshot.observedAt !== "number" || snapshot.load_errors.length || Object.keys(snapshot.stale || {}).length
       || snapshot.usage?.totals_available === false
       || !overviewCount(snapshot.usage?.today?.total_tokens) || !overviewCount(snapshot.usage?.month?.total_tokens)
       || snapshot.setup_health?.memory?.repair_required || snapshot.setup_health?.knowledge?.repair_required
       || snapshot.setup_health?.exposed_entity_count == null) {
-    panel._sectionCache.set(key, snapshot);
     panel._eocSectionCacheTimes.delete(key);
-  } else writeSectionCache(panel, key, snapshot);
+  } else panel._eocSectionCacheTimes.set(key, snapshot.observedAt);
 }

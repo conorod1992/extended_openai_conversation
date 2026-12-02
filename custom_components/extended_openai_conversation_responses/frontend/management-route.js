@@ -1,7 +1,7 @@
 import {requestRuleGroupMatches, updateRequestRuleEmptyState} from "./request-rule-empty-state.js";
 import {ensureGuideModule} from "./guide-page.js";
 import {ensureOverviewModule, startOverviewDetailReads} from "./overview-page.js";
-import {startOverviewSnapshot} from "./overview-snapshot.js";
+import {reconcileOverviewCatalogue, startOverviewSnapshot} from "./overview-snapshot.js";
 import {readOptionalStorage, writeOptionalStorage} from "./browser-storage.js";
 import {cacheTimestampIsFresh, readSectionCache} from "./management-cache.js";
 import {captureCatalogLoad, catalogMayPublish, catalogMaySelect, catalogIntentIsCurrent, catalogHasAuthoredWork, captureCatalogContinuation, catalogContinuationIsCurrent, retireAssistantDraft} from "./management-catalog-ownership.js";
@@ -471,6 +471,7 @@ function applyOverviewResult(panel, result) {
   panel._contentData = null;
   panel._result = {...startOverviewSnapshot(panel._selectedAgent(), null, result, null, panel._data?.is_admin),
     catalogueEpoch: panel._eocModelCatalogueEpoch || 0};
+  reconcileOverviewCatalogue(panel, panel._result);
   panel._error = null;
   panel._busy = false;
   panel._render();
@@ -654,6 +655,10 @@ export async function loadAgentsWithOverviewPrefetch(panel, selectedId = null, o
     seen.add(agent.subentry_id);
     return false;
   })) throw new Error("The server returned an invalid assistant catalogue.");
+  if (panel.hass?.user?.is_admin === false && data.is_admin) {
+    throw new Error("Assistant permissions are still changing.");
+  }
+  if (panel._eocAssistantAccess?.admin === data.is_admin) panel._eocAssistantAccess = null;
   const agents=data.agents;
   // Only a complete membership read accepted by this authentication/sequence
   // owner can authorize recovery after a mutation lost its reply.
@@ -669,12 +674,13 @@ export async function loadAgentsWithOverviewPrefetch(panel, selectedId = null, o
     // assistant. Keep authored values in a read-only recovery view.
     if (!panel._eocRemovedAssistant) {
       const scopes = [...(panel._unsavedState?.scopes || [])].filter(([key, scope]) => key !== "configuration" && scope.dirty?.() && scope.read);
-      panel._eocRemovedAssistant = {title: currentAgent?.title, isAdmin: panel._data?.is_admin === true,
+      panel._eocRemovedAssistant = panel._retainRecoveryCopy(currentAgent, "removed", {
+        title: panel._draftTitle, config: panel._draft,
         editors: [...(panel.shadowRoot?.querySelectorAll?.('dialog[open]:not(#confirm-dialog)') || [])]
           .filter(dialog => !dialog.querySelector('input[type=password]'))
           .map(dialog => ({id: dialog.id, values: dialogState(dialog)})),
         pages: Object.fromEntries(scopes.map(([key, scope]) => [key, scope.read()])),
-      };
+      });
     }
     panel._retirePermissionPresentation?.();
     panel._data = data;

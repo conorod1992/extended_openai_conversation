@@ -283,7 +283,9 @@ async function saveConfiguration(panel, button) {
       return;
     }
 
-    requireMutationAcknowledgement(result?.valid === true && isConfigurationSnapshot(result, "full", true), "saving configuration");
+    requireMutationAcknowledgement(result?.valid === true && isConfigurationSnapshot(result, "full", {
+      baseline: submission.baseline, submitted: submission.fields, recovery: true,
+    }), "saving configuration");
     panel._eocConfigurationConflictFields = null;
     panel._eocPendingRetention = null;
     await completeConfigurationAcknowledgement(panel, result, submission, {

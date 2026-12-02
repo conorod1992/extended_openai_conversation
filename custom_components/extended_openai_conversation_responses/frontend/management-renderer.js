@@ -12,12 +12,21 @@ export function renderMemoriesIntro(panel) {
 }
 
 export function renderManagementRoute(panel, agent) {
+  const access = panel._eocAssistantAccess;
+  const notice = access && access.userId === panel.hass?.user?.id
+    ? access.failed
+      ? '<section class="notice warning" role="alert"><p>Assistant access could not be refreshed.</p><button type="button" class="secondary" id="retry-assistant-access">Retry assistant access</button></section>'
+      : '<p class="notice" role="status">Refreshing assistant access…</p>'
+    : "";
+  const copies = (panel._visibleRecoveryCopies?.() || []).filter(copy => copy !== panel._eocRemovedAssistant);
+  return notice + copies.map(copy => renderRecoveryCopy(panel, copy)).join("") + renderRouteContent(panel, agent);
+}
+
+function renderRouteContent(panel, agent) {
   if (panel._eocRemovedAssistant) {
     const recovery = panel._eocRemovedAssistant;
     const mayReview = !recovery.isAdmin || panel._data?.is_admin === true;
-    const draft = mayReview ? JSON.stringify({title: panel._draftTitle, config: panel._draft,
-      pages: recovery.pages, editors: recovery.editors}, null, 2) : "";
-    return `<section class="content-card" aria-label="Assistant removed"><h1>Assistant removed</h1><p>The selected assistant is no longer available. Choose an available assistant to continue.</p>${draft ? `<label class="field"><span>Unsaved values for ${panel._e(recovery.title || "the removed assistant")}</span><textarea rows="12" readonly>${panel._e(draft)}</textarea></label>` : ""}</section>`;
+    return `<section class="content-card" aria-label="Assistant removed"><h1>Assistant removed</h1><p>The selected assistant is no longer available. Choose an available assistant to continue.</p>${mayReview ? recoveryValues(panel, recovery) : ""}</section>`;
   }
   if (panel._canAccessView?.(panel._page, panel._subsection) === false && panel._data?.is_admin === false) {
     return panel._empty("Administrator permission is required for this section.");
@@ -27,10 +36,18 @@ export function renderManagementRoute(panel, agent) {
     return panel._empty("No conversation agents configured.");
   }
   if (panel._busy) return panel._loadingContent?.(agent) || panel._loading();
-  const copy = agent && panel._data?.is_admin === true
-    && panel._eocPermissionDrafts?.get(JSON.stringify([agent.entry_id, agent.subentry_id]));
-  const recovered = copy?.length ? `<details class="content-card" data-permission-draft-copy><summary>Recovered editor values</summary><label class="field"><span>Unsaved values from before the permission change</span><textarea rows="8" readonly>${panel._e(JSON.stringify(copy, null, 2))}</textarea></label><button type="button" class="secondary" data-dismiss-permission-draft>Dismiss recovered values</button></details>` : "";
-  return recovered + panel._content(agent);
+  return panel._content(agent);
+}
+
+function recoveryValues(panel, copy) {
+  const title = panel._e(copy.title || "the original assistant");
+  const permission = copy.kind === "permission";
+  return `<label class="field"><span>${permission ? `Unsaved values from before the permission change for ${title}` : `Unsaved values for ${title}`}</span><textarea rows="8" readonly>${panel._e(JSON.stringify(copy.values, null, 2))}</textarea></label><button type="button" class="secondary" data-dismiss-recovery-copy="${copy.id || ""}">Dismiss recovered values</button>`;
+}
+
+function renderRecoveryCopy(panel, copy) {
+  const title = panel._e(copy.title || "the removed assistant");
+  return `<details class="content-card" data-recovery-copy><summary>${copy.kind === "permission" ? "Recovered editor values" : `Recovered values for ${title}`}</summary>${recoveryValues(panel, copy)}</details>`;
 }
 
 function navigationFor(panel) {
@@ -155,10 +172,17 @@ function bindDynamicBase(panel) {
 
   root.addEventListener("click", (event) => {
     const target = event.target;
-    if (target?.closest?.("[data-dismiss-permission-draft]")) {
-      const agent = panel._selectedAgent();
-      if (agent) panel._eocPermissionDrafts?.delete(JSON.stringify([agent.entry_id, agent.subentry_id]));
-      target.closest("[data-permission-draft-copy]")?.remove();
+    const dismissal = target?.closest?.("[data-dismiss-recovery-copy]");
+    if (dismissal) {
+      const id = Number(dismissal.dataset.dismissRecoveryCopy);
+      const removed = panel._eocRemovedAssistant;
+      if (id && !panel._dismissRecoveryCopy(id)) return;
+      if (removed && (removed.id || 0) === id && (!removed.isAdmin || panel._data?.is_admin === true)) {
+        panel._eocRemovedAssistant = null;
+        retireAssistantDraft(panel, panel._data?.agents[0]?.subentry_id);
+        panel._applyScopes(panel._baseScopes);
+        void panel._loadSection();
+      } else panel._render();
       return;
     }
     const pageButton = target?.closest?.(".top-nav button[data-page]");
@@ -199,7 +223,7 @@ function bindDynamicBase(panel) {
       if (!panel._data?.agents.some(agent => agent.subentry_id === nextAgent)) return;
       if (panel._eocRemovedAssistant) {
         if ((!panel._eocRemovedAssistant.isAdmin || panel._data?.is_admin === true)
-            && !await panel._confirm("Leave recovered draft?", "Copy the unsaved values before selecting another assistant. Continuing closes this recovery view.", "Choose assistant")) return;
+            && !await panel._confirm("Leave recovered draft?", "Your unsaved values stay tied to the original assistant for review.", "Choose assistant")) return;
         panel._eocRemovedAssistant = null;
       } else if (!await panel._confirmUnsavedNavigation(null)) return;
       control.value = nextAgent;
@@ -300,7 +324,8 @@ function renderDynamicRegions(panel) {
   if (main) main.toggleAttribute("data-eoc-guide-layout", panel._page === "guide");
   const dialogs = panel._dialogs();
   const route = `${panel._agentId}|${panel._viewKey()}`;
-  if (agent && panel._canAccessView(panel._page, panel._subsection) && !panel._busy && !panel._error && route === panel._eocRenderedRoute
+  if (agent && !panel._eocAssistantAccess && !root.querySelector("[data-recovery-copy]")
+      && !panel._visibleRecoveryCopies?.().length && panel._canAccessView(panel._page, panel._subsection) && !panel._busy && !panel._error && route === panel._eocRenderedRoute
       && !root.querySelector("dialog[open]") && panel._reconcileCollectionView?.()) {
     panel._eocDeferredEditorRender = false;
     if (dialogs !== panel._eocDialogMarkup) {

@@ -35,12 +35,12 @@ import {loadAgentsWithOverviewPrefetch, loadRoute, syncConversationSearchOwner, 
 import {getConfigurationEditor, getConfigurationTools, getRouteFeature, routeAssetKind, routeFeaturesReady, isRestrictedManagementView, nonAdminOverviewKnowledgeSnapshot} from "./management-route.js";
 import {NAVIGATION, pageMetadata, routeFromPath, routePath, focusManagementSetting} from "./frontend-navigation.js";
 import {clone, same, mergeAcknowledgedDraft} from "./unsaved-state.js";
-import {retainPanelDrafts, restorePanelDrafts, stopDraftRecovery} from "./management-draft-lifecycle.js";
+import {dismissRecoveryCopy, retainPanelDrafts, retainRecoveryCopy, restorePanelDrafts, stopDraftRecovery, visibleRecoveryCopies} from "./management-draft-lifecycle.js";
 import {bindGuide, renderGuide} from "./guide-page.js";
 import {bindOverview, bindOverviewBroadcast, renderOverview, enhanceOverviewHealthClarity, startOverviewDetailReads} from "./overview-page.js";
 import {isConfigurationSnapshot} from "./configuration-response.js";
 import {planConfigurationRecovery} from "./configuration-draft-recovery.js";
-import {overviewSnapshotMatches, startOverviewSnapshot} from "./overview-snapshot.js";
+import {overviewSnapshotMatches, reconcileOverviewCatalogue, startOverviewSnapshot} from "./overview-snapshot.js";
 import {formatUsageNumber} from "./usage-format.js";
 import {usageDaysMatchWindow} from "./usage-calendar.js";
 import {
@@ -363,7 +363,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     const changed = previousUser != null && previousUser !== userId;
     const previousAdmin = this._eocObservedAdmin;
     const observedAdmin = value.user?.is_admin;
-    this._eocObservedAdmin = observedAdmin;
+    if (changed || typeof observedAdmin === "boolean") this._eocObservedAdmin = observedAdmin;
     if (!this._eocAuthentication || previousUser !== userId) {
       // Keep the observed identity with its generation: HA payloads can reuse
       // and mutate the same user object before invoking this setter again.
@@ -387,22 +387,26 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     updateAuthenticationPresentation(this, previousUser);
     const downgrade = observedAdmin === false && this._data?.is_admin === true;
     const upgrade = !changed && previousAdmin === false && observedAdmin === true && this._data?.is_admin === false;
-    const refreshRole = !this._eocPresentationBlocked && (downgrade || upgrade);
+    const access = this._eocAssistantAccess;
+    const reversed = access && access.userId === userId && typeof observedAdmin === "boolean"
+      && access.admin !== observedAdmin;
+    const refreshRole = !this._eocPresentationBlocked && (downgrade || upgrade || reversed);
     if (refreshRole) {
+      this._eocAssistantAccess = {userId, admin:observedAdmin};
       if (downgrade) {
         this._retirePermissionPresentation();
         this._data = {...this._data, is_admin: false, scopes: []};
         this._baseScopes = [];
         this._scopeCatalogCache.clear();
         this._eocScopeCatalogTimes.clear();
-        this._render();
       }
-      this._resumePanelReads(true);
+      this._refreshAssistantAccess();
     }
     if (wasBlocked && !this._eocPresentationBlocked) {
       resumeLiveStatus(this);
       if (this._data && this.isConnected !== false) {
-        if (!refreshRole && (this._eocInterruptedRead || this._eocInterruptedCatalogue)) this._resumePanelReads(this._eocInterruptedCatalogue);
+        if (this._eocAssistantAccess && this._eocAssistantAccess.userId === userId) this._refreshAssistantAccess();
+        else if (!refreshRole && (this._eocInterruptedRead || this._eocInterruptedCatalogue)) this._resumePanelReads(this._eocInterruptedCatalogue);
         else restorePanelDrafts(this);
       } else this._eocCatalogBootstrap = null;
       this._eocInterruptedCatalogue = this._eocInterruptedRead = false;
@@ -445,6 +449,24 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     syncConversationSearchOwner(this);
   }
 
+  _refreshAssistantAccess() {
+    const access = this._eocAssistantAccess;
+    if (!access || access.userId !== this.hass?.user?.id || this._eocPresentationBlocked
+        || this.isConnected === false || access.pending?.()) return;
+    const authenticated = captureAuthentication(this);
+    access.pending = authenticated;
+    access.failed = false;
+    this._render();
+    const settle = () => {
+      if (access.pending !== authenticated) return;
+      access.pending = null;
+      if (!authenticated() || this.isConnected === false) return;
+      if (this._eocAssistantAccess === access) access.failed = true;
+      if (this._eocAssistantAccess === access || !this._eocAssistantAccess) this._render();
+    };
+    void this._loadAgents(this._agentId, null, null, {preserveAuthoringOnFailure:true}).then(settle, settle);
+  }
+
   _resumePanelReads(refreshCatalogue = false) {
     if (this._eocPresentationBlocked || this.isConnected === false) return;
     const authenticated = captureAuthentication(this);
@@ -464,16 +486,17 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     });
   }
 
+  _retainRecoveryCopy(agent, kind, values) { return retainRecoveryCopy(this, agent, kind, values); }
+  _visibleRecoveryCopies() { return visibleRecoveryCopies(this); }
+  _dismissRecoveryCopy(id) { return dismissRecoveryCopy(this, id); }
+
   _retirePermissionPresentation() {
     const agent = this._selectedAgent();
     if (this._data?.is_admin === true && agent && !this._eocRemovedAssistant) {
       const editors = [...(this.shadowRoot?.querySelectorAll?.('dialog[open]:not(#confirm-dialog)') || [])]
         .filter(dialog => !dialog.querySelector('input[type=password]'))
         .map(dialog => ({id: dialog.id, values: dialogState(dialog)})).filter(editor => editor.values);
-      if (editors.length) {
-        this._eocPermissionDrafts ||= new Map();
-        this._eocPermissionDrafts.set(JSON.stringify([agent.entry_id, agent.subentry_id]), editors);
-      }
+      if (editors.length) this._retainRecoveryCopy(agent, "permission", editors);
     }
     this._eocAuthentication = {userId: this.hass?.user?.id, generation: this._eocAuthenticationGeneration + 1};
     this._resolveConfirm(false);
@@ -578,7 +601,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     if (this._eocReconnect && this._data) {
       this._eocReconnect = false;
       resumeLiveStatus(this);
-      if (this._eocReconnectRead) this._resumePanelReads(retry);
+      if (this._eocAssistantAccess && this._eocReconnectRead) this._refreshAssistantAccess();
+      else if (this._eocReconnectRead) this._resumePanelReads(retry);
       else {
         this._render();
         restorePanelDrafts(this);
@@ -591,7 +615,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     this._eocGutterStyle = null;
     this._interruptInitialAgents();
     this._eocReconnect = Boolean(this._data);
-    this._eocReconnectRead = this._hasInterruptedRead();
+    this._eocReconnectRead = this._hasInterruptedRead() || Boolean(this._eocAssistantAccess?.pending);
+    if (this._eocAssistantAccess) this._eocAssistantAccess.pending = null;
     this._retirePanelReads({model: false});
     this._resolveConfirm(false);
     retainPanelDrafts(this);
@@ -1796,6 +1821,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       this._error = null;
       acceptPageRead(this, result, pageRead);
       if (view === "overview") {
+        reconcileOverviewCatalogue(this, result);
         void startOverviewDetailReads(this, {loadToken, cacheGeneration});
       }
       if (guestDetailsSecondary) {
@@ -1990,6 +2016,12 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       // with a full read so its unrelated draft fields cannot disappear.
       const projection = !full && view === "usage-maintenance/retention" && (!baseline || baseline.projection === "retention") ? "retention" : "full";
       const action = projection === "retention" ? "retention_get" : "get";
+      const snapshotCoverage = {
+        baseline: {...baseline?.config, ...this._eocRestoredConfiguration?.baseline, ...uncertainSave?.baseline},
+        submitted: uncertainSave?.fields,
+        recovery: Boolean(uncertainSave || uncertainFunction || this._eocRestoredConfiguration
+          || this._eocAcknowledgedConfiguration),
+      };
       const trace = (event, detail) => markConfigurationRead(event, {view, action, ...detail});
       const key = this._configurationSnapshotKey(agentId, projection);
       const cached = uncertainSave ? null : this._freshCleanConfiguration(agentId, projection);
@@ -2014,7 +2046,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
             trace("prefetch-discarded", {status: "discarded", reason: staleReason});
             return;
           }
-          if (settled.status === "fulfilled" && isConfigurationSnapshot(settled.value, projection)
+          if (settled.status === "fulfilled" && isConfigurationSnapshot(settled.value, projection, snapshotCoverage)
               && (this._eocCatalogGeneration == null || settled.value.catalog_generation === this._eocCatalogGeneration)
               && (this._eocCatalogVersion == null || settled.value.catalog_version === this._eocCatalogVersion)) {
             configData = settled.value;
@@ -2059,8 +2091,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       // A newer acknowledgement/read owns its revision and baseline. Metadata
       // additions may replace the envelope while retaining the same config.
       if (currentBaseline?.config !== baseline?.config || currentBaseline?.revision !== baseline?.revision) return;
-      if (!isConfigurationSnapshot(configData, projection, Boolean(uncertainSave || uncertainFunction
-          || this._eocRestoredConfiguration || this._eocAcknowledgedConfiguration))) {
+      if (!isConfigurationSnapshot(configData, projection, snapshotCoverage)) {
         throw new Error("The server returned invalid assistant configuration. Retry loading this section.");
       }
       const retainedDraft = baseline?.config && this._draftAgentId === agentId && this._draft
@@ -2655,6 +2686,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     }
     const view = this._viewKey();
     q("#reload-frontend")?.addEventListener("click", () => window.location.reload());
+    q("#retry-assistant-access")?.addEventListener("click", () => this._refreshAssistantAccess());
     q("#retry-route")?.addEventListener("click", () => {
       const retry = this._agentCatalogRetry;
       if (this._data === null) this._loadInitialAgents(true);

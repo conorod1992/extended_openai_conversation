@@ -61,7 +61,8 @@ export function uncertainConfigurationSave(panel, owner = captureConfigurationOw
 }
 
 export function markConfigurationSaveRecovery(panel, owner, committed = false, conflict = null) {
-  recoveryOwners(panel).set(recoveryKey(owner), {source:panel, submission:owner, committed, conflict});
+  recoveryOwners(panel).set(recoveryKey(owner), {source:panel, submission:owner, committed, conflict,
+    baseline:owner.baseline, fields:owner.fields});
   if (configurationSubmissionIsCurrent(panel, owner)) {
     panel._invalidateCleanConfiguration?.(owner.agentId);
     panel._configDataStale = true;
