@@ -486,7 +486,9 @@ async def test_guest_service_casing_cannot_dispatch_indirect_actions(
                 "type": "function",
                 "function": {
                     "name": tool["spec"]["name"],
-                    "arguments": json.dumps({"list": [args]} if batch else args),
+                    "arguments": json.dumps(
+                        {"list": [args], "timing": {"mode": "now"}} if batch else args
+                    ),
                 },
             },
             "Denied safely.",

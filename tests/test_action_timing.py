@@ -63,7 +63,13 @@ from custom_components.extended_openai_conversation_responses.tool_exchange impo
 )
 from homeassistant.exceptions import HomeAssistantError
 from tests.test_delayed_tools import _entity as _queue_entity
-from tests.test_function_tool_error_recovery import _call, _chat_log, _entity, _results
+from tests.test_function_tool_error_recovery import (
+    _call,
+    _chat_log,
+    _entity,
+    _result,
+    _results,
+)
 
 
 def _preset():
@@ -261,6 +267,38 @@ async def test_bad_timing_cannot_be_corrected_to_now(hass, freezer):
     assert state.used == 2
     assert not budget.exhausted
     entity._execute_function_tool.assert_not_awaited()
+
+
+async def test_mixed_batch_does_not_inherit_its_own_timing_correction(hass):
+    tool = _preset()
+    name = tool["spec"]["name"]
+    entity = _entity(hass)
+    entity._execute_function_tool.side_effect = lambda _tool, call, *_: _result(
+        entity, call
+    )
+    log = _chat_log(hass)
+    arguments = {
+        "list": [{"domain": "light", "service": "turn_off", "service_data": {}}]
+    }
+    state = ToolRecoveryState(enabled=True)
+    await async_execute_tool_exchange(
+        entity,
+        log,
+        [
+            _call("future", name, {**arguments, "timing": {"mode": "at"}}),
+            _call("independent-now", name, {**arguments, "timing": {"mode": "now"}}),
+        ],
+        [tool],
+        FunctionCallBudget(1),
+        None,
+        [],
+        recovery_state=state,
+        timing_specs={name: model_timing_spec(tool["spec"])},
+        timing_zone="Europe/Dublin",
+    )
+    assert state.used == 1
+    entity._execute_function_tool.assert_awaited_once()
+    assert entity._execute_function_tool.await_args.args[1].id == "independent-now"
 
 
 @pytest.mark.parametrize("changed", ["clock", "zone", "config"])

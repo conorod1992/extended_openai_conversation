@@ -157,6 +157,7 @@ def _script(marker: str) -> dict[str, Any]:
 
 def _script_arguments() -> dict[str, Any]:
     return {
+        "timing": {"mode": "now"},
         "list": [
             {
                 "domain": "script",

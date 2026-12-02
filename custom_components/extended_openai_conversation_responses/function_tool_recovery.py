@@ -6,13 +6,16 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.components import conversation
 from homeassistant.helpers import llm
 
 from .exceptions import FunctionValidationInfrastructureError, ParseArgumentsFailed
 from .ha_tool_result_compat import make_tool_result_content
+
+if TYPE_CHECKING:
+    from .action_timing import TimingIntent
 
 _MAX_RECOVERIES_PER_CONVERSATION = 2
 _MAX_MODEL_ERROR_TEXT = 320
@@ -45,7 +48,7 @@ class ToolRecoveryState:
     used: int = 0
     malformed_calls: dict[str, CorrectableToolFailure] = field(default_factory=dict)
     report_uncertain_effects: bool = False
-    timing_requires_future: set[str] = field(default_factory=set)
+    timing_corrections: dict[str, TimingIntent] = field(default_factory=dict)
 
     def consume(self) -> bool:
         """Reserve one recovery slot, returning False when the cap is exhausted."""

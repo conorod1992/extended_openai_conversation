@@ -55,6 +55,7 @@ def _native_execute_service_tool() -> dict[str, Any]:
 def _arguments(area_id: str, device_id: str, marker: str) -> dict[str, Any]:
     """Build one service request carrying two overlapping indirect selectors."""
     return {
+        "timing": {"mode": "now"},
         "list": [
             {
                 "domain": _SERVICE_DOMAIN,

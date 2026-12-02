@@ -39,6 +39,7 @@
     "tests_real_ha/test_cross_feature_execution_chains.py",
     "tests_real_ha/test_cross_feature_interaction_matrix.py",
     "tests_real_ha/test_entity_registry_disabled.py",
+    "tests_real_ha/test_exact_action_timing_esphome.py",
     "tests_real_ha/test_exposed_attribute_catalog_acceptance.py",
     "tests_real_ha/test_followup_audit_contracts.py",
     "tests_real_ha/test_frontend_asset_registration.py",
@@ -634,6 +635,12 @@
       "job": "stable",
       "selector": "tests_real_ha/",
       "reason": "test_agent_probe_contract runs in genuine HA acceptance; Enhanced retains its separate targeted stress campaigns."
+    },
+    "tests_real_ha/test_exact_action_timing_esphome.py": {
+      "workflow": "real-ha.yml",
+      "job": "stable",
+      "selector": "tests_real_ha/",
+      "reason": "The documented satellite example needs Home Assistant 2026.12 timer lists and ESPHome test dependencies. Core exact-time scheduling and correction cases run in the Enhanced functions campaign."
     },
     "tests_real_ha/test_ai_task_composition_remediation.py": {
       "workflow": "real-ha.yml",

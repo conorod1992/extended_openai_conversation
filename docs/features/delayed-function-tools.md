@@ -165,6 +165,8 @@ Under **Capabilities → Home Assistant & local handling**, enable **Use EOAI fo
 
 When Home Assistant recognises a request as a delayed command, EOAI requires a future time or positive delay before the action can execute. Clock-time phrasing, indirect wording, and follow-ups can depend on the model's interpretation. EOAI gives the model the current Home Assistant clock and time zone when an opted-in tool is available. Exact times must be in the future and unambiguous in that zone. A clock skipped or repeated during a daylight-saving transition requires a different time. Once saved, the job is pinned to its UTC instant. A later time zone change affects the local time displayed in the list. Existing Request Rules still run first.
 
+If a model call needs correction, keep the same timing for that action. If the timing is missing or contradictory, clarify when you want the action to happen.
+
 ### Capacity limits
 
 The scheduler accepts at most 256 persisted calls globally and 32 per agent, including calls already executing. Arguments must be JSON and fit within 16,384 encoded UTF-8 bytes. Rejected requests are neither saved nor armed. Completed or removed calls release capacity; a Home Assistant restart retains pending reservations.

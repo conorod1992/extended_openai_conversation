@@ -3,14 +3,10 @@
 from copy import deepcopy
 from datetime import timedelta
 import json
-from pathlib import Path
-import re
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
-from pytest_homeassistant_custom_component.common import async_fire_time_changed
-import yaml
 
 from custom_components.extended_openai_conversation_responses.agent_config import (
     normalize_agent_config,
@@ -22,6 +18,7 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONF_CHAT_MODEL,
     CONF_CURRENT_DATETIME_ENABLED,
     CONF_FUNCTION_GROUPS,
+    CONF_FUNCTION_TOOL_ERROR_RECOVERY,
     CONF_FUNCTION_TOOLS,
     DEFAULT_CONF_FUNCTION_TOOLS,
     DOMAIN,
@@ -68,7 +65,15 @@ _NAME = "execute_services"
 
 
 async def _timed_agent(
-    hass, api_mode, *, demand=False, opt_in=True, tool=None, prefer_delayed=False
+    hass,
+    api_mode,
+    *,
+    demand=False,
+    opt_in=True,
+    tool=None,
+    prefer_delayed=False,
+    recovery=False,
+    additional_tools=(),
 ):
     tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0] if tool is None else tool)
     if opt_in:
@@ -96,7 +101,8 @@ async def _timed_agent(
                 else "gpt-5.6",
                 CONF_CURRENT_DATETIME_ENABLED: False,
                 CONF_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI: prefer_delayed,
-                CONF_FUNCTION_TOOLS: [tool],
+                CONF_FUNCTION_TOOL_ERROR_RECOVERY: recovery,
+                CONF_FUNCTION_TOOLS: [tool, *additional_tools],
                 CONF_FUNCTION_GROUPS: groups,
             }
         ),
@@ -267,6 +273,189 @@ async def test_recognised_future_request_stops_explicit_now(hass, monkeypatch):
     assert result.response.error_code
     assert not calls
     assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("retry_mode", ["now", "at"])
+async def test_timing_correction_preserves_immediate_intent(
+    hass, freezer, monkeypatch, api_mode, retry_mode
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "Europe/Dublin"
+    agent = await _timed_agent(hass, api_mode, recovery=True)
+    calls = await _prepare_service(hass)
+    emit_call, emit_text, tool_result = _wire_formats(api_mode)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            emit_call(
+                _TOOL_CALL_ID,
+                _NAME,
+                {**_TOOL_ARGUMENTS, "timing": {"mode": "now", "extra": True}},
+            ),
+            emit_call(
+                "call-correct-now",
+                _NAME,
+                {
+                    **_TOOL_ARGUMENTS,
+                    "timing": {"mode": "now"}
+                    if retry_mode == "now"
+                    else {"mode": "at", "local_time": "2026-12-02T23:00:00"},
+                },
+            ),
+            emit_text("Done."),
+        ],
+    )
+    assert _speech(await _converse(hass, agent, "Turn the light off now")) == "Done."
+    assert (
+        tool_result(wire.requests[1]["body"])["result"]["reason"]
+        == "correctable_tool_error"
+    )
+    assert len(calls) == (1 if retry_mode == "now" else 0)
+    assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("alternate", ["batch-now", "single-now", "batch-delay"])
+async def test_failed_future_cannot_be_substituted_through_service_alias(
+    hass, monkeypatch, api_mode, alternate
+):
+    alias = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
+    alias["spec"]["name"] = "run_services"
+    payload = deepcopy(_TOOL_ARGUMENTS)
+    if alternate == "single-now":
+        alias["function"]["name"] = "execute_service_single"
+        alias["spec"]["parameters"] = {"type": "object"}
+        (payload,) = payload["list"]
+        payload["service"] = payload["service"].upper()
+        (payload["service_data"]["entity_id"],) = payload["service_data"]["entity_id"]
+    elif alternate == "batch-delay":
+        payload["delay"] = {"seconds": 300}
+    agent = await _timed_agent(hass, api_mode, recovery=True, additional_tools=[alias])
+    calls = await _prepare_service(hass)
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    _install_wire(
+        monkeypatch,
+        agent,
+        [
+            emit_call(
+                _TOOL_CALL_ID,
+                _NAME,
+                {**_TOOL_ARGUMENTS, "timing": {"mode": "at", "local_time": "invalid"}},
+            ),
+            emit_call("call-alias", "run_services", payload),
+            emit_text("What time should I use?"),
+        ],
+    )
+    assert (
+        _speech(await _converse(hass, agent, "Turn the light off at 11 pm"))
+        == "What time should I use?"
+    )
+    assert not calls
+    assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("shape", ["missing", "conflicting", "invalid-json"])
+async def test_indeterminate_timing_requires_clarification(
+    hass,
+    monkeypatch,
+    api_mode,
+    shape,
+):
+    agent = await _timed_agent(hass, api_mode, recovery=True)
+    calls = await _prepare_service(hass)
+    emit_call, emit_text, tool_result = _wire_formats(api_mode)
+    args = deepcopy(_TOOL_ARGUMENTS)
+    if shape == "conflicting":
+        args["timing"] = {"mode": "now", "delay_seconds": 60}
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            emit_call(
+                _TOOL_CALL_ID,
+                _NAME,
+                args,
+                raw_arguments="{" if shape == "invalid-json" else None,
+            ),
+            emit_call(
+                "timing-guess",
+                _NAME,
+                {
+                    **_TOOL_ARGUMENTS,
+                    "timing": (
+                        {"mode": "now"}
+                        if shape == "missing"
+                        else {"mode": "delay", "delay_seconds": 60}
+                    ),
+                },
+            ),
+            emit_text("When should I do that?"),
+        ],
+    )
+    result = await _converse(hass, agent, "Turn the light off")
+    if shape == "invalid-json":
+        assert result.response.error_code
+        assert len(wire.requests) == 1
+    else:
+        assert _speech(result) == "When should I do that?"
+        assert (
+            "Ask the user" in tool_result(wire.requests[1]["body"])["result"]["error"]
+        )
+    assert not calls
+    assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+async def test_mixed_request_keeps_independent_immediate_and_corrected_future_actions(
+    hass,
+    freezer,
+    monkeypatch,
+    api_mode,
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "Europe/Dublin"
+    agent = await _timed_agent(hass, api_mode, recovery=True)
+    calls = await _prepare_service(hass)
+    other = "light.provider_wire_other"
+    hass.states.async_set(other, "on")
+    async_expose_entity(hass, conversation.DOMAIN, other, True)
+    other_action = deepcopy(_TOOL_ARGUMENTS)
+    other_action["list"][0]["service_data"]["entity_id"] = [other]
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    _install_wire(
+        monkeypatch,
+        agent,
+        [
+            emit_call(
+                _TOOL_CALL_ID,
+                _NAME,
+                {**_TOOL_ARGUMENTS, "timing": {"mode": "at", "local_time": "invalid"}},
+            ),
+            emit_call(
+                "independent-now", _NAME, {**other_action, "timing": {"mode": "now"}}
+            ),
+            emit_call(
+                "correct-at",
+                _NAME,
+                {
+                    **_TOOL_ARGUMENTS,
+                    "timing": {"mode": "at", "local_time": "2026-12-02T23:00:00"},
+                },
+            ),
+            emit_text("Done."),
+        ],
+    )
+    result = await _converse(
+        hass, agent, "Turn off the other light now and the first light at 11 pm"
+    )
+    assert _speech(result) == "Done."
+    assert [call.data["entity_id"] for call in calls] == [[other]]
+    (record,) = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records.values()
+    assert record.due_at == "2026-12-02T23:00:00+00:00"
+    assert record.arguments == _TOOL_ARGUMENTS
 
 
 @pytest.mark.parametrize(
@@ -525,76 +714,3 @@ async def test_pending_provider_call_cannot_use_changed_contract(
     assert len(_advertised(wire.requests[0]["body"])) == 1
     assert not calls
     assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
-
-
-async def test_documented_alarm_starts_native_esphome_timer(hass, freezer, monkeypatch):
-    """Run the published YAML through EOAI and the real 2026.12 timer services."""
-    timer_list = pytest.importorskip("homeassistant.components.timer_list")
-    esphome = pytest.importorskip("homeassistant.components.esphome.timer_list")
-    from aioesphomeapi import VoiceAssistantTimerEventType
-
-    guide = (
-        Path(__file__).resolve().parents[1] / "docs/features/delayed-function-tools.md"
-    ).read_text(encoding="utf-8")
-    tool, action, *_ = (
-        yaml.safe_load(block) for block in re.findall(r"```yaml\n(.*?)```", guide, re.S)
-    )
-    target = action["target"]["entity_id"]
-    freezer.move_to("2026-12-02T22:00:00Z")
-    hass.config.time_zone = "Europe/Dublin"
-    agent = await _timed_agent(hass, API_MODE_RESPONSES, tool=tool)
-    client = Mock()
-    timer = esphome.EsphomeTimerList(
-        SimpleNamespace(available=True, client=client), "00:00:00:00:00:01"
-    )
-    timer.entity_id = target
-    assert await timer_list.async_setup(hass, {})
-    await hass.data[timer_list.DATA_COMPONENT].async_add_entities([timer])
-    async_expose_entity(hass, conversation.DOMAIN, target, True)
-
-    domain, service = action["action"].split(".")
-    _install_wire(
-        monkeypatch,
-        agent,
-        [
-            _responses_sse_tool_call(
-                name=tool["spec"]["name"],
-                tool_arguments={
-                    "list": [
-                        {
-                            "domain": domain,
-                            "service": service,
-                            "service_data": {**action["target"], **action["data"]},
-                        }
-                    ],
-                    "timing": {"mode": "at", "local_time": "2026-12-02T22:02:00"},
-                },
-            ),
-            _responses_sse_text("Scheduled."),
-        ],
-    )
-    result = await _converse(
-        hass, agent, f"Start the Wake-up timer at 10:02 pm on {target}"
-    )
-    assert _speech(result) == "Scheduled."
-    client.send_voice_assistant_timer_event.assert_not_called()
-    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
-    (record,) = manager._records.values()
-    await _execute_now(hass, manager, record.call_id, freezer)
-    client.send_voice_assistant_timer_event.assert_called_once()
-    start, timer_id, name, duration, remaining, active = (
-        client.send_voice_assistant_timer_event.call_args.args
-    )
-    assert start == VoiceAssistantTimerEventType.VOICE_ASSISTANT_TIMER_STARTED
-    assert (name, duration, remaining, active) == ("Wake-up", 5, 5, True)
-    freezer.tick(timedelta(seconds=5))
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
-    assert client.send_voice_assistant_timer_event.call_args.args == (
-        VoiceAssistantTimerEventType.VOICE_ASSISTANT_TIMER_FINISHED,
-        timer_id,
-        "Wake-up",
-        5,
-        0,
-        False,
-    )

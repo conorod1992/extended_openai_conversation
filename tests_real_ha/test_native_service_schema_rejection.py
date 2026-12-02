@@ -51,6 +51,7 @@ def _native_execute_service_tool() -> dict[str, Any]:
 def _arguments(mode: str) -> dict[str, Any]:
     """Build syntactically valid native-tool arguments for the live HA service."""
     return {
+        "timing": {"mode": "now"},
         "list": [
             {
                 "domain": _DOMAIN,

@@ -56,6 +56,7 @@ def _native_execute_service_tool() -> dict[str, Any]:
 
 def _arguments() -> dict[str, Any]:
     return {
+        "timing": {"mode": "now"},
         "list": [
             {
                 "domain": _DOMAIN,

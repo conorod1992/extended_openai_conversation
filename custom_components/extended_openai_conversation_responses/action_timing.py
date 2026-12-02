@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from enum import StrEnum
 import re
 from typing import Any
 
@@ -15,6 +16,9 @@ from .local_time import wall_time_instants
 
 ACTION_TIMING_OPTION = "action_timing"
 _WALL_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}")
+_SCHEDULING_VALUE_KEYS = frozenset(
+    {"delay", "schedule_at", "delay_seconds", "local_time"}
+)
 _TIMING_PROPERTIES = {
     "mode": {
         "type": "string",
@@ -35,6 +39,16 @@ _TIMING_PROPERTIES = {
 
 class ActionTimingError(HomeAssistantError):
     """Timing input rejected before any action or job write."""
+
+
+class TimingIntent(StrEnum):
+    """Timing evidence available before a provider call is valid."""
+
+    IMMEDIATE = "now"
+    DELAY = "delay"
+    AT = "at"
+    FUTURE = "future"
+    UNCLEAR = "unclear"
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,18 +112,49 @@ def model_timing_spec(spec: dict[str, Any]) -> dict[str, Any]:
     return projected
 
 
+def _reserved_scheduling_keys(model_spec: Mapping[str, Any]) -> frozenset[str]:
+    parameters = model_spec["parameters"]
+    return _SCHEDULING_VALUE_KEYS.difference(
+        parameters["properties"], parameters["required"]
+    )
+
+
+def timing_intent(arguments: Any, model_spec: Mapping[str, Any]) -> TimingIntent:
+    """Use only the explicit mode and contradictory scheduling fields as evidence."""
+    timing = arguments.get("timing") if isinstance(arguments, Mapping) else None
+    if not isinstance(timing, Mapping):
+        return TimingIntent.UNCLEAR
+    mode = timing.get("mode")
+    if mode == "delay":
+        return TimingIntent.DELAY
+    if mode == "at":
+        return TimingIntent.AT
+    if (
+        mode == "now"
+        and all(timing.get(key) is None for key in _SCHEDULING_VALUE_KEYS)
+        and all(
+            arguments.get(key) is None for key in _reserved_scheduling_keys(model_spec)
+        )
+    ):
+        return TimingIntent.IMMEDIATE
+    return TimingIntent.UNCLEAR
+
+
+def without_timing_arguments(
+    arguments: Mapping[str, Any], model_spec: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Ignore scheduling metadata when identifying a rejected model action."""
+    reserved = _reserved_scheduling_keys(model_spec) | {"timing"}
+    return {key: value for key, value in arguments.items() if key not in reserved}
+
+
 def parse_action_timing(
     arguments: Any, model_spec: Mapping[str, Any], time_zone: str
 ) -> ActionTiming:
     """Validate the envelope without coercion or dependence on the current clock."""
     if not isinstance(arguments, Mapping):
         raise ActionTimingError("Function input must be an object")
-    parameters = model_spec["parameters"]
-    declared = parameters["properties"].keys() | set(parameters["required"])
-    if any(
-        key in arguments and key not in declared
-        for key in ("delay", "schedule_at", "delay_seconds", "local_time")
-    ):
+    if _reserved_scheduling_keys(model_spec).intersection(arguments):
         raise ActionTimingError("Use the timing object for scheduling values")
     timing = arguments.get("timing")
     if not isinstance(timing, Mapping) or timing.keys() - _TIMING_PROPERTIES.keys():
@@ -183,6 +228,8 @@ def action_timing_prompt(time_zone: str, *, future_only: bool) -> str:
             if future_only
             else "Use now only when the user wants immediate execution. "
         )
-        + "Do not switch to now if scheduling fails. Confirm scheduling only from "
+        + "Keep the requested timing when correcting a tool call. If its timing is "
+        "unclear, ask the user before retrying. Do not execute a failed scheduled "
+        "action immediately through another tool. Confirm scheduling only from "
         "the saved action ID and local time returned by the tool."
     )
