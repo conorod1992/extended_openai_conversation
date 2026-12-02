@@ -68,6 +68,12 @@ query_image:
       example: gpt-6-luna
       selector:
         text:
+    azure_model:
+      name: Azure underlying model
+      description: For a custom Azure deployment name, enter the underlying model ID to select the API format and default output token limit.
+      example: gpt-5
+      selector:
+        text:
     api_mode:
       default: auto
       selector:

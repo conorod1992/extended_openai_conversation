@@ -276,6 +276,59 @@ async def test_image_auto_mode_uses_requested_model_capabilities(
         client.chat.completions.create.assert_not_called()
 
 
+@pytest.mark.parametrize("max_tokens", [None, 450])
+@pytest.mark.parametrize("api_mode", ["auto", "responses"])
+async def test_image_editor_exposes_azure_binding_and_uses_reasoning_budget(
+    hass, monkeypatch, max_tokens, api_mode
+):
+    from pathlib import Path
+
+    import yaml
+
+    from custom_components.extended_openai_conversation_responses import services
+    from custom_components.extended_openai_conversation_responses.const import DOMAIN, SERVICE_QUERY_IMAGE
+
+    metadata = yaml.safe_load(
+        Path(services.__file__).with_name("services.yaml").read_text(encoding="utf-8")
+    )
+    azure = metadata[SERVICE_QUERY_IMAGE]["fields"]["azure_model"]
+    assert azure["selector"] == {"text": None}
+    assert not azure.get("required", False)
+    response = SimpleNamespace(model_dump=lambda: {}, status="completed", choices=[])
+    client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=AsyncMock(return_value=response))),
+        responses=SimpleNamespace(create=AsyncMock(return_value=response)),
+    )
+    hass.config_entries.async_get_entry.return_value = SimpleNamespace(
+        domain=DOMAIN, state=ConfigEntryState.LOADED, data={"api_provider": "azure"},
+        runtime_data=client,
+    )
+    monkeypatch.setattr(services, "_async_require_service_admin", AsyncMock())
+    monkeypatch.setattr(services, "prepare_image_params", lambda *args: [{"url": "data:image/png;base64,AA=="}])
+    await services.async_setup_services(hass, {})
+    handler = next(
+        call.args[2] for call in hass.services.async_register.call_args_list
+        if call.args[1] == SERVICE_QUERY_IMAGE
+    )
+    payload = {
+        "config_entry": "entry", "model": "camera-analysis-deployment",
+        "azure_model": "gpt-5", "api_mode": api_mode, "prompt": "Describe", "images": [],
+    }
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
+    await handler(SimpleNamespace(data=payload))
+    if api_mode == "auto":
+        client.responses.create.assert_not_called()
+        request = client.chat.completions.create.await_args.kwargs
+        token_field = "max_completion_tokens"
+    else:
+        client.chat.completions.create.assert_not_called()
+        request = client.responses.create.await_args.kwargs
+        token_field = "max_output_tokens"
+    assert request["model"] == "camera-analysis-deployment"
+    assert request[token_field] == (max_tokens if max_tokens is not None else 8192)
+
+
 def test_malformed_answer_part_type_is_ignored():
     assert (
         answer_text(

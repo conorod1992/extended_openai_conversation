@@ -96,6 +96,10 @@
             "name": "Query image",
             "description": "Take in images and answer questions about them",
             "fields": {
+                "azure_model": {
+                    "name": "Modèle Azure sous-jacent",
+                    "description": "Si le déploiement Azure porte un nom personnalisé, saisissez l’identifiant du modèle sous-jacent pour déterminer le format de l’API et la limite par défaut de jetons de sortie."
+                },
                 "config_entry": {
                     "name": "Config Entry",
                     "description": "The config entry to use for this service"

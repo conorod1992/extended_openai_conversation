@@ -96,6 +96,10 @@
             "name": "Query image",
             "description": "Take in images and answer questions about them",
             "fields": {
+                "azure_model": {
+                    "name": "Mögöttes Azure-modell",
+                    "description": "Egyéni Azure-telepítési név esetén adja meg a mögöttes modell azonosítóját az API-formátum és az alapértelmezett kimeneti tokenkorlát meghatározásához."
+                },
                 "config_entry": {
                     "name": "Config Entry",
                     "description": "The config entry to use for this service"

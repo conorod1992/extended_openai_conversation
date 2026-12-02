@@ -96,6 +96,10 @@
             "name": "Consultar imagem",
             "description": "Receber imagens e responda perguntas sobre elas",
             "fields": {
+                "azure_model": {
+                    "name": "Modelo Azure subjacente",
+                    "description": "Para um nome de implementação Azure personalizado, introduza o ID do modelo subjacente para determinar o formato da API e o limite predefinido de tokens de saída."
+                },
                 "config_entry": {
                     "name": "Registro de configuração",
                     "description": "O registo de configuração para utilizar neste serviço"
