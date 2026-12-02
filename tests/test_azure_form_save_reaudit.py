@@ -147,6 +147,88 @@ async def test_ai_task_advanced_errors_and_basic_recovery_preserve_draft():
     assert flow.options == original
 
 
+@pytest.mark.parametrize("creation", [True, False])
+@pytest.mark.parametrize("api_mode", ["responses", "auto"])
+@pytest.mark.parametrize(
+    "correction", [{"chat_model": "gpt-4.1"}, {"web_search": False}]
+)
+async def test_ai_task_unavailable_web_search_is_editable_in_basic(
+    creation, api_mode, correction
+):
+    original = {"chat_model": "gpt-4.1", "api_mode": "auto"}
+    flow, _ = _reconfigure_task(original, provider="openai")
+    flow._is_new = creation
+    flow.async_create_entry = lambda **kwargs: kwargs
+    handler = ExtendedOpenAIAITaskSubentryFlowHandler
+    flow.async_step_init = lambda **kwargs: handler.async_step_init(flow, **kwargs)
+    displayed = {}
+
+    def remember_values(schema, values):
+        displayed.update(values)
+        return schema
+
+    flow.add_suggested_values_to_schema = remember_values
+    draft = {
+        "chat_model": "gpt-4.1-nano",
+        "api_mode": api_mode,
+        "web_search": True,
+        "max_tokens": 512,
+        "advanced_options": True,
+    }
+    result = await handler.async_step_init(flow, draft)
+    if result["step_id"] == "advanced":
+        result = await handler.async_step_advanced(flow, {})
+    assert result["step_id"] == "init"
+    assert result["errors"] == {"base": "invalid_request"}
+    assert all(displayed[key] == value for key, value in draft.items())
+
+    corrected = {**draft, **correction}
+    result = await handler.async_step_init(flow, corrected)
+    assert result["step_id"] == "advanced"
+    saved = await handler.async_step_advanced(flow, {})
+    assert all(
+        saved["data"][key] == corrected[key]
+        for key in ("chat_model", "web_search", "api_mode", "max_tokens")
+    )
+
+
+@pytest.mark.parametrize("api_mode", ["responses", "auto"])
+async def test_ai_task_effort_can_enable_web_search_in_advanced(api_mode):
+    flow, entry = _reconfigure_task({"chat_model": "gpt-5-mini"}, provider="openai")
+    handler = ExtendedOpenAIAITaskSubentryFlowHandler
+    result = await handler.async_step_init(
+        flow, {"api_mode": api_mode, "web_search": True, "advanced_options": True}
+    )
+    assert result["step_id"] == "advanced"
+    result = await handler.async_step_advanced(flow, {"reasoning_effort": "minimal"})
+    assert result["step_id"] == "advanced"
+    assert result["errors"] == {"base": "invalid_request"}
+    saved = await handler.async_step_advanced(flow, {"reasoning_effort": "low"})
+    snapshot = build_provider_request_snapshot(
+        saved["data"], entry.data, tools_required=False
+    )
+    assert snapshot.api_mode == "responses"
+    assert snapshot.api_kwargs["reasoning"] == {"effort": "low"}
+
+
+async def test_ai_task_unavailable_web_search_keeps_the_advanced_draft_on_return():
+    flow, _ = _reconfigure_task({"chat_model": "gpt-4.1-nano"}, provider="openai")
+    handler = ExtendedOpenAIAITaskSubentryFlowHandler
+    flow.async_step_init = lambda **kwargs: handler.async_step_init(flow, **kwargs)
+    flow._temp_data = {"advanced_options": True, "web_search": True, "api_mode": "auto"}
+
+    result = await handler.async_step_advanced(flow, {"shorten_tool_call_id": True})
+    assert result["step_id"] == "init"
+    assert result["errors"] == {"base": "invalid_request"}
+    result = await handler.async_step_init(
+        flow, {"web_search": False, "advanced_options": True}
+    )
+    assert result["step_id"] == "advanced"
+    saved = await handler.async_step_advanced(flow, {})
+    assert saved["data"]["web_search"] is False
+    assert saved["data"]["shorten_tool_call_id"] is True
+
+
 @pytest.mark.parametrize("advanced", [False, True])
 async def test_native_ai_task_clears_azure_binding_before_model_resolution(
     hass, advanced

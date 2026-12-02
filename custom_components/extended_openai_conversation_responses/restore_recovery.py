@@ -64,6 +64,19 @@ from .storage_namespaces import RESTORE_JOURNAL_PREFIX as RESTORE_JOURNAL_PREFIX
 from .strict_json import strict_json_loads
 from .strict_store import PropagatingWriteStore
 
+try:
+    from httpx2 import InvalidURL as HTTPX2InvalidURL
+except ModuleNotFoundError as err:
+    if err.name != "httpx2":
+        raise
+    _PROVIDER_URL_ERRORS: tuple[type[Exception], ...] = (
+        InvalidURL,
+        ProviderEndpointError,
+    )
+else:
+    _PROVIDER_URL_ERRORS = (InvalidURL, HTTPX2InvalidURL, ProviderEndpointError)
+
+
 _LOGGER = logging.getLogger(__name__)
 
 RESTORE_JOURNAL_VERSION = 1
@@ -1754,7 +1767,7 @@ async def _async_restore_backup_recoverably(
                 provider_client = await _async_construct_provider_client(
                     hass, connections["target"]
                 )
-            except (InvalidURL, ProviderEndpointError) as err:
+            except _PROVIDER_URL_ERRORS as err:
                 raise backup.BackupError(
                     "The restored provider URL could not be used to construct the client"
                 ) from err

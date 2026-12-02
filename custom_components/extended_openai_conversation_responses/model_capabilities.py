@@ -153,6 +153,19 @@ def parameter_is_allowed(model: str, parameter: str, effort: str | None) -> bool
     return False
 
 
+def _web_search_capability_error(
+    model: str, api: str, effort: str | None
+) -> ModelCapabilityError:
+    """Classify a Web Search failure by whether Advanced can repair it."""
+    message = f"{model} does not support Web Search through {api} at reasoning_effort={effort}."
+    if any(
+        capability_allowed(model, "web_search", api, effort=choice)
+        for choice in reasoning_efforts_for_api(model, api) or (None,)
+    ):
+        return ModelCapabilityError(message)
+    return APIPathError(message)
+
+
 def validate_api_path(
     model: str,
     api: str,
@@ -177,9 +190,7 @@ def validate_api_path(
                 "Web Search requires the Responses API. Select Responses API mode "
                 "or use a model for which Auto resolves to Responses."
             )
-        raise ModelCapabilityError(
-            f"{model} does not support Web Search through {api} at reasoning_effort={effort}."
-        )
+        raise _web_search_capability_error(model, api, effort)
     return api
 
 
@@ -229,6 +240,8 @@ def select_api_path(
     for api in (API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES):
         if compatible(api):
             return api
+    if web_search:
+        raise _web_search_capability_error(model, API_MODE_RESPONSES, effort)
     raise ModelCapabilityError(f"{model} has no supported conversational API path.")
 
 

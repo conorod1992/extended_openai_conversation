@@ -426,6 +426,37 @@ async def test_restore_rejects_sdk_incompatible_url_before_any_writes(
     assert tx.journal.saved == tx.writes == []
 
 
+async def test_restore_propagates_unrelated_client_construction_error(monkeypatch):
+    from custom_components.extended_openai_conversation_responses import (
+        restore_recovery,
+    )
+    from tests.test_selective_restore_concurrency import RestoreHarness
+
+    tx = RestoreHarness(monkeypatch)
+    tx.entry.data = {"api_key": "destination"}
+    original = deepcopy(tx.entry.data), deepcopy(tx.subentry.data)
+    failure = RuntimeError("unrelated SDK failure")
+    monkeypatch.setattr(
+        restore_recovery,
+        "_async_construct_provider_client",
+        AsyncMock(side_effect=failure),
+    )
+    document = private_document()
+    with pytest.raises(RuntimeError) as raised:
+        await transfer.async_restore_transfer(
+            tx.hass,
+            tx.entry,
+            tx.subentry,
+            backup.finalize_backup_snapshot(document)["document"],
+            sections=[transfer.SECTION_CONFIGURATION],
+            provider_connection=document["provider_connection"],
+            expected_provider_data=original[0],
+        )
+    assert raised.value is failure
+    assert (tx.entry.data, tx.subentry.data) == original
+    assert tx.journal.saved == tx.writes == []
+
+
 @pytest.mark.parametrize("previous", [30, False])
 async def test_selective_configuration_restore_requires_confirmation_to_prune_usage(
     monkeypatch,

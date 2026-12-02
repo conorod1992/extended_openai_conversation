@@ -179,6 +179,7 @@ _FORMAT_PREFIX_LIMIT = 32
 _QUOTE_MARKER = re.compile(r" {0,3}>[ \t]?")
 _QUOTE_PREFIX = re.compile(rf"^{_QUOTE_PREFIX_PATTERN}")
 _LIST_PREFIX = re.compile(r"[ ]{0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+")
+_BARE_NUMBERED_TILDE_OPENER = re.compile(r"[ ]{0,3}[0-9]{1,9}[.)][ \t]+~{3,}")
 
 
 def _host_label_base(char: str) -> bool:
@@ -388,6 +389,7 @@ class StreamingSpeechSanitizer:
         self._block_fence_char = ""
         self._link_block = False
         self._block_list_indent: int | None = None
+        self._unindented_list_tilde_close: tuple[int, int] | None = None
         self._format_fences: dict[int, tuple[int, bool]] = {}
         self._format_labels: dict[int, _RenderedLabel] = {}
         self._format_label_chars = 0
@@ -1169,6 +1171,11 @@ class StreamingSpeechSanitizer:
         for char in text:
             if char == "\n":
                 self._link_line_start = True
+                if self._unindented_list_tilde_close is not None:
+                    width, lines = self._unindented_list_tilde_close
+                    self._unindented_list_tilde_close = (
+                        (width, lines - 1) if lines > 1 else None
+                    )
                 if not self._link_code:
                     # Only authored list structure permits continuation fences
                     # deeper than three spaces. Code-looking lines inside a
@@ -1475,6 +1482,15 @@ class StreamingSpeechSanitizer:
                 if prefix_length < 0:
                     # An implicit closer has no source characters. Notify the
                     # formatter without consuming the first line of prose.
+                    if (
+                        self._block_fence_char == "~"
+                        and not self._block_quote_prefix
+                        and char not in "~ \t"
+                        and _BARE_NUMBERED_TILDE_OPENER.fullmatch(
+                            self._original_previous_prefix
+                        )
+                    ):
+                        self._unindented_list_tilde_close = (self._link_code, 2)
                     fences[len(output)] = False
                     output.append("")
                     self._end_block_fence()
@@ -1502,6 +1518,18 @@ class StreamingSpeechSanitizer:
                 if end == len(text) and not final:
                     break
                 count = end - index
+                if (
+                    char == "~"
+                    and not self._link_code
+                    and not self._original_line_prefix
+                    and self._unindented_list_tilde_close == (count, 1)
+                    and final
+                    and end == len(text)
+                ):
+                    # The directly adjacent bare closing marker belongs to
+                    # the numbered item that just ended at its unindented text.
+                    index = end
+                    continue
                 if self._link_block:
                     if count >= self._link_code and self._block_fence_can_close():
                         newline = text.find(
