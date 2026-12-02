@@ -53,6 +53,9 @@ installation](#side-by-side-installation).
    Settings pages share a draft. Dedicated collection and policy editors have
    their own save controls.
 
+If you also upgrade Home Assistant to **2026.12**, review saved imports of its
+Broadcast tool. [Broadcast upgrade note](features/broadcast.md#upgrading-home-assistant-to-202612)
+
 ### Check behaviour that changes from 6.8.3
 
 | If you use… | What to review |

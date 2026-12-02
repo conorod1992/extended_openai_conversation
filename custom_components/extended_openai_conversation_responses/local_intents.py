@@ -223,12 +223,12 @@ def conflicting_assist_pipelines(
     hass: HomeAssistant, entry_id: str, subentry_id: str
 ) -> list[dict[str, str]]:
     """Return Assist pipelines that can consume local intents before this agent."""
-    entity_id = _conversation_entity_id(hass, entry_id, subentry_id)
-    if entity_id is None:
-        return []
     try:
+        entity_id = _conversation_entity_id(hass, entry_id, subentry_id)
+        if entity_id is None:
+            return []
         pipelines = _get_assist_pipelines(hass)
-    except ImportError, KeyError, RuntimeError:
+    except ImportError, KeyError, RuntimeError, TypeError:
         return []
     return [
         {"id": pipeline.id, "name": pipeline.name}

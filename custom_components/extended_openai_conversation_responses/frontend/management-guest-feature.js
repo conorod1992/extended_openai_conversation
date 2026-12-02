@@ -305,7 +305,13 @@ export function warnAboutGuestBroadening(panel, baseline) {
 export function guestMode(panel) {
   const status = panel._result?.status || {};
   const state = String(status.state || "inactive").replaceAll("_", " ");
-  return `<section class="page-intro guest-intro"><h1>Guest Mode</h1><button type="button" class="guide-topic-link guide-link" data-guide-topic="guest-mode">Learn about Guest Mode</button></section>${guestPolicyView(panel, status, state)}`;
+  const conflicts = (panel._result?.pipeline_conflicts || []).map(({name}) => panel._e(name));
+  const warning = panel._data?.is_admin ? `<section class="notice warning" aria-label="Assist pipeline warning">
+    <strong>Check your Home Assistant Assist pipelines</strong>
+    <p>Guest Mode applies to requests that reach Extended OpenAI. Home Assistant can handle commands first if <strong>Prefer local handling</strong> is on. Turn that setting off for pipelines that rely on Guest Mode. Home Assistant evaluates sentence triggers separately.</p>
+    ${conflicts.length ? `<p>Prefer local handling is on for ${conflicts.join(", ")}.</p>` : ""}
+  </section>` : "";
+  return `<section class="page-intro guest-intro"><h1>Guest Mode</h1><button type="button" class="guide-topic-link guide-link" data-guide-topic="guest-mode">Learn about Guest Mode</button></section>${warning}${guestPolicyView(panel, status, state)}`;
 }
 
 function guestPolicyView(panel, status, state) {

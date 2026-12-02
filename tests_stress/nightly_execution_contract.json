@@ -1817,6 +1817,7 @@
     "tests_real_ha/test_persistent_memory_shutdown_recovery.py::test_graceful_shutdown_during_persistent_memory_write_recovers_cleanly[before_commit]",
     "tests_real_ha/test_populated_feature_assist_journey.py::test_populated_assist_feature_effects_and_real_oracle_canaries[chat_completions]",
     "tests_real_ha/test_populated_feature_assist_journey.py::test_populated_assist_feature_effects_and_real_oracle_canaries[responses]",
+    "tests_real_ha/test_populated_feature_assist_journey.py::test_real_assist_pipeline_local_preference_precedes_guest_policy",
     "tests_real_ha/test_provider_boundary_contracts.py::test_agent_probe_budget_warning_preserves_acceptance_and_usage[chat_completions-authentication-False]",
     "tests_real_ha/test_provider_boundary_contracts.py::test_agent_probe_budget_warning_preserves_acceptance_and_usage[chat_completions-budget-False]",
     "tests_real_ha/test_provider_boundary_contracts.py::test_agent_probe_budget_warning_preserves_acceptance_and_usage[chat_completions-completed-False]",

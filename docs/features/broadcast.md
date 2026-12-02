@@ -43,6 +43,19 @@ The published 6.8.3 free-form targeted local parser has been removed. Its `tell`
 
 Existing Broadcast master-switch values are preserved. Older global storage without the new field defaults **Built-in voice command** to on. Explicit saved per-agent `HassBroadcast` exclusions remain opt-outs from the new command, even when general local handling is off; the global switch does not override them. They appear as unavailable legacy choices in the local-handling exception list, so they can be retained or explicitly removed. New agents do not offer `HassBroadcast` as a generic delegated intent. To clear a legacy exclusion, temporarily enable general local handling, uncheck `HassBroadcast` under **Review saved choices**, then restore your preferred local-handling setting before saving. No automatic migration rewrites agent exclusions.
 
+### Upgrading Home Assistant to 2026.12
+
+Home Assistant renamed its imported Broadcast tool from
+`assist_satellite__HassBroadcast` to `assist_satellite__broadcast`. The saved
+reference to the old tool becomes unavailable. To keep using Home Assistant's
+tool, choose **Functions → + Add → Home Assistant tool**, add **Broadcast
+message**, and remove the old reference when you no longer need it.
+
+Expose one model-facing Broadcast tool per assistant. Choose EOAI's
+`send_broadcast` for idle-satellite queueing, destination controls, and delivery
+status. Home Assistant's imported tool announces directly, outside EOAI's
+Broadcast switch, queue, and history.
+
 ## Capacity limits
 
 Broadcast accepts at most 4,096 message characters, 32 destination selectors and 32 resolved satellites per message, 100 active messages, 256 queued or delivering satellite deliveries globally, and 16 per satellite. A request exceeding any limit is rejected as a whole before any delivery is queued. Completion, expiry, and disabling Broadcast release capacity.

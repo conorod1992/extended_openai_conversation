@@ -14,6 +14,9 @@ test("Guest Mode primary UI paints before capability details settle", async ({pa
       if (message.section === "guest_mode" && message.action === "details") {
         await new Promise((resolve) => { releaseDetails = resolve; });
       }
+      if (message.section === "guest_mode" && message.action === "get") {
+        return {...await original(message), pipeline_conflicts:[{id:"visitor-assist", name:"Visitor <b>Assist</b>"}]};
+      }
       return original(message);
     };
 
@@ -36,6 +39,9 @@ test("Guest Mode primary UI paints before capability details settle", async ({pa
 
     const primaryVisible = primaryIsVisible();
     const loadingDetails = detailsAreLoading();
+    const warning = host.shadowRoot.querySelector('[aria-label="Assist pipeline warning"]');
+    const namesVisibleBeforeDetails = warning?.textContent.includes("Visitor <b>Assist</b>");
+    const namesAreLiteral = !warning?.querySelector("b");
 
     releaseDetails();
     await pending;
@@ -48,6 +54,8 @@ test("Guest Mode primary UI paints before capability details settle", async ({pa
       navigationResolved,
       primaryVisible,
       loadingDetails,
+      namesVisibleBeforeDetails,
+      namesAreLiteral,
       detailsLoaded: host._result?.loading?.details === false,
       policyPresent: Boolean(host._result?.policy),
     };
@@ -57,6 +65,8 @@ test("Guest Mode primary UI paints before capability details settle", async ({pa
     navigationResolved:true,
     primaryVisible:true,
     loadingDetails:true,
+    namesVisibleBeforeDetails:true,
+    namesAreLiteral:true,
     detailsLoaded:true,
     policyPresent:true,
   });
