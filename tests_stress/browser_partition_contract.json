@@ -344,6 +344,7 @@
       "tests_browser/real-ha-adversarial-content.spec.mjs::chromium::real-ha-adversarial-content.spec.mjs::hostile managed records stay inert in real HA frontend and after reload",
       "tests_browser/real-ha-backend.spec.mjs::chromium::real-ha-backend.spec.mjs::Guest Mode activation respects the explicit end choice through genuine HA",
       "tests_browser/real-ha-backend.spec.mjs::chromium::real-ha-backend.spec.mjs::Guest Mode interval update respects the explicit end choice through genuine HA",
+      "tests_browser/real-ha-backend.spec.mjs::chromium::real-ha-backend.spec.mjs::Scheduled Actions cancellation survives a fresh page against genuine HA",
       "tests_browser/real-ha-backend.spec.mjs::chromium::real-ha-backend.spec.mjs::real browser creates, edits, and deletes Knowledge through genuine HA",
       "tests_browser/real-ha-backend.spec.mjs::chromium::real-ha-backend.spec.mjs::real browser creates, edits, reloads, and deletes a Memory through HA",
       "tests_browser/real-ha-backend.spec.mjs::chromium::real-ha-backend.spec.mjs::real browser creates, groups, edits, reloads, and deletes a Request Rule through HA",

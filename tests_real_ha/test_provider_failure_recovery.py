@@ -36,6 +36,7 @@ from tests_real_ha.test_provider_wire_e2e import (
             "/v1/responses",
         ),
     ],
+    ids=[API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES],
 )
 async def test_provider_failure_recovers_on_next_turn_same_loaded_agent(
     hass: HomeAssistant,
