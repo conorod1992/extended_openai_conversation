@@ -8,6 +8,7 @@ from collections.abc import (
     Callable,
     Collection,
     Coroutine,
+    Iterable,
     Iterator,
     Mapping,
 )
@@ -75,6 +76,7 @@ _USAGE_CHECKPOINT_RETRY_SECONDS = 15.0
 _USAGE_CHECKPOINT_MAX_RETRIES = 3
 _USAGE_PRUNE_RETRY_SECONDS = 300.0
 _USAGE_PRUNE_MAX_ATTEMPTS_PER_DAY = 2
+_USAGE_RETENTION_WORKER_THRESHOLD = 1024
 _RUN_ACCOUNTING_DATES = "run_accounting_dates"
 _DAILY_RUN_ATTRIBUTION = "run_attribution"
 _TOTALS_REVISION = "totals_revision"
@@ -607,6 +609,8 @@ class UsageManager:
         self._checkpoint_failures: dict[str, int] = {}
         self._mirror_candidate: dict[str, Any] | None = None
         self._mirror_needs_repair = False
+        self._scheduled_daily_snapshot: dict[str, Any] | None = None
+        self._changed_daily_dates: set[str] = set()
         self._checkpoint_stores: dict[str, UsageStorage] = {}
         if daily_storage is None:
             self._checkpoint_stores["aggregate"] = storage
@@ -813,6 +817,7 @@ class UsageManager:
         """Release timer and stop listeners without changing recovery state."""
         self._cancel_prune_retry()
         self._cancel_checkpoint_retry()
+        self._discard_scheduled_daily_snapshot()
         if self._cancel_retention is not None:
             self._cancel_retention()
             self._cancel_retention = None
@@ -835,15 +840,17 @@ class UsageManager:
 
     async def async_shutdown(self, _event: Any = None) -> None:
         """Cancel active request owners and durably flush their normal finalizers."""
-        self._stopping = True
-        self._cancel_maintenance()
-        await self._async_cancel_maintenance_tasks()
         gate = (
             self._storage._recovery_gate
             if isinstance(self._storage, RecoveryGuardedStore)
             else None
         )
-        if gate is not None and (gate.deleted or gate.recovery_required):
+        quarantined = gate is not None and (gate.deleted or gate.recovery_required)
+        if not quarantined:
+            self._stopping = True
+        self._cancel_maintenance()
+        await self._async_cancel_maintenance_tasks()
+        if quarantined:
             return
         try:
             async with async_storage_lock(self._storage, self._shutdown_lock):
@@ -933,9 +940,8 @@ class UsageManager:
                     self.totals.failed_request_count, int(not successful)
                 )
                 self._add_tokens(self.totals, usage)
-                day_key = _local_day_key(completed_at)
                 _add_request_to_day(
-                    self.daily.setdefault(day_key, _empty_day(day_key)),
+                    self._day_for_accounting(_local_day_key(completed_at)),
                     successful=successful,
                     usage=usage,
                     provider=provider,
@@ -1039,9 +1045,7 @@ class UsageManager:
                     self.totals.conversation_count = add_usage_counts(
                         self.totals.conversation_count, 1
                     )
-                    _add_run_to_day(
-                        self.daily.setdefault(day_key, _empty_day(day_key)), run
-                    )
+                    _add_run_to_day(self._day_for_accounting(day_key), run)
                 await self._async_save_safely(
                     "run aggregates", self._async_save_aggregates
                 )
@@ -1054,6 +1058,13 @@ class UsageManager:
         # Daily retention is deliberately scheduled after the user-turn accounting
         # lock is released so an O(N) detail scan never extends response completion.
         await self._async_prune_usage_if_due()
+
+    def _day_for_accounting(self, date: str) -> dict[str, Any]:
+        if self._scheduled_daily_snapshot is not None:
+            self._changed_daily_dates.add(date)
+        if date not in self.daily:
+            self.daily[date] = _empty_day(date)
+        return self.daily[date]
 
     def _pruned_detail_state(
         self,
@@ -1178,7 +1189,12 @@ class UsageManager:
         """Apply retention transactionally, persisting survivors before publication."""
         async with async_storage_lock(self._storage, self._lock):
             self._require_writable()
-            requests, runs, result = self._pruned_detail_state()
+            requests, runs, result = (
+                await asyncio.to_thread(self._pruned_detail_state)
+                if len(self.requests) + len(self.runs)
+                >= _USAGE_RETENTION_WORKER_THRESHOLD
+                else self._pruned_detail_state()
+            )
             if save and (
                 self._detail_retention_dirty
                 or requests != self.requests
@@ -1510,10 +1526,12 @@ class UsageManager:
             self._require_writable()
             # Export must enforce the same cutoff between scheduled prunes.
             requests, runs, _ = await asyncio.to_thread(self._pruned_detail_state)
-            totals, daily = asdict(self.totals), deepcopy(self.daily)
 
             def snapshot() -> tuple[dict[str, Any], str | None]:
-                aggregates = {"totals": totals, "daily": daily}
+                aggregates = {
+                    "totals": asdict(self.totals),
+                    "daily": deepcopy(self.daily),
+                }
                 revision = None
                 if capture_revision:
                     authoritative = {
@@ -1593,6 +1611,7 @@ class UsageManager:
             self._checkpoint_failures.clear()
             self._cancel_checkpoint_retry()
             self._mirror_candidate = None
+            self._discard_scheduled_daily_snapshot()
             self.totals = totals
             self.daily = deepcopy(daily)
             self.requests = list(requests)
@@ -1642,6 +1661,7 @@ class UsageManager:
             self._require_aggregates_writable()
         if not self._initialized:
             raise RuntimeError("usage statistics have not been initialized")
+        self._discard_scheduled_daily_snapshot()
         if self._daily_storage is None:
             await self._async_save_totals(replacing=replacing)
             return
@@ -1706,10 +1726,18 @@ class UsageManager:
         if not callable(totals_delay_save) or not callable(daily_delay_save):
             return False
 
-        # The accounting lock keeps the source stable while the worker builds
-        # the two immutable snapshots. Copying old days must not block HA's loop.
+        # The accounting lock stabilizes the live rows while the worker copies
+        # them. Native scheduled checkpoints can share already packed days.
+        reuse_days = (
+            isinstance(self._daily_storage, _UsageStore)
+            and self._daily_storage.checkpoint_writable
+        )
         mirror, daily_snapshot = await asyncio.to_thread(
-            _serialize_usage_aggregate_snapshots, totals_snapshot, self.daily
+            _serialize_usage_aggregate_snapshots,
+            totals_snapshot,
+            self.daily,
+            previous=self._scheduled_daily_snapshot if reuse_days else None,
+            changed_dates=tuple(self._changed_daily_dates),
         )
         # Schedule the compatibility mirror first. If the authoritative daily
         # schedule then fails, immediate persistence below leaves daily state current.
@@ -1717,7 +1745,14 @@ class UsageManager:
             self._schedule_store_snapshot(self._storage, lambda: mirror)
         self._schedule_store_snapshot(self._daily_storage, lambda: daily_snapshot)
         self._mirror_candidate = mirror
+        if reuse_days:
+            self._scheduled_daily_snapshot = daily_snapshot
+            self._changed_daily_dates.clear()
         return True
+
+    def _discard_scheduled_daily_snapshot(self) -> None:
+        self._scheduled_daily_snapshot = None
+        self._changed_daily_dates.clear()
 
     async def _async_save_safely(self, label: str, save: Callable[[], Any]) -> None:
         """Coalesce routine telemetry writes without changing request outcomes."""
@@ -1756,6 +1791,8 @@ class UsageManager:
             )
 
     def _report_routine_checkpoint(self, role: str, succeeded: bool) -> None:
+        if role == "aggregate":
+            self._discard_scheduled_daily_snapshot()
         if succeeded:
             if self._clear_checkpoint_failure(role):
                 self._notify()
@@ -1782,6 +1819,10 @@ class UsageManager:
     def _can_retry_checkpoint(self, role: str) -> bool:
         attempts = self._checkpoint_failures.get(role)
         store = self._checkpoint_stores.get(role)
+        if isinstance(self._storage, RecoveryGuardedStore):
+            gate = self._storage._recovery_gate
+            if gate is not None and (gate.deleted or gate.recovery_required):
+                return False
         if role == "mirror":
             aggregate = self._checkpoint_stores["aggregate"]
             if (
@@ -2395,7 +2436,6 @@ def _add_request_to_day(
             day[key][value] = add_usage_counts(
                 day[key].get(value, 0), usage.total_tokens
             )
-    _calculate_averages(day)
 
 
 def _add_run_to_day(day: dict[str, Any], run: UsageRun) -> None:
@@ -2848,7 +2888,11 @@ async def async_get_usage(
 
 
 def _serialize_usage_aggregate_snapshots(
-    totals: dict[str, Any], daily: dict[str, dict[str, Any]]
+    totals: dict[str, Any],
+    daily: dict[str, dict[str, Any]],
+    *,
+    previous: dict[str, Any] | None = None,
+    changed_dates: tuple[str, ...] = (),
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Keep compatible rows and identify the shared baseline of both stores."""
     revision = uuid4().hex
@@ -2859,15 +2903,23 @@ def _serialize_usage_aggregate_snapshots(
         _TOTALS_REVISION: revision,
         "details": {**totals["details"], f"{_MIRROR_DETAIL_PREFIX}{revision}": 1},
     }
-    days = {}
-    attribution = {}
-    for date, daily_record in daily.items():
+    if previous is None:
+        days: dict[str, Any] = {}
+        attribution: dict[str, Any] = {}
+        rows: Iterable[tuple[str, dict[str, Any]]] = daily.items()
+    else:
+        days = previous["days"].copy()
+        attribution = previous.get(_DAILY_RUN_ATTRIBUTION, {}).copy()
+        rows = ((date, daily[date]) for date in changed_dates)
+    for date, daily_record in rows:
         day = dict(daily_record)
         for key in ("provider_breakdown", "model_breakdown", "api_mode_breakdown"):
             day[key] = dict(daily_record[key])
         counters = {key: day.pop(key) for key in _RUN_ATTRIBUTION_COUNTERS}
         if day["run_count"] or any(counters.values()):
             attribution[date] = counters
+        elif previous is not None:
+            attribution.pop(date, None)
         # 6.8.3 expects numeric daily averages and uses these broader totals.
         if day["average_tokens_per_completed_run"] is None:
             count = day["run_count"]
@@ -2891,20 +2943,27 @@ def _serialize_usage_details(
     return {
         "requests": [
             {
-                **{key: getattr(request, key) for key in _REQUEST_SCALARS},
+                **usage_request_fields(request),
                 "details": dict(request.details),
             }
             for request in requests
         ],
-        "runs": [
-            {
-                **{key: getattr(run, key) for key in _RUN_SCALARS},
-                "models": list(run.models),
-                "providers": list(run.providers),
-                "api_modes": list(run.api_modes),
-            }
-            for run in runs
-        ],
+        "runs": [usage_run_fields(run) for run in runs],
+    }
+
+
+def usage_request_fields(request: UsageRequest) -> dict[str, Any]:
+    """Project the request fields shared by storage and bounded management reads."""
+    return {key: getattr(request, key) for key in _REQUEST_SCALARS}
+
+
+def usage_run_fields(run: UsageRun) -> dict[str, Any]:
+    """Project a completed run with independent copies of its value lists."""
+    return {
+        **{key: getattr(run, key) for key in _RUN_SCALARS},
+        "models": list(run.models),
+        "providers": list(run.providers),
+        "api_modes": list(run.api_modes),
     }
 
 

@@ -1608,7 +1608,10 @@ async def test_usage_dispatch_covers_all_read_routes(
         daily={"2026-01-01": {"requests": 1}},
         runs=[],
         requests=[],
-        async_clear_details=AsyncMock(return_value={"cleared": 2}),
+        dashboard_storage_warning="The legacy compatibility copy is out of date.",
+        async_clear_details=AsyncMock(
+            return_value={"deleted_runs": 2, "deleted_requests": 3}
+        ),
     )
     monkeypatch.setattr(management_ui, "async_get_usage", AsyncMock(return_value=usage))
     summary = await management_ui.async_management_command(
@@ -1651,7 +1654,11 @@ async def test_usage_dispatch_covers_all_read_routes(
     result = await management_ui.async_management_command(
         hass, "admin", True, _residual_message("usage", "clear_details", confirm=True)
     )
-    assert result == {"cleared": 2}
+    assert result == {
+        "deleted_runs": 2,
+        "deleted_requests": 3,
+        "storage_warning": usage.dashboard_storage_warning,
+    }
     usage.async_clear_details.assert_awaited_once_with(confirm=True)
 
 

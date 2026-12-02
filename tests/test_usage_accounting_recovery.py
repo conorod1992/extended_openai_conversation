@@ -1,9 +1,11 @@
 """Regression tests for Usage accounting persistence and initialization."""
 
 import asyncio
+from collections import Counter, defaultdict
 from copy import deepcopy
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from random import Random
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -12,6 +14,14 @@ from zoneinfo import ZoneInfo
 import pytest
 
 import custom_components.extended_openai_conversation_responses.usage as usage_module
+from custom_components.extended_openai_conversation_responses.context_usage_hardening import (
+    RequestTokenMeasurements,
+    _capture_provider_usage,
+)
+from custom_components.extended_openai_conversation_responses.management_history_queries import (
+    usage_requests_page,
+    usage_runs_page,
+)
 from custom_components.extended_openai_conversation_responses.usage import (
     RequestUsage,
     UsageManager,
@@ -168,7 +178,9 @@ async def test_late_inherited_run_context_records_one_independent_request():
     await manager.async_prepare_for_deletion()
 
 
-async def test_continuous_accounting_keeps_a_fixed_checkpoint_deadline(hass, monkeypatch):
+async def test_continuous_accounting_keeps_a_fixed_checkpoint_deadline(
+    hass, monkeypatch
+):
     clock = 10.0
     hass.loop = SimpleNamespace(time=lambda: clock)
 
@@ -188,11 +200,18 @@ async def test_continuous_accounting_keeps_a_fixed_checkpoint_deadline(hass, mon
         async def async_load(self):
             return deepcopy(self.data)
 
-    monkeypatch.setattr(usage_module.PropagatingWriteStore, "async_delay_save", delay_save)
-    monkeypatch.setattr(usage_module.PropagatingWriteStore, "_async_write_data", write_data)
+    monkeypatch.setattr(
+        usage_module.PropagatingWriteStore, "async_delay_save", delay_save
+    )
+    monkeypatch.setattr(
+        usage_module.PropagatingWriteStore, "_async_write_data", write_data
+    )
     totals, daily, details = (DelayedStorage() for _ in range(3))
+    historical_day = "2021-01-02"
+    daily.data = {"days": {historical_day: {"total_tokens": 2}}}
     manager = UsageManager(totals, daily, details)
     await manager.async_initialize()
+    previous = None
     for timestamp in (10.0, 12.0, 14.0):
         clock = timestamp
         await manager.async_record_request(
@@ -201,18 +220,222 @@ async def test_continuous_accounting_keeps_a_fixed_checkpoint_deadline(hass, mon
         assert [store.due for store in (totals, daily, details)] == [15.0] * 3
         # Reading pending data must leave the original checkpoint scheduled.
         details.pending()
+        snapshot = daily.pending()
+        if previous is not None:
+            assert snapshot["days"][historical_day] is previous["days"][historical_day]
+            assert (
+                snapshot["totals"]["total_tokens"]
+                == previous["totals"]["total_tokens"] + 5
+            )
+            current_day = next(
+                date for date in snapshot["days"] if date != historical_day
+            )
+            assert (
+                snapshot["days"][current_day]["total_tokens"]
+                == previous["days"][current_day]["total_tokens"] + 5
+            )
+        previous = snapshot
 
     clock = 15.0
     for store in (totals, daily, details):
         await store._async_write_data({"data": store.pending()})
+    assert manager._scheduled_daily_snapshot is None
     recovered = UsageManager(totals, daily, details)
     await recovered.async_initialize()
     assert recovered.totals.total_tokens == 15
     assert len(recovered.requests) == 3
 
     clock = 16.0
-    await manager.async_record_request(successful=True, usage=RequestUsage(total_tokens=5))
+    await manager.async_record_request(
+        successful=True, usage=RequestUsage(total_tokens=5)
+    )
     assert [store.due for store in (totals, daily, details)] == [21.0] * 3
+
+
+@pytest.mark.parametrize("seed", [17, 91, 1313])
+async def test_usage_sequence_matches_independent_accounting_and_retention_model(
+    monkeypatch, seed
+):
+    rng = Random(seed)
+    now = datetime(2026, 9, 20, 10, tzinfo=UTC)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    monkeypatch.setattr(dt_util, "as_local", lambda timestamp: timestamp)
+    legacy = {"conversation_count": 2, "total_tokens": 13}
+    stores = [FakeStorage(legacy), FakeStorage(), FakeStorage()]
+    lifetime = Counter(legacy)
+    days = defaultdict(Counter)
+    requests = {}
+    runs = {}
+    saved = None
+
+    async def open_manager():
+        opened = UsageManager(
+            *stores,
+            agent_subentry_id="agent",
+            request_retention_days=7,
+            run_retention_days=30,
+        )
+        await opened.async_initialize()
+        return opened
+
+    manager = await open_manager()
+    token_fields = (
+        "input_tokens",
+        "output_tokens",
+        "total_tokens",
+        "cached_input_tokens",
+        "reasoning_tokens",
+    )
+    observations = (
+        ([None], (0, 0, 0, 0, 0)),
+        ([{"input_tokens_details": {"cached_tokens": 8}}], (0, 0, 0, 8, 0)),
+        ([{"output_tokens_details": {"reasoning_tokens": 5}}], (0, 0, 0, 0, 5)),
+        (
+            [
+                {"input_tokens": 17, "output_tokens": 4, "total_tokens": 21},
+                {"input_tokens": 17, "output_tokens": 4, "total_tokens": 21},
+                {"output_tokens": 6, "total_tokens": 23},
+            ],
+            (17, 6, 23, 0, 0),
+        ),
+    )
+
+    async def record(label, *, attached, stage, successful, requested=0):
+        mode = rng.choice(("chat_completions", "responses"))
+        raw_events, reported = rng.choice(observations)
+        measurements = RequestTokenMeasurements(context_estimate=1000)
+        for raw in raw_events:
+            if raw is not None and mode == "chat_completions":
+                raw = {
+                    key.replace("input_tokens", "prompt_tokens").replace(
+                        "output_tokens", "completion_tokens"
+                    ): value
+                    for key, value in raw.items()
+                }
+            _capture_provider_usage(measurements, raw)
+        await manager.async_record_request(
+            successful=successful,
+            usage=measurements.reported,
+            request_stage=stage,
+            model=label,
+            api_mode=mode,
+            tool_calls_requested=requested,
+        )
+        requests[label] = (now, attached, successful, reported)
+        delta = dict(zip(token_fields, reported, strict=True))
+        delta.update(
+            api_request_count=1,
+            successful_request_count=int(successful),
+            failed_request_count=int(not successful),
+        )
+        lifetime.update(delta)
+        days[now.date().isoformat()].update(delta)
+        return reported[2]
+
+    actions = (
+        "turn",
+        "aux",
+        "backup",
+        "turn",
+        "clear",
+        "aux",
+        "restart",
+        "restore",
+        "turn",
+        "expire",
+        "restart",
+    )
+    try:
+        for step, action in enumerate(actions * 3):
+            manager._last_prune_date = now.date().isoformat()
+            if action == "turn":
+                state = ("success", "failed", "cancelled")[step % 3]
+                started = now
+                try:
+                    async with manager.async_run() as run:
+                        token_total = await record(
+                            f"primary-{step}",
+                            attached=run.run_id,
+                            stage="initial",
+                            successful=state != "failed",
+                            requested=1,
+                        )
+                        now += timedelta(days=1)
+                        manager._last_prune_date = now.date().isoformat()
+                        token_total += await record(
+                            f"auxiliary-{step}",
+                            attached=run.run_id,
+                            stage="embeddings",
+                            successful=False,
+                        )
+                        if state == "cancelled":
+                            raise asyncio.CancelledError
+                except asyncio.CancelledError:
+                    assert state == "cancelled"
+                successful = state == "success"
+                runs[run.run_id] = (started, successful, token_total)
+                lifetime.update(conversation_count=1)
+                days[now.date().isoformat()].update(
+                    run_count=1,
+                    successful_run_count=int(successful),
+                    failed_run_count=int(not successful),
+                    tool_call_count=1,
+                    run_total_tokens=token_total,
+                    run_request_count=2,
+                )
+            elif action == "aux":
+                await record(
+                    f"detached-{step}",
+                    attached=None,
+                    stage="context_summary",
+                    successful=bool(step % 2),
+                )
+            elif action == "backup":
+                saved = (
+                    await manager.async_backup_data(),
+                    deepcopy((lifetime, days, requests, runs)),
+                )
+            elif action == "clear":
+                await manager.async_clear_details(confirm=True)
+                requests.clear()
+                runs.clear()
+            elif action == "restart":
+                await manager.async_shutdown()
+                manager = await open_manager()
+            elif action == "restore":
+                backup, model = saved
+                lifetime, days, requests, runs = deepcopy(model)
+                await manager.async_replace_backup(
+                    *UsageManager.validate_backup_data(backup, "agent")
+                )
+            else:
+                now += timedelta(days=31)
+
+            await manager.async_prune_details()
+            for history, retention in ((requests, 7), (runs, 30)):
+                for key, entry in tuple(history.items()):
+                    if entry[0] < now - timedelta(days=retention):
+                        del history[key]
+            assert {key: manager.as_dict()[key] for key in lifetime} == lifetime
+            assert set(manager.daily) == days.keys()
+            for date, counters in days.items():
+                actual_day = manager.summary_for_date(date)
+                assert {key: actual_day[key] for key in counters} == counters
+            assert [
+                (
+                    row["model"],
+                    row["run_id"],
+                    row["successful"],
+                    tuple(row[field] for field in token_fields),
+                )
+                for row in usage_requests_page(manager, None)["requests"]
+            ] == [(key, *entry[1:]) for key, entry in reversed(requests.items())]
+            assert [
+                (row["run_id"], row["successful"], row["total_tokens"])
+                for row in usage_runs_page(manager)["runs"]
+            ] == [(key, *entry[1:]) for key, entry in reversed(runs.items())]
+    finally:
+        await manager.async_prepare_for_deletion()
 
 
 @pytest.mark.parametrize("damaged", ["totals", "daily"])

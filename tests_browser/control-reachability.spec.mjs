@@ -160,6 +160,24 @@ for (const viewport of reachabilityInventory.viewports) {
     await panel.locator("[data-usage-retry]").first().click();
     await expect(panel.locator("[data-usage-retry]")).toHaveCount(0);
 
+    await expect.poll(() => panel.evaluate(host =>
+      host._result?.days?.window_provenance?.requested_window)).toBe("30");
+    const changedZone = await panel.evaluate(host => {
+      const current = host.hass.config?.time_zone;
+      const next = current === "Pacific/Auckland" ? "UTC" : "Pacific/Auckland";
+      host.hass.config = {...host.hass.config, time_zone: next};
+      host._render();
+      return next;
+    });
+    const refresh = panel.getByRole("button", {name: "Refresh usage history"});
+    await expect(refresh).toBeVisible();
+    await refresh.scrollIntoViewIfNeeded();
+    await refresh.click({trial:true});
+    await refresh.click();
+    await expect.poll(() => panel.evaluate(host =>
+      host._result?.days?.window_provenance?.time_zone)).toBe(changedZone);
+    await expect(refresh).not.toBeVisible();
+
     await panel.evaluate(host => host._navigate("usage-maintenance", "diagnostics"));
     await panel.locator("#test-agent").click();
     const diagnostic = panel.locator("#test-result");

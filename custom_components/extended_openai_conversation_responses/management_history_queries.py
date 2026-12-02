@@ -42,13 +42,15 @@ from .usage import (
     add_usage_counts,
     is_usage_count,
     is_usage_day_key,
+    usage_request_fields,
+    usage_run_fields,
 )
 
 MAX_MANAGEMENT_HISTORY_OFFSET = 10_000
 
 
 def _bounded_mapping(
-    value: Any, *, max_keys: int
+    value: Any, *, max_keys: int, omitted_key: str | None = None
 ) -> tuple[dict[str, int], dict[str, Any]]:
     """Project one counter mapping without constructing another unbounded mapping."""
     if not isinstance(value, dict):
@@ -62,6 +64,8 @@ def _bounded_mapping(
     omitted_contributions = 0
     omitted_total = 0
     for raw_key, raw_amount in value.items():
+        if omitted_key is not None and raw_key == omitted_key:
+            continue
         key = str(raw_key)
         amount = raw_amount if is_usage_count(raw_amount) else 0
         if key in result:
@@ -205,7 +209,7 @@ def usage_runs_page(
         and (successful is None or run.successful == successful)
     )
     page, has_more = page_from_iterable(matching, offset=safe_offset, limit=safe_limit)
-    runs = [asdict(run) for run in page]
+    runs = [usage_run_fields(run) for run in page]
     return {
         "runs": runs,
         **page_metadata(
@@ -238,12 +242,12 @@ def usage_requests_page(
     page, has_more = page_from_iterable(matching, offset=safe_offset, limit=safe_limit)
     requests: list[dict[str, Any]] = []
     for request in page:
-        item = asdict(request)
-        collection_omitted = bool(
-            item["details"].pop(OMITTED_PROVIDER_USAGE_DETAILS, 0)
-        )
+        item = usage_request_fields(request)
+        collection_omitted = bool(request.details.get(OMITTED_PROVIDER_USAGE_DETAILS))
         details, details_meta = _bounded_mapping(
-            item.get("details", {}), max_keys=MANAGEMENT_USAGE_BREAKDOWN_KEYS
+            request.details,
+            max_keys=MANAGEMENT_USAGE_BREAKDOWN_KEYS,
+            omitted_key=OMITTED_PROVIDER_USAGE_DETAILS,
         )
         item["details"] = details
         if collection_omitted:

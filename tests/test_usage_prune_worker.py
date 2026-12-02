@@ -15,13 +15,20 @@ from tests.test_usage_detail_lifecycle import _manager, _request, _run
 async def test_prune_survivors_worker_and_transaction(monkeypatch, scenario):
     loop_thread = threading.get_ident()
     threads = set()
+    scan_threads = set()
     convert = usage._serialize_usage_details
+    scan = usage.UsageManager._pruned_detail_state
 
     def checked(requests, runs):
         threads.add(threading.get_ident())
         return convert(requests, runs)
 
+    def checked_scan(manager):
+        scan_threads.add(threading.get_ident())
+        return scan(manager)
+
     monkeypatch.setattr(usage, "_serialize_usage_details", checked)
+    monkeypatch.setattr(usage.UsageManager, "_pruned_detail_state", checked_scan)
     now = dt_util.utcnow()
     size = 30000 if scenario != "tiny" else 1
     run_count = 10000 if scenario != "tiny" else 1
@@ -78,6 +85,8 @@ async def test_prune_survivors_worker_and_transaction(monkeypatch, scenario):
             assert len(saved) == 1
             assert len(saved[0]["requests"]) == size
             assert len(saved[0]["runs"]) == run_count
+    assert scan_threads
+    assert (loop_thread in scan_threads) is (scenario == "tiny")
 
 
 async def test_pruning_allows_loop_work_while_survivor_conversion_is_pending(

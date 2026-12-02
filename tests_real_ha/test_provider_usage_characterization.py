@@ -5,7 +5,11 @@ import json
 
 import pytest
 
-from custom_components.extended_openai_conversation_responses import entity
+from custom_components.extended_openai_conversation_responses import (
+    entity,
+    request,
+    usage,
+)
 from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_CHAT_COMPLETIONS,
     API_MODE_RESPONSES,
@@ -13,11 +17,17 @@ from custom_components.extended_openai_conversation_responses.const import (
 from custom_components.extended_openai_conversation_responses.debug import (
     get_debug_manager,
 )
+from custom_components.extended_openai_conversation_responses.management_history_queries import (
+    usage_requests_page,
+    usage_summary,
+)
 from tests.test_provider_usage_characterization import _provider_expected, _reported
 from tests_real_ha.test_provider_wire_e2e import (
     _agent,
     _chat_sse_text,
     _install_wire,
+    _response_object,
+    _response_text_item,
     _responses_sse_text,
     _say,
 )
@@ -107,6 +117,90 @@ def _body(mode, kind, limited, *, prior_full=False, failed=False):
     return (
         encoded + ("data: [DONE]\n\n" if mode == API_MODE_CHAT_COMPLETIONS else "")
     ).encode()
+
+
+@pytest.mark.usefixtures("real_store_io")
+@pytest.mark.parametrize("mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+@pytest.mark.parametrize("streaming", [True, False], ids=["streamed", "completed"])
+async def test_partial_and_full_usage_survive_native_shutdown_and_reload(
+    hass, monkeypatch, mode, streaming
+):
+    agent = await _agent(hass, mode)
+    if not streaming:
+        capabilities = request.request_model_capabilities
+        monkeypatch.setattr(
+            request,
+            "request_model_capabilities",
+            lambda *args, **kwargs: {
+                **capabilities(*args, **kwargs),
+                "streaming": False,
+            },
+        )
+
+    def reply(kind):
+        if streaming:
+            return _body(mode, kind, limited=False)
+        reported = _reported(kind)
+        if mode == API_MODE_RESPONSES:
+            return 200, {
+                **_response_object(
+                    "response-usage", [_response_text_item("Usage test")]
+                ),
+                "usage": reported,
+            }
+        return 200, {
+            "id": "chatcmpl-usage",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "gpt-5.6",
+            "choices": [
+                {
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "Usage test"},
+                }
+            ],
+            "usage": {
+                key.replace("input_tokens", "prompt_tokens").replace(
+                    "output_tokens", "completion_tokens"
+                ): value
+                for key, value in reported.items()
+            },
+        }
+
+    wire = _install_wire(monkeypatch, agent, [reply("full"), reply("cached")])
+    for _ in range(2):
+        result = await _say(hass, agent)
+        assert result.response.error_code is None
+    assert [item["body"]["stream"] for item in wire.requests] == [streaming, streaming]
+    await agent._usage.async_shutdown()
+
+    manager = usage.UsageManager(
+        *usage._durable_usage_stores(
+            hass, agent.entry.entry_id, agent.subentry.subentry_id
+        )
+    )
+    await manager.async_initialize()
+    view = usage_summary(manager)
+    reported = view["lifetime"]
+    assert (
+        reported["api_request_count"],
+        reported["successful_request_count"],
+        reported["conversation_count"],
+        reported["input_tokens"],
+        reported["output_tokens"],
+        reported["total_tokens"],
+        reported["cached_input_tokens"],
+    ) == (2, 2, 2, 120, 30, 150, 20)
+    assert view["latest"]["total_tokens"] == 0
+    assert view["latest"]["cached_input_tokens"] == 20
+    assert [
+        (row["total_tokens"], row["cached_input_tokens"])
+        for row in usage_requests_page(manager, None)["requests"]
+    ] == [(0, 20), (150, 0)]
+    assert sum(day["run_total_tokens"] for day in manager.daily.values()) == 150
+    assert sum(day["run_request_count"] for day in manager.daily.values()) == 2
+    assert manager.persistence_status()["survives_restart"]
 
 
 @pytest.mark.usefixtures("real_store_io")
