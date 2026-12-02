@@ -121,6 +121,35 @@ def test_optional_omission_alone_does_not_make_zero_placeholder_mergeable():
     assert measurements.reported.details == {OMITTED_PROVIDER_USAGE_DETAILS: 1}
 
 
+@pytest.mark.parametrize(
+    ("alias", "direction"),
+    [
+        ("input_tokens_details", "input"),
+        ("prompt_tokens_details", "input"),
+        ("output_tokens_details", "output"),
+        ("completion_tokens_details", "output"),
+    ],
+)
+def test_late_explicit_audio_zero_clears_previous_count(alias, direction):
+    from custom_components.extended_openai_conversation_responses.usage import (
+        MAX_PROVIDER_USAGE_DETAIL_FIELDS,
+    )
+
+    measurements = RequestTokenMeasurements()
+    key = f"{direction}_audio_tokens"
+    _capture_provider_usage(measurements, {alias: {"audio_tokens": 6}})
+    assert measurements.reported.details[key] == 6
+
+    correction = {
+        f"unsupported_{index}": "unknown"
+        for index in range(MAX_PROVIDER_USAGE_DETAIL_FIELDS)
+    }
+    correction["audio_tokens"] = 0
+    _capture_provider_usage(measurements, {alias: correction})
+
+    assert key not in measurements.reported.details
+
+
 def test_ascii_serialization_skips_python_character_scan(monkeypatch) -> None:
     """ASCII payloads return exact counts without calling ord per character."""
 

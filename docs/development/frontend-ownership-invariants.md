@@ -68,9 +68,9 @@ The deterministic matrix has 249 cases:
 - 32 acknowledged handoffs: full/Retention projections, successful/failed
   certification, one/two replacements, clean/edited destinations, and fresh/
   previously retired source sessions.
-- 34 ownership and control cases: user/entry/assistant/session retirement,
-  queued-command isolation, successful and failed reads, and process-restart
-  revision retry with an unchanged persisted baseline.
+- Ownership and control cases: user/entry/assistant/session retirement,
+  queued-command isolation, successful and failed reads, and explicit review
+  before retrying a save after a rejected revision.
 - 3 dirty-callback cases: replacement during certification with an abandoned
   successful/failed read, and a current-callback control. Consumed sources stay
   clean after their queued callbacks drain.

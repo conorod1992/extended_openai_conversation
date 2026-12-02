@@ -14,13 +14,16 @@ panel._hass.callWS=async request=>{
   if(request.section!=="overview") throw new Error(`Unexpected section ${request.section}`);
   if(request.action==="primary") return structuredClone(payload.primary);
   if(request.kind==="guest_mode") {await held;return structuredClone(payload.detail);}
-  return {kind:request.kind};
+  if(request.kind==="memory") return {agent:{memory_count:0},setup_health:{memory:{mode:"off",available:true}}};
+  if(request.kind==="knowledge") return {agent:{knowledge_source_count:0},setup_health:{knowledge:{enabled:false,available:true}}};
+  if(request.kind==="usage") return {usage:{today:{total_tokens:0},month:{total_tokens:0}}};
+  return {setup_health:{function_tools:{enabled_count:0,usable_count:0,invalid_count:0},exposed_entity_count:0}};
 };
 const warning=()=>renderOverview(panel,panel._selectedAgent()).includes("Guest Mode is active without configured Home Assistant exclusions.");
 await panel._loadSectionData(true);
 const primary_warning=warning();
 release();await flushUntil(()=>panel._eocOverviewDetailState?.remaining.size===0,"all Overview details must settle");
-const detail_warning=warning(), flag=panel._selectedAgent().guest_mode.has_home_assistant_exclusions;
+const detail_warning=warning(), flag=panel._result.agent.guest_mode.has_home_assistant_exclusions;
 const before=calls.length;
 await panel._loadSectionData(false);
 const cached_warning=warning();

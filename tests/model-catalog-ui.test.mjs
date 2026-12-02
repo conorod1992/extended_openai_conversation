@@ -221,7 +221,7 @@ for (const code of ["invalid_format", "connection_lost"]) {
   const compatible={_result:{api_provider:"azure"},_hass:{callWS:async request=>{
     calls.push(request);
     if(calls.length===1) throw {code,message:"extra keys not allowed: provider"};
-    return {};
+    return {catalog_version:1, update_available:false};
   }}};
   if(code==="invalid_format") {
     await lookupModelData(compatible,"o3-pro","apply");

@@ -1309,8 +1309,8 @@ async def test_agents_overview_skips_non_conversation_subentries(
         hass, "admin", True, {"action": "agents"}
     )
     assert len(result["agents"]) == 1
-    assert result["agents"][0]["tokens_today"] == 0
-    assert result["agents"][0]["memory_count"] == 0
+    assert result["agents"][0]["tokens_today"] is None
+    assert result["agents"][0]["memory_count"] is None
     assert result["is_admin"] is True
 
 

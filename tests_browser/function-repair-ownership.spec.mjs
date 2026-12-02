@@ -613,6 +613,7 @@ for (const bundled of [false, true]) test(`retired quarantine confirmation canno
   await panel.locator('.delete-invalid-tool[data-repair-index="0"]').click();
   await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", true);
   await panel.evaluate(host => {
+    window.retiredRepairHost = host;
     window.retiredRepairConfirmation = host.shadowRoot.querySelector("#confirm-accept");
     const parent = host.parentElement, hass = host.hass;
     host.remove();
@@ -625,6 +626,7 @@ for (const bundled of [false, true]) test(`retired quarantine confirmation canno
     retiredRepairConfirmation.click();
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
+  expect(await page.evaluate(() => retiredRepairHost._confirmResolver)).toBeNull();
   expect(await page.evaluate(() => repairOwnership.deletes)).toEqual([]);
   expect(await page.evaluate(() => repairOwnership.raw.map(tool => tool.spec.name))).toEqual(["repair_a", "repair_b", "baseline_tool"]);
   await expectHarnessClean(page, diagnostics);

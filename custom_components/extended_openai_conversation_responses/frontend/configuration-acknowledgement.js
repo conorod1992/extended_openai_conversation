@@ -27,7 +27,7 @@ export function captureConfigurationSubmission(panel) {
     modelIntent:panel._eocModelIntent || null,
     reasoningChoiceRevision:panel._eocReasoningChoiceRevision || 0,
     modelDefaultsRevision:panel._eocModelIntent?.reasoningDefaultRevision || 0,
-    baseline:clone(panel._configData?.config || {}),
+    baseline:clone(panel._configData?.config || {}), baselineTitle:panel._configData?.title,
     draft:clone(panel._draft || {}), title:panel._draftTitle,
     voiceMappingRows:captureVoiceMappingDraft(panel),
   };
@@ -60,8 +60,8 @@ export function uncertainConfigurationSave(panel, owner = captureConfigurationOw
   return recoveryOwners(panel).get(recoveryKey(owner));
 }
 
-export function markConfigurationSaveRecovery(panel, owner, committed = false) {
-  recoveryOwners(panel).set(recoveryKey(owner), {source:panel, submission:owner, committed});
+export function markConfigurationSaveRecovery(panel, owner, committed = false, conflict = null) {
+  recoveryOwners(panel).set(recoveryKey(owner), {source:panel, submission:owner, committed, conflict});
   if (configurationSubmissionIsCurrent(panel, owner)) {
     panel._invalidateCleanConfiguration?.(owner.agentId);
     panel._configDataStale = true;
@@ -143,6 +143,7 @@ export function discardConfigurationDraft(panel) {
   panel._draft = clone(baseline.config);
   panel._draftTitle = baseline.title;
   discardVoiceMappingDraft(panel, baseline.config.voice_device_mappings);
+  panel._eocConfigurationConflictFields = null;
   const recovery = uncertainConfigurationSave(panel);
   if (recovery?.source === panel) recovery.submission = null;
   const replacement = panel._eocRestoredConfiguration;

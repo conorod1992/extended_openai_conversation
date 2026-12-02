@@ -3,7 +3,7 @@ import test from "node:test";
 import {fixture, retire, flushUntil} from "./management-ownership-harness.mjs";
 import {deferred} from "./frontend-test-helpers.mjs";
 import {captureCatalogSelectionIntent} from "../custom_components/extended_openai_conversation_responses/frontend/management-catalog-ownership.js";
-import {applyConfigurationImport, refreshUncertainConfigurationImport} from "../custom_components/extended_openai_conversation_responses/frontend/assistant-configuration-actions.js";
+import {applyConfigurationImport, duplicateSavedConfiguration, refreshUncertainConfigurationImport} from "../custom_components/extended_openai_conversation_responses/frontend/assistant-configuration-actions.js";
 
 test("editing an uncertain import cannot hide a real catalogue refresh failure", async () => {
   const {create} = fixture();
@@ -26,7 +26,7 @@ test("editing an uncertain import cannot hide a real catalogue refresh failure",
   }
 });
 
-for (const fault of ["suppressed failure", "superseded read", "malformed response"]) {
+for (const fault of ["suppressed failure", "superseded read", "malformed response", "duplicate identity", "missing permissions"]) {
   test(`an uncertain import cannot use ${fault} as authoritative recovery`, async () => {
     const {create, state} = fixture();
     const panel = create();
@@ -43,7 +43,9 @@ for (const fault of ["suppressed failure", "superseded read", "malformed respons
       entered = true;
       await gate.promise;
       if (fault === "suppressed failure") throw failure;
-      return {is_admin:true, agents:fault === "malformed response" ? null : structuredClone(state.agents), scopes:[]};
+      return {is_admin:fault === "missing permissions" ? undefined : true,
+        agents:fault === "malformed response" ? null : fault === "duplicate identity"
+          ? [state.agents[0], {...state.agents[0], entry_id:"different-entry"}] : structuredClone(state.agents), scopes:[]};
     };
     panel._loadSection = async () => {};
     try {
@@ -132,4 +134,52 @@ for (const transition of ["authentication round trip", "draft replacement", "ass
       } finally { retire(panel); }
     });
   }
+}
+
+for (const outcome of ["lost", "malformed"]) {
+  test(`an uncertain duplicate blocks replacements until a complete catalogue read, ${outcome}`, async () => {
+    const {create, state} = fixture();
+    const source = create(), replacement = create(), connection = {};
+    source._hass.connection = replacement._hass.connection = connection;
+    const pending = deferred();
+    let writes = 0, catalogueReads = 0;
+    source._hass.callWS = async () => {
+      writes++;
+      if (outcome === "lost") {
+        await pending.promise;
+        throw Error("Connection lost after duplicate");
+      }
+      return {subentry_id:source._agentId, title:"Malformed identity"};
+    };
+    replacement._loadSection = async () => {};
+    let membership = {is_admin:true, agents:[null]};
+    replacement._hass.callWS = async request => {
+      if (request.action === "agents") {
+        catalogueReads++;
+        return membership;
+      }
+      writes++;
+      return {subentry_id:"fresh-assistant", title:"Explicit new duplicate"};
+    };
+    const first = duplicateSavedConfiguration(source, {disabled:false});
+    if (outcome === "lost") {
+      await flushUntil(() => writes === 1);
+      await duplicateSavedConfiguration(replacement, {disabled:false});
+      assert.equal(writes, 1, "a replacement cannot submit while dispatch is pending");
+      pending.resolve();
+    }
+    await first;
+    source.isConnected = false;
+    await duplicateSavedConfiguration(replacement, {disabled:false});
+    assert.equal(writes, 1);
+    assert.equal(catalogueReads, 1);
+    membership = {is_admin:true, agents:[...state.agents, {entry_id:state.entry, subentry_id:"possibly-created", title:"Earlier duplicate"}]};
+    await duplicateSavedConfiguration(replacement, {disabled:false});
+    assert.equal(writes, 1, "a successful recovery is a read, not another submission");
+    assert.equal(catalogueReads, 2);
+    assert.ok(replacement._data.agents.some(agent => agent.subentry_id === "possibly-created"));
+    await duplicateSavedConfiguration(replacement, {disabled:false});
+    assert.equal(writes, 2, "a later explicit submission is allowed");
+    retire(source, replacement);
+  });
 }

@@ -180,7 +180,7 @@ const memoryPanel = {
   _hass: {callWS(payload) {
     memoryCalls.push(payload);
     if (payload.action === "agents") return new Promise((resolve) => { finishMemoryAgents = resolve; });
-    if (payload.section === "configuration") return Promise.resolve({title:"Memory", config:{memory_mode:"manual"}});
+    if (payload.section === "configuration") return Promise.resolve({title:"Memory", revision:"mem-r1", config:{memory_mode:"manual"}});
     throw new Error("Unexpected Memory request");
   }},
 };
@@ -355,7 +355,7 @@ for (const preferred of ["agent-b", "deleted-agent"]) {
     _viewKey: () => "capabilities/request-rules",
     _agentId: "agent-a",
     _ruleGroupFilter: "agent-a-only-group",
-    _hass: {callWS: async () => ({agents: [{entry_id: "entry-b", subentry_id: "agent-b", title: "B"}]})},
+    _hass: {callWS: async () => ({agents: [{entry_id: "entry-b", subentry_id: "agent-b", title: "B"}], is_admin:true})},
     async _loadSection() {},
   };
   await module.loadAgentsWithOverviewPrefetch(switchedPanel, preferred);

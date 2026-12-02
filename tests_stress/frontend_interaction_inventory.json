@@ -4,7 +4,8 @@
   "routes": {
     "overview": {
       "interactions": [
-        {"id":"broadcast_entry","kind":"action","risk":"medium","backend_actions":[],"source_markers":["overview-broadcast"],"coverage":{"unit":{"status":"covered","evidence":["tests/overview-health-frontend.test.mjs"]},"browser":{"status":"covered","evidence":["tests_browser/overview-broadcast-lazy.spec.mjs"]},"nightly":{"status":"covered","evidence":["tests_browser/overview-broadcast-lazy.spec.mjs"]}}}
+        {"id":"broadcast_entry","kind":"action","risk":"medium","backend_actions":[],"source_markers":["overview-broadcast"],"coverage":{"unit":{"status":"covered","evidence":["tests/overview-health-frontend.test.mjs"]},"browser":{"status":"covered","evidence":["tests_browser/overview-broadcast-lazy.spec.mjs"]},"nightly":{"status":"covered","evidence":["tests_browser/overview-broadcast-lazy.spec.mjs"]}}},
+        {"id":"overview_refresh","kind":"action","risk":"medium","backend_actions":[],"source_markers":["data-overview-refresh"],"coverage":{"unit":{"status":"covered","evidence":["tests/overview-function-tools-loading.test.mjs"]},"browser":{"status":"covered","evidence":["tests_browser/overview-broadcast-lazy.spec.mjs"]},"nightly":{"status":"covered","evidence":["tests_browser/overview-broadcast-lazy.spec.mjs"]}}}
       ]
     },
     "guide": {

@@ -1,3 +1,20 @@
+import {callMutation, mutationResponseError, processMutationResponse, requireMutationAcknowledgement} from "./mutation-response.js";
+
+const catalogueOperations = new WeakMap();
+
+export function modelDataOperationState(panel) {
+  const owner = panel.hass?.connection || panel._hass?.connection || panel;
+  let state = catalogueOperations.get(owner);
+  if (!state) catalogueOperations.set(owner, state = {pending: null, recovery: null});
+  if (panel.isConnected !== false) state.currentPanel = new WeakRef(panel);
+  return state;
+}
+
+export function completeModelCatalogueStatus(result) {
+  return Number.isInteger(result?.catalog_version) && result.catalog_version > 0
+    && typeof result.update_available === "boolean";
+}
+
 // All model matching and capability choices come from the Python catalogue.
 export function observeCatalogGeneration(panel, result = {}, forceInvalidate = false) {
   const generation = Number.isInteger(result.catalog_generation) ? result.catalog_generation : null;
@@ -13,10 +30,17 @@ export function observeCatalogGeneration(panel, result = {}, forceInvalidate = f
   if (generation !== null) panel._eocCatalogGeneration = generation;
   if (version !== null) panel._eocCatalogVersion = version;
   if (!changed && !staleBaseline && !forceInvalidate) return;
+  if (forceInvalidate || staleBaseline || previousGeneration != null && changed || previousVersion != null && changed) {
+    panel._eocModelCatalogueEpoch = (panel._eocModelCatalogueEpoch || 0) + 1;
+    for (const key of panel._eocPendingRouteReads?.keys() || []) {
+      if (key.endsWith("|overview") || key.endsWith("|usage-maintenance/retention")) panel._eocPendingRouteReads.delete(key);
+    }
+  }
   panel._modelCatalogData = null;
   panel._eocDraftModelCapabilities = null;
   panel._cleanConfigSnapshots?.clear();
-  panel._invalidateCleanConfiguration?.(panel._draftAgentId || panel._agentId);
+  panel._settingsSearchConfigRequest = null;
+  if (panel._configData) panel._configDataStale = true;
   panel._eocCatalogValidation = null;
   for (const key of panel._sectionCache?.keys() || []) {
     if (key.endsWith("|overview")) {
@@ -28,6 +52,7 @@ export function observeCatalogGeneration(panel, result = {}, forceInvalidate = f
   panel._settingsSearchConfigAgentId = null;
   panel._settingsSearchConfigError = null;
   panel._settingsSearchConfigErrorAgentId = null;
+  panel._invalidateCleanConfiguration?.(panel._draftAgentId || panel._agentId);
 }
 
 export function modelProviderForPanel(panel) {
@@ -40,27 +65,78 @@ export function capabilityModelForPanel(panel, config) {
   return String(binding || config?.chat_model || "");
 }
 
-export async function lookupModelData(panel, model = "", action = "lookup", isCurrent = () => true) {
-  const request={type:"extended_openai_conversation_responses/model_catalog",action,model};
-  const provider = modelProviderForPanel(panel);
-  if(provider === "azure") request.provider="azure";
-  let result;
-  try { result=await panel._hass.callWS(request); }
-  catch(error) {
-    // Older HA backends reject an unknown field before dispatching the action.
-    // Retry only that typed schema rejection, never an uncertain operation.
-    if(!request.provider || error?.code!=="invalid_format" || !String(error.message).includes("provider")) throw error;
-    const {provider: _provider,...legacy}=request;
-    result=await panel._hass.callWS(legacy);
-  }
-  // A committed global mutation invalidates caches even if its initiating
-  // editor no longer owns the returned model-specific presentation.
-  const current = isCurrent();
+function refreshCatalogueReplacement(state, source, invalidate) {
+  const panel = state.currentPanel?.deref();
+  if (!panel || panel === source || panel.isConnected === false) return;
+  if (invalidate) observeCatalogGeneration(panel, {}, true);
+  panel._render?.();
+}
+
+export async function lookupModelData(panel, model = "", action = "lookup", isCurrent = () => true,
+  {provider = modelProviderForPanel(panel)} = {}) {
+  const request = {type:"extended_openai_conversation_responses/model_catalog", action, model};
+  if (provider === "azure") request.provider = "azure";
+  const send = async () => {
+    try { return await panel._hass.callWS(request); }
+    catch (error) {
+      // Older backends reject an unknown field before dispatch.
+      if (!request.provider || error?.code !== "invalid_format" || !String(error.message).includes("provider") || !isCurrent()) throw error;
+      const {provider: _provider, ...legacy} = request;
+      return panel._hass.callWS(legacy);
+    }
+  };
   const mutation = ["apply", "reset"].includes(action);
-  if (panel && result && !result.last_error && (current || mutation)) observeCatalogGeneration(panel, result, mutation);
-  if (panel && result && current) {
-    panel._modelCatalogData = {...result, requested_model: String(model || ""), requested_provider: provider};
-  }
+  const state = modelDataOperationState(panel);
+  const recovery = state.recovery;
+  const epoch = panel._eocModelCatalogueEpoch || 0;
+  let result;
+  if (mutation) {
+    if (state.pending || recovery || !isCurrent() || panel._data?.is_admin === false) {
+      throw new Error(state.pending ? "A Model Data operation is already in progress." : "Refresh the current Model Data status before applying changes.");
+    }
+    const operation = {action};
+    let acknowledged = false;
+    state.pending = operation;
+    try {
+      result = await callMutation(send);
+      if (result?.last_error) {
+        const responseError = {code:result.storage_error_code || "eoai_mutation_rejected", message:result.last_error};
+        await callMutation(() => Promise.reject(responseError));
+      }
+      requireMutationAcknowledgement(completeModelCatalogueStatus(result), "updating model data");
+      acknowledged = true;
+    } catch (error) {
+      if (["uncertain", "committed"].includes(error?.mutationOutcome)) {
+        state.recovery = {outcome:error.mutationOutcome};
+        observeCatalogGeneration(panel, {}, true);
+      }
+      throw error;
+    } finally {
+      if (state.pending === operation) state.pending = null;
+      if (!acknowledged) {
+        try { refreshCatalogueReplacement(state, panel, Boolean(state.recovery)); }
+        catch (error) { console.error("Unable to refresh Model Data controls", error); }
+      }
+    }
+  } else result = await send();
+
+  const sameEpoch = epoch === (panel._eocModelCatalogueEpoch || 0);
+  const current = isCurrent() && sameEpoch && panel.isConnected !== false;
+  // Acknowledged mutations always invalidate global data. A retired result
+  // cannot replace newer catalogue identity or assistant-specific capabilities.
+  const publish = () => {
+    if (mutation) {
+      observeCatalogGeneration(panel, sameEpoch ? result : {}, true);
+      refreshCatalogueReplacement(state, panel, true);
+    } else if (current && result && !result.last_error) observeCatalogGeneration(panel, result);
+    if (current && result) {
+      panel._modelCatalogData = {...result, requested_model: String(model || ""), requested_provider: provider};
+      if (action === "lookup" && recovery && state.recovery === recovery && !state.pending
+          && completeModelCatalogueStatus(result) && !result.storage_error_code) state.recovery = null;
+    }
+  };
+  if (mutation) return processMutationResponse(result, publish);
+  publish();
   return result;
 }
 
@@ -162,7 +238,10 @@ function syncModelDataControls(panel, result = panel?._modelCatalogData || {}) {
 export function bindModelDataControls(panel, onUpdated = () => {}) {
   const root = panel.shadowRoot;
   const buttons = root.querySelectorAll("[data-model-data]");
+  modelDataOperationState(panel);
   buttons.forEach((button) => button.addEventListener("click", async () => {
+    const operation = modelDataOperationState(panel);
+    if (operation.pending || panel._data?.is_admin === false) return;
     buttons.forEach((item) => { item.disabled = true; });
     const status = root.querySelector("[data-model-data-status]");
     const agentId = panel._agentId;
@@ -192,12 +271,17 @@ export function bindModelDataControls(panel, onUpdated = () => {}) {
       && capabilityModel() === model;
     let catalogueSucceeded = false;
     try {
-      const result = await lookupModelData(panel, model, button.dataset.modelData, current);
+      const recovering = Boolean(operation.recovery);
+      const result = await lookupModelData(panel, model, recovering ? "lookup" : button.dataset.modelData, current);
       if (!current()) return;
-      if (status) status.textContent = modelDataStatusText(result);
+      if (status) status.textContent = recovering
+        ? operation.recovery ? "Model Data status is unavailable. Try again before applying changes." : "Model Data status refreshed. Review it before applying changes."
+        : modelDataStatusText(result);
       syncModelDataControls(panel, result);
-      if (!result.last_error) {
+      if (!recovering && !result.last_error) {
         catalogueSucceeded = true;
+        const publicationError = mutationResponseError(result);
+        if (publicationError) throw publicationError;
         const action = button.dataset.modelData;
         const message = action === "apply" ? "Model data update applied."
           : action === "reset" ? "Bundled model data restored."
@@ -209,6 +293,10 @@ export function bindModelDataControls(panel, onUpdated = () => {}) {
       if (catalogueSucceeded) {
         status.textContent = `Model data updated, but assistant settings could not be refreshed: ${err.message || String(err)}. Your unsaved edits are retained. Leave this section and return to retry loading the settings.`;
         panel._toast?.(status.textContent, true);
+      } else if (operation.recovery) {
+        status.textContent = operation.recovery.outcome === "committed"
+          ? "Model Data changed. Refresh its status before making another change."
+          : "The Model Data outcome is unknown. Refresh its status before trying again.";
       } else if (button.dataset.modelData === "check") {
         const actionable = err?.code === "model_catalog_check_failed" || err?.code?.startsWith?.("eoai_mutation_");
         status.textContent = actionable && err.message ? err.message

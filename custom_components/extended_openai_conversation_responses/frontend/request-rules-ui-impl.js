@@ -256,12 +256,18 @@ export function createRequestRuleConditionSelector(panel, host) {
   selector.hass = panel._hass;
   selector.selector = {condition:{}};
   selector.value = [];
-  selector.addEventListener("value-changed", (event) => { if (!isSelectorValueEvent(selector, event)) return; selector.value = event.detail.value || []; void labelConditionAddControl(panel, selector); });
+  selector.addEventListener("value-changed", (event) => { if (!isSelectorValueEvent(selector, event)) return; selector.value = event.detail.value || []; updateConditionLabel(panel, selector); });
   host.querySelector?.("ha-selector")?.__eocStopYamlDraft?.();
   host.replaceChildren(selector);
   watchSelectorYaml(selector);
-  void labelConditionAddControl(panel, selector);
+  updateConditionLabel(panel, selector);
   return selector;
+}
+
+function updateConditionLabel(panel, selector) {
+  void labelConditionAddControl(panel, selector).catch(error => {
+    if (selector.isConnected) console.warn("Unable to label the Home Assistant condition selector", error);
+  });
 }
 
 async function waitForConditionLabel(panelRef, registry) {
@@ -298,6 +304,7 @@ async function labelConditionAddControl(panel, selector) {
     if (!element) return;
   }
   await element.updateComplete;
+  if (selector.isConnected === false) return;
   const control = element.shadowRoot?.querySelector(".buttons ha-button, .buttons ha-icon-button");
   if (!control) return;
   const label = panel._hass?.localize?.("ui.panel.config.automation.editor.conditions.add") || "Add condition";

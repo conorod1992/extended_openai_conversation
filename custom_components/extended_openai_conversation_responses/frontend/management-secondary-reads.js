@@ -1,10 +1,11 @@
 const visits = new WeakMap();
 
-export function settleSecondaryRead(pending) {
-  return pending.then(
-    (value) => ({status: "fulfilled", value}),
-    (reason) => ({status: "rejected", reason}),
-  );
+export async function settleSecondaryRead(read) {
+  try {
+    return {status: "fulfilled", value: await read()};
+  } catch (reason) {
+    return {status: "rejected", reason};
+  }
 }
 
 // Keep only the pending reads for the mounted visit. Restart a read against
@@ -21,14 +22,25 @@ export function trackSecondaryRead(panel, ownsVisit, pending, read, publish) {
     const currentGeneration = generation = panel._cacheGeneration;
     const current = () => generation === currentGeneration
       && panel._cacheGeneration === currentGeneration && ownsVisit();
-    void request.then(async (settled) => {
-      if (!current()) return;
-      await publish(settled, current);
-      if (current()) visit.reads.delete(restart);
-    });
+    const settle = async () => {
+      try {
+        const settled = await request;
+        if (current()) await publish(settled, current);
+      } catch (reason) {
+        console.error("Unable to publish secondary read", reason);
+        if (current()) {
+          try { await publish({status: "rejected", reason}, current); }
+          catch (error) { console.error("Unable to show secondary read error", error); }
+        }
+      } finally {
+        if (generation === currentGeneration && (!ownsVisit() || current())) visit.reads.delete(restart);
+      }
+    };
+    void settle();
   };
   const restart = () => {
-    if (ownsVisit() && generation !== panel._cacheGeneration) attach(settleSecondaryRead(read()));
+    if (!ownsVisit()) visit.reads.delete(restart);
+    else if (generation !== panel._cacheGeneration) attach(settleSecondaryRead(read));
   };
   visit.reads.add(restart);
   attach(pending);

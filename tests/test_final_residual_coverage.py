@@ -233,6 +233,7 @@ async def test_overview_primary_falls_back_when_setup_health_projection_fails(
 ) -> None:
     from custom_components.extended_openai_conversation_responses import (
         management_loading_performance as loading,
+        management_setup_health,
     )
 
     monkeypatch.setattr(loading, "peek_function_tool_health", Mock(return_value=None))
@@ -243,7 +244,7 @@ async def test_overview_primary_falls_back_when_setup_health_projection_fails(
     )
     monkeypatch.setattr(loading, "settings_snapshot", Mock(return_value={}))
     monkeypatch.setattr(
-        loading,
+        management_setup_health,
         "build_setup_health_facts",
         Mock(side_effect=RuntimeError("projection failed")),
     )
@@ -265,6 +266,7 @@ async def test_overview_primary_marks_function_health_loading_when_unknown(
 ) -> None:
     from custom_components.extended_openai_conversation_responses import (
         management_loading_performance as loading,
+        management_setup_health,
     )
 
     monkeypatch.setattr(loading, "peek_function_tool_health", Mock(return_value=None))
@@ -275,7 +277,7 @@ async def test_overview_primary_marks_function_health_loading_when_unknown(
     )
     monkeypatch.setattr(loading, "settings_snapshot", Mock(return_value={}))
     monkeypatch.setattr(
-        loading,
+        management_setup_health,
         "build_setup_health_facts",
         Mock(return_value={"memory": {}, "knowledge": {}}),
     )

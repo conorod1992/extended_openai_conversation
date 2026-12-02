@@ -107,7 +107,12 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # roughly 2.6 KiB to the total. Keep the independent entry and CSS limits.
 # Incomplete provider measurement and omission labels add 554 lazy JS bytes.
 # Matching accounting generations across dashboard reads adds 248 lazy JS bytes.
-CEILINGS = {"javascript": 937_700, "css": 65_000, "management_entry": 121_305}
+# Overview snapshot validation and section recovery add about 4.7 KiB across JS assets.
+# Panel read retirement, permission transitions and authoring recovery add about 10.6 KiB across JS assets.
+# Overview focus, catalogue acknowledgement and frontend recovery add about 10.7 KiB across JS assets.
+# Centering and the document gutter bring total JS to 964,497 bytes, with
+# 129,274 bytes in the management entry.
+CEILINGS = {"javascript": 964_600, "css": 65_000, "management_entry": 129_350}
 
 
 def measure(dist: Path) -> dict[str, int]:

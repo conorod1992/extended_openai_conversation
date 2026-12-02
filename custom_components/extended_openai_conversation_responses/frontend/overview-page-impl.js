@@ -1,7 +1,8 @@
+import {OVERVIEW_DETAILS, overviewCount} from "./overview-snapshot.js";
 import {buildSetupHealth} from "./overview-health.js";
 
 function card(panel, title, status, detail, page, section, action, icon, tone = "neutral", warning = "") {
-  return `<article class="dashboard-card dashboard-tone-${tone}" data-overview-section="${section}"><div class="dashboard-card-main"><span class="dashboard-icon" aria-hidden="true"><ha-icon icon="${panel._e(icon)}"></ha-icon></span><div><h3>${panel._e(title)}</h3><strong>${panel._e(String(status))}</strong><p>${panel._e(detail)}</p>${warning ? `<p role="status">${panel._e(warning)}</p>` : ""}</div></div>${panel._canAccessView?.(page, section) === false ? "" : `<button type="button" class="secondary dashboard-action" data-page="${page}" data-subsection="${section}">${action}</button>`}</article>`;
+  return `<article class="dashboard-card dashboard-tone-${tone}" data-overview-section="${section}"><div class="dashboard-card-main"><span class="dashboard-icon" aria-hidden="true"><ha-icon icon="${panel._e(icon)}"></ha-icon></span><div><h3>${panel._e(title)}</h3><strong>${panel._e(String(status))}</strong><p>${panel._e(detail)}</p>${warning ? `<p role="status">${panel._e(warning)}</p>` : ""}</div></div>${panel._canAccessView?.(page, section) === false ? "" : `<button type="button" class="secondary dashboard-action" data-overview-focus="dashboard:${section}" data-page="${page}" data-subsection="${section}">${action}</button>`}</article>`;
 }
 
 const HEALTH_ICONS = {
@@ -23,7 +24,7 @@ function healthAction(panel, health, check) {
     knowledge: "Manage",
     web_search: check.state === "warning" ? "Fix" : "Configure",
   }[check.id] || "Review";
-  return `<button type="button" class="secondary setup-health-action" data-page="${panel._e(check.action.page || "")}" data-subsection="${panel._e(check.action.subsection || "")}" data-target="${panel._e(check.action.target || "")}">${panel._e(label)}</button>`;
+  return `<button type="button" class="secondary setup-health-action" data-overview-focus="health:${panel._e(check.id)}" data-page="${panel._e(check.action.page || "")}" data-subsection="${panel._e(check.action.subsection || "")}" data-target="${panel._e(check.action.target || "")}">${panel._e(label)}</button>`;
 }
 
 function setupHealthMarkup(panel, health, cards) {
@@ -54,7 +55,7 @@ function setupHealthMarkup(panel, health, cards) {
     </div>
     ${health.checks.some(check => ["error", "warning"].includes(check.state)) ? `<ul class="configuration-health-issues" aria-label="Health issues">${health.checks.filter(check => ["error", "warning"].includes(check.state)).map(check => `<li><strong>${panel._e(check.title)}:</strong> ${panel._e(check.value)}${healthAction(panel, health, check)}</li>`).join("")}</ul>` : ""}
     ${cards}
-    <details class="eoc-details-base" id="overview-health-details"><summary>Detailed health checks</summary>
+    <details class="eoc-details-base" id="overview-health-details"><summary data-overview-focus="health-details">Detailed health checks</summary>
     <div class="setup-health-grid">
       ${health.checks.map((check) => {
         const checkState = HEALTH_ICONS[check.state] ? check.state : "unknown";
@@ -71,7 +72,7 @@ const broadcastCard = '<section id="broadcast-card" class="content-card" aria-la
 const activeGuest = status => ["active", "active_indefinitely"].includes(status.state);
 const unrestrictedGuest = status => activeGuest(status)
   && (status.has_home_assistant_restrictions ?? status.has_home_assistant_exclusions) === false;
-const guestLabel = (panel, status) => status.state === "unavailable"
+const guestLabel = (panel, status) => !status.state || status.state === "unavailable"
   ? "Status unavailable" : panel._titleCase(String(status.state || "inactive").replaceAll("_"," "));
 const guestInEffect = status => activeGuest(status) || status.state === "scheduled";
 const guestWarning = status => unrestrictedGuest(status)
@@ -83,25 +84,39 @@ export function renderOverview(panel, agent) {
     return `<section class="page-intro"><h1>Overview</h1><p>No conversation agents configured.</p></section>${broadcastCard}`;
   }
   const result = panel._result || {};
+  const snapshot = result.agent || agent;
   const usage = result.usage || {};
   const conversations = result.conversations || {};
   const retentionDays = conversations.archive_retention_days;
   const setupHealth = buildSetupHealth(result.setup_health);
   const checks = Object.fromEntries(setupHealth.checks.map(check => [check.id, check]));
   const web = checks.web_search;
-  const guest = agent.guest_mode || {};
+  const guest = result.loading?.guest_mode ? {} : snapshot.guest_mode || {};
   const loadErrors = result.load_errors || [];
-  const metadataErrors = (agent.metadata_errors || []).filter(issue =>
-    !["knowledge", "guest_mode"].includes(issue.key) || result.loading?.[issue.key] !== false);
-  const warnings = [...new Map([...loadErrors, ...metadataErrors].map(issue => [issue.key, issue])).values()];
-  const loading = result.loading || {};
-  const memoryStatus = checks.memory?.value.toLowerCase() || (loading.memory || !panel._result ? "loading…" : "status unavailable");
-  const knowledgeStatus = checks.knowledge?.value.toLowerCase() || (loading.knowledge || !panel._result ? "loading…" : "status unavailable");
-  const memoryCount = agent.memory_count == null ? "Unknown" : Number(agent.memory_count).toLocaleString();
-  const sources = agent.knowledge_total_source_count ?? agent.knowledge_source_count;
-  const knowledgeCount = sources == null ? "Unknown" : Number(sources).toLocaleString();
-  const archiveTone = agent.archive_enabled ? "positive" : "neutral";
+  const metadataErrors = (snapshot.metadata_errors || []).filter(issue =>
+    !["knowledge", "guest_mode"].includes(issue.key));
+  const warnings = [...new Map([...metadataErrors, ...loadErrors].map(issue => [issue.key, issue])).values()];
+  const loading = kind => !panel._result || result.loading?.[kind];
+  const failed = kind => loadErrors.some(issue => issue.key === kind);
+  const stale = kind => result.stale?.[kind] ? (loading(kind) ? " · refreshing" : " · last available") : "";
+  const memoryStatus = checks.memory?.value.toLowerCase() || (loading("memory") ? "loading…" : "status unavailable");
+  const knowledgeStatus = checks.knowledge?.value.toLowerCase() || (loading("knowledge") ? "loading…" : "status unavailable");
+  const countText = (kind, count, label, title) => {
+    if (overviewCount(count) && (!loading(kind) || result.stale?.[kind])) return `${count.toLocaleString()} ${label}${stale(kind)}`;
+    return loading(kind) ? `Loading ${title.toLowerCase()} count…` : `${title} count unavailable`;
+  };
+  const usageCount = (value, label, missing) => overviewCount(value)
+    ? `${value.toLocaleString()} ${label}${stale("usage")}` : missing;
+  const usageStatus = usage.totals_available === false ? "Partial usage"
+    : usageCount(usage.today?.total_tokens, "tokens today", loading("usage") ? "Loading usage…" : "Usage unavailable");
+  const usageDetail = [usage.totals_available === false && usageCount(usage.today?.total_tokens, "tokens today", ""),
+    usageCount(usage.month?.total_tokens, "this month", loading("usage") ? "Loading monthly total…" : "Monthly total unavailable")].filter(Boolean).join(" · ");
+  const archiveEnabled = conversations.archive_enabled ?? (!panel._result ? agent.archive_enabled : null);
+  const archiveTone = archiveEnabled === true ? "positive" : "neutral";
   const guestTone = guestInEffect(guest) ? "warning" : "neutral";
+  const guestStatus = loading("guest_mode") ? "Loading…" : guestLabel(panel, guest);
+  const repairTools = checks.function_tools?.state === "warning" || checks.function_tools?.state === "error";
+  const runtime = checks.provider_runtime;
   return `<style>
       .configuration-health .dashboard-grid{grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:12px}
       .configuration-health .dashboard-card{display:flex;flex-direction:column;align-items:stretch;gap:12px;padding:16px;background:var(--secondary-background-color);box-shadow:none}
@@ -125,64 +140,42 @@ export function renderOverview(panel, agent) {
       .setup-health-footnote{display:flex;align-items:flex-start;gap:7px;margin:13px 0 0;color:var(--secondary-text-color);font-size:12px;line-height:1.45}.setup-health-footnote ha-icon{flex:0 0 auto;--mdc-icon-size:17px}
       @media (max-width:800px){.setup-health-grid{grid-template-columns:1fr}.setup-health-heading{display:grid}.setup-health-summary{min-width:0}.setup-health-check{grid-template-columns:auto minmax(0,1fr)}.setup-health-action{grid-column:2;justify-self:start}}
     </style>
-    <section class="page-intro"><h1>${panel._e(agent.title)}</h1><p>Review your assistant’s settings and current status.</p></section>
+    <section class="page-intro"><h1>${panel._e(snapshot.title)}</h1><p>Review your assistant’s settings and current status.</p><button type="button" class="secondary" data-overview-refresh="" data-overview-focus="refresh" ${result.refreshing ? "aria-disabled=true" : ""}>${result.refreshing ? "Refreshing Overview…" : "Refresh Overview"}</button></section>
     ${setupHealthMarkup(panel, setupHealth, `<section class="dashboard-grid" aria-label="Assistant overview">
-      ${card(panel,"Assistant",`${agent.provider} · ${agent.model}`,`${checks.provider_runtime?.state === "error" ? "Connection unavailable" : checks.provider_runtime?.state === "ready" ? "Connection available" : setupHealth.checks[0]?.value === "Loading…" ? "Checking connection status…" : "Connection status unavailable"} · ${checks.instructions?.value || "Instructions unavailable"}`,"assistant","basics","Configure","mdi:robot-outline")}
-      ${card(panel,"Capabilities",`${agent?.effective_function_count == null
-        ? (agent?.function_count == null ? (result.loading?.setup_health || !panel._result ? "Loading…" : "Function count unavailable") : `${Number(agent.function_count).toLocaleString()} individually enabled`)
-        : `${Number(agent.effective_function_count).toLocaleString()} available functions`} · ${agent.function_group_count == null ? "Unknown groups" : `${Number(agent.function_group_count).toLocaleString()} group${agent.function_group_count === 1 ? "" : "s"}`}`,`${checks.home_assistant_exposure?.value || "Assist exposure unavailable"}${checks.function_tools?.state === "warning" || checks.function_tools?.state === "error" ? ` · ${checks.function_tools.value}` : ""}`,"capabilities","home-assistant","Manage","mdi:tools")}
-      ${card(panel,"Memory & Knowledge",`Long-term memory ${memoryStatus} · Knowledge ${knowledgeStatus}`,loading.memory || loading.knowledge || !panel._result ? "Stored-data counts are loading." : `${result.load_errors?.some(issue => issue.key === "memory") ? "Memory count unavailable" : `${memoryCount} ${agent.memory_count === 1 ? "memory" : "memories"}`} · ${result.load_errors?.some(issue => issue.key === "knowledge") ? "Knowledge count unavailable" : `${knowledgeCount} Knowledge sources`}`,"data-memory","memories","Manage","mdi:brain")}
-      ${card(panel,"Conversation history",agent.archive_enabled ? "Archive enabled" : "Archive disabled",Number.isInteger(retentionDays) && !loadErrors.some(issue => ["primary", "conversations"].includes(issue.key)) ? `Retention: ${retentionDays} days` : "Retention unavailable","data-memory","conversations","View","mdi:message-text-clock-outline",archiveTone)}
-      ${card(panel,"Guest Mode",loading.guest_mode ? "Loading…" : result.load_errors?.some(issue => issue.key === "guest_mode") ? "Status unavailable" : guestLabel(panel, guest),loading.guest_mode ? "Loading current Guest Mode status." : "Integration-enforced visitor access and data restrictions.","capabilities","guest-mode","Configure","mdi:account-lock-outline",guestTone)}
-      ${card(panel,"Usage",loading.usage ? "Loading usage…" : result.load_errors?.some((issue) => issue.key === "usage") ? "Usage unavailable" : `${Number(usage.today?.total_tokens || 0).toLocaleString()} tokens today`,loading.usage ? "Loading today and monthly totals." : result.load_errors?.some((issue) => issue.key === "usage") ? "Usage summary could not be loaded." : `${Number(usage.month?.total_tokens || 0).toLocaleString()} this month`,"usage-maintenance","usage","View","mdi:chart-line",usage.storage_warning ? "warning" : "neutral",usage.storage_warning)}
+      ${card(panel,"Assistant",`${snapshot.provider} · ${snapshot.model}`,`${runtime?.state === "error" ? "Provider needs attention" : runtime?.state === "ready" ? "Provider runtime loaded" : !panel._result ? "Loading provider status…" : "Provider status unavailable"} · ${checks.instructions?.value || "Instructions unavailable"}`,"assistant","basics","Configure","mdi:robot-outline")}
+      ${card(panel,"Capabilities",`${overviewCount(snapshot.effective_function_count)
+        ? `${snapshot.effective_function_count.toLocaleString()} configured functions`
+        : overviewCount(snapshot.function_count) && !failed("setup_health") ? `${snapshot.function_count.toLocaleString()} individually enabled`
+          : loading("setup_health") ? "Loading…" : "Function count unavailable"} · ${overviewCount(snapshot.function_group_count) ? `${snapshot.function_group_count.toLocaleString()} group${snapshot.function_group_count === 1 ? "" : "s"}` : "Group count unavailable"}`,`${checks.home_assistant_exposure?.value || "Assist exposure unavailable"}${repairTools ? ` · ${checks.function_tools.value}` : ""}`,"capabilities","home-assistant","Manage","mdi:tools")}
+      ${card(panel,"Memory & Knowledge",`Long-term memory ${memoryStatus} · Knowledge ${knowledgeStatus}`,`${countText("memory", snapshot.memory_count, snapshot.memory_count === 1 ? "memory" : "memories", "Memory")} · ${countText("knowledge", snapshot.knowledge_total_source_count ?? snapshot.knowledge_source_count, "Knowledge sources", "Knowledge")}`,"data-memory","memories","Manage","mdi:brain")}
+      ${card(panel,"Conversation history",archiveEnabled == null ? "Archive status unavailable" : archiveEnabled ? "Archive enabled" : "Archive disabled",Number.isInteger(retentionDays) ? `Retention: ${retentionDays} days` : "Retention unavailable","data-memory","conversations","View","mdi:message-text-clock-outline",archiveTone)}
+      ${card(panel,"Guest Mode",guestStatus,loading("guest_mode") ? "Loading current Guest Mode status." : "Integration-enforced visitor access and data restrictions.","capabilities","guest-mode","Configure","mdi:account-lock-outline",guestTone)}
+      ${card(panel,"Usage",usageStatus,usageDetail,"usage-maintenance","usage","View","mdi:chart-line",usage.storage_warning || usage.totals_available === false ? "warning" : "neutral",usage.storage_warning || (usage.totals_available === false ? "Stored totals could be incomplete." : ""))}
       ${card(panel,"Web Search",web?.value || (!panel._result ? "Loading…" : "Status unavailable"),web?.detail || (!panel._result ? "Checking Web Search availability." : "Web Search status could not be loaded."),web?.action?.page || "capabilities",web?.action?.subsection || "web-skills","Configure","mdi:web",web?.state === "warning" ? "warning" : web?.state === "ready" ? "positive" : "neutral")}
     </section>`)}
-    <section class="overview-warnings" aria-label="Actionable warnings" ${warnings.length || unrestrictedGuest(guest) ? "" : "hidden"}><div data-overview-guest-warning>${guestWarning(guest)}</div>${warnings.map(({key, label}) => `<div class="notice warning" ${key === "guest_mode" ? "data-overview-guest-error" : ""}><strong>Review recommended</strong><p>${panel._e(label)} could not be loaded. Other overview information is still available.</p></div>`).join("")}</section>
+    <section class="overview-warnings" aria-label="Actionable warnings" ${warnings.length || unrestrictedGuest(guest) ? "" : "hidden"}><div data-overview-guest-warning>${guestWarning(guest)}</div>${warnings.map(({key, label, partial}) => `<div class="notice warning"><strong>Review recommended</strong><p>${panel._e(label)} ${partial ? "is partially available." : "could not be loaded."}</p>${loadErrors.some(issue => issue.key === key) ? `<button type="button" class="secondary" data-overview-focus="retry:${panel._e(key)}" data-overview-refresh="${Object.hasOwn(OVERVIEW_DETAILS, key) ? key : ""}" ${loading(key) ? "aria-disabled=true" : ""}>Retry ${panel._e(label)}</button>` : ""}</div>`).join("")}</section>
 
     ${broadcastCard}`;
 }
 
-async function bindOverviewGuestStatus(panel) {
+async function bindOverviewGuestStatus(panel, refreshOverview) {
   const {boundaryDelay, watchLiveStatus} = await import("./management-live-status.js");
-  if (panel._viewKey?.() !== "overview") return;
+  if (panel._viewKey?.() !== "overview" || panel.isConnected === false) return;
   watchLiveStatus(panel, "overview-guest", {
     view: "overview",
     delay: () => {
-      const status = panel._selectedAgent?.()?.guest_mode;
-      return boundaryDelay(status?.scheduled ? status.active_from : status?.active_until);
+      const guest = panel._result?.agent?.guest_mode;
+      return boundaryDelay(guest?.scheduled ? guest.active_from : guest?.active_until);
     },
-    refresh: async current => {
-      const agent = panel._selectedAgent?.();
-      if (!agent) return;
-      const visit = panel._loadToken;
-      const result = await panel._call("overview", "detail", {kind:"guest_mode"}).catch(() => null);
-      const status = result?.agent?.guest_mode || {state:"unavailable", currently_active:null};
-      if (!current() || panel._loadToken !== visit || panel._selectedAgent?.() !== agent || !status) return;
-      agent.guest_mode = status;
-      const cached = panel._sectionCache?.get(panel._sectionCacheKey?.("overview"));
-      for (const data of [panel._result, cached]) {
-        if (result?.agent?.guest_mode && data?.load_errors) {
-          data.load_errors = data.load_errors.filter(issue => issue.key !== "guest_mode");
-        }
-      }
-      const card = panel.shadowRoot.querySelector('[data-overview-section="guest-mode"]');
-      if (card) {
-        card.querySelector("strong").textContent = guestLabel(panel, status);
-        card.classList.toggle("dashboard-tone-warning", guestInEffect(status));
-        card.classList.toggle("dashboard-tone-neutral", !guestInEffect(status));
-      }
-      const warning = panel.shadowRoot.querySelector("[data-overview-guest-warning]");
-      if (warning) {
-        if (result?.agent?.guest_mode) warning.parentElement.querySelector("[data-overview-guest-error]")?.remove();
-        warning.innerHTML = guestWarning(status);
-        warning.parentElement.hidden = !warning.parentElement.querySelector(".notice");
-      }
-    },
+    refresh: () => refreshOverview(panel, "guest_mode", {live: true}),
   });
 }
 
-export function bindOverview(panel) {
-  if (panel._selectedAgent?.()) void bindOverviewGuestStatus(panel).catch(() => {});
+export function bindOverview(panel, refreshOverview) {
+  if (panel._selectedAgent?.()) void bindOverviewGuestStatus(panel, refreshOverview).catch(() => {});
+  panel.shadowRoot.querySelectorAll("[data-overview-refresh]").forEach(button => button.addEventListener("click", () => {
+    if (button.getAttribute("aria-disabled") !== "true") refreshOverview(panel, button.dataset.overviewRefresh);
+  }));
   const details = panel.shadowRoot.querySelector("#overview-health-details");
   if (details) {
     details.open = panel._overviewHealthExpanded === panel._agentId;
@@ -190,8 +183,7 @@ export function bindOverview(panel) {
   }
   panel.shadowRoot.querySelectorAll(".dashboard-action").forEach((button) => button.addEventListener("click", () => panel._navigate(button.dataset.page, button.dataset.subsection)));
   panel.shadowRoot.querySelectorAll(".setup-health-action").forEach((button) => button.addEventListener("click", async () => {
-    panel._pendingSettingFocus = button.dataset.target || "";
-    await panel._navigate(button.dataset.page, button.dataset.subsection || null);
+    await panel._navigate(button.dataset.page, button.dataset.subsection || null, {focus:button.dataset.target});
   }));
 }
 

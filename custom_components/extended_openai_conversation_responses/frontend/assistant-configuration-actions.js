@@ -4,6 +4,25 @@ import {beginOperation, invalidateOperation} from "./operation-ownership.js";
 import {bindOwnedEvent} from "./management-owned-events.js";
 import {captureCatalogSelectionIntent} from "./management-catalog-ownership.js";
 
+// A payload-free membership recovery obligation follows the authenticated HA
+// connection when Home Assistant replaces its custom panel.
+const assistantOperations = new WeakMap();
+
+function assistantOperationState(panel) {
+  const connection = panel.hass?.connection || panel;
+  const user = panel.hass?.user?.id;
+  let users = assistantOperations.get(connection);
+  if (!users) assistantOperations.set(connection, users = new Map());
+  if (!users.has(user)) users.set(user, {pending: false, recovery: null, replacements: new Map()});
+  return users.get(user);
+}
+
+const configurationOwnerKey = owner => JSON.stringify([owner.entryId, owner.agentId]);
+const uncertainOutcome = error => ["uncertain", "committed"].includes(error?.mutationOutcome);
+const validAssistantId = value => typeof value === "string" && value.trim().length > 0;
+const importRecovery = (panel, state, owner) => panel._eocImportRecovery
+  || state.replacements.get(configurationOwnerKey(owner)) || state.recovery;
+
 export function invalidateImportPreview(panel, applyButton, summary) {
   invalidateOperation(panel, "import-preview");
   panel._importDocument = null;
@@ -18,16 +37,21 @@ export function invalidateImportPreview(panel, applyButton, summary) {
 // authorize a new write. A new assistant affects the global catalogue, so this
 // payload-free barrier survives draft, selection and authentication changes.
 export async function refreshUncertainConfigurationImport(panel, {configuration = false} = {}) {
-  const recovery = panel._eocImportRecovery;
-  if (!recovery) return;
   const owner = captureConfigurationOwner(panel);
+  const state = assistantOperationState(panel);
+  if (state.pending) throw new Error("Wait for the assistant operation to finish.");
+  const key = configurationOwnerKey(owner);
+  const replacement = state.replacements.get(key);
+  const creation = state.recovery;
+  const recovery = importRecovery(panel, state, owner);
+  if (!recovery) return;
   const receipt = await panel._loadAgents(panel._agentId, owner, captureCatalogSelectionIntent(panel), {preserveAuthoringOnFailure:true});
   if (panel._error) throw new Error(panel._error);
   if (!receipt || receipt.sequence !== panel._eocCatalogReadSequence
       || receipt.userId !== owner.userId || !configurationSubmissionIsCurrent(panel, owner)) {
     throw new Error("The assistant list could not be refreshed. Keep the import source and validate again before another import.");
   }
-  if (configuration) {
+  if (configuration || replacement) {
     panel._invalidateCleanConfiguration?.(owner.agentId);
     panel._configDataStale = true;
     await panel._loadConfigDraft({preserveResult:true, full:true});
@@ -35,10 +59,13 @@ export async function refreshUncertainConfigurationImport(panel, {configuration 
       throw new Error("Configuration could not be refreshed. Validate again before another import.");
     }
   }
-  if (panel._eocImportRecovery === recovery) {
-    panel._eocImportRecovery = null;
-    return true;
+  if (state.pending || state.recovery !== creation || state.replacements.get(key) !== replacement) {
+    throw new Error("Another assistant operation needs recovery. Refresh again before continuing.");
   }
+  if (replacement) state.replacements.delete(key);
+  state.recovery = null;
+  if (panel._eocImportRecovery === recovery) panel._eocImportRecovery = null;
+  return true;
 }
 
 export function bindSavedConfigurationActions(panel, root) {
@@ -47,25 +74,43 @@ export function bindSavedConfigurationActions(panel, root) {
 }
 
 export async function duplicateSavedConfiguration(panel, button) {
-  if (panel._configDirty || button.disabled || panel._eocAssistantDuplicatePending) return;
+  const state = assistantOperationState(panel);
+  if (panel._configDirty || button.disabled || state.pending || panel._eocAssistantDuplicatePending
+      || panel._data?.is_admin === false || panel._eocRemovedAssistant) return;
+  if (state.recovery || panel._eocImportRecovery) {
+    button.disabled = true;
+    try {
+      if (await refreshUncertainConfigurationImport(panel)) {
+        panel._toast("Assistant list refreshed. Review it before duplicating again.");
+      }
+    } catch (error) {
+      panel._toast(error.message || String(error), true);
+    } finally { button.disabled = Boolean(panel._configDirty); }
+    return;
+  }
   const intent = captureCatalogSelectionIntent(panel);
-  panel._eocAssistantDuplicatePending = true;
+  panel._eocAssistantDuplicatePending = state.pending = true;
   button.disabled = true;
   try {
     const result = await panel._call("configuration", "duplicate");
-    requireMutationAcknowledgement(result?.subentry_id && typeof result.title === "string", "creating the duplicate agent");
+    requireMutationAcknowledgement(validAssistantId(result?.subentry_id) && result.subentry_id !== intent.owner.agentId
+      && typeof result.title === "string", "creating the duplicate agent");
     // The catalogue has its own publication/selection guards. Refresh it even
     // when a later selection retired the source; never steal that selection.
-    await processMutationResponse(result, () => panel._loadAgents(result.subentry_id, null, intent));
+    await processMutationResponse(result, async () => {
+      state.recovery = {};
+      if (await panel._loadAgents(result.subentry_id, null, intent)) state.recovery = null;
+    });
     let acknowledgementOwner = intent.owner;
     // Selecting the newly created agent deliberately retires the source draft.
     // Adopt only that destination, retaining the original authentication lease.
     if (panel._agentId === result.subentry_id) acknowledgementOwner = {...captureConfigurationOwner(panel), userId:intent.owner.userId, authenticationGeneration:intent.owner.authenticationGeneration};
     await presentAcknowledgedMutation(panel, acknowledgementOwner, `Created ${result.title}`, null, result);
   } catch (err) {
+    if (uncertainOutcome(err)) state.recovery = {};
     if (configurationSubmissionIsCurrent(panel, intent.owner)) panel._toast(`Unable to duplicate agent: ${err.message || String(err)}`, true);
   } finally {
-    panel._eocAssistantDuplicatePending = false;
+    panel._eocAssistantDuplicatePending = state.pending = false;
     button.disabled = Boolean(panel._configDirty);
   }
 }
@@ -134,11 +179,12 @@ function renderConfigurationImportDialog(panel) {
 export async function applyConfigurationImport(panel, root) {
   const input = root.querySelector("#import-document");
   const button = root.querySelector("#import-apply");
-  if (panel._eocImportPending) return;
+  const state = assistantOperationState(panel);
+  if (panel._eocImportPending || state.pending || panel._data?.is_admin === false || panel._eocRemovedAssistant) return;
   const mode = root.querySelector('input[name="import-mode"]:checked').value;
   const source = input.value, revision = panel._importRevision;
   const intent = captureCatalogSelectionIntent(panel);
-  const matches = () => !panel._eocImportRecovery && configurationSubmissionIsCurrent(panel, intent.owner)
+  const matches = () => !state.pending && !importRecovery(panel, state, intent.owner) && configurationSubmissionIsCurrent(panel, intent.owner)
     && panel._importDocument === source && input.value === source
     && panel._importMode === mode && panel._configData?.revision === revision;
   if (!source || !matches()) {
@@ -153,20 +199,25 @@ export async function applyConfigurationImport(panel, root) {
   )) return;
   if (!matches()) return;
   const submittedDraft = captureConfigurationSubmission(panel);
-  panel._eocImportPending = true;
+  panel._eocImportPending = state.pending = true;
   button.disabled = true;
   try {
     const result = await panel._call("configuration", "import", {document:source, mode, confirm:mode === "current", ...(mode === "current" ? {revision, ...(retentionNotice ? {confirm_retention:true} : {})} : {})});
-    requireMutationAcknowledgement(result?.subentry_id && result.status === (mode === "current" ? "updated" : "created"), "importing the configuration");
+    requireMutationAcknowledgement(validAssistantId(result?.subentry_id) && (mode === "current"
+      ? result.status === "updated" && result.subentry_id === intent.owner.agentId
+      : result.status === "created" && result.subentry_id !== intent.owner.agentId), "importing the configuration");
     if (!configurationSubmissionIsCurrent(panel, intent.owner)) {
       // A confirmed create still changes the catalogue when its former editor
       // can no longer consume the preview or display the new identity.
       panel._eocImportRecovery = {};
+      if (mode === "current") state.replacements.set(configurationOwnerKey(intent.owner), panel._eocImportRecovery);
+      else state.recovery = panel._eocImportRecovery;
       return;
     }
     panel._importDocument = null;
     panel._importRevision = null;
     let acknowledgementOwner = intent.owner;
+    if (mode === "new") state.recovery = {};
     await presentAcknowledgedMutation(panel, () => configurationSubmissionIsCurrent(panel, acknowledgementOwner), mode === "current" ? "Configuration imported" : "Agent created from import; your current draft is preserved", async () => {
       let loadIntent = intent;
       if (mode === "current") {
@@ -175,13 +226,19 @@ export async function applyConfigurationImport(panel, root) {
       }
       root.querySelector("#import-dialog").close();
       if (mode === "current") loadIntent = captureCatalogSelectionIntent(panel);
-      await panel._loadAgents(panel._agentId, acknowledgementOwner, loadIntent);
+      if (await panel._loadAgents(panel._agentId, acknowledgementOwner, loadIntent)) {
+        if (mode === "new") state.recovery = null;
+      } else if (mode === "current") state.replacements.set(configurationOwnerKey(intent.owner), {});
     }, result);
   } catch (err) {
-    const requiresRecovery = ["uncertain", "committed"].includes(err?.mutationOutcome);
+    const requiresRecovery = uncertainOutcome(err);
     // The effect outlives its presentation owner. Retain no old source or
     // authority, only the requirement for a new owned catalogue read.
-    if (requiresRecovery) panel._eocImportRecovery = {};
+    if (requiresRecovery) {
+      panel._eocImportRecovery = {};
+      if (mode === "current") state.replacements.set(configurationOwnerKey(intent.owner), panel._eocImportRecovery);
+      else state.recovery = panel._eocImportRecovery;
+    }
     if (configurationSubmissionIsCurrent(panel, intent.owner)) {
       if (requiresRecovery) {
         if (panel._importDocument === source && panel._importRevision === revision) {
@@ -200,7 +257,7 @@ export async function applyConfigurationImport(panel, root) {
       panel._toast(`Unable to import: ${err.message || String(err)}`, true);
     }
   } finally {
-    panel._eocImportPending = false;
+    panel._eocImportPending = state.pending = false;
     button.disabled = !panel._importDocument || Boolean(panel._eocImportRecovery);
   }
 }

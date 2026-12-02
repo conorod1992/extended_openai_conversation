@@ -93,7 +93,7 @@ export function renderExposedAttributeSettings(panel) {
   const refreshFailed = failure && failure.agentId === panel._agentId
     && failure.epoch === (panel._eocLiveMetadataEpoch || 0) && failure.activeToken === panel._loadToken
     && failure.revision === panel._configData?.revision;
-  const catalogAvailable = catalog && typeof catalog === "object";
+  const catalogAvailable = Array.isArray(catalog?.entities);
   const entities = Array.isArray(catalog?.entities) ? catalog.entities : [];
   const saved = (Array.isArray(catalog?.saved_unexposed) ? catalog.saved_unexposed : [])
     .filter((item) => selectedFor(panel, item.reference, item.selected_attributes || []).length);
@@ -119,7 +119,7 @@ export function renderExposedAttributeSettings(panel) {
     ${refreshFailed ? `<div class="exposed-catalog-error" role="status"><strong>Unable to refresh Assist exposure.</strong><p>${catalogAvailable ? "Showing the last known catalogue; entity exposure may have changed." : "The current entity catalogue is unavailable."} You can continue editing configuration.</p><button type="button" class="secondary" data-retry-exposed-catalog>Retry exposure refresh</button></div>` : ""}
     ${!automaticContextEnabled ? `<div class="exposed-inactive-notice"><strong>Inactive while automatic entity context is off</strong><p>Your selections are preserved and can still be edited here, but Extended OpenAI will not add these attributes while you manage entity context manually in your prompt.</p></div>` : ""}
     ${!catalogAvailable
-      ? `<div class="exposed-catalog-error" role="alert"><strong>Unable to load exposed entity attributes.</strong><p>The integration did not return the current Assist-exposed entity catalogue.</p></div>`
+      ? refreshFailed ? "" : '<p role="status">Loading Assist-exposed entity choices…</p>'
       : entities.length
         ? `<div class="exposed-picker-wrap">
             <label for="exposed-entity-picker">Add or edit an entity</label>

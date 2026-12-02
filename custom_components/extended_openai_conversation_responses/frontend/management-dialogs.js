@@ -65,6 +65,9 @@ export function bindPanelDialogs(panel) {
   root.addEventListener("input", (event) => {
     if (event.target?.id === "knowledge-content") panel._updateKnowledgeCounter();
   });
+  root.addEventListener("close", event => {
+    if (event.target.id === "confirm-dialog" && !event.target.open) panel._resolveConfirm(false);
+  }, true);
   root.addEventListener("cancel", (event) => {
     const dialog = event.target;
     if (!PERSISTENT_DIALOGS.has(dialog?.id)) return;
@@ -84,6 +87,7 @@ export function updateDialogs(panel, markup, {preserveEditors = false} = {}) {
   const desired = new Set([...template.content.children].map(child => child.id));
   for (const child of [...host.children]) {
     if (!desired.has(child.id) || (!preserveEditors && !RETAINED_DIALOGS.has(child.id))) {
+      if (child.id === "confirm-dialog") panel._resolveConfirm(false);
       // Release radio-group ownership before detaching the dialog subtree.
       // Chromium can otherwise retain discarded import dialogs in its native
       // shadow-root group registry even after JavaScript garbage collection.

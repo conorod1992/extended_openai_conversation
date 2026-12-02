@@ -80,7 +80,7 @@ test("Overview reports quarantined Function Tools without treating valid sibling
   const functions = health.checks.find((check) => check.id === "function_tools");
   assert.equal(functions.state, "warning");
   assert.equal(functions.value, "1 function needs repair");
-  assert.match(functions.detail, /21 functions available/);
+  assert.match(functions.detail, /21 functions configured/);
   assert.equal(health.checks.find((check) => check.id === "provider_runtime").state, "ready");
 });
 

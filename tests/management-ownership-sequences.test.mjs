@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {deferred} from "./frontend-test-helpers.mjs";
 import {fixture, edit, visit, replace, retire, flushUntil, baseConfig, saveConfiguration,
-  confirmStateSafeNavigation, discardConfigurationDraft, restorePanelDrafts, saveConfigurationAcrossRestart,
+  confirmStateSafeNavigation, discardConfigurationDraft, restorePanelDrafts,
   captureConfigurationSubmission, configurationSubmissionIsCurrent, reconcileConfigurationAcknowledgement} from "./management-ownership-harness.mjs";
 
 // The expected authoring value is defined by user commands, not by the merge
@@ -67,24 +67,15 @@ const transitions = {
 };
 
 for (const [name, transition] of Object.entries(transitions)) {
-  for (const phase of ["write", "read"]) test(`O1/O3: restart retry rejects retired ${name} during ${phase}`, async () => {
+  test(`O1/O3: revision rejection never replays after ${name} retirement`, async () => {
     const {state, create, agentA, agentB}=fixture(), panel=create();
-    panel._configData.server_epoch="old-process";
-    state.records.get(agentA).server_epoch="new-process";
     state.records.get(agentA).revision="r1";
     edit(panel, "prompt", "Submitted");
-    const write=state.holdWrite("conflict"), read=phase === "read" ? state.holdRead() : null;
-    const saving=saveConfigurationAcrossRestart(panel, {config:structuredClone(panel._draft), revision:"r0"}, structuredClone(panel._draft), panel._draftTitle);
-    const rejected=assert.rejects(saving, /Configuration changed in another tab/);
+    const write=state.holdWrite("conflict"), saving=saveConfiguration(panel);
     await flushUntil(() => write.entered);
-    if (phase === "write") transition(panel, create, agentB);
+    transition(panel, create, agentB);
     write.release.resolve();
-    if (read) {
-      await flushUntil(() => read.entered);
-      transition(panel, create, agentB);
-      read.release.resolve("success");
-    }
-    await rejected;
+    await saving;
     assert.equal(state.writes.length, 1, "a retired owner cannot retry its write");
     assert.equal(state.snapshot(agentA).config.prompt, "Original");
     retire(panel);
@@ -131,22 +122,6 @@ for (const [name, transition] of Object.entries(transitions)) {
     retire(panel, current);
   });
 }
-
-test("O3: restart retry still succeeds for the same owner and unchanged persisted baseline", async () => {
-  const {state, create, agentA}=fixture(), panel=create();
-  panel._configData.server_epoch="old-process";
-  state.records.get(agentA).server_epoch="new-process";
-  state.records.get(agentA).revision="r1";
-  edit(panel, "prompt", "Submitted");
-  const write=state.holdWrite("conflict");
-  const saving=saveConfigurationAcrossRestart(panel, {config:structuredClone(panel._draft), revision:"r0"}, structuredClone(panel._draft), panel._draftTitle);
-  await flushUntil(() => write.entered);
-  write.release.resolve();
-  await saving;
-  assert.equal(state.writes.length, 2);
-  assert.equal(state.snapshot(agentA).config.prompt, "Submitted");
-  retire(panel);
-});
 
 for (const [name, transition] of Object.entries(transitions)) for (const outcome of ["success", "failure"]) test(`O1/O4: ${outcome} section read cannot publish to retired ${name}`, async () => {
   const {state, create, agentB}=fixture(), panel=create();

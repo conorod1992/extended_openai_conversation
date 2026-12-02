@@ -205,7 +205,7 @@ test("Overview live Guest Mode recovery clears the previous read warning without
       if (message.kind === "memory") throw new Error("Memory read failed");
       if (message.kind !== "guest_mode") return call(message);
       if (!host._testGuestStatusAvailable) throw new Error("Guest Mode read failed");
-      return {agent:{guest_mode:{state:"active_indefinitely", has_home_assistant_restrictions:false}}};
+      return {agent:{guest_mode:{state:"active_indefinitely", currently_active:true, has_home_assistant_restrictions:false}}};
     }};
     host._sectionCache.delete(host._sectionCacheKey("overview"));
     await host._loadSection(true);
@@ -214,7 +214,7 @@ test("Overview live Guest Mode recovery clears the previous read warning without
   const warning = panel.getByText("Guest Mode could not be loaded", {exact:false});
   await expect(guestCard).toContainText("Status unavailable");
   await expect(warning).toBeVisible();
-  const memoryWarning = panel.locator(".overview-warnings").getByText("Memory", {exact:false});
+  const memoryWarning = panel.locator(".overview-warnings").getByText("Memory could not be loaded.", {exact:true});
   await expect(memoryWarning).toBeVisible();
   const configure = guestCard.getByRole("button", {name:"Configure"});
   await configure.focus();

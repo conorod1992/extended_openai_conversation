@@ -12,6 +12,11 @@ for (const width of [390, 1600]) {
     const errors = trackPageErrors(page);
     await page.goto(fixtureUrl("capabilities/scheduled-actions", "&bundle=1"));
     const panel = page.locator("extended-openai-management-panel");
+    const shellGutters = () => panel.locator(".page-shell").evaluate(shell => {
+      const {left, right} = shell.getBoundingClientRect();
+      const host = shell.getRootNode().host.getBoundingClientRect();
+      return {left:left - host.left, right:host.right - right};
+    });
     const heading = panel.getByRole("heading", {name:"Scheduled Actions", level:1});
     const menu = panel.locator(".agent-actions-menu > summary");
     await expect(menu).toBeVisible();
@@ -22,6 +27,8 @@ for (const width of [390, 1600]) {
     });
     const scheduledHeading = await headingStyle(heading);
     expect(Math.abs(dimensions.gap)).toBeLessThan(1);
+    const initialGutters = await shellGutters();
+    expect(initialGutters.left).toBeCloseTo(initialGutters.right);
 
     await panel.evaluate(host => host._navigate("usage-maintenance", "request-debug"));
     const debug = panel.locator("extended-openai-debug-panel");
@@ -48,7 +55,9 @@ for (const width of [390, 1600]) {
     if (width > 800) {
       // Simulate a width change equivalent to a classic vertical scrollbar.
       await page.setViewportSize({width:width - 15, height:900});
-      expect(await panel.locator("[data-eoc-main]").evaluate(node => node.getBoundingClientRect().left)).toBe(dimensions.left);
+      const resizedGutters = await shellGutters();
+      expect(resizedGutters.left).toBeCloseTo(resizedGutters.right);
+      expect(resizedGutters.left).toBeCloseTo(initialGutters.left - 7.5);
     }
     await expectHarnessClean(page, errors);
   });

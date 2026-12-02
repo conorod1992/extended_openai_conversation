@@ -1,3 +1,4 @@
+import {captureAuthentication} from "./authentication-presentation.js";
 import {ensureNativePicker} from "./native-picker-loader.js";
 import {selectableVoiceUser as selectable} from "./voice-identity-policy.js";
 export {unavailableVoiceUser} from "./voice-identity-policy.js";
@@ -7,7 +8,8 @@ const hassFor = panel => panel.hass || panel._hass;
 const connectionFor = hass => hass?.connection || hass;
 
 export function voiceUserCatalogue(panel) {
-  if (panel._voiceUsersConnection === connectionFor(hassFor(panel)) && Array.isArray(panel._voiceUsers)) {
+  if (panel._voiceUsersConnection === connectionFor(hassFor(panel))
+      && panel._voiceUsersAuthenticated?.() !== false && Array.isArray(panel._voiceUsers)) {
     return panel._voiceUsers.filter(selectable);
   }
   const scopes = panel._baseScopes?.length ? panel._baseScopes : panel._data?.scopes || [];
@@ -41,14 +43,21 @@ export function initializeVoiceUserPicker(panel, picker, value, onReady) {
   const connection = connectionFor(hass);
   if (!hass?.callWS) { picker.removeEventListener("value-changed", markEdited); pickerInitializations.delete(picker); return; }
   const agentId = panel._agentId;
+  const authenticated = captureAuthentication(panel);
+  const user = hass.user?.id;
   let request = userRequests.get(connection);
-  if (!request) {
-    request = hass.callWS({type: "config/auth/list"}).finally(() => userRequests.delete(connection));
-    userRequests.set(connection, request);
+  if (!request || request.user !== user || !request.authenticated()) {
+    const record = {user, authenticated, promise: null};
+    record.promise = (async () => hass.callWS({type: "config/auth/list"}))().finally(() => {
+      if (userRequests.get(connection) === record) userRequests.delete(connection);
+    });
+    userRequests.set(connection, request = record);
   }
-  return Promise.all([ensureVoiceUserPicker(picker.ownerDocument), request]).then(([, users]) => {
-    if (!picker.isConnected || panel._agentId !== agentId
+  return Promise.all([ensureVoiceUserPicker(picker.ownerDocument), request.promise]).then(([, users]) => {
+    if (!authenticated() || !picker.isConnected || panel._agentId !== agentId
         || panel._viewKey?.() !== "assistant/voice" || connectionFor(hassFor(panel)) !== connection) return;
+    if (!Array.isArray(users)) throw new Error("The Home Assistant user list is unavailable.");
+    panel._voiceUsersAuthenticated = authenticated;
     panel._voiceUsers = users;
     panel._voiceUsersConnection = connection;
     picker.hass = hassFor(panel);
@@ -57,7 +66,7 @@ export function initializeVoiceUserPicker(panel, picker, value, onReady) {
     picker.value = initial.edited ? String(picker.value || "").replace(/^user:/, "") : initialValue;
     onReady?.();
   }).catch(error => {
-    if (picker.isConnected && panel._agentId === agentId && connectionFor(hassFor(panel)) === connection) {
+    if (authenticated() && picker.isConnected && panel._agentId === agentId && connectionFor(hassFor(panel)) === connection) {
       if (!initial.edited) picker.value = initialValue;
       panel._toast?.(`Unable to load Home Assistant users: ${error.message || String(error)}`, true);
     }

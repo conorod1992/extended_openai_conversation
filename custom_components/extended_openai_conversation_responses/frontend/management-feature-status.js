@@ -75,8 +75,7 @@ export async function testAgent(panel) {
     output.querySelectorAll?.("[data-recovery]").forEach(button => {
       button.addEventListener("click", () => {
         const [page, section, target = ""] = button.dataset.recovery.split("/");
-        panel._pendingSettingFocus = target;
-        void panel._navigate(page, section);
+        void panel._navigate(page, section, {focus:target});
       });
     });
     publish(result);

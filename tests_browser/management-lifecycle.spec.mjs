@@ -74,6 +74,7 @@ test(`saved sampling booleans remain visible until explicitly repaired (${suppor
 // Reproduce the real HA cold-load case where HTTP/1.1 delays the full stylesheet.
 for (const bundled of [false, true]) {
 test(`critical CSS prevents shell and route-title FOUC while full stylesheet is delayed (${bundled ? "bundle" : "source"})`, async ({page}) => {
+  await page.setViewportSize({width:2542, height:1000});
   const errors = trackPageErrors(page);
   let releaseStylesheet;
   const stylesheetRequested = new Promise((resolve) => {
@@ -85,6 +86,8 @@ test(`critical CSS prevents shell and route-title FOUC while full stylesheet is 
   });
 
   await page.goto(fixtureUrl("capabilities/home-assistant", bundled ? "&bundle=1" : ""), {waitUntil:"domcontentloaded"});
+  // Give the panel the remaining width beside an open Home Assistant sidebar.
+  await page.addStyleTag({content:"body{margin-inline-start:246px}"});
   await stylesheetRequested;
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator(".page-heading .product-title")).toHaveText("Extended OpenAI");
@@ -114,6 +117,8 @@ test(`critical CSS prevents shell and route-title FOUC while full stylesheet is 
       mainDisplay: getComputedStyle(root.querySelector("main")).display,
       mainGap: getComputedStyle(root.querySelector("main")).gap,
       mobileNav: getComputedStyle(root.querySelector(".mobile-nav")).display,
+      host: rect(host),
+      shell: rect(root.querySelector(".page-shell")),
       shellTitle: textRect(shellTitle),
       routeTitle: textRect(routeTitle),
       routeIntro: rect(routeIntro),
@@ -130,6 +135,8 @@ test(`critical CSS prevents shell and route-title FOUC while full stylesheet is 
     mainGap:"30px",
     mobileNav:"none",
   });
+  expect(before.shell.width).toBe(1380);
+  expect(before.shell.x - before.host.x).toBeCloseTo((before.host.width - before.shell.width) / 2);
 
   releaseStylesheet();
   await expect.poll(() => panel.evaluate((host) => Boolean(host.shadowRoot.querySelector("link[data-eoc-persistent-styles]")?.sheet))).toBe(true);
@@ -147,12 +154,15 @@ test(`critical CSS prevents shell and route-title FOUC while full stylesheet is 
       return {x:box.x,y:box.y,width:box.width,height:box.height};
     };
     return {
+      shell:rect(".page-shell"),
       shellTitle:textRect(".page-heading .product-title"),
       routeTitle:textRect(".page-intro h1"),
       routeIntro:rect(".page-intro"),
     };
   });
 
+  expect(after.shell.x).toBeCloseTo(before.shell.x);
+  expect(after.shell.width).toBe(before.shell.width);
   for (const key of ["shellTitle","routeTitle","routeIntro"]) {
     for (const dimension of ["x","y","width","height"]) {
       expect(Math.abs(after[key][dimension] - before[key][dimension]), `${key} ${dimension}`).toBeLessThanOrEqual(1);
