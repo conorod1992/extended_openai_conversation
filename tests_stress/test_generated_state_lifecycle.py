@@ -468,7 +468,7 @@ async def test_generated_valid_states_cross_real_ha_and_sdk_wire(
                 config=mutated,
             )
             restored = await backup.async_restore_backup(
-                hass, entry, subentry, snapshot
+                hass, entry, subentry, snapshot, confirm_destination_references=True
             )
             assert restored["status"] == "restored"
             await hass.async_block_till_done()
@@ -543,6 +543,7 @@ async def test_populated_feature_combinations_work_live_and_after_reload(
             "functions": [],
             "knowledge_enabled": False,
             "memory_mode": "off",
+            "guest_policy_version": GUEST_POLICY_VERSION,
         },
     )
     await _setup_entry(hass, entry)

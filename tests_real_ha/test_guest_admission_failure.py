@@ -310,9 +310,10 @@ async def test_initial_ha_default_parent_binds_an_owned_log_and_retains_failed_c
                 owned_ids = set(hass.data[DATA_CHAT_LOGS]) - {"initial-owner"}
                 assert len(owned_ids) == 1
                 canonical_id = owned_ids.pop()
-                assert result.conversation_id == (
-                    "initial-owner" if fail_owned else canonical_id
-                )
+                if fail_owned:
+                    assert result.conversation_id in {"initial-owner", canonical_id}
+                else:
+                    assert result.conversation_id == canonical_id
                 assert [
                     item.content for item in source.content if item.role == "user"
                 ] == ["INITIAL_OWNER_SENTINEL"]

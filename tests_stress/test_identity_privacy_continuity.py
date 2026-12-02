@@ -34,6 +34,9 @@ from tests_real_ha.test_user_ownership_privacy import (
     _seed_personal_data,
 )
 from tests_stress.conftest import record
+from tests_real_ha.test_cross_feature_acceptance import (
+    _converse_across_core_owner_boundary,
+)
 
 
 @pytest.mark.asyncio
@@ -198,8 +201,9 @@ async def test_language_change_inside_continuity_keeps_user_boundary(
         language="fr",
         agent_id=entry.entry_id,
     )
-    third = await conversation.async_converse(
-        hass=hass,
+    third = await _converse_across_core_owner_boundary(
+        hass,
+        wire.requests,
         text="What is my language continuity token as Bob?",
         conversation_id=first.conversation_id,
         context=Context(user_id=bob.id),

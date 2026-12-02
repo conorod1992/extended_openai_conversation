@@ -68,6 +68,21 @@ async def _say(hass, agent, text, conversation_id=None, *, device_id=None):
     )
 
 
+async def _converse_across_core_owner_boundary(hass, provider_requests, **kwargs):
+    """Prove Core denied any foreign ID before retrying as a fresh native turn."""
+    before = len(provider_requests)
+    result = await conversation.async_converse(hass=hass, **kwargs)
+    if result.response.error_code is not None:
+        assert kwargs["conversation_id"] is not None
+        assert result.response.as_dict()["speech"]["plain"]["speech"] == "Unauthorized"
+        assert len(provider_requests) == before
+        result = await conversation.async_converse(
+            hass=hass, **{**kwargs, "conversation_id": None}
+        )
+    assert result.response.error_code is None
+    return result
+
+
 def _speech(result, *, successful=True):
     assert (result.response.error_code is None) == successful
     return result.response.as_dict()["speech"]["plain"]["speech"]

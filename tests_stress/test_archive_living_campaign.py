@@ -401,6 +401,7 @@ async def test_cached_archive_retries_native_partition_interruption(
     reached, release = threading.Event(), threading.Event()
     load_json = ha_storage.json_util.load_json
     faults = []
+    original_bytes = target.read_bytes()
 
     def interrupted_load(path, *args, **kwargs):
         if Path(path) == target and not faults:
@@ -426,20 +427,26 @@ async def test_cached_archive_retries_native_partition_interruption(
                 with pytest.raises(asyncio.CancelledError):
                     await task
             else:
-                with pytest.raises(OSError):
-                    await task
+                degraded = await task
+                assert degraded.initialized and degraded._repair_required
+                assert sum(len(items) for items in degraded._turns.values()) == 2
+                with pytest.raises(ValueError, match="storage needs repair"):
+                    await degraded.async_backup_data()
+                assert target.read_bytes() == original_bytes
         finally:
             release.set()
     manager = hass.data[archive_module._ARCHIVE_MANAGERS][(entry_id, agent_id)]
-    assert not manager._initialized
-    assert (
-        not manager._sessions
-        and not manager._turns
-        and not manager._active
-        and not manager._partitions
-    )
-    recovered = await async_get_archive(hass, entry_id, agent_id)
-    assert recovered is manager
+    assert faults == [month]
+    if interruption == "cancel":
+        assert not manager.initialized
+        assert not (manager._sessions or manager._turns or manager._active or manager._partitions)
+        assert await async_get_archive(hass, entry_id, agent_id) is manager
+    else:
+        # A fresh owner can read the preserved partition after the fault clears.
+        del hass.data[archive_module._ARCHIVE_MANAGERS][(entry_id, agent_id)]
+        recovered = await async_get_archive(hass, entry_id, agent_id)
+        assert recovered is not manager
+        manager = recovered
     fresh = ConversationArchive(
         HomeAssistantArchiveStorage(hass, entry_id, agent_id), agent_id
     )

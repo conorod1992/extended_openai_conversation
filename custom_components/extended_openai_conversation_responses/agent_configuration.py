@@ -12,6 +12,7 @@ import json
 import logging
 from time import monotonic
 from typing import Any, TypeGuard
+from weakref import ReferenceType, ref
 
 from homeassistant.const import CONF_API_KEY
 
@@ -72,9 +73,9 @@ class AgentRegistrationRetired(asyncio.CancelledError):
     """The work still belongs to a registration Home Assistant removed."""
 
 
-_ACTIVE_REGISTRATION: ContextVar[tuple[Any, AgentRegistration | None] | None] = (
-    ContextVar("eoai_agent_registration", default=None)
-)
+_ACTIVE_REGISTRATION: ContextVar[
+    tuple[ReferenceType[Any], AgentRegistration | None] | None
+] = ContextVar("eoai_agent_registration", default=None)
 
 
 def current_agent_registration(entity: Any) -> AgentRegistration | None:
@@ -95,7 +96,9 @@ def owns_agent_registration(
 def agent_registration_scope(
     entity: Any, registration: AgentRegistration | None
 ) -> Iterator[None]:
-    token = _ACTIVE_REGISTRATION.set((entity, registration))
+    # HA callbacks can carry a copy of the request context beyond this scope.
+    # Keep registration identity without keeping a retired entity alive.
+    token = _ACTIVE_REGISTRATION.set((ref(entity), registration))
     try:
         yield
     finally:
@@ -106,7 +109,7 @@ def require_current_registration(entity: Any) -> AgentRegistration | None:
     active = _ACTIVE_REGISTRATION.get()
     registration = (
         active[1]
-        if active is not None and active[0] is entity
+        if active is not None and active[0]() is entity
         else current_agent_registration(entity)
     )
     if not owns_agent_registration(entity, registration):

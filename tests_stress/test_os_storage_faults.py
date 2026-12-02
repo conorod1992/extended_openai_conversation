@@ -481,15 +481,12 @@ async def test_public_consumer_recovers_first_after_commit_and_failed_readback(
                 assert result.response.error_code is not None
                 assert len(failed_wire.requests) == 1
             else:
-                # Native memory tools expose an explicit error to the model.
-                assert len(failed_wire.requests) == 2
-                failed = _provider_result(
-                    failed_wire.requests[1], api_mode, "degraded-consumer"
-                )
-                if isinstance(failed, str):
-                    failed = json.loads(failed)
-                assert failed["status"] == "error"
-                assert failed["error"] == "persistent memory has not been initialized"
+                # The tool catalogue withholds access until memory can recover.
+                assert result.response.error_code is not None
+                assert len(failed_wire.requests) == 1
+                tools = failed_wire.requests[0]["body"].get("tools", [])
+                assert all(tool.get("function", tool).get("name") != name for tool in tools)
+                assert not manager.initialized
         assert readbacks
         if owner == "knowledge":
             # Restoring the disk does not probe it during cooldown. The first
@@ -887,7 +884,7 @@ async def test_broadcast_switch_failure_does_not_report_enabled(
     await manager.async_initialize()
     assert manager.enabled is False
     with monkeypatch.context() as fault:
-        fault.setattr(ha_file.os, "replace", _raise_os_error(errno.EACCES))
+        fault.setattr(atomicwrites, "replace_atomic", _raise_os_error(errno.EACCES))
         with pytest.raises(OSError, match="Private storage write failed"):
             await manager.async_set_enabled(True)
     assert manager.enabled is False
@@ -1014,7 +1011,10 @@ async def test_usage_explicit_deletion_requires_real_durable_write(
                 fresh = await _fresh_usage(hass, usage)
             assert len(fresh.requests) == len(fresh.runs) == 1
         result = await delete()
-        assert result == {"deleted_requests": 1, "deleted_runs": 1}
+        expected = {"deleted_requests": 1, "deleted_runs": 1}
+        if operation == "clear":
+            expected["storage_warning"] = None
+        assert result == expected
         assert usage.requests == usage.runs == []
         assert json.loads(path.read_bytes())["data"] == {"requests": [], "runs": []}
         assert usage._detail_storage._delay_handle is None

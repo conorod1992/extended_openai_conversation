@@ -157,7 +157,7 @@ async def test_complete_user_journey(
             hass
         )
     if journey == "advanced-household":
-        for user_id in ("household-alpha", "household-beta"):
+        for user_id in ("coverage-owner", "household-alpha", "household-beta"):
             MockUser(id=user_id, name=user_id, is_owner=True).add_to_hass(hass)
     entry = await _installed_entry(hass, journey)
     client = await _admin_client(hass, hass_ws_client)

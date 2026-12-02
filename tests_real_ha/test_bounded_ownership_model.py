@@ -10,7 +10,11 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONVERSATION_CONTINUITY_DEVICE,
 )
 from tests.ownership_state_model import MODES, explore, replay_witnesses
-from tests_real_ha.test_cross_feature_acceptance import _agent, _provider
+from tests_real_ha.test_cross_feature_acceptance import (
+    _agent,
+    _converse_across_core_owner_boundary,
+    _provider,
+)
 
 MODE_OPTIONS = {
     "ha": CONVERSATION_CONTINUITY_HA_DEFAULT,
@@ -71,8 +75,13 @@ async def test_exhaustively_generated_cross_owner_traces_replayed_in_real_ha(
             device_id=device,
         )
         before = len(sent)
-        next_turn = await _converse(
-            hass, agent, owner_ids["bob"], "What is the status?",
+        next_turn = await _converse_across_core_owner_boundary(
+            hass,
+            sent,
+            agent_id=agent.entry.entry_id,
+            context=Context(user_id=owner_ids["bob"]),
+            language="en",
+            text="What is the status?",
             conversation_id=initial.conversation_id,
             device_id=device,
         )

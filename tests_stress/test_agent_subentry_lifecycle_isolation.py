@@ -354,7 +354,7 @@ async def test_ai_task_delete_recreate_keeps_active_conversation_sibling_usable(
     # Parent entry updates reload its platforms. The active turn above must
     # finish safely, and the reconstructed sibling must remain ready for use.
     current_agent = conversation.async_get_agent(hass, conversation_row.entity_id)
-    assert current_agent is not None and current_agent._agent_ready.is_set()
+    assert current_agent is not None and current_agent._agent_registration.ready.is_set()
     assert current_agent.subentry.subentry_id == conversation_subentry.subentry_id
     monkeypatch.setattr(current_agent, "_async_handle_chat_log", blocked_model)
     resumed = await conversation.async_converse(
@@ -417,8 +417,8 @@ async def test_one_conversation_initialization_failure_does_not_poison_healthy_s
     )
     healthy_agent = conversation.async_get_agent(hass, healthy_row.entity_id)
     assert healthy_agent is not None
-    assert healthy_agent._agent_ready.is_set()
-    assert not healthy_agent._agent_initialization_failed
+    assert healthy_agent._agent_registration.ready.is_set()
+    assert not healthy_agent._agent_registration.failed
     record(
         stress_trace,
         "summary",

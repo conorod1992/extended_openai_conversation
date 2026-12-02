@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from time import monotonic
 
+from pytest_homeassistant_custom_component.common import MockUser
+
 from custom_components.extended_openai_conversation_responses import (
     agent_config,
     backup,
@@ -34,6 +36,7 @@ async def test_generated_configuration_transitions_remain_live_and_reversible(
 ) -> None:
     started = monotonic()
     suite = generate_transitions(stress_seed)
+    MockUser(id="coverage-owner", name="Generated voice owner").add_to_hass(hass)
     entry = _make_entry(
         "Generated transition states",
         include_ai_task=False,

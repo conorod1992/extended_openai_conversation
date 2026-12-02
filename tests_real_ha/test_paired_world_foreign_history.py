@@ -25,7 +25,12 @@ from homeassistant.components.conversation.chat_log import (
 )
 from homeassistant.core import Context
 
-from tests_real_ha.test_cross_feature_acceptance import _agent, _provider, _speech
+from tests_real_ha.test_cross_feature_acceptance import (
+    _agent,
+    _converse_across_core_owner_boundary,
+    _provider,
+    _speech,
+)
 
 
 async def _converse(hass, agent, user_id, text, conversation_id=None):
@@ -68,8 +73,14 @@ async def test_foreign_history_cannot_change_authenticated_provider_request(
     assert _speech(foreign) == "Bob acknowledged."
     assert foreign.conversation_id is not None
 
-    attempted_resume = await _converse(
-        hass, agent, alice.id, "What is the living room status?", foreign.conversation_id
+    attempted_resume = await _converse_across_core_owner_boundary(
+        hass,
+        sent,
+        agent_id=agent.entry.entry_id,
+        context=Context(user_id=alice.id),
+        language="en",
+        text="What is the living room status?",
+        conversation_id=foreign.conversation_id,
     )
     assert _speech(attempted_resume) == "Alice answered."
     assert attempted_resume.conversation_id != foreign.conversation_id
