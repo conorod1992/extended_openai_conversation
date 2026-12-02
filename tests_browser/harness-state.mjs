@@ -1,6 +1,8 @@
 const KEY = "extended-openai-browser-harness-state-v3";
 const clone = (value) => structuredClone(value);
 const now = () => new Date().toISOString();
+const retentionChoices = () => [0, 7, 30, 90, 180, 365].map(value =>
+  ({value, label:value ? `${value} days` : "Disabled"}));
 
 function freshState() {
   return {
@@ -28,8 +30,8 @@ function freshState() {
         reasoning_effort: [{value: "low", label: "Low"}, {value: "medium", label: "Medium"}, {value: "high", label: "High"}],
         web_search_context: [{value: "low", label: "Low"}, {value: "medium", label: "Medium"}, {value: "high", label: "High"}],
         memory_retrieval_mode: [{value: "lexical", label: "Lightweight lexical"}, {value: "hybrid", label: "Hybrid semantic"}],
-        usage_request_retention_days: [{value: 0, label: "Disabled"}, {value: 7, label: "7 days"}, {value: 30, label: "30 days"}],
-        usage_run_retention_days: [{value: 0, label: "Disabled"}, {value: 7, label: "7 days"}, {value: 30, label: "30 days"}],
+        usage_request_retention_days: retentionChoices(),
+        usage_run_retention_days: retentionChoices(),
       },
       defaults: {}, model_capabilities: {}, local_handling: {supported: true, intents: [], pipeline_conflicts: []},
     },
