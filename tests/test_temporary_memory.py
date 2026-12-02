@@ -1153,6 +1153,17 @@ async def test_model_update_preserves_manual_provenance_and_duplicate_protection
                 "content": "Stale edit",
                 "expected_revision": revision,
             })
+        for invalid_revision in ("", 42):
+            with pytest.raises(ValueError, match="expected_revision must be a non-empty string"):
+                await agent._async_execute_temporary_memory_tool(
+                    "update",
+                    {
+                        "memory_id": created["memory"]["memory_id"],
+                        "content": "Invalid edit",
+                        "expected_revision": invalid_revision,
+                    },
+                )
+        assert (await memory.async_active("user:alice", owner_scope_id="user:alice")) == records
         updated = await agent._async_execute_temporary_memory_tool("update", {
             "memory_id": created["memory"]["memory_id"], "content": "Visitors arrive Friday",
         })

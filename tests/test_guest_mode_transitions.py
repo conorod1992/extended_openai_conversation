@@ -538,3 +538,30 @@ async def test_wall_clock_reactivation_never_reuses_previous_guest_identity(
     assert manager.continuity_activation is fresh
     if remove:
         remove()
+
+
+async def test_watchdog_reports_timer_rearm_failure_and_keeps_guest_restriction(
+    env, monkeypatch, caplog
+):
+    manager = env.manager
+    await manager.async_initialize()
+    observed = []
+    remove = manager.async_add_listener(lambda: observed.append(manager.status()["state"]))
+    try:
+        await manager.async_replace_backup(env.schedule(-10, -5))
+        assert observed == ["inactive"]
+        env.clock[0] -= timedelta(minutes=7)
+        watchdog = manager.hass.loop.call_later.call_args.args[1]
+
+        def offline(*_args):
+            raise OSError("timer unavailable")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(guest_mode, "async_track_point_in_utc_time", offline)
+            watchdog()
+        assert "Could not reschedule Guest Mode transition notifications" in caplog.text
+        assert manager.is_active()
+        assert manager.authoritative_available
+        assert env.store.data["schedule"]["active_until"] == manager.schedule.active_until
+    finally:
+        remove()
