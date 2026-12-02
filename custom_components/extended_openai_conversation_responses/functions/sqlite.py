@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
 from datetime import datetime
 from functools import partial
 import logging
@@ -196,7 +197,7 @@ def _set_sqlite_result_limit(conn: sqlite3.Connection, max_result_bytes: int) ->
 
 
 def _execute_sqlite_query(
-    db_url: str,
+    db_url: str | Callable[[], str],
     query: str,
     single: bool,
     max_rows: int,
@@ -205,6 +206,8 @@ def _execute_sqlite_query(
     parameters: dict[str, Any] | None = None,
 ) -> dict[str, Any] | list[dict[str, Any]]:
     """Execute a time-, row-, and byte-bounded read-only SQLite query."""
+    if callable(db_url):
+        db_url = db_url()
     deadline = time.monotonic() + timeout_seconds
     timed_out = False
 
@@ -437,11 +440,6 @@ class SqliteFunction(Function):
             )
         except vol.Invalid as err:
             raise HomeAssistantError(f"Invalid SQLite resource limit: {err}") from err
-        db_url = (
-            self.set_url_read_only(function_config["db_url"])
-            if "db_url" in function_config
-            else self.get_default_db_url(hass)
-        )
         query = function_config.get("query", "{{query}}")
 
         template_arguments = {
@@ -490,10 +488,15 @@ class SqliteFunction(Function):
             parameters[name] = rendered
         _LOGGER.debug("SQLite query rendered characters=%d", len(q))
 
+        prepare_db_url = (
+            partial(self.set_url_read_only, function_config["db_url"])
+            if "db_url" in function_config
+            else partial(self.get_default_db_url, hass)
+        )
         try:
             return await hass.async_add_executor_job(
                 _execute_sqlite_query,
-                db_url,
+                prepare_db_url,
                 q,
                 function_config.get("single") is True,
                 limits["max_rows"],

@@ -13,10 +13,7 @@ from custom_components.extended_openai_conversation_responses import (
 from custom_components.extended_openai_conversation_responses.function_execution import (
     propagate_function_execution_errors,
 )
-from custom_components.extended_openai_conversation_responses.functions import (
-    bash,
-    workspace,
-)
+from custom_components.extended_openai_conversation_responses.functions import bash
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 
@@ -45,7 +42,6 @@ def _function(monkeypatch, tmp_path):
     function = bash.BashFunction()
     monkeypatch.setattr(function, "get_working_dir", lambda _hass: Path(tmp_path))
     monkeypatch.setattr(function, "_async_guard_command", AsyncMock())
-    monkeypatch.setattr(workspace, "async_ensure_workspace", AsyncMock())
     config = {
         "allow_unsafe_shell": True,
         "command": SimpleNamespace(
@@ -64,7 +60,9 @@ async def _invoke(function, config, entity, call):
         "function": {"type": "bash", "allow_unsafe_shell": True},
     }
     with receipts.execution_attempt(entity, call, tool):
-        return await function.execute(SimpleNamespace(), config, {}, None, [])
+        return await function.execute(
+            SimpleNamespace(async_add_executor_job=asyncio.to_thread), config, {}, None, []
+        )
 
 
 @pytest.mark.parametrize("cancels", [1, 3, 5])
@@ -268,15 +266,16 @@ async def test_owned_cleanup_does_not_serialize_an_independent_shell(
         await asyncio.gather(stdout, stderr)
 
     monkeypatch.setattr(bash, "_async_cleanup_process", cleanup)
+    hass = SimpleNamespace(async_add_executor_job=asyncio.to_thread)
     owner = asyncio.create_task(
-        function.execute(SimpleNamespace(), config, {}, None, [])
+        function.execute(hass, config, {}, None, [])
     )
     try:
         await asyncio.wait_for(held.entered.wait(), 1)
         owner.cancel("original shell cancellation")
         await asyncio.wait_for(entered.wait(), 1)
         result = await asyncio.wait_for(
-            function.execute(SimpleNamespace(), config, {}, None, []), 1
+            function.execute(hass, config, {}, None, []), 1
         )
         assert result == {"exit_code": 0, "stdout": ""}
         assert not owner.done()

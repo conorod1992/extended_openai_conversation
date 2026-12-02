@@ -484,6 +484,21 @@ class BashFunction(Function):
         """Get the default working directory for bash operations."""
         return Path(hass.config.config_dir) / DEFAULT_WORKING_DIRECTORY
 
+    @staticmethod
+    def _prepare_cwd(default_workspace: Path, configured_cwd: str | None) -> Path:
+        from .workspace import ensure_workspace
+
+        default_workspace = default_workspace.resolve()
+        # A configured cwd defines a custom workspace. Relative values are based
+        # on the integration's default workspace; absolute ones are used as-is.
+        cwd = (
+            (default_workspace / configured_cwd).resolve()
+            if configured_cwd is not None
+            else default_workspace
+        )
+        ensure_workspace(default_workspace, cwd)
+        return cwd
+
     def __init__(self) -> None:
         """Initialize bash tool."""
         schema = vol.Schema(
@@ -705,20 +720,15 @@ class BashFunction(Function):
         command_template = function_config.get("command")
         command = command_template.async_render(arguments, parse_result=False)
 
-        default_workspace = self.get_working_dir(hass).resolve()
-        from .workspace import async_ensure_workspace
-
-        # A configured cwd intentionally defines a custom workspace root. Relative
-        # values remain relative to the integration's default workspace.
         cwd_template = function_config.get("cwd")
-        if cwd_template:
-            cwd = Path(cwd_template.async_render(arguments, parse_result=False))
-            if not cwd.is_absolute():
-                cwd = default_workspace / cwd
-        else:
-            cwd = default_workspace
-        cwd = cwd.resolve()
-        await async_ensure_workspace(hass, default_workspace, target=cwd)
+        configured_cwd = (
+            cwd_template.async_render(arguments, parse_result=False)
+            if cwd_template
+            else None
+        )
+        cwd = await hass.async_add_executor_job(
+            self._prepare_cwd, self.get_working_dir(hass), configured_cwd
+        )
 
         restrict_to_workspace = function_config.get("restrict_to_workspace", True)
 

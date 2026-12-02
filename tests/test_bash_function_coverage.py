@@ -28,7 +28,10 @@ def _hass(tmp_path: Path) -> SimpleNamespace:
     """Return the Home Assistant surface used by BashFunction."""
     return SimpleNamespace(
         config=SimpleNamespace(config_dir=str(tmp_path)),
-        async_add_executor_job=AsyncMock(),
+        async_add_executor_job=AsyncMock(
+            side_effect=lambda run, *args: run(*args)
+            if run is bash_module.BashFunction._prepare_cwd else None
+        ),
     )
 
 
