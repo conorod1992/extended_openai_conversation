@@ -44,6 +44,7 @@ from .broadcast_input import (
     BroadcastSelectors,
     validate_broadcast_input,
 )
+from .entity_context_cache import resolve_entity_aliases
 from .global_runtime import global_runtime_available, require_global_runtime
 from .ha_permissions import require_active_ha_context
 from .intercom_permissions import (
@@ -195,7 +196,10 @@ class BroadcastMessage:
 
 def _aliases(value: Any) -> list[str]:
     """Return normalized Home Assistant aliases from registry entries."""
-    aliases = getattr(value, "aliases", ()) or ()
+    return _sorted_aliases(getattr(value, "aliases", ()) or ())
+
+
+def _sorted_aliases(aliases: Any) -> list[str]:
     return sorted(
         {
             alias.strip()
@@ -204,6 +208,18 @@ def _aliases(value: Any) -> list[str]:
         },
         key=str.casefold,
     )
+
+
+def _target_device_ids(
+    devices: dr.DeviceRegistry, device_id: str | None
+) -> tuple[str, ...]:
+    """The device and its parent are both selectors for a child device."""
+    if not device_id:
+        return ()
+    device = devices.async_get(device_id)
+    # Older Core versions lack child devices. A via-device link is independent.
+    parent_id = getattr(device, "parent_device_id", None)
+    return (device_id, parent_id) if isinstance(parent_id, str) else (device_id,)
 
 
 class _BroadcastStore(PropagatingWriteStore):
@@ -466,8 +482,11 @@ class IntercomManager:
             return True
         if entity is None:
             return False
-        if entity.device_id and entity.device_id in device_ids:
-            return True
+        if entity.device_id:
+            devices = dr.async_get(self.hass)
+            member_devices = _target_device_ids(devices, entity.device_id)
+            if device_ids.intersection(member_devices):
+                return True
         area_id = self._entity_area_id(entity_id)
         if area_id and area_id in area_ids:
             return True
@@ -478,9 +497,9 @@ class IntercomManager:
         if area:
             labels.update(area.labels)
         if entity.device_id:
-            device = dr.async_get(self.hass).async_get(entity.device_id)
-            if device:
-                labels.update(device.labels)
+            for device_id in member_devices:
+                if device := devices.async_get(device_id):
+                    labels.update(device.labels)
         return bool(labels & label_ids)
 
     def resolve_targets(
@@ -1143,21 +1162,23 @@ class IntercomManager:
             area = areas.async_get_area(area_id) if area_id else None
             if area_id:
                 relevant_area_ids.add(area_id)
-            if device_id:
-                relevant_device_ids.add(device_id)
             if area and area.floor_id:
                 relevant_floor_ids.add(area.floor_id)
             if entity:
                 relevant_label_ids.update(entity.labels)
             if area:
                 relevant_label_ids.update(area.labels)
-            if device_id and (device := devices.async_get(device_id)):
-                relevant_label_ids.update(device.labels)
+            for member_id in _target_device_ids(devices, device_id):
+                relevant_device_ids.add(member_id)
+                if device := devices.async_get(member_id):
+                    relevant_label_ids.update(device.labels)
             satellites.append(
                 {
                     "id": state.entity_id,
                     "name": state.attributes.get(ATTR_FRIENDLY_NAME, state.entity_id),
-                    "aliases": _aliases(entity),
+                    "aliases": _sorted_aliases(
+                        resolve_entity_aliases(self.hass, entity)
+                    ),
                     "state": state.state,
                     "area_id": area_id,
                     "device_id": device_id,
@@ -1279,13 +1300,12 @@ class IntercomManager:
                 area_id = satellite.get("area_id")
                 device_id = satellite.get("device_id")
                 entity = entities.async_get(entity_id)
-                device = devices.async_get(device_id) if device_id else None
                 area = areas.async_get_area(area_id) if area_id else None
                 labels = set(entity.labels) if entity else set()
-                if device_id:
-                    memberships.append(("device_ids", device_id))
-                if device:
-                    labels.update(device.labels)
+                for member_id in _target_device_ids(devices, device_id):
+                    memberships.append(("device_ids", member_id))
+                    if device := devices.async_get(member_id):
+                        labels.update(device.labels)
                 if area_id:
                     memberships.append(("area_ids", area_id))
                 if area:
