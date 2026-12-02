@@ -144,7 +144,7 @@ const CRITICAL_STYLE = `
   :host{--eoc-success-text:light-dark(color-mix(in srgb,var(--primary-text-color) 32%,var(--success-color,#0f9d58)),color-mix(in srgb,var(--primary-text-color) 14%,var(--success-color,#0f9d58)));--eoc-error-text:light-dark(color-mix(in srgb,var(--primary-text-color) 14%,var(--error-color,#db4437)),color-mix(in srgb,var(--primary-text-color) 24%,var(--error-color,#db4437)));--eoc-accent-text:light-dark(color-mix(in srgb,var(--primary-text-color) 31%,var(--primary-color)),color-mix(in srgb,var(--primary-text-color) 12%,var(--primary-color)));--eoc-action-background:light-dark(color-mix(in srgb,var(--primary-text-color) 20%,var(--primary-color)),var(--primary-color));--eoc-error-background:color-mix(in srgb,var(--error-color,#db4437) 97%,#000);display:block;min-height:100%;padding:28px;color:var(--primary-text-color);font-family:var(--paper-font-body1_-_font-family,system-ui);font-size:14px;line-height:1.45;box-sizing:border-box;background:color-mix(in srgb,var(--secondary-background-color) 42%,var(--primary-background-color))}
   *{box-sizing:border-box}
   [hidden]{display:none!important}
-  .page-shell{max-width:1380px;margin-inline:0 auto}
+  .page-shell{max-width:1380px;margin-inline:auto}
   header{display:flex;justify-content:space-between;gap:36px;align-items:end;margin-bottom:28px}
   .page-heading .product-title{margin:0;font-size:30px;font-weight:500}
   .page-heading p{margin:6px 0 0;color:var(--secondary-text-color);line-height:1.5}
@@ -536,6 +536,14 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
   }
 
   connectedCallback() {
+    // Home Assistant custom panels scroll in the document. Reserve its gutter
+    // for the lifetime of this panel so routes of different heights line up.
+    if (this.parentElement?.localName === "ha-panel-custom") {
+      const style = this.ownerDocument.createElement("style");
+      style.textContent = ":where(:root){scrollbar-gutter:stable}";
+      this.ownerDocument.head.append(style);
+      this._eocGutterStyle = style;
+    }
     const retry = Boolean(this._eocCatalogBootstrap?.interrupted);
     this._eocCatalogBootstrap = null;
     this._markColdLifecycle("connected");
@@ -579,6 +587,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._eocGutterStyle?.remove();
+    this._eocGutterStyle = null;
     this._interruptInitialAgents();
     this._eocReconnect = Boolean(this._data);
     this._eocReconnectRead = this._hasInterruptedRead();

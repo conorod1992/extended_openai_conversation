@@ -1,4 +1,4 @@
-import {expect, test} from "@playwright/test";
+import {chromium, expect, test} from "@playwright/test";
 import {managementRouteState, waitForManagementRouteReady} from "../ci/frontend_latency/routes.mjs";
 import {openColdHaRoute, replaceNativeYaml, selectNativePickerOption} from "./real-ha-shell-helpers.mjs";
 import {retentionGrowth, sampleRetainedRuntime} from "./browser-retention-metrics.mjs";
@@ -761,6 +761,66 @@ test("genuine Home Assistant shell follows deep links and browser history", asyn
   await page.goForward();
   await expect(page).toHaveURL(`${baseUrl}/extended-openai/capabilities/functions`);
   await expect(panel.getByRole("heading", {name: "Function Tools & Groups", exact: true})).toBeVisible();
+});
+
+test("EOAI stays centered as document overflow changes and restores the HA gutter on exit", async ({browserName}) => {
+  test.skip(browserName !== "chromium", "Uses Chromium's classic scrollbar mode");
+  const browser = await chromium.launch({
+    ignoreDefaultArgs:["--hide-scrollbars"],
+    args:["--disable-features=OverlayScrollbar,OverlayScrollbars"],
+  });
+  try {
+    const context = await browser.newContext({viewport:{width:1920,height:1000}});
+    const page = await context.newPage();
+    const shortRoute = {name:"Scheduled Actions",path:"capabilities/scheduled-actions"};
+    const panel = await openColdHaRoute(context, page, shortRoute.path);
+    const layout = () => panel.evaluate(host => {
+      const {left,right,width} = host.shadowRoot.querySelector(".page-shell").getBoundingClientRect();
+      const bounds = host.getBoundingClientRect();
+      const scroller = document.scrollingElement;
+      return {
+        left, width, leftGutter:left - bounds.left, rightGutter:bounds.right - right,
+        scrollbarWidth:innerWidth - document.body.clientWidth,
+        overflow:scroller.scrollHeight > scroller.clientHeight,
+      };
+    });
+    const rootGutter = () => page.evaluate(() => getComputedStyle(document.documentElement).scrollbarGutter);
+    await expect.poll(rootGutter).toBe("stable");
+    const shortLayout = await layout();
+    expect(shortLayout).toMatchObject({width:1380, overflow:false});
+    expect(shortLayout.scrollbarWidth).toBeGreaterThan(0);
+    expect(shortLayout.leftGutter).toBeCloseTo(shortLayout.rightGutter);
+
+    await panel.getByRole("button", {name:"Guide",exact:true}).click();
+    await waitForManagementRouteReady(page, {name:"Guide",path:"guide"}, 10000);
+    expect(await layout()).toEqual({...shortLayout, overflow:true});
+    await page.mouse.move(900,600);
+    await page.mouse.wheel(0,480);
+    await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0);
+
+    await page.goBack();
+    await waitForManagementRouteReady(page, shortRoute, 10000);
+    expect(await layout()).toEqual(shortLayout);
+
+    await page.locator("ha-sidebar").locator('a[href="/config"]').click();
+    await expect(panel).toHaveCount(0);
+    await expect.poll(rootGutter).toBe("auto");
+
+    // A site or theme can set its own gutter. The EOAI rule has zero specificity.
+    const themeRule = await page.addStyleTag({content:"html{scrollbar-gutter:stable both-edges}"});
+    await page.goBack();
+    await waitForManagementRouteReady(page, shortRoute, 10000);
+    expect(await rootGutter()).toBe("stable both-edges");
+    await themeRule.evaluate(style => style.remove());
+
+    await page.setViewportSize({width:390,height:850});
+    const narrow = await layout();
+    expect(narrow.leftGutter).toBeCloseTo(narrow.rightGutter);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth))
+      .toBeLessThanOrEqual(390 - narrow.scrollbarWidth);
+  } finally {
+    await browser.close();
+  }
 });
 
 test("genuine HA native YAML editor saves with Ctrl+S and survives a fresh panel lifecycle", async ({context, page}) => {
