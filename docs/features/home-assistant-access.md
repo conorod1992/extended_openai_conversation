@@ -24,7 +24,7 @@ Administrator-only management operations are also enforced by the backend, not j
 
 Extended OpenAI can make access narrower still. Examples include:
 
-- Guest Mode entity, area, domain and label exclusions
+- Guest Mode entity, area, domain and label restrictions, including preserved legacy allow-lists
 - Guest Mode control-only restrictions
 - Guest Function Tool and Knowledge policies
 - Function Tool enable/disable state

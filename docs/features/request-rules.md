@@ -28,7 +28,7 @@ If a text-matching condition cannot be evaluated, Request Rules stop safely for 
 
 ## Local commands
 
-A **Local command** runs one or more Home Assistant actions or enabled ExtendedOpenAI functions in order. By default it consumes the request locally and does not make an OpenAI/API call. Select an action by its `domain.action` name, then choose an entity, device, or area through Home Assistant's native selectors. Fields published by the selected service, such as brightness, temperature, media, or a select option, appear as friendly controls when Home Assistant provides selector metadata.
+Choose **Run actions locally** to run one or more Home Assistant actions or enabled ExtendedOpenAI functions in order. By default it consumes the request locally and does not make an OpenAI/API call. Select an action by its `domain.action` name, then choose an entity, device, or area through Home Assistant's native selectors. Fields published by the selected service, such as brightness, temperature, media, or a select option, appear as friendly controls when Home Assistant provides selector metadata.
 
 Existing `target` and `data` values are preserved when a rule is edited. Use Home Assistant's native action editor or its YAML mode for service data or target keys that are not represented by the friendly selectors.
 
@@ -66,7 +66,7 @@ The provider uses request settings first, then conversation settings, then the a
 
 Use **Model** for ordinary providers and **Deployment name** for Azure. Leave the field blank to keep the current model. For a different Azure deployment with a custom name, enter its **Underlying Azure model**. An exact catalogued model name can supply its own identity. Routing to the configured deployment can use its saved binding. Reasoning effort is validated against the effective model, including an inherited model, and accepts model-specific values where supported.
 
-A request-only reset uses the configured defaults for that turn. A conversation reset clears the conversation override. Both also restore the configured Azure deployment/model pair where applicable.
+**Reset AI settings to defaults** applies to the selected scope. A request-only reset uses the configured defaults for that turn and leaves any conversation override in place. A conversation reset clears that override. Both also restore the configured Azure deployment/model pair where applicable.
 
 Previously saved routing rules keep their behaviour. Editing the trigger or match type does not change whether a saved rule calls AI. You can disable or edit a disabled rule even if its model is incompatible. Enabling a rule with a fixed model validates it against the current provider and tools.
 
@@ -233,6 +233,14 @@ Use the path that matches the Function's return value. For a scalar, use `batter
 Execution success is independent of the return value. False, zero, empty text and null are valid. **Preview match** lists configured Functions without running them. **Run live request** can run them after confirmation. Continue to AI passes the selected AI input to the provider. It does not automatically pass Function results. A final **Set conversation response** consumes the request locally.
 
 ### Repair rules from earlier versions
+
+If a 6.8.3 rule or Home Assistant script already used a native response
+variable, check its templates. For a tool returning an object with a `level`
+field, change `{{ (battery.result.result | from_json).level }}` to
+`{{ battery.result.level }}`. The current `call_function` action puts the
+Function value under a single `result` key and preserves its data type. When a
+call is scheduled instead of executed, the response contains the scheduling
+confirmation in `result`, with `action_id` and `scheduled_at` alongside it.
 
 Rules that use retired Function result aliases or that captured a Function response before 7.0.0 retain their authored actions and responses when loaded or restored. An enabled affected rule that matches and passes its **Only when** conditions stops with a repair message before running its actions, trying lower-priority rules, or handing off to AI. Disable the rule if you want lower-priority rules to handle the request during repair.
 

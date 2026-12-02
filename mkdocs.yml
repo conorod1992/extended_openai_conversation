@@ -53,7 +53,7 @@ nav:
       - Broadcast: features/broadcast.md
       - Request Rules: features/request-rules.md
       - Function Groups: features/function-groups.md
-      - Delayed Function Tools: features/delayed-function-tools.md
+      - Scheduled Actions and delayed Function Tools: features/delayed-function-tools.md
       - Skills: features/skills.md
       - Voice Identity: features/voice-identity.md
       - Quiet Hours: features/quiet-hours.md

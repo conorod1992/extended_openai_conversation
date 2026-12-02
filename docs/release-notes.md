@@ -2,74 +2,119 @@
 
 ## 7.0.0 — in preparation
 
-These notes describe the development branch being prepared for 7.0.0, compared with 6.8.3. They do not announce a published release. Request Rules, the Management UI, Function Groups, Skills, memory, and agent backups already existed; this release extends and hardens them.
+These notes describe the upcoming release compared with published 6.8.3.
+7.0.0 has not been published.
 
 ### New features
 
-- **Additional entity attributes** lets you include selected live attributes for entities already exposed to Assist. Selections follow entity-registry identities across renames and are carried with agent configuration. See [Exposed entity attributes](features/exposed-entity-attributes.md).
-- **Quiet Hours** adds a daily satellite volume limit and optional wake-word sound policy, with per-satellite overrides, a schedule entity for automations, and restoration that respects independent device changes. Automatic control discovery is conservative: one registered enabled speaker, including offline entries in the count, and only a unique recognised stock Voice PE wake-sound switch. Ambiguous associations require manual selection. Development installations retain verified existing ownership through the current period without saving a manual override or transferring control; restoration obligations survive unavailability and restarts. See [Quiet Hours](features/quiet-hours.md).
-- Early development Quiet Hours stores with unresolved ownership records lacking registry identities pause the feature for administrator review. The entire store and restoration values remain unchanged; recovery instructions are in [Legacy ownership recovery](features/quiet-hours.md#legacy-ownership-recovery).
-- **Refreshable model data** supplies exact-model capability and lifecycle information to settings, Request Rules, previews, and live requests. Updates and reset controls apply across the installation and do not replace saved model choices. See [Model data](features/model-data.md).
-- **Optional safe Function Tool error recovery** lets the model correct malformed JSON or invalid configured-tool arguments before dispatch, with at most two corrections per request. It is off by default. Permission denials, unavailable or changed tools, and failures after dispatch are not recoverable through this option; actions that may already have run are not automatically repeated. See [Function Tools](functions/index.md).
+- **Scheduled Actions** gives administrators a queue for reviewing and
+  cancelling pending EOAI Function Tools. Assist can list and cancel actions
+  for the current caller or identifiable unsigned voice origin. A successful
+  scheduling reply includes the action ID and due time. New jobs expire 15
+  minutes after they are due unless the Function Tool opts into catch-up.
+  [Scheduled Actions](features/delayed-function-tools.md#review-and-cancel-pending-actions)
+- **One-off action timing** lets one **Execute services** card run a command
+  now, after a delay, or at a specific Home Assistant local date and time. The
+  new preset opts in. To enable it on an existing card, add
+  `action_timing: true` in the YAML editor. Existing Request Rules still use the
+  authored tool schema. Exact-time jobs are saved at a fixed instant.
+  [Set up the tool and try a one-off satellite alarm](features/delayed-function-tools.md)
+- **Quiet Hours** can lower Assist satellite volume at the start of a daily
+  window and optionally change wake-word sound on supported devices. It
+  respects independent adjustments and retains pending restorations when
+  controls are unavailable. [Quiet Hours](features/quiet-hours.md)
+- **Additional entity attributes** can include selected live attributes of
+  entities already exposed to Assist.
+  [Exposed entity attributes](features/exposed-entity-attributes.md)
+- **Refreshable model data** keeps model capability and lifecycle information
+  current independently of integration releases.
+  [Model data](features/model-data.md)
 
-### Behaviour changes and expanded features
+### Significant improvements
 
-- **Simpler Broadcast voice command:** `Broadcast dinner is ready` queues an immediate whole-home announcement locally, even with general local handling off. A default-on global **Built-in voice command** switch is independent of the Broadcast master switch. The free-form targeted parser published in 6.8.3 is removed; other phrases and destinations use Request Rules or AI. Existing master values and explicit per-agent `HassBroadcast` opt-outs are preserved. EOAI excludes HA’s broad `HassBroadcast` from its generic fallback; upstream HA local handling remains separate. The typed composer, Home Assistant action, Function Tool and destination resolution retain their delivery and authorization contracts. See [Broadcast](features/broadcast.md).
+- **Request Rules** can run native Home Assistant actions locally, send
+  original, captured or custom input to AI, or change the settings for the
+  current conversation. Native conditions, response variables and rule groups
+  support more complex shortcuts. [Request Rules](features/request-rules.md)
+- **Configuration** lives in the **Extended OpenAI** sidebar for conversation
+  assistants. Related settings share a draft and dedicated editors keep their
+  own save controls. AI Task retains its Home Assistant options flow.
+  [Configuration](configuration.md)
+- **New assistants** on the direct OpenAI endpoint start with
+  `gpt-6.1-terra` and the existing 500-token output cap. This applies to
+  new Conversation and AI Task assistants. Existing saved model choices
+  carry over, and the fallback for an omitted model remains `gpt-5-mini`.
+  [Model data](features/model-data.md#default-model-for-new-assistants)
+- **Voice Identity** makes device assignments and fallback behaviour easier
+  to review. Administrators confirm changes that grant access to personal
+  retained data. Authenticated Home Assistant identity still takes precedence.
+  [Voice Identity](features/voice-identity.md)
+- **Private backups** support selected sections, user mapping, and preview
+  warnings about replacements, retention and privacy. A shared connection
+  restore is part of the same recoverable transaction as the agent restore.
+  Private exports can include credentials and are unencrypted.
+  [Backup & Restore](features/backup-restore.md)
+- **Function Tools** can optionally ask the model to correct invalid arguments
+  before dispatch. **Correct safe tool-call errors automatically** defaults
+  off and permits up to two corrections per request. Calls in a batch execute
+  sequentially. **Execute services** is the current built-in preset. Existing
+  single-service implementations still work.
+  [Function Tools](functions/index.md#tool-call-limits-and-error-correction)
 
-- **Scheduled Actions** adds administrator list and cancellation controls in Management and caller-scoped tools in Assist. Confirmed scheduling returns the saved action ID and timestamp. **Use EOAI for delayed actions** applies on both local and model paths while preserving ordinary Home Assistant timers. The page manages the EOAI queue only. Newly scheduled calls expire 15 minutes after their due time unless the Function Tool explicitly enables catch-up execution. Older queued calls keep their saved expiry semantics. See [Delayed Function Tools](features/delayed-function-tools.md).
-- **One-off action timing** lets one **Execute services** card run a command now, after a delay, or at a specific Home Assistant local date and time. New preset additions opt in. To enable it on an existing card, add `action_timing: true` in the YAML editor. Timing opt-in preserves the authored schema used by Request Rules and pending jobs. Exact-time jobs are saved at a fixed instant. The guide includes a one-off ESPHome satellite wake-up alarm. See [Scheduled Actions and Delayed Function Tools](features/delayed-function-tools.md).
-- **Execute services** is the built-in preset for one or more Home Assistant service calls. Existing YAML using the single-service implementation remains supported. See [Native Function Tools](functions/native-details.md).
-- **Public export retired:** Shareable Setup and the assistant's Export configuration action have been removed. Existing files still import. Use a private Custom backup to move selected sections between installations. See [Backup & Restore](features/backup-restore.md).
-- **Memory content filtering retired:** Persistent and Temporary Memory accept structurally valid credentials, financial details and sensitive personal facts when modes and permissions allow. Automatic retention still depends on the configured mode and conversation LLM. Ownership, scope, revisions, provenance and storage protections remain. Stored values may reach later prompts, hybrid embedding requests, private backups/custom transfers and opt-in administrator debug captures. Backup encoding is not encryption. Memory is not a secrets vault. Older releases may reject or purge newly permitted records after a downgrade. See [Persistent Memory](features/persistent-memory.md) and [Temporary Memory](features/temporary-memory.md).
+### Changes to review before upgrading from 6.8.3
 
-- **Memory duplicate checks preserve punctuation:** Values that differ by trailing `.`, `!` or `?` no longer silently reuse the old value. Model proposals for an existing key require resolution when punctuation changes; permitted corrections still use the existing revision-checked update.
+- **Voice commands:** Request Rule fuzzy matching is retired. The old
+  targeted Broadcast parser is replaced by the immediate whole-home
+  `Broadcast {message}` shortcut. Targeted requests use Request Rules or AI.
+  EOAI's delayed-command preference now also covers model routing, and
+  previously queued calls without a verified tool definition need to be
+  rescheduled. Ordinary Home Assistant timers are separate.
+- **Memory and privacy:** Persistent and Temporary Memory accept sensitive
+  content that earlier releases filtered. Eligible data can be sent in prompts,
+  used in Persistent Memory embedding requests, or included in private backups
+  and debug captures. Review Guest policies and Voice Identity assignments on
+  shared devices before relying on them.
+- **Usage and events:** Today and This month keep their entity IDs but stop
+  producing new long-term statistics. Lifetime Usage remains the cumulative
+  statistics entity. The conversation-finished event contains completion
+  metadata in place of transcript content.
+- **Function responses:** Update Home Assistant templates that read the older
+  nested JSON result. `call_function` now provides the returned value under a
+  single `result` key.
+- **Transfers and Skills:** The public configuration export command and the
+  built-in Skill downloader are retired. Existing configuration export files
+  import, and installed Skills carry over.
 
-- **Request Rules** support native Home Assistant action sequences, templates, conditions, variables, response actions, and optional continuation to AI after normal local completion. Stop and false conditions retain Home Assistant script behaviour. Rules can be organized into groups, and new rules start enabled. Move saved rule sets between installations with the Request Rules section of a private backup. Standalone Rule Pack import and export have been removed. Use native Home Assistant response variables for Function results and **Set conversation response** for templated replies. Sensitive actions still need narrow matching and valid caller permissions. See [Request Rules](features/request-rules.md).
-- **Management** uses the Extended OpenAI sidebar for conversation-agent settings and feature editors. Related settings share a draft, while dedicated editors save their own content. Revision checks and reconnect recovery help preserve edits and prevent stale saves; inspect the saved state after an uncertain result before retrying. AI Task configuration remains in Home Assistant's integration dialogs. See [Configuration](configuration.md).
-- **Existing configuration** preserves saved models and custom prompts. Exact historical stock prompts and native Function Tool schemas receive compatibility updates. An unsupported historical `gpt-5-mini`/`flex` default is corrected to the normal `default` service tier without substituting the saved model. See [Upgrade notes](migration.md#upgrading-this-fork-to-700).
-- **Tools, Groups, and Skills** are resolved against current enabled state, dependencies, and permissions. Disabled or unavailable capabilities are withheld; on-demand groups do not enable disabled members. Skill instructions do not grant additional execution permissions. See [Function Groups](features/function-groups.md) and [Skills](features/skills.md).
-- **Function Tool batches** execute one call at a time, including built-in read-only retrieval tools. When the provider requests several calls together, their results go back in one continuation. See [Function Tools](functions/index.md#tool-call-limits-and-error-correction).
-- **Context management** can use conservative local estimates when provider usage is missing. These estimates never become reported Usage tokens. Optional summaries normally run after the reply; a subsequent turn waits for a pending summary. Live continuity and loaded group/routing state restart fresh after a Home Assistant restart. See [Context management](features/context-management.md).
-- **Backup and restore** provide private Full and Custom exports, section selection, owner mapping where needed, and an explicit choice when restoring a shared provider connection. Private exports can include API credentials and are not encrypted. See [Backup & Restore](features/backup-restore.md).
+If you used an intermediate 7.0.0 build, also check the migration notes for
+retired **Continue matching**, Function response aliases, captured AI routing
+settings, Shareable Setup, Rule Packs and legacy Quiet Hours ownership.
 
-### Fixes and reliability improvements
+### Reliability, security and performance
 
-- The built-in Skill downloader has been removed. [Install examples by copying their folders and reloading Skills](skills/discover-skills.md). Existing Skill files and selections carry over.
-- Skill discovery now uses the canonical loader's 1 MiB file limit. Earlier development builds could advertise a `SKILL.md` between 1 and 2 MiB that then failed to load. Oversized instructions are now skipped with a warning; existing files remain on disk and can be split into smaller files before reloading Skills.
-- Storage, restore, and configuration updates have stronger validation and recovery boundaries. Damaged stores are preserved behind repair barriers rather than silently replaced with empty data. A validated restore can recover supported state; an external backup may need a clean assistant if the original cannot initialize.
-- Interrupted provider continuations use execution-recovery checks to avoid automatically repeating completed or uncertain tool effects. This is bounded recovery protection, not an exactly-once guarantee for arbitrary external systems.
-- Home Assistant caller permissions, Assist exposure, Guest restrictions, and delayed-job authorization are checked at their relevant execution boundaries. Voice data mappings do not grant action permissions.
-- Provider stream handling and retained history better preserve complete replies and tool-call/result relationships. Failed or cancelled requests retain available provider-reported Usage without adding local context estimates.
-- Management saves and restores retain committed outcomes across lost or malformed acknowledgements and refresh failures. Editors recover their own drafts without treating a failed refresh as proof that a save failed.
-- Direct `process` calls keep another agent's cached Home Assistant conversation separate. Persistent Memory selections follow the lifetime of their managed conversation across successful AI and local turns.
-- Malformed Knowledge tool arguments use the configured pre-dispatch error handling. Invalid History and Statistics dates and out-of-range delayed Function Tool schedules produce validation errors. Corrupted compressed backup data produces a backup corruption error.
-- Archive transcript pages stay visible when loading another page fails, and the failed request can be retried. Knowledge and Temporary Memory order restored timestamps by their actual instants across timezone offsets.
-- Quiet Hours preserves independent adjustments when a satellite leaves and rejoins the same quiet period. Separate restoration receipts let it recover from a lost acknowledgement, and manager replacement preserves retryable applications.
-- Function Tool edits and cached definitions preserve numeric and Boolean types, mapping keys, and authored mapping order, including Home Assistant Script variables. Queued delayed calls created with the earlier definition fingerprint are discarded when they become due. Reschedule any such call that is still needed. See [Delayed Function Tools](features/delayed-function-tools.md).
+- **Storage and Management:** Stronger validation preserves damaged data for
+  repair. Readable Knowledge can remain available in a read-only view. Saves
+  and restores recover committed outcomes after some lost acknowledgements.
+  Check the saved state if an outcome remains uncertain.
+- **Permissions and execution:** Guest policy repair preserves recoverable
+  selectors and blocks guest access while saved restrictions are malformed.
+  Delayed actions recheck authorization when due. Recovery protects against
+  automatically repeating tool work after an uncertain dispatch.
+- **Provider requests and history:** Stream and context handling preserve
+  available usage and tool results across more failure paths. Usage keeps
+  accounting separate from local estimates, with background checkpoint and
+  retention recovery. Request debugging distinguishes incomplete captures
+  from failed assistant turns.
+- **Optional features:** Knowledge lookup, retained history, and Management
+  operations reduce work on busy or resource-constrained systems. Quiet Hours
+  retains restoration obligations across restarts.
 
-### Retired optional Request Rules fuzzy matching
+### Upgrade instructions
 
-Optional fuzzy matching, available in 6.8.3, has been removed. Text similarity cannot establish that two commands refer to the same target. Existing rules and backups remain valid: legacy enablement and threshold settings are discarded on load/import and omitted from new saves/exports. Rules retain their triggers, actions, conditions and priority, and still match deterministically. Add explicit alternatives for phrases that previously relied on fuzzy matching. Unmatched requests follow the configured normal handling path. Refresh existing editors after updating.
+When 7.0.0 is available, use Home Assistant **2026.7.0 or newer** and make a
+complete Home Assistant backup. Follow the [6.8.3 upgrade
+checklist](migration.md#upgrading-this-fork-to-700) before updating. It covers
+settings, automation changes, pending actions and rollback precautions. Refresh
+the frontend after restarting Home Assistant if it still shows the old panel.
 
-### Request Rule Function responses
-
-Function result aliases have been removed. Native `call_function` now returns the Function value under a single `result` wrapper. For example, an older `battery.result.result.level` reference to the Function value becomes `battery.result.level`. An actual `result` key in the returned data stays in place.
-
-Rules using aliases or an older captured Function response are preserved on upgrade and private restore. They need to be reviewed and saved before they can run. Also review separately configured Home Assistant scripts that call the service on a rule's behalf. See [Repair rules from earlier versions](features/request-rules.md#repair-rules-from-earlier-versions).
-
-### Request Rule model and reasoning choices
-
-Select a fixed model or deployment, a fixed reasoning effort, or both in each routing rule. Set a fixed Azure binding where the deployment needs one. Existing rules and private backups retain captured routing values for explicit repair before the rule can run. Sentence-pattern captures can still supply the question sent to AI. See [AI routing](features/request-rules.md#ai-routing) for examples and repair steps.
-
-### Before upgrading
-
-1. Run **Home Assistant 2026.7.0 or newer**, as required by this repository's HACS metadata. Take a Home Assistant backup and a private agent backup before updating. Keep backups secure; agent backups do not include every Home Assistant dependency or global setting.
-2. Update the integration through HACS or replace its complete integration directory, then restart Home Assistant. Open **Extended OpenAI** from the sidebar and select each conversation agent. Refresh an already-open browser or Companion App frontend if old controls remain visible.
-3. Review saved Function Tools, Groups, selected Skills, Request Rules, and Guest policies. Invalid configurations may require repair. Review enabled rules before restoring a Request Rules backup, and test commands on harmless devices. **Run live request** performs real work.
-4. Check the selected provider/model and any routing overrides. Auto mode uses capability data; a custom Chat Completions provider is not automatically Responses-compatible. For Azure deployment aliases, set the underlying model binding. Hosted Web Search requires direct OpenAI Responses support. See [Compatibility](reference/compatibility.md).
-5. Review retained-data policies, Voice Identity assignments, and backup choices. Turning memory off does not delete existing records. Hybrid semantic retrieval sends eligible memory text and search queries to the embedding provider; lexical retrieval avoids that path. Request-debug captures are opt-in, administrator-only, and held in memory separately from Usage retention. The conversation-finished event now contains completion metadata instead of transcript text; update automations using its former `user_input` or `messages` fields. Upgrading does not delete older events already saved by Recorder. See [Completion notifications and Recorder](features/credential-security.md#completion-notifications-and-recorder).
-6. Test ordinary entity control, a follow-up conversation, local Rules, and any custom tools with the users and satellites that will use them. Check Home Assistant Repairs and [Troubleshooting](troubleshooting.md) if data or configuration is blocked.
-
-Keep the previous Home Assistant backup for rollback. A newer agent export is not a promise that an older integration can read newer configuration or storage formats.
-
-For migration from the original upstream integration, see [Migration](migration.md). Older published release summaries remain available in [GitHub Releases](https://github.com/conorod1992/extended_openai_conversation/releases).
+For migration from the original integration, see [Migration](migration.md).
+Published release summaries are available in [GitHub Releases](https://github.com/conorod1992/extended_openai_conversation/releases).

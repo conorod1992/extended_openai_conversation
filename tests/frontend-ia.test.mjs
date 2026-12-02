@@ -164,7 +164,7 @@ assert.doesNotMatch(readOnlyKnowledge, /knowledge-enabled-toggle/);
 assert.ok(GUIDE_TOPICS.length >= 12);
 assert.ok(GUIDE_TOPICS.some((topic) => topic.id === "guest-mode"));
 assert.ok(GUIDE_TOPICS.some((topic) => topic.id === "request-rules"));
-assert.ok(GUIDE_TOPICS.every((topic) => topic.action?.page));
+assert.ok(GUIDE_TOPICS.every((topic) => topic.action?.page || topic.action?.href));
 assert.equal(MEMORY_COMPARISON.length, 5);
 assert.ok(MEMORY_COMPARISON.every((row) => row[0]?.trim()));
 

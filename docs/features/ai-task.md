@@ -6,7 +6,13 @@ AI Task is intended for model-backed tasks that do not need the full interactive
 
 ## Configuration
 
-AI Task agents use a deliberately smaller options screen focused on:
+Open **Settings → Devices & services → Extended OpenAI Conversation
+(Responses)** and add or reconfigure an **AI Task agent**. In an automation or
+script, use Home Assistant's **Generate data** action and select the task entity.
+The action can return text or named fields to a response variable for later
+steps. See the [Home Assistant action reference](https://www.home-assistant.io/actions/ai_task.generate_data/).
+
+AI Task agents have a smaller options screen focused on:
 
 - completion model
 - API mode
@@ -21,6 +27,8 @@ Conversation-only features are not shown for AI Task agents.
 AI Task agents can optionally use OpenAI's native Web Search tool. Enable **Web search** in the AI Task agent's normal Home Assistant configuration dialog.
 
 Web Search uses the same provider path as conversation agents and remains disabled by default. It requires the direct OpenAI Responses API, including the recognised regional endpoints listed in [Compatibility](../reference/compatibility.md#web-search). Azure, third-party endpoints or proxies, and Chat Completions do not support the hosted tool in this integration.
+
+If the selected model has no Web Search support, choose a compatible model or turn off **Web search** on the Basic form. If switching reasoning effort can enable it, choose a supported effort in **Advanced**.
 
 This works with both free-text and structured AI Task output, so an automation can ask for current information and still receive its normal requested result shape.
 

@@ -30,7 +30,7 @@ When diagnosing a request, look at:
 - which decisions were made, including Request Rules, tool validation, recovery and speech preparation
 - whether tool handlers returned, whether preparing their results failed or was cancelled, and which effects the integration confirmed, rejected, scheduled or could not confirm
 
-Refresh the page to see active captures, elapsed time and the current execution phase. **Reply ready** measures when the final speech text was prepared. Raw provider text can include early output that Assist does not use as the final answer. Provider timing fields distinguish diagnostic preparation, dispatch, response arrival or stream opening, consumption and validation.
+Refresh the page to see active captures, elapsed time and the current execution phase. **Reply ready** measures when the final speech text was prepared. Compare the raw provider output with the final reply prepared for Assist. Raw output can include text before a tool call, while the final reply reflects the selected answer and any speech processing. Provider timing fields distinguish diagnostic preparation, dispatch, response arrival or stream opening, consumption and validation.
 
 The first-text and first-action fields report the first raw text or tool activity the recorder observes. Once it skips an event at the scan limit, an unobserved timing is marked scan-limited. If the terminal response later shows that signal, its arrival time is reported separately as an estimate. The **Session handling** column reflects the admitted conversation and whether history was reused. A replacement Home Assistant conversation ID with no reused history is a new session.
 

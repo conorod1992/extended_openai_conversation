@@ -6,6 +6,9 @@ Extended OpenAI records provider-reported token usage. It does not contain a pri
 
 A **provider request** is one API call. A **conversation run** is one complete user turn, from the start of processing until the final response or error. Tool loops and context summarisation can cause one run to contain several provider requests. Foreground requests, including a preflight context summary needed by the current turn, share that run’s ID. Deferred summaries after a reply remain detached from finalized runs and contribute to aggregate usage. Hybrid Memory embedding calls also count as provider requests, including failed attempts; provider-reported embedding input tokens are included.
 
+A turn completed locally by EOAI counts as a run with zero provider requests.
+Work completed by Home Assistant before it reaches EOAI is outside these totals.
+
 Usage is scoped to the conversation assistant. **Test assistant** counts toward that assistant's totals. AI Task entities and the provider-level `query_image` service have no conversation-assistant totals.
 
 Provider-request counters and tokens are committed when each real provider request finishes; the conversation-run counter is committed once when the complete user turn finishes. This keeps one user turn distinct from any additional provider rounds it triggers and preserves completed request usage even if the run is interrupted before its normal final response.
@@ -38,6 +41,7 @@ to the normal sensor polling interval. The selectable management-panel history
 period does not change the Today or This month sensor periods.
 
 Lifetime usage uses Home Assistant's `total` state class without `last_reset`.
+On upgrade from 6.8.3, this replaces `total_increasing` on the existing entity.
 Restoring an older backup can reduce its value, which Recorder treats as a correction.
 Today and This month show the current calendar bucket directly. Their
 `period_start` attribute is the local calendar date the bucket starts on, in
@@ -51,7 +55,7 @@ new statistics for these two entities. Existing hourly statistics remain in
 Recorder, and Home Assistant may flag the discontinued series in Statistics.
 For new cumulative statistics, enable and record **Lifetime usage** and select
 it in affected statistics cards or queries. Its accounting can include tokens
-outside the daily history. For automations that use `last_reset`, switch to the
+outside the daily history. If an intermediate build exposed `last_reset` to an automation, switch to the
 `period_start` date attribute. The integration's Usage dashboard continues to
 show totals from stored calendar buckets.
 
@@ -92,7 +96,7 @@ Run averages count requests and tokens from runs that finished during the select
 
 Recent failed runs are called out separately. Recent-run and provider-request detail stays within its configured retention periods. Use **Requests** on a recent run to see its individual provider calls, or, as an administrator, **Browse retained requests** to include calls whose run detail has expired and calls recorded independently of a run. The detail includes stage, provider, model, API mode, token counts, cache and reasoning metadata, duration, requested tool-call count, web-search use, and success or error state.
 
-Requested tool calls include valid calls received before a provider failure. They measure provider requests for tools, regardless of whether any tool ran. Individual requests display separate input, output, total, cached-input and reasoning counts, plus provider-specific counters when available. The detail view indicates when the management response omits additional counters.
+Requested tool calls include valid calls received before a provider failure. They count what the provider asked to run, including calls that never executed. Use [Request debugging](request-debugging.md) to investigate actual dispatch and effects for a captured turn. Individual requests display separate input, output, total, cached-input and reasoning counts, plus provider-specific counters when available. The detail view indicates when the management response omits additional counters.
 
 **Retained runs without provider requests** uses the same recorded completion day as the daily totals, including after a Home Assistant timezone change or restore. If a legacy run could fall on either side of the selected period’s boundary, this count displays **Unavailable**. Clearing or expiring run details leaves the aggregate totals available.
 
