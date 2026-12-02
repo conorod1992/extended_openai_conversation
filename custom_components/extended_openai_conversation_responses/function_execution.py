@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 import logging
 import math
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -24,6 +24,9 @@ from .exceptions import (
 )
 from .function_tool_recovery import strict_execution_failures_enabled
 from .ha_tool_result_compat import BackendExecutionFailure
+
+if TYPE_CHECKING:
+    from .action_timing import ActionTiming
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1195,6 +1198,7 @@ class PreparedFunctionCall:
     spec_snapshot: dict[str, Any]
     arguments_snapshot: dict[str, Any]
     retained_input: llm.ToolInput | None = None
+    timing: ActionTiming | None = None
 
 
 _VALIDATED_CALL: ContextVar[PreparedFunctionCall | None] = ContextVar(
@@ -1208,6 +1212,7 @@ def validated_function_call(
     spec: dict[str, Any],
     *,
     retained_tool_input: llm.ToolInput | None = None,
+    timing: ActionTiming | None = None,
 ) -> Iterator[None]:
     """Own prepared-call validation and its retained alias across dispatch."""
     token = _VALIDATED_CALL.set(
@@ -1216,6 +1221,7 @@ def validated_function_call(
             deepcopy(spec),
             deepcopy(tool_input.tool_args),
             retained_tool_input,
+            timing,
         )
     )
     try:
@@ -1229,6 +1235,14 @@ def retained_function_input(tool_input: llm.ToolInput) -> llm.ToolInput | None:
     prepared = _VALIDATED_CALL.get()
     if prepared is not None and prepared.tool_input is tool_input:
         return prepared.retained_input
+    return None
+
+
+def prepared_action_timing(tool_input: llm.ToolInput) -> ActionTiming | None:
+    """Return timing only for the exact provider call prepared for dispatch."""
+    prepared = _VALIDATED_CALL.get()
+    if prepared is not None and prepared.tool_input is tool_input:
+        return prepared.timing
     return None
 
 

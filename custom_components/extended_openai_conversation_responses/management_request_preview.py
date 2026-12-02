@@ -7,6 +7,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, UnsupportedStorageVersionError
 
+from .action_timing import action_timing_prompt, uses_action_timing
 from .agent_config import (
     configured_function_tools_from_data,
     normalized_agent_integer,
@@ -376,18 +377,23 @@ async def async_preview_effective_request(
                 "required" if conditional_continue else "auto"
             )
 
+        effective_prompt = "\n".join(
+            filter(
+                None,
+                (
+                    preview.text,
+                    ha_snapshot.prompt_for(admitted_grouped_tools),
+                    action_timing_prompt(hass.config.time_zone, future_only=False)
+                    if any(map(uses_action_timing, admitted_grouped_tools))
+                    else "",
+                ),
+            )
+        )
         section_values = (
             (
                 "system_context",
                 "System / context",
-                "\n".join(
-                    part
-                    for part in (
-                        preview.text,
-                        ha_snapshot.prompt_for(admitted_grouped_tools),
-                    )
-                    if part
-                ),
+                effective_prompt,
                 "text",
             ),
             (
@@ -463,11 +469,7 @@ async def async_preview_effective_request(
             if not note.startswith("Query-derived persistent memories")
         ]
     return {
-        "prompt": "\n".join(
-            part
-            for part in (preview.text, ha_snapshot.prompt_for(admitted_grouped_tools))
-            if part
-        ),
+        "prompt": effective_prompt,
         "prompt_sections": [
             {
                 "key": section.key,

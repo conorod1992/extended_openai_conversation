@@ -1,0 +1,188 @@
+"""Model-facing timing for configured Function Tools."""
+
+from collections.abc import Mapping
+from copy import deepcopy
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+import re
+from typing import Any
+
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
+
+from .local_time import wall_time_instants
+
+ACTION_TIMING_OPTION = "action_timing"
+_WALL_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}")
+_TIMING_PROPERTIES = {
+    "mode": {
+        "type": "string",
+        "enum": ["now", "delay", "at"],
+        "description": "Perform now, after a delay, or at a specific date and time.",
+    },
+    "delay_seconds": {
+        "type": ["integer", "null"],
+        "minimum": 1,
+        "description": "Positive whole seconds for delay mode only.",
+    },
+    "local_time": {
+        "type": ["string", "null"],
+        "description": "Home Assistant local YYYY-MM-DDTHH:MM:SS for at mode only.",
+    },
+}
+
+
+class ActionTimingError(HomeAssistantError):
+    """Timing input rejected before any action or job write."""
+
+
+@dataclass(frozen=True, slots=True)
+class ActionTiming:
+    """Validated scheduling metadata, separate from the action arguments."""
+
+    time_zone: str
+    delay: timedelta | None = None
+    due_at: datetime | None = None
+
+
+def uses_action_timing(tool: Mapping[str, Any]) -> bool:
+    return tool.get(ACTION_TIMING_OPTION) is True
+
+
+def model_timing_spec(spec: dict[str, Any]) -> dict[str, Any]:
+    """Project a compatible authored object schema without editing it."""
+    from .function_execution import supports_function_tool_delay
+
+    projected = deepcopy(spec)
+    parameters = projected.setdefault("parameters", {})
+    if (
+        parameters.get("type", "object") != "object"
+        or set(parameters)
+        - {
+            "type",
+            "properties",
+            "required",
+            "additionalProperties",
+            "title",
+            "description",
+        }
+        or not isinstance(parameters.get("additionalProperties", True), bool)
+    ):
+        raise ActionTimingError(
+            "Action timing needs a root object with named properties and no root "
+            "constraints other than required and boolean additionalProperties"
+        )
+    parameters["type"] = "object"
+    properties = parameters.setdefault("properties", {})
+    required = parameters.setdefault("required", [])
+    if "timing" in properties or "timing" in required:
+        raise ActionTimingError(
+            "Action timing reserves the top-level 'timing' input. Rename that input "
+            "and its uses, or leave action_timing off"
+        )
+    if supports_function_tool_delay(spec):
+        if "delay" in required:
+            raise ActionTimingError(
+                "Action timing can replace an optional legacy delay on the model "
+                "path. Make 'delay' optional or leave action_timing off"
+            )
+        del properties["delay"]
+    properties["timing"] = {
+        "type": "object",
+        "properties": deepcopy(_TIMING_PROPERTIES),
+        "required": list(_TIMING_PROPERTIES) if spec.get("strict") else ["mode"],
+        "additionalProperties": False,
+    }
+    required.append("timing")
+    return projected
+
+
+def parse_action_timing(
+    arguments: Any, model_spec: Mapping[str, Any], time_zone: str
+) -> ActionTiming:
+    """Validate the envelope without coercion or dependence on the current clock."""
+    if not isinstance(arguments, Mapping):
+        raise ActionTimingError("Function input must be an object")
+    parameters = model_spec["parameters"]
+    declared = parameters["properties"].keys() | set(parameters["required"])
+    if any(
+        key in arguments and key not in declared
+        for key in ("delay", "schedule_at", "delay_seconds", "local_time")
+    ):
+        raise ActionTimingError("Use the timing object for scheduling values")
+    timing = arguments.get("timing")
+    if not isinstance(timing, Mapping) or timing.keys() - _TIMING_PROPERTIES.keys():
+        raise ActionTimingError("Provide a timing object with supported fields")
+    mode = timing.get("mode")
+    seconds = timing.get("delay_seconds")
+    local_time = timing.get("local_time")
+    if mode == "now" and seconds is None and local_time is None:
+        return ActionTiming(time_zone)
+    if mode == "delay" and local_time is None and type(seconds) is int and seconds > 0:
+        try:
+            return ActionTiming(time_zone, delay=timedelta(seconds=seconds))
+        except OverflowError as err:
+            raise ActionTimingError(
+                "Delay exceeds the supported scheduling range"
+            ) from err
+    if mode == "at" and seconds is None:
+        if not isinstance(local_time, str) or not _WALL_TIME.fullmatch(local_time):
+            raise ActionTimingError(
+                "Provide local_time as YYYY-MM-DDTHH:MM:SS in at mode"
+            )
+        zone = dt_util.get_time_zone(time_zone)
+        if zone is None:
+            raise ActionTimingError("Home Assistant's time zone is unavailable")
+        try:
+            instants = wall_time_instants(datetime.fromisoformat(local_time), zone)
+        except ValueError, OverflowError:
+            raise ActionTimingError(
+                "local_time is outside the supported date and time range"
+            ) from None
+        if len(instants) != 1:
+            raise ActionTimingError(
+                "local_time falls in a skipped or repeated clock period. Choose an unambiguous time"
+            )
+        return ActionTiming(time_zone, due_at=instants.pop())
+    raise ActionTimingError(
+        "Use timing.mode now with no value, delay with positive whole delay_seconds, "
+        "or at with local_time. Leave unused values absent or null"
+    )
+
+
+def check_exact_admission(
+    hass: HomeAssistant, due_at: datetime, time_zone: str
+) -> None:
+    if hass.config.time_zone != time_zone:
+        raise ActionTimingError(
+            "Home Assistant's time zone changed. Ask the user to confirm the time in a new request"
+        )
+    if due_at <= dt_util.utcnow():
+        raise ActionTimingError("Choose a local date and time still in the future")
+
+
+def action_timing_prompt(time_zone: str, *, future_only: bool) -> str:
+    """Provide trusted clock context for rounds that can use timing."""
+    zone = dt_util.get_time_zone(time_zone)
+    clock = (
+        f"Home Assistant local date and time: "
+        f"{dt_util.utcnow().astimezone(zone).isoformat(timespec='seconds')} ({time_zone}). "
+        if zone is not None
+        else "Home Assistant's time zone is unavailable. Do not schedule exact times. "
+    )
+    return (
+        clock
+        + "For tools with a timing input, set timing.mode to delay for a relative "
+        "wait and give delay_seconds, or at for a clock time and give the complete "
+        "Home Assistant local date and time in local_time without an offset. "
+        "If the intended day is unclear, ask the user. If a clock time has already "
+        "passed today and no day was specified, ask before choosing another day. "
+        + (
+            "This request requires a future action. Use delay or at. "
+            if future_only
+            else "Use now only when the user wants immediate execution. "
+        )
+        + "Do not switch to now if scheduling fails. Confirm scheduling only from "
+        "the saved action ID and local time returned by the tool."
+    )

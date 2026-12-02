@@ -1,8 +1,82 @@
-# Delayed Function Tools
+# Scheduled Actions and Delayed Function Tools
 
-Configured Function Tools can request actions that should happen later, such as turning a device off after a delay. This is separate from Home Assistant's ordinary timer feature: the pending item represents a future Function Tool action.
+Use one **Execute services** Function Tool to turn off a light now, in 20 minutes, or at 11 pm. Extended OpenAI (EOAI) runs immediate requests directly and saves future requests in **Scheduled Actions**. You can also use the same tool to start a short timer on a compatible voice satellite for a one-off wake-up alarm.
 
-## Allow a Function Tool to request a delay
+## Set up one Execute services card
+
+1. Open **Extended OpenAI → Capabilities → Functions** and select your assistant.
+2. If you already have an **Execute services** card, open **Edit** on that card. Add `action_timing: true` on its own line at the same indentation as `spec` and `function`. Select **Validate**, then **Save**.
+3. If you are adding the tool, select **Add Function Tool → Insert Built-in Function → Execute services**. The preset already opts in. You can also paste this complete card into the YAML editor. Use **Validate** and **Save** and make sure the card is enabled.
+
+```yaml
+action_timing: true
+spec:
+  name: execute_service
+  description: Execute one or more Home Assistant services on exposed targets.
+  strict: false
+  parameters:
+    type: object
+    properties:
+      list:
+        type: array
+        minItems: 1
+        maxItems: 20
+        items:
+          type: object
+          properties:
+            domain: {type: string}
+            service: {type: string}
+            service_data:
+              type: object
+              description: Home Assistant service data, including the target and any service-specific fields.
+              additionalProperties: true
+          required: [domain, service, service_data]
+    required: [list]
+function:
+  type: native
+  name: execute_service
+```
+
+In the requests below, replace **kitchen lights** with the Assist name of an exposed test light. To expose it, open **Settings → Voice assistants → Expose** and enable **Assist** for that entity.
+
+Open **Extended OpenAI → Capabilities → Home Assistant & local handling**, turn on **Use EOAI for delayed actions**, and save. This routes delayed commands that reach EOAI to its Function Tools. For this test, switch off general EOAI local handling and use a phrase that does not match a Request Rule. In Home Assistant, open **Settings → Voice assistants**, select the Assist assistant that uses EOAI as its conversation agent, and turn off **Prefer handling commands locally**. With that setting on, Home Assistant's built-in agent can handle the phrase before EOAI sees it. [Home Assistant Assist settings](https://www.home-assistant.io/voice_control/)
+
+Try these using the same card:
+
+1. Turn the light on, then say **“Turn off the kitchen lights now.”** The light should turn off during the request.
+2. Say **“Turn off the kitchen lights in 20 minutes.”** Check that the assistant confirms the saved time and that **Capabilities → Scheduled Actions** shows the target and time. Cancel the entry after checking it.
+3. Before 11 pm, say **“Turn off the kitchen lights at 11 pm.”** Check the saved time again. After 11 pm, include the day if you mean a future 11 pm. If you leave the day unclear, the model should ask. **“Turn off the kitchen lights tomorrow at 7 am”** supplies the day explicitly.
+
+To confirm which path handled a request, check **Settings → Voice assistants → your assistant → ⋮ → Debug** for the conversation run. In EOAI, **Usage & Maintenance → Request debugging** can show the provider request and its tool call if capture is enabled. A saved action ID and a matching **Scheduled Actions** entry identify a queued EOAI action. [Home Assistant Assist troubleshooting](https://www.home-assistant.io/voice_control/troubleshooting/)
+
+## Set a one-off wake-up alarm on one satellite
+
+Use the same **Execute services** card with **Home Assistant Core 2026.12** and a compatible ESPHome voice satellite, such as a Home Assistant Voice Preview Edition that can already ring for an Assist timer. Open **Settings → Devices & services → ESPHome → Devices → your satellite**, open its **Timer list** entity, and copy the entity ID from the entity settings. You can also find it under **Developer tools → States** by filtering for `timer_list.`. Expose the timer list entity to Assist and use its full ID in the test. [Home Assistant 2026.12 timer-list action definition](https://github.com/home-assistant/core/blob/2026.12.0b5/homeassistant/components/timer_list/services.yaml)
+
+The queue entry starts a five-second timer named **Wake-up** at the requested time. The satellite should play its native timer ring about five seconds later. The following **Developer tools → Actions → YAML mode** example shows the same Home Assistant action and lets you check the timer separately. Replace **`timer_list.bedroom_voice_timers`** with your satellite's entity ID before selecting **Perform action**. [ESPHome timer event forwarding](https://github.com/home-assistant/core/blob/2026.12.0b5/homeassistant/components/esphome/timer_list.py)
+
+```yaml
+action: timer_list.create_timer
+target:
+  entity_id: timer_list.bedroom_voice_timers
+data:
+  name: Wake-up
+  duration: "00:00:05"
+```
+
+1. While awake, choose a local time one or two minutes ahead. Say **“At [time] today, start a five-second timer named Wake-up on timer_list.bedroom_voice_timers using Execute services.”** Replace the time and entity ID. Change **today** if your test crosses midnight.
+2. Open **Scheduled Actions**. Check the saved local time and that only your intended timer list is the target. Listen for the ring after the timer finishes, then dismiss it using your satellite's usual timer control. On Voice Preview Edition, press the center button. [Voice Preview Edition firmware](https://github.com/esphome/home-assistant-voice-pe/blob/dev/home-assistant-voice.yaml)
+3. Schedule a second test alarm, select its **Cancel** control in **Scheduled Actions** before it is due, and refresh to confirm the pending entry is gone.
+
+A pending EOAI job can survive a Home Assistant restart. It can start late within the default 15-minute catch-up window. A satellite disconnected when its timer finishes may miss the ring. A completed queue job only establishes the outcome of the service dispatch. Test audible playback and dismissal on the physical satellite. Schedule each alarm individually and cancel a pending one before creating a replacement.
+
+## Existing tools and Request Rules
+
+Upgrading leaves each card's timing opt-in as saved, including stock cards. The existing historical stock schema migration still applies to its original matches. Enabling `action_timing: true` changes the model-facing inputs only. The saved name, group, enabled state, Guest permissions, and authored action schema stay in place. Pending jobs with a matching authored fingerprint retain their original due time. Request Rules keep using the authored arguments.
+
+An optional legacy duration field on the card can coexist with the opt-in. The model sees `timing` in place of that legacy field. A custom top-level input called `timing` occupies the reserved name. If validation reports a collision or an incompatible schema, leave the opt-in off until you can update that custom schema and its callers deliberately. Home Assistant LLM Tool references use their own contracts.
+
+### Legacy relative-delay input
 
 Add an optional `delay` property to the tool's `spec.parameters.properties`, alongside its normal inputs:
 
@@ -16,7 +90,7 @@ delay:
   additionalProperties: false
 ```
 
-For example, `"delay": {"minutes": 10}` schedules the configured operation for later. The integration removes this scheduling object before passing the other arguments to the implementation. With the example schema, omit `delay` or use zero for an immediate tool call. If a different schema explicitly allows `null`, a null duration field counts as omitted. Requests recognised as delayed commands and routed to EOAI still require a positive delay. A non-object parameter named `delay` remains an ordinary tool argument. Home Assistant LLM Tool references cannot use this scheduler.
+For example, `"delay": {"minutes": 10}` schedules the configured operation for later. EOAI removes the legacy delay before the action runs. Omission and zero mean immediate execution. A schema that allows `null` can also treat that value as omitted. An unrelated custom argument named `delay` keeps its authored meaning.
 
 ## What happens if Home Assistant restarts?
 
@@ -89,7 +163,7 @@ Home Assistant handles ordinary timers such as “set a 20-minute timer” and c
 
 Under **Capabilities → Home Assistant & local handling**, enable **Use EOAI for delayed actions** to route delayed commands that reach EOAI to its Function Tools. An ordinary timer still uses Home Assistant. On the AI path, the preference blocks the native timer's delayed-command argument and Home Assistant's dedicated Schedule command tool on versions that provide it. This applies even when EOAI local handling is off. The setting retains its previous saved value and defaults to off for new assistants. Changing it does not change any already queued jobs.
 
-Enable a suitable Function Tool and check that its saved input schema accepts `delay`. The **Execute services** editor preset does not include `delay`; add the property shown above if it is missing. Save both settings, try a delayed command with a test device, and verify that it appears in **Scheduled Actions**. If Home Assistant recognises the utterance as a delayed command, EOAI requires a positive delay before the requested action can execute. Indirect wording and follow-ups such as “actually, do that in 20 minutes” can fall back to model interpretation. If the model interprets the request as a delayed action, it should use a positive delay or explain that it cannot schedule the action. Ordinary requests use their usual tools. For an Assist pipeline to apply the EOAI preference consistently, turn off Home Assistant's pipeline-level **Prefer local handling** so requests reach EOAI. Existing Request Rules still run first.
+When Home Assistant recognises a request as a delayed command, EOAI requires a future time or positive delay before the action can execute. Clock-time phrasing, indirect wording, and follow-ups can depend on the model's interpretation. EOAI gives the model the current Home Assistant clock and time zone when an opted-in tool is available. Exact times must be in the future and unambiguous in that zone. A clock skipped or repeated during a daylight-saving transition requires a different time. Once saved, the job is pinned to its UTC instant. A later time zone change affects the local time displayed in the list. Existing Request Rules still run first.
 
 ### Capacity limits
 

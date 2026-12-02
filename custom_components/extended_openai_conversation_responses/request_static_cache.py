@@ -9,6 +9,7 @@ from copy import deepcopy
 import json
 from typing import Any
 
+from .action_timing import ACTION_TIMING_OPTION, uses_action_timing
 from .entity_context_cache import get_entity_prompt_metadata
 from .skill_availability import is_canonical_skill_loader
 
@@ -40,7 +41,11 @@ def _tool_format_signature(tool: dict[str, Any]) -> str | None:
     )
     try:
         return json.dumps(
-            {"spec": tool.get("spec"), "function": relevant_function},
+            {
+                "spec": tool.get("spec"),
+                "function": relevant_function,
+                ACTION_TIMING_OPTION: uses_action_timing(tool),
+            },
             ensure_ascii=False,
             separators=(",", ":"),
             sort_keys=True,

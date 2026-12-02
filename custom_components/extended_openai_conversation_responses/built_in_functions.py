@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from .action_timing import ACTION_TIMING_OPTION
 from .resource_limits import MAX_NATIVE_SERVICE_ACTIONS
 from .safety_hardening import MAX_HISTORY_ENTITY_IDS, MAX_STATISTIC_SPAN_BY_PERIOD
 
@@ -35,6 +36,7 @@ def _preset(
     required: list[str] | None = None,
     *,
     strict: bool | None = None,
+    action_timing: bool = False,
 ) -> dict[str, Any]:
     parameters: dict[str, Any] = {
         "type": "object",
@@ -55,6 +57,7 @@ def _preset(
         "tool": {
             "spec": spec,
             "function": {"type": "native", "name": implementation},
+            **({ACTION_TIMING_OPTION: True} if action_timing else {}),
         },
     }
 
@@ -139,6 +142,7 @@ BUILT_IN_FUNCTION_PRESETS: tuple[dict[str, Any], ...] = (
         },
         ["list"],
         strict=False,
+        action_timing=True,
     ),
     _preset(
         "Get entity history",

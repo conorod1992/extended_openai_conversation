@@ -32,6 +32,7 @@ from homeassistant.helpers import device_registry as dr, llm
 from homeassistant.helpers.entity import Entity
 from homeassistant.util import slugify
 
+from .action_timing import action_timing_prompt, uses_action_timing
 from .agent_config import normalized_context_threshold, normalized_function_call_budget
 from .assistant_response import (
     classify_provider_output,
@@ -116,6 +117,7 @@ from .function_call_budget import FunctionCallBudget
 from .function_execution import (
     async_execution_arguments,
     function_execution_errors_propagate,
+    prepared_action_timing,
     split_legacy_execution_delay,
 )
 from .function_groups import FunctionToolAdmission, is_function_group_loader
@@ -1429,6 +1431,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             loader_rounds = 0
             integration_loader_seen = False
             force_finalizer_only = False
+            timing_zone: str | None = None
 
             def prepare_round_tools(
                 candidates: list[dict[str, Any]],
@@ -1520,6 +1523,23 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     tool_kwargs.update(tools=tools, tool_choice=tool_choice)
 
                 admitted_tools = [] if force_finalizer_only else request_function_tools
+                timed_names = {
+                    tool["spec"]["name"]
+                    for tool in admitted_tools
+                    if uses_action_timing(tool)
+                }
+                timing_specs = {}
+                if timed_names:
+                    if timing_zone is None:
+                        timing_zone = self.hass.config.time_zone
+                    for definition in formatted_function_tools:
+                        spec = (
+                            definition
+                            if api_mode == API_MODE_RESPONSES
+                            else definition["function"]
+                        )
+                        if spec["name"] in timed_names:
+                            timing_specs[spec["name"]] = spec
                 round_prompt = (
                     prompt_for_admitted_tools(
                         admitted_tools, admission, force_finalizer_only
@@ -1553,6 +1573,19 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         filter(None, (round_prompt.rstrip(), RETRIEVED_DATA_SAFETY))
                     )
                 ha_prompt = current_snapshot().prompt_for(admitted_tools)
+                if timing_specs and timing_zone is not None:
+                    ha_prompt = "\n".join(
+                        filter(
+                            None,
+                            (
+                                ha_prompt,
+                                action_timing_prompt(
+                                    timing_zone,
+                                    future_only=current_snapshot().require_positive_delay,
+                                ),
+                            ),
+                        )
+                    )
                 if (
                     ha_prompt
                     or ha_prompt_applied
@@ -2099,6 +2132,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     recovery_state=recovery_state,
                     request_config_data=request_config_data,
                     existing_content_ids=existing_content_ids,
+                    timing_specs=timing_specs,
+                    timing_zone=timing_zone,
                 )
                 await async_prepare_tool_results(chat_log.content)
 
@@ -3124,13 +3159,19 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             execution_arguments, execution_delay = split_legacy_execution_delay(
                 spec, arguments
             )
+            timing = None if delayed else prepared_action_timing(tool_input)
             duration = (
-                _delay_as_timedelta(execution_delay)
+                timing.delay
+                if timing is not None
+                else _delay_as_timedelta(execution_delay)
                 if not delayed and self.should_run_in_background(execution_delay)
                 else None
             )
-            if not duration and getattr(
-                current_snapshot(), "require_positive_delay", False
+            due_at = timing.due_at if timing is not None else None
+            if (
+                not duration
+                and due_at is None
+                and getattr(current_snapshot(), "require_positive_delay", False)
             ):
                 from .function_tool_policy import is_integration_owned_read_only_tool
 
@@ -3140,7 +3181,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     raise HomeAssistantError(
                         "This request requires a positive EOAI Function Tool delay"
                     )
-            if duration is not None:
+            if duration is not None or due_at is not None:
                 manager = self.hass.data.get(DOMAIN, {}).get(DATA_DELAYED_TOOL_MANAGER)
                 if not isinstance(manager, DelayedToolManager):
                     raise HomeAssistantError(
@@ -3156,6 +3197,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     function_tool=function_tool,
                     execution_delay=duration,
                     exposed_entities=exposed_entities,
+                    **({"action_timing": timing} if timing is not None else {}),
                 )
                 return make_tool_result_content(
                     agent_id=self.entity_id,
@@ -3166,7 +3208,11 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         action_id=record.call_id,
                         scheduled_at=record.due_at,
                         scheduled_at_local=scheduled_action_local_time(
-                            self.hass, record.due_at
+                            self.hass,
+                            record.due_at,
+                            time_zone=timing.time_zone
+                            if due_at is not None and timing
+                            else None,
                         ),
                     ),
                 )

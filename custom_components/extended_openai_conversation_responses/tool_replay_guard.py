@@ -19,11 +19,13 @@ from homeassistant.components import conversation
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 
+from .action_timing import model_timing_spec, parse_action_timing
 from .const import DOMAIN
 from .exceptions import EffectReplayBlocked, FunctionValidationInfrastructureError
 from .execution_arguments import _ResponseIdentity, execution_identity
 from .function_execution import (
     _schema_without_patterns,
+    prepared_action_timing,
     retained_function_input,
     validate_function_arguments,
 )
@@ -365,6 +367,7 @@ def record_dispatch(
         and is_integration_owned_read_only_tool(function_tool)
         # Scheduling even a read creates a durable side effect.
         and "delay" not in tool_input.tool_args
+        and prepared_action_timing(tool_input) is None
     )
     retained = dispatch_inputs(tool_input)
     owners = getattr(entity, "_dispatched_tool_conversations", None)
@@ -374,6 +377,18 @@ def record_dispatch(
     if not isinstance(canonical, dict):
         canonical = entity._dispatched_tool_signatures = {}
     spec = deepcopy(function_tool.get("spec", {})) if function_tool is not None else {}
+    if timing := prepared_action_timing(tool_input):
+        spec = model_timing_spec(spec)
+        spec["_timing_time_zone"] = timing.time_zone
+        # Preserve the actual envelope only for call comparison. The executor,
+        # its authorization, and the persisted job receive authored arguments.
+        if prepared_arguments is not None and (
+            origin := retained_function_input(tool_input)
+        ):
+            prepared_arguments = {
+                **prepared_arguments,
+                "timing": origin.tool_args["timing"],
+            }
     # Regex validation already belongs to the bounded execution validator. Only
     # repeat its context-free canonicalization here, never configured regex work.
     spec["parameters"] = _schema_without_patterns(spec.get("parameters", {}))
@@ -474,6 +489,11 @@ def _signature(
             HomeAssistantError, TypeError, ValueError, RecursionError, *SCHEMA_ERRORS
         ):
             normalized = arguments
+            timing = (
+                parse_action_timing(arguments, spec, spec["_timing_time_zone"])
+                if "_timing_time_zone" in spec
+                else None
+            )
             if not prepared:
                 normalized = (
                     spec["_ha_parameters"](deepcopy(arguments))
@@ -483,17 +503,29 @@ def _signature(
             from .delayed_tools import _delay_as_timedelta
             from .function_execution import split_legacy_execution_delay
 
-            if "_ha_parameters" not in spec:
+            delay_seconds = None
+            if timing is not None:
+                normalized = {
+                    key: value for key, value in normalized.items() if key != "timing"
+                }
+                if timing.delay is not None:
+                    delay_seconds = timing.delay.total_seconds()
+            elif "_ha_parameters" not in spec:
                 normalized, delay = split_legacy_execution_delay(spec, normalized)
-            else:
-                delay = None
+                if delay is not None:
+                    delay_seconds = _delay_as_timedelta(delay).total_seconds()
             normalized = execution_identity(
                 spec.get("_execution_config", {}), normalized
             )
-            if delay is not None:
+            if timing is not None and timing.due_at is not None:
                 normalized = {
                     "execution": normalized,
-                    "delay_seconds": _delay_as_timedelta(delay).total_seconds(),
+                    "due_at": timing.due_at.isoformat(),
+                }
+            elif delay_seconds is not None:
+                normalized = {
+                    "execution": normalized,
+                    "delay_seconds": delay_seconds,
                 }
             arguments = normalized
     try:

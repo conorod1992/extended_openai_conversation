@@ -18,6 +18,7 @@ from homeassistant.core import HomeAssistant, valid_entity_id
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import template
 
+from .action_timing import ACTION_TIMING_OPTION, model_timing_spec, uses_action_timing
 from .const import (
     API_MODE_OPTIONS,
     ARCHIVE_RETENTION_OPTIONS,
@@ -708,6 +709,12 @@ def validate_function_tools(value: Any) -> list[dict[str, Any]]:
             raise AgentConfigError(f"{field}.guest_allowed", "must be a boolean")
         if "delay_catch_up" in tool and not isinstance(tool["delay_catch_up"], bool):
             raise AgentConfigError(f"{field}.delay_catch_up", "must be a boolean")
+        if ACTION_TIMING_OPTION in tool and not isinstance(
+            tool[ACTION_TIMING_OPTION], bool
+        ):
+            raise AgentConfigError(
+                f"{field}.{ACTION_TIMING_OPTION}", "must be a boolean"
+            )
         spec = tool.get("spec")
         function_config = tool.get("function")
         if not isinstance(spec, dict):
@@ -740,6 +747,11 @@ def validate_function_tools(value: Any) -> list[dict[str, Any]]:
             raise AgentConfigError(f"{field}.spec.name", f"duplicate tool name: {name}")
         names.add(name)
         if is_ha_tool(tool):
+            if uses_action_timing(tool):
+                raise AgentConfigError(
+                    f"{field}.{ACTION_TIMING_OPTION}",
+                    "requires an EOAI Function Tool, such as Execute services",
+                )
             if set(tool) - {"spec", "function", "enabled"} or set(spec) != {"name"}:
                 raise AgentConfigError(
                     field,
@@ -782,6 +794,16 @@ def validate_function_tools(value: Any) -> list[dict[str, Any]]:
         except HomeAssistantError as err:
             message = str(err).removeprefix("Function input schema is invalid: ")
             raise AgentConfigError(f"{field}.spec.parameters", message) from err
+        if uses_action_timing(tool):
+            try:
+                projected = model_timing_spec(spec)["parameters"]
+                validate_function_schema(projected)
+                if strict:
+                    validate_strict_function_schema(projected)
+            except HomeAssistantError as err:
+                raise AgentConfigError(
+                    f"{field}.{ACTION_TIMING_OPTION}", str(err)
+                ) from err
         if not isinstance(function_config, dict):
             raise AgentConfigError(f"{field}.function", "must be an object")
         function_type = function_config.get("type")

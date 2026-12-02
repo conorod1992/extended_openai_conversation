@@ -47,7 +47,8 @@ _DELAYED_ROUTING = (
     "The assistant preference Use EOAI for delayed actions is enabled. This rule "
     "takes precedence over Home Assistant tool instructions for delayed actions. "
     "For a new delayed action, including in a follow-up, use "
-    "a suitable EOAI Function Tool with a positive delay, or load its Function Group "
+    "a suitable EOAI Function Tool with timing.mode delay or at, or with a positive "
+    "legacy delay, or load its Function Group "
     "if available. If a requested delayed action has not already been scheduled "
     "and no suitable tool is available for it, explain that it cannot be scheduled. "
     "For a delayed action, never execute immediately, substitute a timer, create an "
@@ -405,6 +406,7 @@ class ToolSnapshot:
     @staticmethod
     def delayed_action_tool_available(tool: dict[str, Any]) -> bool:
         """Return whether a tool is available during a recognised delayed command."""
+        from .action_timing import uses_action_timing
         from .function_execution import supports_function_tool_delay
         from .function_tool_policy import is_integration_owned_read_only_tool
 
@@ -413,7 +415,10 @@ class ToolSnapshot:
             or is_integration_owned_read_only_tool(tool)
             or (
                 not is_ha_tool(tool)
-                and supports_function_tool_delay(tool.get("spec", {}))
+                and (
+                    uses_action_timing(tool)
+                    or supports_function_tool_delay(tool.get("spec", {}))
+                )
             )
         )
 
@@ -458,19 +463,24 @@ class ToolSnapshot:
                 + "\n".join(aliases)
             ] = None
         if self.use_eoai_delayed_actions:
+            from .action_timing import uses_action_timing
             from .function_execution import supports_function_tool_delay
 
             prompts[_DELAYED_ROUTING] = None
             if self.require_positive_delay:
                 prompts[
                     "Home Assistant recognised the current request as a delayed action. "
-                    "Any Function Tool used to perform that action must include a positive delay."
+                    "Any Function Tool used to perform that action must include a positive delay "
+                    "or use timing.mode delay or at."
                 ] = None
             if not any(
                 tool.get("function", {}).get("type") == "function_group_loader"
                 or (
                     not is_ha_tool(tool)
-                    and supports_function_tool_delay(tool.get("spec", {}))
+                    and (
+                        uses_action_timing(tool)
+                        or supports_function_tool_delay(tool.get("spec", {}))
+                    )
                 )
                 for tool in tools
             ):

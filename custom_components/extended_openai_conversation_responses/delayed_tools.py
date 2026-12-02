@@ -31,6 +31,7 @@ from homeassistant.exceptions import HomeAssistantError, UnsupportedStorageVersi
 from homeassistant.helpers import config_validation as cv, entity_registry as er, llm
 from homeassistant.util import dt as dt_util
 
+from .action_timing import ActionTiming, ActionTimingError, check_exact_admission
 from .agent_config import function_tool_enabled
 from .agent_maintenance import AgentRestoreRecoveryRequired, get_agent_maintenance_gate
 from .const import DOMAIN
@@ -39,7 +40,10 @@ from .execution_outcomes import ExecutionAttempt, execution_attempt
 from .function_tool_quarantine import (
     _runtime_configured_function_tools as configured_function_tools_from_data,
 )
-from .function_tool_resolution import latest_function_tool_for_execution
+from .function_tool_resolution import (
+    current_configuration_data,
+    latest_function_tool_for_execution,
+)
 from .function_yaml import dump_authored_function_configuration
 from .ha_permissions import (
     bind_active_ha_context,
@@ -144,10 +148,14 @@ def scheduled_action_reference(call_id: str) -> str:
     return _public_action_id(call_id).removeprefix("legacy_")[:12]
 
 
-def scheduled_action_local_time(hass: HomeAssistant, value: str) -> str | None:
+def scheduled_action_local_time(
+    hass: HomeAssistant, value: str, *, time_zone: str | None = None
+) -> str | None:
     """Project UTC into HA's timezone without losing the offset in a DST fold."""
     instant = _parse_scheduled_utc(value)
-    zone = dt_util.get_time_zone(hass.config.time_zone)
+    zone = dt_util.get_time_zone(
+        time_zone if time_zone is not None else hass.config.time_zone
+    )
     if instant is None or zone is None:
         return None
     try:
@@ -718,6 +726,7 @@ class DelayedToolManager:
         function_tool: dict[str, Any] | None = None,
         execution_delay: dict[str, Any] | timedelta | None = None,
         exposed_entities: list[dict[str, Any]] | None = None,
+        action_timing: ActionTiming | None = None,
     ) -> DelayedToolCall:
         """Persist a delayed call before exposing it as scheduled."""
         if self._quarantined:
@@ -728,8 +737,41 @@ class DelayedToolManager:
             )
         if not self._setup_complete or self._stopping:
             raise HomeAssistantError("Delayed Function Tool scheduler is unavailable")
-        delay = _delay_as_timedelta(
-            execution_delay if execution_delay is not None else arguments.get("delay")
+        exact_due_at = action_timing.due_at if action_timing is not None else None
+        configuration = (
+            current_configuration_data(entity) if action_timing is not None else None
+        )
+        guest_policy = getattr(entity, "_effective_guest_policy", None)
+        admitted_policy = (
+            guest_policy()
+            if action_timing is not None and callable(guest_policy)
+            else None
+        )
+
+        def recheck_admission() -> None:
+            if action_timing is None:
+                return
+            if not self.available or self._stopping:
+                raise HomeAssistantError(
+                    "Delayed Function Tool scheduler is unavailable"
+                )
+            if exact_due_at is not None:
+                check_exact_admission(self.hass, exact_due_at, action_timing.time_zone)
+            if current_configuration_data(entity) is not configuration or (
+                callable(guest_policy) and guest_policy() != admitted_policy
+            ):
+                raise HomeAssistantError(
+                    "Function Tool configuration or access changed before the Scheduled Action was saved"
+                )
+
+        delay = (
+            _delay_as_timedelta(
+                execution_delay
+                if execution_delay is not None
+                else arguments.get("delay")
+            )
+            if exact_due_at is None
+            else None
         )
         implementation = (function_tool or {}).get("function", {})
         native_name = (
@@ -752,6 +794,7 @@ class DelayedToolManager:
                 raise HomeAssistantError(
                     "Delayed Function Tool scheduler is unavailable"
                 )
+            recheck_admission()
             # Unacknowledged writes can hide cleanup records from readback.
             # Bound that debt separately from the active execution queue.
             if (
@@ -772,14 +815,25 @@ class DelayedToolManager:
                 available_records, entity.entry.entry_id, entity.subentry.subentry_id
             )
             _validate_argument_budget(arguments)
+            timing_identity: dict[str, str | float]
             try:
-                due_at = now + delay
+                if delay is None:
+                    assert exact_due_at is not None
+                    due_at = exact_due_at
+                    timing_identity = {"due_at": due_at.isoformat()}
+                else:
+                    due_at = now + delay
+                    timing_identity = {"delay_seconds": delay.total_seconds()}
                 expires_at = (
                     None
                     if catch_up
                     else due_at + timedelta(seconds=_DEFAULT_GRACE_SECONDS)
                 )
             except OverflowError as err:
+                if exact_due_at is not None:
+                    raise ActionTimingError(
+                        "local_time is outside the supported scheduling range"
+                    ) from err
                 raise HomeAssistantError(
                     "Function Tool delay exceeds the supported scheduling range"
                 ) from err
@@ -801,6 +855,7 @@ class DelayedToolManager:
                     exposed_entities,
                     single=native_name == "execute_service_single",
                 )
+            recheck_admission()
             satellite_id = get_request_satellite()
             record = DelayedToolCall(
                 call_id=uuid4().hex,
@@ -828,7 +883,7 @@ class DelayedToolManager:
                     "subentry_id": record.subentry_id,
                     "tool_name": tool_name,
                     "arguments": arguments,
-                    "delay_seconds": delay.total_seconds(),
+                    **timing_identity,
                     "definition": record.definition_fingerprint,
                     "user_id": record.user_id,
                     "device_id": record.device_id,
@@ -836,7 +891,13 @@ class DelayedToolManager:
                 },
             ) as operation:
                 try:
-                    await self._async_save_durable_transition(updated, record.call_id)
+                    await self._async_save_durable_transition(
+                        updated,
+                        record.call_id,
+                        admission_check=recheck_admission
+                        if action_timing is not None
+                        else None,
+                    )
                 except Exception as err:
                     outcome = mutation_failure(err)
                     if (
@@ -848,6 +909,15 @@ class DelayedToolManager:
                         )
                     ):
                         raise EffectOutcomeUnknown() from None
+                    if (
+                        action_timing is not None
+                        and outcome is not None
+                        and outcome.outcome == "rejected"
+                    ):
+                        raise mark_mutation_failure(
+                            HomeAssistantError("Scheduled Action could not be saved"),
+                            "rejected",
+                        ) from err
                     raise
                 finally:
                     # Visible pending state stays live even after an uncertain
@@ -1357,6 +1427,7 @@ class DelayedToolManager:
         claim: DelayedToolCall | None = None,
         before_confirmation: Callable[[], Awaitable[bool | None]] | None = None,
         record_execution: bool = True,
+        admission_check: Callable[[], None] | None = None,
     ) -> bool | None:
         """Settle one logical queue change under the caller's storage lock."""
         from .execution_outcomes import (
@@ -1368,9 +1439,18 @@ class DelayedToolManager:
         previous = self._records.get(call_id)
         intended = records.get(call_id)
         # Keep the receipt identity used by existing delayed-job replay guards.
-        receipt = execution_started(kind="persistence") if record_execution else None
+        receipt = (
+            execution_started(kind="persistence")
+            if record_execution and admission_check is None
+            else None
+        )
 
         async def save() -> bool | None:
+            nonlocal receipt
+            if admission_check is not None:
+                admission_check()
+                if record_execution:
+                    receipt = execution_started(kind="persistence")
             try:
                 await self._async_save_records_transactionally(
                     records, claim=claim, record_execution=False

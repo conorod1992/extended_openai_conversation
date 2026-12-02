@@ -12,6 +12,13 @@ from homeassistant.components import conversation
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 
+from .action_timing import (
+    ActionTiming,
+    ActionTimingError,
+    check_exact_admission,
+    parse_action_timing,
+    uses_action_timing,
+)
 from .assistant_response import classify_provider_output
 from .context import replace_chat_log_content
 from .exceptions import EffectOutcomeUnknown, FunctionNotFound
@@ -32,7 +39,7 @@ from .function_tool_resolution import (
     current_configuration_data,
     latest_function_tool_for_execution,
 )
-from .ha_llm_tools import is_ha_tool
+from .ha_llm_tools import current_snapshot, is_ha_tool
 from .ha_tool_result_compat import (
     HAToolResultError,
     is_tool_result_content,
@@ -393,16 +400,21 @@ async def _async_validate_recoverable_call(
     function_tool: dict[str, Any],
     tool_input: llm.ToolInput,
     recovery_state: ToolRecoveryState,
-) -> llm.ToolInput | CorrectableToolFailure:
+    timing_specs: Mapping[str, dict[str, Any]],
+    timing_zone: str | None,
+) -> tuple[llm.ToolInput, ActionTiming | None] | CorrectableToolFailure:
     """Validate one already-resolved call without crossing dispatch."""
+    opted_in = uses_action_timing(function_tool)
     malformed = recovery_state.pop_malformed(tool_input.id)
     if malformed is not None:
+        if opted_in:
+            recovery_state.timing_requires_future.add(tool_input.tool_name)
         return malformed
 
     # HA LLM Tools own their live schema and permission boundary. Do not
     # reinterpret that external schema with our configured-tool validator.
     if is_ha_tool(function_tool):
-        return tool_input
+        return tool_input, None
 
     function = function_tool.get("function", {})
     if function.get("type") == "guest_mode":
@@ -412,9 +424,24 @@ async def _async_validate_recoverable_call(
             validate_guest_activation_arguments(tool_input.tool_args)
         except ValueError as err:
             return correctable_validation_failure(HomeAssistantError(str(err)))
-        return tool_input
+        return tool_input, None
 
+    timing = None
+    spec = function_tool.get("spec", {})
+    if opted_in:
+        if timing_zone is None or tool_input.tool_name not in timing_specs:
+            raise FunctionNotFound(tool_input.tool_name)
+        spec = timing_specs[tool_input.tool_name]
     try:
+        if opted_in and timing_zone is not None:
+            timing = parse_action_timing(tool_input.tool_args, spec, timing_zone)
+            if timing.due_at is not None:
+                check_exact_admission(entity.hass, timing.due_at, timing_zone)
+            elif timing.delay is None and (
+                current_snapshot().require_positive_delay
+                or tool_input.tool_name in recovery_state.timing_requires_future
+            ):
+                raise ActionTimingError("This request requires timing.mode delay or at")
         # The configured-tool validator also accepts comma-separated arrays for
         # compatibility. A blank scalar must never become an unfiltered lookup.
         if (
@@ -428,13 +455,22 @@ async def _async_validate_recoverable_call(
                 raise HomeAssistantError("Function input `source_ids` must be an array")
         arguments = await async_validate_function_arguments(
             entity.hass,
-            function_tool.get("spec", {}),
+            spec,
             tool_input.tool_args,
             distinguish_infrastructure=True,
         )
     except HomeAssistantError as err:
+        # A correction for invalid scheduling input cannot switch this tool
+        # to immediate execution in the same turn, even without HA recognition.
+        if isinstance(err, ActionTimingError) or (
+            timing is not None
+            and (timing.due_at is not None or timing.delay is not None)
+        ):
+            recovery_state.timing_requires_future.add(tool_input.tool_name)
         return correctable_validation_failure(err)
 
+    if timing is not None:
+        del arguments["timing"]
     if (
         function.get("operation") == "search"
         and (family := function.get("type")) in {"archive", "knowledge", "memory"}
@@ -450,7 +486,7 @@ async def _async_validate_recoverable_call(
         except ValueError as err:
             return correctable_validation_failure(HomeAssistantError(str(err)))
 
-    return _validated_tool_input(tool_input, arguments)
+    return _validated_tool_input(tool_input, arguments), timing
 
 
 async def _execute_bound(
@@ -461,6 +497,7 @@ async def _execute_bound(
     exposed_entities: list[dict[str, Any]],
     recovery_state: ToolRecoveryState,
     retained_tool_input: llm.ToolInput,
+    timing: ActionTiming | None,
 ) -> conversation.ToolResultContent:
     """Execute one prepared call with strict runtime-failure semantics bound."""
     with (
@@ -469,6 +506,7 @@ async def _execute_bound(
             tool_input,
             function_tool.get("spec", {}),
             retained_tool_input=retained_tool_input,
+            timing=timing,
         ),
     ):
         return cast(
@@ -489,6 +527,9 @@ async def _async_execute_with_recovery(
     exposed_entities: list[dict[str, Any]],
     function_tools_factory: Callable[[], list[dict[str, Any]]] | None,
     recovery_state: ToolRecoveryState,
+    timing_specs: Mapping[str, dict[str, Any]],
+    timing_zone: str | None,
+    request_config_data: Any,
 ) -> None:
     """Execute a batch in provider order with recovery limited to pre-dispatch."""
     request_tools_by_name = _index_tools(request_function_tools)
@@ -506,7 +547,12 @@ async def _async_execute_with_recovery(
             )
             reason = "argument_validation_failed"
             outcome = await _async_validate_recoverable_call(
-                entity, function_tool, tool_input, recovery_state
+                entity,
+                function_tool,
+                tool_input,
+                recovery_state,
+                timing_specs,
+                timing_zone,
             )
             if isinstance(outcome, CorrectableToolFailure):
                 record_tool_decision(tool_input, "argument_validation_rejected")
@@ -516,6 +562,15 @@ async def _async_execute_with_recovery(
                     record_tool_decision(tool_input, "recovery_requested")
                     continue
                 raise outcome.original
+            validated_input, timing = outcome
+            if (
+                timing is not None
+                and request_config_data is not None
+                and current_configuration_data(entity) is not request_config_data
+            ):
+                raise HomeAssistantError(
+                    "Function Tool configuration changed during the provider request; the pending tool call was stopped"
+                )
             try:
                 function_call_budget.claim(tool_input.tool_name)
             except FunctionCallLimitReached:
@@ -528,11 +583,12 @@ async def _async_execute_with_recovery(
             tool_result_content = await _execute_bound(
                 entity,
                 function_tool,
-                outcome,
+                validated_input,
                 llm_context,
                 exposed_entities,
                 recovery_state,
                 tool_input,
+                timing,
             )
         except BaseException as err:
             if reason != "handler_failed":
@@ -562,6 +618,8 @@ async def async_execute_tool_exchange(
     recovery_state: ToolRecoveryState | None = None,
     request_config_data: Any | None = None,
     existing_content_ids: set[int] | None = None,
+    timing_specs: Mapping[str, dict[str, Any]] | None = None,
+    timing_zone: str | None = None,
 ) -> None:
     """Execute one provider tool batch while keeping retained history complete."""
     if not pending_tool_calls:
@@ -612,4 +670,7 @@ async def async_execute_tool_exchange(
         recovery_state
         if recovery_state is not None
         else ToolRecoveryState(enabled=False),
+        timing_specs or {},
+        timing_zone,
+        request_config_data,
     )
