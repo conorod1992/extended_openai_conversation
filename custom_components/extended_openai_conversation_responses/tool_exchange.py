@@ -9,6 +9,7 @@ from dataclasses import replace
 from typing import Any, cast
 
 from homeassistant.components import conversation
+from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 
@@ -24,12 +25,14 @@ from .action_timing import (
 )
 from .assistant_response import classify_provider_output
 from .context import replace_chat_log_content
+from .delayed_tools import _delay_as_timedelta
 from .exceptions import EffectOutcomeUnknown, FunctionNotFound
-from .execution_arguments import prepare_service_arguments
+from .execution_arguments import SERVICE_TARGET_KEYS, prepare_service_arguments
 from .function_call_budget import FunctionCallBudget, FunctionCallLimitReached
 from .function_execution import (
     async_validate_function_arguments,
     split_legacy_execution_delay,
+    supports_function_tool_delay,
     validated_function_call,
 )
 from .function_tool_policy import runtime_function_tool_name
@@ -45,6 +48,7 @@ from .function_tool_resolution import (
     latest_function_tool_for_execution,
 )
 from .ha_llm_tools import current_snapshot, is_ha_tool, reference_key
+from .ha_service_compat import native_service_timing_identity
 from .ha_tool_result_compat import (
     HAToolResultError,
     is_tool_result_content,
@@ -66,6 +70,7 @@ from .tool_replay_guard import (
 
 _MAX_ERROR_TEXT = 512
 FUNCTION_TOOL_LIMIT_REASON = "not executed: request Function Tool limit reached"
+_NATIVE_SERVICE_TOOLS = {"execute_service", "execute_service_single"}
 
 
 def _budget_refusal(
@@ -404,6 +409,7 @@ def _validated_tool_input(
 
 
 def _timing_action_keys(
+    hass: HomeAssistant,
     tool: dict[str, Any],
     action_arguments: Mapping[str, Any],
     *,
@@ -412,9 +418,9 @@ def _timing_action_keys(
     """Compare individual native service payloads, or exact inputs to one tool."""
     function = tool["function"]
     try:
-        if function.get("type") == "native" and function.get("name") in (
-            "execute_service",
-            "execute_service_single",
+        if (
+            function.get("type") == "native"
+            and function.get("name") in _NATIVE_SERVICE_TOOLS
         ):
             calls = (
                 _validate_execute_service_request(action_arguments)
@@ -425,13 +431,23 @@ def _timing_action_keys(
             for call in calls:
                 try:
                     prepared = prepare_service_arguments(call, replay=True)
+                    data = prepared["service_data"]
+                    if not (
+                        prepared["domain"]
+                        and prepared["service"]
+                        and any(data.get(key) for key in SERVICE_TARGET_KEYS)
+                    ):
+                        if require_complete:
+                            return ()
+                        continue
                     keys.append(
                         effect_signature(
                             "timing_service_action",
-                            (
+                            native_service_timing_identity(
+                                hass,
                                 prepared["domain"],
                                 prepared["service"],
-                                prepared["service_data"],
+                                data,
                             ),
                         )
                     )
@@ -466,6 +482,7 @@ class _UnmatchedTimingAction(ActionTimingError):
 
 
 def _timing_correction_failure(
+    hass: HomeAssistant,
     tool: dict[str, Any],
     arguments: dict[str, Any],
     timing: ActionTiming | None,
@@ -491,7 +508,7 @@ def _timing_correction_failure(
             if timing.delay is not None
             else TimingIntent.IMMEDIATE
         )
-    for key in _timing_action_keys(tool, action_arguments):
+    for key in _timing_action_keys(hass, tool, action_arguments):
         previous = corrections.get(key)
         if previous is TimingIntent.UNCLEAR:
             return correctable_validation_failure(ActionTimingError(_UNCLEAR_TIMING))
@@ -545,6 +562,13 @@ async def _async_validate_recoverable_call(
     timing = None
     spec = function_tool.get("spec", {})
     future_only = False
+    legacy_service = (
+        recovery_state.enabled
+        and not opted_in
+        and function.get("type") == "native"
+        and function.get("name") in _NATIVE_SERVICE_TOOLS
+        and supports_function_tool_delay(spec)
+    )
     if opted_in:
         if timing_zone is None or tool_input.tool_name not in timing_specs:
             raise FunctionNotFound(tool_input.tool_name)
@@ -574,20 +598,52 @@ async def _async_validate_recoverable_call(
             tool_input.tool_args,
             distinguish_infrastructure=True,
         )
+        if legacy_service:
+            _, legacy_delay = split_legacy_execution_delay(spec, arguments)
+            if legacy_delay is not None:
+                _delay_as_timedelta(legacy_delay)
     except HomeAssistantError as err:
         failure = correctable_validation_failure(err)
-        if not opted_in or not recovery_state.enabled:
+        if not recovery_state.enabled:
             return failure
-        intent = timing_intent(tool_input.tool_args, spec)
-        if future_only and intent in (TimingIntent.IMMEDIATE, TimingIntent.UNCLEAR):
-            intent = TimingIntent.FUTURE
+        raw_arguments = tool_input.tool_args
+        if opted_in:
+            intent = timing_intent(raw_arguments, spec)
+            if future_only and intent in (TimingIntent.IMMEDIATE, TimingIntent.UNCLEAR):
+                intent = TimingIntent.FUTURE
+            action_arguments = (
+                without_timing_arguments(raw_arguments, spec)
+                if isinstance(raw_arguments, Mapping)
+                else None
+            )
+        elif (
+            legacy_service
+            and isinstance(raw_arguments, Mapping)
+            and raw_arguments.get("delay") is not None
+        ):
+            # Validation may reject the delay itself. Its presence still tells
+            # us to preserve delayed intent unless it is an explicit zero.
+            try:
+                _, legacy_delay = split_legacy_execution_delay(spec, raw_arguments)
+            except HomeAssistantError:
+                pass
+            else:
+                if legacy_delay is None and isinstance(raw_arguments["delay"], Mapping):
+                    return failure
+            intent = TimingIntent.DELAY
+            action_arguments = {
+                key: value for key, value in raw_arguments.items() if key != "delay"
+            }
+        else:
+            return failure
         keys = (
             _timing_action_keys(
+                entity.hass,
                 function_tool,
-                without_timing_arguments(tool_input.tool_args, spec),
+                action_arguments,
                 require_complete=True,
             )
-            if isinstance(tool_input.tool_args, Mapping)
+            if action_arguments is not None
             else ()
         )
         if not keys:
@@ -611,7 +667,7 @@ async def _async_validate_recoverable_call(
         del arguments["timing"]
     if timing_corrections and (
         timing_failure := _timing_correction_failure(
-            function_tool, arguments, timing, timing_corrections
+            entity.hass, function_tool, arguments, timing, timing_corrections
         )
     ):
         return timing_failure

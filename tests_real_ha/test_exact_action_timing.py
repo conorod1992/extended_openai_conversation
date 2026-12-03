@@ -44,9 +44,12 @@ from custom_components.extended_openai_conversation_responses.management_request
 )
 from homeassistant.components import conversation
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
+from homeassistant.components.light import ColorMode, LightEntity
+from homeassistant.components.light.const import DATA_COMPONENT as LIGHT_COMPONENT
 from homeassistant.const import EVENT_CALL_SERVICE
 from homeassistant.core import Context
 from homeassistant.helpers import llm
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from tests_real_ha.entity_service_probe import register_entity_service_probe
 from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
@@ -582,6 +585,93 @@ async def test_failed_future_cannot_be_substituted_through_service_alias(
     )
     assert not calls
     assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("retry", ["reordered", "generic", "legacy"])
+async def test_native_timing_recovery_preserves_effective_future_action(
+    hass, freezer, monkeypatch, api_mode, retry
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    legacy = retry == "legacy"
+    agent = await _timed_agent(hass, api_mode, recovery=True, opt_in=not legacy)
+    first, second, other = (f"light.timing_{name}" for name in ("a", "b", "other"))
+    calls = []
+
+    class Light(LightEntity):
+        _attr_should_poll = False
+        _attr_is_on = True
+        _attr_color_mode = ColorMode.ONOFF
+        _attr_supported_color_modes = frozenset({ColorMode.ONOFF})
+
+        def __init__(self, entity_id):
+            self.entity_id = entity_id
+            self._attr_name = entity_id
+
+        async def async_turn_off(self, **kwargs):
+            calls.append(self.entity_id)
+            self._attr_is_on = False
+            self.async_write_ha_state()
+
+    assert await async_setup_component(hass, "light", {})
+    await hass.data[LIGHT_COMPONENT].async_add_entities([Light(entity_id) for entity_id in (first, second, other)])
+    for entity_id in (first, second, other):
+        async_expose_entity(hass, conversation.DOMAIN, entity_id, True)
+
+    def call(entity_ids, *, domain="light", **timing):
+        return {
+            "list": [
+                {
+                    "domain": domain,
+                    "service": "turn_off",
+                    "service_data": {"entity_id": entity_ids},
+                }
+            ],
+            **timing,
+        }
+
+    failed = {"delay": {"seconds": -1}} if legacy else {"timing": {"mode": "at"}}
+    now = {"delay": {"seconds": 0}} if legacy else {"timing": {"mode": "now"}}
+    future = (
+        {"delay": {"seconds": 3600}}
+        if legacy
+        else {"timing": {"mode": "at", "local_time": "2026-12-02T23:00:00"}}
+    )
+    retried = call(
+        [second, first] if retry == "reordered" else [first, second],
+        domain="homeassistant" if retry == "generic" else "light",
+        **({} if legacy else now),
+    )
+    corrected = {**retried, **future}
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    _install_wire(
+        monkeypatch,
+        agent,
+        [
+            emit_call(_TOOL_CALL_ID, _NAME, call([first, second], **failed)),
+            _wire_batch(
+                api_mode,
+                ("retry-now", _NAME, retried),
+                ("independent-now", _NAME, call([other], **now)),
+            ),
+            emit_call("correct-future", _NAME, corrected),
+            emit_text("Scheduled."),
+        ],
+    )
+
+    result = await _converse(hass, agent, "Turn off two lights later and the other now")
+    assert _speech(result) == "Scheduled."
+    assert calls == [other]
+    assert [hass.states.get(entity_id).state for entity_id in (first, second, other)] == ["on", "on", "off"]
+    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    (record,) = manager._records.values()
+    assert record.due_at == "2026-12-02T23:00:00+00:00"
+    assert record.arguments == (corrected if legacy else {"list": corrected["list"]})
+    await _execute_now(hass, manager, record.call_id, freezer)
+    assert sorted(calls) == [first, second, other]
+    assert all(hass.states.get(entity_id).state == "off" for entity_id in (first, second, other))
+    assert not manager._records
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])

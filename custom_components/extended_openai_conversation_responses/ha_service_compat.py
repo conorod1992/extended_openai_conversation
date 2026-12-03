@@ -20,7 +20,7 @@ from homeassistant.const import (
     ATTR_LABEL_ID,
     CONF_EXCLUDE,
 )
-from homeassistant.core import HomeAssistant, Service, ServiceRegistry
+from homeassistant.core import HomeAssistant, Service, ServiceRegistry, valid_entity_id
 from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
 from homeassistant.helpers import service as service_helpers, target as target_helpers
 
@@ -80,6 +80,62 @@ def _generic_power(target: Any, domain: str, service: str) -> bool:
             ),
         }
     )
+
+
+def _consumes_entity_selection(handler: Any, domain: str, service: str) -> bool:
+    if _entity_dispatcher(handler) == "entity":
+        return True
+    # Core light handlers consume the prepared parameters, while arbitrary
+    # callable entity handlers may inspect the original selector order.
+    name = {
+        "turn_on": "async_handle_light_on_service",
+        "turn_off": "async_handle_light_off_service",
+        "toggle": "async_handle_toggle_service",
+    }.get(service)
+    if domain != "light" or name is None or not (
+        isinstance(handler, partial) and handler.func is service_helpers.entity_service_call
+    ):
+        return False
+    func = handler.args[2] if len(handler.args) > 2 else handler.keywords.get("func")
+    callback = getattr(func, "target", None)
+    return (getattr(callback, "__module__", None), getattr(callback, "__qualname__", None)) in {
+        ("homeassistant.components.light", f"async_setup.<locals>.{name}"),
+        ("homeassistant.components.light.services", f"_{name}"),
+    }
+
+
+def native_service_timing_identity(
+    hass: HomeAssistant, domain: str, service: str, data: dict[str, Any]
+) -> tuple[str, str, dict[str, Any]]:
+    """Identify equivalent explicit targets for a rejected native service call."""
+    ids = data.get(ATTR_ENTITY_ID)
+    if not isinstance(ids, list) or not ids or not all(
+        isinstance(item, str) and valid_entity_id(item) for item in ids
+    ):
+        return domain, service, data
+
+    from .ha_actions import _registered_service_target
+
+    handler = _registered_service_target(hass, domain, service)
+    generic = _generic_power(handler, domain, service)
+    if not generic and not _consumes_entity_selection(handler, domain, service):
+        return domain, service, data
+
+    # These dispatchers consume entity_id as a selection set. All other fields
+    # retain their original values, including the order of service data lists.
+    data = {**data, ATTR_ENTITY_ID: sorted(set(ids))}
+    domains = {item.split(".", 1)[0] for item in ids}
+    if (
+        generic
+        and len(domains) == 1
+        and not data.keys() & {ATTR_AREA_ID, ATTR_DEVICE_ID, ATTR_FLOOR_ID, ATTR_LABEL_ID, CONF_EXCLUDE}
+    ):
+        # Core delegates this explicit selection to the same domain service.
+        (entity_domain,) = domains
+        delegate = _registered_service_target(hass, entity_domain, service)
+        if _consumes_entity_selection(delegate, entity_domain, service):
+            domain = entity_domain
+    return domain, service, data
 
 
 async def _entity_target_identity(
