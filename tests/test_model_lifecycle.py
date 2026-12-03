@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -95,6 +95,60 @@ def test_structured_deprecation_dates_drive_shutdown_phase() -> None:
     assert before["shutdown_at"] == "2027-04-01"
     assert before["shutdown_reached"] is False
     assert after["shutdown_reached"] is True
+
+
+@pytest.mark.parametrize(
+    ("model", "deadline"),
+    [
+        ("gpt-5-2025-08-07", date(2026, 12, 11)),
+        ("gpt-5-mini-2025-08-07", date(2026, 12, 11)),
+        ("gpt-5-nano-2025-08-07", date(2026, 12, 11)),
+        ("gpt-5-pro-2025-10-06", date(2026, 12, 11)),
+        ("o3-2025-04-16", date(2026, 12, 11)),
+        ("o3-pro-2025-06-10", date(2026, 12, 11)),
+        ("gpt-5.4-nano-2026-03-17", date(2027, 4, 1)),
+        ("gpt-5.1-2025-11-13", date(2027, 4, 1)),
+    ],
+)
+def test_exact_snapshot_warns_for_assistant_and_rule(model, deadline, monkeypatch, caplog):
+    from custom_components.extended_openai_conversation_responses import request_rules
+    from custom_components.extended_openai_conversation_responses.request import (
+        build_provider_request_snapshot,
+    )
+
+    hass = _hass()
+    options = {"chat_model": model, "api_mode": "auto"}
+    assistant = SimpleNamespace(
+        subentry_id="agent", subentry_type="conversation", title="Kitchen", data=options.copy()
+    )
+    entry = SimpleNamespace(
+        entry_id="entry",
+        subentries={"agent": assistant},
+        data={"base_url": "https://api.openai.com/v1"},
+    )
+    monkeypatch.setattr(
+        model_lifecycle.ir, "async_get", lambda _: SimpleNamespace(async_get_issue=lambda *_: None)
+    )
+    rule = {"id": "pinned", "action_type": "model_routing", "action": {"model": model}}
+    hass.data[request_rules._MANAGERS] = {
+        ("entry", "agent"): SimpleNamespace(
+            routing_available=True, _committed_state={"rules": [rule]}
+        ),
+    }
+
+    model_lifecycle.sync_entry_model_lifecycle(hass, entry)
+
+    assert f"uses deprecated model {model}" in caplog.text
+    assert f'Request Rule pinned for assistant "Kitchen" routes to deprecated model {model}' in caplog.text
+    assert assistant.data == options
+    assert rule["action"]["model"] == model
+    assert not model_lifecycle.lifecycle_snapshot(model, today=deadline - timedelta(days=1))[
+        "shutdown_reached"
+    ]
+    assert model_lifecycle.lifecycle_snapshot(model, today=deadline)["shutdown_reached"]
+    snapshot = build_provider_request_snapshot(options, entry.data, tools_required=False)
+    assert snapshot.api_mode == "responses"
+    assert snapshot.api_kwargs["model"] == model
 
 
 @pytest.mark.parametrize(

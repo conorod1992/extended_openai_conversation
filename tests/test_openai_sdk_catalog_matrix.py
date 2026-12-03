@@ -252,6 +252,71 @@ async def test_every_configured_model_emits_only_catalogue_allowed_sdk_fields(
         assert chat_log.content[-1].content == "Conformant", label
 
 
+@pytest.mark.parametrize("model", ["gpt-6.2-sol", "gpt-6.2-astra"])
+async def test_gpt_62_web_search_uses_responses_wire(hass, model):
+    wire = _Wire([_reply(streaming=True)])
+    client = _client(wire)
+    entity = _entity(hass, client, "auto")
+    entity.entry.data = {"api_provider": "openai"}
+    options = {
+        "chat_model": model,
+        "api_mode": "auto",
+        "reasoning_effort": "low",
+        "temperature": 0.4,
+        "top_p": 0.7,
+        "web_search": True,
+    }
+    entity.subentry.data = options
+    chat_log = _chat_log(hass)
+    try:
+        await entity._async_handle_chat_log(chat_log, [], [])
+        assert chat_log.content[-1].content == "Conformant"
+        [request] = wire.requests
+        assert request.url.path == "/v1/responses"
+        body = _json_body(request)
+        assert body["model"] == model
+        assert body["reasoning"] == {"effort": "low"}
+        assert any(tool["type"] == "web_search" for tool in body["tools"])
+        assert {"temperature", "top_p", "logprobs", "top_logprobs", "max_tokens"}.isdisjoint(body)
+        assert "message.output_text.logprobs" not in body.get("include", [])
+
+        for field, value, message in (
+            ("reasoning_effort", "none", "reasoning"),
+            ("service_tier", "flex", "processing tier"),
+        ):
+            entity.subentry.data = {**options, field: value}
+            with pytest.raises(HomeAssistantError, match=message):
+                await entity._async_handle_chat_log(_chat_log(hass), [], [])
+            assert len(wire.requests) == 1
+    finally:
+        await _close_client(client)
+
+
+@pytest.mark.parametrize("model", ["gpt-6.2-sol", "gpt-6.2-astra"])
+def test_gpt_62_reasoning_and_processing_tier_request_settings(model):
+    from custom_components.extended_openai_conversation_responses.request import (
+        build_provider_request_snapshot,
+    )
+
+    capabilities = frontend_capabilities(model)
+    assert capabilities["service_tier_options"] == ["auto", "default", "fast", "priority", "ultrafast"]
+    options = {"chat_model": model, "reasoning_effort": "max"}
+    chat = build_provider_request_snapshot(
+        {**options, "api_mode": "chat_completions", "service_tier": "fast"}, {}
+    )
+    assert chat.api_kwargs["reasoning_effort"] == "max"
+    assert chat.api_kwargs["service_tier"] == "fast"
+    responses = build_provider_request_snapshot(
+        {**options, "api_mode": "responses", "service_tier": "ultrafast"}, {}
+    )
+    assert responses.api_kwargs["reasoning"] == {"effort": "max"}
+    assert responses.api_kwargs["service_tier"] == "ultrafast"
+    with pytest.raises(HomeAssistantError, match="requires Responses for the Ultrafast"):
+        build_provider_request_snapshot(
+            {**options, "api_mode": "chat_completions", "service_tier": "ultrafast"}, {}
+        )
+
+
 def test_catalog_model_parameters_match_reviewed_execution_inventory():
     """New supported snapshots must not silently outrun nightly obligations."""
     import json

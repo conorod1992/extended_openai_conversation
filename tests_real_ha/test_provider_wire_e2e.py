@@ -15,6 +15,7 @@ import pytest
 
 from custom_components.extended_openai_conversation_responses import debug, ha_actions
 from custom_components.extended_openai_conversation_responses.const import (
+    API_MODE_AUTO,
     API_MODE_CHAT_COMPLETIONS,
     API_MODE_RESPONSES,
     CONF_API_MODE,
@@ -24,6 +25,9 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONF_GUEST_FUNCTION_POLICY,
     CONF_GUEST_MODE_ENABLED,
     CONF_GUEST_POLICY_VERSION,
+    CONF_REASONING_EFFORT,
+    CONF_TEMPERATURE,
+    CONF_TOP_P,
     DEFAULT_CONF_FUNCTION_TOOLS,
     GUEST_POLICY_VERSION,
 )
@@ -254,14 +258,17 @@ class _ScriptedWire:
         )
 
 
-async def _agent(hass: HomeAssistant, api_mode: str):
+async def _agent(
+    hass: HomeAssistant, api_mode: str, model: str = "gpt-5.6", **options: Any
+):
     tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
     entry = _make_entry(
         include_ai_task=False,
         conversation_options={
             CONF_API_MODE: api_mode,
-            CONF_CHAT_MODEL: "gpt-5.6",
+            CONF_CHAT_MODEL: model,
             CONF_FUNCTION_TOOLS: [tool],
+            **options,
         },
     )
     await _setup_entry(hass, entry)
@@ -562,6 +569,44 @@ async def test_responses_real_sdk_wire_executes_ha_service_once(
     )
     tool_result = _tool_result_from_responses_request(wire.requests[1]["body"])
     assert tool_result["result"][0]["success"] is True
+
+
+@pytest.mark.parametrize("model", ["gpt-6.2-sol", "gpt-6.2-astra"])
+@pytest.mark.parametrize("api_mode", [API_MODE_AUTO, API_MODE_CHAT_COMPLETIONS])
+async def test_gpt_62_assist_tools_use_responses(hass, monkeypatch, model, api_mode):
+    agent = await _agent(
+        hass,
+        api_mode,
+        model,
+        **{CONF_REASONING_EFFORT: "low", CONF_TEMPERATURE: 0.4, CONF_TOP_P: 0.7},
+    )
+    calls = await _prepare_service(hass)
+    wire = _install_wire(
+        monkeypatch, agent, [_responses_sse_tool_call(), _responses_sse_text("Done.")]
+    )
+
+    result = await _say(hass, agent)
+
+    if api_mode == API_MODE_CHAT_COMPLETIONS:
+        assert result.response.error_code is not None
+        assert "does not support function/tool calling" in (
+            result.response.as_dict()["speech"]["plain"]["speech"]
+        )
+        assert wire.requests == calls == []
+        return
+
+    assert _speech(result) == "Done."
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == [_ENTITY_ID]
+    assert [request["path"] for request in wire.requests] == ["/v1/responses"] * 2
+    for request in wire.requests:
+        body = request["body"]
+        assert body["model"] == model
+        assert body["stream"] is True
+        assert body["reasoning"] == {"effort": "low"}
+        assert {"temperature", "top_p", "logprobs", "top_logprobs", "max_tokens"}.isdisjoint(body)
+        assert "message.output_text.logprobs" not in body.get("include", [])
+    assert _tool_result_from_responses_request(wire.requests[1]["body"])["result"][0]["success"]
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])

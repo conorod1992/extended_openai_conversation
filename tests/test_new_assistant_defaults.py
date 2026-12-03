@@ -1,9 +1,13 @@
 """Creation defaults cannot migrate legacy or explicit model selections."""
 
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
+from custom_components.extended_openai_conversation_responses import (
+    _async_migrate_saved_assistant,
+)
 from custom_components.extended_openai_conversation_responses.agent_config import (
     agent_config_defaults,
     normalize_agent_config,
@@ -104,6 +108,33 @@ def test_missing_model_preserves_legacy_interpretation_and_explicit_values(hass)
         )
         == 700
     )
+
+
+@pytest.mark.parametrize("kind", ["conversation", "ai_task_data"])
+@pytest.mark.parametrize(
+    ("provider_data", "options", "expected"),
+    [
+        ({}, {}, {"chat_model": "gpt-6.1-terra"}),
+        ({}, {"chat_model": "gpt-5-mini"}, {"chat_model": "gpt-5-mini"}),
+        ({"api_provider": "azure"}, {"chat_model": "my-deployment"}, {"chat_model": "my-deployment"}),
+        ({"base_url": "https://compatible.test/v1"}, {}, {}),
+    ],
+)
+async def test_migration_only_replaces_an_omitted_direct_model(
+    hass, monkeypatch, kind, provider_data, options, expected
+):
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    subentry = SimpleNamespace(data=options.copy(), subentry_type=kind)
+    entry = SimpleNamespace(data=provider_data, subentries={"agent": subentry})
+    hass.config_entries.async_entries.return_value = [entry]
+
+    assert await _async_migrate_saved_assistant(hass, entry, subentry, legacy=False)
+
+    if expected == options:
+        hass.config_entries.async_update_subentry.assert_not_called()
+    else:
+        hass.config_entries.async_update_subentry.assert_called_once_with(entry, subentry, data=expected)
+    assert subentry.data == options
 
 
 @pytest.mark.parametrize(

@@ -19,15 +19,18 @@ from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_AUTO,
     API_MODE_CHAT_COMPLETIONS,
     API_MODE_RESPONSES,
+    CONF_CHAT_MODEL,
+    DEFAULT_AI_TASK_OPTIONS,
     DOMAIN,
 )
-from homeassistant.components import ai_task
+from homeassistant.components import ai_task, conversation
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.script import Script
 from tests.strict_provider_contract import validate_request
+from tests_real_ha.test_acceptance_lifecycle import _make_entry
 from tests_real_ha.test_ai_task_runtime import CallerAPI, ContextProbeTool, _entry
 from tests_real_ha.test_provider_wire_e2e import (
     _chat_sse_text,
@@ -36,6 +39,8 @@ from tests_real_ha.test_provider_wire_e2e import (
     _raw_client,
     _responses_sse_text,
     _responses_sse_tool_call,
+    _say,
+    _speech,
 )
 
 MODES = (API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES)
@@ -277,6 +282,61 @@ async def test_plain_and_structured_ai_tasks_cross_sdk_wire(
     assert output_format["strict"] is True
     assert set(output_format["schema"]["properties"]) == {"answer", "count"}
     assert output_format["schema"]["required"] == ["answer", "count"]
+
+
+@pytest.mark.parametrize("model", ["gpt-6.2-sol", "gpt-6.2-astra"])
+@pytest.mark.parametrize("mode", MODES)
+async def test_gpt_62_ai_task_structured_output(hass, monkeypatch, model, mode):
+    entry, entity_id = await _task_entity(hass, mode, chat_model=model)
+    wire = _wire(monkeypatch, entry, [_text_reply(mode, '{"ready":true}')])
+
+    result = await ai_task.async_generate_data(
+        hass,
+        task_name="Readiness",
+        entity_id=entity_id,
+        instructions="Return readiness.",
+        structure=vol.Schema({vol.Required("ready"): bool}),
+    )
+
+    assert result.data == {"ready": True}
+    _assert_paths(wire, mode, 1)
+    body = wire.requests[0]["body"]
+    assert body["model"] == model
+    if mode == API_MODE_RESPONSES:
+        output_format = body["text"]["format"]
+        assert body["reasoning"] == {"effort": "low"}
+    else:
+        output_format = body["response_format"]["json_schema"]
+        assert body["reasoning_effort"] == "low"
+    assert output_format["strict"] is True
+    assert output_format["schema"]["required"] == ["ready"]
+    assert {"temperature", "top_p", "logprobs", "top_logprobs", "max_tokens"}.isdisjoint(body)
+    assert "message.output_text.logprobs" not in body.get("include", [])
+
+
+async def test_omitted_direct_model_upgrades_for_conversation_and_ai_task(hass, monkeypatch):
+    entry = _make_entry()
+    entry.add_to_hass(hass)
+    task = next(s for s in entry.subentries.values() if s.subentry_type == "ai_task_data")
+    task_options = dict(DEFAULT_AI_TASK_OPTIONS)
+    task_options.pop(CONF_CHAT_MODEL)
+    hass.config_entries.async_update_subentry(entry, task, data=task_options)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    agent = conversation.async_get_agent(hass, entry.entry_id)
+    entity_id = er.async_get(hass).async_get_entity_id(ai_task.DOMAIN, DOMAIN, task.subentry_id)
+    wire = _wire(
+        monkeypatch, entry, [_responses_sse_text("Assist ready."), _responses_sse_text("Task ready.")]
+    )
+
+    assert _speech(await _say(hass, agent)) == "Assist ready."
+    result = await ai_task.async_generate_data(
+        hass, task_name="Readiness", entity_id=entity_id, instructions="Report readiness."
+    )
+    assert result.data == "Task ready."
+    _assert_paths(wire, API_MODE_RESPONSES, 2)
+    assert {request["body"]["model"] for request in wire.requests} == {"gpt-6.1-terra"}
+    assert {s.data[CONF_CHAT_MODEL] for s in entry.subentries.values()} == {"gpt-6.1-terra"}
 
 
 @pytest.mark.parametrize("mode", MODES)

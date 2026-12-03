@@ -770,6 +770,14 @@ def build_provider_request_snapshot(
 
             service_tier = options.get(CONF_SERVICE_TIER, DEFAULT_SERVICE_TIER)
             if (
+                service_tier == "ultrafast"
+                and api_mode == API_MODE_CHAT_COMPLETIONS
+                and model in {"gpt-6.2-astra", "gpt-6.2-sol"}
+            ):
+                raise ModelCapabilityError(
+                    f"{model} requires Responses for the Ultrafast processing tier."
+                )
+            if (
                 service_tier != DEFAULT_SERVICE_TIER
                 and service_tier not in capabilities.get("service_tiers", [])
             ):

@@ -225,7 +225,7 @@ def test_required_current_models_and_invalid_aliases():
 
 @pytest.mark.parametrize(
     ("model", "replacement"),
-    [("gpt-5.4-nano", "gpt-6-luna"), ("gpt-5.1", "gpt-6-sol")],
+    [("gpt-5.4-nano", "gpt-6-luna"), ("gpt-5.1", "gpt-6.2-sol")],
 )
 def test_october_deprecations_preserve_existing_model_choices(model, replacement):
     assert data.BUNDLED_CATALOG["catalog_version"] >= 11
