@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from datetime import UTC, date, datetime
 import json
@@ -84,52 +85,47 @@ async def async_inherited_openai_model_notice(
     client: Any = None,
 ) -> str | None:
     """Explain a blocked default-model upgrade in assistant diagnostics."""
-    from .request import select_inherited_openai_replacement
+    from .request import (
+        _inherited_model_settings_notice,
+        select_inherited_openai_replacement,
+    )
 
     options = subentry.data
-    entry_data = entry.data
+    entry_data = getattr(entry, "data", {})
     subentry_type = getattr(subentry, "subentry_type", "conversation")
     if not inherits_direct_openai_model(options, entry_data, client=client):
         return None
-    if model := await hass.async_add_executor_job(
+    model = await asyncio.to_thread(
         select_inherited_openai_replacement, options, entry_data, subentry_type
-    ):
-        if subentry_type != "conversation":
-            return None
-        from .request_rules import (
-            async_read_committed_request_rules,
-            incompatible_inherited_model_rule,
-        )
-
-        try:
-            rules = await async_read_committed_request_rules(
-                hass, entry.entry_id, subentry.subentry_id
-            )
-        except HomeAssistantError:
-            return None
-        if await hass.async_add_executor_job(
-            incompatible_inherited_model_rule,
-            rules,
-            options,
-            {**options, CONF_CHAT_MODEL: model},
-            entry_data,
-        ):
-            return (
-                f"This assistant still inherits {DEFAULT_CHAT_MODEL}. An enabled "
-                "Request Rule is incompatible with the automatic model upgrade. "
-                "Review Request Rules and select a compatible current model in Assistant → Basics."
-            )
+    )
+    if model is None:
+        return _inherited_model_settings_notice(subentry_type)
+    if subentry_type != "conversation" or not isinstance(entry, ConfigEntry):
         return None
-    destination = (
-        "Assistant → Basics"
-        if subentry_type == "conversation"
-        else "the AI Task's Reconfigure flow in Settings → Devices & services"
+    from .request_rules import (
+        async_read_committed_request_rules,
+        incompatible_inherited_model_rule,
     )
-    return (
-        f"This assistant still inherits {DEFAULT_CHAT_MODEL}. The supported upgrade "
-        "models could not preserve its saved request settings. "
-        f"Select a current model that supports those settings in {destination}."
-    )
+
+    try:
+        rules = await async_read_committed_request_rules(
+            hass, entry.entry_id, subentry.subentry_id
+        )
+    except HomeAssistantError:
+        return None
+    if await asyncio.to_thread(
+        incompatible_inherited_model_rule,
+        rules,
+        options,
+        {**options, CONF_CHAT_MODEL: model},
+        entry_data,
+    ):
+        return (
+            f"This assistant still inherits {DEFAULT_CHAT_MODEL}. An enabled "
+            "Request Rule is incompatible with the automatic model upgrade. "
+            "Review Request Rules and select a compatible current model in Assistant → Basics."
+        )
+    return None
 
 
 def _failure_key(entry_id: str, subentry_id: str) -> tuple[str, str]:
