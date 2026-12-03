@@ -71,6 +71,12 @@ from tests.test_function_tool_error_recovery import (
     _results,
 )
 
+_TARGETED_ACTION = {
+    "list": [
+        {"domain": "light", "service": "turn_off", "service_data": {"entity_id": ["light.timing_test"]}}
+    ]
+}
+
 
 def _preset():
     return deepcopy(
@@ -224,7 +230,7 @@ async def test_bad_timing_cannot_dispatch_or_enqueue(hass, freezer, extra):
         "invalid",
         name,
         {
-            "list": [{"domain": "light", "service": "turn_off", "service_data": {}}],
+            **_TARGETED_ACTION,
             **extra,
         },
     )
@@ -263,9 +269,7 @@ async def test_bad_timing_cannot_be_corrected_to_now(hass, freezer):
     name = tool["spec"]["name"]
     entity = _entity(hass)
     log = _chat_log(hass)
-    arguments = {
-        "list": [{"domain": "light", "service": "turn_off", "service_data": {}}]
-    }
+    arguments = _TARGETED_ACTION
     state = ToolRecoveryState(enabled=True)
     budget = FunctionCallBudget(1)
     for mode in ("at", "now"):
@@ -295,9 +299,7 @@ async def test_mixed_batch_does_not_inherit_its_own_timing_correction(hass):
         entity, call
     )
     log = _chat_log(hass)
-    arguments = {
-        "list": [{"domain": "light", "service": "turn_off", "service_data": {}}]
-    }
+    arguments = _TARGETED_ACTION
     state = ToolRecoveryState(enabled=True)
     await async_execute_tool_exchange(
         entity,

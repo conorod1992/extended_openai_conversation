@@ -1222,14 +1222,23 @@ for (const failedKind of ["usage", "memory", "knowledge", "guest_mode", "setup_h
 
 // Audit: deleting from a full first page must not skip the final survivor.
 {
+  await routeAssetPromise("data-memory/conversations");
   const panel = panelFor("data-memory", "conversations");
+  panel._eocHistoryMode = "list";
   panel._contentData = {sessions:{sessions:Array.from({length:50}, (_, id) => ({session_id:String(id)})),
     offset:0, returned:50, total:51, has_more:true, next_offset:50}};
   panel._confirm = async () => true;
   panel._toast = () => {};
-  panel._call = async () => ({deleted_sessions:1});
+  const survivors = Array.from({length:50}, (_, id) => ({session_id:String(id + 1)}));
+  panel._call = async (_section, action, extra) => {
+    if (action === "delete") return {deleted_sessions:1};
+    assert.equal(action, "list");
+    assert.equal(extra.offset, 0);
+    return {sessions:survivors, offset:0, returned:50, total:50, has_more:false, next_offset:null};
+  };
   await panel._deleteSession("0");
-  assert.equal(panel._contentData.sessions.next_offset, 49);
+  assert.deepEqual(panel._contentData.sessions.sessions, survivors);
+  assert.equal(panel._contentData.sessions.next_offset, null);
   assert.equal(panel._contentData.sessions.total, 50);
 }
 

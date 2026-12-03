@@ -60,6 +60,7 @@
       "tests_browser/conversation-actions.spec.mjs::chromium::conversation-actions.spec.mjs::Archive browse limit keeps backward navigation available (true)",
       "tests_browser/conversation-actions.spec.mjs::chromium::conversation-actions.spec.mjs::Archive search and repeated page navigation settle their controls",
       "tests_browser/conversation-actions.spec.mjs::chromium::conversation-actions.spec.mjs::Conversation history reads turns and persists end-active and delete mutations",
+      "tests_browser/conversation-actions.spec.mjs::chromium::conversation-actions.spec.mjs::Deleting from a middle Archive page keeps Next and Previous on page boundaries",
       "tests_browser/conversation-actions.spec.mjs::chromium::conversation-actions.spec.mjs::Shipped Archive deletion shows the remaining browse page (1 records)",
       "tests_browser/conversation-actions.spec.mjs::chromium::conversation-actions.spec.mjs::Shipped Archive deletion shows the remaining browse page (51 records)",
       "tests_browser/cross-browser-keyboard.stress.mjs::chromium::cross-browser-keyboard.stress.mjs::keyboard-only Assistant configuration edit saves and survives reload",
