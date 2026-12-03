@@ -52,13 +52,10 @@ from .knowledge import async_get_knowledge
 from .memory import async_get_memory, get_memory_mode
 from .model_catalog import BUNDLED_CATALOG
 from .model_catalog_manager import DATA_MANAGER
+from .model_lifecycle import async_inherited_openai_model_notice
 from .operational_errors import failure_diagnostic
 from .persistence_hardening import StorageRepairRequired
-from .request import (
-    build_provider_request_snapshot,
-    conversation_tools_required,
-    inherited_openai_model_notice,
-)
+from .request import build_provider_request_snapshot, conversation_tools_required
 from .storage_recovery_diagnostics import storage_recovery_snapshot
 from .temporary_memory import async_get_temporary_memory
 from .usage import async_get_usage
@@ -91,12 +88,7 @@ async def async_get_config_entry_diagnostics(
             subentry.subentry_type in {"conversation", "ai_task_data"}
             and CONF_CHAT_MODEL not in subentry.data
         ):
-            notice = await hass.async_add_executor_job(
-                inherited_openai_model_notice,
-                subentry.data,
-                parent_data,
-                subentry.subentry_type,
-            )
+            notice = await async_inherited_openai_model_notice(hass, entry, subentry)
             if notice is not None:
                 model_selection_notices.append(
                     {

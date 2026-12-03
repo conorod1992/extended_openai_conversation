@@ -61,6 +61,7 @@ from .model_capabilities import (
     recommended_reasoning_effort,
     validate_reasoning_effort,
 )
+from .model_lifecycle import async_inherited_openai_model_notice
 from .provider_content import answer_text
 from .provider_credentials import require_provider_restore_complete
 from .provider_errors import (
@@ -81,7 +82,6 @@ from .request import (
     auxiliary_output_token_limit,
     build_provider_request_snapshot,
     conversation_tools_required,
-    inherited_openai_model_notice,
     request_model_capabilities,
     validate_runtime_readiness,
 )
@@ -185,12 +185,8 @@ async def async_test_agent(
     checks.append(_check("Authentication", "Passed", "API client is available"))
 
     if CONF_CHAT_MODEL not in subentry.data:
-        notice = await asyncio.to_thread(
-            inherited_openai_model_notice,
-            subentry.data,
-            entry.data,
-            getattr(subentry, "subentry_type", "conversation"),
-            client=client,
+        notice = await async_inherited_openai_model_notice(
+            hass, entry, subentry, client=client
         )
         if notice is not None:
             checks.append(_check("Inherited model", "Warning", notice))

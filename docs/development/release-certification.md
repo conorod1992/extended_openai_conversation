@@ -1,8 +1,9 @@
 # Release certification
 
 Release a commit that already contains its final `X.Y.Z` version in the manifest
-and generated frontend version metadata. Merge that version change to `develop`,
-run **Full validation** on that exact `develop` SHA. After it succeeds,
+and generated frontend version metadata. Merge that version change to `develop`.
+Run **Full Validation** in **full** mode on the exact version-bumped `develop`
+SHA. After it succeeds,
 dispatch **Release** from `develop` with the same version. Full Validation runs
 all non-live acceptance workflows, complete historical upgrades, supported SDKs,
 heavy Enhanced campaigns, native mobile journeys, and both architectures, then
@@ -11,14 +12,13 @@ upgrade, and Firefox/WebKit checks before tagging the same source SHA. It does
 not create a version commit, and there is no certification override.
 
 `ci/release_certification.py` requires a successful exact-source Full Validation
-parent on `develop` and rechecks its recorded child run IDs and attempts. Children
+parent in full mode on `develop` and rechecks its recorded child run IDs and attempts. Children
 must have succeeded on that parent's temporary candidate ref. The programme
 certificate must refer to those same runs and pass environment and execution
 checks. Cleanup of the temporary ref does not invalidate the recorded evidence.
 A different candidate, missing workflow, expired artifact, or stale child attempt
-fails closed. The previous exact-source individual `develop` dispatch route
-remains supported when no successful Full Validation parent exists; routine
-post-merge workflows no longer provide comprehensive release evidence.
+fails closed. Certification uses the full-mode programme certificate and its
+recorded child runs.
 
 The gate also downloads and rechecks the enhanced final certificate, including
 source-bound case ledgers, reviewed mandatory cases and semantic minimums. Green

@@ -63,7 +63,6 @@ from .ha_llm_tools import ToolSnapshot, is_ha_tool
 from .helpers import (
     DEFAULT_OPENAI_SETUP_MODEL,
     api_provider_from_data,
-    inherits_direct_openai_model,
     is_native_openai_connection,
 )
 from .knowledge import KNOWLEDGE_TOOL_NAMES, knowledge_tools
@@ -1168,27 +1167,3 @@ def select_inherited_openai_replacement(
         ):
             return model
     return None
-
-
-def inherited_openai_model_notice(
-    options: Mapping[str, Any],
-    entry_data: Mapping[str, Any],
-    subentry_type: str,
-    *,
-    client: Any = None,
-) -> str | None:
-    """Explain a blocked default-model upgrade in assistant diagnostics."""
-    if not inherits_direct_openai_model(options, entry_data, client=client):
-        return None
-    if select_inherited_openai_replacement(options, entry_data, subentry_type):
-        return None
-    destination = (
-        "Assistant → Basics"
-        if subentry_type == "conversation"
-        else "the AI Task's Reconfigure flow in Settings → Devices & services"
-    )
-    return (
-        f"This assistant still inherits {DEFAULT_CHAT_MODEL}. The supported upgrade "
-        "models could not preserve its saved request settings. "
-        f"Select a current model that supports those settings in {destination}."
-    )

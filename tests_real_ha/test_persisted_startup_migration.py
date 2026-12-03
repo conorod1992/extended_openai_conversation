@@ -183,20 +183,36 @@ async def test_persisted_v1_entry_migrates_before_agent_start_and_survives_reloa
 async def test_inherited_model_startup_migration_preserves_saved_rule(
     hass, monkeypatch, caplog, effort
 ):
+    from custom_components.extended_openai_conversation_responses.agent_test import (
+        async_test_agent,
+    )
+    from custom_components.extended_openai_conversation_responses.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
     entry = _make_entry(
         include_ai_task=False,
-        conversation_options={CONF_API_MODE: API_MODE_RESPONSES, CONF_FUNCTION_TOOLS: []},
+        conversation_options={
+            CONF_API_MODE: API_MODE_RESPONSES,
+            CONF_FUNCTION_TOOLS: [],
+        },
     )
     subentry = _conversation_subentry(entry)
-    rules = RequestRules(_request_rule_store(hass, entry.entry_id, subentry.subentry_id))
+    rules = RequestRules(
+        _request_rule_store(hass, entry.entry_id, subentry.subentry_id)
+    )
     await rules.async_initialize()
-    await rules.async_create(
+    created = await rules.async_create(
         {
             "name": "Careful answer",
             "phrases": ["Use my saved reasoning setting"],
             "match_type": "equals",
             "action_type": "model_routing",
-            "action": {"reasoning_effort": effort, "scope": "request", "continue_to_ai": True},
+            "action": {
+                "reasoning_effort": effort,
+                "scope": "request",
+                "continue_to_ai": True,
+            },
         }
     )
     saved = rules.snapshot()["rules"]
@@ -209,8 +225,36 @@ async def test_inherited_model_startup_migration_preserves_saved_rule(
     else:
         assert _conversation_subentry(entry).data[CONF_CHAT_MODEL] == model
     assert agent._request_rules.snapshot()["rules"] == saved
-    wire = _install_wire(monkeypatch, agent, [_responses_sse_text("Matched saved rule.")])
-    assert _speech(await _say(hass, agent, "Use my saved reasoning setting")) == "Matched saved rule."
+    wire = _install_wire(
+        monkeypatch, agent, [_responses_sse_text("Matched saved rule.")]
+    )
+    assert (
+        _speech(await _say(hass, agent, "Use my saved reasoning setting"))
+        == "Matched saved rule."
+    )
     (request,) = wire.requests
     assert request["body"]["model"] == model
     assert request["body"]["reasoning"]["effort"] == effort
+
+    _install_wire(monkeypatch, agent, [_responses_sse_text("Diagnostic reply.")])
+    subentry = _conversation_subentry(entry)
+    test = await async_test_agent(hass, entry, subentry)
+    checks = [check for check in test.checks if check.name == "Inherited model"]
+    exported = await async_get_config_entry_diagnostics(hass, entry)
+    notices = exported.get("model_selection_notices", [])
+    if effort == "minimal":
+        (check,) = checks
+        assert check.status == "Warning"
+        assert "Request Rule" in check.message
+        assert notices == [
+            {
+                "subentry_id": subentry.subentry_id,
+                "subentry_type": subentry.subentry_type,
+                "message": check.message,
+            }
+        ]
+        assert created["id"] not in str(exported)
+        assert "Careful answer" not in str(exported)
+        assert "Use my saved reasoning setting" not in str(exported)
+    else:
+        assert checks == notices == []
