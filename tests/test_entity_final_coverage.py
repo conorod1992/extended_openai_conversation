@@ -21,6 +21,13 @@ from custom_components.extended_openai_conversation_responses.ha_tool_result_com
     ExecutionFailure,
     tool_result_data,
 )
+from custom_components.extended_openai_conversation_responses.provider_chat_filter import (
+    chat_choice_metadata,
+    validate_azure_chat_filter_results,
+)
+from custom_components.extended_openai_conversation_responses.provider_output_budget import (
+    ProviderOutputBudget,
+)
 from homeassistant.components import conversation
 from homeassistant.exceptions import HomeAssistantError
 
@@ -112,12 +119,14 @@ def test_invalid_earlier_attachment_cannot_obscure_a_usable_pdf(
 
 
 def test_azure_unknown_annotation_shapes_do_not_certify_filtering():
-    assert entity_module._azure_filter_signal([{"metadata": "unknown"}, {}]) is None
-    assert entity_module._azure_filter_signal("unrecognized annotations") == "error"
+    budget = ProviderOutputBudget()
+    validate_azure_chat_filter_results([{"metadata": "unknown"}, {}], budget)
+    with pytest.raises(HomeAssistantError, match="Provider content filtering failed"):
+        validate_azure_chat_filter_results("unrecognized annotations", budget)
     with pytest.raises(
         entity_module.ProviderStreamError, match="invalid Chat choice metadata"
     ):
-        entity_module._chat_choice_metadata(SimpleNamespace(model_extra=["metadata"]))
+        chat_choice_metadata(SimpleNamespace(model_extra=["metadata"]))
 
 
 class _AssistantContent:

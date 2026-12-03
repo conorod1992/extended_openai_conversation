@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from custom_components import extended_openai_conversation_responses as integration
+from custom_components.extended_openai_conversation_responses import request_rules
 
 
 @pytest.mark.asyncio
@@ -83,6 +84,11 @@ async def test_current_entry_persists_stock_native_schema_migration(
         "migrate_legacy_stock_native_function_tools_yaml",
         lambda configured: ("current", True),
     )
+
+    async def read_rules(_hass, _entry_id, _subentry_id):
+        return []
+
+    monkeypatch.setattr(request_rules, "async_read_committed_request_rules", read_rules)
     hass = SimpleNamespace(config_entries=ConfigEntries())
 
     await integration.async_migrate_integration(hass)
