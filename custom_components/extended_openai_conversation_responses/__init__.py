@@ -355,6 +355,7 @@ async def async_setup_entry(
                 CONF_SKIP_AUTHENTICATION, DEFAULT_SKIP_AUTHENTICATION
             ),
             api_provider=entry.data.get(CONF_API_PROVIDER),
+            allow_transient_probe_failure=True,
         )
     except AuthenticationError:
         setup_error = ConfigEntryAuthFailed("API credentials are invalid or expired")

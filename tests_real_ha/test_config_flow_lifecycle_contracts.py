@@ -267,6 +267,7 @@ async def test_user_flow_output_is_consumed_by_runtime_setup(
             organization=submitted[CONF_ORGANIZATION],
             skip_authentication=submitted[CONF_SKIP_AUTHENTICATION],
             api_provider=submitted[CONF_API_PROVIDER],
+            allow_transient_probe_failure=True,
         )
         assert entry.runtime_data is runtime_client
 

@@ -10,7 +10,7 @@ import os
 from typing import Annotated, Any, cast, get_args, get_origin
 from urllib.parse import SplitResult, parse_qsl, urlsplit
 
-from openai import AsyncAzureOpenAI, AsyncClient, AsyncOpenAI
+from openai import APIConnectionError, AsyncAzureOpenAI, AsyncClient, AsyncOpenAI
 
 from homeassistant.components import conversation
 from homeassistant.components.homeassistant.exposed_entities import async_should_expose
@@ -376,8 +376,10 @@ async def get_authenticated_client(
     organization: str | None,
     api_provider: str | None,
     skip_authentication: bool = False,
+    *,
+    allow_transient_probe_failure: bool = False,
 ) -> AsyncClient:
-    """Validate OpenAI authentication."""
+    """Build the provider client and validate credentials with a model probe."""
 
     provider, base_url = resolve_provider_endpoint(api_provider, base_url, api_version)
     if base_url is None:
@@ -438,5 +440,9 @@ async def get_authenticated_client(
         async for _ in page:
             break
     except (TimeoutError, ConnectionError) as err:
-        raise provider_transport_error(err) from err
+        if not allow_transient_probe_failure:
+            raise provider_transport_error(err) from err
+    except APIConnectionError:
+        if not allow_transient_probe_failure:
+            raise
     return client
