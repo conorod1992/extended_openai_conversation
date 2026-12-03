@@ -553,8 +553,6 @@ async def test_real_sdk_authentication_uses_ha_transport_once(
 def test_ci_dependency_install_respects_selected_ha_constraints(
     tmp_path, monkeypatch, sdk, gazetteer
 ):
-    from types import SimpleNamespace
-
     from ci import install_ha_dependencies
 
     ha_package = tmp_path / "homeassistant"
@@ -576,13 +574,19 @@ def test_ci_dependency_install_respects_selected_ha_constraints(
             }
         )
     )
+    previous_manifest = tmp_path / "previous.json"
+    previous_manifest.write_text(json.dumps({"requirements": ["legacy-dependency==1"]}))
+    infrared = ha_package / "components" / "infrared"
+    infrared.mkdir()
+    (infrared / "manifest.json").write_text(json.dumps({"requirements": ["ir-dependency==1"]}))
     monkeypatch.setattr(
         install_ha_dependencies.homeassistant, "__path__", [str(ha_package)]
     )
     monkeypatch.setattr(
-        install_ha_dependencies,
-        "_parse_args",
-        lambda: SimpleNamespace(manifest=manifest),
+        install_ha_dependencies.sys,
+        "argv",
+        ["install_ha_dependencies.py", "--manifest", str(manifest),
+         "--manifest", str(previous_manifest), "--integration", "infrared"],
     )
     commands = []
     captured_constraints = []
@@ -613,3 +617,5 @@ def test_ci_dependency_install_respects_selected_ha_constraints(
     assert ("gazetteer-matcher==1.1.0" in command) == gazetteer
     assert "voluptuous-openapi==0.4.1" in command
     assert "openai>=2.21.0,<=3.26.0" in command
+    assert "legacy-dependency==1" in command
+    assert "ir-dependency==1" in command
