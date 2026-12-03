@@ -64,11 +64,11 @@ from .safety_hardening import _validate_execute_service_request
 from .timing_dispatch import (
     FUTURE_TIMING,
     NATIVE_SERVICE_TOOLS,
+    TimingAccess,
     TimingEffects,
     TimingRestriction,
-    action_timing_effects,
+    action_timing_access,
     timing_effects_may_substitute,
-    timing_effects_share_targets,
 )
 from .tool_replay_guard import (
     async_was_unacknowledged_equivalent,
@@ -443,6 +443,13 @@ def _reject_conflicting_future_calls(
     restrictions: list[TimingRestriction],
 ) -> None:
     """Settle future timing conflicts before checking any immediate write."""
+    established_now = tuple(
+        effect
+        for restriction in restrictions
+        if restriction.intent is TimingIntent.IMMEDIATE
+        for effect in restriction.effects or ()
+        if effect.operation is not None
+    )
     for call_id in tuple(future_calls):
         checked = preflight[call_id]
         for restriction in restrictions:
@@ -453,11 +460,12 @@ def _reject_conflicting_future_calls(
                     clarify=True,
                 )
                 del future_calls[call_id]
-                # The whole rejected call is future-only evidence. Its rejected
-                # mode must not replace the earlier mode or conflict with other
-                # valid future corrections in this response.
+                # Keep the refused call's full scope, while preserving precise
+                # "now" evidence that was already present for its correction.
                 restrictions.append(
-                    TimingRestriction(TimingIntent.FUTURE, checked.effects)
+                    TimingRestriction(
+                        TimingIntent.FUTURE, checked.effects, established_now
+                    )
                 )
                 break
 
@@ -474,7 +482,7 @@ def _order_calls_for_future_admission(
         return calls
 
     ordered = []
-    waiting: list[tuple[llm.ToolInput, TimingEffects]] = []
+    waiting: list[tuple[llm.ToolInput, TimingAccess]] = []
     later_futures = dict(future_calls)
     for call in calls:
         if call.id in later_futures:
@@ -486,15 +494,12 @@ def _order_calls_for_future_admission(
             outcome = checked.outcome if checked else None
             if not isinstance(outcome, CorrectableToolFailure):
                 arguments = outcome[0].tool_args if outcome else call.tool_args
-                effects = action_timing_effects(entity.hass, tool, arguments)
+                access = action_timing_access(entity.hass, tool, arguments)
                 if any(
-                    timing_effects_may_substitute(effects, future)
+                    timing_effects_may_substitute(access.writes, future)
                     for future in later_futures.values()
-                ) or any(
-                    timing_effects_share_targets(effects, earlier)
-                    for _, earlier in waiting
-                ):
-                    waiting.append((call, effects))
+                ) or any(access.depends_on(earlier) for _, earlier in waiting):
+                    waiting.append((call, access))
                     continue
         ordered.append(call)
     ordered.extend(call for call, _ in waiting)
@@ -613,7 +618,7 @@ async def _async_preflight_timing_call(
                 terminal = not isinstance(err, ScheduledServiceSchemaError)
                 outcome = correctable_validation_failure(err)
     effects = (
-        action_timing_effects(entity.hass, tool, arguments)
+        action_timing_access(entity.hass, tool, arguments).writes
         if intent in FUTURE_TIMING or isinstance(outcome, CorrectableToolFailure)
         else None
     )
@@ -857,9 +862,9 @@ async def _async_execute_with_recovery(
                 assert function_tool is not None
                 validated, _ = outcome
                 intent = checked.intent if checked else TimingIntent.IMMEDIATE
-                effects = action_timing_effects(
+                effects = action_timing_access(
                     entity.hass, function_tool, validated.tool_args
-                )
+                ).writes
                 for restriction in restrictions:
                     if conflict := restriction.conflict(intent, effects):
                         outcome = correctable_validation_failure(conflict)

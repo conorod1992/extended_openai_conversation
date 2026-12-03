@@ -29,6 +29,7 @@ from homeassistant.helpers import (
     target as target_helpers,
 )
 
+from .execution_arguments import SERVICE_TARGET_KEYS
 from .ha_schema import schema_for_ha
 from .schema_errors import SCHEMA_ERRORS
 
@@ -127,6 +128,7 @@ class NativeTimingEffect:
 
     entities: frozenset[str]
     light_power: bool | None = None
+    operation: str | None = None
 
     def may_substitute_for(self, other: NativeTimingEffect) -> bool:
         return not self.entities.isdisjoint(other.entities) and (
@@ -177,6 +179,25 @@ def _light_timing_power(service: str, processed: dict[str, Any] | None) -> bool 
     return None
 
 
+def _timing_operation(
+    domain: str, service: str, processed: dict[str, Any] | None
+) -> str | None:
+    """Identify a stock operation independently of its resolved target set."""
+    from .tool_replay_guard import UnidentifiableEffect, effect_signature
+
+    if processed is None:
+        return None
+    parameters = {
+        key: value for key, value in processed.items() if key not in SERVICE_TARGET_KEYS
+    }
+    if hasattr(target_helpers, "async_extract_excluded_entity_ids"):
+        parameters.pop(CONF_EXCLUDE, None)
+    try:
+        return effect_signature("timing_operation", (domain, service, parameters))
+    except UnidentifiableEffect, RecursionError:
+        return None
+
+
 def native_service_timing_effects(
     hass: HomeAssistant, domain: str, service: str, data: dict[str, Any]
 ) -> tuple[NativeTimingEffect, ...] | None:
@@ -225,15 +246,19 @@ def native_service_timing_effects(
                 state is not None and ATTR_ENTITY_ID in state.attributes
             ):
                 return None  # Group helper services can forward to other targets.
-        power = None
-        if entity_domain == "light":
-            values = (
-                _timing_service_data(delegate, processed)
-                if generic and processed is not None
-                else processed
+        values = (
+            _timing_service_data(delegate, processed)
+            if generic and processed is not None
+            else processed
+        )
+        power = (
+            _light_timing_power(service, values) if entity_domain == "light" else None
+        )
+        effects.append(
+            NativeTimingEffect(
+                entities, power, _timing_operation(entity_domain, service, values)
             )
-            power = _light_timing_power(service, values)
-        effects.append(NativeTimingEffect(entities, power))
+        )
     return tuple(effects) or None
 
 

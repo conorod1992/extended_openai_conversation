@@ -228,6 +228,133 @@ def _timing_light_action(entity_id, /, *, domain="light", service="turn_on", **d
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("extra_target", [False, True])
+async def test_rejected_future_retry_preserves_original_now_intent(
+    hass, freezer, monkeypatch, api_mode, extra_target
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    agent = await _timed_agent(hass, api_mode, recovery=True)
+    first, second = "light.timing_a", "light.timing_b"
+    calls = await _install_timing_lights(hass, first, second)
+    action_a = _timing_light_action(first, brightness=100)
+    action_b = _timing_light_action(second, brightness=100)
+    now = {"mode": "now"}
+    future = {
+        "list": [action_a, action_b] if extra_target else [action_a],
+        "timing": {"mode": "delay", "delay_seconds": 3600},
+    }
+    batch = [
+        ("correct-now", _NAME, {"list": [action_a], "timing": now}),
+        ("mistaken-future", _NAME, future),
+    ]
+    if extra_target:
+        batch.insert(0, ("early-b", _NAME, {"list": [action_b], "timing": now}))
+        batch.append(
+            (
+                "changed-now",
+                _NAME,
+                {"list": [_timing_light_action(first, brightness=200)], "timing": now},
+            )
+        )
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            emit_call(
+                "invalid-now",
+                _NAME,
+                {"list": [action_a], "timing": {**now, "extra": True}},
+            ),
+            _wire_batch(api_mode, *batch),
+            emit_text("Done."),
+        ],
+    )
+
+    result = await _converse(hass, agent, "Turn the first light on now")
+    assert calls == [(first, 100)]
+    assert hass.states.get(first).state == "on"
+    assert hass.states.get(second).state == "off"
+    assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+    if extra_target:
+        assert result.response.error_code
+        assert len(wire.requests) == 2
+    else:
+        assert _speech(result) == "Done."
+        assert _wire_result(api_mode, wire.requests[2], "correct-now")["result"][0][
+            "success"
+        ]
+        refusal = _wire_result(api_mode, wire.requests[2], "mistaken-future")["result"]
+        assert refusal["reason"] == "correctable_tool_error"
+        assert "timing.mode now" in refusal["error"]
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+async def test_read_back_observes_earlier_held_write(
+    hass, freezer, monkeypatch, api_mode
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    target = "light.timing_a"
+
+    class ReadState(AcceptanceEchoTool):
+        name = "read_state"
+        annotations = SimpleNamespace(read_only=True)
+
+        async def async_call(self, hass, tool_input, llm_context):
+            return {"state": hass.states.get(tool_input.tool_args["value"]).state}
+
+    reader = ReadState()
+    llm.async_register_api(hass, AcceptanceAPI(hass, reader))
+    snapshot = await async_discover(hass, preview_context(hass, None))
+    reference = next(
+        item.reference for item in snapshot.tools.values() if item.tool is reader
+    )
+    read_tool = new_reference_tool(reference, set())
+    agent = await _timed_agent(hass, api_mode, additional_tools=[read_tool])
+    calls = await _install_timing_lights(hass, target)
+    on = _timing_light_action(target, brightness=100)
+    _, emit_text, _ = _wire_formats(api_mode)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _wire_batch(
+                api_mode,
+                ("turn-on", _NAME, {"list": [on], "timing": {"mode": "now"}}),
+                ("read-back", read_tool["spec"]["name"], {"value": target}),
+                (
+                    "future",
+                    _NAME,
+                    {
+                        "list": [on],
+                        "timing": {"mode": "at", "local_time": "2026-12-02T23:00:00"},
+                    },
+                ),
+            ),
+            emit_text("Done."),
+        ],
+    )
+
+    assert (
+        _speech(await _converse(hass, agent, "Turn on the light now and at 11 pm"))
+        == "Done."
+    )
+    assert calls == [(target, 100)]
+    assert hass.states.get(target).state == "on"
+    assert _wire_result(api_mode, wire.requests[1], "read-back")["result"] == {
+        "state": "on"
+    }
+    (record,) = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records.values()
+    assert record.due_at == "2026-12-02T23:00:00+00:00"
+    assert (
+        _wire_result(api_mode, wire.requests[1], "future")["action_id"]
+        == record.call_id
+    )
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
 @pytest.mark.parametrize("future_first", [True, False])
 async def test_rejected_future_correction_protects_its_full_batch(
     hass, freezer, monkeypatch, api_mode, future_first

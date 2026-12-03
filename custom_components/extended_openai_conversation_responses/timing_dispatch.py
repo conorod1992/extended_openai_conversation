@@ -1,7 +1,7 @@
 """Turn-local admission for writes that could substitute for a timed action."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -20,63 +20,86 @@ FUTURE_TIMING = {TimingIntent.AT, TimingIntent.DELAY, TimingIntent.FUTURE}
 type TimingEffects = tuple[NativeTimingEffect, ...] | None
 
 
-def action_timing_effects(
+@dataclass(frozen=True, slots=True)
+class TimingAccess:
+    """Effects relevant to admission and observations relevant to ordering."""
+
+    writes: TimingEffects
+    reads: bool = False
+
+    def depends_on(self, earlier: TimingAccess) -> bool:
+        # A read-only contract proves no writes. It says nothing about which
+        # state the tool reads, so preserve its order relative to held writes.
+        return (
+            (self.reads and earlier.writes != ())
+            or (earlier.reads and self.writes != ())
+            or _timing_effects_share_targets(self.writes, earlier.writes)
+        )
+
+
+def action_timing_access(
     hass: HomeAssistant, tool: dict[str, Any], arguments: Any
-) -> TimingEffects:
-    """Return known effects, an empty tuple for reads, or unknown write scope."""
+) -> TimingAccess:
+    """Project known writes and read-only operations without executing the tool."""
     function = tool["function"]
     if is_ha_tool(tool):
         live = current_snapshot().tools.get(reference_key(function))
         annotations = getattr(live.tool, "annotations", None) if live else None
-        return () if getattr(annotations, "read_only", None) is True else None
+        return (
+            TimingAccess((), reads=True)
+            if getattr(annotations, "read_only", None) is True
+            else TimingAccess(None)
+        )
     try:
         if function.get("type") == "composite":
             from .functions.composite import _validate_resources
 
             _validate_resources(function)
-        return _function_effects(hass, function, arguments, frozenset())
+        return _function_access(hass, function, arguments, frozenset())
     except HomeAssistantError, RecursionError:
-        return None
+        return TimingAccess(None)
 
 
-def _function_effects(
+def _function_access(
     hass: HomeAssistant,
     function: dict[str, Any],
     arguments: Any,
     dynamic: frozenset[str],
-) -> TimingEffects:
+) -> TimingAccess:
     if is_integration_owned_read_only_tool({"function": function}):
-        return ()
+        return TimingAccess((), reads=True)
     if function.get("type") == "composite":
         sequence = function.get("sequence")
         if isinstance(sequence, dict):
             sequence = [sequence]
         if not sequence:
-            return None
+            return TimingAccess(None)
         effects: list[NativeTimingEffect] = []
+        reads = False
         for child in sequence:
             if not isinstance(child, dict):
-                return None
-            child_effects = _function_effects(hass, child, arguments, dynamic)
-            if child_effects is None:
-                return None
-            effects.extend(child_effects)
+                return TimingAccess(None)
+            access = _function_access(hass, child, arguments, dynamic)
+            if access.writes is None:
+                return TimingAccess(None)
+            effects.extend(access.writes)
+            reads = reads or access.reads
             if variable := child.get("response_variable"):
                 dynamic = dynamic | {variable}
-        return tuple(effects)
+        return TimingAccess(tuple(effects), reads)
     if (
         function.get("type") != "native"
         or (name := function.get("name")) not in NATIVE_SERVICE_TOOLS
         or not isinstance(arguments, Mapping)
     ):
-        return None
+        return TimingAccess(None)
     if name == "execute_service":
         if "list" in dynamic:
-            return None
+            return TimingAccess(None)
         actions = _validate_execute_service_request(arguments)
     else:
         if dynamic & {"domain", "service", "service_data", "data", "entity_id"}:
-            return None
+            return TimingAccess(None)
         actions = [arguments]
     effects = []
     for action in actions:
@@ -85,9 +108,9 @@ def _function_effects(
             hass, prepared["domain"], prepared["service"], prepared["service_data"]
         )
         if service_effects is None:
-            return None
+            return TimingAccess(None)
         effects.extend(service_effects)
-    return tuple(effects)
+    return TimingAccess(tuple(effects))
 
 
 def timing_effects_may_substitute(left: TimingEffects, right: TimingEffects) -> bool:
@@ -101,7 +124,7 @@ def timing_effects_may_substitute(left: TimingEffects, right: TimingEffects) -> 
     )
 
 
-def timing_effects_share_targets(left: TimingEffects, right: TimingEffects) -> bool:
+def _timing_effects_share_targets(left: TimingEffects, right: TimingEffects) -> bool:
     """Check ordering dependencies, including different writes to the same target."""
     if left == () or right == ():
         return False
@@ -122,12 +145,27 @@ class TimingRestriction:
 
     intent: TimingIntent
     effects: TimingEffects
+    established_now: tuple[NativeTimingEffect, ...] = ()
 
     def conflict(
         self, intent: TimingIntent, effects: TimingEffects
     ) -> ActionTimingError | None:
         if self.intent in (intent, TimingIntent.FUTURE) and intent in FUTURE_TIMING:
             return None
+        if intent is TimingIntent.IMMEDIATE and effects and self.established_now:
+            unconfirmed = []
+            for effect in effects:
+                entities = effect.entities.difference(
+                    *(
+                        known.entities
+                        for known in self.established_now
+                        if effect.operation is not None
+                        and effect.operation == known.operation
+                    )
+                )
+                if entities:
+                    unconfirmed.append(replace(effect, entities=entities))
+            effects = tuple(unconfirmed)
         if self.intent == intent or not timing_effects_may_substitute(
             self.effects, effects
         ):
