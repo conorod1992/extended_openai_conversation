@@ -11,12 +11,13 @@ from heapq import heappush, heapreplace
 from itertools import chain
 import json
 import logging
+import os
 from pathlib import Path
 import re
 import stat
 import sys
 from threading import RLock
-from typing import Any, Protocol
+from typing import Any, BinaryIO, Protocol
 import unicodedata
 from uuid import uuid4
 import weakref
@@ -25,12 +26,13 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, UnsupportedStorageVersionError
 from homeassistant.helpers.event import async_track_time_interval
-from homeassistant.helpers.storage import Store
+from homeassistant.helpers.storage import Store, get_internal_store_manager
 from homeassistant.util import dt as dt_util
 
 from .agent_maintenance import get_agent_maintenance_gate
 from .const import CONF_ARCHIVE_RETENTION_DAYS, DEFAULT_ARCHIVE_RETENTION_DAYS, DOMAIN
 from .function_tool_policy import runtime_function_tool_name
+from .operation_settlement import async_settle_owned_operation
 from .persistence_hardening import (
     StorageRepairRequired,
     _async_settle_transactional_save,
@@ -409,6 +411,171 @@ def _has_unindexed_partition_data(
     return False
 
 
+_PARTITION_TRAILERS = (b"\n    ]\n  }\n}", b"]}}")
+_COLD_TURN_BATCH = 256
+
+
+def _open_partition_file(path: str, flags: int) -> int:
+    return os.open(path, flags | os.O_NOFOLLOW)
+
+
+def _partition_tail(file: BinaryIO, key: str) -> tuple[int, bytes] | None:
+    """Recognize a private native Store with a nonempty turns array."""
+    info = os.fstat(file.fileno())
+    if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
+        return None
+    head = file.read(1024)
+    for marker in (b'"turns": [', b'"turns":['):
+        if (index := head.find(marker)) >= 0:
+            break
+    else:
+        return None
+    try:
+        envelope = json.loads(head[: index + len(marker)] + b"]}}")
+    except ValueError:
+        return None
+    if envelope != {
+        "version": _PARTITION_STORAGE_VERSION,
+        "minor_version": 1,
+        "key": key,
+        "data": {"turns": []},
+    }:
+        return None
+    tail_size = min(info.st_size, len(_PARTITION_TRAILERS[0]) + 1)
+    file.seek(info.st_size - tail_size)
+    tail = file.read(tail_size)
+    for trailer in _PARTITION_TRAILERS:
+        if tail.endswith(b"}" + trailer):
+            return info.st_size - len(trailer), trailer
+    return None
+
+
+def _archive_partition_tail_offset(path: Path, key: str) -> int | None:
+    if not hasattr(os, "O_NOFOLLOW") or path.is_symlink():
+        return None
+    try:
+        with open(path, "rb", opener=_open_partition_file) as file:
+            tail = _partition_tail(file, key)
+    except FileNotFoundError:
+        return None
+    return tail[0] if tail is not None else None
+
+
+def _append_archive_partition(path: Path, key: str, offset: int, turn: dict[str, Any]) -> None:
+    """Extend the existing JSON array after its byte offset is durably journaled."""
+    encoded = json.dumps(turn, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+    with open(path, "r+b", opener=_open_partition_file) as file:
+        tail = _partition_tail(file, key)
+        if tail is None or tail[0] != offset:
+            raise OSError("Archive partition no longer has the journaled append offset")
+        file.seek(offset)
+        file.write(b"," + encoded + tail[1])
+        file.flush()
+        os.fsync(file.fileno())
+
+
+def _read_archive_partition_prefix(path: Path, key: str, offset: int) -> dict[str, Any]:
+    """Reconstruct the untouched old array if a tail write was interrupted."""
+    with open(path, "rb", opener=_open_partition_file) as file:
+        if offset > os.fstat(file.fileno()).st_size:
+            raise ValueError("Archive append base extends past its partition")
+        prefix = file.read(offset)
+    if len(prefix) != offset or not prefix.endswith(b"}"):
+        raise ValueError("Archive append base is missing its last turn")
+    envelope = json.loads(prefix + b"]}}")
+    if (
+        not isinstance(envelope, dict)
+        or envelope.get("key") != key
+        or type(envelope.get("version")) is not int
+        or envelope.get("version") != _PARTITION_STORAGE_VERSION
+        or not isinstance(data := envelope.get("data"), dict)
+        or data.keys() != {"turns"}
+    ):
+        raise ValueError("Archive append base partition has an invalid envelope")
+    return data
+
+
+def _stage_loaded_sessions(
+    session_records: list[Any],
+) -> tuple[dict[str, ArchiveSession], bool, bool, bool]:
+    """Validate loaded session records before publishing a cold Archive."""
+    staged_sessions: dict[str, ArchiveSession] = {}
+    private_titles = normalized_records = repair_required = False
+    conflicting_session_ids = _conflicting_session_ids(session_records)
+    if conflicting_session_ids:
+        repair_required = True
+        _LOGGER.warning(
+            "Quarantining ambiguous conversation archive session IDs"
+        )
+    for raw in session_records:
+        try:
+            session = _validated_session(raw)
+            if session.session_id in conflicting_session_ids:
+                continue
+            if session.session_id in staged_sessions:
+                raise ValueError("duplicate session identifier")
+        except TypeError, ValueError:
+            repair_required = True
+            _LOGGER.warning("Ignoring malformed conversation archive session")
+            normalized_records = True
+            continue
+        if session.retention_state == "private" and session.title:
+            session = replace(session, title="")
+            private_titles = True
+        staged_sessions[session.session_id] = session
+    return staged_sessions, private_titles, normalized_records, repair_required
+
+
+def _stage_loaded_turn_batch(
+    partition: str,
+    records: list[Any],
+    staged_sessions: dict[str, ArchiveSession],
+    staged_turns: dict[str, list[ArchiveTurn]],
+    seen_turn_ids: set[str],
+) -> tuple[bool, bool]:
+    """Validate one bounded batch while preserving cross-partition turn identity."""
+    normalized_records = repair_required = False
+    for raw in records:
+        try:
+            turn = _validated_turn(raw)
+            session = staged_sessions.get(turn.session_id)
+            if session is not None and session.is_private:
+                normalized_records = True
+                continue
+            if turn.turn_id in seen_turn_ids or turn.timestamp[:7] != partition or session is None:
+                raise ValueError("archive turn association is invalid")
+        except TypeError, ValueError:
+            repair_required = True
+            _LOGGER.warning("Ignoring malformed conversation archive turn")
+            normalized_records = True
+            continue
+        seen_turn_ids.add(turn.turn_id)
+        staged_turns[turn.session_id].append(turn)
+    return normalized_records, repair_required
+
+
+def _order_loaded_turns(
+    staged_sessions: dict[str, ArchiveSession],
+    staged_turns: dict[str, list[ArchiveTurn]],
+) -> tuple[bool, bool]:
+    normalized_records = repair_required = False
+    for session_id, session in staged_sessions.items():
+        try:
+            staged_turns[session_id] = _ordered_session_turns(
+                staged_turns[session_id]
+            )
+        except ValueError:
+            # Preserve ambiguous ordering evidence and block later writes.
+            repair_required = True
+            _LOGGER.warning("Conversation archive turn order needs repair")
+        if session.turn_count != len(staged_turns[session_id]):
+            staged_sessions[session_id] = replace(
+                session, turn_count=len(staged_turns[session_id])
+            )
+            normalized_records = True
+    return normalized_records, repair_required
+
+
 class _ArchiveMetadataStore(PropagatingWriteStore):
     """Guard the archive and its transaction journal against old writers."""
 
@@ -530,6 +697,30 @@ class HomeAssistantArchiveStorage:
     async def async_save_partition(self, partition: str, data: dict[str, Any]) -> None:
         self._metadata.require_migrated()
         await self._partition_store(partition).async_save(data)
+
+    async def async_partition_tail_offset(self, partition: str) -> int | None:
+        store = self._partition_store(partition)
+        return await self._hass.async_add_executor_job(
+            _archive_partition_tail_offset, Path(store.path), store.key
+        )
+
+    async def async_append_partition(self, partition: str, offset: int, turn: dict[str, Any]) -> None:
+        self._metadata.require_migrated()
+        gate = get_agent_maintenance_gate(self._hass, *self._agent_identity)
+        async with gate.shared(maintenance=True):
+            store = self._partition_store(partition)
+            try:
+                await async_settle_owned_operation(self._hass.async_add_executor_job(
+                    _append_archive_partition, Path(store.path), store.key, offset, turn
+                ))
+            finally:
+                get_internal_store_manager(self._hass).async_invalidate(store.key)
+
+    async def async_load_append_base(self, partition: str, offset: int) -> dict[str, Any]:
+        store = self._partition_store(partition)
+        return await self._hass.async_add_executor_job(
+            _read_archive_partition_prefix, Path(store.path), store.key, offset
+        )
 
     async def async_write_restore_partitions(
         self,
@@ -795,36 +986,14 @@ class ConversationArchive:
                     if key != "pending_partitions"
                 }
                 await self._async_write_metadata(data)
-            staged_sessions: dict[str, ArchiveSession] = {}
-            staged_turns: dict[str, list[ArchiveTurn]] = defaultdict(list)
-            private_titles = False
-            normalized_records = False
-            seen_turn_ids: set[str] = set()
             sessions = data.get("sessions")
             repair_required |= loaded is not None and not isinstance(sessions, list)
-            session_records = sessions if isinstance(sessions, list) else []
-            conflicting_session_ids = _conflicting_session_ids(session_records)
-            if conflicting_session_ids:
-                repair_required = True
-                _LOGGER.warning(
-                    "Quarantining ambiguous conversation archive session IDs"
+            staged_sessions, private_titles, normalized_records, invalid_sessions = (
+                await asyncio.to_thread(
+                    _stage_loaded_sessions, sessions if isinstance(sessions, list) else []
                 )
-            for raw in session_records:
-                try:
-                    session = _validated_session(raw)
-                    if session.session_id in conflicting_session_ids:
-                        continue
-                    if session.session_id in staged_sessions:
-                        raise ValueError("duplicate session identifier")
-                except TypeError, ValueError:
-                    repair_required = True
-                    _LOGGER.warning("Ignoring malformed conversation archive session")
-                    normalized_records = True
-                    continue
-                if session.retention_state == "private" and session.title:
-                    session = replace(session, title="")
-                    private_titles = True
-                staged_sessions[session.session_id] = session
+            )
+            repair_required |= invalid_sessions
             active = data.get("active")
             staged_active = {
                 key: value
@@ -853,6 +1022,8 @@ class ConversationArchive:
             if callable(inspect_unindexed):
                 repair_required |= await inspect_unindexed(staged_partitions)
             raw_payloads: dict[str, Any] = {}
+            staged_turns: dict[str, list[ArchiveTurn]] = defaultdict(list)
+            seen_turn_ids: set[str] = set()
             for partition in sorted(staged_partitions):
                 try:
                     payload = await self._storage.async_load_partition(partition)
@@ -868,47 +1039,23 @@ class ConversationArchive:
                     )
                     continue
                 raw_payloads[partition] = payload
-                turns = payload.get("turns") if isinstance(payload, dict) else None
-                repair_required |= not isinstance(turns, list)
-                for raw in turns if isinstance(turns, list) else []:
-                    try:
-                        turn = _validated_turn(raw)
-                        if (
-                            turn.session_id in staged_sessions
-                            and staged_sessions[turn.session_id].retention_state
-                            == "private"
-                        ):
-                            normalized_records = True
-                            continue
-                        if (
-                            turn.turn_id in seen_turn_ids
-                            or turn.timestamp[:7] != partition
-                            or turn.session_id not in staged_sessions
-                            or staged_sessions[turn.session_id].retention_state
-                            == "private"
-                        ):
-                            raise ValueError("archive turn association is invalid")
-                    except TypeError, ValueError:
-                        repair_required = True
-                        _LOGGER.warning("Ignoring malformed conversation archive turn")
-                        normalized_records = True
-                        continue
-                    seen_turn_ids.add(turn.turn_id)
-                    staged_turns[turn.session_id].append(turn)
-            for session_id, session in staged_sessions.items():
-                try:
-                    staged_turns[session_id] = _ordered_session_turns(
-                        staged_turns[session_id]
-                    )
-                except ValueError:
-                    # Preserve ambiguous ordering evidence and block later writes.
+                records = payload.get("turns") if isinstance(payload, dict) else None
+                if not isinstance(records, list):
                     repair_required = True
-                    _LOGGER.warning("Conversation archive turn order needs repair")
-                if session.turn_count != len(staged_turns[session_id]):
-                    staged_sessions[session_id] = replace(
-                        session, turn_count=len(staged_turns[session_id])
+                    continue
+                for start in range(0, len(records), _COLD_TURN_BATCH):
+                    normalized, invalid = await asyncio.to_thread(
+                        _stage_loaded_turn_batch, partition,
+                        records[start : start + _COLD_TURN_BATCH], staged_sessions,
+                        staged_turns, seen_turn_ids,
                     )
-                    normalized_records = True
+                    normalized_records |= normalized
+                    repair_required |= invalid
+            normalized_turns, invalid_turns = await asyncio.to_thread(
+                _order_loaded_turns, staged_sessions, staged_turns
+            )
+            normalized_records |= normalized_turns
+            repair_required |= invalid_turns
             # Retry/cancellation must never expose a partially loaded generation.
             # Persist legacy private-title cleanup before publishing normalized state.
             self._repair_required = repair_required
@@ -997,8 +1144,17 @@ class ConversationArchive:
         try:
             if (
                 not isinstance(intent, dict)
-                or set(intent) != {"turn", "partition_existed"}
+                or not {"turn", "partition_existed"} <= intent.keys()
+                or intent.keys() - {"turn", "partition_existed", "tail_offset"}
                 or not isinstance(intent["partition_existed"], bool)
+            ):
+                raise ValueError
+            offset = intent.get("tail_offset")
+            if "tail_offset" in intent and (
+                not intent["partition_existed"]
+                or type(offset) is not int
+                or offset <= 0
+                or not isinstance(self._storage, HomeAssistantArchiveStorage)
             ):
                 raise ValueError
             turn = _validated_turn(intent["turn"])
@@ -1012,7 +1168,15 @@ class ConversationArchive:
         except ValueError as err:
             raise ValueError("conversation archive transaction is corrupted") from err
 
-        existing = await self._storage.async_load_partition(month)
+        existing: dict[str, Any] | None
+        if offset is not None:
+            assert isinstance(self._storage, HomeAssistantArchiveStorage)
+            # The normal Store loader must not reject or move a partially
+            # written file. Its original prefix is still intact and validated
+            # with the other partitions before the normal atomic rewrite.
+            existing = await self._storage.async_load_append_base(month, offset)
+        else:
+            existing = await self._storage.async_load_partition(month)
 
         def merge() -> tuple[dict[str, Any], bool]:
             # Only a newly indexed month may be absent. An already-applied append
@@ -2355,28 +2519,40 @@ class ConversationArchive:
         turns: dict[str, list[ArchiveTurn]],
         turn: ArchiveTurn,
     ) -> None:
-        """Journal one turn, then write its full monthly partition only once."""
+        """Journal one turn before updating the native monthly partition."""
         self._require_writable()
         month = turn.timestamp[:7]
         partitions = self._partitions | {month}
-
-        def prepare() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        storage = self._storage
+        offset = (
+            await storage.async_partition_tail_offset(month)
+            if month in self._partitions and isinstance(storage, HomeAssistantArchiveStorage)
+            else None
+        )
+        def prepare() -> tuple[
+            dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any] | None
+        ]:
+            appended = _turn_payload(turn)
             metadata = self._metadata_payload_for_state(
                 sessions, self._active, partitions
             )
-            payload = self._partition_payload_for_state(month, self._turns)
-            appended = _turn_payload(turn)
-            payload["turns"].append(appended)
+            payload = None
+            if offset is None:
+                payload = self._partition_payload_for_state(month, self._turns)
+                payload["turns"].append(appended)
             intent = {
                 **metadata,
                 "pending_append": {
                     "turn": appended,
                     "partition_existed": month in self._partitions,
+                    # Older code rejects the extra journal field before opening
+                    # a possibly torn partition. Settled Stores keep their format.
+                    **({"tail_offset": offset} if offset is not None else {}),
                 },
             }
-            return metadata, intent, payload
+            return metadata, intent, appended, payload
 
-        metadata, intent, payload = await asyncio.to_thread(prepare)
+        metadata, intent, appended, payload = await asyncio.to_thread(prepare)
 
         def publish_intent() -> None:
             self._sessions = sessions
@@ -2389,7 +2565,12 @@ class ConversationArchive:
             self._pending_partitions = {month}
 
         await self._async_commit_metadata(intent, publish_intent, record_execution=True)
-        await self._storage.async_save_partition(month, payload)
+        if offset is None:
+            assert payload is not None
+            await storage.async_save_partition(month, payload)
+        else:
+            assert isinstance(storage, HomeAssistantArchiveStorage)
+            await storage.async_append_partition(month, offset, appended)
         await self._async_commit_metadata(metadata, self._pending_partitions.clear)
 
     async def _async_commit_state_locked(
