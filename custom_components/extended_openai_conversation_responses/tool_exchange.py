@@ -427,7 +427,7 @@ def _timing_action_keys(
                 if function["name"] == "execute_service"
                 else [action_arguments]
             )
-            keys = []
+            keys: list[str] = []
             for call in calls:
                 try:
                     prepared = prepare_service_arguments(call, replay=True)
