@@ -99,7 +99,7 @@ QUERY_IMAGE_SCHEMA = vol.Schema(
         vol.Required("images"): vol.All(
             cv.ensure_list,
             vol.Length(min=1, max=MAX_ATTACHMENT_COUNT),
-            [{"url": cv.string}],
+            [{vol.Required("url"): cv.string}],
         ),
         vol.Optional("max_tokens"): cv.positive_int,
         vol.Optional("azure_model"): cv.string,
