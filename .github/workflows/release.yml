@@ -129,65 +129,23 @@ jobs:
 
       - name: Install stable Home Assistant test harness
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements_test.txt
-          pip install homeassistant
+          set -euo pipefail
+          VERSION="$(python -c 'import json; from urllib.request import urlopen; print(json.load(urlopen("https://pypi.org/pypi/homeassistant/json", timeout=30))["info"]["version"])')"
+          PLUGIN_VERSION="$(python ci/resolve_ha_test_plugin.py "$VERSION")"
+          python ci/install_ha_test_plugin.py "$VERSION" "$PLUGIN_VERSION"
+          CONSTRAINTS="$RUNNER_TEMP/release-fixtures.txt"
+          printf 'homeassistant==%s\npytest-homeassistant-custom-component==%s\n' \
+            "$VERSION" "$PLUGIN_VERSION" > "$CONSTRAINTS"
+          python -m pip install --constraint "$CONSTRAINTS" -r requirements_test.txt
+          echo "EOAI_EXPECTED_HA_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "EOAI_EXPECTED_HA_TEST_PLUGIN_VERSION=$PLUGIN_VERSION" >> "$GITHUB_ENV"
 
       - name: Install integration dependency requirements
         run: |
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          import subprocess
-          import sys
-
-          import homeassistant
-
-          components = Path(next(iter(homeassistant.__path__))) / "components"
-          custom_manifest = json.loads(
-              Path(
-                  "custom_components/extended_openai_conversation_responses/manifest.json"
-              ).read_text()
-          )
-
-          requirements = set(custom_manifest.get("requirements", []))
-          pending = [
-              *custom_manifest.get("dependencies", []),
-              *custom_manifest.get("after_dependencies", []),
-          ]
-          visited = set()
-
-          while pending:
-              domain = pending.pop()
-              if domain in visited:
-                  continue
-              visited.add(domain)
-
-              manifest_path = components / domain / "manifest.json"
-              if not manifest_path.exists():
-                  raise RuntimeError(
-                      f"Home Assistant dependency manifest not found: {domain}"
-                  )
-
-              manifest = json.loads(manifest_path.read_text())
-              requirements.update(manifest.get("requirements", []))
-              pending.extend(manifest.get("dependencies", []))
-              pending.extend(manifest.get("after_dependencies", []))
-
-          # Home Assistant imports these entity integrations while setting up the
-          # declared dependency graph, but they are not themselves reachable via
-          # manifest dependencies. The child process must still have their Python
-          # requirements because it intentionally exercises a real clean HA boot.
-          for domain in ("infrared", "radio_frequency"):
-              manifest_path = components / domain / "manifest.json"
-              manifest = json.loads(manifest_path.read_text())
-              requirements.update(manifest.get("requirements", []))
-
-          if requirements:
-              subprocess.check_call(
-                  [sys.executable, "-m", "pip", "install", *sorted(requirements)]
-              )
-          PY
+          # A clean HA boot imports these entity integrations outside the manifest graph.
+          python ci/install_ha_dependencies.py \
+            --manifest custom_components/extended_openai_conversation_responses/manifest.json \
+            --integration infrared --integration radio_frequency
 
       - name: Build staged tracked release payload
         id: payload
@@ -229,6 +187,7 @@ jobs:
           fi
 
           echo "has_previous=true" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse "refs/tags/${LATEST_RELEASE}^{commit}")" >> "$GITHUB_OUTPUT"
           echo "version=$LATEST_RELEASE" >> "$GITHUB_OUTPUT"
           echo "component=$PREVIOUS_COMPONENT" >> "$GITHUB_OUTPUT"
 
@@ -238,12 +197,31 @@ jobs:
           FROM_COMPONENT: ${{ steps.previous_release.outputs.component }}
           TO_COMPONENT: ${{ steps.payload.outputs.root }}/custom_components/extended_openai_conversation_responses
         run: |
-          python scripts/upgrade_acceptance_requirements.py \
-            "$FROM_COMPONENT" "$TO_COMPONENT" \
-            > "${RUNNER_TEMP}/upgrade-requirements.txt"
-          if [[ -s "${RUNNER_TEMP}/upgrade-requirements.txt" ]]; then
-            python -m pip install -r "${RUNNER_TEMP}/upgrade-requirements.txt"
-          fi
+          python ci/install_ha_dependencies.py \
+            --manifest "$FROM_COMPONENT/manifest.json" \
+            --manifest "$TO_COMPONENT/manifest.json" \
+            --integration infrared --integration radio_frequency
+
+      - name: Prepare the compatible runtime for the published 6.8.3 source
+        if: steps.previous_release.outputs.version == '6.8.3'
+        env:
+          HISTORICAL_RUNTIME_DIR: ${{ runner.temp }}/release-upgrade-source-runtime
+          HISTORICAL_MANIFEST: ${{ steps.previous_release.outputs.component }}/manifest.json
+          HISTORICAL_RELEASE_TAG: ${{ steps.previous_release.outputs.version }}
+          HISTORICAL_RELEASE_SHA: ${{ steps.previous_release.outputs.sha }}
+          HISTORICAL_HA_VERSION: "2026.9.4"
+          HISTORICAL_BASE_IMAGE: ubuntu-latest
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential ffmpeg libturbojpeg0
+          bash ci/prepare_historical_runtime.sh
+          echo "UPGRADE_RELEASED_PYTHON=$HISTORICAL_RUNTIME_DIR/bin/python" >> "$GITHUB_ENV"
+
+      - name: Verify resolved Home Assistant environment
+        run: |
+          python -m pip check
+          python -m ci.verify_release_ha_environment \
+            "$EOAI_EXPECTED_HA_VERSION" "$EOAI_EXPECTED_HA_TEST_PLUGIN_VERSION"
 
       - name: Verify latest published release upgrades to staged candidate
         if: steps.previous_release.outputs.has_previous == 'true'

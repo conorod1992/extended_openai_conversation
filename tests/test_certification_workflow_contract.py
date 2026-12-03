@@ -80,6 +80,32 @@ def workflow(filename):
     )
 
 
+def test_release_acceptance_uses_exact_fixtures_and_core_dependencies():
+    release = workflow("release.yml")["jobs"]["release"]["steps"]
+    before_install, before_upgrade, verify, upgrade, restart = (
+        next(index for index, step in enumerate(release) if step.get("name") == name)
+        for name in (
+            "Install stable Home Assistant test harness",
+            "Install requirements for previous and candidate payloads",
+            "Verify resolved Home Assistant environment",
+            "Verify latest published release upgrades to staged candidate",
+            "Verify clean packaged install and cold restart",
+        )
+    )
+    assert before_install < before_upgrade < verify < upgrade < restart
+    install = release[before_install]["run"]
+    assert 'python ci/resolve_ha_test_plugin.py "$VERSION"' in install
+    assert 'python ci/install_ha_test_plugin.py "$VERSION" "$PLUGIN_VERSION"' in install
+    assert "python -m pip install --constraint" in install
+    assert "ci/install_ha_dependencies.py" in release[before_upgrade]["run"]
+    assert (
+        ' --manifest "$FROM_COMPONENT/manifest.json"' in release[before_upgrade]["run"]
+    )
+    assert ' --manifest "$TO_COMPONENT/manifest.json"' in release[before_upgrade]["run"]
+    assert "python -m ci.verify_release_ha_environment" in release[verify]["run"]
+    assert "python -m pip check" in release[verify]["run"]
+
+
 def test_every_enhanced_job_checks_out_the_one_prepare_candidate():
     jobs = workflow("enhanced-stress.yml")["jobs"]
     assert (
@@ -136,7 +162,8 @@ def test_enhanced_dispatch_can_run_the_scheduled_intensity_matrix():
     weekly = python_matrix(enhanced_plan("schedule", ENHANCED_WEEKLY), scheduled=True)
     lifetime = [row for row in weekly if row["campaign"] == "long-lifetime"]
     assert {(row["intensity"], row["partition"]) for row in lifetime} == {
-        ("normal", "reload"), ("normal", "uninterrupted")
+        ("normal", "reload"),
+        ("normal", "uninterrupted"),
     }
 
 
@@ -211,7 +238,10 @@ def test_supported_sdk_policy_matches_matrix_and_manifest_ceiling():
     dev_lanes = [row["sdk"] for row in dev_sdk["strategy"]["matrix"]["include"]]
     assert stable_lanes + dev_lanes == [*SUPPORTED_SDK_LANES, ADVISORY_SDK_LANE]
     assert "continue-on-error" not in sdk
-    assert dev_sdk["continue-on-error"] == "${{ matrix.sdk == 'ha-dev-sdk-early-warning' }}"
+    assert (
+        dev_sdk["continue-on-error"]
+        == "${{ matrix.sdk == 'ha-dev-sdk-early-warning' }}"
+    )
     checkout = next(
         step
         for step in sdk["steps"]

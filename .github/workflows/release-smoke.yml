@@ -36,62 +36,21 @@ jobs:
           export EOAI_EXPECTED_HA_VERSION="$VERSION"
           export EOAI_EXPECTED_HA_TEST_PLUGIN_VERSION="$PLUGIN_VERSION"
           bash ci/reconcile_stable_environment.sh
+          echo "EOAI_EXPECTED_HA_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "EOAI_EXPECTED_HA_TEST_PLUGIN_VERSION=$PLUGIN_VERSION" >> "$GITHUB_ENV"
 
       - name: Install integration dependency requirements
         run: |
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          import subprocess
-          import sys
+          # A clean HA boot imports these entity integrations outside the manifest graph.
+          python ci/install_ha_dependencies.py \
+            --manifest custom_components/extended_openai_conversation_responses/manifest.json \
+            --integration infrared --integration radio_frequency
 
-          import homeassistant
-
-          components = Path(next(iter(homeassistant.__path__))) / "components"
-          custom_manifest = json.loads(
-              Path(
-                  "custom_components/extended_openai_conversation_responses/manifest.json"
-              ).read_text()
-          )
-
-          requirements = set(custom_manifest.get("requirements", []))
-          pending = [
-              *custom_manifest.get("dependencies", []),
-              *custom_manifest.get("after_dependencies", []),
-          ]
-          visited = set()
-
-          while pending:
-              domain = pending.pop()
-              if domain in visited:
-                  continue
-              visited.add(domain)
-
-              manifest_path = components / domain / "manifest.json"
-              if not manifest_path.exists():
-                  raise RuntimeError(
-                      f"Home Assistant dependency manifest not found: {domain}"
-                  )
-
-              manifest = json.loads(manifest_path.read_text())
-              requirements.update(manifest.get("requirements", []))
-              pending.extend(manifest.get("dependencies", []))
-              pending.extend(manifest.get("after_dependencies", []))
-
-          # Home Assistant imports these entity integrations while setting up the
-          # declared dependency graph, but they are not themselves reachable via
-          # manifest dependencies. The child process must still have their Python
-          # requirements because it intentionally exercises a real clean HA boot.
-          for domain in ("infrared", "radio_frequency"):
-              manifest_path = components / domain / "manifest.json"
-              manifest = json.loads(manifest_path.read_text())
-              requirements.update(manifest.get("requirements", []))
-
-          if requirements:
-              subprocess.check_call(
-                  [sys.executable, "-m", "pip", "install", *sorted(requirements)]
-              )
-          PY
+      - name: Verify resolved Home Assistant environment
+        run: |
+          python -m pip check
+          python -m ci.verify_release_ha_environment \
+            "$EOAI_EXPECTED_HA_VERSION" "$EOAI_EXPECTED_HA_TEST_PLUGIN_VERSION"
 
       - name: Build tracked release payload
         id: payload
