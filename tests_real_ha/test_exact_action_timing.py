@@ -245,10 +245,6 @@ def _timing_light_action(entity_id, /, *, domain="light", service="turn_on", **d
 async def test_timing_guard_uses_effective_stock_actions(
     hass, freezer, monkeypatch, api_mode, selector
 ):
-    if selector == "exclude" and not hasattr(
-        target_helpers, "async_extract_excluded_entity_ids"
-    ):
-        pytest.skip("This HA release does not support target exclusions")
     freezer.move_to("2026-12-02T22:00:00Z")
     hass.config.time_zone = "UTC"
     first, other = "light.timing_target", "light.timing_other"
@@ -292,6 +288,27 @@ async def test_timing_guard_uses_effective_stock_actions(
         await hass.data[LIGHT_COMPONENT].async_add_entities([group])
         async_expose_entity(hass, conversation.DOMAIN, group.entity_id, True)
         repeated = _timing_light_action(group.entity_id, brightness=100)
+    if selector == "exclude" and hasattr(
+        target_helpers, "async_extract_excluded_entity_ids"
+    ):
+        disjoint = [
+            (
+                "exclude-first",
+                "run_single",
+                _timing_light_action(
+                    None,
+                    entity_id=[first, other],
+                    exclude={"entity_id": [first]},
+                    brightness=150,
+                ),
+            )
+        ]
+        expected_calls = [(first, "off"), (other, 150)]
+    else:
+        # Older Core still tests the refusal of an overlapping call carrying
+        # an unsupported selector.
+        disjoint = []
+        expected_calls = [(first, "off")]
     invalid = {"list": [requested], "timing": {"mode": "at"}}
     corrected = {
         "list": [requested],
@@ -311,6 +328,7 @@ async def test_timing_guard_uses_effective_stock_actions(
                     "run_single",
                     _timing_light_action(first, service="turn_off"),
                 ),
+                *disjoint,
             ),
             emit_call("corrected", _NAME, corrected),
             emit_text("Scheduled."),
@@ -323,7 +341,7 @@ async def test_timing_guard_uses_effective_stock_actions(
         len(wire.requests),
     )
     assert _speech(result) == "Scheduled."
-    assert calls == [(first, "off")]
+    assert calls == expected_calls
     assert hass.states.get(first).state == "off"
     assert hass.states.get(other).state == "on"
     assert (
@@ -338,7 +356,7 @@ async def test_timing_guard_uses_effective_stock_actions(
     (record,) = manager._records.values()
     assert record.arguments == {"list": [requested]}
     await _execute_now(hass, manager, record.call_id, freezer)
-    assert calls == [(first, "off"), (first, 100)]
+    assert calls == [*expected_calls, (first, 100)]
     assert hass.states.get(first).attributes["brightness"] == 100
     assert not manager._records
 
