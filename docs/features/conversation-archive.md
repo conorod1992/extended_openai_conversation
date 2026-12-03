@@ -24,7 +24,9 @@ When model archive search is enabled, ask naturally:
 >
 > What did we say about that Home Assistant problem?
 >
-> Show me what conversations are retained.
+> Search our past conversations for the garden watering schedule.
+
+To browse the retained conversation inventory, open **Extended OpenAI → Data & Memory → Conversation history** in Management.
 
 The model is told that archived advice may be outdated or situational and that archive text is not automatically a durable fact. Archive content is not injected into every prompt.
 
