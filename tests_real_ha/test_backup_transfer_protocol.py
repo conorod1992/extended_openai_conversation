@@ -96,6 +96,49 @@ async def _user_token(hass: HomeAssistant, user: MockUser) -> str:
     return hass.auth.async_create_access_token(refresh_token)
 
 
+async def test_legacy_websocket_restore_requires_both_acknowledgements(hass, hass_ws_client):
+    from custom_components.extended_openai_conversation_responses import backup
+    from custom_components.extended_openai_conversation_responses.management_ui import (
+        WS_COMMAND,
+    )
+
+    entry = _entry()
+    await _setup_entry(hass, entry)
+    subentry = _conversation_subentry(entry)
+    client = await hass_ws_client(hass, await _user_token(hass, MockUser(is_owner=True)))
+    snapshot = await backup.async_collect_backup_snapshot(hass, entry, subentry)
+    snapshot["agent"]["config"].update(
+        {"guest_policy_version": 2, "guest_excluded_entities": ["light.unresolved_backup_device"]}
+    )
+    document = backup.finalize_backup_snapshot(snapshot)["document"]
+
+    async def command(action, **fields):
+        await client.send_json_auto_id({
+            "type": WS_COMMAND, "section": "backup", "action": action,
+            "entry_id": entry.entry_id, "subentry_id": subentry.subentry_id,
+            "document": document, **fields,
+        })
+        return await client.receive_json()
+
+    inspection = await command("inspect")
+    assert inspection["success"], inspection
+    assert inspection["result"]["destination_references"]["requires_acknowledgement"] is True
+    for fields, reason in (
+        ({"confirm": True}, "Acknowledge the unresolved destination references"),
+        ({"confirm": True, "confirm_references": False}, "Acknowledge the unresolved destination references"),
+        ({"confirm": False, "confirm_references": True}, "Explicit confirmation is required"),
+    ):
+        reply = await command("restore", **fields)
+        assert not reply["success"], reply
+        assert reason in reply["error"]["message"]
+        assert dict(_conversation_subentry(entry).data) == dict(subentry.data)
+
+    restored = await command("restore", confirm=True, confirm_references=True)
+    assert restored["success"], restored
+    assert restored["result"]["status"] == "restored"
+    assert _conversation_subentry(entry).data["guest_excluded_entities"] == ["light.unresolved_backup_device"]
+
+
 async def _transfer_call(
     client: Any,
     *,

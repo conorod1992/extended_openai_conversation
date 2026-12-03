@@ -4052,6 +4052,7 @@ def _validate_settings(
         vol.Optional("before_text_offset"): int,
         vol.Optional("successful"): bool,
         vol.Optional("confirm"): bool,
+        vol.Optional("confirm_references"): bool,
         vol.Optional("confirm_retention"): bool,
     }
 )
