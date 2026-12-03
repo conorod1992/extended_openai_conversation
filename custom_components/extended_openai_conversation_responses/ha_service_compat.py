@@ -9,6 +9,7 @@ validation finishes before a receipt starts; later failures cannot prove refusal
 
 from collections.abc import Mapping
 from copy import copy, deepcopy
+from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
@@ -20,9 +21,13 @@ from homeassistant.const import (
     ATTR_LABEL_ID,
     CONF_EXCLUDE,
 )
-from homeassistant.core import HomeAssistant, Service, ServiceRegistry, valid_entity_id
+from homeassistant.core import HomeAssistant, Service, ServiceRegistry
 from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
-from homeassistant.helpers import service as service_helpers, target as target_helpers
+from homeassistant.helpers import (
+    entity_registry as er,
+    service as service_helpers,
+    target as target_helpers,
+)
 
 from .ha_schema import schema_for_ha
 from .schema_errors import SCHEMA_ERRORS
@@ -37,6 +42,10 @@ def _registered_service(
     return handler
 
 
+class ScheduledServiceSchemaError(HomeAssistantError):
+    """A native service schema refused a future action before any queue write."""
+
+
 def validate_scheduled_service_data(
     hass: HomeAssistant, domain: str, service: str, data: Mapping[str, Any]
 ) -> None:
@@ -46,7 +55,7 @@ def validate_scheduled_service_data(
         try:
             handler.schema(deepcopy(dict(data)))
         except SCHEMA_ERRORS as err:
-            raise HomeAssistantError(
+            raise ScheduledServiceSchemaError(
                 f"Home Assistant service {domain}.{service} arguments do not match "
                 "the registered schema"
             ) from err
@@ -112,59 +121,120 @@ def _consumes_entity_selection(handler: Any, domain: str, service: str) -> bool:
     }
 
 
-def native_service_timing_groups(
-    hass: HomeAssistant, domain: str, service: str, data: dict[str, Any]
-) -> tuple[tuple[str, dict[str, Any], tuple[str, ...]], ...]:
-    """Split only proven explicit entity sets into independently matched effects."""
-    whole_action = ((domain, data, ()),)
-    ids = data.get(ATTR_ENTITY_ID)
-    if (
-        not isinstance(ids, list)
-        or not ids
-        or not all(isinstance(item, str) and valid_entity_id(item) for item in ids)
-    ):
-        return whole_action
+@dataclass(frozen=True, slots=True)
+class NativeTimingEffect:
+    """Known HA target scope and, where proven, the resulting light power state."""
 
-    from .ha_actions import _registered_service_target
+    entities: frozenset[str]
+    light_power: bool | None = None
 
-    handler = _registered_service_target(hass, domain, service)
-    generic = _generic_power(handler, domain, service)
-    if not generic and not _consumes_entity_selection(handler, domain, service):
-        return whole_action
-
-    # These dispatchers consume entity_id as a selection set. All other fields
-    # retain their original values, including the order of service data lists.
-    ids = sorted(set(ids))
-    if data.keys() & {
-        ATTR_AREA_ID,
-        ATTR_DEVICE_ID,
-        ATTR_FLOOR_ID,
-        ATTR_LABEL_ID,
-        CONF_EXCLUDE,
-    }:
-        return ((domain, {**data, ATTR_ENTITY_ID: ids}, ()),)
-    parameters = {key: value for key, value in data.items() if key != ATTR_ENTITY_ID}
-    if not generic:
-        return ((domain, parameters, tuple(ids)),)
-
-    delegates: dict[str, list[str]] = {}
-    for entity_id in ids:
-        delegates.setdefault(entity_id.split(".", 1)[0], []).append(entity_id)
-    # Core delegates explicit selections by domain. Keep a generic selection
-    # whole if any delegate can observe a different call representation.
-    if not all(
-        _consumes_entity_selection(
-            _registered_service_target(hass, entity_domain, service),
-            entity_domain,
-            service,
+    def independent_of(self, other: NativeTimingEffect) -> bool:
+        return self.entities.isdisjoint(other.entities) or (
+            self.light_power is not None
+            and other.light_power is not None
+            and self.light_power != other.light_power
         )
-        for entity_domain in delegates
+
+
+def _timing_service_data(
+    handler: Service, data: dict[str, Any]
+) -> dict[str, Any] | None:
+    if handler.schema is not None:
+        try:
+            processed = handler.schema(deepcopy(data))
+        except SCHEMA_ERRORS:
+            pass
+        else:
+            if isinstance(processed, dict):
+                return processed
+        return None
+    return data
+
+
+def _light_timing_power(service: str, processed: dict[str, Any] | None) -> bool | None:
+    if service == "turn_off":
+        return False
+    if service != "turn_on" or processed is None:
+        return None
+    # Recent Core computes light parameters in the service schema. Older Core
+    # leaves them flat and converts percentage brightness in the handler.
+    parameters = processed.get("params", processed)
+    if not isinstance(parameters, Mapping) or parameters.keys() & {
+        "profile",
+        "brightness_step",
+        "brightness_step_pct",
+        "white",
+    }:
+        # Core can use the entity's current brightness or replace white with
+        # explicit brightness. The white value alone proves no power outcome.
+        return None
+    brightness = parameters.get("brightness")
+    if type(brightness) is int:
+        return brightness > 0
+    percent = parameters.get("brightness_pct")
+    if isinstance(percent, (int, float)) and not isinstance(percent, bool):
+        return round(255 * percent / 100) > 0
+    return None
+
+
+def native_service_timing_effects(
+    hass: HomeAssistant, domain: str, service: str, data: dict[str, Any]
+) -> tuple[NativeTimingEffect, ...] | None:
+    """Resolve effective HA selectors for admission, using only copied inputs."""
+    from .ha_actions import _action_supports_previous_state, _resolve_action_targets
+
+    handler = _registered_service(hass.services, domain, service)
+    generic = _generic_power(handler.job.target, domain, service)
+    if not generic and not _consumes_entity_selection(
+        handler.job.target, domain, service
     ):
-        return ((domain, {**data, ATTR_ENTITY_ID: ids}, ()),)
-    return tuple(
-        (entity_domain, parameters, tuple(entity_ids))
-        for entity_domain, entity_ids in delegates.items()
+        return None
+    processed = _timing_service_data(handler, data)
+    selected, _ = _resolve_action_targets(
+        hass, domain, service, data if processed is None else processed, None
     )
+    registry = er.async_get(hass)
+    effects = []
+    for entity_domain in {item.partition(".")[0] for item in selected}:
+        if not generic and entity_domain != domain:
+            continue
+        if generic and (
+            entity_domain == "homeassistant"
+            or not hass.services.has_service(entity_domain, service)
+        ):
+            continue  # Core skips targets with no generic power delegate.
+        delegate = (
+            _registered_service(hass.services, entity_domain, service)
+            if generic
+            else handler
+        )
+        if not (
+            _action_supports_previous_state(entity_domain, service)
+            and _consumes_entity_selection(delegate.job.target, entity_domain, service)
+        ):
+            return None
+        entities = frozenset(
+            item for item in selected if item.startswith(f"{entity_domain}.")
+        )
+        for entity_id in entities:
+            state = hass.states.get(entity_id)
+            entry = registry.async_get(entity_id)
+            if state is None and entry is None:
+                return None  # An unresolved selector cannot establish independence.
+            if (entry is not None and entry.platform == "group") or (
+                state is not None and ATTR_ENTITY_ID in state.attributes
+            ):
+                return None  # Group helper services can forward to other targets.
+        power = None
+        if entity_domain == "light":
+            values = (
+                _timing_service_data(delegate, processed)
+                if generic and processed is not None
+                else processed
+            )
+            power = _light_timing_power(service, values)
+        effects.append(NativeTimingEffect(entities, power))
+    return tuple(effects) or None
 
 
 async def _entity_target_identity(

@@ -1098,7 +1098,6 @@ async def test_guest_tool_dispatch_rejects_malformed_arguments(arguments, messag
         ToolRecoveryState(enabled=True),
         timing_specs={},
         timing_zone=None,
-        timing_corrections={},
     )
     assert isinstance(parsed, CorrectableToolFailure)
     assert message in parsed.message

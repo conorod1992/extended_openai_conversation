@@ -224,7 +224,6 @@ async def test_validate_recoverable_call_consumes_malformed_marker_without_valid
         state,
         timing_specs={},
         timing_zone=None,
-        timing_corrections={},
     )
 
     assert isinstance(result, CorrectableToolFailure)
@@ -247,7 +246,6 @@ async def test_validate_recoverable_call_bypasses_ha_tools(monkeypatch) -> None:
         ToolRecoveryState(enabled=True),
         timing_specs={},
         timing_zone=None,
-        timing_corrections={},
     )
 
     assert result == (call, None)
@@ -275,7 +273,6 @@ async def test_validate_recoverable_call_returns_correctable_failure_or_coerced_
         state,
         timing_specs={},
         timing_zone=None,
-        timing_corrections={},
     )
     assert isinstance(failure, CorrectableToolFailure)
     assert failure.code == "invalid_arguments"
@@ -292,7 +289,6 @@ async def test_validate_recoverable_call_returns_correctable_failure_or_coerced_
         state,
         timing_specs={},
         timing_zone=None,
-        timing_corrections={},
     )
     assert timing is None
     assert validated.id == call.id

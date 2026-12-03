@@ -15,7 +15,7 @@ from .exceptions import FunctionValidationInfrastructureError, ParseArgumentsFai
 from .ha_tool_result_compat import make_tool_result_content
 
 if TYPE_CHECKING:
-    from .action_timing import TimingIntent
+    from .timing_dispatch import TimingRestriction
 
 _MAX_RECOVERIES_PER_CONVERSATION = 2
 _MAX_MODEL_ERROR_TEXT = 320
@@ -48,8 +48,7 @@ class ToolRecoveryState:
     used: int = 0
     malformed_calls: dict[str, CorrectableToolFailure] = field(default_factory=dict)
     report_uncertain_effects: bool = False
-    timing_corrections: dict[str, TimingIntent] = field(default_factory=dict)
-    rejected_future_action: bool = False
+    timing_restrictions: list[TimingRestriction] = field(default_factory=list)
 
     def consume(self) -> bool:
         """Reserve one recovery slot, returning False when the cap is exhausted."""

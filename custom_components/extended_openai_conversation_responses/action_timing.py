@@ -42,6 +42,13 @@ class ActionTimingError(HomeAssistantError):
     """Timing input rejected before any action or job write."""
 
 
+class TimingClarificationRequired(ActionTimingError):
+    """Request confirmation without disclosing any tool payload."""
+
+    def __init__(self) -> None:
+        super().__init__("Please confirm which action should run and when.")
+
+
 class TimingIntent(StrEnum):
     """Timing evidence available before a provider call is valid."""
 
@@ -185,17 +192,18 @@ def timing_intent(arguments: Any, model_spec: Mapping[str, Any]) -> TimingIntent
     if not isinstance(timing, Mapping):
         return TimingIntent.UNCLEAR
     mode = timing.get("mode")
-    if mode == "delay":
-        return TimingIntent.DELAY
-    if mode == "at":
-        return TimingIntent.AT
-    if (
-        mode == "now"
-        and all(timing.get(key) is None for key in _SCHEDULING_VALUE_KEYS)
-        and all(
-            arguments.get(key) is None for key in _reserved_scheduling_keys(model_spec)
-        )
+    if any(
+        arguments.get(key) is not None for key in _reserved_scheduling_keys(model_spec)
+    ) or any(
+        timing.get(key) is not None
+        for key in _SCHEDULING_VALUE_KEYS - _TIMING_PROPERTIES.keys()
     ):
+        return TimingIntent.UNCLEAR
+    if mode == "delay" and timing.get("local_time") is None:
+        return TimingIntent.DELAY
+    if mode == "at" and timing.get("delay_seconds") is None:
+        return TimingIntent.AT
+    if mode == "now" and all(timing.get(key) is None for key in _SCHEDULING_VALUE_KEYS):
         return TimingIntent.IMMEDIATE
     return TimingIntent.UNCLEAR
 

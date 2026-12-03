@@ -105,10 +105,13 @@ class InvalidScrapeSelector(HomeAssistantError):
 
 def safe_operational_explanation(error: BaseException) -> str | None:
     """Project only known error contracts, never arbitrary exception messages."""
+    from .action_timing import TimingClarificationRequired
     from .operational_errors import StorageSerializationFailure
     from .persistence_hardening import StorageRepairRequired
     from .skill_resource_limits import MAX_SKILL_METADATA_BYTES, SkillMetadataError
 
+    if type(error) is TimingClarificationRequired:
+        return str(TimingClarificationRequired())
     if type(error) is StorageSerializationFailure:
         return "Home Assistant could not encode the storage snapshot. Check the affected configuration before retrying."
     if type(error) is TokenLengthExceededError:
