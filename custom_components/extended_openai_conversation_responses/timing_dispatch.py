@@ -90,13 +90,29 @@ def _function_effects(
     return tuple(effects)
 
 
-def timing_effects_overlap(left: TimingEffects, right: TimingEffects) -> bool:
+def timing_effects_may_substitute(left: TimingEffects, right: TimingEffects) -> bool:
+    """Compare possible substitutions, treating unknown write effects conservatively."""
     if left == () or right == ():
         return False
     return (
         left is None
         or right is None
-        or any(not effect.independent_of(other) for effect in left for other in right)
+        or any(effect.may_substitute_for(other) for effect in left for other in right)
+    )
+
+
+def timing_effects_share_targets(left: TimingEffects, right: TimingEffects) -> bool:
+    """Check ordering dependencies, including different writes to the same target."""
+    if left == () or right == ():
+        return False
+    return (
+        left is None
+        or right is None
+        or any(
+            not effect.entities.isdisjoint(other.entities)
+            for effect in left
+            for other in right
+        )
     )
 
 
@@ -112,7 +128,9 @@ class TimingRestriction:
     ) -> ActionTimingError | None:
         if self.intent in (intent, TimingIntent.FUTURE) and intent in FUTURE_TIMING:
             return None
-        if self.intent == intent or not timing_effects_overlap(self.effects, effects):
+        if self.intent == intent or not timing_effects_may_substitute(
+            self.effects, effects
+        ):
             return None
         if self.intent is TimingIntent.UNCLEAR:
             return ActionTimingError(

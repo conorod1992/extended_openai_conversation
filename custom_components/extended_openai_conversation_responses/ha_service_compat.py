@@ -128,11 +128,11 @@ class NativeTimingEffect:
     entities: frozenset[str]
     light_power: bool | None = None
 
-    def independent_of(self, other: NativeTimingEffect) -> bool:
-        return self.entities.isdisjoint(other.entities) or (
-            self.light_power is not None
-            and other.light_power is not None
-            and self.light_power != other.light_power
+    def may_substitute_for(self, other: NativeTimingEffect) -> bool:
+        return not self.entities.isdisjoint(other.entities) and (
+            self.light_power is None
+            or other.light_power is None
+            or self.light_power == other.light_power
         )
 
 

@@ -67,7 +67,8 @@ from .timing_dispatch import (
     TimingEffects,
     TimingRestriction,
     action_timing_effects,
-    timing_effects_overlap,
+    timing_effects_may_substitute,
+    timing_effects_share_targets,
 )
 from .tool_replay_guard import (
     async_was_unacknowledged_equivalent,
@@ -433,6 +434,71 @@ class _TimingPreflight:
     intent: TimingIntent
     effects: TimingEffects
     terminal: bool = False
+    clarify: bool = False
+
+
+def _reject_conflicting_future_calls(
+    preflight: dict[str, _TimingPreflight],
+    future_calls: dict[str, TimingEffects],
+    restrictions: list[TimingRestriction],
+) -> None:
+    """Settle future timing conflicts before checking any immediate write."""
+    for call_id in tuple(future_calls):
+        checked = preflight[call_id]
+        for restriction in restrictions:
+            if conflict := restriction.conflict(checked.intent, checked.effects):
+                preflight[call_id] = replace(
+                    checked,
+                    outcome=correctable_validation_failure(conflict),
+                    clarify=True,
+                )
+                del future_calls[call_id]
+                # The whole rejected call is future-only evidence. Its rejected
+                # mode must not replace the earlier mode or conflict with other
+                # valid future corrections in this response.
+                restrictions.append(
+                    TimingRestriction(TimingIntent.FUTURE, checked.effects)
+                )
+                break
+
+
+def _order_calls_for_future_admission(
+    entity: Any,
+    calls: list[llm.ToolInput],
+    tools: Mapping[str, dict[str, Any]],
+    preflight: Mapping[str, _TimingPreflight],
+    future_calls: Mapping[str, TimingEffects],
+) -> list[llm.ToolInput]:
+    """Hold potential substitutes and preserve the order of dependent writes."""
+    if not future_calls:
+        return calls
+
+    ordered = []
+    waiting: list[tuple[llm.ToolInput, TimingEffects]] = []
+    later_futures = dict(future_calls)
+    for call in calls:
+        if call.id in later_futures:
+            del later_futures[call.id]
+        elif (later_futures or waiting) and (
+            tool := tools.get(call.tool_name)
+        ) is not None:
+            checked = preflight.get(call.id)
+            outcome = checked.outcome if checked else None
+            if not isinstance(outcome, CorrectableToolFailure):
+                arguments = outcome[0].tool_args if outcome else call.tool_args
+                effects = action_timing_effects(entity.hass, tool, arguments)
+                if any(
+                    timing_effects_may_substitute(effects, future)
+                    for future in later_futures.values()
+                ) or any(
+                    timing_effects_share_targets(effects, earlier)
+                    for _, earlier in waiting
+                ):
+                    waiting.append((call, effects))
+                    continue
+        ordered.append(call)
+    ordered.extend(call for call, _ in waiting)
+    return ordered
 
 
 def _legacy_timing_intent(spec: dict[str, Any], arguments: Any) -> TimingIntent:
@@ -739,35 +805,12 @@ async def _async_execute_with_recovery(
             elif checked.intent in FUTURE_TIMING:
                 future_calls[call.id] = checked.effects
 
-        # A potentially overlapping immediate call waits for later future
-        # admissions. A queue failure may occur even after successful preflight.
-        # Disjoint calls keep their position and the batch remains nontransactional.
-        ordered_calls = deque[llm.ToolInput]()
-        held_calls = deque[llm.ToolInput]()
-        later_future_effects: list[TimingEffects] = []
-        for call in reversed(pending_tool_calls):
-            if call.id in future_calls:
-                later_future_effects.append(future_calls[call.id])
-                ordered_calls.appendleft(call)
-                continue
-            checked = preflight.get(call.id)
-            outcome = checked.outcome if checked else None
-            tool = request_tools_by_name.get(call.tool_name)
-            if (
-                later_future_effects
-                and tool is not None
-                and not isinstance(outcome, CorrectableToolFailure)
-            ):
-                arguments = outcome[0].tool_args if outcome else call.tool_args
-                effects = action_timing_effects(entity.hass, tool, arguments)
-                if any(
-                    timing_effects_overlap(effects, future)
-                    for future in later_future_effects
-                ):
-                    held_calls.appendleft(call)
-                    continue
-            ordered_calls.appendleft(call)
-        ordered_calls.extend(held_calls)
+        _reject_conflicting_future_calls(preflight, future_calls, restrictions)
+        # A queue failure is still possible after preflight. Delay overlapping
+        # immediate writes until the applicable future calls have been handled.
+        ordered_calls = _order_calls_for_future_admission(
+            entity, pending_tool_calls, request_tools_by_name, preflight, future_calls
+        )
     except BaseException as err:
         append_unresolved_tool_results(
             chat_log, entity.entity_id, pending_tool_calls, error=err
@@ -802,17 +845,19 @@ async def _async_execute_with_recovery(
             timing_refusal = (
                 isinstance(outcome, CorrectableToolFailure) and checked is not None
             )
-            clarify = bool(checked and checked.intent is TimingIntent.UNCLEAR)
-            if restrictions and not isinstance(outcome, CorrectableToolFailure):
+            clarify = bool(
+                checked and (checked.clarify or checked.intent is TimingIntent.UNCLEAR)
+            )
+            if (
+                restrictions
+                and not isinstance(outcome, CorrectableToolFailure)
+                and (checked is None or checked.intent not in FUTURE_TIMING)
+            ):
                 assert function_tool is not None
                 validated, _ = outcome
                 intent = checked.intent if checked else TimingIntent.IMMEDIATE
-                effects = (
-                    checked.effects
-                    if checked and intent in FUTURE_TIMING
-                    else action_timing_effects(
-                        entity.hass, function_tool, validated.tool_args
-                    )
+                effects = action_timing_effects(
+                    entity.hass, function_tool, validated.tool_args
                 )
                 for restriction in restrictions:
                     if conflict := restriction.conflict(intent, effects):

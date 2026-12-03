@@ -228,6 +228,148 @@ def _timing_light_action(entity_id, /, *, domain="light", service="turn_on", **d
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("future_first", [True, False])
+async def test_rejected_future_correction_protects_its_full_batch(
+    hass, freezer, monkeypatch, api_mode, future_first
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    agent = await _timed_agent(hass, api_mode, recovery=True)
+    first, second, other = ("light.timing_a", "light.timing_b", "light.timing_other")
+    calls = await _install_timing_lights(hass, first, second, other)
+    action_a = _timing_light_action(first, brightness=100)
+    action_b = _timing_light_action(second, brightness=150)
+    wrong_mode = (
+        "wrong-mode",
+        _NAME,
+        {
+            "list": [action_a, action_b],
+            "timing": {"mode": "delay", "delay_seconds": 3600},
+        },
+    )
+    early_b = ("early-b", _NAME, {"list": [action_b], "timing": {"mode": "now"}})
+    ordered = (wrong_mode, early_b) if future_first else (early_b, wrong_mode)
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            emit_call(
+                "invalid-at", _NAME, {"list": [action_a], "timing": {"mode": "at"}}
+            ),
+            _wire_batch(
+                api_mode,
+                *ordered,
+                (
+                    "disjoint",
+                    _NAME,
+                    {
+                        "list": [_timing_light_action(other, brightness=200)],
+                        "timing": {"mode": "now"},
+                    },
+                ),
+            ),
+            emit_text("Finished."),
+        ],
+    )
+
+    result = await _converse(hass, agent, "Set the timing we agreed on")
+    assert calls == [(other, 200)]
+    assert hass.states.get(first).state == hass.states.get(second).state == "off"
+    assert hass.states.get(other).attributes["brightness"] == 200
+    assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+    # The initial refusal and the two conflicts exhaust automatic recovery.
+    assert result.response.error_code
+    assert "confirm which action should run and when" in json.dumps(
+        result.response.as_dict()
+    )
+    assert len(wire.requests) == 2
+    assert (
+        _wire_result(api_mode, wire.requests[1], "invalid-at")["result"]["reason"]
+        == "correctable_tool_error"
+    )
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("chain", [False, True])
+async def test_future_admission_preserves_dependent_immediate_order(
+    hass, freezer, monkeypatch, api_mode, chain
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    agent = await _timed_agent(hass, api_mode)
+    first, second = "light.timing_a", "light.timing_b"
+    calls = await _install_timing_lights(hass, first, second)
+    on = _timing_light_action(first, brightness=100)
+    off = _timing_light_action(first, service="turn_off")
+    now = {"mode": "now"}
+    due = {"mode": "at", "local_time": "2026-12-02T23:00:00"}
+    immediate = [("turn-on", _NAME, {"list": [on], "timing": now})]
+    expected = [(first, 100), (first, "off")]
+    if chain:
+        # A separate service call in the same wrapper links the second light
+        # to the first, so the final immediate call must wait as well.
+        immediate.extend(
+            [
+                (
+                    "turn-off",
+                    _NAME,
+                    {
+                        "list": [off, _timing_light_action(second, service="turn_off")],
+                        "timing": now,
+                    },
+                ),
+                (
+                    "final-on",
+                    _NAME,
+                    {
+                        "list": [_timing_light_action(second, brightness=150)],
+                        "timing": now,
+                    },
+                ),
+            ]
+        )
+        expected.extend([(second, "off"), (second, 150)])
+    else:
+        immediate.append(("turn-off", _NAME, {"list": [off], "timing": now}))
+    scheduled = {"list": [on], "timing": due}
+    _, emit_text, _ = _wire_formats(api_mode)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _wire_batch(api_mode, *immediate, ("future", _NAME, scheduled)),
+            emit_text("Scheduled."),
+        ],
+    )
+
+    assert (
+        _speech(await _converse(hass, agent, "Set the lights now and at 11 pm"))
+        == "Scheduled."
+    )
+    assert calls == expected
+    assert hass.states.get(first).state == "off"
+    assert hass.states.get(second).state == ("on" if chain else "off")
+    for call_id, _, _ in immediate:
+        assert all(
+            row["success"]
+            for row in _wire_result(api_mode, wire.requests[1], call_id)["result"]
+        )
+    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    (record,) = manager._records.values()
+    assert (
+        _wire_result(api_mode, wire.requests[1], "future")["action_id"]
+        == record.call_id
+    )
+    assert record.due_at == "2026-12-02T23:00:00+00:00"
+    assert record.arguments == {"list": [on]}
+    await _execute_now(hass, manager, record.call_id, freezer)
+    assert calls == [*expected, (first, 100)]
+    assert hass.states.get(first).attributes["brightness"] == 100
+    assert not manager._records
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
 @pytest.mark.parametrize(
     "selector",
     [
