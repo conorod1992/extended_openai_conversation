@@ -96,6 +96,8 @@ jobs:
           fi
 
           echo "from_sha=$(git rev-parse "refs/tags/${FROM_VERSION}^{commit}")" >> "$GITHUB_OUTPUT"
+          HISTORICAL_HA="$(python -c 'import json,sys; data=json.load(open(sys.argv[1])); print("2026.9.4" if "openai==2.45.0" in data["requirements"] else "")' "$FROM_COMPONENT/manifest.json")"
+          echo "historical_ha=$HISTORICAL_HA" >> "$GITHUB_OUTPUT"
           echo "from_version=$FROM_VERSION" >> "$GITHUB_OUTPUT"
           echo "to_version=$TO_MANIFEST_VERSION" >> "$GITHUB_OUTPUT"
           echo "from_component=$FROM_COMPONENT" >> "$GITHUB_OUTPUT"
@@ -120,14 +122,14 @@ jobs:
           npx playwright --version
           test -d "${PLAYWRIGHT_BROWSERS_PATH}"
 
-      - name: Build compatible runtime for the active published-release journey
-        if: steps.payloads.outputs.from_version == '6.8.3'
+      - name: Build compatible runtime for the published release
+        if: steps.payloads.outputs.historical_ha != ''
         env:
           HISTORICAL_RUNTIME_DIR: ${{ runner.temp }}/upgrade-released-runtime
           HISTORICAL_MANIFEST: ${{ steps.payloads.outputs.from_component }}/manifest.json
           HISTORICAL_RELEASE_TAG: ${{ steps.payloads.outputs.from_version }}
           HISTORICAL_RELEASE_SHA: ${{ steps.payloads.outputs.from_sha }}
-          HISTORICAL_HA_VERSION: "2026.9.4"
+          HISTORICAL_HA_VERSION: ${{ steps.payloads.outputs.historical_ha }}
           HISTORICAL_BASE_IMAGE: ghcr.io/${{ github.repository_owner }}/extended-openai-ci-stable:browser-stable
         run: |
           apt-get update
@@ -135,15 +137,17 @@ jobs:
           bash ci/prepare_historical_runtime.sh
           echo "UPGRADE_RELEASED_PYTHON=$HISTORICAL_RUNTIME_DIR/bin/python" >> "$GITHUB_ENV"
 
-      - name: Install requirements for both integration payloads
+      - name: Install requirements in the candidate environment
         env:
           FROM_COMPONENT: ${{ steps.payloads.outputs.from_component }}
           TO_COMPONENT: ${{ steps.payloads.outputs.to_component }}
+          HISTORICAL_HA_VERSION: ${{ steps.payloads.outputs.historical_ha }}
         run: |
-          python ci/install_ha_dependencies.py \
-            --manifest "$FROM_COMPONENT/manifest.json" \
-            --manifest "$TO_COMPONENT/manifest.json" \
-            --integration infrared --integration radio_frequency
+          requirements=(--manifest "$TO_COMPONENT/manifest.json" --integration infrared --integration radio_frequency)
+          if [[ -z "$HISTORICAL_HA_VERSION" ]]; then
+            requirements+=(--manifest "$FROM_COMPONENT/manifest.json")
+          fi
+          python ci/install_ha_dependencies.py "${requirements[@]}"
 
       - name: Verify resolved Home Assistant environment
         run: |

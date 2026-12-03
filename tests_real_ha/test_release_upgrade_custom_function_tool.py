@@ -14,10 +14,8 @@ import sys
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
-from uuid import uuid4
 
 from aiohttp.test_utils import TestClient, TestServer
-import pytest
 import yaml
 
 DOMAIN = "extended_openai_conversation_responses"
@@ -30,10 +28,13 @@ _CONFIG_DIR_ENV = "UPGRADE_CUSTOM_TOOL_CONFIG_DIR"
 _STATE_FILE = "upgrade-custom-tool-state.json"
 _CUSTOM_TOOL_NAME = "upgrade_phone_tool"
 
-pytestmark = pytest.mark.skipif(
-    not os.environ.get(_FROM_COMPONENT_ENV) or not os.environ.get(_TO_COMPONENT_ENV),
-    reason="requires released and candidate component payloads",
-)
+if not os.environ.get(_CHILD_PHASE_ENV):
+    import pytest
+
+    pytestmark = pytest.mark.skipif(
+        not os.environ.get(_FROM_COMPONENT_ENV) or not os.environ.get(_TO_COMPONENT_ENV),
+        reason="requires released and candidate component payloads",
+    )
 
 
 class _ProviderRequestCaptured(RuntimeError):
@@ -92,8 +93,13 @@ def _run_child(config_dir: Path, phase: str) -> subprocess.CompletedProcess[str]
     env = os.environ.copy()
     env[_CHILD_PHASE_ENV] = phase
     env[_CONFIG_DIR_ENV] = str(config_dir)
+    interpreter = (
+        os.environ.get("UPGRADE_RELEASED_PYTHON", sys.executable)
+        if phase == "released"
+        else sys.executable
+    )
     return subprocess.run(
-        [sys.executable, str(Path(__file__).resolve())],
+        [interpreter, str(Path(__file__).resolve())],
         cwd=config_dir,
         env=env,
         text=True,
@@ -209,17 +215,14 @@ async def _management_ws_calls(
     hass: Any, messages: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """Send real authenticated commands through HA's WebSocket API."""
+    from homeassistant.auth.const import GROUP_ID_ADMIN
     from homeassistant.setup import async_setup_component
-    from pytest_homeassistant_custom_component.common import CLIENT_ID, MockUser
 
     assert await async_setup_component(hass, "websocket_api", {})
-    admin = MockUser(
-        id=f"upgrade-custom-tool-{uuid4().hex}",
-        name="Upgrade Custom Tool Admin",
-        is_owner=True,
+    admin = await hass.auth.async_create_user(
+        "Upgrade Custom Tool Admin", group_ids=[GROUP_ID_ADMIN]
     )
-    admin.add_to_hass(hass)
-    refresh_token = await hass.auth.async_create_refresh_token(admin, CLIENT_ID)
+    refresh_token = await hass.auth.async_create_refresh_token(admin, "http://localhost/")
     access_token = hass.auth.async_create_access_token(refresh_token)
 
     results: list[dict[str, Any]] = []
@@ -284,8 +287,12 @@ def _assert_enum_semantics(tool: dict[str, Any]) -> None:
     )
     validate = function_execution.validate_function_arguments
     assert validate(tool["spec"], {"phone": "mobile"}) == {"phone": "mobile"}
-    with pytest.raises(HomeAssistantError):
+    try:
         validate(tool["spec"], {"phone": "fax"})
+    except HomeAssistantError:
+        pass
+    else:
+        raise AssertionError("The phone schema accepted an unsupported value")
 
 
 async def _released_phase(hass: Any, config_dir: Path) -> None:
@@ -499,7 +506,9 @@ async def _child_main() -> None:
 
 
 def test_published_release_custom_function_tool_survives_candidate_upgrade(
+    socket_enabled,
     tmp_path: Path,
+    unused_tcp_port: int,
 ) -> None:
     """Exercise a 6.8.3-compatible custom tool through a real release upgrade."""
     from_component = Path(os.environ[_FROM_COMPONENT_ENV]).resolve()
@@ -519,7 +528,8 @@ def test_published_release_custom_function_tool_survives_candidate_upgrade(
     config_dir = tmp_path / "ha-custom-tool-config"
     config_dir.mkdir()
     (config_dir / "configuration.yaml").write_text(
-        "homeassistant:\n  name: Custom Function Tool Upgrade Acceptance\n",
+        "homeassistant:\n  name: Custom Function Tool Upgrade Acceptance\n"
+        f"http:\n  server_host: 127.0.0.1\n  server_port: {unused_tcp_port}\n",
         encoding="utf-8",
     )
 

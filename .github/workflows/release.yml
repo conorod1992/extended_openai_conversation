@@ -187,12 +187,14 @@ jobs:
           fi
 
           echo "has_previous=true" >> "$GITHUB_OUTPUT"
+          HISTORICAL_HA="$(python -c 'import json,sys; data=json.load(open(sys.argv[1])); print("2026.9.4" if "openai==2.45.0" in data["requirements"] else "")' "$PREVIOUS_COMPONENT/manifest.json")"
+          echo "historical_ha=$HISTORICAL_HA" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse "refs/tags/${LATEST_RELEASE}^{commit}")" >> "$GITHUB_OUTPUT"
           echo "version=$LATEST_RELEASE" >> "$GITHUB_OUTPUT"
           echo "component=$PREVIOUS_COMPONENT" >> "$GITHUB_OUTPUT"
 
       - name: Install requirements for previous and candidate payloads
-        if: steps.previous_release.outputs.has_previous == 'true'
+        if: steps.previous_release.outputs.has_previous == 'true' && steps.previous_release.outputs.historical_ha == ''
         env:
           FROM_COMPONENT: ${{ steps.previous_release.outputs.component }}
           TO_COMPONENT: ${{ steps.payload.outputs.root }}/custom_components/extended_openai_conversation_responses
@@ -202,14 +204,14 @@ jobs:
             --manifest "$TO_COMPONENT/manifest.json" \
             --integration infrared --integration radio_frequency
 
-      - name: Prepare the compatible runtime for the published 6.8.3 source
-        if: steps.previous_release.outputs.version == '6.8.3'
+      - name: Prepare the compatible runtime for the published source
+        if: steps.previous_release.outputs.historical_ha != ''
         env:
           HISTORICAL_RUNTIME_DIR: ${{ runner.temp }}/release-upgrade-source-runtime
           HISTORICAL_MANIFEST: ${{ steps.previous_release.outputs.component }}/manifest.json
           HISTORICAL_RELEASE_TAG: ${{ steps.previous_release.outputs.version }}
           HISTORICAL_RELEASE_SHA: ${{ steps.previous_release.outputs.sha }}
-          HISTORICAL_HA_VERSION: "2026.9.4"
+          HISTORICAL_HA_VERSION: ${{ steps.previous_release.outputs.historical_ha }}
           HISTORICAL_BASE_IMAGE: ubuntu-latest
         run: |
           sudo apt-get update

@@ -98,12 +98,19 @@ def test_release_acceptance_uses_exact_fixtures_and_core_dependencies():
     assert 'python ci/install_ha_test_plugin.py "$VERSION" "$PLUGIN_VERSION"' in install
     assert "python -m pip install --constraint" in install
     assert "ci/install_ha_dependencies.py" in release[before_upgrade]["run"]
+    assert "steps.previous_release.outputs.historical_ha == ''" in release[before_upgrade]["if"]
     assert (
         ' --manifest "$FROM_COMPONENT/manifest.json"' in release[before_upgrade]["run"]
     )
     assert ' --manifest "$TO_COMPONENT/manifest.json"' in release[before_upgrade]["run"]
     assert "python -m ci.verify_release_ha_environment" in release[verify]["run"]
     assert "python -m pip check" in release[verify]["run"]
+    historical = next(step for step in release if step.get("name") == "Prepare the compatible runtime for the published source")
+    assert historical["env"]["HISTORICAL_HA_VERSION"] == "${{ steps.previous_release.outputs.historical_ha }}"
+    assert "UPGRADE_RELEASED_PYTHON=" in historical["run"]
+    acceptance = workflow("upgrade-acceptance.yml")["jobs"]["upgrade"]["steps"]
+    dependencies = next(step for step in acceptance if step.get("name") == "Install requirements in the candidate environment")
+    assert 'if [[ -z "$HISTORICAL_HA_VERSION" ]]; then' in dependencies["run"]
 
 
 def test_every_enhanced_job_checks_out_the_one_prepare_candidate():
@@ -488,15 +495,17 @@ def test_enhanced_prebuilt_lanes_keep_exact_browser_ha_and_certification_coverag
     assert "python ci/actions_schedule.py" in schedule_campaigns["run"]
 
 
-def test_active_release_upgrade_builds_a_verified_historical_runtime():
+def test_release_upgrade_builds_a_verified_historical_runtime_for_published_pins():
     steps = workflow("upgrade-acceptance.yml")["jobs"]["upgrade"]["steps"]
     historical = next(
         step
         for step in steps
-        if "active published-release journey" in step.get("name", "")
+        if step.get("name") == "Build compatible runtime for the published release"
     )
-    assert historical["if"] == "steps.payloads.outputs.from_version == '6.8.3'"
-    assert historical["env"]["HISTORICAL_HA_VERSION"] == "2026.9.4"
+    assert historical["if"] == "steps.payloads.outputs.historical_ha != ''"
+    assert historical["env"]["HISTORICAL_HA_VERSION"] == "${{ steps.payloads.outputs.historical_ha }}"
+    payloads = next(step for step in steps if step.get("id") == "payloads")
+    assert 'print("2026.9.4" if "openai==2.45.0"' in payloads["run"]
     assert "bash ci/prepare_historical_runtime.sh" in historical["run"]
     assert (
         "UPGRADE_RELEASED_PYTHON=$HISTORICAL_RUNTIME_DIR/bin/python"
