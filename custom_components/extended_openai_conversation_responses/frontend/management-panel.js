@@ -3284,6 +3284,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
           const searching = this._eocHistoryMode === "search";
           const offset = Number(current.offset || 0);
           const previousPage = removed && !sessions.length && offset > 0;
+          const refillPage = removed && (current.has_more || current.browse_limit_reached);
           this._contentData = {
             ...this._contentData,
             // Search pages contain turns: the deleted conversation may also
@@ -3295,15 +3296,16 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
               ...current,
               sessions,
               returned: Math.max(0, Number(current.returned ?? current.sessions?.length ?? 0) - removed),
-              next_offset: Math.max(0, Number(current.offset || 0) + sessions.length),
               ...(Number.isFinite(Number(current.total))
                 ? {total: Math.max(0, Number(current.total) - removed)}
                 : {}),
             },
           };
           if (removed) this._adjustConversationScopeCount(-1);
-          if (searching || previousPage) {
-            const nextPage = searching ? 0 : Math.max(0, offset - Number(current.limit || 50));
+          if (searching || previousPage || refillPage) {
+            // Refill a shortened middle page so Next and Previous use the
+            // same page boundaries after the server removes the row.
+            const nextPage = searching ? 0 : previousPage ? Math.max(0, offset - Number(current.limit || 50)) : offset;
             if (!await getRouteFeature("data-memory/conversations").loadConversationPage(this, nextPage)) throw new Error("Conversation history could not be refreshed.");
           } else {
             this._render();

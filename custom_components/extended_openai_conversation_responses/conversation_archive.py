@@ -2797,6 +2797,9 @@ def _search_archive_snapshot(
                 heapreplace(ranked, candidate)
     ranked.sort(key=lambda item: item[:3], reverse=True)
     page = ranked[offset : offset + limit]
+    next_offset = offset + len(page)
+    more_matches = total > next_offset
+    at_limit = more_matches and next_offset > MAX_SEARCH_OFFSET
     return {
         "results": [
             {
@@ -2812,7 +2815,9 @@ def _search_archive_snapshot(
         ],
         "offset": offset,
         "limit": limit,
-        "has_more": total > offset + limit,
+        "has_more": more_matches and not at_limit,
+        "next_offset": next_offset if more_matches and not at_limit else None,
+        **({"browse_limit_reached": True} if at_limit else {}),
     }
 
 

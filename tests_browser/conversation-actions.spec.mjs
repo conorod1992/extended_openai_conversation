@@ -78,6 +78,41 @@ for (const bundled of [false, true]) test(`Archive browse limit keeps backward n
   await expectHarnessClean(page, errors);
 });
 
+test("Deleting from a middle Archive page keeps Next and Previous on page boundaries", async ({page}) => {
+  const errors = trackPageErrors(page);
+  const url = fixtureUrl("data-memory/conversations", "&seed_conversations=1");
+  await page.goto(url);
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.getByRole("heading", {name:"Kitchen project"})).toBeVisible();
+  await page.evaluate(() => {
+    const state = browserHarness.getState();
+    const original = state.conversations.sessions[0];
+    state.conversations.sessions = Array.from({length:125}, (_, i) => ({
+      ...structuredClone(original), session_id:`session-${i+1}`, title:`Archive ${i+1}`,
+    }));
+    localStorage.setItem("extended-openai-browser-harness-state-v3", JSON.stringify(state));
+  });
+  await page.goto(url);
+  const pager = panel.locator(".eoc-history-pager");
+  const next = pager.getByRole("button", {name:"Next", exact:true});
+  const previous = pager.getByRole("button", {name:"Previous", exact:true});
+  await expect(pager).toContainText("1–50 of 125");
+  await next.click();
+  await expect(pager).toContainText("51–100 of 125");
+  await panel.locator('.delete-session[data-id="session-60"]').click();
+  await acceptConfirmation(panel);
+  await expect(panel.getByRole("heading", {name:"Archive 60", exact:true})).toHaveCount(0);
+  await next.click();
+  await expect(pager).toContainText("101–124 of 124");
+  await expect(panel.getByRole("heading", {name:"Archive 101", exact:true})).toHaveCount(0);
+  await expect(panel.getByRole("heading", {name:"Archive 102", exact:true})).toBeVisible();
+  await previous.click();
+  await expect(pager).toContainText("51–100 of 124");
+  await expect(panel.getByRole("heading", {name:"Archive 50", exact:true})).toHaveCount(0);
+  await expect(panel.getByRole("heading", {name:"Archive 101", exact:true})).toBeVisible();
+  await expectHarnessClean(page, errors);
+});
+
 test("Archive search and repeated page navigation settle their controls", async ({page}) => {
   const errors = trackPageErrors(page);
   const url = fixtureUrl("data-memory/conversations", "&seed_conversations=1");

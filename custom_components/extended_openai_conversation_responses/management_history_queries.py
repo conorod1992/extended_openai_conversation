@@ -13,6 +13,7 @@ from homeassistant.util import dt as dt_util
 
 from .conversation_archive import (
     MAX_EXCERPT_LENGTH,
+    MAX_SEARCH_OFFSET,
     ArchiveSession,
     ArchiveTurn,
     ConversationArchive,
@@ -46,7 +47,7 @@ from .usage import (
     usage_run_fields,
 )
 
-MAX_MANAGEMENT_HISTORY_OFFSET = 10_000
+MAX_MANAGEMENT_HISTORY_OFFSET = MAX_SEARCH_OFFSET
 
 
 def _bounded_mapping(

@@ -18,6 +18,7 @@ from custom_components.extended_openai_conversation_responses import (
 )
 from custom_components.extended_openai_conversation_responses.conversation_archive import (
     MAX_SEARCH_LIMIT,
+    MAX_SEARCH_OFFSET,
     MAX_TEXT_LENGTH,
     ArchiveSession,
     ArchiveTurn,
@@ -1721,6 +1722,31 @@ def test_search_snapshot_filters_dates_ranks_phrase_and_paginates() -> None:
     second = _search_archive_snapshot(((session, turns),), "shoes", None, None, 1, 1)
     assert first["has_more"] is True
     assert first["results"][0]["turn_id"] != second["results"][0]["turn_id"]
+
+
+async def test_model_archive_search_distinguishes_browse_limit_from_exhaustion():
+    archive = await _archive()
+    turns = [
+        _turn(turn_id=f"match-{index}", user_text="Trailhead", sequence=index)
+        for index in range(MAX_SEARCH_OFFSET + 3)
+    ]
+    await archive.async_replace_backup([_session(turn_count=len(turns))], turns)
+
+    capped = await archive.async_search("user:alice", "Trailhead", offset=MAX_SEARCH_OFFSET, limit=1)
+    assert len(capped["results"]) == 1
+    assert capped["has_more"] is False
+    assert capped["next_offset"] is None
+    assert capped["browse_limit_reached"] is True
+
+    before = await archive.async_search("user:alice", "Trailhead", offset=MAX_SEARCH_OFFSET - 1, limit=1)
+    assert before["next_offset"] == MAX_SEARCH_OFFSET
+    assert before["has_more"] is True
+
+    exhausted = await archive.async_search("user:alice", "Trailhead", offset=MAX_SEARCH_OFFSET, limit=5)
+    assert len(exhausted["results"]) == 3
+    assert exhausted["next_offset"] is None
+    assert exhausted["has_more"] is False
+    assert not exhausted.get("browse_limit_reached")
 
 
 def test_archive_search_discards_question_filler_without_losing_literal_queries() -> None:

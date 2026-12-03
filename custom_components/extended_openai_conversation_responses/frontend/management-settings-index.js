@@ -35,8 +35,8 @@ export const SETTINGS_INDEX = [
   ...settingsFor("assistant", "prompt-context", [
     ["Include current date & time", "Adds the Home Assistant-local date and time to the model context.", "date time current context prompt", "current_datetime_enabled", {format:"boolean"}],
     ["Include exposed devices", "Adds exposed entity names and current states to the model context.", "devices entities exposed states context prompt", "exposed_entities_enabled", {format:"boolean"}],
-    ["Current date/time format", "Optional custom prompt template for current date and time.", "advanced context template datetime format", "current_datetime_template", {target:"config-prompt", format:"template"}],
-    ["Device context format", "Optional custom prompt template for exposed entity context.", "advanced context template devices entities format", "exposed_entities_template", {target:"config-prompt", format:"template"}],
+    ["Current date/time format", "Optional custom prompt template for current date and time.", "advanced context template datetime format", "current_datetime_template", {format:"template"}],
+    ["Device context format", "Optional custom prompt template for exposed entity context.", "advanced context template devices entities format", "exposed_entities_template", {format:"template"}],
     ["System prompt", "Instructions supplied to the assistant on each request.", "prompt instructions system template", "prompt", {target:"prompt-editor", format:"prompt"}],
   ]),
 
