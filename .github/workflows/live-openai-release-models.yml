@@ -1,0 +1,23 @@
+name: Live OpenAI release models
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  live:
+    name: Live release journey (${{ matrix.model }})
+    if: github.actor == 'conorod1992'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        model: [gpt-6.2-sol, gpt-6.2-astra]
+    uses: ./.github/workflows/live-openai-full-e2e.yml
+    with:
+      model: ${{ matrix.model }}
+    secrets:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

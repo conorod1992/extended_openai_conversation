@@ -9,12 +9,21 @@ on:
         default: "gpt-5.6"
         type: string
 
+  workflow_call:
+    inputs:
+      model:
+        required: true
+        type: string
+    secrets:
+      OPENAI_API_KEY:
+        required: true
+
 permissions:
   contents: read
   packages: read
 
 concurrency:
-  group: full-live-openai-e2e
+  group: full-live-openai-e2e-${{ inputs.model }}
   cancel-in-progress: false
 
 jobs:
@@ -110,7 +119,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: live-openai-full-e2e-${{ github.sha }}
+          name: live-openai-full-e2e-${{ github.sha }}-${{ inputs.model }}
           path: live-openai-full-e2e-report.json
           if-no-files-found: error
           retention-days: 14
