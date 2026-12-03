@@ -60,13 +60,28 @@ def validate_azure_chat_filter_results(
 def validate_chat_completion_filters(response: Any, choices: Iterable[Any]) -> None:
     """Validate prompt and choice filtering for a complete Chat response."""
     budget = ProviderOutputBudget()
-    prompt_filters = (
-        response.get("prompt_filter_results")
-        if isinstance(response, Mapping)
-        else getattr(response, "prompt_filter_results", None)
-    )
-    validate_azure_chat_filter_results(prompt_filters, budget)
+    validate_chat_prompt_filters(response, budget)
     for choice in choices:
         validate_azure_chat_filter_results(
             chat_choice_metadata(choice).get("content_filter_results"), budget
         )
+
+
+def chat_prompt_filter_metadata(response: Any) -> dict[str, Any]:
+    """Keep both Azure prompt metadata names used on the Chat wire."""
+    metadata = {}
+    for field in ("prompt_filter_results", "prompt_annotations"):
+        value = (
+            response.get(field)
+            if isinstance(response, Mapping)
+            else getattr(response, field, None)
+        )
+        if value is not None:
+            metadata[field] = value
+    return metadata
+
+
+def validate_chat_prompt_filters(response: Any, budget: ProviderOutputBudget) -> None:
+    """Apply the shared filter inspection to a Chat response or stream chunk."""
+    for value in chat_prompt_filter_metadata(response).values():
+        validate_azure_chat_filter_results(value, budget)

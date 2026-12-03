@@ -156,6 +156,7 @@ from .provider_chat_filter import (
     chat_choice_metadata,
     validate_azure_chat_filter_results,
     validate_chat_completion_filters,
+    validate_chat_prompt_filters,
 )
 from .provider_content import ChatReasoningReplay, RoutedReasoning, answer_text
 from .provider_errors import (
@@ -2661,6 +2662,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             event_count += 1
             try:
                 budget.event()
+                validate_chat_prompt_filters(chunk, budget)
                 choices = provider_array(
                     getattr(chunk, "choices", None), "Chat choices"
                 )

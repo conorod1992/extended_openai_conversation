@@ -13,7 +13,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from custom_components.extended_openai_conversation_responses import debug, ha_actions
+from custom_components.extended_openai_conversation_responses import debug, ha_actions, request
 from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_AUTO,
     API_MODE_CHAT_COMPLETIONS,
@@ -495,6 +495,53 @@ async def _say(hass: HomeAssistant, agent: Any) -> conversation.ConversationResu
 def _speech(result: conversation.ConversationResult) -> str:
     assert result.response.error_code is None
     return result.response.as_dict()["speech"]["plain"]["speech"]
+
+
+@pytest.mark.parametrize("streaming", [True, False], ids=["streamed", "completed"])
+@pytest.mark.parametrize("failure", [None, "prompt_filter_results", "prompt_annotations", "choice"], ids=["success", "prompt-results", "prompt-annotations", "choice"])
+async def test_foreground_chat_checks_azure_prompt_and_choice_filters(
+    hass, monkeypatch, streaming, failure
+):
+    if not streaming:
+        capabilities = request.request_model_capabilities
+        monkeypatch.setattr(
+            request, "request_model_capabilities",
+            lambda *args, **kwargs: {**capabilities(*args, **kwargs), "streaming": False},
+        )
+    agent = await _agent(hass, API_MODE_CHAT_COMPLETIONS)
+    text = "Provider text."
+    frame = json.loads(_chat_sse_text(text).splitlines()[0].removeprefix(b"data: "))
+    choice = frame["choices"][0]
+    allowed = {"hate": {"filtered": False, "severity": "safe"}}
+    denied = {"error": {"code": "content_filter_error"}}
+    annotations = {
+        key: [{"content_filter_results": denied if failure == key else allowed}]
+        for key in ("prompt_filter_results", "prompt_annotations")
+    }
+    choice["content_filter_results"] = denied if failure == "choice" else allowed
+    usage = {"prompt_tokens": 11, "completion_tokens": 3, "total_tokens": 14}
+    if streaming:
+        # A late prompt annotation may arrive after the text and stop signal.
+        empty_frame = {**frame, "choices": []}
+        frames = [frame, {**empty_frame, **annotations}, {**empty_frame, "usage": usage}]
+        reply = ("".join(f"data: {json.dumps(item)}\n\n" for item in frames) + "data: [DONE]\n\n").encode()
+    else:
+        choice["message"] = choice.pop("delta")
+        reply = (200, {**frame, **annotations, "object": "chat.completion", "usage": usage})
+    wire = _install_wire(monkeypatch, agent, [reply])
+
+    result = await _say(hass, agent)
+    if failure:
+        assert result.response.error_code is not None
+        assert "content filtering failed" in json.dumps(result.response.as_dict())
+        assert text not in json.dumps(result.response.as_dict())
+    else:
+        assert _speech(result) == text
+    assert wire.requests[0]["body"]["stream"] is streaming
+    run = (await agent._usage.async_backup_data())["runs"][-1]
+    assert run["total_tokens"] == 14
+    assert run["successful"] is (failure is None)
+    assert run["failed_request_count"] == int(failure is not None)
 
 
 def _tool_result_from_chat_request(request: dict[str, Any]) -> dict[str, Any]:

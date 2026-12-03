@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from .context_usage_hardening import RequestTokenMeasurements, _capture_provider_usage
+from .provider_chat_filter import chat_prompt_filter_metadata
 from .provider_errors import ProviderStreamError
 from .provider_output_budget import (
     MAX_OUTPUT_ITEMS,
@@ -96,6 +97,8 @@ async def completed_chat_chunks(
     response_choices = provider_array(getattr(response, "choices", ()), "Chat choices")
     if len(response_choices) > 1:
         raise ProviderStreamError("Expected exactly one Chat Completions choice")
+    if metadata := chat_prompt_filter_metadata(response):
+        yield SimpleNamespace(choices=[], usage=None, **metadata)
     for choice in response_choices:
         message = provider_record(getattr(choice, "message", None), "Chat message")
         raw_calls = getattr(message, "tool_calls", None)
