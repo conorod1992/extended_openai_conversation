@@ -238,6 +238,30 @@ async def test_successful_agent_test() -> None:
     )
 
 
+async def test_run_diagnostics_explains_blocked_inherited_model_upgrade(monkeypatch):
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    hass, entry, subentry, _client, usage = _objects({"reasoning_effort": "minimal"})
+    subentry.data.pop(CONF_CHAT_MODEL)
+    with (
+        patch(
+            "custom_components.extended_openai_conversation_responses.agent_test.get_exposed_entities",
+            return_value=[],
+        ),
+        patch(
+            "custom_components.extended_openai_conversation_responses.agent_test.async_get_usage",
+            AsyncMock(return_value=usage),
+        ),
+    ):
+        result = await async_test_agent(hass, entry, subentry)
+
+    check = next(check for check in result.checks if check.name == "Inherited model")
+    assert check.status == "Warning"
+    assert "gpt-5-mini" in check.message
+    assert "Select a current model" in check.message
+    assert "Assistant → Basics" in check.message
+    assert CONF_CHAT_MODEL not in subentry.data
+
+
 async def test_probe_preparation_failure_does_not_count_as_provider_request(
     monkeypatch,
 ):

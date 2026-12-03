@@ -283,6 +283,17 @@ def is_native_openai_connection(
     )
 
 
+def inherits_direct_openai_model(
+    options: Mapping[str, Any], entry_data: Mapping[str, Any], *, client: Any = None
+) -> bool:
+    """Identify a saved assistant still using the historical OpenAI default."""
+    return (
+        CONF_CHAT_MODEL not in options
+        and not options.get("azure_model")
+        and is_native_openai_connection(entry_data, client=client)
+    )
+
+
 def new_agent_options(
     defaults: Mapping[str, Any], entry_data: Mapping[str, Any], *, client: Any = None
 ) -> dict[str, Any]:

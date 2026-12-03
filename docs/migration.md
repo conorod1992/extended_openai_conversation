@@ -46,7 +46,7 @@ installation](#side-by-side-installation).
    prompts before enabling either block to avoid duplicate context. Exact stock
    Function Tool schemas receive compatibility fixes. The historical
    unsupported `gpt-5-mini`/`flex` default changes to the `default` service
-   tier while retaining the model.
+   tier. [Review an inherited OpenAI model](#inherited-openai-models)
 4. Use **Usage & Maintenance → Diagnostics → Test assistant → Run diagnostics**
    to test the provider. Test a representative local rule, delayed Function
    Tool and Assist follow-up with the users and devices that normally use them.
@@ -55,6 +55,29 @@ installation](#side-by-side-installation).
 
 If you also upgrade Home Assistant to **2026.12**, review saved imports of its
 Broadcast tool. [Broadcast upgrade note](features/broadcast.md#upgrading-home-assistant-to-202612)
+
+### Inherited OpenAI models
+
+New direct OpenAI Conversation and AI Task assistants start with GPT-6.1
+Terra. During startup migration, a saved direct OpenAI assistant with no
+model choice receives Terra if it supports the saved request settings.
+An explicit Chat Completions configuration that needs function calling can
+receive GPT-5.2 instead. EOAI checks the saved API format, reasoning, tool
+and Web Search requirements, and request limits. For AI Task, it also checks
+support for caller-supplied tools and Structured Outputs. Saved API and
+reasoning choices carry over.
+
+If neither applicable model fits, the assistant keeps its inherited
+`gpt-5-mini`. Choose a compatible current model before its **11 December
+2026** retirement. For Conversation, check **Run diagnostics** and select
+the replacement in **Assistant → Basics**. For AI Task, check the
+integration diagnostics and open the task’s **Reconfigure** flow in
+**Settings → Devices & services**.
+
+Explicit model choices, Azure deployments, and custom-provider defaults
+carry over. If an earlier 7.0.0 build already saved Terra on a Chat
+Completions assistant that uses tools, select a compatible model in that
+assistant’s settings.
 
 ### Check behaviour that changes from 6.8.3
 

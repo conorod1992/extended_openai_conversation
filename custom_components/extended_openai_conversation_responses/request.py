@@ -62,7 +62,12 @@ from .guest_mode import (
     guest_mode_restrict_tool,
 )
 from .ha_llm_tools import ToolSnapshot, is_ha_tool
-from .helpers import effective_api_provider, is_native_openai_connection
+from .helpers import (
+    DEFAULT_OPENAI_SETUP_MODEL,
+    effective_api_provider,
+    inherits_direct_openai_model,
+    is_native_openai_connection,
+)
 from .knowledge import KNOWLEDGE_TOOL_NAMES, knowledge_tools
 from .memory import MEMORY_TOOL_NAMES, memory_tools
 from .model_capabilities import (
@@ -1136,3 +1141,70 @@ def validate_runtime_readiness(
         snapshot.tool_limit,
     )
     return snapshot
+
+
+def select_inherited_openai_replacement(
+    options: Mapping[str, Any],
+    entry_data: Mapping[str, Any],
+    subentry_type: str,
+) -> str | None:
+    """Find a current model that can serve the assistant's saved request settings."""
+    mode = options.get(CONF_API_MODE, DEFAULT_API_MODE)
+    # GPT-5.2 supports Chat function tools at reasoning efforts other than none.
+    models = (
+        (DEFAULT_OPENAI_SETUP_MODEL, "gpt-5.2")
+        if mode == API_MODE_CHAT_COMPLETIONS
+        else (DEFAULT_OPENAI_SETUP_MODEL,)
+    )
+    for model in models:
+        candidate = {**options, CONF_CHAT_MODEL: model}
+        snapshots: tuple[ProviderRequestSnapshot, ...]
+        try:
+            if subentry_type == "conversation":
+                snapshots = (
+                    validate_runtime_readiness(
+                        candidate, entry_data, reserve_ha_tools=True
+                    ),
+                )
+            else:
+                # AI Task callers can supply tools and a structure on any call.
+                snapshots = tuple(
+                    build_provider_request_snapshot(
+                        candidate, entry_data, tools_required=tools
+                    )
+                    for tools in (False, True)
+                )
+        except HomeAssistantError:
+            continue
+        if all(
+            (snapshot.model_capabilities or {}).get("status") == "current"
+            and (mode == API_MODE_AUTO or snapshot.api_mode == mode)
+            and (subentry_type == "conversation" or snapshot.structured_outputs)
+            for snapshot in snapshots
+        ):
+            return model
+    return None
+
+
+def inherited_openai_model_notice(
+    options: Mapping[str, Any],
+    entry_data: Mapping[str, Any],
+    subentry_type: str,
+    *,
+    client: Any = None,
+) -> str | None:
+    """Explain a blocked default-model upgrade in assistant diagnostics."""
+    if not inherits_direct_openai_model(options, entry_data, client=client):
+        return None
+    if select_inherited_openai_replacement(options, entry_data, subentry_type):
+        return None
+    destination = (
+        "Assistant → Basics"
+        if subentry_type == "conversation"
+        else "the AI Task's Reconfigure flow in Settings → Devices & services"
+    )
+    return (
+        f"This assistant still inherits {DEFAULT_CHAT_MODEL}. The supported upgrade "
+        "models could not preserve its saved request settings. "
+        f"Select a current model that supports those settings in {destination}."
+    )

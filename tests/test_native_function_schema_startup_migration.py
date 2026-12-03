@@ -147,8 +147,17 @@ async def test_invalid_calendar_scalar_keeps_saved_functions_and_migrates_siblin
     ):
         await async_migrate_integration(hass)
 
-    update_subentry.assert_called_once()
-    assert update_subentry.call_args.args[:2] == (good_entry, good_agent)
+    assert update_subentry.call_count == 2
+    updates = {call.args[1]: call for call in update_subentry.call_args_list}
+    assert updates[bad_agent].args[0] is bad_entry
+    assert updates[bad_agent].kwargs["data"] == {
+        CONF_FUNCTION_TOOLS: malformed,
+        "chat_model": "gpt-6.1-terra",
+    }
+    assert updates[good_agent].args[0] is good_entry
+    assert updates[good_agent].kwargs["data"][CONF_FUNCTION_TOOLS] != (
+        good_agent.data[CONF_FUNCTION_TOOLS]
+    )
     assert bad_agent.data[CONF_FUNCTION_TOOLS] == malformed
 
 

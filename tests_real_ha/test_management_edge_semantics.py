@@ -23,6 +23,7 @@ from custom_components.extended_openai_conversation_responses.knowledge import (
 from custom_components.extended_openai_conversation_responses.request_rules import (
     MAX_RULE_NAME_LENGTH,
 )
+from homeassistant.config_entries import ConfigEntryState
 from tests_real_ha.test_cross_feature_acceptance import _agent, _provider, _say, _speech
 from tests_real_ha.test_management_backend_acceptance import (
     _admin_client,
@@ -335,8 +336,11 @@ async def test_json_object_key_order_preserves_configuration_semantics(
     """Object key order is representation only; stored meaning must be identical."""
     first = _entry("JSON order first")
     second = _entry("JSON order second")
+    # Both saved entries must be visible to the same startup migration pass.
+    first.add_to_hass(hass)
+    second.add_to_hass(hass)
     await _management_call_setup(hass, first)
-    await _management_call_setup(hass, second)
+    assert second.state is ConfigEntryState.LOADED
     client = await _admin_client(hass, hass_ws_client)
 
     updates_a = {CONF_MAX_TOKENS: 777, CONF_CURRENT_DATETIME_ENABLED: False}

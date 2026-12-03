@@ -83,6 +83,7 @@ from .request import (
     auxiliary_output_token_limit,
     build_provider_request_snapshot,
     conversation_tools_required,
+    inherited_openai_model_notice,
     request_model_capabilities,
     validate_runtime_readiness,
 )
@@ -184,6 +185,17 @@ async def async_test_agent(
         provider_authentication_snapshot(entry)
     )
     checks.append(_check("Authentication", "Passed", "API client is available"))
+
+    if CONF_CHAT_MODEL not in subentry.data:
+        notice = await asyncio.to_thread(
+            inherited_openai_model_notice,
+            subentry.data,
+            entry.data,
+            getattr(subentry, "subentry_type", "conversation"),
+            client=client,
+        )
+        if notice is not None:
+            checks.append(_check("Inherited model", "Warning", notice))
 
     model = subentry.data.get(CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL)
     configured_mode = subentry.data.get(CONF_API_MODE, DEFAULT_API_MODE)

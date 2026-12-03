@@ -128,17 +128,18 @@ async def test_serialized_restore_restarts_with_healthy_sibling_and_exact_source
 
     restarted, affected, healthy, writes = _restart_and_migrate(tx.subentry)
     await integration.async_migrate_integration(restarted)
-    assert affected.data == incoming
+    expected_saved = {**incoming, "chat_model": "gpt-6.1-terra"}
+    assert affected.data == expected_saved
     _assert_effective_source(case, affected.data)
     migrated = configured_function_tools_from_data(healthy.data)[0]
     assert migrated["spec"]["strict"] is False
     assert migrated["enabled"] is False
-    assert writes == ["healthy"]
+    assert writes == ["restored", "healthy"]
     # Repeated startup cannot rewrite or silently enable retained data.
     after = deepcopy(healthy.data)
     await integration.async_migrate_integration(restarted)
-    assert healthy.data == after and affected.data == incoming
-    assert writes == ["healthy"]
+    assert healthy.data == after and affected.data == expected_saved
+    assert writes == ["restored", "healthy"]
 
 
 @pytest.mark.parametrize(

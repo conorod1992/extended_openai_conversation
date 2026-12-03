@@ -314,29 +314,75 @@ async def test_gpt_62_ai_task_structured_output(hass, monkeypatch, model, mode):
     assert "message.output_text.logprobs" not in body.get("include", [])
 
 
-async def test_omitted_direct_model_upgrades_for_conversation_and_ai_task(hass, monkeypatch):
-    entry = _make_entry()
+@pytest.mark.parametrize(
+    ("mode", "saved_model", "effort", "expected_model", "wire_mode"),
+    [
+        (API_MODE_AUTO, None, "low", "gpt-6.1-terra", API_MODE_RESPONSES),
+        (API_MODE_CHAT_COMPLETIONS, None, "medium", "gpt-5.2", API_MODE_CHAT_COMPLETIONS),
+        (API_MODE_CHAT_COMPLETIONS, "gpt-6-luna", "none", "gpt-6-luna", API_MODE_CHAT_COMPLETIONS),
+        (API_MODE_CHAT_COMPLETIONS, None, "minimal", None, API_MODE_CHAT_COMPLETIONS),
+    ],
+    ids=["auto", "chat", "explicit-model", "no-compatible-model"],
+)
+async def test_omitted_direct_model_upgrades_for_conversation_and_ai_task(
+    hass, monkeypatch, mode, saved_model, effort, expected_model, wire_mode
+):
+    from custom_components.extended_openai_conversation_responses.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    options = {"api_mode": mode, "reasoning_effort": effort, "max_tokens": 777}
+    if saved_model is not None:
+        options[CONF_CHAT_MODEL] = saved_model
+    entry = _make_entry(conversation_options=options)
     entry.add_to_hass(hass)
     task = next(s for s in entry.subentries.values() if s.subentry_type == "ai_task_data")
     task_options = dict(DEFAULT_AI_TASK_OPTIONS)
     task_options.pop(CONF_CHAT_MODEL)
+    task_options.update(options)
     hass.config_entries.async_update_subentry(entry, task, data=task_options)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     agent = conversation.async_get_agent(hass, entry.entry_id)
     entity_id = er.async_get(hass).async_get_entity_id(ai_task.DOMAIN, DOMAIN, task.subentry_id)
     wire = _wire(
-        monkeypatch, entry, [_responses_sse_text("Assist ready."), _responses_sse_text("Task ready.")]
+        monkeypatch,
+        entry,
+        [_text_reply(wire_mode, "Assist ready."), _text_reply(wire_mode, '{"ready":true}')],
     )
 
     assert _speech(await _say(hass, agent)) == "Assist ready."
     result = await ai_task.async_generate_data(
-        hass, task_name="Readiness", entity_id=entity_id, instructions="Report readiness."
+        hass,
+        task_name="Readiness",
+        entity_id=entity_id,
+        instructions="Report readiness.",
+        structure=vol.Schema({vol.Required("ready"): bool}),
     )
-    assert result.data == "Task ready."
-    _assert_paths(wire, API_MODE_RESPONSES, 2)
-    assert {request["body"]["model"] for request in wire.requests} == {"gpt-6.1-terra"}
-    assert {s.data[CONF_CHAT_MODEL] for s in entry.subentries.values()} == {"gpt-6.1-terra"}
+    assert result.data == {"ready": True}
+    _assert_paths(wire, wire_mode, 2)
+    for request in wire.requests:
+        body = request["body"]
+        assert body["model"] == (expected_model or "gpt-5-mini")
+        if wire_mode == API_MODE_RESPONSES:
+            assert body["reasoning"]["effort"] == effort
+            assert body["max_output_tokens"] == 777
+        else:
+            assert body["reasoning_effort"] == effort
+            assert body["max_completion_tokens"] == 777
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+    if expected_model is None:
+        assert agent.subentry.data == options
+        assert task.data == task_options
+        notices = diagnostics["model_selection_notices"]
+        assert {notice["subentry_type"] for notice in notices} == {
+            "conversation", "ai_task_data"
+        }
+        assert all("Select a current model" in notice["message"] for notice in notices)
+    else:
+        assert agent.subentry.data == {**options, CONF_CHAT_MODEL: expected_model}
+        assert task.data == {**task_options, CONF_CHAT_MODEL: expected_model}
+        assert "model_selection_notices" not in diagnostics
 
 
 @pytest.mark.parametrize("mode", MODES)

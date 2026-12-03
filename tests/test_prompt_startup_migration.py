@@ -74,9 +74,9 @@ async def test_startup_migrates_only_exact_stock_conversation_prompts(
     assert stock.data["unrelated"] == "keep-me"
     assert original[CONF_PROMPT] == stock_prompt
     assert custom.data[CONF_PROMPT] == custom_prompt
-    assert ai_task.data == {CONF_PROMPT: stock_prompt}
+    assert ai_task.data == {CONF_PROMPT: stock_prompt, "chat_model": "gpt-6.1-terra"}
     assert updates.count("stock") == 1
-    assert "task" not in updates
+    assert updates.count("task") == 1
     assert entry.version == CONFIG_ENTRY_VERSION
     first_updates = list(updates)
 

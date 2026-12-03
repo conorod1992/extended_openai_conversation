@@ -91,6 +91,6 @@ async def test_current_entry_persists_stock_native_schema_migration(
         (
             entry,
             subentry,
-            {integration.CONF_FUNCTION_TOOLS: "current"},
+            {integration.CONF_FUNCTION_TOOLS: "current", "chat_model": "gpt-6.1-terra"},
         )
     ]

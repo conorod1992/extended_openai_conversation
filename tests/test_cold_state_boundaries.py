@@ -189,6 +189,7 @@ async def test_first_assist_prepares_yaml_before_guest_lookup(hass, monkeypatch)
 
 async def test_current_startup_migration_decodes_in_worker(hass, monkeypatch):
     from types import SimpleNamespace
+    from unittest.mock import Mock
 
     from custom_components.extended_openai_conversation_responses import (
         async_migrate_integration,
@@ -206,7 +207,9 @@ async def test_current_startup_migration_decodes_in_worker(hass, monkeypatch):
         subentries={"agent": subentry},
     )
     fake = SimpleNamespace(
-        config_entries=SimpleNamespace(async_entries=lambda _: [entry]),
+        config_entries=SimpleNamespace(
+            async_entries=lambda _: [entry], async_update_subentry=Mock()
+        ),
         async_add_executor_job=asyncio.to_thread,
     )
     main, calls = threading.get_ident(), []
@@ -221,6 +224,9 @@ async def test_current_startup_migration_decodes_in_worker(hass, monkeypatch):
     await async_migrate_integration(fake)
     assert calls and main not in calls
     assert subentry.data["functions"] == raw
+    fake.config_entries.async_update_subentry.assert_called_once_with(
+        entry, subentry, data={"functions": raw, "chat_model": "gpt-6.1-terra"}
+    )
 
 
 async def test_memory_failed_self_heal_does_not_publish_partial_state():

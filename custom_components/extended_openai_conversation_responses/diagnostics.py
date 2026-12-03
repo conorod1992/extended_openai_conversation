@@ -56,7 +56,11 @@ from .model_catalog import BUNDLED_CATALOG
 from .model_catalog_manager import DATA_MANAGER
 from .operational_errors import failure_diagnostic
 from .persistence_hardening import StorageRepairRequired
-from .request import build_provider_request_snapshot, conversation_tools_required
+from .request import (
+    build_provider_request_snapshot,
+    conversation_tools_required,
+    inherited_openai_model_notice,
+)
 from .storage_recovery_diagnostics import storage_recovery_snapshot
 from .temporary_memory import async_get_temporary_memory
 from .usage import async_get_usage
@@ -82,8 +86,27 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     """Return non-sensitive persistent-memory diagnostics."""
     agents: list[dict[str, Any]] = []
+    model_selection_notices: list[dict[str, Any]] = []
     parent_data = getattr(entry, "data", {})
     for subentry in entry.subentries.values():
+        if (
+            subentry.subentry_type in {"conversation", "ai_task_data"}
+            and CONF_CHAT_MODEL not in subentry.data
+        ):
+            notice = await hass.async_add_executor_job(
+                inherited_openai_model_notice,
+                subentry.data,
+                parent_data,
+                subentry.subentry_type,
+            )
+            if notice is not None:
+                model_selection_notices.append(
+                    {
+                        "subentry_id": subentry.subentry_id,
+                        "subentry_type": subentry.subentry_type,
+                        "message": notice,
+                    }
+                )
         if subentry.subentry_type != "conversation":
             continue
         diagnostics: dict[str, Any] = {
@@ -298,6 +321,11 @@ async def async_get_config_entry_diagnostics(
         provider_category = "compatible"
     return {
         "conversation_agents": agents,
+        **(
+            {"model_selection_notices": model_selection_notices}
+            if model_selection_notices
+            else {}
+        ),
         "provider_category": provider_category,
         "openai_sdk_version": sdk_version,
         "model_catalogue": {

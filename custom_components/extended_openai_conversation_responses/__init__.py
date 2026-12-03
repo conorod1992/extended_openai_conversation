@@ -106,12 +106,12 @@ from .delayed_tools import async_setup_delayed_tools
 from .global_runtime import global_runtime_lock, initialize_global_runtime
 from .ha_permissions import async_setup_ha_permissions
 from .helpers import (
-    DEFAULT_OPENAI_SETUP_MODEL,
     ProviderEndpointError,
     effective_api_provider,
     entry_api_provider,
     get_authenticated_client,
     get_model_config,
+    inherits_direct_openai_model,
     is_native_openai_connection,
     new_agent_options,
 )
@@ -692,17 +692,10 @@ def _migrate_saved_native_function_schemas(data: dict) -> bool:
 
 
 def _migrate_saved_agent_defaults(
-    data: dict,
-    subentry_type: str,
-    provider: str | None = None,
-    *,
-    direct_openai: bool = False,
+    data: dict, subentry_type: str, provider: str | None = None
 ) -> bool:
     """Repair shared model defaults without adding conversation fields to tasks."""
     changed = _migrate_saved_service_tier(data, provider)
-    if direct_openai and CONF_CHAT_MODEL not in data and not data.get("azure_model"):
-        data[CONF_CHAT_MODEL] = DEFAULT_OPENAI_SETUP_MODEL
-        changed = True
     if subentry_type == "conversation":
         changed = _migrate_saved_native_function_schemas(data) or changed
         changed = _migrate_saved_default_prompt(data) or changed
@@ -801,13 +794,21 @@ async def _async_migrate_saved_assistant(
     provider_data = entry.data
     source = subentry.data
     data = dict(source)
-    changed = await asyncio.to_thread(
-        _migrate_saved_agent_defaults,
-        data,
-        subentry.subentry_type,
-        entry_api_provider(entry),
-        direct_openai=is_native_openai_connection(provider_data),
-    )
+    kind = subentry.subentry_type
+    provider = entry_api_provider(entry)
+
+    def migrate() -> bool:
+        from .request import select_inherited_openai_replacement
+
+        changed = _migrate_saved_agent_defaults(data, kind, provider)
+        if inherits_direct_openai_model(data, provider_data):
+            model = select_inherited_openai_replacement(data, provider_data, kind)
+            if model is not None:
+                data[CONF_CHAT_MODEL] = model
+                return True
+        return changed
+
+    changed = await asyncio.to_thread(migrate)
     if (
         entry.data is not provider_data
         or subentry.data is not source

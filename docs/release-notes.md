@@ -41,11 +41,11 @@ These notes describe the upcoming release compared with published 6.8.3.
   own save controls. AI Task retains its Home Assistant options flow.
   [Configuration](configuration.md)
 - **New assistants** on the direct OpenAI endpoint start with
-  `gpt-6.1-terra` and the existing 500-token output cap. This applies to
-  new Conversation and AI Task assistants and to existing direct OpenAI
-  assistants that omitted the model and inherited the old default. Explicit
-  saved model selections carry over.
-  [Model data](features/model-data.md#default-model-for-new-assistants)
+  `gpt-6.1-terra` and the existing 500-token output cap. Existing direct
+  OpenAI assistants that inherited the old default receive Terra when it
+  supports their settings. Tool-enabled Chat Completions can use GPT-5.2
+  when it preserves the saved request. Incompatible settings need a manual
+  model selection. [Inherited OpenAI models](migration.md#inherited-openai-models)
 - **Voice Identity** makes device assignments and fallback behaviour easier
   to review. Administrators confirm changes that grant access to personal
   retained data. Authenticated Home Assistant identity still takes precedence.
