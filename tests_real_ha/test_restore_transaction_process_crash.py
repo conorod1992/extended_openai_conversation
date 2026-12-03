@@ -183,14 +183,24 @@ async def _provider_boundary(hass, entry, directory, phase, cut):
         restore_recovery,
         transfer,
     )
+    from custom_components.extended_openai_conversation_responses.const import (
+        API_MODE_CHAT_COMPLETIONS,
+        CONF_API_MODE,
+        CONF_CHAT_MODEL,
+    )
     from custom_components.extended_openai_conversation_responses.conversation_archive import (
         async_get_archive,
+    )
+    from custom_components.extended_openai_conversation_responses.request import (
+        validate_runtime_readiness,
     )
     from custom_components.extended_openai_conversation_responses.scope import (
         user_scope,
     )
+    from homeassistant.config_entries import ConfigSubentry
+    from homeassistant.exceptions import HomeAssistantError
 
-    subentry, _, _ = await _state(hass, entry)
+    subentry, memory, _ = await _state(hass, entry)
     archive = await async_get_archive(hass, entry.entry_id, subentry.subentry_id)
     native_id = "restore-private-native-id"
     key = "conversation:" + native_id
@@ -203,10 +213,29 @@ async def _provider_boundary(hass, entry, directory, phase, cut):
 
     seed_path = directory / "provider-seed.json"
     if phase == "provider-seed":
+        if cut == "non-runnable-rollback":
+            sibling = ConfigSubentry(
+                data=subentry.data,
+                subentry_type="conversation",
+                title=_SIBLING,
+                unique_id=None,
+            )
+            assert hass.config_entries.async_add_subentry(entry, sibling)
+            await memory.async_add(_OWNER, _TARGET, "test", "explicit")
         snapshot = await backup.async_collect_backup_snapshot(hass, entry, subentry)
         if cut == "committed":
             private = await begin()
             await archive.async_make_private(private.session_id)
+        if cut == "non-runnable-rollback":
+            for record in await memory.async_list(_OWNER):
+                await memory.async_delete(_OWNER, [record.memory_id])
+            await memory.async_add(_OWNER, _PREVIOUS, "test", "explicit")
+            invalid = dict(subentry.data)
+            invalid.update({CONF_CHAT_MODEL: "gpt-6.1-terra", CONF_API_MODE: API_MODE_CHAT_COMPLETIONS})
+            with pytest.raises(HomeAssistantError):
+                validate_runtime_readiness(invalid, entry.data)
+            assert hass.config_entries.async_update_subentry(entry, subentry, data=invalid)
+            subentry = entry.subentries[subentry.subentry_id]
         original = {"connection": dict(entry.data), "config": dict(subentry.data)}
         snapshot["provider_connection"] = _PROVIDER_TARGET
         if cut != "provider-only":
@@ -219,12 +248,15 @@ async def _provider_boundary(hass, entry, directory, phase, cut):
 
     seeded = json.loads(seed_path.read_text(encoding="utf-8"))
     if phase == "provider-verify":
-        rollback = cut == "applying"
+        rollback = cut in {"applying", "non-runnable-rollback"}
         assert dict(entry.data) == (seeded["original"]["connection"] if rollback else _PROVIDER_TARGET)
         assert dict(subentry.data) == (seeded["original"]["config"] if rollback else seeded["config"])
         assert (entry.runtime_data.base_url.host == "recovery-gateway.example") is not rollback
         store = restore_recovery._journal_store(hass, entry.entry_id, subentry.subentry_id)
         assert await store.async_load() is None
+        if cut == "non-runnable-rollback":
+            assert [record.content for record in await memory.async_list(_OWNER)] == [_PREVIOUS]
+            await _prove_healthy_sibling_turn(hass, entry)
         if cut == "committed":
             private = await begin()
             assert private.retention_state == "private"
@@ -240,6 +272,13 @@ async def _provider_boundary(hass, entry, directory, phase, cut):
 
     original_write = restore_recovery._async_write_journal_verified
     original_persist = restore_recovery.async_persist_config_entries
+    original_memory = memory.async_replace_backup
+
+    async def boundary_memory(records):
+        await original_memory(records)
+        if cut == "non-runnable-rollback":
+            assert [record.content for record in await memory.async_list(_OWNER)] == [_TARGET]
+            await pause()
 
     async def boundary_journal(store, journal):
         verified = await original_write(store, journal)
@@ -255,10 +294,13 @@ async def _provider_boundary(hass, entry, directory, phase, cut):
     with (
         patch.object(restore_recovery, "_async_write_journal_verified", boundary_journal),
         patch.object(restore_recovery, "async_persist_config_entries", boundary_config),
+        patch.object(memory, "async_replace_backup", boundary_memory),
     ):
         sections = [transfer.SECTION_CONFIGURATION]
         if cut == "committed":
             sections.append(transfer.SECTION_CONVERSATION_ARCHIVE)
+        if cut == "non-runnable-rollback":
+            sections.append(transfer.SECTION_PERSISTENT_MEMORY)
         await transfer.async_restore_transfer(
             hass, entry, subentry, seeded["artifact"],
             sections=sections,
@@ -683,7 +725,7 @@ def test_restore_transaction_converges_after_process_kills(
     assert config.read_text(encoding="utf-8") == configuration
 
 
-@pytest.mark.parametrize("cut", ["applying", "committed", "core-written", "provider-only"])
+@pytest.mark.parametrize("cut", ["applying", "committed", "core-written", "provider-only", "non-runnable-rollback"])
 @pytest.mark.usefixtures("socket_enabled")
 def test_provider_restore_pairs_credentials_and_assistant_across_process_kill(tmp_path, cut):
     source = Path(__file__).resolve().parents[1] / "custom_components" / DOMAIN

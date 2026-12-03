@@ -1946,9 +1946,12 @@ async def _async_recover_pending_restore(
                 raise backup.BackupError(
                     "Pending restore cannot establish the provider connection generation"
                 )
-            from .request import validate_runtime_readiness
+            if side == "target":
+                # Committed restores must be runnable. Rollback restores the
+                # validated journal snapshot even if its old route needed repair.
+                from .request import validate_runtime_readiness
 
-            validate_runtime_readiness(selected.config, connections[side])
+                validate_runtime_readiness(selected.config, connections[side])
         elif providers["target"] != providers["rollback"] and (
             entry_api_provider(entry) != selected_provider
             or (
