@@ -75,6 +75,7 @@ from .request_rules import (
     RequestRules,
     async_get_request_rules,
     request_rule_repair,
+    saved_inherited_reasoning_effort,
 )
 from .restore_disk import write_verified_store
 from .strict_json import check_document_unicode
@@ -1046,13 +1047,11 @@ class ModelCatalogManager:
                         and not saved_action.get("reset")
                         and isinstance(saved_effort, str)
                         and saved_effort
+                        and saved_action.get("scope", "conversation") == "conversation"
                     ):
-                        if saved_action.get("scope", "conversation") == "conversation":
-                            inherited_efforts.add(saved_effort)
-                        if not (
-                            saved_action.get("model") or saved_action.get("azure_model")
-                        ):
-                            effort_only_routes.add(saved_effort)
+                        inherited_efforts.add(saved_effort)
+                    if inherited := saved_inherited_reasoning_effort(saved_rule):
+                        effort_only_routes.add(inherited)
                 for rule in saved_rules:
                     if (
                         not rule.get("enabled", True)

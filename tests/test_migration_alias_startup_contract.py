@@ -19,7 +19,7 @@ from custom_components.extended_openai_conversation_responses.native_function_sc
 from tests.test_function_quarantine_roundtrip import _restart_and_migrate
 
 
-async def test_startup_persisted_alias_does_not_change_custom_calls(hass):
+async def test_startup_persisted_alias_does_not_change_custom_calls(hass, monkeypatch):
     shared = deepcopy(_LEGACY_DEFAULT_EXECUTE_SERVICE_PARAMETERS)
     native = {
         "spec": {"name": "native_service", "parameters": shared},
@@ -37,7 +37,7 @@ async def test_startup_persisted_alias_does_not_change_custom_calls(hass):
     before = configured_function_tools_from_data(source)[1]
     validate_function_arguments(before["spec"], {})
     restarted, affected, _healthy, writes = _restart_and_migrate(
-        SimpleNamespace(data=source)
+        SimpleNamespace(data=source), monkeypatch
     )
     await integration.async_migrate_integration(restarted)
     # Drop identities through HA's persisted JSON boundary, then reload Tools.

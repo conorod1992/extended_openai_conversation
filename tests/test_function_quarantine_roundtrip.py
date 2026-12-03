@@ -5,6 +5,7 @@ from copy import deepcopy
 from datetime import date
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import yaml
@@ -12,6 +13,7 @@ import yaml
 from custom_components import extended_openai_conversation_responses as integration
 from custom_components.extended_openai_conversation_responses import (
     backup,
+    request_rules,
     restore_recovery,
     transfer,
 )
@@ -36,8 +38,9 @@ from tests.test_private_backup_fidelity import private_document
 from tests.test_selective_restore_concurrency import RestoreHarness
 
 
-def _restart_and_migrate(restored):
+def _restart_and_migrate(restored, monkeypatch):
     """Drop object identities through the JSON persistence boundary before startup."""
+    monkeypatch.setattr(request_rules, "async_read_committed_request_rules", AsyncMock(return_value=[]))
     saved = json.loads(json.dumps(dict(restored.data)))
     affected = SimpleNamespace(
         subentry_id="restored",
@@ -126,7 +129,7 @@ async def test_serialized_restore_restarts_with_healthy_sibling_and_exact_source
     assert tx.subentry.data == incoming
     assert tx.journal.data is None
 
-    restarted, affected, healthy, writes = _restart_and_migrate(tx.subentry)
+    restarted, affected, healthy, writes = _restart_and_migrate(tx.subentry, monkeypatch)
     await integration.async_migrate_integration(restarted)
     expected_saved = {**incoming, "chat_model": "gpt-6.1-terra"}
     assert affected.data == expected_saved
@@ -230,9 +233,7 @@ def test_stock_migration_preserves_quarantined_and_disabled_typed_siblings(case)
     ],
 )
 async def test_migration_defers_unexpected_failures_and_propagates_cancellation(monkeypatch, error, caplog):
-    restarted, _affected, _healthy, writes = _restart_and_migrate(
-        SimpleNamespace(data={})
-    )
+    restarted, _affected, _healthy, writes = _restart_and_migrate(SimpleNamespace(data={}), monkeypatch)
 
     def fail(*_args):
         raise error

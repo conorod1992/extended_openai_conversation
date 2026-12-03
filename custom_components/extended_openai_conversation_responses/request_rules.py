@@ -3464,6 +3464,56 @@ def request_rule_changes_routing(rule: Mapping[str, Any]) -> bool:
     )
 
 
+def saved_inherited_reasoning_effort(rule: Mapping[str, Any]) -> str | None:
+    """Return the effort from an enabled route that inherits its model."""
+    if (
+        not rule.get("enabled", True)
+        or rule.get("action_type") != "model_routing"
+        or request_rule_repair(rule)
+    ):
+        return None
+    action = rule.get("action", {})
+    if action.get("reset") or action.get("model") or action.get("azure_model"):
+        return None
+    effort = action.get("reasoning_effort")
+    return effort if isinstance(effort, str) and effort else None
+
+
+def incompatible_inherited_model_rule(
+    rules: Sequence[Mapping[str, Any]],
+    current: Mapping[str, Any],
+    candidate: Mapping[str, Any],
+    entry_data: Mapping[str, Any],
+) -> Mapping[str, Any] | None:
+    """Find a working saved route that the proposed default would break."""
+    from .request import capability_model_identity
+
+    provider = effective_api_provider(
+        entry_data.get("api_provider"), entry_data.get("base_url")
+    )
+
+    def validate(options: Mapping[str, Any], effort: str) -> None:
+        _validate_effective_reasoning(
+            capability_model_identity(options, entry_data), effort, provider=provider
+        )
+        validate_routed_request_options(
+            {**options, CONF_REASONING_EFFORT: effort}, entry_data, reserve_ha_tools=True
+        )
+
+    for rule in rules:
+        if (effort := saved_inherited_reasoning_effort(rule)) is None:
+            continue
+        try:
+            validate(current, effort)
+        except HomeAssistantError:
+            continue
+        try:
+            validate(candidate, effort)
+        except HomeAssistantError:
+            return rule
+    return None
+
+
 def validate_rule_model_request(
     rule: Mapping[str, Any],
     options: Mapping[str, Any],

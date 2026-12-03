@@ -153,8 +153,14 @@ async def test_migration_only_replaces_an_omitted_direct_model(
     hass, monkeypatch, kind, provider_data, options, replacement
 ):
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    subentry = SimpleNamespace(data=options.copy(), subentry_type=kind)
-    entry = SimpleNamespace(data=provider_data, subentries={"agent": subentry})
+    from custom_components.extended_openai_conversation_responses import request_rules
+
+    async def read_rules(_hass, _entry_id, _subentry_id):
+        return []
+
+    monkeypatch.setattr(request_rules, "async_read_committed_request_rules", read_rules)
+    subentry = SimpleNamespace(data=options.copy(), subentry_type=kind, subentry_id="agent")
+    entry = SimpleNamespace(data=provider_data, subentries={"agent": subentry}, entry_id="provider")
     hass.config_entries.async_entries.return_value = [entry]
 
     assert await _async_migrate_saved_assistant(hass, entry, subentry, legacy=False)

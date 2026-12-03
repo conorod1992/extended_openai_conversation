@@ -797,18 +797,45 @@ async def _async_migrate_saved_assistant(
     kind = subentry.subentry_type
     provider = entry_api_provider(entry)
 
-    def migrate() -> bool:
+    def migrate() -> tuple[bool, str | None]:
         from .request import select_inherited_openai_replacement
 
         changed = _migrate_saved_agent_defaults(data, kind, provider)
-        if inherits_direct_openai_model(data, provider_data):
-            model = select_inherited_openai_replacement(data, provider_data, kind)
-            if model is not None:
-                data[CONF_CHAT_MODEL] = model
-                return True
-        return changed
+        model = (
+            select_inherited_openai_replacement(data, provider_data, kind)
+            if inherits_direct_openai_model(data, provider_data)
+            else None
+        )
+        return changed, model
 
-    changed = await asyncio.to_thread(migrate)
+    changed, model = await asyncio.to_thread(migrate)
+    if model is not None and kind == "conversation":
+        from .request_rules import (
+            async_read_committed_request_rules,
+            incompatible_inherited_model_rule,
+        )
+
+        rules = await async_read_committed_request_rules(
+            hass, entry.entry_id, subentry.subentry_id
+        )
+        rule = await asyncio.to_thread(
+            incompatible_inherited_model_rule,
+            rules,
+            data,
+            {**data, CONF_CHAT_MODEL: model},
+            provider_data,
+        )
+        if rule is not None:
+            _LOGGER.warning(
+                "Assistant model upgrade to %s deferred for %s/%s. "
+                "Review Request Rule %s (%s) before upgrading",
+                model,
+                entry.entry_id,
+                subentry.subentry_id,
+                rule.get("name"),
+                rule.get("id"),
+            )
+            model = None
     if (
         entry.data is not provider_data
         or subentry.data is not source
@@ -818,6 +845,9 @@ async def _async_migrate_saved_assistant(
         )
     ):
         return False
+    if model is not None:
+        data[CONF_CHAT_MODEL] = model
+        changed = True
     if legacy and subentry.subentry_type == "conversation":
         _migrate_legacy_conversation_fields(data)
         changed = True
