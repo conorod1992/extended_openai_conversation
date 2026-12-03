@@ -517,6 +517,58 @@ async def test_last_response_keeps_recorder_counters_with_oversized_labels(hass,
     assert usage.latest_run.models == [model]
 
 
+@pytest.mark.parametrize("mode", ["chat_completions", "responses"])
+async def test_last_response_usage_bounds_oversized_provider_counts(hass, monkeypatch, mode):
+    from homeassistant.components import conversation
+    from tests_real_ha.test_provider_wire_e2e import (
+        _chat_sse_text,
+        _install_wire,
+        _responses_sse_text,
+        _say,
+        _speech,
+    )
+
+    agent = await _sensor_agent(hass, api_mode=mode, memory_mode="off", usage_run_retention_days=7)
+    entities = await _enabled_usage_entities(hass, agent)
+    entity_id = entities["last_response_usage"].entity_id
+    agent = conversation.async_get_agent(hass, agent.entry.entry_id)
+    assert agent is not None
+
+    def reply(text, input_tokens, output_tokens, total_tokens, cached, reasoning):
+        responses = mode == "responses"
+        body = _responses_sse_text(text) if responses else _chat_sse_text(text)
+        events = [json.loads(line[6:]) for line in body.splitlines() if line.startswith(b"data: {")]
+        event = events[-1]["response"] if responses else events[-1]
+        input_key, output_key = ("input", "output") if responses else ("prompt", "completion")
+        event["usage"] = {
+            f"{input_key}_tokens": input_tokens,
+            f"{output_key}_tokens": output_tokens,
+            "total_tokens": total_tokens,
+            f"{input_key}_tokens_details": {"cached_tokens": cached},
+            f"{output_key}_tokens_details": {"reasoning_tokens": reasoning},
+        }
+        data = "".join(f"data: {json.dumps(item)}\n\n" for item in events)
+        return (data if responses else data + "data: [DONE]\n\n").encode()
+
+    oversized = 10**255
+    wire = _install_wire(monkeypatch, agent, [
+        reply("First answer", 17, 39, oversized, 3, oversized),
+        reply("Next answer", 5, 6, 11, 1, 2),
+    ])
+    for text, totals in (
+        ("First answer", (56, 17, 39, 3, 0)),
+        ("Next answer", (11, 5, 6, 1, 2)),
+    ):
+        assert _speech(await _say(hass, agent)) == text
+        await hass.async_block_till_done()
+        state = hass.states.get(entity_id)
+        assert int(state.state) == totals[0]
+        assert tuple(state.attributes[key] for key in ("input", "output", "cached_input", "reasoning")) == totals[1:]
+    assert len(wire.requests) == 2
+    saved = await agent._usage.async_backup_data()
+    assert [run["total_tokens"] for run in saved["runs"]][-2:] == [56, 11]
+
+
 @pytest.mark.parametrize("checkpoint_total", [0, 503])
 @pytest.mark.parametrize("reload_before_restore", [False, True])
 async def test_cumulative_restore_corrects_recorder_sum_without_new_meter_cycle(
