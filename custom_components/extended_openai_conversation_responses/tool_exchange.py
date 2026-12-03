@@ -44,7 +44,7 @@ from .function_tool_resolution import (
     current_configuration_data,
     latest_function_tool_for_execution,
 )
-from .ha_llm_tools import current_snapshot, is_ha_tool
+from .ha_llm_tools import current_snapshot, is_ha_tool, reference_key
 from .ha_tool_result_compat import (
     HAToolResultError,
     is_tool_result_content,
@@ -592,6 +592,9 @@ async def _async_validate_recoverable_call(
         )
         if not keys:
             raise _UnmatchedTimingAction from err
+        # A conflicting retry can replace a per-action intent with UNCLEAR.
+        if intent in (TimingIntent.AT, TimingIntent.DELAY, TimingIntent.FUTURE):
+            recovery_state.rejected_future_action = True
         for key in keys:
             if key not in timing_corrections:
                 # Conflicting failed calls in one round provide no shared intent.
@@ -677,6 +680,7 @@ async def _async_execute_with_recovery(
     # Calls grouped in one model response are independent occurrences. Only
     # later rounds have seen the error and can be attempting a correction.
     timing_corrections = dict(recovery_state.timing_corrections)
+    correcting_future_action = recovery_state.rejected_future_action
     unmatched_timing: _UnmatchedTimingAction | None = None
 
     # Availability and validation precede reservation. Validation-only failures
@@ -700,6 +704,23 @@ async def _async_execute_with_recovery(
                 timing_zone,
                 timing_corrections,
             )
+            if (
+                correcting_future_action
+                and is_ha_tool(function_tool)
+                and not isinstance(outcome, CorrectableToolFailure)
+            ):
+                # Imported writes cannot be matched to the rejected action's timing.
+                live = current_snapshot().tools.get(
+                    reference_key(function_tool["function"])
+                )
+                annotations = getattr(live.tool, "annotations", None) if live else None
+                if getattr(annotations, "read_only", None) is not True:
+                    outcome = correctable_validation_failure(
+                        ActionTimingError(
+                            "Correct the rejected future action using a Function Tool "
+                            "that supports the requested timing, or ask the user"
+                        )
+                    )
             if isinstance(outcome, CorrectableToolFailure):
                 record_tool_decision(tool_input, "argument_validation_rejected")
                 if _append_recovery(

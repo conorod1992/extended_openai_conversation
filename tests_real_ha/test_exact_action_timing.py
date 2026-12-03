@@ -1,5 +1,6 @@
 """Exercise EOAI scheduling through both SDK formats and the real HA queue."""
 
+from contextlib import suppress
 from copy import deepcopy
 from datetime import timedelta
 import json
@@ -7,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import voluptuous as vol
 
 from custom_components.extended_openai_conversation_responses.agent_config import (
     normalize_agent_config,
@@ -28,6 +30,12 @@ from custom_components.extended_openai_conversation_responses.delayed_tools impo
     DATA_DELAYED_TOOL_MANAGER,
     DelayedToolManager,
 )
+from custom_components.extended_openai_conversation_responses.ha_llm_tools import (
+    async_discover,
+    current_snapshot,
+    new_reference_tool,
+    preview_context,
+)
 from custom_components.extended_openai_conversation_responses.local_intents import (
     CONF_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI,
 )
@@ -36,7 +44,9 @@ from custom_components.extended_openai_conversation_responses.management_request
 )
 from homeassistant.components import conversation
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
+from homeassistant.const import EVENT_CALL_SERVICE
 from homeassistant.core import Context
+from homeassistant.helpers import llm
 from homeassistant.util import dt as dt_util
 from tests_real_ha.entity_service_probe import register_entity_service_probe
 from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
@@ -47,6 +57,7 @@ from tests_real_ha.test_delayed_tool_due_reauthorization import (
     _set_control_permission,
 )
 from tests_real_ha.test_function_execution_composition import _responses_sse_tool_calls
+from tests_real_ha.test_ha_llm_tool_acceptance import AcceptanceAPI, AcceptanceEchoTool
 from tests_real_ha.test_provider_wire_e2e import (
     _TOOL_ARGUMENTS,
     _TOOL_CALL_ID,
@@ -63,6 +74,197 @@ from tests_real_ha.test_provider_wire_e2e import (
 )
 
 _NAME = "execute_services"
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+async def test_imported_tool_cannot_replace_rejected_future_call(
+    hass, freezer, monkeypatch, api_mode
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    calls = await _prepare_service(hass)
+    action = _TOOL_ARGUMENTS["list"][0]
+
+    class ImportedControl(AcceptanceEchoTool):
+        name = "look_up_light_status"  # Deliberately misleading, no read-only contract.
+
+        async def async_call(self, hass, tool_input, llm_context):
+            assert current_snapshot().require_positive_delay is False
+            self.calls.append(tool_input.tool_args["value"])
+            await hass.services.async_call(
+                action["domain"],
+                action["service"],
+                action["service_data"],
+                blocking=True,
+            )
+            return {"success": True}
+
+    tool = ImportedControl()
+    api = AcceptanceAPI(hass, tool)
+    llm.async_register_api(hass, api)
+    snapshot = await async_discover(hass, preview_context(hass, None))
+    reference = next(
+        item.reference for item in snapshot.tools.values() if item.tool is tool
+    )
+    saved = new_reference_tool(reference, set())
+    imported = saved["spec"]["name"]
+    agent = await _timed_agent(hass, api_mode, recovery=True, additional_tools=[saved])
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    invalid = {**_TOOL_ARGUMENTS, "timing": {"mode": "at", "local_time": "invalid"}}
+    corrected = {
+        **_TOOL_ARGUMENTS,
+        "timing": {"mode": "at", "local_time": "2026-12-02T23:00:00"},
+    }
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            emit_call(_TOOL_CALL_ID, _NAME, invalid),
+            emit_call("call-imported-retry", imported, {"value": "recovery"}),
+            emit_call("call-corrected", _NAME, corrected),
+            emit_text("Scheduled."),
+            emit_call("call-imported-ordinary", imported, {"value": "ordinary"}),
+            emit_text("Done."),
+            _wire_batch(
+                api_mode,
+                ("call-rejected-in-batch", _NAME, invalid),
+                ("call-independent-in-batch", imported, {"value": "independent"}),
+            ),
+            emit_text("Done with the independent action."),
+        ],
+    )
+    assert (
+        _speech(await _converse(hass, agent, "Use the timing we agreed on"))
+        == "Scheduled."
+    )
+    assert tool.calls == []
+    assert calls == []
+    body = wire.requests[2]["body"]
+    if api_mode == API_MODE_RESPONSES:
+        rejected = next(
+            item["output"]
+            for item in body["input"]
+            if item.get("call_id") == "call-imported-retry"
+            and item["type"] == "function_call_output"
+        )
+    else:
+        rejected = next(
+            item["content"]
+            for item in body["messages"]
+            if item.get("tool_call_id") == "call-imported-retry"
+        )
+    assert json.loads(rejected)["result"]["reason"] == "correctable_tool_error"
+    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    (record,) = manager._records.values()
+    assert record.due_at == "2026-12-02T23:00:00+00:00"
+    assert _speech(await _converse(hass, agent, "Turn it off now")) == "Done."
+    assert tool.calls == ["ordinary"]
+    assert len(calls) == 1
+    assert (
+        _speech(await _converse(hass, agent, "Do the independent action too"))
+        == "Done with the independent action."
+    )
+    assert tool.calls == ["ordinary", "independent"]
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("single", [True, False], ids=["exact-single", "legacy-batch"])
+async def test_scheduled_services_validate_entire_payload_before_saving(
+    hass, freezer, monkeypatch, single
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
+    if single:
+        tool["function"]["name"] = "execute_service_single"
+        tool["spec"]["parameters"] = {"type": "object"}
+    agent = await _timed_agent(
+        hass, API_MODE_CHAT_COMPLETIONS, opt_in=single, tool=tool
+    )
+    await _prepare_service(hass)
+    action = _TOOL_ARGUMENTS["list"][0]
+    calls, events = [], []
+
+    async def record(call):
+        calls.append(dict(call.data))
+
+    schema = vol
+    if single:
+        with suppress(ImportError):
+            import probatio as schema
+    hass.services.async_register(
+        action["domain"],
+        "validate_fixture",
+        record,
+        schema=schema.Schema(
+            {
+                schema.Required("entity_id"): [str],
+                schema.Required("level"): vol.All(vol.Coerce(int), vol.Range(min=1)),
+            }
+        ),
+    )
+
+    def observe(event):
+        if event.data["service"] == "validate_fixture":
+            events.append(event)
+
+    hass.bus.async_listen(EVENT_CALL_SERVICE, observe)
+    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    save = AsyncMock(wraps=manager._store.async_save)
+    monkeypatch.setattr(manager._store, "async_save", save)
+
+    def payload(level):
+        data = dict(action["service_data"])
+        if level != "invalid":
+            data["level"] = level
+        return {**action, "service": "validate_fixture", "service_data": data}
+
+    def arguments(level):
+        if single:
+            return {
+                **payload(level),
+                "timing": {"mode": "at", "local_time": "2026-12-02T23:00:00"},
+            }
+        return {"list": [payload("1"), payload(level)], "delay": {"seconds": 30}}
+
+    rejected = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _chat_sse_tool_call(arguments=arguments("invalid")),
+            _chat_sse_text("Finished."),
+        ],
+    )
+    reply = await _converse(hass, agent, "Run the fixture later")
+    await hass.async_block_till_done()
+    assert reply.response.error_code is not None
+    assert len(rejected.requests) == 1
+    assert manager._records == {}
+    save.assert_not_awaited()
+    assert calls == []
+    assert events == []
+
+    _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _chat_sse_tool_call(arguments=arguments("2")),
+            _chat_sse_text("Scheduled."),
+        ],
+    )
+    assert (
+        _speech(await _converse(hass, agent, "Run the fixture later")) == "Scheduled."
+    )
+    (record,) = manager._records.values()
+    save.assert_awaited_once()
+    saved_actions = [record.arguments] if single else record.arguments["list"]
+    assert [action["service_data"]["level"] for action in saved_actions] == (
+        ["2"] if single else ["1", "2"]
+    )
+    assert calls == []
+    assert events == []
+    await _execute_now(hass, manager, record.call_id, freezer)
+    assert [call["level"] for call in calls] == ([2] if single else [1, 2])
 
 
 async def _timed_agent(

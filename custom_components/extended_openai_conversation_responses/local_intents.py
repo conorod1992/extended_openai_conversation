@@ -232,10 +232,21 @@ def conflicting_assist_pipelines(
             return []
     except ImportError, KeyError, RuntimeError, TypeError:
         return []
+    engines = {entity_id}
+    if any(
+        pipeline.conversation_engine == entry_id and pipeline.prefer_local_intents
+        for pipeline in pipelines
+    ):
+        try:
+            owner = conversation.async_get_agent(hass, entry_id)
+        except KeyError, RuntimeError, TypeError, ValueError:
+            owner = None
+        if getattr(owner, "entity_id", None) == entity_id:
+            engines.add(entry_id)
     return [
         {"id": pipeline.id, "name": pipeline.name}
         for pipeline in pipelines
-        if pipeline.conversation_engine == entity_id and pipeline.prefer_local_intents
+        if pipeline.conversation_engine in engines and pipeline.prefer_local_intents
     ]
 
 

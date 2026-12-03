@@ -43,6 +43,7 @@ from ..ha_permissions import (
     entity_access_error,
     get_active_ha_context,
 )
+from ..ha_service_compat import validate_scheduled_service_data
 from ..helpers import get_exposed_entities
 from ..indirect_targets import validate_indirect_targets
 from ..intercom import async_get_intercom
@@ -688,7 +689,7 @@ class NativeFunction(Function):
         *,
         single: bool = False,
     ) -> None:
-        """Check native targets and HA access before accepting a delayed action."""
+        """Check native targets, HA access and schema before accepting a delayed action."""
         actions = (
             (arguments,) if single else _validate_execute_service_request(arguments)
         )
@@ -705,6 +706,7 @@ class NativeFunction(Function):
                 await async_authorize_ha_action(
                     hass, domain, service, data=data, context=context
                 )
+                validate_scheduled_service_data(hass, domain, service, data)
 
     async def execute_service_single(
         self,

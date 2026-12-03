@@ -8,7 +8,7 @@ validation finishes before a receipt starts; later failures cannot prove refusal
 """
 
 from collections.abc import Mapping
-from copy import copy
+from copy import copy, deepcopy
 from functools import partial
 from typing import Any
 
@@ -20,11 +20,36 @@ from homeassistant.const import (
     ATTR_LABEL_ID,
     CONF_EXCLUDE,
 )
-from homeassistant.core import HomeAssistant, ServiceRegistry
+from homeassistant.core import HomeAssistant, Service, ServiceRegistry
 from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
 from homeassistant.helpers import service as service_helpers, target as target_helpers
 
 from .ha_schema import schema_for_ha
+from .schema_errors import SCHEMA_ERRORS
+
+
+def _registered_service(
+    registry: ServiceRegistry, domain: str, service: str
+) -> Service:
+    handler = registry.async_services_for_domain(domain.lower()).get(service.lower())
+    if handler is None:
+        raise ServiceNotFound(domain, service)
+    return handler
+
+
+def validate_scheduled_service_data(
+    hass: HomeAssistant, domain: str, service: str, data: Mapping[str, Any]
+) -> None:
+    """Check the registered schema without dispatching or changing saved arguments."""
+    handler = _registered_service(hass.services, domain, service)
+    if handler.schema is not None:
+        try:
+            handler.schema(deepcopy(dict(data)))
+        except SCHEMA_ERRORS as err:
+            raise HomeAssistantError(
+                f"Home Assistant service {domain}.{service} arguments do not match "
+                "the registered schema"
+            ) from err
 
 
 def _entity_dispatcher(target: Any) -> str | None:
@@ -173,11 +198,7 @@ async def prepare_service_dispatch(
             "data": dict(kwargs["service_data"]),
             "target": dict(kwargs.get("target", {})),
         }
-    handler = registry.async_services_for_domain(domain.lower()).get(service.lower())
-    if handler is None:
-        # Script callers rely on HA's recoverable error contract as well as
-        # native callers; a missing registration must not escape as KeyError.
-        raise ServiceNotFound(domain, service)
+    handler = _registered_service(registry, domain, service)
     raw = dict(kwargs["service_data"])
     raw.update(kwargs.get("target", {}))
     processed = handler.schema(raw) if handler.schema is not None else raw

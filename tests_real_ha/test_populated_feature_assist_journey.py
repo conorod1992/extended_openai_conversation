@@ -34,6 +34,9 @@ from custom_components.extended_openai_conversation_responses.conversation_archi
 from custom_components.extended_openai_conversation_responses.guest_mode import (
     GUEST_MODE_UNAVAILABLE,
 )
+from custom_components.extended_openai_conversation_responses.local_intents import (
+    conflicting_assist_pipelines,
+)
 from homeassistant.components import conversation
 from homeassistant.components.assist_pipeline.pipeline import (
     KEY_ASSIST_PIPELINE,
@@ -46,18 +49,20 @@ from homeassistant.components.assist_pipeline.pipeline import (
 )
 from homeassistant.components.conversation.chat_log import DATA_CHAT_LOGS
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
+from homeassistant.config_entries import ConfigSubentry
 from homeassistant.core import Context
 from homeassistant.setup import async_setup_component
 from tests_real_ha.chat_sessions import async_get_chat_session
 from tests_real_ha.entity_service_probe import register_entity_service_probe
+from tests_real_ha.test_acceptance_lifecycle import _make_entry, _registry_entries
 from tests_real_ha.test_cross_feature_acceptance import _action, _agent, _rule
-from tests_real_ha.test_management_backend_acceptance import (
-    _admin_client,
-    _management_call,
-)
 from tests_real_ha.test_knowledge_provider_wire_e2e import (
     _responses_sse_tool_call,
     _tool_names,
+)
+from tests_real_ha.test_management_backend_acceptance import (
+    _admin_client,
+    _management_call,
 )
 from tests_real_ha.test_provider_wire_e2e import (
     _chat_sse_text,
@@ -181,6 +186,66 @@ async def test_real_assist_pipeline_local_preference_precedes_guest_policy(
     assert calls == [([target], _OWNER)]
     assert hass.states.get(target).state == "on"
     assert wire.requests == []
+
+
+async def test_guest_pipeline_diagnostic_tracks_live_legacy_alias_owner(
+    hass, monkeypatch
+):
+    entry = _make_entry("Visitor", include_ai_task=False)
+    entry.add_to_hass(hass)
+    sibling = ConfigSubentry(
+        data={},
+        subentry_type="conversation",
+        title="Second visitor assistant",
+        unique_id=None,
+    )
+    assert hass.config_entries.async_add_subentry(entry, sibling)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    owner = conversation.async_get_agent(hass, entry.entry_id)
+    owner_id = owner.subentry.subentry_id
+    assistants = {
+        row.config_subentry_id: row.entity_id
+        for row in _registry_entries(hass, entry)
+        if row.domain == "conversation"
+    }
+    assert len(assistants) == 2
+    (other_id,) = assistants.keys() - {owner_id}
+
+    def conflicts(subentry_id):
+        return {
+            item["id"]
+            for item in conflicting_assist_pipelines(hass, entry.entry_id, subentry_id)
+        }
+
+    with monkeypatch.context() as missing_storage:
+        missing_storage.delitem(hass.data, KEY_ASSIST_PIPELINE, raising=False)
+        assert conflicts(owner_id) == set()
+    assert await async_setup_component(hass, "assist_pipeline", {})
+    configuration = async_get_pipeline(hass, pipeline_id=owner.entity_id).to_json()
+    configuration.pop("id")
+    store = hass.data[KEY_ASSIST_PIPELINE].pipeline_store
+
+    async def create(name, engine, prefer_local):
+        return await store.async_create_item(
+            {
+                **configuration,
+                "name": name,
+                "conversation_engine": engine,
+                "prefer_local_intents": prefer_local,
+            }
+        )
+
+    direct = await create("Direct", assistants[other_id], True)
+    legacy = await create("Legacy", entry.entry_id, True)
+    await create("Local handling disabled", entry.entry_id, False)
+
+    assert conflicts(other_id) == {direct.id}
+    assert conflicts(owner_id) == {legacy.id}
+    conversation.async_unset_agent(hass, entry)
+    assert conversation.async_get_agent(hass, entry.entry_id) is None
+    assert conflicts(owner_id) == set()
+    assert conflicts(other_id) == {direct.id}
 
 
 async def _archive_effects(archive):

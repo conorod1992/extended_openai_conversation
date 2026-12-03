@@ -242,6 +242,7 @@ async def test_delayed_native_tool_reauthorizes_live_user_when_due(
     permission_call = await _schedule_delayed_call(
         agent, manager, user, "call-delayed-permission-revoked"
     )
+    assert len(validations) == 1
     assert calls == []
 
     _set_control_permission(user, allowed=False)
@@ -249,17 +250,20 @@ async def test_delayed_native_tool_reauthorizes_live_user_when_due(
     assert not user.permissions.check_entity(_ENTITY_ID, POLICY_CONTROL)
 
     await _execute_now(hass, manager, permission_call, freezer)
+    assert len(validations) == 1
     assert calls == []
 
     _set_control_permission(user, allowed=True)
     inactive_call = await _schedule_delayed_call(
         agent, manager, user, "call-delayed-user-deactivated"
     )
+    assert len(validations) == 2
     await hass.auth.async_update_user(user, is_active=False)
     await hass.async_block_till_done()
     assert user.is_active is False
 
     await _execute_now(hass, manager, inactive_call, freezer)
+    assert len(validations) == 2
     assert calls == []
 
     await hass.auth.async_update_user(user, is_active=True)
@@ -270,11 +274,12 @@ async def test_delayed_native_tool_reauthorizes_live_user_when_due(
     recovery_call = await _schedule_delayed_call(
         agent, manager, user, "call-delayed-reauthorization-recovered"
     )
-    assert not validations and not calls
+    assert len(validations) == 3
+    assert not calls
     assert hass.states.get(_ENTITY_ID).state == "on"
     await _execute_now(hass, manager, recovery_call, freezer)
 
-    assert len(validations) == 1
+    assert len(validations) == 4
     assert len(calls) == 1
     assert calls[0].data["entity_id"] == [_ENTITY_ID]
     assert calls[0].context.user_id == user.id
