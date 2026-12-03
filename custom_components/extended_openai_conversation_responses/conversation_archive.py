@@ -478,15 +478,27 @@ def _append_archive_partition(
         os.fsync(file.fileno())
 
 
-def _read_archive_partition_prefix(path: Path, key: str, offset: int) -> dict[str, Any]:
-    """Reconstruct the untouched old array if a tail write was interrupted."""
+def _read_archive_append_partition(
+    path: Path, key: str, offset: int, turn: ArchiveTurn
+) -> dict[str, Any]:
+    """Read an applied append or reconstruct a torn file without using HA Store."""
     with open(path, "rb", opener=_open_partition_file) as file:
-        if offset > os.fstat(file.fileno()).st_size:
-            raise ValueError("Archive append base extends past its partition")
-        prefix = file.read(offset)
-    if len(prefix) != offset or not prefix.endswith(b"}"):
-        raise ValueError("Archive append base is missing its last turn")
-    envelope = json.loads(prefix + b"]}}")
+        serialized = file.read()
+    already_rewritten = False
+    try:
+        envelope = json.loads(serialized)
+    except json.JSONDecodeError, UnicodeDecodeError:
+        prefix = serialized[:offset]
+        if len(prefix) != offset or not prefix.endswith(b"}"):
+            raise ValueError("Archive append base is missing its last turn") from None
+        envelope = json.loads(prefix + b"]}}")
+    else:
+        # A complete rewritten file can have different offsets. Only the exact
+        # journaled turn at the end proves the append was already applied.
+        already_rewritten = (
+            serialized[offset - 1 : offset] != b"}"
+            or serialized[offset:] not in _PARTITION_TRAILERS
+        )
     if (
         not isinstance(envelope, dict)
         or envelope.get("key") != key
@@ -496,6 +508,12 @@ def _read_archive_partition_prefix(path: Path, key: str, offset: int) -> dict[st
         or data.keys() != {"turns"}
     ):
         raise ValueError("Archive append base partition has an invalid envelope")
+    if already_rewritten and (
+        not isinstance(turns := data["turns"], list)
+        or not turns
+        or _validated_turn(turns[-1]) != turn
+    ):
+        raise ValueError("Archive partition does not contain the journaled append")
     return data
 
 
@@ -729,11 +747,11 @@ class HomeAssistantArchiveStorage:
                 get_internal_store_manager(self._hass).async_invalidate(store.key)
 
     async def async_load_append_base(
-        self, partition: str, offset: int
+        self, partition: str, offset: int, turn: ArchiveTurn
     ) -> dict[str, Any]:
         store = self._partition_store(partition)
         return await self._hass.async_add_executor_job(
-            _read_archive_partition_prefix, Path(store.path), store.key, offset
+            _read_archive_append_partition, Path(store.path), store.key, offset, turn
         )
 
     async def async_write_restore_partitions(
@@ -1191,10 +1209,10 @@ class ConversationArchive:
         existing: dict[str, Any] | None
         if offset is not None:
             assert isinstance(self._storage, HomeAssistantArchiveStorage)
-            # The normal Store loader must not reject or move a partially
-            # written file. Its original prefix is still intact and validated
-            # with the other partitions before the normal atomic rewrite.
-            existing = await self._storage.async_load_append_base(month, offset)
+            # Inspect the disk file without letting HA Store move a torn file.
+            # Any reconstructed or already-written result still goes through
+            # the full transaction guard below.
+            existing = await self._storage.async_load_append_base(month, offset, turn)
         else:
             existing = await self._storage.async_load_partition(month)
 

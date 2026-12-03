@@ -85,4 +85,6 @@ If a transcript page fails to load, use **Retry loading turns** in the same dial
 
 The Archive upgrades its local storage format when opened. Older releases such as 6.8.3 leave the upgraded history on disk and cannot open it. Restore a pre-upgrade Home Assistant backup if you need access to the history while running the older release. Reinstalling the newer integration can reopen the upgraded Archive.
 
+If Home Assistant stops during an Archive write, start it on the newer integration and let the Archive open and finish recovery before downgrading in place. If recovery cannot finish, restore the pre-upgrade Home Assistant backup. Once recovery has settled, versions that support the same monthly Archive format can open the saved history.
+
 The integration's completion event now contains metadata only, rather than transcript text. Upgrading does not remove transcripts that older event consumers or Home Assistant Recorder already saved. See [Completion notifications and Recorder](credential-security.md#completion-notifications-and-recorder) for the event fields and upgrade considerations.

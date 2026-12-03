@@ -4,6 +4,7 @@
     "tests_real_ha/test_archive_partition_append.py::test_archive_appends_retain_native_store_and_recover_after_interruption[committed]",
     "tests_real_ha/test_archive_partition_append.py::test_archive_appends_retain_native_store_and_recover_after_interruption[lost-ack]",
     "tests_real_ha/test_archive_partition_append.py::test_archive_appends_retain_native_store_and_recover_after_interruption[partial-tail]",
+    "tests_real_ha/test_archive_partition_append.py::test_archive_appends_retain_native_store_and_recover_after_interruption[recovery-rewrite]",
     "tests/test_conversation_archive.py::test_model_archive_search_distinguishes_browse_limit_from_exhaustion",
     "tests_real_ha/test_ai_task_provider_wire.py::test_custom_select_schema_matches_home_assistant[empty-chat_completions]",
     "tests_real_ha/test_ai_task_provider_wire.py::test_custom_select_schema_matches_home_assistant[empty-responses]",
