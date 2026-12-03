@@ -4038,6 +4038,8 @@
     "tests_real_ha/test_native_automation_acceptance.py::test_native_add_automation_validates_reloads_and_triggers_once[False-True]",
     "tests_real_ha/test_native_automation_acceptance.py::test_native_add_automation_validates_reloads_and_triggers_once[True-False]",
     "tests_real_ha/test_native_automation_acceptance.py::test_native_add_automation_validates_reloads_and_triggers_once[True-True]",
+    "tests_real_ha/test_native_automation_acceptance.py::test_failed_native_automation_reload_restores_original_bytes[crlf]",
+    "tests_real_ha/test_native_automation_acceptance.py::test_failed_native_automation_reload_restores_original_bytes[mixed]",
     "tests/test_conversation_archive.py::test_making_session_private_discards_failed_append_intent",
     "tests/test_conversation_archive.py::test_empty_session_is_hidden_after_reload_and_can_still_resume"
   ],

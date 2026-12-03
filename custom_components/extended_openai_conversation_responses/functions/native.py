@@ -290,8 +290,11 @@ async def _async_validate_automation_with_secrets(
 
 
 def _read_optional_text(path: Path) -> str | None:
-    """Read a text file, distinguishing a missing file from an empty one."""
-    return path.read_text(encoding="utf-8") if path.exists() else None
+    """Read UTF-8 verbatim so rollback preserves the original line endings."""
+    if not path.exists():
+        return None
+    with path.open(encoding="utf-8", newline="") as handle:
+        return handle.read()
 
 
 def _assert_automation_file_unchanged(path: Path, expected: str | None) -> None:
@@ -313,7 +316,7 @@ def _atomic_write_text(
     mode = path.stat().st_mode if path.exists() else None
     temp_path = path.with_name(f".{path.name}.tmp-{uuid4().hex}")
     try:
-        with temp_path.open("w", encoding="utf-8") as handle:
+        with temp_path.open("w", encoding="utf-8", newline="") as handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
@@ -330,14 +333,14 @@ def _atomic_write_text(
 
 
 def _append_yaml_block(prefix: str, body: str) -> str:
-    if prefix and not prefix.endswith("\n"):
+    if prefix and not prefix.endswith(("\n", "\r")):
         prefix += "\n"
     return prefix + body
 
 
 def _preserve_yaml_eof_scalar(prefix: str, tokens: list[yaml.Token]) -> str:
     """Keep an existing block scalar's value when its EOF becomes a line break."""
-    if prefix.endswith("\n"):
+    if prefix.endswith(("\n", "\r")):
         return prefix
     scalar = next(
         (token for token in reversed(tokens) if isinstance(token, yaml.ScalarToken)),
