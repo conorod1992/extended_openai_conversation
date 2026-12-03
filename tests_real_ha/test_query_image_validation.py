@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+from openai.types.chat import ChatCompletion
 import pytest
 
 from custom_components.extended_openai_conversation_responses import services
@@ -12,11 +13,60 @@ from custom_components.extended_openai_conversation_responses.const import (
 from custom_components.extended_openai_conversation_responses.schema_errors import (
     SCHEMA_ERRORS,
 )
+from homeassistant.exceptions import HomeAssistantError
 from tests_real_ha.test_service_registry_acceptance import (
     _entry,
     _response_service_call,
     _setup_entry,
 )
+
+
+@pytest.mark.parametrize("metadata", ["choice", "prompt", None])
+async def test_chat_query_image_checks_azure_filter_metadata(
+    hass, hass_admin_user, monkeypatch, metadata
+):
+    entry = _entry()
+    await _setup_entry(hass, entry)
+    response = {
+        "id": "image-response",
+        "object": "chat.completion",
+        "created": 1,
+        "model": "gpt-4.1",
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": "A blue door."},
+            }
+        ],
+    }
+    filter_error = {"error": {"code": "content_filter_error"}}
+    if metadata == "choice":
+        response["choices"][0]["content_filter_results"] = filter_error
+    elif metadata == "prompt":
+        response["prompt_filter_results"] = [{"content_filter_results": filter_error}]
+    completion = ChatCompletion.model_validate(response)
+    dispatch = AsyncMock(return_value=completion)
+    monkeypatch.setattr(entry.runtime_data.chat.completions, "create", dispatch)
+    data = {
+        "config_entry": entry.entry_id,
+        "api_mode": "chat_completions",
+        "model": "gpt-4.1",
+        "prompt": "Describe the image",
+        "images": [{"url": "https://example.test/door.png"}],
+    }
+
+    async def query():
+        return await _response_service_call(
+            hass, SERVICE_QUERY_IMAGE, data, user_id=hass_admin_user.id
+        )
+
+    if metadata:
+        with pytest.raises(HomeAssistantError, match="Provider content filtering failed"):
+            await query()
+    else:
+        assert await query() == completion.model_dump()
+    dispatch.assert_awaited_once()
 
 
 async def test_query_image_validates_each_url_before_preparing_or_dispatching(

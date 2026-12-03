@@ -64,6 +64,7 @@ from .live_subentry_updates import update_live_subentry
 from .memory import async_get_memory, memory_as_dict, memory_user_id
 from .model_capabilities import model_capability_snapshot
 from .operational_errors import log_handled_failure
+from .provider_chat_filter import validate_chat_completion_filters
 from .provider_errors import (
     clear_provider_authentication_rejection,
     ensure_successful_responses_result,
@@ -945,9 +946,10 @@ def _ensure_complete_image_result(response: Any, api_mode: str) -> None:
             == "max_output_tokens"
         )
     else:
+        choices = field(response, "choices") or []
         finish_reasons = tuple(
             field(choice, "finish_reason")
-            for choice in field(response, "choices") or []
+            for choice in choices
         )
         if "content_filter" in finish_reasons:
             raise HomeAssistantError(
@@ -955,6 +957,7 @@ def _ensure_complete_image_result(response: Any, api_mode: str) -> None:
             )
         exhausted = "length" in finish_reasons
         if not exhausted:
+            validate_chat_completion_filters(response, choices)
             return
     if exhausted:
         raise HomeAssistantError(
