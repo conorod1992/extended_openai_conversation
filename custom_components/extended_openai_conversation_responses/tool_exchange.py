@@ -48,7 +48,7 @@ from .function_tool_resolution import (
     latest_function_tool_for_execution,
 )
 from .ha_llm_tools import current_snapshot, is_ha_tool, reference_key
-from .ha_service_compat import native_service_timing_identity
+from .ha_service_compat import native_service_timing_groups
 from .ha_tool_result_compat import (
     HAToolResultError,
     is_tool_result_content,
@@ -440,17 +440,20 @@ def _timing_action_keys(
                         if require_complete:
                             return ()
                         continue
-                    keys.append(
-                        effect_signature(
+                    service = prepared["service"]
+                    for domain, parameters, entity_ids in native_service_timing_groups(
+                        hass, prepared["domain"], service, data
+                    ):
+                        key = effect_signature(
                             "timing_service_action",
-                            native_service_timing_identity(
-                                hass,
-                                prepared["domain"],
-                                prepared["service"],
-                                data,
-                            ),
+                            (domain, service, parameters),
                         )
-                    )
+                        if entity_ids:
+                            keys.extend(
+                                f"{key}:{entity_id}" for entity_id in entity_ids
+                            )
+                        else:
+                            keys.append(key)
                 except HomeAssistantError, UnidentifiableEffect, RecursionError:
                     if require_complete:
                         return ()

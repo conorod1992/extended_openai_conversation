@@ -112,41 +112,59 @@ def _consumes_entity_selection(handler: Any, domain: str, service: str) -> bool:
     }
 
 
-def native_service_timing_identity(
+def native_service_timing_groups(
     hass: HomeAssistant, domain: str, service: str, data: dict[str, Any]
-) -> tuple[str, str, dict[str, Any]]:
-    """Identify equivalent explicit targets for a rejected native service call."""
+) -> tuple[tuple[str, dict[str, Any], tuple[str, ...]], ...]:
+    """Split only proven explicit entity sets into independently matched effects."""
+    whole_action = ((domain, data, ()),)
     ids = data.get(ATTR_ENTITY_ID)
     if (
         not isinstance(ids, list)
         or not ids
         or not all(isinstance(item, str) and valid_entity_id(item) for item in ids)
     ):
-        return domain, service, data
+        return whole_action
 
     from .ha_actions import _registered_service_target
 
     handler = _registered_service_target(hass, domain, service)
     generic = _generic_power(handler, domain, service)
     if not generic and not _consumes_entity_selection(handler, domain, service):
-        return domain, service, data
+        return whole_action
 
     # These dispatchers consume entity_id as a selection set. All other fields
     # retain their original values, including the order of service data lists.
-    data = {**data, ATTR_ENTITY_ID: sorted(set(ids))}
-    domains = {item.split(".", 1)[0] for item in ids}
-    if (
-        generic
-        and len(domains) == 1
-        and not data.keys()
-        & {ATTR_AREA_ID, ATTR_DEVICE_ID, ATTR_FLOOR_ID, ATTR_LABEL_ID, CONF_EXCLUDE}
+    ids = sorted(set(ids))
+    if data.keys() & {
+        ATTR_AREA_ID,
+        ATTR_DEVICE_ID,
+        ATTR_FLOOR_ID,
+        ATTR_LABEL_ID,
+        CONF_EXCLUDE,
+    }:
+        return ((domain, {**data, ATTR_ENTITY_ID: ids}, ()),)
+    parameters = {key: value for key, value in data.items() if key != ATTR_ENTITY_ID}
+    if not generic:
+        return ((domain, parameters, tuple(ids)),)
+
+    delegates: dict[str, list[str]] = {}
+    for entity_id in ids:
+        delegates.setdefault(entity_id.split(".", 1)[0], []).append(entity_id)
+    # Core delegates explicit selections by domain. Keep a generic selection
+    # whole if any delegate can observe a different call representation.
+    if not all(
+        _consumes_entity_selection(
+            _registered_service_target(hass, entity_domain, service),
+            entity_domain,
+            service,
+        )
+        for entity_domain in delegates
     ):
-        # Core delegates this explicit selection to the same domain service.
-        (entity_domain,) = domains
-        delegate = _registered_service_target(hass, entity_domain, service)
-        if _consumes_entity_selection(delegate, entity_domain, service):
-            domain = entity_domain
-    return domain, service, data
+        return ((domain, {**data, ATTR_ENTITY_ID: ids}, ()),)
+    return tuple(
+        (entity_domain, parameters, tuple(entity_ids))
+        for entity_domain, entity_ids in delegates.items()
+    )
 
 
 async def _entity_target_identity(

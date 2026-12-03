@@ -588,15 +588,22 @@ async def test_failed_future_cannot_be_substituted_through_service_alias(
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
-@pytest.mark.parametrize("retry", ["reordered", "generic", "legacy"])
+@pytest.mark.parametrize(
+    "retry",
+    ["reordered", "generic", "legacy", "subset", "superset", "regrouped",
+     "generic-subset", "from-generic-subset", "legacy-subset"],
+)
 async def test_native_timing_recovery_preserves_effective_future_action(
     hass, freezer, monkeypatch, api_mode, retry
 ):
     freezer.move_to("2026-12-02T22:00:00Z")
     hass.config.time_zone = "UTC"
-    legacy = retry == "legacy"
+    legacy = retry.startswith("legacy")
     agent = await _timed_agent(hass, api_mode, recovery=True, opt_in=not legacy)
-    first, second, other = (f"light.timing_{name}" for name in ("a", "b", "other"))
+    first, second, additional, other = (
+        f"light.timing_{name}" for name in ("a", "b", "additional", "other")
+    )
+    targets = (first, second, additional, other)
     calls = []
 
     class Light(LightEntity):
@@ -615,8 +622,8 @@ async def test_native_timing_recovery_preserves_effective_future_action(
             self.async_write_ha_state()
 
     assert await async_setup_component(hass, "light", {})
-    await hass.data[LIGHT_COMPONENT].async_add_entities([Light(entity_id) for entity_id in (first, second, other)])
-    for entity_id in (first, second, other):
+    await hass.data[LIGHT_COMPONENT].async_add_entities([Light(entity_id) for entity_id in targets])
+    for entity_id in targets:
         async_expose_entity(hass, conversation.DOMAIN, entity_id, True)
 
     def call(entity_ids, *, domain="light", **timing):
@@ -638,9 +645,24 @@ async def test_native_timing_recovery_preserves_effective_future_action(
         if legacy
         else {"timing": {"mode": "at", "local_time": "2026-12-02T23:00:00"}}
     )
+    rejected = call(
+        [first, second],
+        domain="homeassistant" if retry == "from-generic-subset" else "light",
+        **failed,
+    )
+    if retry == "regrouped":
+        rejected["list"] = [*call([first])["list"], *call([second])["list"]]
+    retry_ids = {
+        "reordered": [second, first],
+        "subset": [first],
+        "superset": [first, second, additional],
+        "generic-subset": [first],
+        "from-generic-subset": [first],
+        "legacy-subset": [first],
+    }.get(retry, [first, second])
     retried = call(
-        [second, first] if retry == "reordered" else [first, second],
-        domain="homeassistant" if retry == "generic" else "light",
+        retry_ids,
+        domain="homeassistant" if retry in {"generic", "generic-subset"} else "light",
         **({} if legacy else now),
     )
     corrected = {**retried, **future}
@@ -649,7 +671,7 @@ async def test_native_timing_recovery_preserves_effective_future_action(
         monkeypatch,
         agent,
         [
-            emit_call(_TOOL_CALL_ID, _NAME, call([first, second], **failed)),
+            emit_call(_TOOL_CALL_ID, _NAME, rejected),
             _wire_batch(
                 api_mode,
                 ("retry-now", _NAME, retried),
@@ -663,15 +685,66 @@ async def test_native_timing_recovery_preserves_effective_future_action(
     result = await _converse(hass, agent, "Turn off two lights later and the other now")
     assert _speech(result) == "Scheduled."
     assert calls == [other]
-    assert [hass.states.get(entity_id).state for entity_id in (first, second, other)] == ["on", "on", "off"]
+    assert [hass.states.get(entity_id).state for entity_id in targets] == [
+        "on", "on", "on", "off",
+    ]
     manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
     (record,) = manager._records.values()
     assert record.due_at == "2026-12-02T23:00:00+00:00"
     assert record.arguments == (corrected if legacy else {"list": corrected["list"]})
     await _execute_now(hass, manager, record.call_id, freezer)
-    assert sorted(calls) == [first, second, other]
-    assert all(hass.states.get(entity_id).state == "off" for entity_id in (first, second, other))
+    assert sorted(calls) == sorted([*retry_ids, other])
+    assert {entity_id for entity_id in targets if hass.states.get(entity_id).state == "off"} == {
+        *retry_ids, other,
+    }
     assert not manager._records
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+async def test_timing_recovery_preserves_order_visible_to_custom_service(
+    hass, freezer, monkeypatch, api_mode
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    agent = await _timed_agent(hass, api_mode, recovery=True)
+    first, second = "light.order_a", "light.order_b"
+    for entity_id in (first, second):
+        hass.states.async_set(entity_id, "on")
+        async_expose_entity(hass, conversation.DOMAIN, entity_id, True)
+    observed = []
+
+    async def record(call):
+        observed.append(dict(call.data))
+
+    hass.services.async_register("light", "ordered_steps", record)
+
+    def arguments(entity_ids, steps, timing):
+        return {
+            "list": [{
+                "domain": "light", "service": "ordered_steps",
+                "service_data": {"entity_id": entity_ids, "steps": steps},
+            }],
+            "timing": {"mode": timing},
+        }
+
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    _install_wire(
+        monkeypatch, agent, [
+            emit_call(_TOOL_CALL_ID, _NAME, arguments([first, second], ["a", "b"], "at")),
+            _wire_batch(
+                api_mode,
+                ("targets", _NAME, arguments([second, first], ["a", "b"], "now")),
+                ("steps", _NAME, arguments([first, second], ["b", "a"], "now")),
+            ),
+            emit_text("Done."),
+        ],
+    )
+    assert _speech(await _converse(hass, agent, "Perform the distinct actions")) == "Done."
+    assert observed == [
+        {"entity_id": [second, first], "steps": ["a", "b"]},
+        {"entity_id": [first, second], "steps": ["b", "a"]},
+    ]
+    assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
