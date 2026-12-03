@@ -461,9 +461,13 @@ def _archive_partition_tail_offset(path: Path, key: str) -> int | None:
     return tail[0] if tail is not None else None
 
 
-def _append_archive_partition(path: Path, key: str, offset: int, turn: dict[str, Any]) -> None:
+def _append_archive_partition(
+    path: Path, key: str, offset: int, turn: dict[str, Any]
+) -> None:
     """Extend the existing JSON array after its byte offset is durably journaled."""
-    encoded = json.dumps(turn, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+    encoded = json.dumps(
+        turn, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+    ).encode()
     with open(path, "r+b", opener=_open_partition_file) as file:
         tail = _partition_tail(file, key)
         if tail is None or tail[0] != offset:
@@ -504,9 +508,7 @@ def _stage_loaded_sessions(
     conflicting_session_ids = _conflicting_session_ids(session_records)
     if conflicting_session_ids:
         repair_required = True
-        _LOGGER.warning(
-            "Quarantining ambiguous conversation archive session IDs"
-        )
+        _LOGGER.warning("Quarantining ambiguous conversation archive session IDs")
     for raw in session_records:
         try:
             session = _validated_session(raw)
@@ -542,7 +544,11 @@ def _stage_loaded_turn_batch(
             if session is not None and session.is_private:
                 normalized_records = True
                 continue
-            if turn.turn_id in seen_turn_ids or turn.timestamp[:7] != partition or session is None:
+            if (
+                turn.turn_id in seen_turn_ids
+                or turn.timestamp[:7] != partition
+                or session is None
+            ):
                 raise ValueError("archive turn association is invalid")
         except TypeError, ValueError:
             repair_required = True
@@ -561,9 +567,7 @@ def _order_loaded_turns(
     normalized_records = repair_required = False
     for session_id, session in staged_sessions.items():
         try:
-            staged_turns[session_id] = _ordered_session_turns(
-                staged_turns[session_id]
-            )
+            staged_turns[session_id] = _ordered_session_turns(staged_turns[session_id])
         except ValueError:
             # Preserve ambiguous ordering evidence and block later writes.
             repair_required = True
@@ -704,19 +708,29 @@ class HomeAssistantArchiveStorage:
             _archive_partition_tail_offset, Path(store.path), store.key
         )
 
-    async def async_append_partition(self, partition: str, offset: int, turn: dict[str, Any]) -> None:
+    async def async_append_partition(
+        self, partition: str, offset: int, turn: dict[str, Any]
+    ) -> None:
         self._metadata.require_migrated()
         gate = get_agent_maintenance_gate(self._hass, *self._agent_identity)
         async with gate.shared(maintenance=True):
             store = self._partition_store(partition)
             try:
-                await async_settle_owned_operation(self._hass.async_add_executor_job(
-                    _append_archive_partition, Path(store.path), store.key, offset, turn
-                ))
+                await async_settle_owned_operation(
+                    self._hass.async_add_executor_job(
+                        _append_archive_partition,
+                        Path(store.path),
+                        store.key,
+                        offset,
+                        turn,
+                    )
+                )
             finally:
                 get_internal_store_manager(self._hass).async_invalidate(store.key)
 
-    async def async_load_append_base(self, partition: str, offset: int) -> dict[str, Any]:
+    async def async_load_append_base(
+        self, partition: str, offset: int
+    ) -> dict[str, Any]:
         store = self._partition_store(partition)
         return await self._hass.async_add_executor_job(
             _read_archive_partition_prefix, Path(store.path), store.key, offset
@@ -988,10 +1002,13 @@ class ConversationArchive:
                 await self._async_write_metadata(data)
             sessions = data.get("sessions")
             repair_required |= loaded is not None and not isinstance(sessions, list)
-            staged_sessions, private_titles, normalized_records, invalid_sessions = (
-                await asyncio.to_thread(
-                    _stage_loaded_sessions, sessions if isinstance(sessions, list) else []
-                )
+            (
+                staged_sessions,
+                private_titles,
+                normalized_records,
+                invalid_sessions,
+            ) = await asyncio.to_thread(
+                _stage_loaded_sessions, sessions if isinstance(sessions, list) else []
             )
             repair_required |= invalid_sessions
             active = data.get("active")
@@ -1045,9 +1062,12 @@ class ConversationArchive:
                     continue
                 for start in range(0, len(records), _COLD_TURN_BATCH):
                     normalized, invalid = await asyncio.to_thread(
-                        _stage_loaded_turn_batch, partition,
-                        records[start : start + _COLD_TURN_BATCH], staged_sessions,
-                        staged_turns, seen_turn_ids,
+                        _stage_loaded_turn_batch,
+                        partition,
+                        records[start : start + _COLD_TURN_BATCH],
+                        staged_sessions,
+                        staged_turns,
+                        seen_turn_ids,
                     )
                     normalized_records |= normalized
                     repair_required |= invalid
@@ -2526,9 +2546,11 @@ class ConversationArchive:
         storage = self._storage
         offset = (
             await storage.async_partition_tail_offset(month)
-            if month in self._partitions and isinstance(storage, HomeAssistantArchiveStorage)
+            if month in self._partitions
+            and isinstance(storage, HomeAssistantArchiveStorage)
             else None
         )
+
         def prepare() -> tuple[
             dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any] | None
         ]:

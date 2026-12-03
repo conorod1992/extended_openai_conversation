@@ -92,13 +92,21 @@ def _consumes_entity_selection(handler: Any, domain: str, service: str) -> bool:
         "turn_off": "async_handle_light_off_service",
         "toggle": "async_handle_toggle_service",
     }.get(service)
-    if domain != "light" or name is None or not (
-        isinstance(handler, partial) and handler.func is service_helpers.entity_service_call
+    if (
+        domain != "light"
+        or name is None
+        or not (
+            isinstance(handler, partial)
+            and handler.func is service_helpers.entity_service_call
+        )
     ):
         return False
     func = handler.args[2] if len(handler.args) > 2 else handler.keywords.get("func")
     callback = getattr(func, "target", None)
-    return (getattr(callback, "__module__", None), getattr(callback, "__qualname__", None)) in {
+    return (
+        getattr(callback, "__module__", None),
+        getattr(callback, "__qualname__", None),
+    ) in {
         ("homeassistant.components.light", f"async_setup.<locals>.{name}"),
         ("homeassistant.components.light.services", f"_{name}"),
     }
@@ -109,8 +117,10 @@ def native_service_timing_identity(
 ) -> tuple[str, str, dict[str, Any]]:
     """Identify equivalent explicit targets for a rejected native service call."""
     ids = data.get(ATTR_ENTITY_ID)
-    if not isinstance(ids, list) or not ids or not all(
-        isinstance(item, str) and valid_entity_id(item) for item in ids
+    if (
+        not isinstance(ids, list)
+        or not ids
+        or not all(isinstance(item, str) and valid_entity_id(item) for item in ids)
     ):
         return domain, service, data
 
@@ -128,7 +138,8 @@ def native_service_timing_identity(
     if (
         generic
         and len(domains) == 1
-        and not data.keys() & {ATTR_AREA_ID, ATTR_DEVICE_ID, ATTR_FLOOR_ID, ATTR_LABEL_ID, CONF_EXCLUDE}
+        and not data.keys()
+        & {ATTR_AREA_ID, ATTR_DEVICE_ID, ATTR_FLOOR_ID, ATTR_LABEL_ID, CONF_EXCLUDE}
     ):
         # Core delegates this explicit selection to the same domain service.
         (entity_domain,) = domains

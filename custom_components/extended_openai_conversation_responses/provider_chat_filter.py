@@ -42,7 +42,9 @@ def chat_choice_metadata(choice: Any) -> Mapping[str, Any]:
     return extras or {}
 
 
-def validate_azure_chat_filter_results(results: Any, budget: ProviderOutputBudget) -> None:
+def validate_azure_chat_filter_results(
+    results: Any, budget: ProviderOutputBudget
+) -> None:
     """Reject blocked or failed filtering before exposing provider output."""
     if results is None:
         return

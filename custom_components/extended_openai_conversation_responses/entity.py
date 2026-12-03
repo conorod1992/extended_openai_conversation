@@ -582,10 +582,14 @@ def _serialize_structured_output(
     """Serialize the caller contract without provider adaptation."""
     from .ha_llm_tools import compatible_to_openapi
 
-    fallback = (llm_api.custom_serializer if llm_api is not None else None) or llm.selector_serializer
+    fallback = (
+        llm_api.custom_serializer if llm_api is not None else None
+    ) or llm.selector_serializer
 
     def serializer(value: Any) -> Any:
-        if isinstance(value, selector.SelectSelector) and value.config.get("custom_value"):
+        if isinstance(value, selector.SelectSelector) and value.config.get(
+            "custom_value"
+        ):
             item = {"type": "string"}
             if value.config.get("multiple"):
                 return {"type": "array", "items": item}

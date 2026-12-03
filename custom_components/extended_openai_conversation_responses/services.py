@@ -947,10 +947,7 @@ def _ensure_complete_image_result(response: Any, api_mode: str) -> None:
         )
     else:
         choices = field(response, "choices") or []
-        finish_reasons = tuple(
-            field(choice, "finish_reason")
-            for choice in choices
-        )
+        finish_reasons = tuple(field(choice, "finish_reason") for choice in choices)
         if "content_filter" in finish_reasons:
             raise HomeAssistantError(
                 "Image query was blocked by the provider content filter"

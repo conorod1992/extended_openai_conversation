@@ -3497,7 +3497,9 @@ def incompatible_inherited_model_rule(
             capability_model_identity(options, entry_data), effort, provider=provider
         )
         validate_routed_request_options(
-            {**options, CONF_REASONING_EFFORT: effort}, entry_data, reserve_ha_tools=True
+            {**options, CONF_REASONING_EFFORT: effort},
+            entry_data,
+            reserve_ha_tools=True,
         )
 
     for rule in rules:

@@ -774,9 +774,15 @@ class TemporaryMemory:
                 unicodedata.normalize("NFC", value).casefold()
                 for value in (record.content, record.category)
             )
-            matched_terms = len(terms.intersection(
-                {term for field in fields for term in word_tokens(field, _SEARCH_WORDS)}
-            ))
+            matched_terms = len(
+                terms.intersection(
+                    {
+                        term
+                        for field in fields
+                        for term in word_tokens(field, _SEARCH_WORDS)
+                    }
+                )
+            )
             phrase_match = any(
                 phrase in field if unsegmented else bounded_phrase(phrase, field)
                 for field in fields
