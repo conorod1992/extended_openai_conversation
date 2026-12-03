@@ -46,6 +46,49 @@ from tests_real_ha.test_provider_wire_e2e import (
 MODES = (API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES)
 
 
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("suggestions", [[], ["suggested"]], ids=["empty", "suggested"])
+async def test_custom_select_schema_matches_home_assistant(hass, monkeypatch, mode, suggestions):
+    from jsonschema import Draft202012Validator
+
+    from homeassistant.helpers.selector import SelectSelector
+
+    single = SelectSelector({"options": suggestions, "custom_value": True})
+    multiple = SelectSelector({"options": suggestions, "custom_value": True, "multiple": True})
+    closed = SelectSelector({"options": ["closed"]})
+    structure = vol.Schema(
+        {
+            vol.Required("single"): single,
+            vol.Required("nested"): {
+                vol.Required("multiple"): multiple,
+                vol.Required("closed"): closed,
+            },
+        }
+    )
+    payload = {"single": "custom", "nested": {"multiple": ["another", "another"], "closed": "closed"}}
+    assert structure(payload) == payload
+    entry, entity_id = await _task_entity(hass, mode)
+    wire = _wire(monkeypatch, entry, [_text_reply(mode, json.dumps(payload))])
+    result = await ai_task.async_generate_data(
+        hass, task_name="Custom Select", entity_id=entity_id,
+        instructions="Return selections", structure=structure,
+    )
+    assert result.data == payload
+    body = wire.requests[0]["body"]
+    response_format = (
+        body["text"]["format"]
+        if mode == API_MODE_RESPONSES
+        else body["response_format"]["json_schema"]
+    )
+    assert response_format["strict"] is True
+    validator = Draft202012Validator(response_format["schema"])
+    validator.validate(payload)
+    invalid = {**payload, "nested": {**payload["nested"], "closed": "custom"}}
+    assert not validator.is_valid(invalid)
+    with pytest.raises(vol.Invalid):
+        structure(invalid)
+
+
 @pytest.mark.parametrize(
     ("mode", "legacy"),
     [(mode, legacy) for mode in MODES for legacy in (False, True)],

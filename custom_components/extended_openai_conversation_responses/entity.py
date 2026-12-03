@@ -28,7 +28,7 @@ import orjson
 from homeassistant.components import conversation
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import device_registry as dr, llm
+from homeassistant.helpers import device_registry as dr, llm, selector
 from homeassistant.helpers.entity import Entity
 from homeassistant.util import slugify
 
@@ -577,12 +577,19 @@ def _serialize_structured_output(
     """Serialize the caller contract without provider adaptation."""
     from .ha_llm_tools import compatible_to_openapi
 
-    serializer = llm_api.custom_serializer if llm_api is not None else None
+    fallback = (llm_api.custom_serializer if llm_api is not None else None) or llm.selector_serializer
+
+    def serializer(value: Any) -> Any:
+        if isinstance(value, selector.SelectSelector) and value.config.get("custom_value"):
+            item = {"type": "string"}
+            if value.config.get("multiple"):
+                return {"type": "array", "items": item}
+            return item
+        return fallback(value)
+
     result: dict[str, Any] = compatible_to_openapi(
         schema,
-        custom_serializer=(
-            serializer if serializer is not None else llm.selector_serializer
-        ),
+        custom_serializer=serializer,
     )
 
     return result
