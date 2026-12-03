@@ -118,7 +118,11 @@ async def test_usage_routes_to_bounded_helpers(
     """Supported Usage actions call bounded helpers with normalized arguments."""
     # Selection is resolved by the management_message fixture.
     monkeypatch.setattr(runtime, "async_get_usage", AsyncMock(return_value="USAGE"))
-    helper = Mock(return_value={"action": action})
+    helper = (
+        AsyncMock(return_value={"action": action})
+        if action == "daily"
+        else Mock(return_value={"action": action})
+    )
     monkeypatch.setattr(runtime, helper_name, helper)
     command = runtime.async_management_command
     message = {
@@ -130,7 +134,10 @@ async def test_usage_routes_to_bounded_helpers(
     }
 
     assert await command(hass, "user", True, message) == {"action": action}
-    helper.assert_called_once_with(*expected_call[0], **expected_call[1])
+    if action == "daily":
+        helper.assert_awaited_once_with(*expected_call[0], **expected_call[1])
+    else:
+        helper.assert_called_once_with(*expected_call[0], **expected_call[1])
 
 
 @pytest.mark.asyncio
@@ -138,7 +145,7 @@ async def test_usage_daily_defaults_are_bounded(hass, management_message, monkey
     """Daily usage applies stable pagination and date defaults when omitted."""
     # Selection is resolved by the management_message fixture.
     monkeypatch.setattr(runtime, "async_get_usage", AsyncMock(return_value="USAGE"))
-    helper = Mock(return_value={"page": True})
+    helper = AsyncMock(return_value={"page": True})
     monkeypatch.setattr(runtime, "usage_daily_page", helper)
     command = runtime.async_management_command
 
@@ -154,7 +161,7 @@ async def test_usage_daily_defaults_are_bounded(hass, management_message, monkey
         },
     )
 
-    helper.assert_called_once_with(
+    helper.assert_awaited_once_with(
         "USAGE",
         start_date="0000-01-01",
         end_date="9999-12-31",

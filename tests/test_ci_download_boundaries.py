@@ -280,9 +280,10 @@ bash() {
     assert receipt.read_text(encoding="utf-8") == "reconciled\n"
     if reconciliation_succeeds:
         assert result.returncode == 0, result.stderr
-        assert (
-            output.read_text(encoding="utf-8") == "EOAI_EXPECTED_HA_VERSION=2026.11.0\n"
-        )
+        expected = "EOAI_EXPECTED_HA_VERSION=2026.11.0\n"
+        if filename == "upgrade-acceptance.yml":
+            expected += "EOAI_EXPECTED_HA_TEST_PLUGIN_VERSION=compatible-fixtures\n"
+        assert output.read_text(encoding="utf-8") == expected
     else:
         assert result.returncode == 42
         assert not output.exists()

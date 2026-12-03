@@ -53,6 +53,9 @@ async def test_delayed_identity_covers_validation_and_restores_after_failure(
 async def test_memory_service_holds_one_lease_across_lookup_and_mutation(
     hass, monkeypatch
 ):
+    hass.auth.async_get_user.return_value = SimpleNamespace(
+        is_active=True, system_generated=False
+    )
     gate = agent_maintenance.get_agent_maintenance_gate(hass, "entry", "agent")
     started = asyncio.Event()
     finish = asyncio.Event()

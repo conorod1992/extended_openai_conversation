@@ -1608,6 +1608,7 @@ async def test_usage_dispatch_covers_all_read_routes(
         daily={"2026-01-01": {"requests": 1}},
         runs=[],
         requests=[],
+        async_count_local_runs=AsyncMock(return_value=0),
         dashboard_storage_warning="The legacy compatibility copy is out of date.",
         async_clear_details=AsyncMock(
             return_value={"deleted_runs": 2, "deleted_requests": 3}
@@ -1627,6 +1628,7 @@ async def test_usage_dispatch_covers_all_read_routes(
         ),
     )
     assert daily["days"][0]["requests"] == 1
+    usage.async_count_local_runs.assert_awaited_once_with("2026-01-01", "2026-01-02")
     for action in ("runs", "requests"):
         page = await management_ui.async_management_command(
             hass,

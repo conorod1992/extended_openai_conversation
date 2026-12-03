@@ -8,8 +8,8 @@ import pytest
 from custom_components.extended_openai_conversation_responses import (
     feature_status,
     management_configuration_guidance as guidance,
-    management_history_queries as history,
     restore_references as refs,
+    usage,
 )
 from custom_components.extended_openai_conversation_responses.const import (
     CONF_FUNCTION_TOOLS,
@@ -39,7 +39,7 @@ def test_unreadable_function_tools_report_skill_repair_required(decoded):
 )
 def test_legacy_period_excludes_unknown_local_dates_at_calendar_limits(completed_at):
     run = SimpleNamespace(completed_at=completed_at)
-    assert history._legacy_run_in_period(run, "2026-05-01", "2026-05-31") is None
+    assert usage._legacy_run_in_period(run, "2026-05-01", "2026-05-31") is None
 
 
 async def test_valid_label_only_configuration_does_not_read_entity_or_device_registries(
