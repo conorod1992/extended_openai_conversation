@@ -277,7 +277,11 @@ class FileFunction(Function):
                 template.async_render(template_arguments, parse_result=False)
                 for template in allow_dirs
             ]
-            all_allow_dirs.extend(custom_dirs)
+            all_allow_dirs.extend(
+                directory
+                for directory in custom_dirs
+                if not include_defaults or directory.strip()
+            )
         if not include_defaults and (
             not all_allow_dirs
             or any(not directory.strip() for directory in all_allow_dirs)
