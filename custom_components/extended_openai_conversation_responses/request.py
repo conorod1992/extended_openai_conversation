@@ -17,10 +17,8 @@ from .const import (
     API_MODE_CHAT_COMPLETIONS,
     API_MODE_RESPONSES,
     CONF_API_MODE,
-    CONF_API_PROVIDER,
     CONF_ARCHIVE_ENABLED,
     CONF_ARCHIVE_MODEL_SEARCH_ENABLED,
-    CONF_BASE_URL,
     CONF_CHAT_MODEL,
     CONF_FUNCTION_GROUPS,
     CONF_FUNCTION_TOOLS,
@@ -64,7 +62,7 @@ from .guest_mode import (
 from .ha_llm_tools import ToolSnapshot, is_ha_tool
 from .helpers import (
     DEFAULT_OPENAI_SETUP_MODEL,
-    effective_api_provider,
+    api_provider_from_data,
     inherits_direct_openai_model,
     is_native_openai_connection,
 )
@@ -151,9 +149,7 @@ def has_chat_completions_tool_limit(
     entry_data: Mapping[str, Any], *, client: Any = None
 ) -> bool:
     """Identify endpoints whose Chat Completions requests have a known cap."""
-    return effective_api_provider(
-        entry_data.get(CONF_API_PROVIDER), entry_data.get(CONF_BASE_URL)
-    ) == "azure" or is_native_openai_connection(
+    return api_provider_from_data(entry_data) == "azure" or is_native_openai_connection(
         entry_data, client=client, allow_query=True
     )
 
@@ -502,12 +498,7 @@ def capability_model_identity(
 ) -> str:
     """Resolve model metadata independently of an Azure deployment name."""
     model = str(options.get(CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL))
-    if (
-        effective_api_provider(
-            entry_data.get(CONF_API_PROVIDER), entry_data.get(CONF_BASE_URL)
-        )
-        == "azure"
-    ):
+    if api_provider_from_data(entry_data) == "azure":
         return str(options.get("azure_model") or model)
     return model
 
@@ -525,17 +516,12 @@ def request_model_capabilities(
         if model_capabilities is not None
         else get_model_capabilities(
             capability_model_identity(options, entry_data),
-            provider=effective_api_provider(
-                entry_data.get(CONF_API_PROVIDER), entry_data.get(CONF_BASE_URL)
-            ),
+            provider=api_provider_from_data(entry_data),
         )
     )
     if (
         capabilities.get("status") == "unknown"
-        and effective_api_provider(
-            entry_data.get(CONF_API_PROVIDER), entry_data.get(CONF_BASE_URL)
-        )
-        != "azure"
+        and api_provider_from_data(entry_data) != "azure"
         and not is_native_openai_connection(entry_data, client=client)
     ):
         # Unknown third-party Chat Completions models use the broadly
@@ -683,9 +669,7 @@ def build_provider_request_snapshot(
     model = str(options.get(CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL))
     if not model.strip():
         raise BasicProviderSettingError("A model or deployment name is required")
-    provider = effective_api_provider(
-        entry_data.get(CONF_API_PROVIDER), entry_data.get(CONF_BASE_URL)
-    )
+    provider = api_provider_from_data(entry_data)
     if options.get("azure_model") and provider != "azure":
         raise BasicProviderSettingError(
             "Azure underlying model is only supported with Azure; clear the setting for this provider."

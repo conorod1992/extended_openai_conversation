@@ -17,7 +17,6 @@ from weakref import ReferenceType, ref
 from homeassistant.const import CONF_API_KEY
 
 from .const import (
-    CONF_API_PROVIDER,
     CONF_API_VERSION,
     CONF_ARCHIVE_ENABLED,
     CONF_ARCHIVE_MODEL_SEARCH_ENABLED,
@@ -26,7 +25,6 @@ from .const import (
     CONF_MEMORY_EMBEDDING_MODEL,
     CONF_MEMORY_RETRIEVAL_MODE,
     CONF_TEMPORARY_MEMORY,
-    DEFAULT_API_PROVIDER,
     DEFAULT_ARCHIVE_ENABLED,
     DEFAULT_ARCHIVE_MODEL_SEARCH_ENABLED,
     DEFAULT_CONF_BASE_URL,
@@ -38,7 +36,7 @@ from .const import (
     SUBSYSTEM_STATUS_KEY,
     TEMPORARY_MEMORY_OFF,
 )
-from .helpers import effective_api_provider
+from .helpers import api_provider_from_data
 from .memory import EmbeddingResult, PersistentMemory, memory_enabled
 from .operation_settlement import async_wait_owned_cleanup
 from .operational_errors import failure_diagnostic, log_handled_failure
@@ -165,10 +163,7 @@ def sync_memory_embedding_provider(entity: Any) -> bool:
         space_id = hashlib.sha256(
             json.dumps(
                 {
-                    "provider": effective_api_provider(
-                        entry_data.get(CONF_API_PROVIDER, DEFAULT_API_PROVIDER),
-                        entry_data.get(CONF_BASE_URL),
-                    ),
+                    "provider": api_provider_from_data(entry_data),
                     "endpoint": endpoint,
                     "query": query if isinstance(query, dict) else {},
                     "api_version": entry_data.get(CONF_API_VERSION),

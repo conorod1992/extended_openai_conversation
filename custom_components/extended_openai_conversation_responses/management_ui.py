@@ -69,7 +69,6 @@ from .backup import (
 from .built_in_functions import built_in_function_catalog
 from .const import (
     AGENT_CONFIG_EXPORT_VERSION,
-    CONF_API_PROVIDER,
     CONF_CHAT_MODEL,
     CONF_CONVERSATION_TIMEOUT_MINUTES,
     CONF_FUNCTION_GROUPS,
@@ -1017,13 +1016,11 @@ async def async_request_rules_command(request: _ManagementRequest) -> dict[str, 
             for tool in configured_tools
             if function_tool_enabled(tool) and not is_ha_tool(tool)
         ]
-        from .helpers import effective_api_provider
+        from .helpers import api_provider_from_data
         from .request import capability_model_identity
 
         entry_data = getattr(request.entry, "data", {})
-        snapshot["api_provider"] = effective_api_provider(
-            entry_data.get(CONF_API_PROVIDER), entry_data.get("base_url")
-        )
+        snapshot["api_provider"] = api_provider_from_data(entry_data)
         snapshot["configured_model"] = subentry.data.get(
             CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL
         )

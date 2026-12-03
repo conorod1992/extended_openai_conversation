@@ -27,8 +27,6 @@ from .const import (
     API_MODE_CHAT_COMPLETIONS,
     API_MODE_RESPONSES,
     CONF_API_MODE,
-    CONF_API_PROVIDER,
-    CONF_BASE_URL,
     CONF_CHAT_MODEL,
     CONF_FUNCTION_GROUPS,
     CONF_REASONING_EFFORT,
@@ -50,7 +48,7 @@ from .guest_mode import (
 )
 from .ha_llm_tools import is_ha_tool, validate_reference
 from .helpers import (
-    effective_api_provider,
+    api_provider_from_data,
     get_api_mode,
     get_exposed_entities,
     is_native_openai_connection,
@@ -214,10 +212,7 @@ async def async_test_agent(
                 else "Unsupported saved API mode",
             )
         )
-    usage_provider = effective_api_provider(
-        entry.data.get(CONF_API_PROVIDER),
-        entry.data.get(CONF_BASE_URL),
-    )
+    usage_provider = api_provider_from_data(entry.data)
     if subentry.data.get("azure_model") and usage_provider != "azure":
         checks.append(
             TestCheck(

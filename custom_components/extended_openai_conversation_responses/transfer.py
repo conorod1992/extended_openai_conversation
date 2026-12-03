@@ -1922,7 +1922,7 @@ async def async_materialize_restore(
         )
     )
     prepared = await asyncio.to_thread(_copy_transfer_categories, prepared)
-    from .helpers import effective_api_provider, entry_api_provider
+    from .helpers import api_provider_from_data, entry_api_provider
 
     target, preserved, missing = _prepared_restore_from_selection(
         current,
@@ -1931,10 +1931,7 @@ async def async_materialize_restore(
         copy_categories=False,
         current_provider=entry_api_provider(entry),
         provider=(
-            effective_api_provider(
-                provider_connection.get("api_provider"),
-                provider_connection.get("base_url"),
-            )
+            api_provider_from_data(provider_connection)
             if provider_connection is not None
             else entry_api_provider(entry)
         ),

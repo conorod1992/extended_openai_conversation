@@ -20,7 +20,7 @@ from .const import (
     DEFAULT_API_MODE,
 )
 from .exposed_attributes import exposed_attribute_catalog
-from .helpers import effective_api_provider, is_native_openai_connection
+from .helpers import api_provider_from_data, is_native_openai_connection
 from .request import build_provider_request_snapshot, conversation_tools_required
 from .skill_availability import SkillLoaderStatus, skill_loader_configuration_status
 
@@ -182,9 +182,7 @@ def decorate_configuration_result(
     )
     decorated = {
         **result,
-        "api_provider": effective_api_provider(
-            entry_data.get("api_provider"), entry_data.get("base_url")
-        ),
+        "api_provider": api_provider_from_data(entry_data),
         "configuration_guidance": configuration_guidance_snapshot(
             entry_data,
             config,

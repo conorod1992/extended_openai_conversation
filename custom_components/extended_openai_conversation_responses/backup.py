@@ -325,11 +325,9 @@ def source_api_provider(document: Mapping[str, Any]) -> str | None:
     connection = document.get("provider_connection")
     if not isinstance(connection, Mapping) or not connection:
         return None
-    from .helpers import effective_api_provider
+    from .helpers import api_provider_from_data
 
-    return effective_api_provider(
-        connection.get("api_provider"), connection.get("base_url")
-    )
+    return api_provider_from_data(connection)
 
 
 def _backup_lock(hass: HomeAssistant, entry_id: str, subentry_id: str) -> asyncio.Lock:

@@ -6,7 +6,7 @@ from typing import Any
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL
-from .helpers import effective_api_provider
+from .helpers import api_provider_from_data
 from .model_capabilities import get_model_capabilities
 
 
@@ -26,12 +26,7 @@ def routed_model_override(
     require an exact catalogue entry.
     """
     override = {CONF_CHAT_MODEL: model} if model else {}
-    azure = (
-        effective_api_provider(
-            entry_data.get("api_provider"), entry_data.get("base_url")
-        )
-        == "azure"
-    )
+    azure = api_provider_from_data(entry_data) == "azure"
     if not azure:
         if underlying_model:
             raise HomeAssistantError(

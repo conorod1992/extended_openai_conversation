@@ -87,10 +87,12 @@ from .ha_schema import schema_for_ha
 from .helpers import (
     DEFAULT_OPENAI_SETUP_MODEL as DEFAULT_OPENAI_SETUP_MODEL,
     ProviderEndpointError,
-    effective_api_provider,
+    api_provider_from_data,
+    configured_api_provider,
     get_authenticated_client,
     new_agent_options as _new_agent_options,
     resolve_provider_endpoint,
+    save_explicit_apim_provider,
 )
 from .model_capabilities import (
     get_model_capabilities,
@@ -333,7 +335,7 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> AsyncOpen
     organization = data.get(CONF_ORGANIZATION)
     skip_authentication = data.get(CONF_SKIP_AUTHENTICATION, False)
     api_provider, base_url = resolve_provider_endpoint(
-        data.get(CONF_API_PROVIDER), data.get(CONF_BASE_URL), api_version
+        configured_api_provider(data), data.get(CONF_BASE_URL), api_version
     )
     if api_provider == "azure":
         data[CONF_API_PROVIDER] = api_provider
@@ -347,7 +349,7 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> AsyncOpen
         base_url=base_url,
         api_version=api_version,
         organization=organization,
-        api_provider=api_provider,
+        api_provider=configured_api_provider(data) or api_provider,
         skip_authentication=skip_authentication,
     )
 
@@ -390,6 +392,8 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
         # callers that still submit credentials directly.
         if CONF_API_KEY in user_input:
             legacy_data = dict(LEGACY_STEP_USER_DATA_SCHEMA(dict(user_input)))
+            if CONF_API_PROVIDER in user_input:
+                save_explicit_apim_provider(legacy_data)
             return (
                 await ExtendedOpenAIConversationConfigFlow._async_finish_initial_setup(
                     self, legacy_data, "user", LEGACY_STEP_USER_DATA_SCHEMA
@@ -445,6 +449,7 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
             )
 
         data = {**self._setup_data, **user_input}
+        save_explicit_apim_provider(data)
         return await self._async_finish_initial_setup(
             data,
             "openai_advanced",
@@ -997,9 +1002,7 @@ class ExtendedOpenAIAITaskSubentryFlowHandler(ConfigSubentryFlow):
         capability_model = capability_model_identity(effective_options, entry_data)
         metadata = get_model_capabilities(
             capability_model,
-            provider=effective_api_provider(
-                entry_data.get(CONF_API_PROVIDER), entry_data.get(CONF_BASE_URL)
-            ),
+            provider=api_provider_from_data(entry_data),
         )
         recommended_effort = metadata.get("recommended_profile", {}).get(
             "reasoning_effort"

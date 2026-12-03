@@ -56,10 +56,11 @@ def _suggested_values(schema):
     }
 
 
-async def test_openai_flow_creates_an_apim_unified_model_connection(hass, monkeypatch):
+@pytest.mark.parametrize("prefix", ["/llm/v1", "/home/assist-models"])
+async def test_openai_flow_creates_an_apim_unified_model_connection(hass, monkeypatch, prefix):
     from custom_components.extended_openai_conversation_responses import helpers
 
-    endpoint = "https://gateway.azure-api.net/llm/v1?tenant=kitchen"
+    endpoint = f"https://gateway.azure-api.net{prefix}?tenant=kitchen"
     sent = []
 
     def respond(request):
@@ -68,9 +69,9 @@ async def test_openai_flow_creates_an_apim_unified_model_connection(hass, monkey
         assert request.headers["Authorization"] == "Bearer test-key"
         assert "api-version" not in request.url.params
         if request.method == "GET":
-            assert request.url.path == "/llm/v1/models"
+            assert request.url.path == f"{prefix}/models"
             return httpx.Response(200, json={"object": "list", "data": []})
-        assert request.url.path == "/llm/v1/chat/completions"
+        assert request.url.path == f"{prefix}/chat/completions"
         return httpx.Response(
             200,
             json={"object": "chat.completion", "id": "chat-1", "choices": []},
@@ -104,6 +105,56 @@ async def test_openai_flow_creates_an_apim_unified_model_connection(hass, monkey
 
     assert any(request.method == "GET" for request in sent)
     assert sent[-1].method == "POST"
+
+
+async def test_explicit_apim_edit_keeps_legacy_route_until_changed(hass, monkeypatch):
+    from custom_components.extended_openai_conversation_responses import helpers
+    from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
+
+    endpoint = "https://gateway.azure-api.net/home/models-team"
+    version = "2024-10-21"
+    entry = _make_entry(
+        include_ai_task=False, base_url=endpoint,
+        data={CONF_API_PROVIDER: "openai", CONF_API_VERSION: version, CONF_SKIP_AUTHENTICATION: False},
+    )
+    sent = []
+
+    def respond(request):
+        sent.append(request)
+        if request.method == "GET":
+            return httpx.Response(200, json={"object": "list", "data": []})
+        return httpx.Response(200, json={"object": "chat.completion", "id": "chat-1", "choices": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as shared:
+        monkeypatch.setattr(helpers, "get_async_client", lambda _hass: shared)
+        await _setup_entry(hass, entry)
+        assert helpers.entry_api_provider(entry) == "azure"
+        await entry.runtime_data.chat.completions.create(model="legacy-deployment", messages=[])
+        legacy = sent[-1]
+        assert legacy.url.path == "/home/models-team/openai/deployments/legacy-deployment/chat/completions"
+        assert legacy.url.params["api-version"] == version
+        assert legacy.headers["api-key"] == entry.data[CONF_API_KEY]
+
+        for provider in ("openai", "azure"):
+            await hass.services.async_call(
+                DOMAIN, "change_config",
+                {"config_entry": entry.entry_id, CONF_API_PROVIDER: provider},
+                blocking=True,
+            )
+            await hass.async_block_till_done()
+            assert entry.state is ConfigEntryState.LOADED
+            assert helpers.entry_api_provider(entry) == provider
+            await entry.runtime_data.chat.completions.create(model="new-model", messages=[])
+            changed = sent[-1]
+            if provider == "openai":
+                assert changed.url.path == "/home/models-team/chat/completions"
+                assert changed.headers["authorization"] == f"Bearer {entry.data[CONF_API_KEY]}"
+                assert "api-version" not in changed.url.params
+                assert "api-key" not in changed.headers
+            else:
+                assert changed.url.path == "/home/models-team/openai/deployments/new-model/chat/completions"
+                assert changed.headers["api-key"] == entry.data[CONF_API_KEY]
+                assert changed.url.params["api-version"] == version
 
 
 @pytest.mark.parametrize("provider,step,submitted,corrected", [

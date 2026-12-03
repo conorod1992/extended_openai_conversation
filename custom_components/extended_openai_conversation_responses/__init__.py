@@ -107,7 +107,8 @@ from .global_runtime import global_runtime_lock, initialize_global_runtime
 from .ha_permissions import async_setup_ha_permissions
 from .helpers import (
     ProviderEndpointError,
-    effective_api_provider,
+    api_provider_from_data,
+    configured_api_provider,
     entry_api_provider,
     get_authenticated_client,
     get_model_config,
@@ -354,7 +355,7 @@ async def async_setup_entry(
             skip_authentication=entry.data.get(
                 CONF_SKIP_AUTHENTICATION, DEFAULT_SKIP_AUTHENTICATION
             ),
-            api_provider=entry.data.get(CONF_API_PROVIDER),
+            api_provider=configured_api_provider(entry.data),
             allow_transient_probe_failure=True,
         )
     except AuthenticationError:
@@ -715,9 +716,7 @@ async def async_migrate_integration(hass: HomeAssistant) -> None:
     )
 
     for entry in entries:
-        provider = effective_api_provider(
-            entry.data.get(CONF_API_PROVIDER), entry.data.get(CONF_BASE_URL)
-        )
+        provider = api_provider_from_data(entry.data)
         if provider == "azure" and entry.data.get(CONF_API_PROVIDER) != provider:
             hass.config_entries.async_update_entry(
                 entry, data={**entry.data, CONF_API_PROVIDER: provider}

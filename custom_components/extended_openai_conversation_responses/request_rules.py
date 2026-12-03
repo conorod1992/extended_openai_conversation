@@ -57,7 +57,7 @@ from .guest_mode import (
 )
 from .ha_llm_tools import ToolSnapshot
 from .helpers import (
-    effective_api_provider,
+    api_provider_from_data,
     get_model_config,
     get_reasoning_effort_options,
 )
@@ -3488,9 +3488,7 @@ def incompatible_inherited_model_rule(
     """Find a working saved route that the proposed default would break."""
     from .request import capability_model_identity
 
-    provider = effective_api_provider(
-        entry_data.get("api_provider"), entry_data.get("base_url")
-    )
+    provider = api_provider_from_data(entry_data)
 
     def validate(options: Mapping[str, Any], effort: str) -> None:
         _validate_effective_reasoning(
@@ -3551,9 +3549,7 @@ def validate_rule_model_request(
         _validate_effective_reasoning(
             capability_model_identity(candidate, entry_data),
             effort,
-            provider=effective_api_provider(
-                entry_data.get("api_provider"), entry_data.get("base_url")
-            ),
+            provider=api_provider_from_data(entry_data),
         )
     validate_routed_request_options(
         candidate,
@@ -4069,10 +4065,7 @@ async def _async_evaluate_matched_rule(
         _validate_effective_reasoning(
             capability_model,
             effort,
-            provider=effective_api_provider(
-                (entry_data or {}).get("api_provider"),
-                (entry_data or {}).get("base_url"),
-            ),
+            provider=api_provider_from_data(entry_data or {}),
         )
 
     if effort:
@@ -4084,10 +4077,7 @@ async def _async_evaluate_matched_rule(
         _validate_effective_reasoning(
             capability_model,
             combined_effort,
-            provider=effective_api_provider(
-                (entry_data or {}).get("api_provider"),
-                (entry_data or {}).get("base_url"),
-            ),
+            provider=api_provider_from_data(entry_data or {}),
         )
     if request_options is not None:
         validate_routed_request_options(

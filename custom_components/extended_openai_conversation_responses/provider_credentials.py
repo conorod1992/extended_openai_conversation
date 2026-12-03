@@ -28,7 +28,12 @@ from .const import (
     DOMAIN,
 )
 from .ha_schema import websocket_command as ha_websocket_command
-from .helpers import get_authenticated_client, resolve_provider_endpoint
+from .helpers import (
+    CONF_EXPLICIT_OPENAI_APIM,
+    configured_api_provider,
+    get_authenticated_client,
+    resolve_provider_endpoint,
+)
 from .operational_errors import log_handled_failure
 from .provider_errors import classify_config_provider_error
 
@@ -68,8 +73,12 @@ def validate_provider_connection(connection: Any) -> str:
         raise HomeAssistantError(
             "Unsupported API provider (api_provider). Choose 'openai' or 'azure'."
         )
+    if not isinstance(connection.get(CONF_EXPLICIT_OPENAI_APIM, False), bool):
+        raise HomeAssistantError("The explicit OpenAI APIM choice must be a boolean.")
     return resolve_provider_endpoint(
-        provider, connection.get(CONF_BASE_URL), connection.get(CONF_API_VERSION)
+        configured_api_provider(connection),
+        connection.get(CONF_BASE_URL),
+        connection.get(CONF_API_VERSION),
     )[0]
 
 
@@ -250,7 +259,7 @@ async def async_replace_api_key(
             api_version=candidate.get(CONF_API_VERSION),
             organization=candidate.get(CONF_ORGANIZATION),
             skip_authentication=skip_authentication,
-            api_provider=candidate.get(CONF_API_PROVIDER),
+            api_provider=configured_api_provider(candidate),
         )
     except OpenAIError as err:
         log_handled_failure(

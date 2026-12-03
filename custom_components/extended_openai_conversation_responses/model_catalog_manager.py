@@ -39,7 +39,7 @@ from .const import (
     DOMAIN,
 )
 from .ha_schema import websocket_command as ha_websocket_command
-from .helpers import effective_api_provider
+from .helpers import api_provider_from_data
 from .model_capabilities import frontend_capabilities
 from .model_catalog import (
     BUNDLED_CATALOG,
@@ -754,9 +754,7 @@ class ModelCatalogManager:
                         source,
                         entry_data,
                         getattr(entry, "runtime_data", None),
-                        effective_api_provider(
-                            entry_data.get("api_provider"), entry_data.get("base_url")
-                        ),
+                        api_provider_from_data(entry_data),
                         assistants,
                     )
                 )

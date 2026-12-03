@@ -40,6 +40,8 @@ _LOGGER = logging.getLogger(__name__)
 
 
 AZURE_DOMAINS = ("openai.azure.com", "azure-api.net", "services.ai.azure.com")
+CONF_EXPLICIT_OPENAI_APIM = "explicit_openai_apim"
+_EXPLICIT_OPENAI_APIM = "openai-apim"
 DEFAULT_OPENAI_SETUP_MODEL = "gpt-6.1-terra"
 _OPENAI_ENDPOINT = urlsplit(DEFAULT_CONF_BASE_URL)
 _OPENAI_HOSTED_TOOL_HOSTS = frozenset(
@@ -125,6 +127,8 @@ def effective_api_provider(api_provider: str | None, base_url: str | None) -> st
     """Use the same Azure hostname inference for clients and capability consumers."""
     if api_provider == "azure":
         return "azure"
+    if api_provider == _EXPLICIT_OPENAI_APIM:
+        return DEFAULT_API_PROVIDER
     if base_url and is_azure_url(base_url):
         endpoint = urlsplit(base_url)
         hostname = endpoint.hostname or ""
@@ -141,10 +145,43 @@ def effective_api_provider(api_provider: str | None, base_url: str | None) -> st
     return api_provider or DEFAULT_API_PROVIDER
 
 
+def _is_apim_endpoint(base_url: str | None) -> bool:
+    if not base_url or not is_azure_url(base_url):
+        return False
+    hostname = urlsplit(base_url).hostname or ""
+    return hostname == "azure-api.net" or hostname.endswith(".azure-api.net")
+
+
+def save_explicit_apim_provider(data: dict[str, Any]) -> None:
+    """Record an explicit selection while leaving saved legacy choices readable."""
+    if data.get("api_provider") == DEFAULT_API_PROVIDER and _is_apim_endpoint(
+        data.get("base_url")
+    ):
+        data[CONF_EXPLICIT_OPENAI_APIM] = True
+    else:
+        data.pop(CONF_EXPLICIT_OPENAI_APIM, None)
+
+
+def configured_api_provider(data: Mapping[str, Any]) -> str | None:
+    """Resolve the saved choice passed to SDK construction and route inference."""
+    provider = data.get("api_provider")
+    if (
+        provider == DEFAULT_API_PROVIDER
+        and data.get(CONF_EXPLICIT_OPENAI_APIM) is True
+        and _is_apim_endpoint(data.get("base_url"))
+    ):
+        return _EXPLICIT_OPENAI_APIM
+    return provider
+
+
+def api_provider_from_data(data: Mapping[str, Any]) -> str:
+    return effective_api_provider(configured_api_provider(data), data.get("base_url"))
+
+
 def entry_api_provider(entry: Any) -> str:
     """Resolve capability context from the parent connection, never its model."""
     data = getattr(entry, "data", {})
-    return effective_api_provider(data.get("api_provider"), data.get("base_url"))
+    return api_provider_from_data(data)
 
 
 def _is_azure_v1_endpoint(base_url: str | None) -> bool:

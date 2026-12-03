@@ -147,7 +147,7 @@ from .ha_tool_result_compat import (
     is_tool_result_content,
     make_tool_result_content,
 )
-from .helpers import effective_api_provider, get_api_mode, is_native_openai_connection
+from .helpers import api_provider_from_data, get_api_mode, is_native_openai_connection
 from .model_payload import RETRIEVED_DATA_SAFETY
 from .model_tool_results import async_prepare_tool_results, serialize_model_tool_result
 from .non_streaming import completed_chat_chunks, completed_responses_events
@@ -1186,13 +1186,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         provider_client = self._client
         provider_entry_data = getattr(self.entry, "data", {})
         provider = provider_entry_data.get(CONF_API_PROVIDER, DEFAULT_API_PROVIDER)
-        azure = (
-            effective_api_provider(
-                provider_entry_data.get(CONF_API_PROVIDER),
-                provider_entry_data.get("base_url"),
-            )
-            == "azure"
-        )
+        azure = api_provider_from_data(provider_entry_data) == "azure"
         client_auth = getattr(provider_client, "_eoai_authentication_snapshot", None)
         authentication = provider_authentication_snapshot(self.entry)
         if isinstance(client_auth, tuple) and client_auth != authentication:

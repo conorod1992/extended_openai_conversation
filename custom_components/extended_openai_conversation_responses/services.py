@@ -59,7 +59,13 @@ from .const import (
 )
 from .guest_mode import async_get_guest_mode
 from .ha_schema import schema_for_ha
-from .helpers import get_api_mode, get_authenticated_client, is_native_openai_connection
+from .helpers import (
+    configured_api_provider,
+    get_api_mode,
+    get_authenticated_client,
+    is_native_openai_connection,
+    save_explicit_apim_provider,
+)
 from .live_subentry_updates import update_live_subentry
 from .memory import async_get_memory, memory_as_dict
 from .model_capabilities import model_capability_snapshot
@@ -490,6 +496,8 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
 
         new_data = dict(original_data)
         new_data.update(updates)
+        if CONF_API_PROVIDER in updates:
+            save_explicit_apim_provider(new_data)
         from .provider_credentials import (
             async_validate_agent_provider_request,
             incompatible_provider_agent,
@@ -519,7 +527,7 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
                 api_version=new_data.get(CONF_API_VERSION),
                 organization=new_data.get(CONF_ORGANIZATION),
                 skip_authentication=new_data.get(CONF_SKIP_AUTHENTICATION, False),
-                api_provider=new_data.get(CONF_API_PROVIDER),
+                api_provider=configured_api_provider(new_data),
             )
         except OpenAIError as err:
             log_provider_failure(
@@ -536,9 +544,11 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
         children = dict(getattr(entry, "subentries", {}))
         child_data = {key: dict(child.data) for key, child in children.items()}
         rule_revisions = []
-        endpoint_changed = any(
+        endpoint_changed = configured_api_provider(
+            original_data
+        ) != configured_api_provider(new_data) or any(
             original_data.get(key) != new_data.get(key)
-            for key in (CONF_API_PROVIDER, CONF_BASE_URL, CONF_API_VERSION)
+            for key in (CONF_BASE_URL, CONF_API_VERSION)
         )
         for child_id, child in children.items():
             if child.subentry_type not in {"conversation", "ai_task_data"}:

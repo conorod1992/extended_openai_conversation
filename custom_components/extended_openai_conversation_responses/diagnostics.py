@@ -19,9 +19,7 @@ from .agent_config import (
 from .agent_maintenance import get_agent_maintenance_gate
 from .const import (
     CONF_API_MODE,
-    CONF_API_PROVIDER,
     CONF_ARCHIVE_ENABLED,
-    CONF_BASE_URL,
     CONF_CHAT_MODEL,
     CONF_CONVERSATION_CONTINUITY,
     CONF_FUNCTION_GROUPS,
@@ -49,7 +47,7 @@ from .conversation_archive import async_get_archive
 from .function_configuration_repair import function_tools_issue
 from .function_groups import get_function_group_runtime, safe_function_groups
 from .guest_mode import async_get_guest_mode, resolve_guest_policy
-from .helpers import effective_api_provider, is_native_openai_connection
+from .helpers import api_provider_from_data, is_native_openai_connection
 from .knowledge import async_get_knowledge
 from .memory import async_get_memory, get_memory_mode
 from .model_catalog import BUNDLED_CATALOG
@@ -309,9 +307,7 @@ async def async_get_config_entry_diagnostics(
         sdk_version = None
     # Allowlist only: never serialize entry.data, catalogue models, prompts,
     # provider URLs, tool definitions or retained request-debug captures.
-    provider = parent_data.get(CONF_API_PROVIDER)
-    base_url = parent_data.get(CONF_BASE_URL)
-    if effective_api_provider(provider, base_url) == "azure":
+    if api_provider_from_data(parent_data) == "azure":
         provider_category = "azure"
     elif is_native_openai_connection(
         parent_data, client=getattr(entry, "runtime_data", None)

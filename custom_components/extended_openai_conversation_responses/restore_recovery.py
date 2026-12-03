@@ -1313,7 +1313,7 @@ async def _async_construct_provider_client(
     hass: HomeAssistant, provider_data: dict[str, Any]
 ) -> Any:
     """Construct the SDK client locally, without probing the provider."""
-    from .helpers import get_authenticated_client
+    from .helpers import configured_api_provider, get_authenticated_client
 
     return await get_authenticated_client(
         hass,
@@ -1322,7 +1322,7 @@ async def _async_construct_provider_client(
         provider_data.get("api_version"),
         provider_data.get("organization"),
         skip_authentication=True,
-        api_provider=provider_data.get("api_provider"),
+        api_provider=configured_api_provider(provider_data),
     )
 
 
@@ -1670,13 +1670,11 @@ async def _async_restore_backup_recoverably(
         managers = await _durable_managers(
             hass, entry_id, subentry_id, include_usage=include_usage, **section_options
         )
-        from .helpers import effective_api_provider, entry_api_provider
+        from .helpers import api_provider_from_data, entry_api_provider
 
         rollback_provider = entry_api_provider(entry)
         target_provider = (
-            effective_api_provider(
-                provider_data.get("api_provider"), provider_data.get("base_url")
-            )
+            api_provider_from_data(provider_data)
             if provider_data is not None
             else rollback_provider
         )
