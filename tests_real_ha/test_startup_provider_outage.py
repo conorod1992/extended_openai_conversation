@@ -13,6 +13,8 @@ from custom_components.extended_openai_conversation_responses import helpers
 from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_CHAT_COMPLETIONS,
     CONF_API_MODE,
+    CONF_API_PROVIDER,
+    CONF_BASE_URL,
     CONF_CHAT_MODEL,
     CONF_FUNCTION_TOOLS,
     CONF_SKIP_AUTHENTICATION,
@@ -26,9 +28,10 @@ from custom_components.extended_openai_conversation_responses.quiet_hours import
     async_get_quiet_hours,
 )
 from homeassistant.components import conversation
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 from homeassistant.const import CONF_API_KEY
 from homeassistant.core import Context
+from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
@@ -44,7 +47,9 @@ from tests_real_ha.test_quiet_hours_scheduling import (
 )
 
 
-@pytest.mark.parametrize("failure", [httpx.ConnectError, httpx.ReadTimeout, 429, 503])
+@pytest.mark.parametrize(
+    "failure", [httpx.ConnectError, httpx.ReadTimeout, 429, 500, 502, 503, 504]
+)
 async def test_existing_entry_starts_local_runtime_during_probe_outage(
     hass, monkeypatch, failure
 ):
@@ -88,7 +93,7 @@ async def test_existing_entry_starts_local_runtime_during_probe_outage(
         )
 
     tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
-    tool.update(action_timing=True, delay_catch_up=True)
+    tool["action_timing"] = True
     entry = _make_entry(
         include_ai_task=False,
         base_url="https://outage-provider.test/v1",
@@ -136,7 +141,7 @@ async def test_existing_entry_starts_local_runtime_during_probe_outage(
         assert (await say("Schedule the light to turn off")).response.error_code is None
         scheduler = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
         [job] = scheduler._records.values()
-        assert job.as_dict()["expires_at"] is None
+        assert job.as_dict()["expires_at"] is not None
         assert not calls
 
         outage = True
@@ -179,3 +184,63 @@ async def test_existing_entry_starts_local_runtime_during_probe_outage(
             == "Provider recovered."
         )
         assert len(calls) == 1
+
+
+@pytest.mark.parametrize("status", [500, 502, 504])
+async def test_initial_setup_still_requires_a_successful_probe(
+    hass, monkeypatch, status
+):
+    probes = []
+
+    def send(request):
+        probes.append(request.url.path)
+        return httpx.Response(status, json={"error": {"message": "outage"}})
+
+    monkeypatch.setattr(
+        helpers, "AsyncOpenAI", partial(helpers.AsyncOpenAI, max_retries=0)
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as client:
+        monkeypatch.setattr(helpers, "get_async_client", lambda _hass: client)
+        flow = hass.config_entries.flow
+        first = await flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+        await flow.async_configure(first["flow_id"], {CONF_API_PROVIDER: "openai"})
+        await flow.async_configure(
+            first["flow_id"],
+            {CONF_API_KEY: "new-key", "advanced_provider_settings": True},
+        )
+        result = await flow.async_configure(
+            first["flow_id"], {CONF_BASE_URL: "https://outage-provider.test/v1"}
+        )
+    assert probes == ["/v1/models"]
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"]
+    assert not hass.config_entries.async_entries(DOMAIN)
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+async def test_existing_entry_keeps_auth_and_endpoint_failures_strict(
+    hass, monkeypatch, status
+):
+    outage = False
+
+    def send(request):
+        assert request.url.path == "/v1/models"
+        if outage:
+            return httpx.Response(status, json={"error": {"message": "rejected"}})
+        return httpx.Response(200, json={"object": "list", "data": []})
+
+    entry = _make_entry(
+        include_ai_task=False,
+        base_url="https://outage-provider.test/v1",
+        data={CONF_SKIP_AUTHENTICATION: False},
+    )
+    monkeypatch.setattr(
+        helpers, "AsyncOpenAI", partial(helpers.AsyncOpenAI, max_retries=0)
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as client:
+        monkeypatch.setattr(helpers, "get_async_client", lambda _hass: client)
+        await _setup_entry(hass, entry)
+        outage = True
+        assert not await hass.config_entries.async_reload(entry.entry_id)
+        assert entry.state is not ConfigEntryState.LOADED
+        assert conversation.async_get_agent(hass, entry.entry_id) is None

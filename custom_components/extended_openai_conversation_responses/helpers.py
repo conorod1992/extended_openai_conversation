@@ -500,6 +500,12 @@ async def get_authenticated_client(
         if not allow_transient_probe_failure:
             raise
     except APIStatusError as err:
-        if not allow_transient_probe_failure or err.status_code not in (429, 503):
+        if not allow_transient_probe_failure or err.status_code not in (
+            429,
+            500,
+            502,
+            503,
+            504,
+        ):
             raise
     return client
