@@ -291,7 +291,7 @@ async def test_bad_timing_cannot_be_corrected_to_now(hass, freezer):
     entity._execute_function_tool.assert_not_awaited()
 
 
-async def test_mixed_batch_does_not_inherit_its_own_timing_correction(hass):
+async def test_mixed_batch_applies_timing_failure_to_overlapping_sibling(hass):
     tool = _preset()
     name = tool["spec"]["name"]
     entity = _entity(hass)
@@ -306,7 +306,7 @@ async def test_mixed_batch_does_not_inherit_its_own_timing_correction(hass):
         log,
         [
             _call("future", name, {**arguments, "timing": {"mode": "at"}}),
-            _call("independent-now", name, {**arguments, "timing": {"mode": "now"}}),
+            _call("overlapping-now", name, {**arguments, "timing": {"mode": "now"}}),
         ],
         [tool],
         FunctionCallBudget(1),
@@ -316,9 +316,8 @@ async def test_mixed_batch_does_not_inherit_its_own_timing_correction(hass):
         timing_specs={name: model_timing_spec(tool["spec"])},
         timing_zone="Europe/Dublin",
     )
-    assert state.used == 1
-    entity._execute_function_tool.assert_awaited_once()
-    assert entity._execute_function_tool.await_args.args[1].id == "independent-now"
+    assert state.used == 2
+    entity._execute_function_tool.assert_not_awaited()
 
 
 @pytest.mark.parametrize("changed", ["clock", "zone", "config"])

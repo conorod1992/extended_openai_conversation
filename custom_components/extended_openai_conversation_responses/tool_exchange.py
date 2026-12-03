@@ -490,9 +490,9 @@ async def _async_preflight_timing_call(
     raw = call.tool_args
     if opted_in:
         intent = timing_intent(raw, spec)
-        if (
-            current_snapshot().require_positive_delay
-            and intent is TimingIntent.IMMEDIATE
+        if current_snapshot().require_positive_delay and (
+            intent is TimingIntent.IMMEDIATE
+            or (isinstance(raw, Mapping) and raw.get("timing") is None)
         ):
             intent = TimingIntent.FUTURE
         arguments = (

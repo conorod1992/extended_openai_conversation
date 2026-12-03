@@ -1441,7 +1441,7 @@
     "tests/test_action_timing.py::test_dublin_fixed_instant[2026-07-01T00:15:00-utc1]",
     "tests/test_action_timing.py::test_dublin_fixed_instant[2026-12-02T23:00:00-utc0]",
     "tests/test_action_timing.py::test_exact_effect_identity_uses_due_instant_without_global_dedup",
-    "tests/test_action_timing.py::test_mixed_batch_does_not_inherit_its_own_timing_correction",
+    "tests/test_action_timing.py::test_mixed_batch_applies_timing_failure_to_overlapping_sibling",
     "tests/test_action_timing.py::test_opt_in_only_projects_the_model_schema[current-preset]",
     "tests/test_action_timing.py::test_opt_in_only_projects_the_model_schema[custom]",
     "tests/test_action_timing.py::test_opt_in_only_projects_the_model_schema[older-default]",

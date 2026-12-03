@@ -100,10 +100,11 @@ async def _exchange(entity, log, calls, tools, budget, state, **kwargs):
 
 
 @pytest.mark.parametrize("bad_input", ["json", "native-action", "native-batch"])
-async def test_unidentifiable_timed_call_settles_without_skipping_sibling(
+async def test_unidentifiable_timed_call_settles_without_skipping_read_only_sibling(
     hass, bad_input
 ):
-    timed, sibling = _preset(), _tool("independent")
+    timed = _preset()
+    sibling = _tool("independent", function={"type": "native", "name": "get_history"})
     state, budget = ToolRecoveryState(enabled=True), FunctionCallBudget(2)
     if bad_input == "json":
         state.remember_malformed("unmatched", '{"list":')
@@ -119,7 +120,9 @@ async def test_unidentifiable_timed_call_settles_without_skipping_sibling(
     independent = _call("independent", sibling["spec"]["name"])
     entity, log = _entity(hass), _chat_log(hass)
     entity._execute_function_tool.return_value = _result(entity, independent)
-    with pytest.raises(HomeAssistantError, match="could not be identified"):
+    with pytest.raises(
+        HomeAssistantError, match="confirm which action should run and when"
+    ):
         await _exchange(
             entity, log, [unknown, independent], [timed, sibling], budget, state
         )
@@ -137,7 +140,7 @@ async def test_unidentifiable_timed_call_settles_without_skipping_sibling(
 
 
 @pytest.mark.parametrize("conflicting", [False, True])
-async def test_timing_correction_for_a_script_does_not_block_an_independent_tool(
+async def test_timing_correction_for_a_script_does_not_block_a_read_only_tool(
     hass, conflicting
 ):
     timed = {
@@ -146,7 +149,7 @@ async def test_timing_correction_for_a_script_does_not_block_an_independent_tool
         ),
         "action_timing": True,
     }
-    sibling = _tool("independent")
+    sibling = _tool("independent", function={"type": "native", "name": "get_history"})
     state, budget = ToolRecoveryState(enabled=True), FunctionCallBudget(2)
     entity, log = _entity(hass), _chat_log(hass)
     entity._execute_function_tool.side_effect = lambda _, call, *_args: _result(
@@ -165,7 +168,9 @@ async def test_timing_correction_for_a_script_does_not_block_an_independent_tool
     independent = _call("independent", "independent")
     retry = _call("unclear-retry", "announce", {"timing": {"mode": "now"}})
     if conflicting:
-        with pytest.raises(ActionTimingError, match="timing is unclear"):
+        with pytest.raises(
+            ActionTimingError, match="confirm which action should run and when"
+        ):
             await _exchange(
                 entity, log, [independent, retry], [timed, sibling], budget, state
             )
