@@ -93,6 +93,49 @@ async def rest_server(hass, socket_enabled, aiohttp_server, monkeypatch):
         }
 
 
+@pytest.mark.parametrize("function", ["rest", "scrape"])
+@pytest.mark.parametrize("advertisement", ["implicit", "request", "session", "disabled"])
+async def test_unbounded_brotli_is_removed_only_from_automatic_advertising(
+    hass, socket_enabled, aiohttp_server, monkeypatch, function, advertisement,
+):
+    encoding = aiohttp.hdrs.ACCEPT_ENCODING
+    monkeypatch.setitem(aiohttp.ClientRequest.DEFAULT_HEADERS, encoding, "gzip, deflate, br")
+    compression = aiohttp.compression_utils
+    monkeypatch.setattr(compression, "HAS_BROTLI", True)
+    monkeypatch.setattr(compression.brotli, "Decompressor", object)
+    received = []
+
+    async def respond(request):
+        received.append(request.headers.get(encoding))
+        return http_web.Response(
+            body=gzip.compress(b"<p>bounded</p>"),
+            headers={"Content-Encoding": "gzip"}, content_type="text/html",
+        )
+
+    app = http_web.Application()
+    app.router.add_get("/", respond)
+    server = await aiohttp_server(app)
+    config = {**_rest_config(), "resource": str(server.make_url("/")), "sensor": [{"select": "p"}]}
+    session_options = {}
+    if advertisement == "request":
+        config["headers"] = {"aCcEpT-eNcOdInG": "gzip, br"}
+    elif advertisement == "session":
+        session_options["headers"] = {"accept-encoding": "deflate, br"}
+    elif advertisement == "disabled":
+        session_options["skip_auto_headers"] = {"accept-encoding"}
+    async with aiohttp.ClientSession(**session_options) as session:
+        monkeypatch.setattr(web, "async_get_clientsession", lambda *_a, **_kw: session)
+        handler = web.RestFunction() if function == "rest" else web.ScrapeFunction()
+        result = await handler.execute(hass, config, {}, None, [])
+    assert result == ("<p>bounded</p>" if function == "rest" else "bounded")
+    assert received == [{
+        "implicit": "gzip, deflate",
+        "request": "gzip, br",
+        "session": "deflate, br",
+        "disabled": None,
+    }[advertisement]]
+
+
 @pytest.mark.parametrize("status", [400, 401, 404, 500, 304])
 @pytest.mark.parametrize("kind", ["json", "html"])
 async def test_http_failure_stops_composite(hass, rest_server, status, kind):

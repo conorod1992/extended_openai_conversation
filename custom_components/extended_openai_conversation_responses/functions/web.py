@@ -81,6 +81,14 @@ _DECODE_CHUNK_BYTES = 16 * 1024
 _MAX_COMPRESSED_MEMBERS = 1024
 
 
+def _bounded_brotli_available() -> bool:
+    from aiohttp import compression_utils
+
+    return compression_utils.HAS_BROTLI and hasattr(
+        compression_utils.brotli.Decompressor, "can_accept_more_data"
+    )
+
+
 def _check_compressed_members(count: int) -> None:
     if count > _MAX_COMPRESSED_MEMBERS:
         raise aiohttp.ClientPayloadError("Too many compressed response members")
@@ -102,10 +110,10 @@ def _decode_brotli(body: bytes, max_bytes: int) -> bytes:
 
     if not compression_utils.HAS_BROTLI:
         raise HomeAssistantError("Brotli response decoding is unavailable")
+    if not _bounded_brotli_available():
+        raise HomeAssistantError("Brotli response decoding requires a bounded codec")
     brotli = compression_utils.brotli
     decoder = brotli.Decompressor()
-    if not hasattr(decoder, "can_accept_more_data"):
-        raise HomeAssistantError("Brotli response decoding requires a bounded codec")
     decoded = bytearray()
     pending = body
     try:
@@ -371,6 +379,31 @@ class _BoundedClientSession:
         # Read encoded bytes ourselves: aiohttp accepts a truncated gzip stream
         # as partial success, preventing an effective body-integrity check.
         kwargs["auto_decompress"] = False
+        if not _bounded_brotli_available():
+            encoding = aiohttp.hdrs.ACCEPT_ENCODING
+            headers = CIMultiDict(kwargs.get("headers") or {})
+            session_headers = getattr(self._session, "headers", {})
+            skipped = {
+                name.lower()
+                for names in (
+                    getattr(self._session, "skip_auto_headers", ()),
+                    kwargs.get("skip_auto_headers") or (),
+                )
+                for name in names
+            }
+            if (
+                encoding not in headers
+                and encoding not in session_headers
+                and encoding.lower() not in skipped
+            ):
+                default = aiohttp.ClientRequest.DEFAULT_HEADERS.get(encoding, "")
+                encodings = [
+                    part.strip() for part in default.split(",") if part.strip()
+                ]
+                supported = [part for part in encodings if part.lower() != "br"]
+                if supported != encodings:
+                    headers[encoding] = ", ".join(supported) or "identity"
+                    kwargs["headers"] = headers
         origin = URL(url).origin()
 
         async def restrict_origin(
