@@ -152,7 +152,7 @@ from .model_payload import RETRIEVED_DATA_SAFETY
 from .model_tool_results import async_prepare_tool_results, serialize_model_tool_result
 from .non_streaming import completed_chat_chunks, completed_responses_events
 from .operational_errors import log_handled_failure
-from .provider_content import RoutedReasoning, answer_text
+from .provider_content import ChatReasoningReplay, RoutedReasoning, answer_text
 from .provider_errors import (
     ProviderStreamError,
     annotate_provider_request,
@@ -166,6 +166,7 @@ from .provider_errors import (
 )
 from .provider_loop import MAX_PROVIDER_REQUESTS, assert_provider_loop_completed
 from .provider_output_budget import (
+    MAX_OUTPUT_CHARACTERS,
     ProviderOutputBudget,
     provider_array,
     provider_record,
@@ -615,6 +616,8 @@ def _convert_content_to_param(
     chat_content: list[conversation.Content],
     shorten_tool_call_id: bool = False,
     prepared_user_content: Mapping[int, Any] | None = None,
+    *,
+    reasoning_route: str | None = None,
 ) -> list[ChatCompletionMessageParam]:
     """Convert chat log content to OpenAI message format."""
     messages: list[ChatCompletionMessageParam] = []
@@ -640,7 +643,12 @@ def _convert_content_to_param(
                 == "answer"
                 else None
             )
-            if not text and not content.tool_calls:
+            replay = getattr(content, "native", None)
+            replay_reasoning = (
+                isinstance(replay, ChatReasoningReplay)
+                and replay.route == reasoning_route
+            )
+            if not text and not content.tool_calls and not replay_reasoning:
                 continue
             msg: ChatCompletionAssistantMessageParam = {"role": "assistant"}
             if text:
@@ -671,7 +679,22 @@ def _convert_content_to_param(
             # Remove tool_calls field if it's an empty array to maintain compatibility
             if msg.get("tool_calls") == []:
                 msg.pop("tool_calls", None)
-            if messages and messages[-1].get("role") == "assistant":
+            if replay_reasoning:
+                # Tools-enabled rounds require the exact provider-supplied field
+                # on every retained assistant turn. https://api-docs.deepseek.com/guides/thinking_mode/
+                if not content.tool_calls:
+                    msg["content"] = text or ""
+                messages.append(
+                    cast(
+                        ChatCompletionMessageParam,
+                        {**msg, "reasoning_content": replay.content},
+                    )
+                )
+            elif (
+                messages
+                and messages[-1].get("role") == "assistant"
+                and "reasoning_content" not in messages[-1]
+            ):
                 # Responses can interleave text, native items and calls in one
                 # assistant output group. Chat requires all calls in that group
                 # before their results, with no intervening assistant message.
@@ -712,16 +735,19 @@ def _discard_conditional_drafts(
         if id(content) not in draft_ids:
             retained.append(content)
         elif (
-            preserve_native
-            and isinstance(content, conversation.AssistantContent)
+            isinstance(content, conversation.AssistantContent)
             and content.native is not None
+            and (preserve_native or isinstance(content.native, ChatReasoningReplay))
         ):
             retained.append(replace(content, content=None))
     replace_chat_log_content(chat_log, retained)
 
 
-def _responses_reasoning_route(
-    authentication: tuple[str, str], client: Any, options: Mapping[str, Any]
+def _provider_reasoning_route(
+    authentication: tuple[str, str],
+    client: Any,
+    options: Mapping[str, Any],
+    api_mode: str,
 ) -> str:
     """Bind opaque reasoning to the connection and effective model route."""
     endpoint = getattr(client, "base_url", None)
@@ -729,6 +755,7 @@ def _responses_reasoning_route(
     organization = getattr(client, "organization", None)
     project = getattr(client, "project", None)
     route = (
+        api_mode,
         authentication,
         str(endpoint)
         if isinstance(endpoint, str) or isinstance(getattr(endpoint, "host", None), str)
@@ -740,6 +767,38 @@ def _responses_reasoning_route(
         options.get("azure_model"),
     )
     return sha256(json.dumps(route, sort_keys=True).encode()).hexdigest()
+
+
+def _admit_chat_reasoning(chat_log: conversation.ChatLog, text: str) -> None:
+    """Bound retained Chat reasoning, pruning only whole older turns."""
+
+    def size(items: list[conversation.Content]) -> int:
+        return sum(
+            1 + len(native.content)
+            for item in items
+            if isinstance(native := getattr(item, "native", None), ChatReasoningReplay)
+        )
+
+    total = 1 + len(text) + size(chat_log.content)
+    if total <= MAX_OUTPUT_CHARACTERS:
+        return
+    parts = partition_history(chat_log.content)
+    for index, turn in enumerate(parts.turns[:-1], start=1):
+        total -= size(turn)
+        if total <= MAX_OUTPUT_CHARACTERS:
+            if replace_chat_log_content(
+                chat_log,
+                [
+                    *parts.prefix,
+                    *(item for turn in parts.turns[index:] for item in turn),
+                ],
+            ):
+                return
+            break
+    raise ProviderStreamError(
+        "Provider reasoning exceeded local conversation history limits",
+        error_type="output_limit_exceeded",
+    )
 
 
 def _serialize_response_item(item: Any) -> dict[str, Any]:
@@ -1295,10 +1354,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 )
             }
 
-            reasoning_route = (
-                _responses_reasoning_route(authentication, provider_client, options)
-                if provider_snapshot.api_mode == API_MODE_RESPONSES
-                else None
+            reasoning_route = _provider_reasoning_route(
+                authentication, provider_client, options, provider_snapshot.api_mode
             )
 
             def responses_input(
@@ -1309,6 +1366,16 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     prepared_user_content,
                     include_reasoning=provider_snapshot.reasoning_items_supported,
                     reasoning_route=reasoning_route,
+                )
+
+            def chat_input(
+                content: list[conversation.Content], tools: Any
+            ) -> list[ChatCompletionMessageParam]:
+                return _convert_content_to_param(
+                    content,
+                    shorten_tool_call_id,
+                    prepared_user_content,
+                    reasoning_route=reasoning_route if tools else None,
                 )
 
             def estimate_input(
@@ -1531,6 +1598,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 tool_kwargs: dict[str, Any] = {}
                 if tools:
                     tool_kwargs.update(tools=tools, tool_choice=tool_choice)
+                if api_mode == API_MODE_CHAT_COMPLETIONS:
+                    messages = chat_input(chat_log.content, tools)
 
                 admitted_tools = [] if force_finalizer_only else request_function_tools
                 timed_names = {
@@ -1636,9 +1705,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     prepared = (
                         responses_input(content)
                         if api_mode == API_MODE_RESPONSES
-                        else _convert_content_to_param(
-                            content, shorten_tool_call_id, prepared_user_content
-                        )
+                        else chat_input(content, tools)
                     )
                     return estimate_input(prepared, tools)
 
@@ -1665,11 +1732,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     messages = (
                         responses_input(chat_log.content)
                         if api_mode == API_MODE_RESPONSES
-                        else _convert_content_to_param(
-                            chat_log.content,
-                            shorten_tool_call_id,
-                            prepared_user_content,
-                        )
+                        else chat_input(chat_log.content, tools)
                     )
                     immediate_estimate = await asyncio.to_thread(
                         estimate_input,
@@ -1690,11 +1753,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         messages = (
                             responses_input(chat_log.content)
                             if api_mode == API_MODE_RESPONSES
-                            else _convert_content_to_param(
-                                chat_log.content,
-                                shorten_tool_call_id,
-                                prepared_user_content,
-                            )
+                            else chat_input(chat_log.content, tools)
                         )
                         round_estimate = await asyncio.to_thread(
                             estimate_input,
@@ -1780,6 +1839,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             response_chunks,
                             request_usage,
                             effective_output_limit=effective_output_limit,
+                            reasoning_route=reasoning_route,
                         )
 
                     with (
@@ -2155,11 +2215,6 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             if id(content) not in existing_content_ids
                         )
                     )
-                else:
-                    messages = _convert_content_to_param(
-                        chat_log.content, shorten_tool_call_id, prepared_user_content
-                    )
-
                 if (
                     conditional_continue
                     and continuation_decision is None
@@ -2266,9 +2321,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 prepared_prefix = (
                     responses_input(measured_prefix)
                     if api_mode == API_MODE_RESPONSES
-                    else _convert_content_to_param(
-                        measured_prefix, shorten_tool_call_id, prepared_user_content
-                    )
+                    else chat_input(measured_prefix, tools)
                 )
                 if await context_measurement.async_applies_to(prepared_prefix):
                     observed_input_tokens = context_measurement.tokens
@@ -2276,11 +2329,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     prepared_current = (
                         responses_input(chat_log.content)
                         if api_mode == API_MODE_RESPONSES
-                        else _convert_content_to_param(
-                            chat_log.content,
-                            shorten_tool_call_id,
-                            prepared_user_content,
-                        )
+                        else chat_input(chat_log.content, tools)
                     )
                     observed_input_tokens = await asyncio.to_thread(
                         estimate_input,
@@ -2612,6 +2661,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         request_usage: RequestTokenMeasurements | None = None,
         *,
         effective_output_limit: int | None = None,
+        reasoning_route: str | None = None,
     ) -> AsyncGenerator[
         conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
     ]:
@@ -2620,6 +2670,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         recovery_state = current_tool_recovery_state()
         budget = ProviderOutputBudget()
         current_tool_calls: dict[tuple[int, int], _ChatToolFragments] = {}
+        reasoning_parts: list[str] | None = None
         first_chunk = True
         refusal_seen = False
         terminal_finish_seen = False
@@ -2723,6 +2774,16 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     error_type="invalid_event_sequence",
                 )
             try:
+                if (
+                    reasoning_route is not None
+                    and (reasoning := getattr(delta, "reasoning_content", None))
+                    is not None
+                ):
+                    fragment = budget.chat_reasoning(reasoning)
+                    if reasoning_parts is None:
+                        reasoning_parts = []
+                    if fragment:
+                        reasoning_parts.append(fragment)
                 resolved_tool_calls = budget.chat_delta(delta)
                 delta_content = getattr(delta, "content", None)
                 content_value = (
@@ -2869,6 +2930,10 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             raise HomeAssistantError(
                 "OpenAI Chat Completions stream ended before a terminal finish reason"
             )
+        if reasoning_route is not None and reasoning_parts is not None:
+            reasoning_text = "".join(reasoning_parts)
+            _admit_chat_reasoning(chat_log, reasoning_text)
+            yield {"native": ChatReasoningReplay(reasoning_route, reasoning_text)}
         _LOGGER.debug(
             "Provider stream ended api_mode=chat_completions events=%d outcome=completed",
             event_count,

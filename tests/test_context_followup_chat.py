@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from custom_components.extended_openai_conversation_responses.const import (
+    API_MODE_RESPONSES,
     CONF_CHAT_MODEL,
     CONF_CONTEXT_THRESHOLD,
     CONF_CONTEXT_TRUNCATE_STRATEGY,
@@ -12,7 +13,7 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONTEXT_TRUNCATE_KEEP_RECENT,
 )
 from custom_components.extended_openai_conversation_responses.entity import (
-    _responses_reasoning_route,
+    _provider_reasoning_route,
 )
 from custom_components.extended_openai_conversation_responses.provider_content import (
     RoutedReasoning,
@@ -36,8 +37,11 @@ def _owned_reasoning(entity, ciphertext):
     from openai.types.responses import ResponseReasoningItem
 
     return RoutedReasoning(
-        _responses_reasoning_route(
-            provider_authentication_snapshot(entity.entry), entity._client, entity.subentry.data
+        _provider_reasoning_route(
+            provider_authentication_snapshot(entity.entry),
+            entity._client,
+            entity.subentry.data,
+            API_MODE_RESPONSES,
         ),
         ResponseReasoningItem(
             id="rs_old", type="reasoning", summary=[], encrypted_content=ciphertext

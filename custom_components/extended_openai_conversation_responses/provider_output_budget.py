@@ -243,6 +243,13 @@ class ProviderOutputBudget:
             )
         return calls
 
+    def chat_reasoning(self, value: Any) -> str:
+        """Charge private reasoning fragments before retaining them."""
+        text = provider_text(value, "Chat reasoning")
+        self.charge_work(16 + len(text))
+        self._account(("chat", "answer"), content=len(text))
+        return text
+
     def _text(
         self, key: Hashable, part: Hashable, size: int, *, complete: bool = False
     ) -> None:

@@ -324,6 +324,8 @@ def _jsonable(
                 break
             if sdk_model and item is None:
                 continue
+            if raw_key == "reasoning_content":
+                continue
             sanitized = redact_debug_text(raw_key, budget.credentials)
             budget.redacted |= sanitized != raw_key
             key = sanitized if sanitized.isascii() else replace_surrogates(sanitized)

@@ -116,6 +116,7 @@ async def completed_chat_chunks(
         delta = SimpleNamespace(
             content=getattr(message, "content", None),
             refusal=getattr(message, "refusal", None),
+            reasoning_content=getattr(message, "reasoning_content", None),
             tool_calls=tool_calls,
             # Preserve deprecated payload evidence so the shared parser can
             # reject it explicitly. Omitting it would silently accept a call.

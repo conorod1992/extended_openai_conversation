@@ -1,7 +1,7 @@
 """Interpret provider text and reasoning records."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -12,6 +12,14 @@ class RoutedReasoning:
     route: str
     item: Any
     type = "reasoning"
+
+
+@dataclass(frozen=True, slots=True)
+class ChatReasoningReplay:
+    """Keep Chat Completions replay data in private assistant metadata."""
+
+    route: str
+    content: str = field(repr=False)
 
 
 def answer_text(content: Any) -> str:
