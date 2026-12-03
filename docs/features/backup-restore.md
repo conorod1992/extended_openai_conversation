@@ -2,29 +2,11 @@
 
 Open **Extended OpenAI → Usage & Maintenance → Backup & Restore** to create or restore a private backup for one conversation agent.
 
-Choose an export type according to what you need:
-
-| Export type | Use it for | Important limits |
-| --- | --- | --- |
-| **Full Backup (private)** | Recovering or moving the selected agent's configuration and retained data | Preserves credentials and private content; the file is not encrypted. |
-| **Custom (private)** | Backing up only selected sections | Preserves the selected private sections, including provider credentials when configuration is selected; the file is not encrypted. |
-
-## Create an export
-
-1. Select the conversation agent you want to back up.
-2. Open **Usage & Maintenance → Backup & Restore** and choose **Export type**.
-3. For **Custom (private)**, select the sections to include.
-4. Choose **Create export** and save the downloaded file securely.
-
-Exports use saved configuration. Save any draft settings first if you want them included.
+A **Full Backup (private)** includes the selected agent’s saved configuration, Request Rules, memory, Knowledge, retained conversations, Guest Mode schedule, usage history and provider credentials. Use **Custom (private)** to choose sections. Each selected section replaces the corresponding saved data on the destination. Private exports are unencrypted. Keep them private, especially when Configuration is selected.
 
 Private ZIP backups are limited to 160 MiB compressed and 320 MiB uncompressed. Legacy plain JSON imports are limited to 128 MiB of file data and 128 MiB of decoded source text. Imports also limit decoded document size, nesting, and individual values. If a Full Backup exceeds a limit, export smaller groups of sections with Custom.
 
-Before offering a ZIP for download, the browser checks the received bytes against the server's CRC-32 checksum. Verification also works over local HTTP and uses the existing download chunks. The ZIP separately carries a SHA-256 checksum for import validation. Legacy one-message inspection validates the document. Restore planning then checks credentials, ownership, retention, and other destination requirements.
-
-Backup inspection and Configuration import reject malformed Unicode in JSON and YAML fields. Valid Unicode, including a matched high and low surrogate written as escapes, is accepted.
-
-To move a custom setup privately, choose **Custom (private)** and select **Agent configuration and Function Tools** and **Request Rules**. The configuration section includes provider credentials. Existing Shareable Setup and configuration export JSON files still work with **Import / Restore**, including older reviewed custom files. Configuration export files also work with **Assistant actions → Import configuration**.
+If a restore is interrupted, follow the panel’s recovery instructions and preserve the recovery files. If the result is uncertain, check the destination’s saved state before retrying. [Interrupted restore](#interrupted-restore-or-uncertain-result)
 
 ## What a full backup includes
 
@@ -48,6 +30,17 @@ Temporary runtime state such as requests currently in progress, Function Groups 
 
 Provider restoration requires an explicit shared-connection choice because other agents may use that connection. EOAI checks all assistants sharing that connection before applying the replacement in the same recoverable transaction as the selected agent data. See [credential security](credential-security.md) for scope, format versions and limitations.
 
+## Create an export
+
+1. Select the conversation agent you want to back up.
+2. Open **Usage & Maintenance → Backup & Restore** and choose **Export type**.
+3. For **Custom (private)**, select the sections to include.
+4. Choose **Create export** and save the downloaded file securely.
+
+Exports use saved configuration. Save any draft settings first if you want them included.
+
+To move a custom setup privately, choose **Custom (private)** and select **Agent configuration and Function Tools** and **Request Rules**. The configuration section includes provider credentials. Existing Shareable Setup and configuration export JSON files still work with **Import / Restore**, including older reviewed custom files. Configuration export files also work with **Assistant actions → Import configuration**.
+
 ## What happens when you restore
 
 1. Select the destination conversation agent and choose **Choose file** under **Import / Restore**. The panel accepts Extended OpenAI JSON exports and ZIP backups.
@@ -64,6 +57,18 @@ When Configuration is selected, the preview checks Guest Mode entity, area and l
 
 Every selected section replaces the agent's corresponding saved data rather than merging the backup with what is already there. Private Request Rules are restored with their saved global order and groups. Some legacy Shareable Setup files contain an empty Request Rules section. Deselect it to keep the destination's rules. Knowledge search indexes are rebuilt from the restored source text, and usage totals are replaced rather than added again.
 
+Home Assistant processes one backup preview or restore at a time across all assistants. If another import is busy, wait for it to finish and retry.
+
+## Interrupted restore or uncertain result
+
+If the panel reports pending recovery, restart Home Assistant as directed and resolve any reported storage problem before trying another restore. Keep the recovery files intact. If the browser reports **Restore outcome is unknown**, refresh the agent's saved state before deciding whether another restore is needed. If the restore committed and a follow-up refresh or reload failed, check the assistant's saved state before retrying.
+
+## Advanced transfer and recovery details
+
+Before offering a ZIP for download, the browser checks the received bytes against the server's CRC-32 checksum. Verification also works over local HTTP and uses the existing download chunks. The ZIP separately carries a SHA-256 checksum for import validation. Legacy one-message inspection validates the document. Restore planning then checks credentials, ownership, retention, and other destination requirements.
+
+Backup inspection and Configuration import reject malformed Unicode in JSON and YAML fields. Valid Unicode, including a matched high and low surrogate written as escapes, is accepted.
+
 Home Assistant processes one backup preview or restore at a time across all assistants. If another import is busy, wait for it to finish and retry. Large Conversation Archive restores stream the private recovery journal to disk, then write and verify transcript history one monthly file at a time. The journal contains both the previous and incoming Archive data. Its atomic commit can briefly require space for two copies of the journal, in addition to the transcript files. Validating the upload and keeping the active Archive available still require RAM.
 
 Restore is designed to avoid leaving only half of the backup applied. If saving the restored data fails part-way through, Extended OpenAI attempts to return the agent to the state it had before the restore began.
@@ -74,15 +79,9 @@ Before restoring a shared provider connection, Extended OpenAI checks every assi
 
 Extended OpenAI verifies the restored shared provider connection and the assistant configuration on disk before confirming the restore. If configuration publication fails after the commit decision, recovery completes the saved transaction before releasing the affected provider.
 
-## Interrupted restore or uncertain result
+On startup, a saved restore decision determines whether EOAI recovers the previous state or finishes a committed restore. The affected assistant stays blocked until recovery completes. An unreadable journal can block the shared provider until recovery establishes the journal’s scope or verifies its absence. Assistants on unrelated providers can continue to load.
 
-The integration keeps a private local recovery record for configuration and the data stores the restore can change. If Home Assistant stops during the operation, startup uses the saved decision to recover the previous state or finish the committed restore. If recovery cannot finish, the affected assistant remains blocked rather than processing requests with partly restored state.
-
-An unreadable recovery journal can hide whether the restore changed shared provider credentials. The affected provider stays unavailable until recovery can establish the journal's scope or verify its absence. Assistants on other providers can continue to load.
-
-If the panel reports pending recovery, restart Home Assistant as directed and resolve any reported storage problem before trying another restore. Keep the recovery files intact. If the browser reports **Restore outcome is unknown**, refresh the agent's saved state before deciding whether another restore is needed. If the restore committed and a follow-up refresh or reload failed, check the assistant's saved state before retrying.
-
-## Damaged saved data
+### Damaged saved data
 
 The integration's diagnostic download includes a content-free storage recovery report and guidance for cases without a usable journal. See [Retained data or settings cannot be loaded](../troubleshooting.md#retained-data-or-settings-cannot-be-loaded). File presence is not proof of valid contents; the report neither reconstructs records nor changes recovery authority.
 
@@ -110,13 +109,13 @@ An existing validated full-agent journal can now recover Temporary Memory and Kn
 
 If there is no existing recovery journal and the original assistant cannot provide a complete rollback snapshot, create a clean assistant and restore the external backup there. The normal restore transaction then has a valid empty destination snapshot, while the original assistant's damaged files remain available for repair. Direct overwrite of an arbitrary damaged destination is not part of the current restore API.
 
-## Interrupted transfer files
+### Interrupted transfer files
 
 Transfers are not resumable across Home Assistant process restarts. New upload and export payloads live in an EOAI-private staging directory under `.storage`. Native owner locks protect active processes; startup removes abandoned owners after their locks have been released. Recovery neither recreates transfer sessions nor applies an abandoned import. Normal cancellation, expiry and shutdown still remove payloads.
 
 Files created by older versions in the system temporary directory have no reliable owner metadata. They are left untouched rather than deleted by a global temporary-file scan. Inspect any known historical residue manually; a filename alone does not establish that another process has stopped using it.
 
-## Security
+### Security and active conversations
 
 A full private backup can contain credentials, prompts, memories, Knowledge sources, conversation history and usage information. A custom private backup contains the sections you select, including provider credentials when **Agent configuration and Function Tools** is selected. These backups are unencrypted. Keep them private. See [credential handling and recovery](credential-security.md).
 

@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Memory refactor — Batch 4: morphology and retrieval decision
 
 ## Decision: retain production stemmer unchanged

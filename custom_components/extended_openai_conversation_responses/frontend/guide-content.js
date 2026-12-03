@@ -7,7 +7,7 @@ export const GUIDE_TOPICS = [
     terms: "setup first steps beginner basics save draft exposed entities assist provider",
     body: [
       {type: "heading", text: "A good first setup"},
-      {type: "steps", items: ["Choose the conversation agent you want to set up using the selector at the top of the page. Each agent has its own model, instructions, features and saved data.","Go to Assistant → Basics and choose the AI model you want to use. For most people, API format can stay on Auto and the other default settings are a good place to start.","Check which Home Assistant entities are exposed to Assist. Exposure determines which normal Home Assistant entities are available to the assistant, but control also requires permission from the Home Assistant user making the request and can be restricted further by Extended OpenAI policies such as Guest Mode.","Try using the assistant before turning on lots of extra features. Add persistent memory, Knowledge sources or custom Function Tools only when you have a reason to use them.","If you want to see what information will be sent to the model, use Preview effective request. If something is not working, Diagnostics can help you test the connection and find problems."]},
+      {type: "steps", items: ["Choose the conversation agent you want to set up using the selector at the top of the page. Each agent has its own model, instructions, features and saved data.","Go to Assistant → Basics and choose the AI model you want to use. For most people, API format can stay on Auto and the other default settings are a good place to start.","Check which Home Assistant entities are exposed to Assist. Exposure determines which normal Home Assistant entities are available to the assistant, but control also requires permission from the Home Assistant user making the request and can be restricted further by Extended OpenAI policies such as Guest Mode.","In Usage & Maintenance → Diagnostics, choose Run diagnostics under Test assistant to check the selected provider without operating devices.","Try turning on an exposed light and verify that it turns on. If the Assist pipeline prefers local handling, Home Assistant can handle that command before it reaches Extended OpenAI."]},
       {type: "p", text: "Assistant settings share a draft. If you move to another page such as Memories, you can use the Unsaved assistant settings banner to save or discard it. Collections such as Function Tools, Function Groups and Knowledge sources have their own save controls, and Knowledge availability saves immediately. Changing agent settings requires a Home Assistant administrator."},
       {type: "docs-link", path: "getting-started/setup/", text: "First setup walkthrough"},
     ],
@@ -47,7 +47,7 @@ export const GUIDE_TOPICS = [
     terms: "model data catalog catalogue capabilities refresh update bundled fallback reasoning temperature service tier",
     body: [
       {type: "p", text: "Extended OpenAI keeps model capability information separately from your agent configuration. This lets the management UI show controls such as reasoning effort, temperature, service tier, and compatible API modes only where they are expected to work."},
-      {type: "p", text: "Assistant → Model & responses → Model parameters: Check for updates finds new data without activating it. Review it, then Apply the update to activate capabilities for loaded agents without reloading. Recovery options → Restore bundled data restores installed capabilities without resetting the automatic-check schedule."},
+      {type: "p", text: "Open Assistant → Model & responses → Model parameters. Choose Check for updates, review the revision and apply it when ready. Under Recovery options, Restore bundled data returns to the installed catalogue. Automatic catalogue checks run in the background."},
       {type: "note", title: "Model data is guidance, not a provider guarantee", text: "Custom or OpenAI-compatible providers may implement a model differently from the provider the catalogue describes. If a provider rejects an option, use the settings that provider actually supports."},
       {type: "docs-link", path: "features/model-data/", text: "Model data catalogue"},
     ],
@@ -267,7 +267,7 @@ export const GUIDE_TOPICS = [
     body: [
       {type: "p", text: "Administrators can refresh the list and cancel pending EOAI actions. The list shows Home Assistant local time. If a cancellation is uncertain, refresh the list before trying again."},
       {type: "p", text: "Ask what is scheduled or ask to cancel an action. Signed-in callers can manage their own actions. Unsigned callers can manage unsigned actions from the same identifiable voice device. Guest Mode cannot list or cancel actions through Assist."},
-      {type: "p", text: "Enable Use EOAI for delayed actions in Home Assistant & local handling. The Execute services preset supports delays and local clock times. Add action_timing: true to opt in on an existing card. Check that a test command appears here."},
+      {type: "p", text: "Enable Use EOAI for delayed actions in Home Assistant & local handling. The new Execute services preset supports delays and local clock times. Add action_timing: true to opt in on an existing compatible card. To isolate the test, turn off both the Assist pipeline’s Prefer handling commands locally setting and EOAI’s general local handling, and use a phrase with no matching Request Rule."},
       {type: "docs-link", path: "features/delayed-function-tools/", text: "Set up Execute services and check routing"},
     ],
     action: {label: "Open Scheduled Actions", page: "capabilities", section: "scheduled-actions"},
@@ -278,9 +278,9 @@ export const GUIDE_TOPICS = [
     summary: "Broadcast sends one-way spoken messages to selected Assist satellites or the whole home, with busy satellites queued until they are free.",
     terms: "broadcast announce tell message satellite room area floor label whole home speaker queue alias one way",
     body: [
-      {type: "p", text: "In Overview → Broadcast, turn on Enable Broadcast and use the composer to choose destinations and send a message. Announcements wait for busy satellites. Broadcast queued confirms that a message entered the queue."},
-      {type: "p", text: "With Built-in voice command enabled, say ‘Broadcast dinner is ready’ for an immediate whole-home announcement. Request Rules get first choice. Guest Mode skips the shortcut."},
-      {type: "p", text: "Signed-in callers need read and control permission for all destinations. Unsigned requests have no user permissions to check. The applicable EOAI policy still applies and the origin is excluded."},
+      {type: "p", text: "In Overview → Broadcast, turn on Enable Broadcast and use the composer to choose destinations and send a message. Busy satellites can play announcements later. Broadcast queued confirms queue admission. Check the destination to verify playback."},
+      {type: "p", text: "With Built-in voice command enabled, say ‘Broadcast dinner is ready’ to queue a whole-home announcement. EOAI excludes the originating satellite when it can identify it. Request Rules get first choice. Guest Mode skips the shortcut."},
+      {type: "p", text: "Signed-in callers need read and control permission for all destinations. Unsigned requests have no user permissions to check. The applicable EOAI policy still applies."},
       {type: "docs-link", path: "features/broadcast/#custom-phrase-tell-the-kitchen", text: "Set up a targeted Broadcast phrase"},
       {type: "docs-link", path: "features/broadcast/#upgrading-from-683", text: "Broadcast changes since 6.8.3"},
     ],
@@ -292,6 +292,8 @@ export const GUIDE_TOPICS = [
     summary: "Guest Mode gives visitors a restricted version of the assistant so they do not automatically receive the owner's access, memories or conversation history.",
     terms: "guest visitors privacy exclusions labels areas domains entities knowledge functions shared memory schedule control restrictions",
     body: [
+      {type: "note", title: "Check every Assist pipeline that uses Guest Mode", text: "Guest Mode applies to requests that reach Extended OpenAI. Turn off Home Assistant’s Prefer handling commands locally on each Assist pipeline that relies on Guest Mode and review applicable Home Assistant sentence triggers."},
+      {type: "docs-link", path: "features/guest-mode/", text: "Set up Guest Mode"},
       {type: "heading", text: "Choose which Home Assistant devices guests can access"},
       {type: "p", text: "Current Guest policies start from Assist exposure and apply entity, domain, area and label exclusions. Legacy allow-lists remain in effect until you save a replacement. If Guest policy needs repair appears, review the recovered selectors before choosing Save changes."},
       {type: "note", title: "Group private devices with a label", text: "Apply a Home Assistant label to private locks, cameras and trackers, then exclude that label in Guest Mode."},
@@ -302,7 +304,7 @@ export const GUIDE_TOPICS = [
       {type: "p", text: "Guest Mode can start immediately or at a scheduled time. You can give it an end time or leave it active until you turn it off."},
       {type: "p", text: "Allow the assistant to activate Guest Mode lets a supported model start or extend a restriction. The assistant cannot shorten or end it. Administrators and Home Assistant automations can."},
       {type: "p", text: "Guest and owner conversation histories stay separate. Scheduled actions use the live policy when due and remain scheduled when Guest Mode starts or ends."},
-      {type: "docs-link", path: "features/guest-mode/#repair-a-malformed-policy", text: "Guest policy repair and access rules"},
+      {type: "docs-link", path: "features/guest-mode/#repair-a-malformed-policy", text: "Repair a Guest Mode policy"},
     ],
     action: {label: "Configure Guest Mode", page: "capabilities", section: "guest-mode"},
   },
@@ -412,8 +414,8 @@ export const GUIDE_TOPICS = [
     summary: "Create a private recovery or migration backup containing an agent's settings and retained Extended OpenAI data.",
     body: [
       {type: "p", text: "Full Backup covers the assistant's supported saved data. Custom lets you choose sections. Existing Shareable Setup files can still be imported. Private backups include API credentials when Configuration is selected. Agent backups exclude Scheduled Actions, global Broadcast and Quiet Hours settings, installed Skill files and external dependencies."},
-      {type: "p", text: "Restore validates the file and replaces selected sections. Review user mappings and privacy warnings before confirming. Replacing a shared provider connection affects other agents that use it and is part of the same recoverable restore. If the result is uncertain, check the saved state before retrying."},
-      {type: "p", text: "Older redacted backups preserve destination secrets where possible; the import preview identifies any that need re-entry."},
+      {type: "p", text: "Restore validates the file and replaces selected sections. Review user mappings and privacy warnings before confirming. Replacing a shared provider connection affects other agents that use it and is part of the same recoverable restore. Follow any restart instructions after an interruption. If the result is uncertain, check the saved state before retrying."},
+      {type: "p", text: "Private ZIP limits are 160 MiB compressed and 320 MiB uncompressed. Legacy plain JSON imports are limited to 128 MiB of file data and 128 MiB of decoded source text."},
       {type: "note", title: "Backup files can contain private data", text: "Full backups include provider API credentials and are not encrypted. Store them securely and do not share them as setup examples."},
       {type: "docs-link", path: "features/backup-restore/", text: "Backup scope and restore recovery"},
     ],

@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Archive search performance and remaining limits
 
 Archive search uses bounded ranking and a weakly owned feature cache. It still

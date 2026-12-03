@@ -8,7 +8,7 @@ expire at a chosen time, or remain active indefinitely. The integration owns the
 schedule; its sensor is for visibility and automations.
 
 Guest Mode applies to requests that reach Extended OpenAI. Turn off Home
-Assistant's **Prefer local handling** on every Assist pipeline that relies on
+Assistant's **Prefer handling commands locally** on every Assist pipeline that relies on
 Guest Mode. With the setting on, Home Assistant can act on a matching command
 before it reaches the selected assistant. The Guest Mode page lists affected
 pipelines when they can be detected. Home Assistant evaluates sentence triggers

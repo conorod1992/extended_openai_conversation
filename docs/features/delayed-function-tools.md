@@ -39,7 +39,7 @@ function:
 
 In the requests below, replace **kitchen lights** with the Assist name of an exposed test light. To expose it, open **Settings → Voice assistants → Expose** and enable **Assist** for that entity.
 
-Open **Extended OpenAI → Capabilities → Home Assistant & local handling**, turn on **Use EOAI for delayed actions**, and save. This routes delayed commands that reach EOAI to its Function Tools. For this test, switch off general EOAI local handling and use a phrase that does not match a Request Rule. In Home Assistant, open **Settings → Voice assistants**, select the Assist assistant that uses EOAI as its conversation agent, and turn off **Prefer handling commands locally**. With that setting on, Home Assistant's built-in agent can handle the phrase before EOAI sees it. [Home Assistant Assist settings](https://www.home-assistant.io/voice_control/)
+Open **Extended OpenAI → Capabilities → Home Assistant & local handling**, turn on **Use EOAI for delayed actions**, and save. This routes delayed commands that reach EOAI to its Function Tools. To isolate the Function Tool path during this test, switch off general EOAI local handling and use a phrase that does not match a Request Rule. In Home Assistant, open **Settings → Voice assistants**, select the Assist assistant that uses EOAI as its conversation agent, and turn off **Prefer handling commands locally**. With that setting on, Home Assistant's built-in agent can handle the phrase before EOAI sees it. Restore your usual local-handling settings after the test if appropriate. Leave the pipeline setting off wherever EOAI must receive the command, including pipelines that rely on Guest Mode. [Home Assistant Assist settings](https://www.home-assistant.io/voice_control/)
 
 Try these using the same card:
 
@@ -68,7 +68,7 @@ data:
 2. Open **Scheduled Actions**. Check the saved local time and that only your intended timer list is the target. Listen for the ring after the timer finishes, then dismiss it using your satellite's usual timer control. On Voice Preview Edition, press the center button. [Voice Preview Edition firmware](https://github.com/esphome/home-assistant-voice-pe/blob/dev/home-assistant-voice.yaml)
 3. Schedule a second test alarm, select its **Cancel** control in **Scheduled Actions** before it is due, and refresh to confirm the pending entry is gone.
 
-A pending EOAI job can survive a Home Assistant restart. It can start late within the default 15-minute catch-up window. A satellite disconnected when its timer finishes may miss the ring. A completed queue job only establishes the outcome of the service dispatch. Test audible playback and dismissal on the physical satellite. Schedule each alarm individually and cancel a pending one before creating a replacement.
+A pending EOAI job can survive a restart and, by default, expires 15 minutes after its due time. Successful dispatch means Home Assistant accepted the timer action. The satellite must still play the ring. A disconnected satellite can miss it, and Quiet Hours may affect audibility if it controls the output used by your device. Check playback and dismissal on the physical satellite at the volume you expect to use. [Quiet Hours controls](quiet-hours.md) Schedule each alarm individually and cancel a pending one before creating a replacement.
 
 ## Existing tools and Request Rules
 
@@ -96,7 +96,7 @@ The legacy scheduling schema must declare an object with at least one of `hours`
 
 ## What happens if Home Assistant restarts?
 
-Pending delayed calls are saved. If Home Assistant or the integration restarts before a call is due, an eligible pending action can be restored and executed once using the Home Assistant user context that originally scheduled it.
+Pending delayed calls are saved. If Home Assistant or the integration restarts before a call is due, an eligible pending action can be restored and dispatched using the original Home Assistant caller’s context. An existing provider entry can load its local runtime after a temporary connection error or timeout during the startup probe. Saved actions can then dispatch while model-backed requests still need the provider to recover. Invalid credentials can still prevent the entry from loading.
 
 If a write fails and its stored outcome cannot be read, the scheduler pauses.
 After storage is repaired, successful setup in the same Home Assistant process
@@ -116,11 +116,10 @@ The deadline is saved with each job and does not change on restart or tool edits
 For actions that should still be attempted after a long outage, set
 `delay_catch_up: true` at the top level of that Function Tool's YAML, alongside
 `spec`, `function`, and `enabled`. This administrator-controlled option applies
-to new jobs only and preserves eventual execution subject to the normal
-validation and bounded agent-reload retries. It is not a model argument and does
-not change the function definition fingerprint. Omitted or false uses the
-15-minute grace period. Existing saved jobs without an expiry deadline keep
-their original eventual-execution semantics.
+to new jobs only and removes the expiry deadline. Normal tool and agent
+availability, bounded reload retries, and authorization checks still apply.
+Omitting the setting or setting it to false uses the default 15-minute deadline.
+Existing saved jobs keep their original deadline, if any.
 
 Waiters resample the wall clock at least every 30 seconds and recheck it after
 maintenance and authorization waits, immediately before persisting execution.

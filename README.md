@@ -30,7 +30,7 @@ This project began as a fork of [jekalmin/extended_openai_conversation](https://
 - **Voice Identity** — assign retained-data ownership to Assist devices/satellites; device assignments do not identify the person speaking.
 - **Voice follow-ups, speech cleanup & Quiet Hours** — improve spoken conversations and manage satellite behaviour overnight.
 - **Broadcast** — send one-way spoken announcements to selected Assist satellites or the whole home.
-- **Guest Mode** — apply a backend-enforced visitor policy that can only narrow normal access.
+- **Guest Mode** — restrict visitor access for requests that reach EOAI. Turn off Home Assistant’s **Prefer handling commands locally** on every Assist pipeline that relies on Guest Mode and review applicable sentence triggers.
 - **Conversation archive** — optionally retain searchable conversation history locally.
 - **Skills** — load reusable instruction sets for an agent when needed.
 - **AI Task support** — create model-backed AI Task agents.
@@ -40,8 +40,7 @@ You do **not** need to configure all of these features. A basic conversation age
 
 ## Requests to try after setup
 
-These examples need the linked features to be configured and the relevant
-devices or data to be available to the assistant.
+These examples need the linked features and access to the relevant devices or data. If the pipeline prefers local handling, Home Assistant can handle simple device commands before they reach EOAI.
 
 | Say… | Configure… |
 | --- | --- |
@@ -99,15 +98,10 @@ After restarting Home Assistant:
 3. Open **Extended OpenAI** from the Home Assistant sidebar and select the conversation agent you want to configure.
 4. Open **Settings → Voice assistants**, edit the Assist pipeline you want to use, and select **Extended OpenAI Conversation (Responses)** as its conversation agent.
 5. Under **Settings → Voice assistants → Expose**, expose a small set of entities for an initial test.
-6. Try a simple request such as:
+6. To test the selected provider, open **Extended OpenAI → Usage & Maintenance → Diagnostics → Test assistant → Run diagnostics**. This can send a minimal model request without operating devices.
+7. Test device control separately. When **Prefer handling commands locally** is on for the Assist pipeline, Home Assistant can handle a simple command before it reaches EOAI. Try turning on an exposed light and verify that it turns on.
 
-   > What lights are on?
-
-   or:
-
-   > Turn off the kitchen light.
-
-If Home Assistant is set to **Prefer handling commands locally**, it can answer those device commands before they reach Extended OpenAI. To test the selected agent's provider, open **Extended OpenAI → Usage & Maintenance → Diagnostics → Test assistant → Run diagnostics**.
+   > Turn on the kitchen light.
 
 Once basic operation works, enable optional features one at a time.
 
@@ -132,10 +126,14 @@ Conversation settings require a Home Assistant administrator. When you move to a
 
 Back up Home Assistant before updating, and check the [release notes](https://conorod1992.github.io/extended_openai_conversation/release-notes/) and [upgrade notes](https://conorod1992.github.io/extended_openai_conversation/migration/#upgrading-this-fork-to-700). Conversation settings live in the **Extended OpenAI** sidebar panel, with reorganised sections for memory, Web search & Skills, and local handling. Saved model choices and custom prompts are preserved; untouched historical stock prompts adopt the current default. Restart Home Assistant after replacing the integration and reload the browser if it still shows the previous interface.
 
-## Start with the right guide
+## Documentation
+
+Browse the [documentation site](https://conorod1992.github.io/extended_openai_conversation/) or choose a task below.
 
 | If you want to… | Read |
 | --- | --- |
+| Install the integration | [Installation](https://conorod1992.github.io/extended_openai_conversation/getting-started/installation/) |
+| Connect and test a provider and exposed light | [First setup](https://conorod1992.github.io/extended_openai_conversation/getting-started/setup/) |
 | Understand the main settings | [Configuration](https://conorod1992.github.io/extended_openai_conversation/configuration/) |
 | Use Responses API features or a compatible provider | [Responses API](https://conorod1992.github.io/extended_openai_conversation/features/responses-api/) |
 | Let the model search the web | [Web Search](https://conorod1992.github.io/extended_openai_conversation/features/web-search/) |
@@ -213,16 +211,6 @@ logger:
 
 > [!CAUTION]
 > Debug logs can be verbose and may contain information you do not want to retain. Avoid leaving debug logging enabled permanently.
-
-## Documentation
-
-The full user documentation is available on [GitHub Pages](https://conorod1992.github.io/extended_openai_conversation/). Start with:
-
-- [Documentation overview](https://conorod1992.github.io/extended_openai_conversation/)
-- [Installation](https://conorod1992.github.io/extended_openai_conversation/getting-started/installation/)
-- [First setup](https://conorod1992.github.io/extended_openai_conversation/getting-started/setup/)
-- [Configuration](https://conorod1992.github.io/extended_openai_conversation/configuration/)
-- [Troubleshooting](https://conorod1992.github.io/extended_openai_conversation/troubleshooting/)
 
 ## Credits
 

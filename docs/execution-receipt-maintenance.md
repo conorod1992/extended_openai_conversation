@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Execution receipts: boundaries and maintenance
 
 This documents the simplification of PR #1233 relative to

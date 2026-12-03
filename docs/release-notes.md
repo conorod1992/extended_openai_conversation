@@ -42,8 +42,9 @@ These notes describe the upcoming release compared with published 6.8.3.
   [Configuration](configuration.md)
 - **New assistants** on the direct OpenAI endpoint start with
   `gpt-6.1-terra` and the existing 500-token output cap. This applies to
-  new Conversation and AI Task assistants. Existing saved model choices
-  carry over, and the fallback for an omitted model remains `gpt-5-mini`.
+  new Conversation and AI Task assistants and to existing direct OpenAI
+  assistants that omitted the model and inherited the old default. Explicit
+  saved model selections carry over.
   [Model data](features/model-data.md#default-model-for-new-assistants)
 - **Voice Identity** makes device assignments and fallback behaviour easier
   to review. Administrators confirm changes that grant access to personal
@@ -63,8 +64,15 @@ These notes describe the upcoming release compared with published 6.8.3.
 
 ### Changes to review before upgrading from 6.8.3
 
+- **OpenAI model retirements:** Review saved models and Request Rule routes
+  before the December 2026 and April 2027 shutdowns. OpenAI recommends GPT-6.2
+  Sol with `reasoning.mode: pro` in Responses for GPT-5 Pro and o3-pro users.
+  This release supports standard Sol. Selecting it does not reproduce the
+  provider’s Pro configuration.
+  [Retirement dates and model choices](features/model-data.md#upcoming-openai-model-retirements)
+
 - **Voice commands:** Request Rule fuzzy matching is retired. The old
-  targeted Broadcast parser is replaced by the immediate whole-home
+  targeted Broadcast parser is replaced by a queued whole-home
   `Broadcast {message}` shortcut. Targeted requests use Request Rules or AI.
   EOAI's delayed-command preference now also covers model routing, and
   previously queued calls without a verified tool definition need to be

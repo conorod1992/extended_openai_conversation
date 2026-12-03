@@ -31,9 +31,11 @@ Examples might include lights, switches, climate entities, media players, covers
 !!! important
     Expose only the entities you want conversation agents to access. Assist exposure makes an entity eligible for access, subject to the caller's permissions. In **Extended OpenAI → Assistant → Prompt & context**, **Include exposed devices** controls whether exposed names and current states are automatically added to model requests. It starts on for new assistants and may be off on an upgraded assistant. Ordinary control of an exposed entity can use Home Assistant's built-in tools.
 
-## Test a simple request
+## Test the provider and device control {#test-a-simple-request}
 
-Start with something easy to verify, for example:
+First, use [Run diagnostics](#use-test-agent-when-something-looks-wrong) to test the selected assistant’s provider. It can send a minimal model request without operating devices.
+
+Then test device control with an exposed light. If the Assist pipeline has **Prefer handling commands locally** enabled, Home Assistant can handle a simple command before it reaches EOAI. Say the following and check the light:
 
 > Turn on the kitchen light.
 
@@ -41,7 +43,7 @@ Then try a request that requires several entities:
 
 > Turn off all the lights downstairs except the hallway light.
 
-If the assistant cannot see an entity, first confirm that the entity is exposed to Assist. Home Assistant can handle simple device commands itself when **Prefer handling commands locally** is on. To verify the EOAI provider connection, use [Run diagnostics](#use-test-agent-when-something-looks-wrong).
+If the assistant cannot see an entity, confirm that it is exposed to Assist and that the caller has permission to control it.
 
 ## Choose a model and API mode
 
