@@ -463,6 +463,7 @@ async def _memory_handlers(hass, monkeypatch, memory):
 
 
 async def test_memory_list_supports_browse_and_search(hass, monkeypatch) -> None:
+    hass.auth.async_get_user.return_value = SimpleNamespace(is_active=True, system_generated=False)
     memory = SimpleNamespace(
         async_list=AsyncMock(return_value=[_record("listed")]),
         async_search=AsyncMock(return_value=[_record("found")]),
@@ -502,6 +503,7 @@ async def test_memory_list_supports_browse_and_search(hass, monkeypatch) -> None
 
 
 async def test_memory_delete_and_clear_are_user_scoped(hass, monkeypatch) -> None:
+    hass.auth.async_get_user.return_value = SimpleNamespace(is_active=True, system_generated=False)
     memory = SimpleNamespace(
         async_delete=AsyncMock(return_value=2),
         async_clear=AsyncMock(return_value=4),

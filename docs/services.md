@@ -10,7 +10,7 @@ Extended OpenAI exposes Home Assistant actions for explicit automations and inte
 | `broadcast` | Queue a spoken announcement for selected Assist Satellites. |
 | `call_function` | Invoke an enabled configured Function Tool from a Request Rule action sequence. |
 | `reload_skills` | Rescan installed Skill files. |
-| `memory_list`, `memory_delete`, `memory_clear` | Inspect and manage persistent memories in the calling user's scope. Deletion and clearing are destructive. |
+| `memory_list`, `memory_delete`, `memory_clear` | Inspect and manage persistent memories in the calling user's scope. These actions require an active Home Assistant user. Administrators can manage Legacy anonymous memories through Management. |
 | `enable_function_tools`, `disable_function_tools` | Change individual Function Tool availability for an agent. |
 | `enable_function_groups`, `disable_function_groups` | Change Function Group availability without changing member tool state. |
 | `guest_mode_update`, `guest_mode_disable` | Schedule or end Guest Mode for an agent. |

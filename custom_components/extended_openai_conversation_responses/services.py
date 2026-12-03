@@ -61,7 +61,7 @@ from .guest_mode import async_get_guest_mode
 from .ha_schema import schema_for_ha
 from .helpers import get_api_mode, get_authenticated_client, is_native_openai_connection
 from .live_subentry_updates import update_live_subentry
-from .memory import async_get_memory, memory_as_dict, memory_user_id
+from .memory import async_get_memory, memory_as_dict
 from .model_capabilities import model_capability_snapshot
 from .operational_errors import log_handled_failure
 from .provider_chat_filter import validate_chat_completion_filters
@@ -323,6 +323,19 @@ async def _async_require_service_admin(hass: HomeAssistant, call: ServiceCall) -
     user = await hass.auth.async_get_user(user_id)
     if user is None or not user.is_admin:
         raise HomeAssistantError("Administrator permission is required")
+
+
+async def _async_personal_memory_owner(hass: HomeAssistant, call: ServiceCall) -> str:
+    """Require the actual calling user for personal Memory actions."""
+    user_id = call.context.user_id
+    if user_id:
+        from .scope import valid_voice_user_id
+
+        if valid_voice_user_id(user_id):
+            user = await hass.auth.async_get_user(user_id)
+            if user is not None and user.is_active and not user.system_generated:
+                return user_id
+    raise HomeAssistantError("Memory actions require an active Home Assistant user")
 
 
 async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
@@ -591,12 +604,12 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
 
     async def memory_list(call: ServiceCall) -> ServiceResponse:
         """Inspect memories in the caller's own user scope."""
+        user_id = await _async_personal_memory_owner(hass, call)
         entry_id, subentry_id = resolve_memory_agent(
             hass, call.data["config_entry"], call.data["agent_id"]
         )
         async with get_agent_maintenance_gate(hass, entry_id, subentry_id).shared():
             memory = await async_get_memory(hass, entry_id, subentry_id)
-            user_id = memory_user_id(call)
             if query := call.data.get("query"):
                 records = await memory.async_search(
                     user_id,
@@ -619,28 +632,26 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
 
     async def memory_delete(call: ServiceCall) -> ServiceResponse:
         """Delete selected memories in the caller's own user scope."""
+        user_id = await _async_personal_memory_owner(hass, call)
         entry_id, subentry_id = resolve_memory_agent(
             hass, call.data["config_entry"], call.data["agent_id"]
         )
         async with get_agent_maintenance_gate(hass, entry_id, subentry_id).shared():
             memory = await async_get_memory(hass, entry_id, subentry_id)
-            deleted = await memory.async_delete(
-                memory_user_id(call), call.data["memory_ids"]
-            )
+            deleted = await memory.async_delete(user_id, call.data["memory_ids"])
             return {"deleted": deleted}
 
     async def memory_clear(call: ServiceCall) -> ServiceResponse:
         """Clear memories only after explicit confirmation."""
         if call.data["confirm"] is not True:
             raise HomeAssistantError("Set confirm to true to clear memories")
+        user_id = await _async_personal_memory_owner(hass, call)
         entry_id, subentry_id = resolve_memory_agent(
             hass, call.data["config_entry"], call.data["agent_id"]
         )
         async with get_agent_maintenance_gate(hass, entry_id, subentry_id).shared():
             memory = await async_get_memory(hass, entry_id, subentry_id)
-            deleted = await memory.async_clear(
-                memory_user_id(call), call.data.get("category")
-            )
+            deleted = await memory.async_clear(user_id, call.data.get("category"))
             return {"deleted": deleted}
 
     async def enable_function_tools(call: ServiceCall) -> None:
