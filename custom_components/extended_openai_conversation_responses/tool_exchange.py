@@ -760,6 +760,7 @@ async def _async_execute_with_recovery(
     restrictions = recovery_state.timing_restrictions
     terminal_error: BaseException | None = None
     checked: _TimingPreflight | None
+    outcome: ValidationOutcome
     function_tool: dict[str, Any] | None
     try:
         for call in pending_tool_calls:
