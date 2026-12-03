@@ -10,7 +10,13 @@ import os
 from typing import Annotated, Any, cast, get_args, get_origin
 from urllib.parse import SplitResult, parse_qsl, urlsplit
 
-from openai import APIConnectionError, AsyncAzureOpenAI, AsyncClient, AsyncOpenAI
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    AsyncAzureOpenAI,
+    AsyncClient,
+    AsyncOpenAI,
+)
 
 from homeassistant.components import conversation
 from homeassistant.components.homeassistant.exposed_entities import async_should_expose
@@ -455,5 +461,8 @@ async def get_authenticated_client(
             raise provider_transport_error(err) from err
     except APIConnectionError:
         if not allow_transient_probe_failure:
+            raise
+    except APIStatusError as err:
+        if not allow_transient_probe_failure or err.status_code not in (429, 503):
             raise
     return client

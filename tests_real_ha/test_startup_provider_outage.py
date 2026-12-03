@@ -1,4 +1,4 @@
-"""Verify local runtime startup during a temporary provider transport failure."""
+"""Verify local runtime startup during a temporary provider outage."""
 
 import asyncio
 from copy import deepcopy
@@ -44,7 +44,7 @@ from tests_real_ha.test_quiet_hours_scheduling import (
 )
 
 
-@pytest.mark.parametrize("failure", [httpx.ConnectError, httpx.ReadTimeout])
+@pytest.mark.parametrize("failure", [httpx.ConnectError, httpx.ReadTimeout, 429, 503])
 async def test_existing_entry_starts_local_runtime_during_probe_outage(
     hass, monkeypatch, failure
 ):
@@ -77,6 +77,8 @@ async def test_existing_entry_starts_local_runtime_during_probe_outage(
             if not outage:
                 return httpx.Response(200, json={"object": "list", "data": []})
         if outage:
+            if isinstance(failure, int):
+                return httpx.Response(failure, json={"error": {"message": "outage"}})
             raise failure("temporary outage", request=request)
         assert request.url.path.endswith("/chat/completions")
         return httpx.Response(
@@ -141,7 +143,10 @@ async def test_existing_entry_starts_local_runtime_during_probe_outage(
         assert await hass.config_entries.async_reload(entry.entry_id)
         assert entry.state is ConfigEntryState.LOADED
         assert probes == [False, True]
-        assert conversation.async_get_agent(hass, entry.entry_id) is not None
+        agent = conversation.async_get_agent(hass, entry.entry_id)
+        assert agent is not None
+        assert hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER] is scheduler
+        assert scheduler.available
         assert hass.states.get(media).attributes["volume_level"] == pytest.approx(0.2)
         assert hass.states.get(wake).state == "off"
         assert not controls
@@ -167,6 +172,8 @@ async def test_existing_entry_starts_local_runtime_during_probe_outage(
         assert entry.data[CONF_API_KEY] == previous_key
         outage = False
         recovered = await say("Try after recovery")
+        assert conversation.async_get_agent(hass, entry.entry_id) is agent
+        assert probes == [False, True, True]
         assert (
             recovered.response.as_dict()["speech"]["plain"]["speech"]
             == "Provider recovered."
