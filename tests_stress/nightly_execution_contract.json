@@ -1,6 +1,13 @@
 {
   "schema": "eoai-nightly-execution-contract/v1",
   "pytest": [
+    "tests_real_ha/test_chat_reasoning_replay.py::test_reasoning_replays_only_to_origin_and_stays_out_of_public_output[streamed]",
+    "tests_real_ha/test_chat_reasoning_replay.py::test_reasoning_replays_only_to_origin_and_stays_out_of_public_output[completed]",
+    "tests_real_ha/test_chat_reasoning_replay.py::test_oversized_fragmented_reasoning_fails_before_action[output]",
+    "tests_real_ha/test_chat_reasoning_replay.py::test_oversized_fragmented_reasoning_fails_before_action[history]",
+    "tests_real_ha/test_query_image_validation.py::test_query_image_validates_each_url_before_preparing_or_dispatching",
+    "tests_real_ha/test_startup_provider_outage.py::test_existing_entry_starts_local_runtime_during_probe_outage[ConnectError]",
+    "tests_real_ha/test_startup_provider_outage.py::test_existing_entry_starts_local_runtime_during_probe_outage[ReadTimeout]",
     "tests_real_ha/test_global_runtime_suspension.py::test_last_entry_unavailable_after_reload_restores_effect[disable]",
     "tests_real_ha/test_global_runtime_suspension.py::test_last_entry_unavailable_after_reload_restores_effect[setup_failure]",
     "tests_real_ha/test_quiet_hours_hardening.py::test_absent_satellite_observes_carry_forward_in_new_period[changed-first]",
@@ -5183,6 +5190,7 @@
       "tests_stress/test_responses_scale_fairness.py"
     ],
     "lifecycle": [
+      "tests_real_ha/test_startup_provider_outage.py",
       "tests_real_ha/test_embedding_cache_deletion_ownership.py",
       "tests_real_ha/test_agent_store_ownership.py",
       "tests_real_ha/test_optional_startup_ownership.py",
@@ -5344,6 +5352,8 @@
       "tests_real_ha/test_rule_payload_structure.py"
     ],
     "runtime": [
+      "tests_real_ha/test_chat_reasoning_replay.py",
+      "tests_real_ha/test_query_image_validation.py",
       "tests_real_ha/test_management_typed_yaml.py",
       "tests_real_ha/test_management_backend_acceptance.py::test_configuration_transfer_survives_reload",
       "tests_real_ha/test_management_backend_acceptance.py::test_undercovered_management_mutations_survive_reload",

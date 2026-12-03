@@ -177,7 +177,7 @@ def provider_loop_entity(monkeypatch):
     instance._usage = None
     instance._async_add_attachments = AsyncMock()
     instance._transform_chat_stream = (
-        lambda _chat_log, _stream, _usage, *, effective_output_limit: object()
+        lambda _chat_log, _stream, _usage, *, effective_output_limit, reasoning_route=None: object()
     )
     instance._truncate_message_history = AsyncMock()
 
@@ -190,7 +190,9 @@ def provider_loop_entity(monkeypatch):
             provider_tools=(),
         ),
     )
-    monkeypatch.setattr(entity_module, "_convert_content_to_param", lambda *_args: [])
+    monkeypatch.setattr(
+        entity_module, "_convert_content_to_param", lambda *_args, reasoning_route=None: []
+    )
     monkeypatch.setattr(entity_module, "_format_tools", lambda _tools, _mode: [])
     monkeypatch.setattr(
         entity_module,

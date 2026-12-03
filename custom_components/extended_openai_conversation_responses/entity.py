@@ -645,10 +645,12 @@ def _convert_content_to_param(
             )
             replay = getattr(content, "native", None)
             replay_reasoning = (
-                isinstance(replay, ChatReasoningReplay)
+                replay
+                if isinstance(replay, ChatReasoningReplay)
                 and replay.route == reasoning_route
+                else None
             )
-            if not text and not content.tool_calls and not replay_reasoning:
+            if not text and not content.tool_calls and replay_reasoning is None:
                 continue
             msg: ChatCompletionAssistantMessageParam = {"role": "assistant"}
             if text:
@@ -679,7 +681,7 @@ def _convert_content_to_param(
             # Remove tool_calls field if it's an empty array to maintain compatibility
             if msg.get("tool_calls") == []:
                 msg.pop("tool_calls", None)
-            if replay_reasoning:
+            if replay_reasoning is not None:
                 # Tools-enabled rounds require the exact provider-supplied field
                 # on every retained assistant turn. https://api-docs.deepseek.com/guides/thinking_mode/
                 if not content.tool_calls:
@@ -687,7 +689,7 @@ def _convert_content_to_param(
                 messages.append(
                     cast(
                         ChatCompletionMessageParam,
-                        {**msg, "reasoning_content": replay.content},
+                        {**msg, "reasoning_content": replay_reasoning.content},
                     )
                 )
             elif (

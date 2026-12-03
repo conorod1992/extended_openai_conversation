@@ -388,7 +388,9 @@ def generate(seed: int, *, heavy: bool, budget: int | None = None) -> CoveringSu
     capability_by_model = tuple(capability_index[("chat_model",)].values())
     diverse = 0
     for attempt in range(6000):
-        if diverse >= 1200:
+        # Give the expanded catalogue enough cross-feature candidates to keep
+        # the final covering suite within its existing case budget.
+        if diverse >= 3600:
             break
         capability = rng.choice(capability_by_model[attempt % len(capability_by_model)])
         state = {
