@@ -1026,6 +1026,24 @@ def _is_azure_chat_filter_annotation_choice(choice: Any) -> bool:
     )
 
 
+async def _buffer_azure_chat_deltas(
+    stream: AsyncGenerator[
+        conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
+    ],
+) -> AsyncGenerator[
+    conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
+]:
+    """Wait for late Azure annotations before handing a round to Assist or TTS."""
+    budget = ProviderOutputBudget()
+    async with aclosing(stream):
+        pending = []
+        async for delta in stream:
+            budget.buffer(delta)
+            pending.append(delta)
+    for delta in pending:
+        yield delta
+
+
 def _is_post_terminal_chat_accounting_choice(
     choice: Any,
     terminal_reason: str | None,
@@ -1808,6 +1826,10 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             effective_output_limit=effective_output_limit,
                             reasoning_route=reasoning_route,
                         )
+                        if azure and streaming:
+                            transformed_stream = _buffer_azure_chat_deltas(
+                                transformed_stream
+                            )
 
                     with (
                         bind_tool_recovery_state(recovery_state),
