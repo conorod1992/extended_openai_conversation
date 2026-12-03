@@ -40,6 +40,8 @@
     "tests_real_ha/test_chat_reasoning_replay.py::test_reasoning_replays_only_to_origin_and_stays_out_of_public_output[completed]",
     "tests_real_ha/test_chat_reasoning_replay.py::test_oversized_fragmented_reasoning_fails_before_action[output]",
     "tests_real_ha/test_chat_reasoning_replay.py::test_oversized_fragmented_reasoning_fails_before_action[history]",
+    "tests_real_ha/test_chat_reasoning_replay.py::test_conditional_replays_one_answer_with_same_round_reasoning[streamed]",
+    "tests_real_ha/test_chat_reasoning_replay.py::test_conditional_replays_one_answer_with_same_round_reasoning[completed]",
     "tests_real_ha/test_query_image_validation.py::test_query_image_validates_each_url_before_preparing_or_dispatching",
     "tests_real_ha/test_startup_provider_outage.py::test_existing_entry_starts_local_runtime_during_probe_outage[ConnectError]",
     "tests_real_ha/test_startup_provider_outage.py::test_existing_entry_starts_local_runtime_during_probe_outage[ReadTimeout]",

@@ -18,7 +18,9 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONF_API_MODE,
     CONF_ARCHIVE_ENABLED,
     CONF_CHAT_MODEL,
+    CONF_CONTINUE_CONVERSATION,
     CONF_FUNCTION_TOOLS,
+    CONTINUE_CONVERSATION_CONDITIONAL,
     DEFAULT_CONF_FUNCTION_TOOLS,
 )
 from custom_components.extended_openai_conversation_responses.live_subentry_updates import (
@@ -188,6 +190,74 @@ async def test_reasoning_replays_only_to_origin_and_stays_out_of_public_output(
             final_reasoning,
         )
     )
+
+
+@pytest.mark.parametrize("streaming", [True, False], ids=["streamed", "completed"])
+async def test_conditional_replays_one_answer_with_same_round_reasoning(
+    hass, monkeypatch, streaming
+):
+    if not streaming:
+        capabilities = request.request_model_capabilities
+        monkeypatch.setattr(
+            request, "request_model_capabilities",
+            lambda *args, **kwargs: {**capabilities(*args, **kwargs), "streaming": False},
+        )
+    entry = _make_entry(
+        include_ai_task=False,
+        base_url="https://reasoning-provider.test/v1",
+        conversation_options={
+            CONF_API_MODE: API_MODE_CHAT_COMPLETIONS,
+            CONF_CHAT_MODEL: "gpt-5.6",
+            CONF_CONTINUE_CONVERSATION: CONTINUE_CONVERSATION_CONDITIONAL,
+            CONF_FUNCTION_TOOLS: [deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])],
+        },
+    )
+    await _setup_entry(hass, entry)
+    agent = conversation.async_get_agent(hass, entry.entry_id)
+    answer, reasoning = "Would you like me to turn off the light?", "Private finalizer reason"
+
+    def finalize(call_id, text, *fragments):
+        return _reply(
+            _chat_sse_tool_call(
+                call_id, "set_continue_conversation",
+                {"response": text, "continue_conversation": True},
+            ),
+            *fragments, streaming=streaming,
+        )
+
+    wire = _install_wire(
+        monkeypatch, agent, [
+            finalize("final-first", answer, reasoning),
+            finalize("final-second", "The light is still on."),
+            finalize("final-third", "I am using a different endpoint."),
+        ],
+    )
+    user = MockUser(is_owner=True).add_to_hass(hass)
+    context = Context(user_id=user.id)
+
+    async def say(text, conversation_id=None):
+        return await conversation.async_converse(
+            hass=hass, text=text, conversation_id=conversation_id,
+            context=context, language="en", agent_id=entry.entry_id,
+        )
+
+    first = await say("Check the light")
+    assert _speech(first) == answer
+    assert first.continue_conversation
+    assert _speech(await say("Wait a moment", first.conversation_id)) == "The light is still on."
+    retained = wire.requests[1]["body"]
+    assert retained["tools"] and retained["stream"] is streaming
+    assert [item for item in retained["messages"] if item["role"] == "assistant"] == [
+        {"role": "assistant", "content": answer, "reasoning_content": reasoning},
+    ]
+
+    _raw_client(agent).base_url = "https://different-provider.test/other/v1"
+    await say("Are you still there?", first.conversation_id)
+    assert wire.requests[2]["path"] == "/other/v1/chat/completions"
+    assert reasoning not in json.dumps(wire.requests[2]["body"])
+    assert answer in json.dumps(wire.requests[2]["body"])
+    log = hass.data[DATA_CHAT_LOGS][first.conversation_id]
+    assert reasoning not in json.dumps([item.as_dict() for item in log.content], default=str)
 
 
 @pytest.mark.parametrize(

@@ -2144,6 +2144,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             chat_log,
                             existing_content_ids,
                             response_text if is_final else None,
+                            finalizer_id=control_call.id,
                             preserve_calls=api_mode == API_MODE_RESPONSES,
                         )
                         if speech_presentation is not None:
@@ -2327,6 +2328,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         existing_content_ids: set[int],
         response_text: str | None,
         *,
+        finalizer_id: str,
         preserve_calls: bool = False,
     ) -> None:
         """Expose finalizer speech without breaking native Responses replay."""
@@ -2367,9 +2369,13 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 for tool_call in content.tool_calls
                 if tool_call.tool_name != CONTINUE_CONVERSATION_TOOL_NAME
             ]
+            owns_answer_reasoning = isinstance(
+                content.native, ChatReasoningReplay
+            ) and any(call.id == finalizer_id for call in content.tool_calls)
             replacement_content = (
                 response_text
-                if not remaining_calls and content.content == response_text
+                if not remaining_calls
+                and (content.content == response_text or owns_answer_reasoning)
                 else content.content
                 if remaining_calls
                 else None
