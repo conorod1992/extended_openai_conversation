@@ -70,6 +70,30 @@ async def test_temporary_search_ranks_whole_words_and_keeps_unspaced_search():
     assert best.content == "我明天要搭巴士去上班"
 
 
+@pytest.mark.parametrize(
+    ("query", "matching", "unrelated"),
+    [("C++", "C++ assignment", "C# assignment"), ("İzmir", "İzmir tickets", "I have plans")],
+)
+async def test_temporary_search_retains_punctuation_and_combining_marks(query, matching, unrelated):
+    owner = "user:alice"
+    memory = TemporaryMemory(Storage())
+    await memory.async_add_owned(owner, matching, future())
+    await memory.async_add_owned(owner, unrelated, future())
+    assert [row.content for row in await memory.async_search(query, owner_scope_id=owner)] == [matching]
+
+
+async def test_temporary_search_scores_phrases_within_each_field():
+    owner = "user:alice"
+    memory = TemporaryMemory(Storage())
+    await memory.async_add_owned(owner, "The bus pass expires Friday", future())
+    await memory.async_add_owned(owner, "Renew Friday", future(), "bus pass")
+    await memory.async_add_owned(owner, "Take the bus", future(0.5), "pass")
+
+    results = await memory.async_search("bus pass", owner_scope_id=owner)
+    assert {record.content for record in results[:2]} == {"The bus pass expires Friday", "Renew Friday"}
+    assert results[2].content == "Take the bus"
+
+
 async def test_search_finds_active_owned_facts_outside_injection_after_restart():
     now = dt_util.utcnow()
     expires = (now + timedelta(hours=2)).isoformat()

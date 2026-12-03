@@ -30,7 +30,7 @@ from .persistence_hardening import (
     _async_settle_transactional_save,
 )
 from .record_timestamps import parse_datetime, stored_timestamp_instant
-from .retrieval_text import bounded_phrase
+from .retrieval_text import bounded_phrase, word_tokens
 from .scope import SHARED_HOUSEHOLD_SCOPE_ID
 from .storage_namespaces import TEMPORARY_MEMORY_PREFIX as STORAGE_KEY_PREFIX
 from .strict_store import PropagatingWriteStore, async_storage_lock
@@ -51,7 +51,7 @@ MAX_INJECT_RECORDS = 30
 MAX_INJECT_CHARACTERS = 6_000
 MAX_TEMPORARY_SEARCH_QUERY = 512
 MAX_TEMPORARY_SEARCH_RESULTS = 10
-_SEARCH_WORDS = re.compile(r"\w+")
+_SEARCH_WORDS = re.compile(r"\w+[+#]*")
 # These scripts also commonly omit word separators. CJK is handled by bounded_phrase.
 _UNSEGMENTED_WORD = re.compile(r"[\u0e01-\u0eff\u1000-\u109f\u1780-\u17ff]+")
 
@@ -761,7 +761,7 @@ class TemporaryMemory:
         phrase = " ".join(
             unicodedata.normalize("NFC", validated_query).casefold().split()
         )
-        terms = set(_SEARCH_WORDS.findall(phrase))
+        terms = set(word_tokens(phrase, _SEARCH_WORDS))
         if not terms:
             return []
         unsegmented = bool(_UNSEGMENTED_WORD.fullmatch(phrase))
@@ -770,12 +770,16 @@ class TemporaryMemory:
             records = self._records_for_owner(owner)
         matches = []
         for record in records:
-            text = unicodedata.normalize(
-                "NFC", f"{record.content} {record.category}"
-            ).casefold()
-            matched_terms = len(terms.intersection(_SEARCH_WORDS.findall(text)))
-            phrase_match = (
-                phrase in text if unsegmented else bounded_phrase(phrase, text)
+            fields = tuple(
+                unicodedata.normalize("NFC", value).casefold()
+                for value in (record.content, record.category)
+            )
+            matched_terms = len(terms.intersection(
+                {term for field in fields for term in word_tokens(field, _SEARCH_WORDS)}
+            ))
+            phrase_match = any(
+                phrase in field if unsegmented else bounded_phrase(phrase, field)
+                for field in fields
             )
             if matched_terms or phrase_match:
                 matches.append((phrase_match, matched_terms, record))
