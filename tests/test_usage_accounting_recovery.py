@@ -93,7 +93,7 @@ async def test_usage_projection_generations_change_between_accounting_reads():
     await manager.async_initialize()
     before = usage_summary(manager)
     await manager.async_record_request(successful=True, usage=RequestUsage(total_tokens=5))
-    days = usage_daily_page(manager, start_date="0000-01-01", end_date="9999-12-31")
+    days = await usage_daily_page(manager, start_date="0000-01-01", end_date="9999-12-31")
     assert before["accounting_generation"] != days["accounting_generation"]
     after = usage_summary(manager)
     assert after["accounting_generation"] == days["accounting_generation"]

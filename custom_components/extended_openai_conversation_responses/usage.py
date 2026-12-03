@@ -341,6 +341,14 @@ class UsageRun:
     accounting_date: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _LocalRunCount:
+    query: tuple[int, int | None, str, str]
+    measured_at: datetime
+    earliest_retained: datetime | None
+    count: int | None
+
+
 _REQUEST_SCALARS = tuple(
     item.name for item in fields(UsageRequest) if item.name != "details"
 )
@@ -623,7 +631,8 @@ class UsageManager:
         self._accounting_generation: str | None = None
         self.daily: dict[str, dict[str, Any]] = {}
         self.requests: list[UsageRequest] = []
-        self.runs: list[UsageRun] = []
+        self._runs: list[UsageRun] = []
+        self._local_run_count: _LocalRunCount | None = None
         self._listeners: set[Callable[[], None]] = set()
         self._lock = asyncio.Lock()
         self._initialize_lock = asyncio.Lock()
@@ -1479,6 +1488,49 @@ class UsageManager:
             days > 0
             and _parse_time(timestamp) >= _detail_cutoff(dt_util.utcnow(), days)
         )
+
+    @property
+    def runs(self) -> list[UsageRun]:
+        return self._runs
+
+    @runs.setter
+    def runs(self, value: list[UsageRun]) -> None:
+        self._runs = value
+        self._local_run_count = None
+
+    async def async_count_local_runs(
+        self, start_date: str, end_date: str
+    ) -> int | None:
+        """Reuse the last period count until its run snapshot or retention changes."""
+        runs = self.runs
+        size = len(runs)
+        days = self.run_retention_days
+        if not size or (days is not None and days <= 0):
+            return 0
+        now = dt_util.utcnow()
+        cutoff = _detail_cutoff(now, days) if days is not None else None
+        query = (size, days, start_date, end_date)
+        cached = self._local_run_count
+        if (
+            cached is not None
+            and cached.query == query
+            and cached.measured_at <= now
+            and (
+                cached.earliest_retained is None
+                or cutoff is None
+                or cached.earliest_retained >= cutoff
+            )
+        ):
+            return cached.count
+
+        # Completed runs keep their attribution fields. Writers append to the
+        # list or replace it, so the existing prefix is safe to read off-loop.
+        count, earliest = await asyncio.to_thread(
+            _count_local_runs, runs, size, start_date, end_date, cutoff
+        )
+        if self.runs is runs and len(runs) == size and self.run_retention_days == days:
+            self._local_run_count = _LocalRunCount(query, now, earliest, count)
+        return count
 
     def recent_runs(
         self, *, limit: int = 50, offset: int = 0, successful: bool | None = None
@@ -2762,6 +2814,49 @@ def _detail_cutoff(now: datetime, days: int) -> datetime:
     return (
         earliest if days > (now - earliest).days else now - timedelta(days=max(0, days))
     )
+
+
+def _legacy_run_in_period(run: UsageRun, start_date: str, end_date: str) -> bool | None:
+    """Determine membership only if every possible original local day agrees."""
+    if run.completed_at is None:
+        return None
+    try:
+        utc_day = dt_util.as_utc(_parse_time(run.completed_at)).date()
+        earliest = (utc_day - timedelta(days=1)).isoformat()
+        latest = (utc_day + timedelta(days=1)).isoformat()
+    except OverflowError:
+        return None
+    if end_date < earliest or start_date > latest:
+        return False
+    return True if start_date <= earliest and latest <= end_date else None
+
+
+def _count_local_runs(
+    runs: list[UsageRun],
+    size: int,
+    start_date: str,
+    end_date: str,
+    cutoff: datetime | None,
+) -> tuple[int | None, datetime | None]:
+    count = 0
+    earliest = None
+    for run in islice(runs, size):
+        if run.request_count != 0:
+            continue
+        if cutoff is not None:
+            started = _parse_time(run.started_at)
+            if started < cutoff:
+                continue
+            if earliest is None or started < earliest:
+                earliest = started
+        if run.accounting_date is not None:
+            count += start_date <= run.accounting_date <= end_date
+        else:
+            in_period = _legacy_run_in_period(run, start_date, end_date)
+            if in_period is None:
+                return None, earliest
+            count += in_period
+    return count, earliest
 
 
 def retained_usage_details(

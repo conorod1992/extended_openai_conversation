@@ -2973,7 +2973,7 @@ async def async_usage_command(request: _ManagementRequest) -> dict[str, Any]:
             result["latest"] = None
         return result
     if action == "daily":
-        return usage_daily_page(
+        return await usage_daily_page(
             usage,
             start_date=str(message.get("start_date", "0000-01-01")),
             end_date=str(message.get("end_date", "9999-12-31")),

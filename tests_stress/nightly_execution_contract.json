@@ -3977,6 +3977,7 @@
     "tests_real_ha/test_usage_period_statistics.py::test_period_sensor_cutover_preserves_existing_statistics[False]",
     "tests_real_ha/test_usage_period_statistics.py::test_period_sensor_cutover_preserves_existing_statistics[True]",
     "tests_real_ha/test_usage_period_statistics.py::test_reload_retries_unused_volatile_usage",
+    "tests_real_ha/test_usage_period_statistics.py::test_usage_daily_pages_share_an_off_loop_count_until_retention_expires",
     "tests_real_ha/test_quiet_hours_identity_shutdown.py::test_public_policy_skips_unregistered_control_and_retries_after_restart[switch]",
     "tests_real_ha/test_quiet_hours_identity_shutdown.py::test_public_policy_skips_unregistered_control_and_retries_after_restart[volume]",
     "tests_real_ha/test_quiet_hours_identity_shutdown.py::test_unregistered_no_change_observation_still_respects_manual_release[switch]",

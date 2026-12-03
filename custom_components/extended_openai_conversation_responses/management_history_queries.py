@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from datetime import datetime, timedelta
+from datetime import datetime
 from heapq import heappush, heapreplace
 import json
 from typing import Any
@@ -39,7 +39,6 @@ from .management_result_limits import (
 from .runtime_hardening import MAX_MODEL_TOOL_RESULT_CHARACTERS
 from .usage import (
     OMITTED_PROVIDER_USAGE_DETAILS,
-    UsageRun,
     add_usage_counts,
     is_usage_count,
     is_usage_day_key,
@@ -129,45 +128,7 @@ def _usage_accounting_generation(manager: Any) -> dict[str, str]:
     return {"accounting_generation": generation} if isinstance(generation, str) else {}
 
 
-def _legacy_run_in_period(run: UsageRun, start_date: str, end_date: str) -> bool | None:
-    """Determine membership only if every possible original local day agrees."""
-    if run.completed_at is None:
-        return None
-    try:
-        utc_day = dt_util.as_utc(_parse_time(run.completed_at)).date()
-        # UTC offsets are less than 24 hours in either direction.
-        earliest = (utc_day - timedelta(days=1)).isoformat()
-        latest = (utc_day + timedelta(days=1)).isoformat()
-    except OverflowError:
-        return None
-    if end_date < earliest or start_date > latest:
-        return False
-    return True if start_date <= earliest and latest <= end_date else None
-
-
-def _local_run_summary(
-    manager: Any, start_date: str, end_date: str
-) -> dict[str, Any] | None:
-    count = 0
-    for run in manager.runs:
-        if run.request_count != 0 or not manager.detail_is_current(run.started_at):
-            continue
-        if run.accounting_date is not None:
-            count += start_date <= run.accounting_date <= end_date
-            continue
-        in_period = _legacy_run_in_period(run, start_date, end_date)
-        if in_period is None:
-            return None
-        count += in_period
-    return {
-        "count": count,
-        "start_date": start_date,
-        "end_date": end_date,
-        "retention_days": manager.run_retention_days,
-    }
-
-
-def usage_daily_page(
+async def usage_daily_page(
     manager: Any,
     *,
     start_date: str,
@@ -186,9 +147,9 @@ def usage_daily_page(
         matching_dates, offset=safe_offset, limit=safe_limit
     )
     days = [_bounded_usage_day(manager.daily[date]) for date in page]
-    return {
+    retention = manager.run_retention_days
+    result = {
         "days": days,
-        "local_run_summary": _local_run_summary(manager, start_date, end_date),
         **_usage_storage_warning(manager),
         **_usage_accounting_generation(manager),
         **page_metadata(
@@ -198,6 +159,18 @@ def usage_daily_page(
             has_more=has_more,
         ),
     }
+    count = await manager.async_count_local_runs(start_date, end_date)
+    result["local_run_summary"] = (
+        {
+            "count": count,
+            "start_date": start_date,
+            "end_date": end_date,
+            "retention_days": retention,
+        }
+        if count is not None
+        else None
+    )
+    return result
 
 
 def usage_runs_page(

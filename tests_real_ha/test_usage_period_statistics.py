@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import timedelta
 from functools import partial
 import json
+from threading import get_ident
 
 import pytest
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
@@ -19,6 +20,7 @@ from custom_components.extended_openai_conversation_responses.agent_config impor
 from custom_components.extended_openai_conversation_responses.sensor import UsageSensor
 from custom_components.extended_openai_conversation_responses.usage import (
     RequestUsage,
+    UsageRun,
     async_get_usage,
 )
 from homeassistant.components.sensor import SensorStateClass
@@ -387,6 +389,54 @@ async def test_local_run_counts_use_recorded_days_after_timezone_change(
     after_clear = await report("2026-09-12", "2026-09-12")
     assert after_clear["days"][0]["run_count"] == 1
     assert after_clear["local_run_summary"]["count"] == 0
+
+
+async def test_usage_daily_pages_share_an_off_loop_count_until_retention_expires(hass, freezer):
+    from tests_real_ha.test_entry_point_contract_matrix import _management
+
+    freezer.move_to("2026-10-10T12:00:00Z")
+    agent = await _sensor_agent(hass)
+    command = await _management(hass, agent)
+    manager = agent._usage
+    reads = []
+    loop_thread = get_ident()
+
+    class ObservedRuns(list):
+        def __iter__(self):
+            reads.append(get_ident())
+            return super().__iter__()
+
+    now = dt_util.utcnow()
+    stamp = (now - timedelta(days=manager.run_retention_days) + timedelta(hours=1)).isoformat()
+    record = UsageRun(
+        "cached", stamp, stamp, 0, agent.subentry.subentry_id, None, None,
+        accounting_date="2026-10-09",
+    )
+    manager.runs = ObservedRuns([record])
+    for day in ("2026-10-08", "2026-10-09"):
+        manager._day_for_accounting(day)
+
+    async def report(offset):
+        return await command(
+            "daily", section="usage", start_date="2026-10-08", end_date="2026-10-09",
+            limit=1, offset=offset,
+        )
+
+    first, second = await report(0), await report(1)
+    assert first["days"][0]["date"] != second["days"][0]["date"]
+    assert first["local_run_summary"] == second["local_run_summary"]
+    assert first["local_run_summary"]["count"] == 1
+    assert len(reads) == 1 and reads[0] != loop_thread
+
+    freezer.move_to(now + timedelta(hours=2))
+    assert (await report(1))["local_run_summary"]["count"] == 0
+    assert len(reads) == 2 and reads[1] != loop_thread
+    manager.runs = ObservedRuns([UsageRun(
+        "replacement", now.isoformat(), now.isoformat(), 0, agent.subentry.subentry_id,
+        None, None, accounting_date="2026-10-09",
+    )])
+    assert (await report(1))["local_run_summary"]["count"] == 1
+    assert len(reads) == 3 and reads[2] != loop_thread
 
 
 async def test_usage_sensors_rebind_from_volatile_to_durable_without_polling(hass):
@@ -945,7 +995,7 @@ async def test_usage_aggregate_repair_preserves_recorder(hass, freezer, damaged_
     summary = usage_summary(manager)
     assert summary["latest"] is None
     assert "storage repair" in summary["storage_warning"]
-    chart = usage_daily_page(manager, start_date="2026-06-30", end_date="2026-06-30")
+    chart = await usage_daily_page(manager, start_date="2026-06-30", end_date="2026-06-30")
     assert chart["storage_warning"] == summary["storage_warning"]
     assert {hass.states.get(entity_id).state for entity_id in ids.values()} == {
         "unavailable" if damaged_store == "daily" else "85"

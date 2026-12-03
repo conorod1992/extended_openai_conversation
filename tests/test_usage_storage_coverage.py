@@ -65,12 +65,12 @@ async def test_legacy_partial_rows_keep_canonical_dates_and_management_sentinels
     await manager.async_initialize()
     assert manager.daily_available
     assert manager.month_summary("0001-01")["total_tokens"] == 7
-    page = usage_daily_page(manager, start_date="0000-01-01", end_date="9999-12-31")
+    page = await usage_daily_page(manager, start_date="0000-01-01", end_date="9999-12-31")
     assert [row["date"] for row in page["days"]] == [day]
     with pytest.raises(HomeAssistantError, match="start date"):
-        usage_daily_page(manager, start_date="2026-W01-1", end_date="9999-12-31")
+        await usage_daily_page(manager, start_date="2026-W01-1", end_date="9999-12-31")
     with pytest.raises(HomeAssistantError, match="end date"):
-        usage_daily_page(manager, start_date="0000-01-01", end_date="2026-W01-1")
+        await usage_daily_page(manager, start_date="0000-01-01", end_date="2026-W01-1")
 
 
 def test_usage_invariants_allow_saturation_legacy_gaps_and_independent_tokens():
