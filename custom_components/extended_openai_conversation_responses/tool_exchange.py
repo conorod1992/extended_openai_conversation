@@ -18,6 +18,7 @@ from .action_timing import (
     TimingClarificationRequired,
     TimingIntent,
     check_exact_admission,
+    has_unmatched_scheduling_intent,
     parse_action_timing,
     timing_intent,
     uses_action_timing,
@@ -68,6 +69,7 @@ from .timing_dispatch import (
     TimingEffects,
     TimingRestriction,
     action_timing_access,
+    supports_legacy_action_delay,
     timing_effects_may_substitute,
 )
 from .tool_replay_guard import (
@@ -437,6 +439,16 @@ class _TimingPreflight:
     clarify: bool = False
 
 
+def _unmatched_timing_preflight() -> _TimingPreflight:
+    return _TimingPreflight(
+        correctable_validation_failure(_UnmatchedTimingAction()),
+        TimingIntent.UNCLEAR,
+        None,
+        terminal=True,
+        clarify=True,
+    )
+
+
 def _reject_conflicting_future_calls(
     preflight: dict[str, _TimingPreflight],
     future_calls: dict[str, TimingEffects],
@@ -572,17 +584,9 @@ async def _async_preflight_timing_call(
     else:
         intent = _legacy_timing_intent(spec, raw)
         arguments = raw
-    try:
-        outcome = await _async_validate_recoverable_call(
-            entity, tool, call, recovery, timing_specs, timing_zone
-        )
-    except _UnmatchedTimingAction as err:
-        return _TimingPreflight(
-            correctable_validation_failure(err),
-            TimingIntent.UNCLEAR,
-            None,
-            terminal=True,
-        )
+    outcome = await _async_validate_recoverable_call(
+        entity, tool, call, recovery, timing_specs, timing_zone
+    )
     terminal = False
     if isinstance(outcome, CorrectableToolFailure):
         if native_name and not _has_native_action(native_name, arguments):
@@ -637,8 +641,6 @@ async def _async_validate_recoverable_call(
     opted_in = uses_action_timing(function_tool)
     malformed = recovery_state.pop_malformed(tool_input.id)
     if malformed is not None:
-        if opted_in:
-            raise _UnmatchedTimingAction
         return malformed
 
     # HA LLM Tools own their live schema and permission boundary. Do not
@@ -770,41 +772,42 @@ async def _async_execute_with_recovery(
     try:
         for call in pending_tool_calls:
             tool = request_tools_by_name.get(call.tool_name)
+            malformed = recovery_state.malformed_calls.get(call.id)
             if tool is None:
-                # An unavailable name with an explicit future envelope cannot
-                # identify the action that an immediate sibling might replace.
-                if (
-                    isinstance(call.tool_args, Mapping)
-                    and isinstance(envelope := call.tool_args.get("timing"), Mapping)
-                    and envelope.get("mode") in ("at", "delay")
+                if malformed is None and not has_unmatched_scheduling_intent(
+                    call.tool_args
                 ):
-                    preflight[call.id] = _TimingPreflight(
-                        correctable_validation_failure(_UnmatchedTimingAction()),
-                        TimingIntent.UNCLEAR,
-                        None,
-                        terminal=True,
+                    continue
+                checked = _unmatched_timing_preflight()
+            else:
+                opted_in = uses_action_timing(tool)
+                legacy_delay = supports_legacy_action_delay(tool)
+                if malformed is not None or not isinstance(call.tool_args, Mapping):
+                    if not (opted_in or legacy_delay):
+                        if malformed is not None and not recovery_state.enabled:
+                            raise malformed.original
+                        continue
+                    checked = _unmatched_timing_preflight()
+                elif opted_in or (
+                    legacy_delay and call.tool_args.get("delay") is not None
+                ):
+                    current = _resolve_current_tool(
+                        entity, call, request_tools_by_name, function_tools_factory
                     )
-                    restrictions.append(TimingRestriction(TimingIntent.UNCLEAR, None))
-                continue
-            if not uses_action_timing(tool) and not (
-                supports_function_tool_delay(tool["spec"])
-                and isinstance(call.tool_args, Mapping)
-                and call.tool_args.get("delay") is not None
-            ):
-                continue
-            current = _resolve_current_tool(
-                entity, call, request_tools_by_name, function_tools_factory
-            )
-            checked = await _async_preflight_timing_call(
-                entity,
-                current,
-                call,
-                recovery_state,
-                timing_specs,
-                timing_zone,
-                llm_context,
-                exposed_entities,
-            )
+                    checked = await _async_preflight_timing_call(
+                        entity,
+                        current,
+                        call,
+                        recovery_state,
+                        timing_specs,
+                        timing_zone,
+                        llm_context,
+                        exposed_entities,
+                    )
+                else:
+                    continue
+            if malformed is not None:
+                recovery_state.pop_malformed(call.id)
             preflight[call.id] = checked
             if isinstance(checked.outcome, CorrectableToolFailure):
                 restrictions.append(TimingRestriction(checked.intent, checked.effects))

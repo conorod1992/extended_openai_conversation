@@ -49,6 +49,7 @@ class ToolRecoveryState:
     malformed_calls: dict[str, CorrectableToolFailure] = field(default_factory=dict)
     report_uncertain_effects: bool = False
     timing_restrictions: list[TimingRestriction] = field(default_factory=list)
+    schedulable_tool_names: set[str] = field(default_factory=set)
 
     def consume(self) -> bool:
         """Reserve one recovery slot, returning False when the cap is exhausted."""

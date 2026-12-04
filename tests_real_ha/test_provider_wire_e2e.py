@@ -662,13 +662,15 @@ async def test_duplicate_nested_arguments_recover_without_dispatch(hass, monkeyp
         CONF_FUNCTION_TOOL_ERROR_RECOVERY,
     )
 
+    tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
+    tool["spec"]["parameters"]["properties"].pop("delay")
     entry = _make_entry(
         "Duplicate key wire",
         include_ai_task=False,
         conversation_options={
             CONF_API_MODE: api_mode,
             CONF_CHAT_MODEL: "gpt-5.6",
-            CONF_FUNCTION_TOOLS: deepcopy(DEFAULT_CONF_FUNCTION_TOOLS),
+            CONF_FUNCTION_TOOLS: [tool],
             CONF_FUNCTION_TOOL_ERROR_RECOVERY: True,
         },
     )

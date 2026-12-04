@@ -188,13 +188,29 @@ def _reserved_scheduling_keys(model_spec: Mapping[str, Any]) -> frozenset[str]:
 
 def timing_intent(arguments: Any, model_spec: Mapping[str, Any]) -> TimingIntent:
     """Use only the explicit mode and contradictory scheduling fields as evidence."""
-    timing = arguments.get("timing") if isinstance(arguments, Mapping) else None
+    if not isinstance(arguments, Mapping) or any(
+        arguments.get(key) is not None for key in _reserved_scheduling_keys(model_spec)
+    ):
+        return TimingIntent.UNCLEAR
+    return _envelope_timing_intent(arguments.get("timing"))
+
+
+def has_unmatched_scheduling_intent(arguments: Any) -> bool:
+    """Detect possible scheduling when the action has no available tool contract."""
+    if not isinstance(arguments, Mapping):
+        return False
+    timing = arguments.get("timing")
+    return any(arguments.get(key) is not None for key in _SCHEDULING_VALUE_KEYS) or (
+        timing is not None
+        and _envelope_timing_intent(timing) is not TimingIntent.IMMEDIATE
+    )
+
+
+def _envelope_timing_intent(timing: Any) -> TimingIntent:
     if not isinstance(timing, Mapping):
         return TimingIntent.UNCLEAR
     mode = timing.get("mode")
     if any(
-        arguments.get(key) is not None for key in _reserved_scheduling_keys(model_spec)
-    ) or any(
         timing.get(key) is not None
         for key in _SCHEDULING_VALUE_KEYS - _TIMING_PROPERTIES.keys()
     ):

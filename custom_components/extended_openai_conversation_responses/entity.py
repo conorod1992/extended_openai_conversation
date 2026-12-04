@@ -199,6 +199,7 @@ from .responses_stream_order import ResponseMessageText, ordered_output_events
 from .schema_normalization import normalize_exclusive_bounds
 from .speech import async_streaming_speech_cleanup
 from .strict_json import check_document_unicode, strict_json_loads
+from .timing_dispatch import supports_legacy_action_delay
 from .tool_exchange import (
     append_unresolved_tool_results,
     async_execute_tool_exchange,
@@ -1592,6 +1593,14 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     for tool in admitted_tools
                     if uses_action_timing(tool)
                 }
+                if not recovery_state.enabled:
+                    # Preserve undecodable timed calls for whole-batch admission
+                    # even when ordinary argument recovery is disabled.
+                    recovery_state.schedulable_tool_names = timed_names | {
+                        tool["spec"]["name"]
+                        for tool in admitted_tools
+                        if supports_legacy_action_delay(tool)
+                    }
                 timing_specs = {}
                 if timed_names:
                     if timing_zone is None:
@@ -2867,7 +2876,10 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                 FUNCTION_GROUP_LOADER_TOOL_NAME,
                             }
                             or recovery_state is None
-                            or not recovery_state.enabled
+                            or not (
+                                recovery_state.enabled
+                                or name in recovery_state.schedulable_tool_names
+                            )
                         ):
                             await async_recover_trailing_usage(result, request_usage)
                             raise ParseArgumentsFailed(raw_args) from err
@@ -3111,7 +3123,11 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                     FUNCTION_GROUP_LOADER_TOOL_NAME,
                                 }
                                 or recovery_state is None
-                                or not recovery_state.enabled
+                                or not (
+                                    recovery_state.enabled
+                                    or item.name
+                                    in recovery_state.schedulable_tool_names
+                                )
                             ):
                                 await async_recover_trailing_usage(
                                     result, request_usage

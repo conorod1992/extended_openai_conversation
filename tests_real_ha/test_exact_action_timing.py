@@ -228,6 +228,115 @@ def _timing_light_action(entity_id, /, *, domain="light", service="turn_on", **d
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize(
+    "contract", ["legacy", "legacy-non-object", "envelope", "recovery-disabled"]
+)
+async def test_malformed_schedulable_call_requires_clarification(
+    hass, monkeypatch, api_mode, contract
+):
+    agent = await _timed_agent(
+        hass,
+        api_mode,
+        recovery=contract != "recovery-disabled",
+        opt_in=contract == "envelope",
+    )
+    target = "light.timing_target"
+    calls = await _install_timing_lights(hass, target)
+    action = _timing_light_action(target, brightness=100)
+    immediate = {"list": [action]}
+    if contract == "envelope":
+        immediate["timing"] = {"mode": "now"}
+        delayed = {**immediate, "timing": {"mode": "delay", "delay_seconds": 1200}}
+    else:
+        delayed = {**immediate, "delay": {"minutes": 20}}
+    malformed = (
+        json.dumps([delayed])
+        if contract == "legacy-non-object"
+        else json.dumps(delayed)[:-1]
+    )
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            emit_call("malformed", _NAME, raw_arguments=malformed),
+            emit_call("immediate-retry", _NAME, immediate),
+            emit_text("Done."),
+        ],
+    )
+
+    result = await _converse(hass, agent, "Turn the light on in twenty minutes")
+    assert calls == []
+    assert hass.states.get(target).state == "off"
+    assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+    assert len(wire.requests) == 1
+    assert result.response.error_code
+    assert (
+        "confirm which action should run and when"
+        in result.response.as_dict()["speech"]["plain"]["speech"]
+    )
+    confirmed = await _converse(
+        hass, agent, "Confirm turning the light on now", result.conversation_id
+    )
+    assert _speech(confirmed) == "Done."
+    assert calls == [(target, 100)]
+    body = wire.requests[1]["body"]
+    calls_in_history = (
+        [item for item in body["input"] if item["type"] == "function_call"]
+        if api_mode == API_MODE_RESPONSES
+        else [
+            item["function"]
+            for message in body["messages"]
+            for item in message.get("tool_calls", [])
+        ]
+    )
+    assert all(
+        isinstance(json.loads(item["arguments"]), dict) for item in calls_in_history
+    )
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("recovery", [True, False])
+@pytest.mark.parametrize("metadata", ["legacy", "contradictory"])
+async def test_unavailable_timed_action_guards_earlier_immediate_write(
+    hass, monkeypatch, api_mode, recovery, metadata
+):
+    agent = await _timed_agent(hass, api_mode, recovery=recovery)
+    target = "light.timing_target"
+    calls = await _install_timing_lights(hass, target)
+    action = _timing_light_action(target, brightness=100)
+    timing = (
+        {"delay": {"minutes": 20}}
+        if metadata == "legacy"
+        else {"timing": {"mode": "now", "delay_seconds": 1200}}
+    )
+    _, emit_text, _ = _wire_formats(api_mode)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _wire_batch(
+                api_mode,
+                ("immediate", _NAME, {"list": [action], "timing": {"mode": "now"}}),
+                ("unavailable", "unknown_tool", {"list": [action], **timing}),
+            ),
+            emit_text("Done."),
+        ],
+    )
+
+    result = await _converse(hass, agent, "Turn the light on in twenty minutes")
+    assert calls == []
+    assert hass.states.get(target).state == "off"
+    assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+    assert len(wire.requests) == 1
+    assert result.response.error_code
+    assert (
+        "confirm which action should run and when"
+        in result.response.as_dict()["speech"]["plain"]["speech"]
+    )
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
 @pytest.mark.parametrize("extra_target", [False, True])
 async def test_rejected_future_retry_preserves_original_now_intent(
     hass, freezer, monkeypatch, api_mode, extra_target

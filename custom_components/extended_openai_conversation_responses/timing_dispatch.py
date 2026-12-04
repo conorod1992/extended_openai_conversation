@@ -9,6 +9,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .action_timing import ActionTimingError, TimingIntent
 from .execution_arguments import prepare_service_arguments
+from .function_execution import supports_function_tool_delay
 from .function_tool_policy import is_integration_owned_read_only_tool
 from .ha_llm_tools import current_snapshot, is_ha_tool, reference_key
 from .ha_service_compat import NativeTimingEffect, native_service_timing_effects
@@ -18,6 +19,11 @@ NATIVE_SERVICE_TOOLS = {"execute_service", "execute_service_single"}
 FUTURE_TIMING = {TimingIntent.AT, TimingIntent.DELAY, TimingIntent.FUTURE}
 
 type TimingEffects = tuple[NativeTimingEffect, ...] | None
+
+
+def supports_legacy_action_delay(tool: Mapping[str, Any]) -> bool:
+    """Apply the legacy scheduling schema only to integration-dispatched tools."""
+    return not is_ha_tool(tool) and supports_function_tool_delay(tool["spec"])
 
 
 @dataclass(frozen=True, slots=True)
