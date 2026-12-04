@@ -74,6 +74,12 @@ jobs:
           if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null 2>&1; then
             echo "Tag $VERSION already exists"
             exit 1
+          else
+            tag_status=$?
+            if [[ "$tag_status" -ne 2 ]]; then
+              echo "Could not verify whether tag $VERSION exists (git ls-remote exit $tag_status)" >&2
+              exit 1
+            fi
           fi
 
           LATEST_RELEASE="$(python -m ci.release_history --repository "$RELEASE_REPOSITORY")"

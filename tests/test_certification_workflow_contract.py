@@ -2,9 +2,13 @@
 
 import ast
 import json
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 
+import pytest
 import yaml
 
 from ci.release_certification import (
@@ -111,6 +115,61 @@ def test_release_acceptance_uses_exact_fixtures_and_core_dependencies():
     acceptance = workflow("upgrade-acceptance.yml")["jobs"]["upgrade"]["steps"]
     dependencies = next(step for step in acceptance if step.get("name") == "Install requirements in the candidate environment")
     assert 'if [[ -z "$HISTORICAL_HA_VERSION" ]]; then' in dependencies["run"]
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or not shutil.which("bash"), reason="GitHub Bash runner"
+)
+@pytest.mark.parametrize(
+    ("remote_status", "diagnostic"),
+    [(0, "Tag 7.0.0 already exists"), (2, ""), (128, "Could not verify")],
+    ids=["off-sha-tag", "confirmed-absent", "transport-failure"],
+)
+def test_candidate_tag_precheck_fails_closed(tmp_path, remote_status, diagnostic):
+    steps = workflow("release.yml")["jobs"]["release"]["steps"]
+    guard = next(step["run"] for step in steps if step.get("id") == "release_guard")
+    output = tmp_path / "output"
+    history = tmp_path / "history"
+    fixture = """\
+gh() { return 1; }
+git() {
+    [[ "$*" == "ls-remote --exit-code --tags origin refs/tags/7.0.0" ]] || return 99
+    if [[ "$REMOTE_STATUS" == 0 ]]; then
+        printf '%s\\trefs/tags/7.0.0\\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    elif [[ "$REMOTE_STATUS" == 128 ]]; then
+        echo 'fatal: repository transport unavailable' >&2
+    fi
+    return "$REMOTE_STATUS"
+}
+python() {
+    [[ "$*" == "-m ci.release_history --repository owner/repo" ]] || return 99
+    touch "$HISTORY_LOOKUP"
+}
+"""
+    result = subprocess.run(
+        ["bash", "-ec", fixture + guard],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "VERSION": "7.0.0",
+            "CURRENT_VERSION": "7.0.0",
+            "RELEASE_REPOSITORY": "owner/repo",
+            "REMOTE_STATUS": str(remote_status),
+            "GITHUB_OUTPUT": str(output),
+            "HISTORY_LOOKUP": str(history),
+        },
+        check=False,
+    )
+    if remote_status == 2:
+        assert result.returncode == 0
+        assert output.read_text() == "latest_release=\n"
+        assert history.exists()
+    else:
+        assert result.returncode != 0
+        assert diagnostic in result.stdout + result.stderr
+        assert not output.exists()
+        assert not history.exists()
 
 
 def test_release_requires_fresh_upgrade_from_verified_published_release():
