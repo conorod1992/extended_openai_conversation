@@ -566,6 +566,47 @@ async def test_protocol_recovery_runs_before_owned_source_is_closed():
         ]
     assert order == ["recover", "closed"]
 
+
+async def test_azure_responses_cancellation_discards_unmoderated_output():
+    import asyncio
+
+    from custom_components.extended_openai_conversation_responses.entity import (
+        ExtendedOpenAIBaseLLMEntity,
+    )
+
+    entered = asyncio.Event()
+    closed = asyncio.Event()
+    rendered = []
+
+    async def source():
+        try:
+            yield event("response.output_item.added", output_index=0)
+            yield event("response.output_text.delta", output_index=0, delta="Unmoderated")
+            entered.set()
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    entity = ExtendedOpenAIBaseLLMEntity.__new__(ExtendedOpenAIBaseLLMEntity)
+    parsed = entity._transform_responses_stream(
+        SimpleNamespace(content=[]), source(), moderate_azure=True
+    )
+
+    async def consume():
+        async for delta in parsed:
+            rendered.append(delta)
+
+    task = asyncio.create_task(consume())
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        assert rendered == []
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert closed.is_set()
+
+
 @pytest.mark.parametrize("index", [-1, True, []], ids=["negative", "bool", "unhashable"])
 async def test_invalid_index_is_rejected_before_budget_accounting(index):
     delta = event("response.output_text.delta", output_index=index, delta="Waiting")

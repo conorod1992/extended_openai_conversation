@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import AsyncGenerator, Callable, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import AsyncExitStack, aclosing, nullcontext, suppress
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -155,6 +162,7 @@ from .operational_errors import log_handled_failure
 from .provider_chat_filter import (
     chat_choice_metadata,
     validate_azure_chat_filter_results,
+    validate_azure_responses_filter_event,
     validate_chat_completion_filters,
     validate_chat_prompt_filters,
 )
@@ -1027,22 +1035,28 @@ def _is_azure_chat_filter_annotation_choice(choice: Any) -> bool:
     )
 
 
-async def _buffer_azure_chat_deltas(
-    stream: AsyncGenerator[
-        conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
-    ],
-) -> AsyncGenerator[
-    conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
-]:
-    """Wait for late Azure annotations before handing a round to Assist or TTS."""
+async def _buffer_azure_round[T](
+    stream: AsyncGenerator[T],
+    *,
+    check: Callable[[T, ProviderOutputBudget], None] | None = None,
+    recover_usage: Callable[[], Awaitable[None]] | None = None,
+) -> AsyncGenerator[T]:
+    """Wait for late Azure guardrail decisions before admitting one round."""
     budget = ProviderOutputBudget()
     async with aclosing(stream):
         pending = []
-        async for delta in stream:
-            budget.buffer(delta)
-            pending.append(delta)
-    for delta in pending:
-        yield delta
+        try:
+            async for event in stream:
+                if check is not None:
+                    check(event, budget)
+                budget.buffer(event)
+                pending.append(event)
+        except HomeAssistantError, ProviderStreamError:
+            if recover_usage is not None:
+                await recover_usage()
+            raise
+    for event in pending:
+        yield event
 
 
 def _is_post_terminal_chat_accounting_choice(
@@ -1206,7 +1220,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         provider_entry_data = getattr(self.entry, "data", {})
         provider = provider_entry_data.get(CONF_API_PROVIDER, DEFAULT_API_PROVIDER)
         azure = api_provider_from_data(provider_entry_data) == "azure"
-        moderate_azure_chat = (
+        moderate_azure = (
             api_provider_from_data(provider_entry_data, client=provider_client)
             == "azure"
         )
@@ -1806,7 +1820,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             provider_stream = cast(AsyncStream[Any], response)
                         else:
                             response_events = completed_responses_events(
-                                response, request_usage
+                                response, request_usage, moderate_azure=moderate_azure
                             )
                         transformed_stream = self._transform_responses_stream(
                             chat_log,
@@ -1814,6 +1828,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             request_usage,
                             effective_output_limit=effective_output_limit,
                             reasoning_route=reasoning_route,
+                            moderate_azure=moderate_azure and streaming,
                         )
                     else:
                         response = await debug_attempt.create(
@@ -1838,10 +1853,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             effective_output_limit=effective_output_limit,
                             reasoning_route=reasoning_route,
                         )
-                        if moderate_azure_chat and streaming:
-                            transformed_stream = _buffer_azure_chat_deltas(
-                                transformed_stream
-                            )
+                        if moderate_azure and streaming:
+                            transformed_stream = _buffer_azure_round(transformed_stream)
 
                     with (
                         bind_tool_recovery_state(recovery_state),
@@ -2970,6 +2983,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         *,
         effective_output_limit: int | None = None,
         reasoning_route: str | None = None,
+        moderate_azure: bool = False,
     ) -> AsyncGenerator[
         conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
     ]:
@@ -2985,6 +2999,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     request_usage,
                     effective_output_limit=effective_output_limit,
                     reasoning_route=reasoning_route,
+                    moderate_azure=moderate_azure,
                 )
             ) as events:
                 async for delta in events:
@@ -3007,6 +3022,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         *,
         effective_output_limit: int | None = None,
         reasoning_route: str | None = None,
+        moderate_azure: bool = False,
     ) -> AsyncGenerator[
         conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
     ]:
@@ -3018,11 +3034,22 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         incomplete_item_error: ProviderStreamError | None = None
         completed_calls: list[llm.ToolInput] = []
         event_count = 0
+        normalized = normalized_responses_stream(chat_log, result, request_usage)
+        if moderate_azure:
+            # Buffer provider events before translation so replay and each
+            # item's presentation phase are still applied together.
+            normalized = _buffer_azure_round(
+                normalized,
+                check=validate_azure_responses_filter_event,
+                recover_usage=lambda: async_recover_trailing_usage(
+                    result, request_usage
+                ),
+            )
         async with (
             provider_output_presentation(chat_log) as select_output,
             aclosing(
                 ordered_output_events(
-                    normalized_responses_stream(chat_log, result, request_usage),
+                    normalized,
                     record_web_search=request_usage.record_web_search,
                     validate_native=_validate_native_response_item,
                     recover_usage=lambda: async_recover_trailing_usage(

@@ -7,10 +7,14 @@ from types import SimpleNamespace
 from typing import Any
 
 from .context_usage_hardening import RequestTokenMeasurements, _capture_provider_usage
-from .provider_chat_filter import chat_prompt_filter_metadata
+from .provider_chat_filter import (
+    chat_prompt_filter_metadata,
+    validate_azure_responses_filters,
+)
 from .provider_errors import ProviderStreamError
 from .provider_output_budget import (
     MAX_OUTPUT_ITEMS,
+    ProviderOutputBudget,
     provider_array,
     provider_record,
     provider_string,
@@ -18,11 +22,16 @@ from .provider_output_budget import (
 
 
 async def completed_responses_events(
-    response: Any, request_usage: RequestTokenMeasurements | None = None
+    response: Any,
+    request_usage: RequestTokenMeasurements | None = None,
+    *,
+    moderate_azure: bool = False,
 ) -> AsyncIterator[Any]:
     """Emit only the events consumed by EOAI's Responses transformer."""
     _capture_provider_usage(request_usage, getattr(response, "usage", None))
     provider_record(response, "response")
+    if moderate_azure:
+        validate_azure_responses_filters(response, ProviderOutputBudget())
     status = (
         "failed"
         if getattr(response, "error", None) is not None

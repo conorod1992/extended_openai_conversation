@@ -1,11 +1,11 @@
-"""Validate bounded Azure content-filter decisions from Chat Completions."""
+"""Validate bounded Azure content-filter decisions."""
 
 from collections.abc import Iterable, Mapping
 from typing import Any
 
 from homeassistant.exceptions import HomeAssistantError
 
-from .provider_errors import malformed_provider_output
+from .provider_errors import malformed_provider_output, responses_incomplete_reason
 from .provider_output_budget import ProviderOutputBudget
 
 
@@ -42,6 +42,21 @@ def chat_choice_metadata(choice: Any) -> Mapping[str, Any]:
     return extras or {}
 
 
+def _filter_error(signal: str) -> HomeAssistantError:
+    return HomeAssistantError(
+        "OpenAI response was blocked by the provider content filter"
+        if signal == "blocked"
+        else "Provider content filtering failed; response cannot be trusted"
+    )
+
+
+def _reject_responses_filter_code(code: Any) -> None:
+    if code == "content_filter":
+        raise _filter_error("blocked")
+    if code == "content_filter_error":
+        raise _filter_error("error")
+
+
 def validate_azure_chat_filter_results(
     results: Any, budget: ProviderOutputBudget
 ) -> None:
@@ -50,11 +65,55 @@ def validate_azure_chat_filter_results(
         return
     budget.inspect(results)
     if signal := _azure_filter_signal(results):
-        raise HomeAssistantError(
-            "OpenAI response was blocked by the provider content filter"
-            if signal == "blocked"
-            else "Provider content filtering failed; response cannot be trusted"
-        )
+        raise _filter_error(signal)
+
+
+def validate_azure_responses_filters(
+    response: Any, budget: ProviderOutputBudget
+) -> None:
+    """Validate the Azure extension on a completed or streamed Responses object."""
+    error = getattr(response, "error", None)
+    error_code = (
+        error.get("code")
+        if isinstance(error, Mapping)
+        else getattr(error, "code", None)
+    )
+    _reject_responses_filter_code(error_code)
+    _reject_responses_filter_code(responses_incomplete_reason(response))
+
+    extras = getattr(response, "model_extra", None)
+    results = (
+        response.get("content_filters")
+        if isinstance(response, Mapping)
+        else getattr(response, "content_filters", None)
+    )
+    if results is None and isinstance(extras, Mapping):
+        results = extras.get("content_filters")
+    if results is None:
+        return
+    budget.inspect(results)
+    if not isinstance(results, (list, tuple)):
+        raise _filter_error("error")
+    for entry in results:
+        if not isinstance(entry, Mapping):
+            raise _filter_error("error")
+        blocked = entry.get("blocked", False)
+        if blocked is True:
+            raise _filter_error("blocked")
+        if blocked is not False or entry.get("error") is not None:
+            raise _filter_error("error")
+        if signal := _azure_filter_signal(entry.get("content_filter_results")):
+            raise _filter_error(signal)
+
+
+def validate_azure_responses_filter_event(
+    event: Any, budget: ProviderOutputBudget
+) -> None:
+    """Inspect streamed response snapshots and standalone moderation errors."""
+    if getattr(event, "type", None) in ("error", "response.error"):
+        _reject_responses_filter_code(getattr(event, "code", None))
+    if (response := getattr(event, "response", None)) is not None:
+        validate_azure_responses_filters(response, budget)
 
 
 def validate_chat_completion_filters(response: Any, choices: Iterable[Any]) -> None:

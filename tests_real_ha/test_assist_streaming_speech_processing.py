@@ -30,6 +30,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
 from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
 from tests_real_ha.test_provider_wire_e2e import (
+    _TOOL_CALL_ID,
     _chat_sse_text,
     _chat_sse_tool_call,
     _install_wire,
@@ -412,14 +413,24 @@ async def test_conditional_final_answer_reaches_actual_assist_progress(hass, has
     assert len(wire.requests) == tool_rounds + 1
 
 
-async def _speech_agent(hass: HomeAssistant, *, azure: bool = False, **options) -> Any:
+async def _speech_agent(
+    hass: HomeAssistant,
+    *,
+    azure: bool = False,
+    base_url: str | None = None,
+    entry_data: dict[str, Any] | None = None,
+    **options,
+) -> Any:
     """Create a real conversation entity with progressive speech cleanup enabled."""
     tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
     entry = _make_entry(
         "Assist Streaming Speech",
         include_ai_task=False,
-        base_url="https://resource.openai.azure.com" if azure else None,
-        data={"api_provider": "azure", "api_version": "2024-10-21"} if azure else None,
+        base_url=base_url or ("https://resource.openai.azure.com" if azure else None),
+        data={
+            **({"api_provider": "azure", "api_version": "2024-10-21"} if azure else {}),
+            **(entry_data or {}),
+        },
         conversation_options={
             CONF_API_MODE: API_MODE_CHAT_COMPLETIONS,
             CONF_CHAT_MODEL: "gpt-5.6",
@@ -438,6 +449,43 @@ async def _speech_agent(hass: HomeAssistant, *, azure: bool = False, **options) 
     assert agent.entity_id.startswith("conversation.")
     assert agent._attr_supports_streaming == (not options.get(CONF_SPEECH_REGEX_REPLACEMENTS))  # noqa: SLF001
     return agent
+
+
+async def _record_assist_tts(hass, monkeypatch):
+    from homeassistant.components.assist_pipeline import websocket_api
+    from homeassistant.components.tts.const import DATA_COMPONENT
+    from homeassistant.components.tts.entity import TTSAudioResponse, TextToSpeechEntity
+
+    spoken = []
+
+    class RecordingTts(TextToSpeechEntity):
+        _attr_name = "Moderation test recorder"
+        _attr_default_language = "en"
+        _attr_supported_languages = ["en"]
+        entity_id = "tts.moderation_recorder"
+
+        async def async_stream_tts_audio(self, request):
+            spoken.append("".join([part async for part in request.message_gen]))
+
+            async def audio():
+                yield b"recorded audio"
+
+            return TTSAudioResponse("mp3", audio())
+
+    assert await async_setup_component(hass, "tts", {})
+    assert await async_setup_component(hass, "assist_pipeline", {})
+    await hass.data[DATA_COMPONENT].async_add_entities([RecordingTts()])
+    get_pipeline = websocket_api.async_get_pipeline
+
+    def pipeline_with_tts(hass, pipeline_id=None):
+        return replace(
+            get_pipeline(hass, pipeline_id),
+            tts_engine="tts.moderation_recorder",
+            tts_language="en",
+        )
+
+    monkeypatch.setattr(websocket_api, "async_get_pipeline", pipeline_with_tts)
+    return spoken
 
 
 @pytest.mark.parametrize(
@@ -460,26 +508,6 @@ async def _speech_agent(hass: HomeAssistant, *, azure: bool = False, **options) 
 async def test_azure_moderation_precedes_assist_progress_and_tts(
     hass, hass_ws_client, monkeypatch, decision
 ):
-    from homeassistant.components.assist_pipeline import websocket_api
-    from homeassistant.components.tts.const import DATA_COMPONENT
-    from homeassistant.components.tts.entity import TTSAudioResponse, TextToSpeechEntity
-
-    spoken = []
-
-    class RecordingTts(TextToSpeechEntity):
-        _attr_name = "Moderation test recorder"
-        _attr_default_language = "en"
-        _attr_supported_languages = ["en"]
-        entity_id = "tts.moderation_recorder"
-
-        async def async_stream_tts_audio(self, request):
-            spoken.append("".join([part async for part in request.message_gen]))
-
-            async def audio():
-                yield b"recorded audio"
-
-            return TTSAudioResponse("mp3", audio())
-
     env_endpoint = decision.startswith("env-")
     decision = decision.removeprefix("env-")
     if env_endpoint:
@@ -495,19 +523,7 @@ async def test_azure_moderation_precedes_assist_progress_and_tts(
             else {}
         ),
     )
-    assert await async_setup_component(hass, "tts", {})
-    assert await async_setup_component(hass, "assist_pipeline", {})
-    await hass.data[DATA_COMPONENT].async_add_entities([RecordingTts()])
-    get_pipeline = websocket_api.async_get_pipeline
-
-    def pipeline_with_tts(hass, pipeline_id=None):
-        return replace(
-            get_pipeline(hass, pipeline_id),
-            tts_engine="tts.moderation_recorder",
-            tts_language="en",
-        )
-
-    monkeypatch.setattr(websocket_api, "async_get_pipeline", pipeline_with_tts)
+    spoken = await _record_assist_tts(hass, monkeypatch)
     content = (
         "The kitchen window was open for the entire morning and is now ready to close."
     )
@@ -633,6 +649,204 @@ async def test_azure_moderation_precedes_assist_progress_and_tts(
     history = json.dumps(wire.requests[-1]["body"]["messages"])
     assert (expected in history) is not rejected
     assert (refusal in history) is (decision == "refusal-only")
+
+
+@pytest.mark.parametrize("streaming", [True, False], ids=["streamed", "completed"])
+@pytest.mark.parametrize(
+    ("decision", "environment"),
+    [
+        pytest.param("allowed", False, id="allowed"),
+        pytest.param("blocked", True, id="env-blocked"),
+        pytest.param("filtered", False, id="filtered"),
+        pytest.param("filter-error", False, id="filter-error"),
+        pytest.param("filter-terminal", False, id="filter-terminal"),
+        pytest.param("allowed-tool", False, id="allowed-tool"),
+        pytest.param("blocked-tool", False, id="blocked-tool"),
+        pytest.param("gateway", False, id="explicit-openai-gateway"),
+    ],
+)
+async def test_azure_responses_moderation_precedes_assist_and_tool_dispatch(
+    hass, hass_ws_client, monkeypatch, decision, environment, streaming
+):
+    from custom_components.extended_openai_conversation_responses import request
+    from custom_components.extended_openai_conversation_responses.helpers import (
+        CONF_EXPLICIT_OPENAI_APIM,
+    )
+
+    gateway = decision == "gateway"
+    endpoint = (
+        "https://resource.azure-api.net/gateway/v1/"
+        if gateway
+        else "https://resource.openai.azure.com/openai/v1/"
+    )
+    if environment:
+        monkeypatch.setenv("OPENAI_BASE_URL", endpoint)
+    agent = await _speech_agent(
+        hass,
+        azure=not (environment or gateway),
+        base_url=None if environment else endpoint,
+        entry_data=(
+            {"api_provider": "openai", CONF_EXPLICIT_OPENAI_APIM: True}
+            if gateway
+            else None
+        ),
+        **{CONF_API_MODE: API_MODE_RESPONSES},
+    )
+    if not streaming:
+        capabilities = request.request_model_capabilities
+        monkeypatch.setattr(
+            request,
+            "request_model_capabilities",
+            lambda *args, **kwargs: {
+                **capabilities(*args, **kwargs),
+                "streaming": False,
+            },
+        )
+    spoken = await _record_assist_tts(hass, monkeypatch)
+    calls = await _prepare_service(hass)
+    content = (
+        "The kitchen window was open for the entire morning and is ready to close."
+    )
+    followup = "Follow-up reply."
+    informational = {
+        "violence": {"filtered": False, "severity": "high"},
+        "jailbreak": {"filtered": False, "detected": True},
+    }
+
+    def reply(
+        raw, *, blocked=False, category_results=informational, terminal_filter=False
+    ):
+        events = [
+            json.loads(line.removeprefix(b"data: "))
+            for line in raw.splitlines()
+            if line.startswith(b"data: ")
+        ]
+        response = events[-1]["response"]
+        tool_output = response["output"][0]["type"] == "function_call"
+        response["content_filters"] = [
+            {
+                "source_type": "tool_call" if tool_output else "completion",
+                **({"tool_call_id": _TOOL_CALL_ID} if tool_output else {}),
+                "blocked": blocked,
+                "content_filter_offsets": {
+                    "start_offset": 0,
+                    "end_offset": len(content),
+                    "check_offset": len(content),
+                },
+                "content_filter_results": category_results,
+            }
+        ]
+        response["usage"] = {
+            "input_tokens": 11,
+            "input_tokens_details": {"cached_tokens": 0},
+            "output_tokens": 19,
+            "output_tokens_details": {"reasoning_tokens": 0},
+            "total_tokens": 30,
+        }
+        if terminal_filter:
+            response.pop("content_filters")
+            if streaming:
+                # The SDK exposes this typed SSE event without a response object.
+                # The following frame supplies terminal accounting only.
+                events.insert(
+                    -1,
+                    {
+                        "type": "error",
+                        "code": "content_filter_error",
+                        "message": "Test standalone evaluation failure",
+                        "param": None,
+                        "sequence_number": events[-1]["sequence_number"],
+                    },
+                )
+                events[-1]["sequence_number"] += 1
+            else:
+                response["status"] = "incomplete"
+                response["incomplete_details"] = {"reason": "content_filter"}
+        if not streaming:
+            return 200, response
+        return "".join(f"data: {json.dumps(event)}\n\n" for event in events).encode()
+
+    if decision.endswith("-tool"):
+        raw = _responses_sse_tool_call()
+    else:
+        raw = _responses_sse_text(content)
+    rejected = decision not in {"allowed", "allowed-tool", "gateway"}
+    first_reply = reply(
+        raw,
+        blocked=decision in {"blocked", "blocked-tool", "gateway"},
+        terminal_filter=decision == "filter-terminal",
+        category_results={
+            "filtered": {"violence": {"filtered": True, "severity": "high"}},
+            "filter-error": {
+                "error": {"code": 500, "message": "Test evaluation failure"}
+            },
+        }.get(decision, informational),
+    )
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            first_reply,
+            *(
+                [
+                    reply(
+                        _responses_sse_text(
+                            followup if decision == "blocked-tool" else content
+                        )
+                    )
+                ]
+                if decision.endswith("-tool")
+                else []
+            ),
+            reply(_responses_sse_text(followup)),
+        ],
+    )
+    client = await hass_ws_client(hass)
+    conversation_id = "responses-moderation-assist-tts"
+    events = await _run_assist(
+        client,
+        pipeline_id=agent.entity_id,
+        conversation_id=conversation_id,
+        end_stage="tts",
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert wire.requests[0]["path"] == (
+        "/gateway/v1/responses" if gateway else "/openai/v1/responses"
+    )
+    assert wire.requests[0]["body"]["stream"] == streaming
+    expected_requests = 2 if decision == "allowed-tool" else 1
+    if environment:
+        assert not agent.entry.data.get("base_url")
+    assert len(calls) == (1 if decision == "allowed-tool" else 0)
+    assert len(wire.requests) == expected_requests
+    run = (await agent._usage.async_backup_data())["runs"][-1]
+    assert run["total_tokens"] == 30 * expected_requests
+    if rejected:
+        error = _final_speech(events)
+        assert content not in json.dumps(events)
+        assert all(content not in text for text in spoken)
+        assert "content filter" in error
+        assert _progressive_text(events) == ""
+        assert spoken == [error]
+    else:
+        assert _progressive_text(events) == content
+        assert _final_speech(events) == content
+        assert spoken == [content]
+    assert run["successful"] is not rejected
+    if decision == "allowed-tool":
+        assert _tool_result_from_responses_request(wire.requests[1]["body"])["result"][
+            0
+        ]["success"]
+    next_events = await _run_assist(
+        client,
+        pipeline_id=agent.entity_id,
+        conversation_id=conversation_id,
+        text="Follow up",
+    )
+    assert _final_speech(next_events) == followup
+    history = json.dumps(wire.requests[-1]["body"]["input"])
+    assert (content in history) is not rejected
+    assert (_TOOL_CALL_ID in history) is (decision == "allowed-tool")
 
 
 async def test_assist_progressive_speech_preserves_split_literal_identifiers(

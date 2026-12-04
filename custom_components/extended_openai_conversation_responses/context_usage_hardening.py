@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field as dataclass_field, replace
 from hashlib import sha256
 import json
@@ -440,7 +440,7 @@ async def normalized_chat_stream(
 
 async def normalized_responses_stream(
     chat_log: Any, result: Any, request_usage: RequestTokenMeasurements | None
-) -> AsyncIterator[Any]:
+) -> AsyncGenerator[Any]:
     """Apply usage before the Responses parser can yield, fail or be closed."""
     iterator = aiter(result)
     try:
