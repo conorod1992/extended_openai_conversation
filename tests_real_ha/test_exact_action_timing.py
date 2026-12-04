@@ -229,7 +229,15 @@ def _timing_light_action(entity_id, /, *, domain="light", service="turn_on", **d
 
 @pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
 @pytest.mark.parametrize(
-    "contract", ["legacy", "legacy-non-object", "envelope", "recovery-disabled"]
+    "contract",
+    [
+        "legacy",
+        "legacy-non-object",
+        "envelope",
+        "recovery-disabled",
+        "blank",
+        "blank-disabled",
+    ],
 )
 async def test_malformed_schedulable_call_requires_clarification(
     hass, monkeypatch, api_mode, contract
@@ -237,7 +245,7 @@ async def test_malformed_schedulable_call_requires_clarification(
     agent = await _timed_agent(
         hass,
         api_mode,
-        recovery=contract != "recovery-disabled",
+        recovery=not contract.endswith("disabled"),
         opt_in=contract == "envelope",
     )
     target = "light.timing_target"
@@ -250,9 +258,13 @@ async def test_malformed_schedulable_call_requires_clarification(
     else:
         delayed = {**immediate, "delay": {"minutes": 20}}
     malformed = (
-        json.dumps([delayed])
-        if contract == "legacy-non-object"
-        else json.dumps(delayed)[:-1]
+        "  \t\n"
+        if contract.startswith("blank")
+        else (
+            json.dumps([delayed])
+            if contract == "legacy-non-object"
+            else json.dumps(delayed)[:-1]
+        )
     )
     emit_call, emit_text, _ = _wire_formats(api_mode)
     wire = _install_wire(
@@ -293,6 +305,165 @@ async def test_malformed_schedulable_call_requires_clarification(
     assert all(
         isinstance(json.loads(item["arguments"]), dict) for item in calls_in_history
     )
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize(
+    "case", ["envelope", "schedule-at", "zero-and-future", "single", "closed"]
+)
+async def test_unconsumed_timing_never_dispatches_or_enters_argument_recovery(
+    hass, monkeypatch, api_mode, case
+):
+    tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
+    if case == "single":
+        tool["function"]["name"] = "execute_service_single"
+        tool["spec"]["parameters"] = {"type": "object"}
+    elif case == "closed":
+        tool["spec"]["parameters"]["additionalProperties"] = False
+    agent = await _timed_agent(hass, api_mode, recovery=True, opt_in=False, tool=tool)
+    target = "light.timing_target"
+    calls = await _install_timing_lights(hass, target)
+    action = _timing_light_action(target, brightness=100)
+    immediate = action if case == "single" else {"list": [action]}
+    future = (
+        {"schedule_at": "2026-12-02T23:00:00"}
+        if case == "schedule-at"
+        else {"timing": {"mode": "delay", "delay_seconds": 1200}}
+    )
+    if case == "zero-and-future":
+        future["delay"] = {"seconds": 0}
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            emit_call("unconsumed", _NAME, {**immediate, **future}),
+            emit_call("retry-now", _NAME, immediate)
+            if case == "closed"
+            else emit_text("Done."),
+            emit_text("Done."),
+        ],
+    )
+
+    result = await _converse(hass, agent, "Turn the light on later")
+    assert calls == []
+    assert hass.states.get(target).state == "off"
+    assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+    assert len(wire.requests) == 1
+    assert result.response.error_code
+    assert (
+        "confirm which action should run and when"
+        in result.response.as_dict()["speech"]["plain"]["speech"]
+    )
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("recovery", [True, False])
+async def test_unconsumed_timing_guards_earlier_overlap_and_allows_disjoint_write(
+    hass, monkeypatch, api_mode, recovery
+):
+    agent = await _timed_agent(hass, api_mode, recovery=recovery, opt_in=False)
+    target, other = "light.timing_target", "light.timing_other"
+    calls = await _install_timing_lights(hass, target, other)
+    action = _timing_light_action(target, brightness=100)
+    _, emit_text, _ = _wire_formats(api_mode)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _wire_batch(
+                api_mode,
+                ("immediate", _NAME, {"list": [action]}),
+                (
+                    "unconsumed",
+                    _NAME,
+                    {
+                        "list": [action],
+                        "timing": {"mode": "delay", "delay_seconds": 1200},
+                    },
+                ),
+                (
+                    "independent",
+                    _NAME,
+                    {
+                        "list": [_timing_light_action(other, brightness=150)],
+                        "delay": {"seconds": 0},
+                    },
+                ),
+            ),
+            emit_text("Done."),
+        ],
+    )
+
+    result = await _converse(hass, agent, "Turn one light on later and the other now")
+    assert calls == [(other, 150)]
+    assert hass.states.get(target).state == "off"
+    assert hass.states.get(other).attributes["brightness"] == 150
+    assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+    assert len(wire.requests) == 1
+    assert result.response.error_code
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+async def test_authored_and_nested_timing_fields_keep_their_business_values(
+    hass, monkeypatch, api_mode
+):
+    payload = {
+        "timing": {"mode": "delay", "delay_seconds": 1200},
+        "schedule_at": "2026-12-02T23:00:00",
+        "delay": "delivery hold",
+    }
+    tool = {
+        "spec": {
+            "name": "echo_metadata",
+            "description": "Summarize order metadata",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "timing": {"type": "object"},
+                    "schedule_at": {"type": "string"},
+                    "delay": {"type": "string"},
+                },
+            },
+        },
+        "function": {
+            "type": "template",
+            "value_template": "{{ {'timing': timing, 'schedule_at': schedule_at, 'delay': delay} | to_json }}",
+        },
+    }
+    agent = await _timed_agent(hass, api_mode, opt_in=False, additional_tools=[tool])
+    target = "light.timing_target"
+    calls = await _install_timing_lights(hass, target)
+    received = []
+
+    async def record(call):
+        received.append(dict(call.data))
+        await hass.services.async_call(
+            "light", "turn_on", {"entity_id": target, "brightness": 100}, blocking=True
+        )
+
+    hass.services.async_register("light", "record_metadata", record)
+    action = _timing_light_action(target, service="record_metadata", **payload)
+    _, emit_text, _ = _wire_formats(api_mode)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _wire_batch(
+                api_mode,
+                ("echo", "echo_metadata", payload),
+                ("service", _NAME, {"list": [action], "delay": {"seconds": 0}}),
+            ),
+            emit_text("Done."),
+        ],
+    )
+
+    assert _speech(await _converse(hass, agent, "Record the metadata now")) == "Done."
+    assert json.loads(_wire_result(api_mode, wire.requests[1], "echo")["result"]) == payload
+    assert _wire_result(api_mode, wire.requests[1], "service")["result"][0]["success"]
+    assert received == [{**payload, "entity_id": [target]}]
+    assert calls == [(target, 100)]
+    assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])

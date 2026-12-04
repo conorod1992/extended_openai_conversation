@@ -466,11 +466,11 @@ class _TimingPreflight:
     clarify: bool = False
 
 
-def _unmatched_timing_preflight() -> _TimingPreflight:
+def _unmatched_timing_preflight(effects: TimingEffects = None) -> _TimingPreflight:
     return _TimingPreflight(
         correctable_validation_failure(_UnmatchedTimingAction()),
         TimingIntent.UNCLEAR,
-        None,
+        effects,
         terminal=True,
         clarify=True,
     )
@@ -815,6 +815,12 @@ async def _async_execute_with_recovery(
                             raise malformed.original
                         continue
                     checked = _unmatched_timing_preflight()
+                elif not opted_in and has_unmatched_scheduling_intent(
+                    call.tool_args, tool["spec"]
+                ):
+                    checked = _unmatched_timing_preflight(
+                        action_timing_access(entity.hass, tool, call.tool_args).writes
+                    )
                 elif opted_in or (
                     legacy_delay and call.tool_args.get("delay") is not None
                 ):

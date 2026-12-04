@@ -1597,14 +1597,13 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     for tool in admitted_tools
                     if uses_action_timing(tool)
                 }
-                if not recovery_state.enabled:
-                    # Preserve undecodable timed calls for whole-batch admission
-                    # even when ordinary argument recovery is disabled.
-                    recovery_state.schedulable_tool_names = timed_names | {
-                        tool["spec"]["name"]
-                        for tool in admitted_tools
-                        if supports_legacy_action_delay(tool)
-                    }
+                # Preserve missing or undecodable timed inputs for admission
+                # regardless of whether ordinary argument recovery is enabled.
+                recovery_state.schedulable_tool_names = timed_names | {
+                    tool["spec"]["name"]
+                    for tool in admitted_tools
+                    if supports_legacy_action_delay(tool)
+                }
                 timing_specs = {}
                 if timed_names:
                     if timing_zone is None:
@@ -2870,6 +2869,10 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         args = (
                             {}
                             if not raw_args.strip()
+                            and (
+                                recovery_state is None
+                                or name not in recovery_state.schedulable_tool_names
+                            )
                             else strict_json_loads(raw_args, reject_duplicate_keys=True)
                         )
                     except (ValueError, RecursionError) as err:
@@ -3114,7 +3117,13 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             raw_args = item.arguments
                             arguments = (
                                 {}
-                                if isinstance(raw_args, str) and not raw_args.strip()
+                                if isinstance(raw_args, str)
+                                and not raw_args.strip()
+                                and (
+                                    recovery_state is None
+                                    or item.name
+                                    not in recovery_state.schedulable_tool_names
+                                )
                                 else strict_json_loads(
                                     raw_args, reject_duplicate_keys=True
                                 )

@@ -195,14 +195,32 @@ def timing_intent(arguments: Any, model_spec: Mapping[str, Any]) -> TimingIntent
     return _envelope_timing_intent(arguments.get("timing"))
 
 
-def has_unmatched_scheduling_intent(arguments: Any) -> bool:
-    """Detect possible scheduling when the action has no available tool contract."""
+def has_unmatched_scheduling_intent(
+    arguments: Any, spec: Mapping[str, Any] | None = None
+) -> bool:
+    """Detect top-level timing evidence outside the selected tool's input contract."""
     if not isinstance(arguments, Mapping):
         return False
+    fields = {key for key in _SCHEDULING_VALUE_KEYS if arguments.get(key) is not None}
     timing = arguments.get("timing")
-    return any(arguments.get(key) is not None for key in _SCHEDULING_VALUE_KEYS) or (
+    if (
         timing is not None
         and _envelope_timing_intent(timing) is not TimingIntent.IMMEDIATE
+    ):
+        fields.add("timing")
+    if not fields or spec is None:
+        return bool(fields)
+
+    parameters = spec.get("parameters")
+    if not isinstance(parameters, Mapping):
+        return True
+    properties = parameters.get("properties")
+    required = parameters.get("required")
+    return bool(
+        fields.difference(
+            properties if isinstance(properties, Mapping) else (),
+            required if isinstance(required, list) else (),
+        )
     )
 
 
