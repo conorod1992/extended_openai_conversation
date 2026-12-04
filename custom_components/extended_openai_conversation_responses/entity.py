@@ -1206,6 +1206,10 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         provider_entry_data = getattr(self.entry, "data", {})
         provider = provider_entry_data.get(CONF_API_PROVIDER, DEFAULT_API_PROVIDER)
         azure = api_provider_from_data(provider_entry_data) == "azure"
+        moderate_azure_chat = (
+            api_provider_from_data(provider_entry_data, client=provider_client)
+            == "azure"
+        )
         client_auth = getattr(provider_client, "_eoai_authentication_snapshot", None)
         authentication = provider_authentication_snapshot(self.entry)
         if isinstance(client_auth, tuple) and client_auth != authentication:
@@ -1835,7 +1839,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             effective_output_limit=effective_output_limit,
                             reasoning_route=reasoning_route,
                         )
-                        if azure and streaming:
+                        if moderate_azure_chat and streaming:
                             transformed_stream = _buffer_azure_chat_deltas(
                                 transformed_stream
                             )

@@ -174,8 +174,13 @@ def configured_api_provider(data: Mapping[str, Any]) -> str | None:
     return provider
 
 
-def api_provider_from_data(data: Mapping[str, Any]) -> str:
-    return effective_api_provider(configured_api_provider(data), data.get("base_url"))
+def api_provider_from_data(data: Mapping[str, Any], *, client: Any = None) -> str:
+    """Classify the selected provider against the active SDK endpoint when supplied."""
+    base_url = data.get("base_url")
+    sdk_url = getattr(client, "base_url", None)
+    if isinstance(sdk_url, str) or isinstance(getattr(sdk_url, "host", None), str):
+        base_url = str(sdk_url)
+    return effective_api_provider(configured_api_provider(data), base_url)
 
 
 def entry_api_provider(entry: Any) -> str:

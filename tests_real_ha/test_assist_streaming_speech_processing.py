@@ -432,7 +432,17 @@ async def _speech_agent(hass: HomeAssistant, *, azure: bool = False, **options) 
 
 
 @pytest.mark.parametrize(
-    "decision", ["blocked", "filter-error", "allowed", "tool", "conditional"]
+    "decision",
+    [
+        "blocked",
+        "filter-error",
+        "allowed",
+        "tool",
+        "conditional",
+        "env-blocked",
+        "env-filter-error",
+        "env-allowed",
+    ],
 )
 async def test_azure_moderation_precedes_assist_progress_and_tts(
     hass, hass_ws_client, monkeypatch, decision
@@ -457,9 +467,15 @@ async def test_azure_moderation_precedes_assist_progress_and_tts(
 
             return TTSAudioResponse("mp3", audio())
 
+    env_endpoint = decision.startswith("env-")
+    decision = decision.removeprefix("env-")
+    if env_endpoint:
+        monkeypatch.setenv(
+            "OPENAI_BASE_URL", "https://resource.openai.azure.com/openai/v1/"
+        )
     agent = await _speech_agent(
         hass,
-        azure=True,
+        azure=not env_endpoint,
         **(
             {"continue_conversation": "conditional"}
             if decision == "conditional"
@@ -566,6 +582,9 @@ async def test_azure_moderation_precedes_assist_progress_and_tts(
         end_stage="tts",
     )
     await hass.async_block_till_done(wait_background_tasks=True)
+    if env_endpoint:
+        assert not agent.entry.data.get("base_url")
+        assert wire.requests[0]["path"] == "/openai/v1/chat/completions"
     run = (await agent._usage.async_backup_data())["runs"][-1]
     assert run["total_tokens"] == 30
     rejected = decision in annotations
