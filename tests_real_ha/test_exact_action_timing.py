@@ -916,6 +916,182 @@ async def test_native_consumed_timing_paths(
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "lookup",
+        "constructed",
+        "unresolved-lookup",
+        "unresolved-record",
+        "unresolved-filter",
+    ],
+)
+@pytest.mark.parametrize("case", ["earlier-now", "outer-conflict", "clear"])
+async def test_native_timing_admission_uses_typed_projection(
+    hass, freezer, monkeypatch, api_mode, shape, case
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    target, other = "light.timing_target", "light.timing_other"
+    expression = {
+        "lookup": "payload[action_key]",
+        "constructed": "[{'domain': domain, 'service': service, 'service_data': service_data, 'timing': requested_timing}]",
+        "unresolved-lookup": "payload[states('sensor.action_key')]",
+        "unresolved-record": "[dict(domain=domain, service=service, service_data=service_data, timing=(states('sensor.child_timing') | from_json))]",
+        "unresolved-filter": "[{'domain': domain, 'service': service, 'service_data': service_data, 'timing': requested_timing}] | reverse | list",
+    }[shape]
+    tool = {
+        "spec": {
+            "name": "run_projected",
+            "description": "Operate lights using a projected action.",
+            "parameters": {"type": "object"},
+        },
+        "function": {
+            "type": "composite",
+            "sequence": [
+                {
+                    "type": "template",
+                    "value_template": "{{ " + expression + " }}",
+                    "parse_result": True,
+                    "response_variable": "list",
+                },
+                {"type": "native", "name": "execute_service"},
+            ],
+        },
+        "action_timing": True,
+    }
+    agent = await _timed_agent(hass, api_mode, additional_tools=[tool])
+    hass.states.async_set("sensor.action_key", "selected")
+    calls = await _install_timing_lights(hass, target, other)
+    action = _timing_light_action(target, brightness=100)
+    disjoint = _timing_light_action(other, brightness=150)
+    future = {"mode": "at", "local_time": "2026-12-02T23:00:00"}
+    child_timing = None if case == "clear" else future
+    hass.states.async_set("sensor.child_timing", json.dumps(child_timing))
+    payload = {
+        "selected": [{**action, "timing": child_timing}],
+        "unused": [{**disjoint, "timing": future}] if shape == "lookup" else [disjoint],
+    }
+    now = {"mode": "now"}
+    outer = (
+        now
+        if case == "earlier-now"
+        else {"mode": "at", "local_time": "2026-12-02T22:20:00"}
+    )
+    projected = (
+        "projected",
+        "run_projected",
+        {
+            **(
+                {"payload": payload, "action_key": "selected"}
+                if "lookup" in shape
+                else {**action, "requested_timing": child_timing}
+            ),
+            "timing": outer,
+        },
+    )
+    _, emit_text, _ = _wire_formats(api_mode)
+    first = (
+        _wire_batch(
+            api_mode,
+            ("earlier", _NAME, {"list": [action], "timing": now}),
+            projected,
+            ("disjoint-on", _NAME, {"list": [disjoint], "timing": now}),
+            (
+                "disjoint-off",
+                _NAME,
+                {
+                    "list": [_timing_light_action(other, service="turn_off")],
+                    "timing": now,
+                },
+            ),
+        )
+        if case == "earlier-now"
+        else _wire_batch(api_mode, projected)
+    )
+    wire = _install_wire(monkeypatch, agent, [first, emit_text("Scheduled.")])
+    result = await _converse(hass, agent, "Confirm the light timing")
+    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    assert calls == (
+        [(other, 150), (other, "off")]
+        if case == "earlier-now" and not shape.startswith("unresolved")
+        else []
+    )
+    assert hass.states.get(target).state == hass.states.get(other).state == "off"
+    if case == "clear" and shape != "unresolved-record":
+        assert _speech(result) == "Scheduled."
+        (job,) = manager._records.values()
+        assert job.due_at == "2026-12-02T22:20:00+00:00"
+        assert (
+            _wire_result(api_mode, wire.requests[1], "projected")["action_id"]
+            == job.call_id
+        )
+        await _execute_now(hass, manager, job.call_id, freezer)
+        assert not await manager._async_execute_due(job.call_id)
+        assert calls == [(target, 100)]
+        assert hass.states.get(target).state == "on"
+    else:
+        assert [job.due_at for job in manager._records.values()] == []
+        assert result.response.error_code
+        assert (
+            "confirm which action should run and when"
+            in result.response.as_dict()["speech"]["plain"]["speech"]
+        )
+        assert len(wire.requests) == 1
+    assert not manager._records
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("single", [False, True])
+async def test_native_timing_admission_observes_parse_result(
+    hass, monkeypatch, api_mode, single
+):
+    tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
+    native = tool["function"]
+    if single:
+        native["name"] = "execute_service_single"
+        tool["spec"]["parameters"]["required"] = []
+    tool["function"] = {
+        "type": "composite",
+        "sequence": [
+            {
+                "type": "template",
+                "value_template": "{{ requested_timing }}",
+                "parse_result": True,
+                "response_variable": "timing",
+            },
+            native,
+        ],
+    }
+    agent = await _timed_agent(hass, api_mode, tool=tool)
+    target = "light.timing_target"
+    calls = await _install_timing_lights(hass, target)
+    action = _timing_light_action(target, brightness=100)
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            emit_call(
+                "now",
+                _NAME,
+                {
+                    **(action if single else {"list": [action]}),
+                    "requested_timing": "{'mode': 'now'}",
+                    "timing": {"mode": "now"},
+                },
+            ),
+            emit_text("Done."),
+        ],
+    )
+    assert _speech(await _converse(hass, agent, "Confirm the light timing")) == "Done."
+    assert calls == [(target, 100)]
+    assert hass.states.get(target).state == "on"
+    assert len(wire.requests) == 2
+    assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
 @pytest.mark.parametrize("single", [False, True])
 @pytest.mark.parametrize("exact", [False, True])
 async def test_consumed_outer_timing_does_not_feed_native_slot(
