@@ -39,6 +39,7 @@ from .function_execution import (
 from .function_tool_policy import runtime_function_tool_name
 from .function_tool_recovery import (
     CorrectableToolFailure,
+    MalformedToolArguments,
     ToolRecoveryState,
     bind_tool_recovery_state,
     correctable_validation_failure,
@@ -414,6 +415,32 @@ def _validated_tool_input(
         tool_args=arguments,
         external=tool_input.external,
     )
+
+
+def _forget_unusable_timing_arguments(
+    chat_log: conversation.ChatLog, call: llm.ToolInput
+) -> None:
+    """Keep the refusal and its call ID without replaying unusable arguments."""
+    arguments = call.tool_args
+    if isinstance(arguments, Mapping) and not isinstance(
+        arguments, MalformedToolArguments
+    ):
+        return
+    for index, content in enumerate(chat_log.content):
+        if (
+            not isinstance(content, conversation.AssistantContent)
+            or not content.tool_calls
+        ):
+            continue
+        for offset, retained_call in enumerate(content.tool_calls):
+            if retained_call is not call:
+                continue
+            content.tool_calls[offset] = _validated_tool_input(call, {})
+            if getattr(content.native, "call_id", None) == call.id:
+                retained = list(chat_log.content)
+                retained[index] = replace(content, native=None)
+                replace_chat_log_content(chat_log, retained)
+            return
 
 
 class _UnmatchedTimingAction(ActionTimingError):
@@ -885,6 +912,8 @@ async def _async_execute_with_recovery(
                     append_unresolved_tool_results(
                         chat_log, entity.entity_id, [tool_input], error=outcome.original
                     )
+                    if isinstance(outcome.original, _UnmatchedTimingAction):
+                        _forget_unusable_timing_arguments(chat_log, tool_input)
                     if clarify:
                         terminal_error = TimingClarificationRequired()
                     elif terminal_error is None:
