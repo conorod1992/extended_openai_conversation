@@ -113,6 +113,37 @@ def test_release_acceptance_uses_exact_fixtures_and_core_dependencies():
     assert 'if [[ -z "$HISTORICAL_HA_VERSION" ]]; then' in dependencies["run"]
 
 
+def test_release_requires_fresh_upgrade_from_verified_published_release():
+    release = workflow("release.yml")["jobs"]["release"]["steps"]
+    by_id = {step.get("id"): step for step in release}
+    guard = by_id["release_guard"]
+    previous = by_id["previous_release"]
+    upgrade = next(
+        step
+        for step in release
+        if step.get("name")
+        == "Verify latest published release upgrades to staged candidate"
+    )
+    assert release.index(guard) < release.index(previous) < release.index(upgrade)
+    assert "set -euo pipefail" in guard["run"]
+    assert (
+        'LATEST_RELEASE="$(python -m ci.release_history --repository "$RELEASE_REPOSITORY")"'
+        in guard["run"]
+    )
+    assert 'echo "latest_release=$LATEST_RELEASE" >> "$GITHUB_OUTPUT"' in guard["run"]
+    assert (
+        previous["env"]["LATEST_RELEASE"]
+        == "${{ steps.release_guard.outputs.latest_release }}"
+    )
+    assert 'git archive "$LATEST_RELEASE"' in previous["run"]
+    assert upgrade["if"] == "steps.previous_release.outputs.has_previous == 'true'"
+    assert (
+        upgrade["env"]["UPGRADE_FROM_VERSION"]
+        == "${{ steps.previous_release.outputs.version }}"
+    )
+    assert "tests_real_ha/test_release_upgrade_acceptance.py" in upgrade["run"]
+
+
 def test_every_enhanced_job_checks_out_the_one_prepare_candidate():
     jobs = workflow("enhanced-stress.yml")["jobs"]
     assert (

@@ -62,9 +62,11 @@ jobs:
         id: release_guard
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_REPOSITORY: ${{ github.repository }}
           CURRENT_VERSION: ${{ steps.version.outputs.current_version }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
+          set -euo pipefail
           if gh release view "$VERSION" >/dev/null 2>&1; then
             echo "Release $VERSION already exists"
             exit 1
@@ -74,8 +76,7 @@ jobs:
             exit 1
           fi
 
-          LATEST_RELEASE="$(gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name 2>/dev/null || true)"
-          echo "latest_release=$LATEST_RELEASE" >> "$GITHUB_OUTPUT"
+          LATEST_RELEASE="$(python -m ci.release_history --repository "$RELEASE_REPOSITORY")"
           if [[ -n "$LATEST_RELEASE" ]]; then
             python - "$LATEST_RELEASE" "$CURRENT_VERSION" "$VERSION" <<'PY'
           import re
@@ -97,6 +98,7 @@ jobs:
               )
           PY
           fi
+          echo "latest_release=$LATEST_RELEASE" >> "$GITHUB_OUTPUT"
 
       - name: Capture checked-out source commit
         id: source
