@@ -1,6 +1,6 @@
 """Resolve local JSON Pointer fragments in configured Function Tool schemas."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 import re
 from typing import Any
 from urllib.parse import unquote
@@ -22,7 +22,9 @@ def local_pointer_parts(reference: object) -> tuple[str, ...]:
     )
 
 
-def resolve_pointer(schema: Mapping[str, Any], parts: Sequence[str]) -> Any:
+def resolve_pointer(
+    schema: Mapping[str, Any], parts: Sequence[str], *, same_resource: bool = False
+) -> Any:
     """Follow decoded keys and canonical array indices within a schema."""
     target: Any = schema
     for key in parts:
@@ -32,4 +34,43 @@ def resolve_pointer(schema: Mapping[str, Any], parts: Sequence[str]) -> Any:
             target = target[int(key)]
         else:
             raise TypeError("Invalid target in local reference")
+        if same_resource and isinstance(target, Mapping) and "$id" in target:
+            raise ValueError("Local reference crosses a schema resource boundary")
     return target
+
+
+def unconditional_schema_nodes(
+    schema: Mapping[str, Any],
+) -> Iterator[Mapping[str, Any]]:
+    """Follow same-instance conjunctions and supported same-resource references."""
+    pending = [(schema, True)]
+    seen: set[tuple[int, bool]] = set()
+    for _ in range(1024):
+        if not pending:
+            return
+        node, same_resource = pending.pop()
+        identity = id(node), same_resource
+        if identity in seen:
+            continue
+        seen.add(identity)
+        yield node
+        # Entering a nested resource changes the base for its references.
+        if same_resource and "$ref" in node:
+            try:
+                parts = local_pointer_parts(node["$ref"])
+                target = (
+                    resolve_pointer(schema, parts, same_resource=True)
+                    if len(parts) <= 32
+                    else None
+                )
+            except KeyError, IndexError, TypeError, ValueError:
+                target = None
+            if isinstance(target, Mapping):
+                pending.append((target, True))
+        children = node.get("allOf")
+        if isinstance(children, list):
+            pending.extend(
+                (child, same_resource and "$id" not in child)
+                for child in children[:1024]
+                if isinstance(child, Mapping)
+            )

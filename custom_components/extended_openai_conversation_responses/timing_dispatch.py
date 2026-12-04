@@ -12,10 +12,12 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.template import TemplateEnvironment
 
 from .action_timing import (
+    SCHEDULING_ARGUMENT_FIELDS,
     ActionTimingError,
     TimingClarificationRequired,
     TimingIntent,
     scheduling_evidence_fields,
+    uses_action_timing,
     without_timing_arguments,
 )
 from .exceptions import FunctionValidationInfrastructureError
@@ -30,19 +32,38 @@ from .ha_llm_tools import current_snapshot, is_ha_tool, reference_key
 from .ha_service_compat import NativeTimingEffect, native_service_timing_effects
 from .regex_execution import match_authored_schema_keys, match_configured_property_keys
 from .safety_hardening import _validate_execute_service_request
+from .schema_references import unconditional_schema_nodes
 
 NATIVE_SERVICE_TOOLS = {"execute_service", "execute_service_single"}
 FUTURE_TIMING = {TimingIntent.AT, TimingIntent.DELAY, TimingIntent.FUTURE}
 _MAX_TEMPLATE_SOURCE = 16_384
 _MAX_TEMPLATE_NODES = 1024
+_MAX_ARGUMENT_PATH = 8
+_MISSING = object()
+_SERVICE_FIELDS = frozenset({"domain", "service", "service_data", "data", "entity_id"})
 
 type TimingEffects = tuple[NativeTimingEffect, ...] | None
+type _ArgumentPath = tuple[str | int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _InputPath:
+    parts: _ArgumentPath
+    require_list: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _InputList:
+    items: tuple[_InputPath, ...]
+
+
+type _InputProjection = _InputPath | _InputList
 
 
 @dataclass(frozen=True, slots=True)
 class _ArgumentOrigin:
-    inputs: frozenset[str] = frozenset()
-    exact: str | None = None
+    inputs: frozenset[_ArgumentPath] = frozenset()
+    exact: _InputProjection | None = None
 
 
 type _ArgumentAliases = Mapping[str, _ArgumentOrigin]
@@ -50,9 +71,9 @@ type _ArgumentAliases = Mapping[str, _ArgumentOrigin]
 
 @dataclass(frozen=True, slots=True)
 class _TemplateInputs:
-    references: frozenset[str] = frozenset()
+    references: frozenset[_ArgumentPath] = frozenset()
     unshadowed: frozenset[str] = frozenset()
-    exact: str | None = None
+    exact: _InputProjection | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +100,52 @@ def native_service_name(function: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _argument_path(node: nodes.Node) -> _ArgumentPath | None:
+    """Recognize only argument roots and explicit mapping keys or list indices."""
+    parts: list[str | int] = []
+    part: str | int
+    while len(parts) < _MAX_ARGUMENT_PATH:
+        if isinstance(node, nodes.Name) and node.ctx == "load":
+            return (node.name, *reversed(parts))
+        if isinstance(node, nodes.Getattr) and not hasattr(dict, node.attr):
+            part = node.attr
+        elif (
+            isinstance(node, nodes.Getitem)
+            and isinstance(node.arg, nodes.Const)
+            and (isinstance(node.arg.value, str) or type(node.arg.value) is int)
+        ):
+            part = node.arg.value
+        else:
+            break
+        parts.append(part)
+        node = node.node
+    return None
+
+
+def _template_projection(
+    output: nodes.Expr, environment: TemplateEnvironment
+) -> _InputProjection | None:
+    require_list = False
+    if (
+        isinstance(output, nodes.Filter)
+        and environment.filters.get(output.name) is do_list
+        and not (output.args or output.kwargs or output.dyn_args or output.dyn_kwargs)
+        and output.node is not None
+    ):
+        output = output.node
+        require_list = True
+    if path := _argument_path(output):
+        return _InputPath(path, require_list)
+    if isinstance(output, nodes.List):
+        items = []
+        for item in output.items:
+            if not (path := _argument_path(item)):
+                return None
+            items.append(_InputPath(path))
+        return _InputList(tuple(items))
+    return None
+
+
 def _template_arguments(
     hass: HomeAssistant, function: Mapping[str, Any]
 ) -> _TemplateInputs:
@@ -93,16 +160,17 @@ def _template_arguments(
     except TemplateError, RecursionError:
         return _TemplateInputs()
     pending: list[nodes.Node] = [tree]
-    references: set[str] = set()
+    references: set[_ArgumentPath] = set()
     declarations: set[str] = set()
     for _ in range(_MAX_TEMPLATE_NODES):
         if not pending:
             break
         node = pending.pop()
+        if path := _argument_path(node):
+            references.add(path)
+            continue
         pending.extend(node.iter_child_nodes())
-        if isinstance(node, nodes.Name):
-            (references if node.ctx == "load" else declarations).add(node.name)
-        elif isinstance(node, nodes.Macro):
+        if isinstance(node, (nodes.Name, nodes.Macro)):
             declarations.add(node.name)
         elif isinstance(node, nodes.Import):
             declarations.add(node.target)
@@ -115,35 +183,59 @@ def _template_arguments(
     # Dependencies may include shadowed names. Ownership needs an unshadowed
     # reference, because it is used to exempt a field from timing admission.
     inputs = frozenset(references)
-    unshadowed = inputs - declarations
+    unshadowed = (
+        frozenset(name for path in inputs if isinstance(name := path[0], str))
+        - declarations
+    )
     if (
         function.get("parse_result") is True
         and len(tree.body) == 1
         and isinstance(output := tree.body[0], nodes.Output)
         and len(output.nodes) == 1
     ):
-        expression: nodes.Expr | None = output.nodes[0]
-        if (
-            isinstance(expression, nodes.Filter)
-            and environment.filters.get(expression.name) is do_list
-            and not (
-                expression.args
-                or expression.kwargs
-                or expression.dyn_args
-                or expression.dyn_kwargs
-            )
-        ):
-            # The stock list filter preserves every record of an input list.
-            expression = expression.node
-        if isinstance(expression, nodes.Name):
-            return _TemplateInputs(inputs, unshadowed, expression.name)
+        return _TemplateInputs(
+            inputs, unshadowed, _template_projection(output.nodes[0], environment)
+        )
     return _TemplateInputs(inputs, unshadowed)
 
 
 def _argument_origin(aliases: _ArgumentAliases, name: str) -> _ArgumentOrigin:
     if name in aliases:
         return aliases[name]
-    return _ArgumentOrigin(frozenset({name}), name)
+    return _ArgumentOrigin(frozenset({(name,)}), _InputPath((name,)))
+
+
+def _path_origin(aliases: _ArgumentAliases, path: _ArgumentPath) -> _ArgumentOrigin:
+    root, *tail = path
+    assert isinstance(root, str)
+    origin = _argument_origin(aliases, root)
+    if not tail:
+        return origin
+    exact = origin.exact
+    if isinstance(exact, _InputPath) and not exact.require_list:
+        combined = (*exact.parts, *tail)
+        if len(combined) <= _MAX_ARGUMENT_PATH:
+            return _ArgumentOrigin(frozenset({combined}), _InputPath(combined))
+    return _ArgumentOrigin(origin.inputs)
+
+
+def _resolve_projection(
+    projection: _InputProjection | None, aliases: _ArgumentAliases
+) -> _InputProjection | None:
+    if isinstance(projection, _InputPath):
+        result = _path_origin(aliases, projection.parts).exact
+        if projection.require_list and isinstance(result, _InputPath):
+            return replace(result, require_list=True)
+        return result
+    if isinstance(projection, _InputList):
+        items = []
+        for item in projection.items:
+            result = _path_origin(aliases, item.parts).exact
+            if not isinstance(result, _InputPath):
+                return None
+            items.append(result)
+        return _InputList(tuple(items))
+    return None
 
 
 def _function_inputs(
@@ -172,26 +264,77 @@ def _function_inputs(
         return _ArgumentOrigin()
     template = _template_arguments(hass, function)
     yield _FunctionInputs(function, aliases, template)
-    if template.exact is not None:
-        return _argument_origin(aliases, template.exact)
     return _ArgumentOrigin(
         frozenset(
             source
-            for name in template.references
-            for source in _argument_origin(aliases, name).inputs
-        )
+            for path in template.references
+            for source in _path_origin(aliases, path).inputs
+        ),
+        _resolve_projection(template.exact, aliases),
     )
 
 
-def _original_argument(
-    arguments: Mapping[str, Any], aliases: _ArgumentAliases, name: str
+def _read_argument_path(arguments: Mapping[str, Any], path: _ArgumentPath) -> Any:
+    value: Any = arguments
+    for part in path:
+        if isinstance(value, Mapping) and isinstance(part, str):
+            value = value.get(part, _MISSING)
+        elif (
+            isinstance(value, list)
+            and isinstance(part, int)
+            and -len(value) <= part < len(value)
+        ):
+            value = value[part]
+        else:
+            return _MISSING
+    return value
+
+
+def _project_argument(
+    arguments: Mapping[str, Any], projection: _InputProjection | None
 ) -> Any:
-    """Project a name in a Composite child back to an original model argument."""
-    source = _argument_origin(aliases, name).exact
-    return arguments.get(source) if source is not None else None
+    if isinstance(projection, _InputPath):
+        value = _read_argument_path(arguments, projection.parts)
+        return (
+            _MISSING
+            if projection.require_list and not isinstance(value, list)
+            else value
+        )
+    if isinstance(projection, _InputList):
+        items = [_project_argument(arguments, item) for item in projection.items]
+        return _MISSING if any(item is _MISSING for item in items) else items
+    return _MISSING
 
 
-def _batch_has_timing(records: Any, *, recognizable: bool = False) -> bool:
+def _visible_sources(
+    arguments: Mapping[str, Any], origin: _ArgumentOrigin
+) -> Generator[tuple[Any, bool]]:
+    """Prefer a proved value, otherwise use only the explicit input paths."""
+    projected = _project_argument(arguments, origin.exact)
+    if projected is not _MISSING:
+        yield projected, True
+        return
+    for path in origin.inputs:
+        value = _read_argument_path(arguments, path)
+        if value is not _MISSING:
+            yield value, False
+
+
+def _native_timing_evidence(
+    metadata: Mapping[str, Any],
+    records: Any = None,
+    *,
+    business: Mapping[str, Any] | None = None,
+    recognizable: bool = False,
+) -> bool:
+    """Apply the same wrapper and record timing rules before either boundary."""
+    if any(
+        business is None or field not in business or metadata[field] != business[field]
+        for field in scheduling_evidence_fields(metadata)
+    ):
+        return True
+    if recognizable and isinstance(records, Mapping):
+        records = [records]
     return isinstance(records, list) and any(
         scheduling_evidence_fields(record)
         for record in records
@@ -208,10 +351,10 @@ def unavailable_action_timing(
     hass: HomeAssistant | None, arguments: Any
 ) -> tuple[bool, TimingEffects]:
     """Only treat immediate child mappings shaped like native calls as evidence."""
-    if scheduling_evidence_fields(arguments):
+    if isinstance(arguments, Mapping) and _native_timing_evidence(arguments):
         return True, None
-    if not isinstance(arguments, Mapping) or not _batch_has_timing(
-        arguments.get("list"), recognizable=True
+    if not isinstance(arguments, Mapping) or not _native_timing_evidence(
+        {}, arguments.get("list"), recognizable=True
     ):
         return False, None
     if hass is None:
@@ -222,16 +365,28 @@ def unavailable_action_timing(
     return True, access.writes
 
 
-def _visible_batch_timing(
-    arguments: Mapping[str, Any], aliases: _ArgumentAliases
-) -> bool:
-    """Check uncertain inputs only for structured records that could feed this list."""
+def _visible_native_timing(arguments: Mapping[str, Any], leaf: _FunctionInputs) -> bool:
+    """Inspect only the timing slots and records this native wrapper can receive."""
+    name = native_service_name(leaf.function)
+    if name is None:
+        return False
+    aliases = leaf.aliases
+    for field in SCHEDULING_ARGUMENT_FIELDS.intersection(aliases):
+        origin = aliases[field]
+        if origin.exact == _InputPath((field,)):
+            # The root ownership check below handles an unchanged argument.
+            continue
+        if any(
+            _native_timing_evidence({field: value})
+            for value, _ in _visible_sources(arguments, origin)
+        ):
+            return True
+    if name != "execute_service":
+        return False
     origin = _argument_origin(aliases, "list")
-    if origin.exact is not None:
-        return _batch_has_timing(arguments.get(origin.exact))
     return any(
-        _batch_has_timing(arguments.get(name), recognizable=True)
-        for name in origin.inputs
+        _native_timing_evidence({}, records, recognizable=not exact)
+        for records, exact in _visible_sources(arguments, origin)
     )
 
 
@@ -240,11 +395,8 @@ def check_materialized_native_timing(
 ) -> None:
     """Validate all actual records before a model-origin native dispatch."""
     business = model_timing_business_inputs()
-    if business is None:
-        return
-    if _batch_has_timing(records) or any(
-        field not in business or arguments[field] != business[field]
-        for field in scheduling_evidence_fields(arguments)
+    if business is not None and _native_timing_evidence(
+        arguments, records, business=business
     ):
         raise TimingClarificationRequired()
 
@@ -258,11 +410,16 @@ async def async_classify_model_timing(
     legacy_delay: bool,
 ) -> tuple[bool, set[str]]:
     """Check model timing before argument recovery and remember business inputs."""
-    fields = scheduling_evidence_fields(
+    execution_arguments = (
         without_timing_arguments(arguments, timing_spec)
         if timing_spec is not None
         else arguments
     )
+    if legacy_delay:
+        execution_arguments = {
+            key: value for key, value in execution_arguments.items() if key != "delay"
+        }
+    fields = scheduling_evidence_fields(execution_arguments)
     function = tool["function"]
     composite = function.get("type") == "composite"
     if not fields and not composite and not isinstance(arguments.get("list"), list):
@@ -274,14 +431,8 @@ async def async_classify_model_timing(
 
             _validate_resources(function)
         leaves = tuple(_function_inputs(hass, function, {}))
-    if any(
-        native_service_name(leaf.function) == "execute_service"
-        and _visible_batch_timing(arguments, leaf.aliases)
-        for leaf in leaves
-    ):
+    if any(_visible_native_timing(execution_arguments, leaf) for leaf in leaves):
         return True, set()
-    if legacy_delay:
-        fields.discard("delay")
     if not fields:
         return False, set()
     native = any(native_service_name(leaf.function) for leaf in leaves)
@@ -296,18 +447,23 @@ async def async_classify_model_timing(
     parameters = tool["spec"].get("parameters")
     if not isinstance(parameters, Mapping):
         return True, set()
-    properties = parameters.get("properties", {})
-    required = parameters.get("required", [])
-    direct = set(properties if isinstance(properties, Mapping) else ())
-    if isinstance(required, list):
-        direct.update(key for key in required if isinstance(key, str))
+    direct: set[str] = set()
+    patterns: set[str] = set()
+    for node in unconditional_schema_nodes(parameters):
+        properties = node.get("properties", {})
+        required = node.get("required", [])
+        if isinstance(properties, Mapping):
+            direct.update(key for key in properties if isinstance(key, str))
+        if isinstance(required, list):
+            direct.update(key for key in required if isinstance(key, str))
+        if isinstance(pattern_keys := node.get("patternProperties"), Mapping):
+            patterns.update(key for key in pattern_keys if isinstance(key, str))
     remaining = sorted(fields - direct)
-    patterns = parameters.get("patternProperties")
-    if remaining and isinstance(patterns, Mapping) and patterns:
-        # Root patterns declare ownership by key, independently of other
+    if remaining and patterns:
+        # Unconditional patterns declare ownership by key, independently of other
         # argument errors. The configured validator still owns recovery.
         matches = await hass.async_add_executor_job(
-            match_configured_property_keys, remaining, list(patterns)
+            match_configured_property_keys, remaining, sorted(patterns)
         )
         remaining = [
             field
@@ -371,6 +527,16 @@ def action_timing_access(
             from .functions.composite import _validate_resources
 
             _validate_resources(function)
+        if isinstance(arguments, Mapping):
+            consumed = {"timing"} if uses_action_timing(tool) else set()
+            if supports_function_tool_delay(tool.get("spec", {})):
+                consumed.add("delay")
+            if consumed:
+                arguments = {
+                    key: value
+                    for key, value in arguments.items()
+                    if key not in consumed
+                }
         effects: list[NativeTimingEffect] = []
         reads = False
         for leaf in _function_inputs(hass, function, {}):
@@ -393,26 +559,30 @@ def _function_access(
     aliases = leaf.aliases
     if is_integration_owned_read_only_tool({"function": function}):
         return TimingAccess((), reads=True)
-    if (
-        (source := leaf.template.exact) is not None
-        and isinstance(arguments, Mapping)
-        and isinstance(_original_argument(arguments, aliases, source), list)
-    ):
-        # Forwarding a model list neither writes nor observes HA state.
-        return TimingAccess(())
+    if isinstance(arguments, Mapping):
+        projection = _resolve_projection(leaf.template.exact, aliases)
+        if _project_argument(arguments, projection) is not _MISSING:
+            # Forwarding known model data neither writes nor observes HA state.
+            return TimingAccess(())
     name = native_service_name(function)
     if name is None or not isinstance(arguments, Mapping):
         return TimingAccess(None)
     if name == "execute_service":
         actions = _validate_execute_service_request(
-            {"list": _original_argument(arguments, aliases, "list")}
+            {
+                "list": _project_argument(
+                    arguments, _argument_origin(aliases, "list").exact
+                )
+            }
         )
     else:
-        if {"domain", "service", "service_data", "data", "entity_id"}.intersection(
-            aliases
-        ):
-            return TimingAccess(None)
-        actions = [arguments]
+        action = dict(arguments)
+        for field in _SERVICE_FIELDS.intersection(aliases):
+            value = _project_argument(arguments, aliases[field].exact)
+            if value is _MISSING:
+                return TimingAccess(None)
+            action[field] = value
+        actions = [action]
     effects: list[NativeTimingEffect] = []
     for action in actions:
         prepared = prepare_service_arguments(action, replay=True)

@@ -751,10 +751,252 @@ async def test_forwarded_native_timing_is_visible_before_dispatch_and_queueing(
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
-@pytest.mark.parametrize("case", ["coerce", "recover"])
-async def test_patterned_business_delay_preserves_argument_coercion(
-    hass, monkeypatch, api_mode, case
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "direct-batch",
+        "direct-single",
+        "wrapped-action",
+        "payload-path",
+        "batch-slot",
+        "single-slot",
+    ],
+)
+@pytest.mark.parametrize("case", ["earlier-now", "outer-conflict", "valid-future"])
+async def test_native_consumed_timing_paths(
+    hass, freezer, monkeypatch, api_mode, shape, case
 ):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    expression, output, implementation = {
+        "direct-batch": (None, None, "execute_service"),
+        "direct-single": (None, None, "execute_service_single"),
+        "wrapped-action": ("[action]", "list", "execute_service"),
+        "payload-path": ("payload.actions", "list", "execute_service"),
+        "batch-slot": ("requested_timing", "timing", "execute_service"),
+        "single-slot": ("requested_timing", "timing", "execute_service_single"),
+    }[shape]
+    native = {"type": "native", "name": implementation}
+    tool = {
+        "spec": {
+            "name": "run_projected",
+            "description": "Operate lights using a projected action.",
+            "parameters": {
+                "type": "object",
+                "properties": {"schedule_at": {"type": "string"}},
+            },
+        },
+        "function": {
+            "type": "composite",
+            "sequence": [
+                {
+                    "type": "template",
+                    "value_template": "{{ " + expression + " }}",
+                    "parse_result": True,
+                    "response_variable": output,
+                },
+                native,
+            ],
+        }
+        if expression is not None
+        else native,
+        "action_timing": True,
+    }
+    agent = await _timed_agent(hass, api_mode, additional_tools=[tool])
+    target, other = "light.timing_target", "light.timing_other"
+    calls = await _install_timing_lights(hass, target, other)
+    action = _timing_light_action(target, brightness=100)
+    disjoint = _timing_light_action(other, brightness=150)
+    future = {"mode": "at", "local_time": "2026-12-02T23:00:00"}
+
+    def arguments(child_timing, outer):
+        record = action if child_timing is None else {**action, "timing": child_timing}
+        unrelated = [{**disjoint, "timing": future}]
+        return {
+            **{
+                "direct-batch": {"list": [record], "audit_records": unrelated},
+                "direct-single": {
+                    **action,
+                    **(
+                        {"schedule_at": child_timing["local_time"]}
+                        if child_timing
+                        else {}
+                    ),
+                    "audit_records": unrelated,
+                },
+                "wrapped-action": {"action": record, "audit_records": unrelated},
+                "payload-path": {
+                    "payload": {"actions": [record], "audit_records": unrelated}
+                },
+                "batch-slot": {
+                    "list": [action],
+                    "requested_timing": child_timing,
+                    "audit_records": unrelated,
+                },
+                "single-slot": {
+                    **action,
+                    "requested_timing": child_timing,
+                    "audit_records": unrelated,
+                },
+            }[shape],
+            "timing": outer,
+        }
+
+    now = {"mode": "now"}
+    outer = (
+        now
+        if case == "earlier-now"
+        else {"mode": "at", "local_time": "2026-12-02T22:20:00"}
+    )
+    projected = (
+        "projected",
+        "run_projected",
+        arguments(None if case == "valid-future" else future, outer),
+    )
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    first = (
+        _wire_batch(
+            api_mode,
+            ("earlier", _NAME, {"list": [action], "timing": now}),
+            projected,
+            ("disjoint-on", _NAME, {"list": [disjoint], "timing": now}),
+            (
+                "disjoint-off",
+                _NAME,
+                {
+                    "list": [_timing_light_action(other, service="turn_off")],
+                    "timing": now,
+                },
+            ),
+        )
+        if case == "earlier-now"
+        else _wire_batch(api_mode, projected)
+    )
+    wire = _install_wire(monkeypatch, agent, [first, emit_text("Scheduled.")])
+    result = await _converse(hass, agent, "Confirm the light timing")
+    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    assert calls == ([(other, 150), (other, "off")] if case == "earlier-now" else [])
+    assert hass.states.get(target).state == hass.states.get(other).state == "off"
+    if case == "valid-future":
+        assert _speech(result) == "Scheduled."
+        (job,) = manager._records.values()
+        assert job.due_at == "2026-12-02T22:20:00+00:00"
+        assert (
+            _wire_result(api_mode, wire.requests[1], "projected")["action_id"]
+            == job.call_id
+        )
+        await _execute_now(hass, manager, job.call_id, freezer)
+        assert not await manager._async_execute_due(job.call_id)
+        assert calls == [(target, 100)]
+        assert hass.states.get(target).state == "on"
+    else:
+        assert [job.due_at for job in manager._records.values()] == []
+        assert result.response.error_code
+        assert (
+            "confirm which action should run and when"
+            in result.response.as_dict()["speech"]["plain"]["speech"]
+        )
+        assert len(wire.requests) == 1
+        if case == "outer-conflict":
+            _install_wire(
+                monkeypatch,
+                agent,
+                [
+                    emit_call("confirmed-now", "run_projected", arguments(None, now)),
+                    emit_text("Done."),
+                ],
+            )
+            confirmed = await _converse(
+                hass, agent, "Confirm turning the light on now", result.conversation_id
+            )
+            assert _speech(confirmed) == "Done."
+            assert calls == [(target, 100)]
+            assert hass.states.get(target).state == "on"
+    assert not manager._records
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("single", [False, True])
+@pytest.mark.parametrize("exact", [False, True])
+async def test_consumed_outer_timing_does_not_feed_native_slot(
+    hass, freezer, monkeypatch, api_mode, single, exact
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
+    native = tool["function"]
+    if single:
+        native["name"] = "execute_service_single"
+        tool["spec"]["parameters"]["required"] = []
+    field = "timing" if exact else "delay"
+    tool["function"] = {
+        "type": "composite",
+        "sequence": [
+            {
+                "type": "template",
+                "value_template": "{{ " + field + " | default(none) }}",
+                "parse_result": True,
+                "response_variable": "timing",
+            },
+            native,
+        ],
+    }
+    agent = await _timed_agent(hass, api_mode, tool=tool, opt_in=exact)
+    target = "light.timing_target"
+    calls = await _install_timing_lights(hass, target)
+    action = _timing_light_action(target, brightness=100)
+    outer = (
+        {"timing": {"mode": "at", "local_time": "2026-12-02T22:20:00"}}
+        if exact
+        else {"delay": {"minutes": 20}}
+    )
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            emit_call(
+                "outer", _NAME, {**(action if single else {"list": [action]}), **outer}
+            ),
+            emit_text("Scheduled."),
+        ],
+    )
+    assert (
+        _speech(await _converse(hass, agent, "Confirm the light timing"))
+        == "Scheduled."
+    )
+    assert calls == []
+    assert hass.states.get(target).state == "off"
+    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    (job,) = manager._records.values()
+    assert job.due_at == "2026-12-02T22:20:00+00:00"
+    assert _wire_result(api_mode, wire.requests[1], "outer")["action_id"] == job.call_id
+    await _execute_now(hass, manager, job.call_id, freezer)
+    assert not await manager._async_execute_due(job.call_id)
+    assert calls == [(target, 100)]
+    assert hass.states.get(target).state == "on"
+    assert not manager._records
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("declaration", ["pattern", "ref", "all-of"])
+@pytest.mark.parametrize("case", ["coerce", "recover"])
+async def test_business_delay_preserves_argument_validation(
+    hass, monkeypatch, api_mode, declaration, case
+):
+    contract = {
+        "pattern": {
+            "patternProperties": {"^delay$": {"type": "string"}},
+            "additionalProperties": False,
+        },
+        "ref": {
+            "$ref": "#/$defs/business",
+            "$defs": {"business": {"properties": {"delay": {"type": "string"}}}},
+        },
+        "all-of": {
+            "allOf": [{"patternProperties": {"^delay$": {"type": "string"}}}],
+        },
+    }[declaration]
     tool = {
         "spec": {
             "name": "business_count",
@@ -762,8 +1004,7 @@ async def test_patterned_business_delay_preserves_argument_coercion(
             "parameters": {
                 "type": "object",
                 "properties": {"count": {"type": "integer"}},
-                "patternProperties": {"^delay$": {"type": "string"}},
-                "additionalProperties": False,
+                **contract,
             },
         },
         "function": {
@@ -819,7 +1060,16 @@ async def test_patterned_business_delay_preserves_argument_coercion(
 
 @pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
 @pytest.mark.parametrize(
-    "declaration", ["any-of", "one-of", "condition", "additional", "inactive", "mixed"]
+    "declaration",
+    [
+        "any-of",
+        "one-of",
+        "condition",
+        "additional",
+        "inactive",
+        "inactive-ref",
+        "mixed",
+    ],
 )
 async def test_active_custom_contract_can_consume_business_timing(
     hass, monkeypatch, api_mode, declaration
@@ -838,6 +1088,15 @@ async def test_active_custom_contract_can_consume_business_timing(
             "additionalProperties": {"type": "string"},
         },
         "inactive": {"anyOf": [selected, inactive]},
+        "inactive-ref": {
+            "allOf": [
+                {
+                    "if": {"properties": {"kind": {"const": "use"}}},
+                    "then": {"$ref": "#/$defs/selection"},
+                }
+            ],
+            "$defs": {"selection": selected},
+        },
         "mixed": {
             "properties": {
                 "timing": {"type": "string"},
@@ -850,7 +1109,7 @@ async def test_active_custom_contract_can_consume_business_timing(
     written = []
     target = "light.timing_target"
     payload = {
-        "kind": "skip" if declaration == "inactive" else "use",
+        "kind": "skip" if declaration in {"inactive", "inactive-ref"} else "use",
         "timing": "business window",
     }
     if declaration == "mixed":
@@ -897,7 +1156,7 @@ async def test_active_custom_contract_can_consume_business_timing(
     )
     result = await _converse(hass, agent, "Use the business metadata")
     assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
-    if declaration == "inactive":
+    if declaration in {"inactive", "inactive-ref"}:
         assert result.response.error_code
         assert len(wire.requests) == 1
     else:

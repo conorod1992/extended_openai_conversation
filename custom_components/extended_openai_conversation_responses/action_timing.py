@@ -20,6 +20,7 @@ _WALL_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
 _SCHEDULING_VALUE_KEYS = frozenset(
     {"delay", "schedule_at", "delay_seconds", "local_time"}
 )
+SCHEDULING_ARGUMENT_FIELDS = _SCHEDULING_VALUE_KEYS | {"timing"}
 _TIMING_PROPERTIES = {
     "mode": {
         "type": "string",
