@@ -151,13 +151,14 @@ sequence chooses targets and makes decisions at that time, under current HA
 permissions. For example, a workflow can wait until 11 pm and then choose a
 light based on occupancy. Any effects within that workflow follow its authored
 logic. EOAI checks the originating account before later steps and again before
-submitting an effect after asynchronous preparation.
+submitting an effect after asynchronous preparation, including when an inline
+Script Function fires a Home Assistant event.
 
 The top-level model-facing `timing` envelope and supported legacy duration
 argument belong to EOAI. Template variables and aliases contain the authored
 business data. A custom native tool can also require named inputs such as a
-confirmation flag. EOAI validates those inputs under the authored schema and
-sends the native action fields to HA. Service-specific parameters belong under
+confirmation flag. EOAI applies the tool's configured validation and sends
+the native action fields to HA. Service-specific parameters belong under
 `service_data`. Adding only the scheduling contract preserves matching pending
 calls and their original workflow behavior. Edits to the authored inputs or
 sequence are still subject to the existing pending-job definition check.
@@ -210,7 +211,13 @@ discarded without running. A saved fingerprint identifies the definition used
 when it was scheduled. Until the action expires or reaches this check, it can
 still appear in **Scheduled Actions** and be cancelled there.
 
-The current fingerprint preserves authored value and key types and mapping order. Pending calls saved with the earlier fingerprint, or without a fingerprint, remain in the queue until their normal expiry or due-time validation. They are discarded before execution because their original definitions cannot be verified. Schedule any still-needed actions again after upgrading. Before downgrading to 6.8.3, cancel pending calls you do not want the older scheduler to run. That release does not check the newer fingerprint or expiry fields.
+The current fingerprint preserves authored value and key types and mapping
+order. Pending calls saved with the earlier fingerprint, or without a
+fingerprint, remain in the queue until their normal expiry or due-time
+validation. They are discarded before execution because their original
+definitions cannot be verified. Schedule any still-needed actions again after
+upgrading. Once EOAI writes the version 2 queue, restore a complete pre-upgrade
+Home Assistant backup to return to 6.8.3. See the [rollback guide](../migration.md#recovery-and-rollback).
 
 Delayed execution is also coordinated with maintenance operations such as full Backup & Restore, so a due action is not deliberately run while the agent's configuration or policy is only partly restored.
 

@@ -21,6 +21,7 @@ from custom_components.extended_openai_conversation_responses.delayed_tools impo
     DELAYED_TOOL_STORAGE_KEY,
     DelayedToolCall,
     DelayedToolManager,
+    ScheduledActionOwner,
     tool_definition_fingerprint,
 )
 from custom_components.extended_openai_conversation_responses.ha_schema import (
@@ -39,6 +40,7 @@ from homeassistant.helpers import area_registry as ar, entity_registry as er
 from homeassistant.helpers.chat_session import DATA_CHAT_SESSION
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
+from tests.ha_store_test_helpers import invalidate_store_cache
 from tests_real_ha.test_delayed_tool_due_reauthorization import _execute_now
 from tests_real_ha.test_exact_action_timing import (
     _NAME,
@@ -411,15 +413,35 @@ async def test_native_queue_upgrade_restore_and_older_reader(
     # Exercise the actual rollback reader against an untouched restored envelope.
     await manager._store.async_remove()
     path.write_bytes(snapshot)
-    previous_reader = PropagatingWriteStore(
+    invalidate_store_cache(manager._store)
+    with pytest.raises(UnsupportedStorageVersionError):
+        await Store(hass, 1, key).async_load()
+    older_guarded_store = PropagatingWriteStore(
         hass, 1, key, private=True, atomic_writes=True
     )
     with pytest.raises(UnsupportedStorageVersionError):
-        await previous_reader.async_load()
+        await older_guarded_store.async_load()
     with pytest.raises(UnsupportedStorageVersionError):
-        await previous_reader.async_save({"calls": []})
+        await older_guarded_store.async_save({"calls": []})
     assert path.read_bytes() == snapshot
     assert not effects
+
+    owner = ScheduledActionOwner(
+        agent.entry.entry_id, agent.subentry.subentry_id, administrator=True
+    )
+    queued = await manager.async_list_scheduled_actions(owner)
+    assert len(queued["actions"]) == 2
+    for action in queued["actions"]:
+        cancelled = await manager.async_cancel_scheduled_action(
+            owner, action["action_id"]
+        )
+        assert cancelled["status"] == "cancelled"
+    empty_snapshot = path.read_bytes()
+    empty = json.loads(empty_snapshot)
+    assert empty["version"] == 2 and empty["data"]["calls"] == []
+    with pytest.raises(UnsupportedStorageVersionError):
+        await Store(hass, 1, key).async_load()
+    assert path.read_bytes() == empty_snapshot
 
     stripped = json.loads(snapshot)
     for raw in stripped["data"]["calls"]:

@@ -163,10 +163,13 @@ async def test_deferred_rest_rechecks_origin_before_each_submission(
 
 
 @pytest.mark.parametrize("api", _APIS)
-@pytest.mark.parametrize("placement", ["single", "batch", "record"])
+@pytest.mark.parametrize(
+    "placement", ["single", "batch", "record", "list-ref", "item-ref", "list-item-ref"]
+)
 async def test_authored_confirmations_are_validated_without_reaching_the_service(
     hass, monkeypatch, api, placement
 ):
+    referenced = placement.endswith("-ref")
     tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
     tool["spec"]["name"] = "confirmed_lights"
     fields = {
@@ -185,21 +188,34 @@ async def test_authored_confirmations_are_validated_without_reaching_the_service
         parameters = item
         confirmation = item
     else:
+        batch = {"type": "array", "items": item}
         parameters = {
             "type": "object",
-            "properties": {"list": {"type": "array", "items": item}},
+            "properties": {"list": batch},
             "required": ["list"],
             "additionalProperties": False,
         }
-        confirmation = item if placement == "record" else parameters
+        confirmation = parameters if placement == "batch" else item
+        if referenced:
+            # The authored validator accepts extras here. The executable
+            # wrapper must still reject any name the schema did not declare.
+            item["additionalProperties"] = True
+            definitions = parameters["$defs"] = {}
+            if placement in {"item-ref", "list-item-ref"}:
+                definitions["confirmed/action"] = item
+                batch["items"] = {"$ref": "#/$defs/confirmed~1action"}
+            if placement in {"list-ref", "list-item-ref"}:
+                definitions["batch"] = batch
+                parameters["properties"]["list"] = {"$ref": "#/$defs/batch"}
     confirmation["properties"]["confirmed"] = {"type": "boolean", "const": True}
     confirmation["required"].append("confirmed")
     tool["spec"]["parameters"] = parameters
-    agent = await _timed_agent(hass, api, tool=tool)
+    agent = await _timed_agent(hass, api, tool=tool, opt_in=not referenced)
     effects = await _install_timing_lights(hass, _TARGET)
     _, text, _ = _wire_formats(api)
 
-    for confirmed in (False, True):
+    # Legacy non-strict local validation leaves $ref assertions to the provider.
+    for confirmed in (True,) if referenced else (False, True):
         action = _timing_light_action(_TARGET, brightness=60)
         if placement == "single":
             args = {**action, "confirmed": confirmed}
@@ -207,7 +223,8 @@ async def test_authored_confirmations_are_validated_without_reaching_the_service
             args = {"list": [action], "confirmed": confirmed}
         else:
             args = {"list": [{**action, "confirmed": confirmed}]}
-        args["timing"] = _NOW
+        if not referenced:
+            args["timing"] = _NOW
         _install_wire(
             monkeypatch,
             agent,
@@ -224,3 +241,88 @@ async def test_authored_confirmations_are_validated_without_reaching_the_service
             assert effects == [(_TARGET, 60)]
         else:
             assert result.response.error_code and not effects
+
+    if referenced:
+        args["list"][0]["undeclared"] = True
+        _install_wire(
+            monkeypatch,
+            agent,
+            [_wire_batch(api, ("extra", tool["spec"]["name"], args))],
+        )
+        assert (
+            await _converse(hass, agent, "Set the fixture light")
+        ).response.error_code
+        assert effects == [(_TARGET, 60)]
+
+
+@pytest.mark.parametrize("route", ["script", "composite"])
+@pytest.mark.parametrize("change", ["deactivate", "remove", "none"])
+async def test_delayed_script_rechecks_origin_before_firing_event(
+    hass, freezer, monkeypatch, real_store_io, route, change
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    release_event = "eoai_release_delayed_inline_script"
+    effect_event = "eoai_delayed_inline_script_effect"
+    effect = {
+        "event": effect_event,
+        "event_data": {"marker": "{{ wait.trigger.event.data.marker }}"},
+    }
+    script = {
+        "type": "script",
+        "sequence": [
+            {"wait_for_trigger": [{"trigger": "event", "event_type": release_event}]},
+            effect if route == "script" else {"sequence": [effect]},
+        ],
+    }
+    tool = deepcopy(_REST_TOOL)
+    tool["spec"]["name"] = "delayed_script_event"
+    tool["function"] = (
+        script
+        if route == "script"
+        else {
+            "type": "composite",
+            "scheduling": {"mode": "deferred", "targets": "dynamic"},
+            "sequence": [script],
+        }
+    )
+    _, manager, record, caller, _ = await _schedule(hass, tool, {})
+    events = []
+    hass.bus.async_listen(effect_event, events.append)
+
+    waiting = asyncio.Event()
+    bus_type = type(hass.bus)
+    listen = bus_type.async_listen
+
+    def observe_wait(bus, event_name, listener, *args, **kwargs):
+        unsubscribe = listen(bus, event_name, listener, *args, **kwargs)
+        if bus is hass.bus and event_name == release_event:
+            waiting.set()
+        return unsubscribe
+
+    monkeypatch.setattr(bus_type, "async_listen", observe_wait)
+    async with asyncio.TaskGroup() as tasks:
+        execution = tasks.create_task(
+            _execute_now(hass, manager, record.call_id, freezer)
+        )
+        reached = tasks.create_task(waiting.wait())
+        try:
+            done, _ = await asyncio.wait(
+                (reached, execution), return_when=asyncio.FIRST_COMPLETED
+            )
+            assert reached in done and not events
+            if change == "deactivate":
+                await hass.auth.async_update_user(caller, is_active=False)
+            elif change == "remove":
+                await hass.auth.async_remove_user(caller)
+        finally:
+            hass.bus.async_fire(release_event, {"marker": "fixture payload"})
+
+    await hass.async_block_till_done()
+    if change == "none":
+        (event,) = events
+        assert event.data == {"marker": "fixture payload"}
+        assert event.context.user_id == caller.id
+    else:
+        assert not events
+    assert (await manager._store.async_load())["calls"] == []
+    assert not await manager._async_execute_due(record.call_id)

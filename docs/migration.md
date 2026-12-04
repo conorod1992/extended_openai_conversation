@@ -133,9 +133,13 @@ data, and are unencrypted. Keep them private.
 - **Usage:** see the [period sensor precautions](features/usage-statistics.md#upgrading-period-sensors)
   before rolling back without restoring Recorder. Saving Usage in 6.8.3 can
   also remove newer completed-run attribution.
-- **Scheduled Actions:** 6.8.3 ignores newer fingerprint and expiry fields.
-  Cancel pending 7.0.0 actions before downgrading in place if they should not
-  run under the older scheduler.
+- **Scheduled Actions:** after a newer version writes the version 2 queue,
+  6.8.3 cannot open it and leaves the file intact. Cancelling every action
+  still leaves a version 2 file. Restore a complete pre-upgrade Home Assistant
+  backup to roll back to 6.8.3. If you already downgraded in place, reinstall
+  a version that supports the version 2 queue, such as 7.0.0, to recover
+  access to the saved queue. Pending actions still follow their saved due
+  times, expiry, and current authorization checks.
 
 If Home Assistant reports damaged storage or an uncertain save or restore,
 preserve the affected files and follow the reported recovery steps. See

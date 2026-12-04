@@ -83,9 +83,11 @@ def adapt_native_aliases(
     return {**arguments, "list": [adapt(action) for action in arguments["list"]]}
 
 
-def _named_inputs(schema: Mapping[str, Any]) -> set[str]:
+def _named_inputs(
+    schema: Mapping[str, Any], *, path: tuple[tuple[str, ...], ...] = ()
+) -> set[str]:
     names: set[str] = set()
-    for node in unconditional_schema_nodes(schema):
+    for node in unconditional_schema_nodes(schema, path=path):
         if isinstance(properties := node.get("properties"), Mapping):
             names.update(properties)
         if isinstance(required := node.get("required"), list):
@@ -113,17 +115,9 @@ def _without_authored_inputs(
     }
     if not isinstance(actions := wrapper.get("list"), list):
         return wrapper
-    item_inputs: set[str] = set()
-    for node in unconditional_schema_nodes(schema):
-        properties = node.get("properties")
-        if not isinstance(properties, Mapping) or not isinstance(
-            batch := properties.get("list"), Mapping
-        ):
-            continue
-        for array in unconditional_schema_nodes(batch):
-            if isinstance(items := array.get("items"), Mapping):
-                item_inputs.update(_named_inputs(items))
-    authored_only = item_inputs - fields
+    authored_only = (
+        _named_inputs(schema, path=(("properties", "list"), ("items",))) - fields
+    )
     if authored_only:
         wrapper["list"] = [
             {key: value for key, value in action.items() if key not in authored_only}
