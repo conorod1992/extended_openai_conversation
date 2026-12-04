@@ -162,7 +162,7 @@ async def async_classify_model_timing(
     if not fields and not isinstance(records, list):
         return False, set()
     function = tool["function"]
-    leaves = ()
+    leaves: tuple[tuple[Mapping[str, Any], frozenset[str]], ...] = ()
     if not is_ha_tool(tool):
         if function.get("type") == "composite":
             from .functions.composite import _validate_resources
