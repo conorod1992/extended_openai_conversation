@@ -530,12 +530,15 @@ async def test_duplicate_id_in_one_provider_batch_never_executes(
 
 @pytest.mark.asyncio
 async def test_serial_exchange_failure_closes_current_and_later_retained_calls(
+    hass,
     monkeypatch,
 ) -> None:
     _patch_content_types(monkeypatch)
     calls = [_call("a", "alpha"), _call("b", "beta")]
     chat_log = FakeChatLog([FakeAssistantContent(calls)])
-    entity = SimpleNamespace(entity_id="agent", _execute_function_tool=AsyncMock())
+    entity = SimpleNamespace(
+        hass=hass, entity_id="agent", _execute_function_tool=AsyncMock()
+    )
 
     with pytest.raises(FunctionNotFound):
         await tool_exchange.async_execute_tool_exchange(
@@ -556,12 +559,13 @@ async def test_serial_exchange_failure_closes_current_and_later_retained_calls(
 
 @pytest.mark.asyncio
 async def test_recovery_validation_exhaustion_closes_exchange(
+    hass,
     monkeypatch,
 ) -> None:
     _patch_content_types(monkeypatch)
     call = _call("a", "alpha")
     chat_log = FakeChatLog([FakeAssistantContent([call])])
-    entity = SimpleNamespace(entity_id="agent")
+    entity = SimpleNamespace(hass=hass, entity_id="agent")
     tool = _tool("alpha")
     failure_error = HomeAssistantError("bad arguments")
     failure = CorrectableToolFailure(
@@ -600,13 +604,14 @@ async def test_recovery_validation_exhaustion_closes_exchange(
 
 @pytest.mark.asyncio
 async def test_recovery_keeps_prior_feedback_and_success_on_later_runtime_failure(
+    hass,
     monkeypatch,
 ) -> None:
     _patch_content_types(monkeypatch)
     calls = [_call(name, name) for name in ("recover", "ok", "bad", "skipped")]
     tools = [_tool(call.tool_name) for call in calls]
     chat_log = FakeChatLog([FakeAssistantContent(calls)])
-    entity = SimpleNamespace(entity_id="agent")
+    entity = SimpleNamespace(hass=hass, entity_id="agent")
     state = ToolRecoveryState(enabled=True, limit=2)
     correctable = CorrectableToolFailure(
         code="invalid_arguments",

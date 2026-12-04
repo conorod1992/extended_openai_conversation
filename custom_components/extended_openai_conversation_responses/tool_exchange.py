@@ -18,8 +18,8 @@ from .action_timing import (
     TimingClarificationRequired,
     TimingIntent,
     check_exact_admission,
-    has_unmatched_scheduling_intent,
     parse_action_timing,
+    scheduling_evidence_fields,
     timing_intent,
     uses_action_timing,
     without_timing_arguments,
@@ -65,11 +65,12 @@ from .request_diagnostics import record_tool_decision
 from .safety_hardening import _validate_execute_service_request
 from .timing_dispatch import (
     FUTURE_TIMING,
-    NATIVE_SERVICE_TOOLS,
     TimingAccess,
     TimingEffects,
     TimingRestriction,
     action_timing_access,
+    async_has_unconsumed_timing,
+    native_service_name,
     supports_legacy_action_delay,
     timing_effects_may_substitute,
 )
@@ -557,18 +558,6 @@ def _legacy_timing_intent(spec: dict[str, Any], arguments: Any) -> TimingIntent:
     return TimingIntent.DELAY if delay is not None else TimingIntent.IMMEDIATE
 
 
-def _native_service_name(tool: dict[str, Any]) -> str | None:
-    config = tool["function"]
-    name = config.get("name")
-    if (
-        config.get("type") == "native"
-        and isinstance(name, str)
-        and name in NATIVE_SERVICE_TOOLS
-    ):
-        return name
-    return None
-
-
 def _has_native_action(name: str, arguments: Any) -> bool:
     try:
         actions = (
@@ -596,7 +585,7 @@ async def _async_preflight_timing_call(
     """Gather timing evidence using the same validators as the dispatch path."""
     opted_in = uses_action_timing(tool)
     spec = timing_specs[call.tool_name] if opted_in else tool["spec"]
-    native_name = _native_service_name(tool)
+    native_name = native_service_name(tool["function"])
     raw = call.tool_args
     if opted_in:
         intent = timing_intent(raw, spec)
@@ -801,9 +790,7 @@ async def _async_execute_with_recovery(
             tool = request_tools_by_name.get(call.tool_name)
             malformed = recovery_state.malformed_calls.get(call.id)
             if tool is None:
-                if malformed is None and not has_unmatched_scheduling_intent(
-                    call.tool_args
-                ):
+                if malformed is None and not scheduling_evidence_fields(call.tool_args):
                     continue
                 checked = _unmatched_timing_preflight()
             else:
@@ -815,8 +802,12 @@ async def _async_execute_with_recovery(
                             raise malformed.original
                         continue
                     checked = _unmatched_timing_preflight()
-                elif not opted_in and has_unmatched_scheduling_intent(
-                    call.tool_args, tool["spec"]
+                elif await async_has_unconsumed_timing(
+                    entity.hass,
+                    tool,
+                    call.tool_args,
+                    timing_spec=timing_specs.get(call.tool_name) if opted_in else None,
+                    legacy_delay=legacy_delay and not opted_in,
                 ):
                     checked = _unmatched_timing_preflight(
                         action_timing_access(entity.hass, tool, call.tool_args).writes

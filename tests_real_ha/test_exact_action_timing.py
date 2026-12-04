@@ -405,26 +405,188 @@ async def test_unconsumed_timing_guards_earlier_overlap_and_allows_disjoint_writ
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "item-timing",
+        "item-delay",
+        "outer-now",
+        "declared-root",
+        "declared-single",
+        "declared-exact-root",
+        "composite",
+        "strict-item",
+    ],
+)
+async def test_native_action_records_cannot_drop_future_timing(
+    hass, monkeypatch, api_mode, case
+):
+    tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
+    properties = tool["spec"]["parameters"]["properties"]
+    if case.startswith("declared-"):
+        properties["schedule_at"] = {"type": "string"}
+    if case == "declared-single":
+        tool["function"]["name"] = "execute_service_single"
+        del properties["list"]
+        tool["spec"]["parameters"]["required"] = []
+    elif case == "composite":
+        tool["function"] = {
+            "type": "composite",
+            "sequence": [{"type": "composite", "sequence": [tool["function"]]}],
+        }
+    elif case == "strict-item":
+        properties["list"]["items"]["additionalProperties"] = False
+    elif case == "item-delay":
+        properties["list"]["items"]["properties"]["delay"] = {"type": "object"}
+
+    exact = case in {"outer-now", "declared-exact-root"}
+    agent = await _timed_agent(hass, api_mode, recovery=True, opt_in=exact, tool=tool)
+    target, other = "light.timing_target", "light.timing_other"
+    calls = await _install_timing_lights(hass, target, other)
+    action = _timing_light_action(target, brightness=100)
+    immediate = action if case == "declared-single" else {"list": [action]}
+    if exact:
+        immediate["timing"] = {"mode": "now"}
+    if case.startswith("declared-"):
+        requested = {**immediate, "schedule_at": "2026-12-02T23:00:00"}
+    else:
+        timing = (
+            {"delay": {"minutes": 20}}
+            if case == "item-delay"
+            else {"timing": {"mode": "delay", "delay_seconds": 1200}}
+        )
+        requested = {**immediate, "list": [{**action, **timing}]}
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    first = (
+        _wire_batch(
+            api_mode,
+            ("earlier", _NAME, immediate),
+            ("unsupported", _NAME, requested),
+            (
+                "independent",
+                _NAME,
+                {"list": [_timing_light_action(other, brightness=150)]},
+            ),
+        )
+        if case == "item-timing"
+        else emit_call("unsupported", _NAME, requested)
+    )
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            first,
+            *([emit_text("The other light is on.")] if case == "item-timing" else []),
+            emit_call("would-drop-timing", _NAME, immediate),
+            emit_text("Done."),
+        ],
+    )
+
+    result = await _converse(hass, agent, "Turn the light on later")
+    independent = [(other, 150)] if case == "item-timing" else []
+    assert calls == independent
+    assert hass.states.get(target).state == "off"
+    assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+    assert len(wire.requests) == 1
+    assert result.response.error_code
+    assert (
+        "confirm which action should run and when"
+        in result.response.as_dict()["speech"]["plain"]["speech"]
+    )
+    if independent:
+        # Acknowledge the successful sibling before retrying any effect in a
+        # conversation whose previous provider continuation was interrupted.
+        acknowledged = await _converse(
+            hass, agent, "What happened to the other light?", result.conversation_id
+        )
+        assert _speech(acknowledged) == "The other light is on."
+    confirmed = await _converse(
+        hass, agent, "Confirm turning the light on now", result.conversation_id
+    )
+    assert _speech(confirmed) == "Done."
+    assert calls == [*independent, (target, 100)]
+    assert hass.states.get(target).state == "on"
+    assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("exact", [False, True])
+async def test_supported_outer_timing_queues_and_runs_once(
+    hass, freezer, monkeypatch, api_mode, exact
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    agent = await _timed_agent(hass, api_mode, opt_in=exact)
+    target = "light.timing_target"
+    calls = await _install_timing_lights(hass, target)
+    action = _timing_light_action(target, brightness=100)
+    timing = (
+        {"timing": {"mode": "at", "local_time": "2026-12-02T22:20:00"}}
+        if exact
+        else {"delay": {"minutes": 20}}
+    )
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            emit_call("future", _NAME, {"list": [action], **timing}),
+            emit_text("Scheduled."),
+        ],
+    )
+    assert (
+        _speech(await _converse(hass, agent, "Turn the light on in twenty minutes"))
+        == "Scheduled."
+    )
+    assert calls == []
+    assert hass.states.get(target).state == "off"
+    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    (record,) = manager._records.values()
+    assert record.due_at == "2026-12-02T22:20:00+00:00"
+    assert (
+        _wire_result(api_mode, wire.requests[1], "future")["action_id"]
+        == record.call_id
+    )
+    await _execute_now(hass, manager, record.call_id, freezer)
+    assert not await manager._async_execute_due(record.call_id)
+    assert calls == [(target, 100)]
+    assert hass.states.get(target).state == "on"
+    assert not manager._records
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("declaration", ["direct", "ref", "all-of", "pattern"])
 async def test_authored_and_nested_timing_fields_keep_their_business_values(
-    hass, monkeypatch, api_mode
+    hass, monkeypatch, api_mode, declaration
 ):
     payload = {
         "timing": {"mode": "delay", "delay_seconds": 1200},
         "schedule_at": "2026-12-02T23:00:00",
         "delay": "delivery hold",
     }
+    properties = {
+        "timing": {"type": "object"},
+        "schedule_at": {"type": "string"},
+        "delay": {"type": "string"},
+    }
+    parameters = {
+        "direct": {"properties": properties},
+        "ref": {
+            "$defs": {"business": {"properties": properties}},
+            "$ref": "#/$defs/business",
+        },
+        "all-of": {"allOf": [{"properties": properties}]},
+        "pattern": {
+            "patternProperties": {
+                f"^{key}$": schema for key, schema in properties.items()
+            }
+        },
+    }[declaration]
     tool = {
         "spec": {
             "name": "echo_metadata",
             "description": "Summarize order metadata",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "timing": {"type": "object"},
-                    "schedule_at": {"type": "string"},
-                    "delay": {"type": "string"},
-                },
-            },
+            "parameters": {"type": "object", **parameters},
         },
         "function": {
             "type": "template",
@@ -459,7 +621,10 @@ async def test_authored_and_nested_timing_fields_keep_their_business_values(
     )
 
     assert _speech(await _converse(hass, agent, "Record the metadata now")) == "Done."
-    assert json.loads(_wire_result(api_mode, wire.requests[1], "echo")["result"]) == payload
+    assert (
+        json.loads(_wire_result(api_mode, wire.requests[1], "echo")["result"])
+        == payload
+    )
     assert _wire_result(api_mode, wire.requests[1], "service")["result"][0]["success"]
     assert received == [{**payload, "entity_id": [target]}]
     assert calls == [(target, 100)]
