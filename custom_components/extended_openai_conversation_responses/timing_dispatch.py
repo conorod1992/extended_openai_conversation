@@ -87,6 +87,13 @@ class _InputLookup:
 
 
 @dataclass(frozen=True, slots=True)
+class _InputConditional:
+    test: _InputProjection | None
+    when_true: _InputProjection | None
+    when_false: _InputProjection | None
+
+
+@dataclass(frozen=True, slots=True)
 class _InputFilter:
     source: _InputProjection | None
     default: _InputProjection | None = None
@@ -110,6 +117,7 @@ type _InputProjection = (
     | _InputList
     | _InputObject
     | _InputLookup
+    | _InputConditional
     | _InputFilter
     | _OpaqueInput
     | _TemplateOutput
@@ -199,6 +207,12 @@ def _template_projection(
         return _InputLookup(compile_child(output.node), compile_child(output.arg))
     if isinstance(output, nodes.Getattr) and not hasattr(dict, output.attr):
         return _InputLookup(compile_child(output.node), _InputConstant(output.attr))
+    if isinstance(output, nodes.CondExpr):
+        return _InputConditional(
+            compile_child(output.test),
+            compile_child(output.expr1),
+            compile_child(output.expr2) if output.expr2 is not None else None,
+        )
     if isinstance(output, nodes.List):
         return _InputList(tuple(compile_child(item) for item in output.items))
     if isinstance(output, nodes.Dict):
@@ -432,26 +446,38 @@ class _InputEvaluation:
                 return source
             if isinstance(source, Mapping):
                 return _UnresolvedInput(
-                    tuple(islice(source.values(), _MAX_LOOKUP_CHOICES)),
+                    (*islice(source.values(), _MAX_LOOKUP_CHOICES), _ABSENT),
                     len(source) > _MAX_LOOKUP_CHOICES,
                 )
             if isinstance(source, list):
                 return _UnresolvedInput(
-                    tuple(source[:_MAX_LOOKUP_CHOICES]),
+                    (*source[:_MAX_LOOKUP_CHOICES], _ABSENT),
                     len(source) > _MAX_LOOKUP_CHOICES,
                 )
             return _MISSING
+        if isinstance(plan, _InputConditional):
+            test = part(plan.test)
+            if _known_input(test):
+                return part(plan.when_true if test else plan.when_false)
+            return _UnresolvedInput((part(plan.when_true), part(plan.when_false)))
         if isinstance(plan, _OpaqueInput):
             source = part(plan.source)
-            if isinstance(source, _UnresolvedInput):
+            if source is _ABSENT:
+                return _MISSING
+            if isinstance(source, _UnresolvedInput) and not source.choices:
                 return source
-            return _UnresolvedInput((source,)) if source is not _ABSENT else _MISSING
+            return _UnresolvedInput((source, _ABSENT))
         value = part(plan.source)
         if plan.default is not None:
             default = part(plan.default)
-            if not _known_input(default):
-                return _MISSING
-            return default if value is _ABSENT else value
+            if value is _ABSENT:
+                return default
+            if isinstance(value, _UnresolvedInput):
+                if _may_be_undefined(value):
+                    return _UnresolvedInput((value, default))
+                return value
+            # Jinja evaluates the default expression even when it is unused.
+            return value if _known_input(default) else _UnresolvedInput((value,))
         return value if isinstance(value, (list, _UnresolvedInput)) else _MISSING
 
     def parse_output(self, value: Any, depth: int) -> Any:
@@ -473,6 +499,22 @@ class _InputEvaluation:
                 else _MISSING
             )
         return _MISSING if value is _ABSENT else value
+
+
+def _may_be_undefined(value: _UnresolvedInput) -> bool:
+    """Check whether an unresolved expression can select a Jinja default."""
+    pending: list[Any] = [value]
+    for _ in range(_MAX_TEMPLATE_NODES):
+        if not pending:
+            return False
+        candidate = pending.pop()
+        if candidate is _ABSENT:
+            return True
+        if isinstance(candidate, _UnresolvedInput):
+            if candidate.truncated or not candidate.choices:
+                return True
+            pending.extend(candidate.choices)
+    return bool(pending)
 
 
 def _known_input(value: Any) -> bool:

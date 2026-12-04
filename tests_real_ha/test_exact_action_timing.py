@@ -921,6 +921,9 @@ async def test_native_consumed_timing_paths(
     [
         "lookup",
         "coerced-lookup",
+        "conditional",
+        "unresolved-conditional",
+        "unresolved-default",
         "constructed",
         "unresolved-lookup",
         "unresolved-member",
@@ -939,6 +942,9 @@ async def test_native_timing_admission_uses_typed_projection(
     expression = {
         "lookup": "payload[action_key]",
         "coerced-lookup": "payload[action_key]",
+        "conditional": "[dict(domain=domain, service=service, service_data=service_data, timing=requested_timing)] if select_timed else [clear_action]",
+        "unresolved-conditional": "[dict(domain=domain, service=service, service_data=service_data, timing=requested_timing)] if is_state('sensor.action_key', 'selected') else [clear_action]",
+        "unresolved-default": "payload[states('sensor.action_key')] | default([dict(domain=domain, service=service, service_data=service_data, timing=requested_timing)])",
         "constructed": "[{'domain': domain, 'service': service, 'service_data': service_data, 'timing': requested_timing}]",
         "unresolved-lookup": "payload[states('sensor.action_key')]",
         "unresolved-member": "[payload[states('sensor.action_key')]]",
@@ -972,7 +978,9 @@ async def test_native_timing_admission_uses_typed_projection(
         "action_timing": True,
     }
     agent = await _timed_agent(hass, api_mode, additional_tools=[tool])
-    hass.states.async_set("sensor.action_key", "selected")
+    hass.states.async_set(
+        "sensor.action_key", "missing" if shape == "unresolved-default" else "selected"
+    )
     calls = await _install_timing_lights(hass, target, other)
     action = _timing_light_action(target, brightness=100)
     disjoint = _timing_light_action(other, brightness=150)
@@ -995,22 +1003,23 @@ async def test_native_timing_admission_uses_typed_projection(
         if case == "earlier-now"
         else {"mode": "at", "local_time": "2026-12-02T22:20:00"}
     )
-    projected = (
-        "projected",
-        "run_projected",
-        {
-            **(
-                {
-                    "payload": payload,
-                    "action_key": "0" if shape == "coerced-lookup" else "selected",
-                }
-                if "lookup" in shape
-                or shape in {"unresolved-member", "unresolved-text"}
-                else {**action, "requested_timing": child_timing}
-            ),
-            "timing": outer,
-        },
-    )
+    if "lookup" in shape or shape in {"unresolved-member", "unresolved-text"}:
+        projection_inputs = {
+            "payload": payload,
+            "action_key": "0" if shape == "coerced-lookup" else "selected",
+        }
+    else:
+        projection_inputs = {**action, "requested_timing": child_timing}
+        if "conditional" in shape:
+            projection_inputs["clear_action"] = action
+        if shape == "conditional":
+            projection_inputs.update(
+                select_timed=case != "clear",
+                requested_timing=future,
+            )
+        elif shape == "unresolved-default":
+            projection_inputs["payload"] = {"other": [disjoint]}
+    projected = ("projected", "run_projected", {**projection_inputs, "timing": outer})
     _, emit_text, _ = _wire_formats(api_mode)
     first = (
         _wire_batch(
