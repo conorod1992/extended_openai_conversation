@@ -10,11 +10,11 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 import hashlib
+from inspect import isawaitable
 import json
 import logging
 import re
 import time
-from types import SimpleNamespace
 from typing import Any, cast
 from uuid import uuid4
 
@@ -97,6 +97,23 @@ _DELAYED_EXECUTION_MARKER = "_extended_openai_delayed_execution"
 _ACTION_ID = re.compile(r"(?:[0-9a-f]{32}|legacy_[0-9a-f]{64})")
 _TOOL_LABEL = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _DELAY_UNITS = {"days", "hours", "minutes", "seconds", "milliseconds"}
+
+type QueueAuthorization = Callable[[], bool | Awaitable[bool]]
+
+
+async def _async_queue_authorized(authorized: QueueAuthorization | None) -> bool:
+    """Run the caller's lock-free policy check while the queue lock is held."""
+    if authorized is None:
+        return True
+    result = authorized()
+    return await result if isawaitable(result) else result
+
+
+async def _async_origin_is_active(hass: HomeAssistant, user_id: str | None) -> bool:
+    if user_id is None:
+        return True
+    user = await hass.auth.async_get_user(user_id)
+    return user is not None and user.is_active is True
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,6 +233,40 @@ def _parse_scheduled_utc(value: str) -> datetime | None:
         return dt_util.as_utc(parsed) if parsed is not None else None
     except ValueError, OverflowError:
         return None
+
+
+def _execution_grace_expired(expires_at: str | None, now: datetime) -> bool:
+    if expires_at is None:
+        return False
+    expiry = _parse_scheduled_utc(expires_at)
+    return expiry is None or now >= expiry
+
+
+@dataclass(frozen=True, slots=True)
+class DelayedExecutionContext:
+    """The originating HA context and clock bounds of a claimed job."""
+
+    _extended_openai_delayed_execution = True
+
+    context: Context
+    device_id: str | None
+    function_type: str
+    due_at: datetime
+    expires_at: str | None
+
+    def require_due(self) -> None:
+        """Reject untimely work at a boundary after the claim was accepted."""
+        now = dt_util.utcnow()
+        if self.due_at > now or _execution_grace_expired(self.expires_at, now):
+            raise HomeAssistantError("Scheduled Action is outside its execution window")
+
+    async def async_require_active_origin(self, hass: HomeAssistant) -> None:
+        """Recheck the account and clock after asynchronous preparation."""
+        if not await _async_origin_is_active(hass, self.context.user_id):
+            raise HomeAssistantError(
+                "Scheduled Action originating user is no longer active"
+            )
+        self.require_due()
 
 
 def _validate_argument_budget(arguments: dict[str, Any]) -> None:
@@ -935,11 +986,11 @@ class DelayedToolManager:
         self,
         owner: ScheduledActionOwner,
         *,
-        authorized: Callable[[], bool] | None = None,
+        authorized: QueueAuthorization | None = None,
     ) -> dict[str, Any]:
         """Return a bounded, safe view of this owner's pending actions."""
         async with self._lock:
-            if authorized is not None and not authorized():
+            if not await _async_queue_authorized(authorized):
                 return {"status": "denied"}
             now = dt_util.utcnow()
             health = (
@@ -955,7 +1006,7 @@ class DelayedToolManager:
                 if record.status == _PENDING
                 and record.call_id not in self._cleanup
                 and owner.allows(record)
-                and not self._execution_grace_expired(record, now)
+                and not _execution_grace_expired(record.expires_at, now)
                 and (due := _parse_scheduled_utc(record.due_at)) is not None
             ]
         # The records are immutable snapshots. The per-assistant admission limit
@@ -1004,7 +1055,9 @@ class DelayedToolManager:
         for call_id, record in (self._records | self._cleanup).items():
             if not owner.allows(record):
                 continue
-            if record.status == _PENDING and self._execution_grace_expired(record, now):
+            if record.status == _PENDING and _execution_grace_expired(
+                record.expires_at, now
+            ):
                 expired += 1
             elif call_id in self._cleanup:
                 cleanup += 1
@@ -1032,12 +1085,17 @@ class DelayedToolManager:
         }
 
     async def async_cleanup_scheduled_actions(
-        self, owner: ScheduledActionOwner
+        self,
+        owner: ScheduledActionOwner,
+        *,
+        authorized: QueueAuthorization | None = None,
     ) -> dict[str, Any]:
         """Confirm removal of only non-executable work for an administrator."""
         if not owner.administrator:
             return {"status": "denied"}
         async with self._lock:
+            if not await _async_queue_authorized(authorized):
+                return {"status": "denied"}
             if not self.available or self._stopping:
                 return {"status": "unavailable"}
             now = dt_util.utcnow()
@@ -1051,7 +1109,7 @@ class DelayedToolManager:
                     record.status == _PENDING
                     and record.call_id not in self._cleanup
                     and owner.allows(record)
-                    and self._execution_grace_expired(record, now)
+                    and _execution_grace_expired(record.expires_at, now)
                 ):
                     self._mark_terminal(record, "execution grace period expired")
                     cleanup.append(record.call_id)
@@ -1143,7 +1201,7 @@ class DelayedToolManager:
         owner: ScheduledActionOwner,
         action_id: str,
         *,
-        authorized: Callable[[], bool] | None = None,
+        authorized: QueueAuthorization | None = None,
     ) -> dict[str, str]:
         """Durably cancel one authorized pending action under the claim lock."""
         if not valid_scheduled_action_id(action_id):
@@ -1151,7 +1209,7 @@ class DelayedToolManager:
         from .execution_outcomes import execution_operation
 
         async with self._lock:
-            if authorized is not None and not authorized():
+            if not await _async_queue_authorized(authorized):
                 return {"status": "denied"}
             if not self.available:
                 return {"status": "unavailable"}
@@ -1170,7 +1228,7 @@ class DelayedToolManager:
                 or not owner.allows(record)
                 or record.status != _PENDING
                 or record.call_id in self._cleanup
-                or self._execution_grace_expired(record, dt_util.utcnow())
+                or _execution_grace_expired(record.expires_at, dt_util.utcnow())
             ):
                 return {"status": "not_pending"}
             call_id = record.call_id
@@ -1680,18 +1738,11 @@ class DelayedToolManager:
                 current = self._records.get(call_id)
                 if current is None or current.status != _PENDING:
                     return False
-                if self._execution_grace_expired(current, dt_util.utcnow()):
+                if _execution_grace_expired(current.expires_at, dt_util.utcnow()):
                     return not await self._async_discard(
                         call_id, "execution grace period expired"
                     )
                 return True
-
-    @staticmethod
-    def _execution_grace_expired(record: DelayedToolCall, now: datetime) -> bool:
-        if record.expires_at is None:
-            return False
-        expiry = _parse_scheduled_utc(record.expires_at)
-        return expiry is None or now >= expiry
 
     async def _async_execute_due_detached(self, call_id: str) -> bool:
         """Re-authorize a due call against live configuration and execute it once."""
@@ -1709,7 +1760,7 @@ class DelayedToolManager:
         now = dt_util.utcnow()
         if due_at > now:
             return True
-        if self._execution_grace_expired(record, now):
+        if _execution_grace_expired(record.expires_at, now):
             return not await self._async_discard(
                 call_id, "execution grace period expired"
             )
@@ -1754,12 +1805,10 @@ class DelayedToolManager:
                     call_id, "Function Tool was removed or disabled"
                 )
 
-            if record.user_id is not None:
-                user = await self.hass.auth.async_get_user(record.user_id)
-                if user is None or getattr(user, "is_active", True) is not True:
-                    return not await self._async_discard(
-                        call_id, "originating user is no longer active"
-                    )
+            if not await _async_origin_is_active(self.hass, record.user_id):
+                return not await self._async_discard(
+                    call_id, "originating user is no longer active"
+                )
 
             if (
                 record.definition_fingerprint is None
@@ -1802,10 +1851,12 @@ class DelayedToolManager:
             attempt = error = tool_result = None
             try:
                 execution_context = Context(user_id=record.user_id)
-                delayed_context = SimpleNamespace(
+                delayed_context = DelayedExecutionContext(
                     context=execution_context,
                     device_id=record.device_id,
-                    **{_DELAYED_EXECUTION_MARKER: True},
+                    function_type=current_tool["function"]["type"],
+                    due_at=due_at,
+                    expires_at=record.expires_at,
                 )
                 satellite_id = (
                     er.async_get(self.hass).async_get_entity_id(
@@ -1903,6 +1954,9 @@ class DelayedToolManager:
                 )
                 if retry is not None:
                     return False, retry
+                if not await _async_origin_is_active(self.hass, record.user_id):
+                    self._mark_terminal(claim, "originating user is no longer active")
+                    return False, not await self._async_cleanup_locked(call_id)
                 retry = await self._async_recheck_claim_time_locked(
                     record, due, claimed=True
                 )
@@ -1936,7 +1990,7 @@ class DelayedToolManager:
                     {**self._records, record.call_id: record}
                 )
             return True
-        if self._execution_grace_expired(record, now):
+        if _execution_grace_expired(record.expires_at, now):
             self._mark_terminal(record, "execution grace period expired")
             return not await self._async_cleanup_locked(record.call_id)
         return None

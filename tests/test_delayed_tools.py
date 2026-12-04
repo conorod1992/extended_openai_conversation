@@ -2173,6 +2173,7 @@ async def test_transient_execution_failure_retries_same_pending_call(
     "fault", ["transient", "persistent", "rejected-cleanup", "after-claim"]
 )
 async def test_waiter_recovers_only_durably_pending_actions(hass, monkeypatch, fault):
+    hass.auth.async_get_user.return_value = SimpleNamespace(is_active=True)
     manager = DelayedToolManager(hass)
     await manager.async_setup()
     record = _race_record()

@@ -111,6 +111,7 @@ from .debug import DebugProviderAttempt, current_debug_trace, record_debug_phase
 from .delayed_tools import (
     _DELAYED_EXECUTION_MARKER,
     DATA_DELAYED_TOOL_MANAGER,
+    DelayedExecutionContext,
     DelayedToolManager,
     _delay_as_timedelta,
     scheduled_action_local_time,
@@ -3293,8 +3294,23 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 )
         else:
             spec = function_tool.get("spec", {})
+            guest_policy = (
+                getattr(self, "_effective_guest_policy", None)
+                if isinstance(llm_context, DelayedExecutionContext)
+                else None
+            )
+            admitted_policy = guest_policy() if callable(guest_policy) else None
             arguments = await async_execution_arguments(self.hass, spec, tool_input)
-            from .execution_outcomes import execute_backend, execution_prepared
+            if isinstance(llm_context, DelayedExecutionContext):
+                from .function_tool_resolution import latest_function_tool_for_execution
+
+                await llm_context.async_require_active_origin(self.hass)
+                latest_function_tool_for_execution(self, function_tool)
+                if callable(guest_policy) and guest_policy() != admitted_policy:
+                    raise HomeAssistantError(
+                        "Guest Mode permissions changed during Scheduled Action preparation"
+                    )
+            from .execution_outcomes import execution_prepared
 
             execution_prepared(arguments)
             execution_arguments, execution_delay = split_legacy_execution_delay(

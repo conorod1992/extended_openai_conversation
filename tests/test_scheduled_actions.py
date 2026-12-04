@@ -114,6 +114,7 @@ def owner(agent):
 @pytest.fixture
 async def manager(hass):
     hass.state = CoreState.running
+    hass.auth.async_get_user.return_value = SimpleNamespace(is_active=True, is_admin=True)
     value = DelayedToolManager(hass)
     await value.async_setup()
     hass.data.setdefault(DOMAIN, {})[DATA_DELAYED_TOOL_MANAGER] = value

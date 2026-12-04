@@ -318,6 +318,8 @@ async def _entity_target_identity(
         user = await hass.auth.async_get_user(user_id)
         if user is None:
             return object(), {}  # Unknown ownership cannot establish a distinct effect.
+        if not user.is_active:
+            raise HomeAssistantError("Home Assistant user is unavailable or inactive")
         if not user.is_admin:
             from homeassistant.auth.permissions.const import POLICY_CONTROL
 

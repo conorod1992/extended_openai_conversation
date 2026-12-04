@@ -410,7 +410,7 @@ async def test_detached_outcomes_use_owned_evidence_and_sanitize_errors(
     assert manager._store.payload == {"calls": []}
 
 
-@pytest.mark.parametrize("phase", ["gate", "auth", "storage"])
+@pytest.mark.parametrize("phase", ["gate", "auth", "storage", "claim_authorization"])
 @pytest.mark.parametrize("jump", ["backward", "expire"])
 async def test_time_rechecked_after_every_authorization_wait(
     hass, monkeypatch, phase, jump
@@ -439,10 +439,11 @@ async def test_time_rechecked_after_every_authorization_wait(
         monkeypatch.setattr(
             delayed_tools, "get_agent_maintenance_gate", lambda *_: Gate()
         )
-    elif phase == "auth":
+    elif phase in {"auth", "claim_authorization"}:
 
         async def user(_):
-            adjust()
+            if phase == "auth" or manager._records[record.call_id].status == "executing":
+                adjust()
             return SimpleNamespace(is_active=True)
 
         hass.auth.async_get_user.side_effect = user

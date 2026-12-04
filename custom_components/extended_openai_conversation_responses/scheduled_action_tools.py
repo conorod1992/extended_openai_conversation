@@ -112,22 +112,24 @@ async def async_execute_scheduled_action_tool(
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
     """Check the live caller and Guest Mode before calling the shared scheduler."""
-    if owner is None or agent._effective_guest_policy().guest_active:
+
+    async def authorized() -> bool:
+        if owner is None or agent._effective_guest_policy().guest_active:
+            return False
+        if owner.user_id is None:
+            return True
+        user = await agent.hass.auth.async_get_user(owner.user_id)
+        return bool(
+            user is not None
+            and user.is_active
+            and not agent._effective_guest_policy().guest_active
+        )
+
+    if owner is None or not await authorized():
         return {
             "status": "denied",
             "error": "Scheduled actions are unavailable for this caller.",
         }
-    if owner.user_id is not None:
-        user = await agent.hass.auth.async_get_user(owner.user_id)
-        if (
-            user is None
-            or not user.is_active
-            or agent._effective_guest_policy().guest_active
-        ):
-            return {
-                "status": "denied",
-                "error": "Scheduled actions are unavailable for this caller.",
-            }
     if not (
         (operation == "list" and not arguments)
         or (
@@ -142,9 +144,6 @@ async def async_execute_scheduled_action_tool(
     manager = delayed_tool_manager(agent.hass)
     if manager is None:
         return {"status": "unavailable"}
-
-    def authorized() -> bool:
-        return not agent._effective_guest_policy().guest_active
 
     if operation == "list":
         return await manager.async_list_scheduled_actions(owner, authorized=authorized)

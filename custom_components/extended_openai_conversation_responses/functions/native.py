@@ -869,6 +869,15 @@ class NativeFunction(Function):
             # the configured symlink would detach HA from its shared file;
             # resolving again during rollback could target a different file.
             automation_path = await hass.async_add_executor_job(automation_path.resolve)
+            from ..delayed_tools import DelayedExecutionContext
+
+            if (
+                isinstance(llm_context, DelayedExecutionContext)
+                and llm_context.function_type == "native"
+            ):
+                # YAML validation and the write lock may both outlast this grant.
+                await _async_require_admin(hass, llm_context)
+                llm_context.require_due()
             definition = {key: value for key, value in config.items() if key != "id"}
             receipt = execution_started(
                 kind="automation_update",

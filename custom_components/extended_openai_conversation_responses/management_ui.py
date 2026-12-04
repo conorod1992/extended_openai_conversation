@@ -3714,14 +3714,24 @@ async def async_scheduled_actions_command(
     owner = ScheduledActionOwner(
         request.entry_id, request.subentry_id, administrator=True
     )
+
+    async def authorized() -> bool:
+        user = await request.hass.auth.async_get_user(request.user_id)
+        _require_admin(bool(user is not None and user.is_active and user.is_admin))
+        return True
+
     if action == "list":
-        return await manager.async_list_scheduled_actions(owner)
+        return await manager.async_list_scheduled_actions(owner, authorized=authorized)
     if action == "cleanup":
-        return await manager.async_cleanup_scheduled_actions(owner)
+        return await manager.async_cleanup_scheduled_actions(
+            owner, authorized=authorized
+        )
     action_id = request.message.get("action_id")
     if not isinstance(action_id, str):
         raise HomeAssistantError("A complete scheduled action ID is required")
-    return await manager.async_cancel_scheduled_action(owner, action_id)
+    return await manager.async_cancel_scheduled_action(
+        owner, action_id, authorized=authorized
+    )
 
 
 _MANAGEMENT_SECTION_HANDLERS: Final = MappingProxyType(
