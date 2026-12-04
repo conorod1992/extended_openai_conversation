@@ -1,6 +1,32 @@
 {
   "schema": "eoai-nightly-execution-contract/v1",
   "pytest": [
+    "tests_real_ha/test_composite_scheduling.py::test_composite_admission_failure_holds_dependent_write[deferred]",
+    "tests_real_ha/test_composite_scheduling.py::test_composite_admission_failure_holds_dependent_write[prepared]",
+    "tests_real_ha/test_composite_scheduling.py::test_deferred_decides_targets_using_state_at_due_time[chat_completions]",
+    "tests_real_ha/test_composite_scheduling.py::test_deferred_decides_targets_using_state_at_due_time[responses]",
+    "tests_real_ha/test_composite_scheduling.py::test_deferred_script_does_not_start_before_its_due_time",
+    "tests_real_ha/test_composite_scheduling.py::test_fixed_target_scope_change_settles_without_dispatch",
+    "tests_real_ha/test_composite_scheduling.py::test_legacy_job_keeps_id_time_and_workflow_after_opt_in",
+    "tests_real_ha/test_composite_scheduling.py::test_management_yaml_previews_migration_without_editing_saved_tool",
+    "tests_real_ha/test_composite_scheduling.py::test_preparation_value_bounds_and_typed_contract",
+    "tests_real_ha/test_composite_scheduling.py::test_prepared_expression_matches_home_assistant_render[business-delay]",
+    "tests_real_ha/test_composite_scheduling.py::test_prepared_expression_matches_home_assistant_render[conditional]",
+    "tests_real_ha/test_composite_scheduling.py::test_prepared_expression_matches_home_assistant_render[falsey-default]",
+    "tests_real_ha/test_composite_scheduling.py::test_prepared_expression_matches_home_assistant_render[falsey-kept]",
+    "tests_real_ha/test_composite_scheduling.py::test_prepared_expression_matches_home_assistant_render[null-kept]",
+    "tests_real_ha/test_composite_scheduling.py::test_prepared_expression_matches_home_assistant_render[present]",
+    "tests_real_ha/test_composite_scheduling.py::test_prepared_rejects_selected_malformed_record_before_any_effect[chat_completions]",
+    "tests_real_ha/test_composite_scheduling.py::test_prepared_rejects_selected_malformed_record_before_any_effect[responses]",
+    "tests_real_ha/test_composite_scheduling.py::test_prepared_request_rule_retains_legacy_duration_arguments",
+    "tests_real_ha/test_composite_scheduling.py::test_prepared_uses_only_selected_actions_and_renders_once[False-chat_completions]",
+    "tests_real_ha/test_composite_scheduling.py::test_prepared_uses_only_selected_actions_and_renders_once[False-responses]",
+    "tests_real_ha/test_composite_scheduling.py::test_prepared_uses_only_selected_actions_and_renders_once[True-chat_completions]",
+    "tests_real_ha/test_composite_scheduling.py::test_prepared_uses_only_selected_actions_and_renders_once[True-responses]",
+    "tests_real_ha/test_composite_scheduling.py::test_unsafe_preparation_is_rejected_without_rendering[live-state]",
+    "tests_real_ha/test_composite_scheduling.py::test_unsafe_preparation_is_rejected_without_rendering[loop-helper]",
+    "tests_real_ha/test_composite_scheduling.py::test_unsafe_preparation_is_rejected_without_rendering[multiplication]",
+    "tests_real_ha/test_composite_scheduling.py::test_unsafe_preparation_is_rejected_without_rendering[template-size]",
     "tests_real_ha/test_native_action_plan.py::test_malformed_native_record_refuses_entire_immediate_batch[chat_completions]",
     "tests_real_ha/test_native_action_plan.py::test_malformed_native_record_refuses_entire_immediate_batch[responses]",
     "tests_real_ha/test_native_action_plan.py::test_native_alias_preserves_service_schema_payload[chat_completions]",
@@ -5601,6 +5627,7 @@
       "tests_real_ha/test_trigger_capture_sensor_isolation.py"
     ],
     "functions": [
+      "tests_real_ha/test_composite_scheduling.py",
       "tests_real_ha/test_scheduled_action_authorization_races.py",
       "tests_real_ha/test_native_action_plan.py",
       "tests_real_ha/test_script_cleanup_settlement.py",
@@ -5708,6 +5735,7 @@
       "tests_real_ha/test_retained_context_publication_races.py"
     ],
     "minimum-ha-features": [
+      "tests_real_ha/test_composite_scheduling.py",
       "tests_real_ha/test_scheduled_action_authorization_races.py",
       "tests_real_ha/test_native_action_plan.py",
       "tests_real_ha/test_exact_action_timing.py",
@@ -5800,6 +5828,7 @@
       "tests_real_ha/test_provider_usage_characterization.py"
     ],
     "public-version-journeys": [
+      "tests_real_ha/test_composite_scheduling.py",
       "tests_real_ha/test_scheduled_action_authorization_races.py",
       "tests_real_ha/test_native_action_plan.py",
       "tests_real_ha/test_exact_action_timing.py",

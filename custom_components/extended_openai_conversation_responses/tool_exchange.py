@@ -25,6 +25,11 @@ from .action_timing import (
     without_timing_arguments,
 )
 from .assistant_response import classify_provider_output
+from .composite_scheduling import (
+    PREPARED,
+    async_prepare_composite_plan,
+    composite_scheduling_mode,
+)
 from .context import replace_chat_log_content
 from .delayed_tools import _delay_as_timedelta
 from .exceptions import (
@@ -638,6 +643,7 @@ async def _async_preflight_timing_call(
     opted_in = uses_action_timing(tool)
     spec = timing_specs[call.tool_name] if opted_in else tool["spec"]
     native_name = stock_native_implementation(tool)
+    prepared_composite = composite_scheduling_mode(tool["function"]) == PREPARED
     raw = call.tool_args
     if opted_in:
         intent = timing_intent(raw, spec)
@@ -674,7 +680,7 @@ async def _async_preflight_timing_call(
         arguments = validated.tool_args
         if timing is None:
             intent = _legacy_timing_intent(spec, arguments)
-        if native_name:
+        if native_name or prepared_composite:
             try:
                 business, legacy_delay = split_legacy_execution_delay(
                     tool["spec"], arguments
@@ -696,14 +702,28 @@ async def _async_preflight_timing_call(
                         raise ActionTimingError(
                             "Delay exceeds the supported scheduling range"
                         ) from err
-                plan = await async_prepare_native_plan(
-                    entity.hass,
-                    native_name,
-                    business,
-                    getattr(llm_context, "context", None) or get_active_ha_context(),
-                    exposed_entities,
-                    due_at=due_at,
+                context = (
+                    getattr(llm_context, "context", None) or get_active_ha_context()
                 )
+                if prepared_composite:
+                    plan = await async_prepare_composite_plan(
+                        entity.hass,
+                        tool,
+                        business,
+                        context,
+                        exposed_entities,
+                        due_at=due_at,
+                    )
+                else:
+                    assert native_name is not None
+                    plan = await async_prepare_native_plan(
+                        entity.hass,
+                        native_name,
+                        business,
+                        context,
+                        exposed_entities,
+                        due_at=due_at,
+                    )
             except HomeAssistantError as err:
                 terminal = not isinstance(
                     err, (NativeActionInputError, ScheduledServiceSchemaError)
@@ -915,6 +935,7 @@ async def _async_execute_with_recovery(
                     elif (
                         stock_native_implementation(tool)
                         or opted_in
+                        or composite_scheduling_mode(tool["function"]) is not None
                         or (legacy_delay and call.tool_args.get("delay") is not None)
                     ):
                         current = _resolve_current_tool(
@@ -964,8 +985,17 @@ async def _async_execute_with_recovery(
     failed_futures: list[TimingAccess] = []
     for tool_input in ordered_calls:
         checked = preflight.get(tool_input.id)
+        requested = request_tools_by_name.get(tool_input.tool_name)
         planned_future = bool(
-            checked and checked.native_plan and checked.intent in FUTURE_TIMING
+            checked
+            and checked.intent in FUTURE_TIMING
+            and (
+                checked.native_plan
+                or (
+                    requested is not None
+                    and composite_scheduling_mode(requested["function"]) is not None
+                )
+            )
         )
         try:
             reason = "tool_unavailable"
@@ -1054,7 +1084,7 @@ async def _async_execute_with_recovery(
                 )
                 continue
             if (
-                timing is not None
+                (timing is not None or (checked and checked.native_plan is not None))
                 and request_config_data is not None
                 and current_configuration_data(entity) is not request_config_data
             ):

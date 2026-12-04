@@ -8,7 +8,7 @@ from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 from homeassistant.core import Context, HomeAssistant, valid_entity_id
 from homeassistant.exceptions import HomeAssistantError
@@ -70,7 +70,7 @@ def adapt_native_aliases(
         return prepare_service_arguments(record)
 
     if implementation == _SINGLE:
-        return adapt(arguments)
+        return cast(Mapping[str, Any], adapt(arguments))
     if not isinstance(arguments.get("list"), list):
         return arguments
     return {**arguments, "list": [adapt(action) for action in arguments["list"]]}
@@ -271,6 +271,7 @@ async def async_prepare_native_plan(
     """Prepare every member before admission or dispatch. A saved plan fixes scope."""
     from .functions.native import NativeFunction
 
+    records: list[dict[str, Any]]
     if saved is not None:
         if saved.implementation != implementation:
             raise HomeAssistantError("Scheduled Action native implementation changed")
@@ -295,7 +296,7 @@ async def async_prepare_native_plan(
         ]
 
     native = NativeFunction()
-    prepared = []
+    prepared: list[PreparedNativeAction] = []
     effects: list[NativeTimingEffect] | None = []
     with bind_active_ha_context(context):
         for record in records:

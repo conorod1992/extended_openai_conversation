@@ -156,6 +156,26 @@ for (const change of ["removed", "replaced", "reopened"]) {
   await opened;
 }
 
+// Validate can show the local migration preview without persisting the draft.
+{
+  const {panel, controls: c, edit, calls, nextLoad} = harness();
+  const requested = nextLoad("serialize");
+  const opened = edit.emit("click");
+  (await requested).resolve({yaml: "Composite YAML"});
+  await opened;
+  const call = panel._call.bind(panel);
+  const message = "Deferred scheduling sets when the workflow starts.";
+  panel._call = async (...args) => ({
+    ...await call(...args),
+    type: "composite",
+    scheduling_preview: {message},
+  });
+  await c["tool-validate"].emit("click");
+  assert.ok(c["tool-error"].textContent.includes(message));
+  assert.equal(c["tool-yaml"].value, "Composite YAML");
+  assert.equal(calls.filter(item => item.action === "save").length, 0);
+}
+
 // The optional catalog cannot delay editing or saving the starter.
 {
   const {controls: c, nextLoad} = harness();

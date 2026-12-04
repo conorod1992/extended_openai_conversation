@@ -21,7 +21,7 @@ import logging
 import mimetypes
 from pathlib import Path
 import time
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 import httpx
 from openai import AsyncClient, AsyncStream, OpenAIError
@@ -37,7 +37,7 @@ from homeassistant.config_entries import ConfigSubentry
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, llm, selector
 from homeassistant.helpers.entity import Entity
-from homeassistant.util import slugify
+from homeassistant.util import dt as dt_util, slugify
 
 from .action_timing import (
     TimingClarificationRequired,
@@ -52,6 +52,13 @@ from .assistant_response import (
     responses_answer_text,
     responses_leave_tool_results_unanswered,
     separate_assistant_messages,
+)
+from .composite_scheduling import (
+    DEFERRED,
+    PREPARED,
+    async_prepare_composite_plan,
+    composite_scheduling_mode,
+    scheduled_native_implementation,
 )
 from .const import (
     API_MODE_AUTO,
@@ -163,11 +170,7 @@ from .ha_tool_result_compat import (
 from .helpers import api_provider_from_data, get_api_mode, is_native_openai_connection
 from .model_payload import RETRIEVED_DATA_SAFETY
 from .model_tool_results import async_prepare_tool_results, serialize_model_tool_result
-from .native_action_plan import (
-    async_prepare_native_plan,
-    native_dispatch_plan,
-    stock_native_implementation,
-)
+from .native_action_plan import async_prepare_native_plan, native_dispatch_plan
 from .non_streaming import completed_chat_chunks, completed_responses_events
 from .operational_errors import log_handled_failure
 from .provider_chat_filter import (
@@ -231,6 +234,13 @@ from .usage import UsageManager, extract_usage
 
 if TYPE_CHECKING:
     from . import ExtendedOpenAIConfigEntry
+    from .action_timing import ActionTiming
+    from .native_action_plan import PreparedNativePlan
+
+    class _ScheduledActionOptions(TypedDict, total=False):
+        action_timing: ActionTiming
+        native_plan: PreparedNativePlan
+
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -3312,7 +3322,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 from .function_tool_resolution import latest_function_tool_for_execution
 
                 if saved := llm_context.native_plan:
-                    implementation = stock_native_implementation(function_tool)
+                    implementation = scheduled_native_implementation(function_tool)
                     if implementation is None:
                         raise HomeAssistantError(
                             "Scheduled Action native implementation changed"
@@ -3348,6 +3358,30 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             )
             due_at = timing.due_at if timing is not None else None
             if (
+                not delayed
+                and native_plan is None
+                and composite_scheduling_mode(function_tool["function"]) == PREPARED
+            ):
+                from .ha_permissions import get_active_ha_context
+
+                try:
+                    planned_due = dt_util.utcnow() + duration if duration else due_at
+                except OverflowError as err:
+                    raise HomeAssistantError(
+                        "Delay exceeds the supported scheduling range"
+                    ) from err
+                native_plan = await async_prepare_composite_plan(
+                    self.hass,
+                    function_tool,
+                    execution_arguments,
+                    getattr(llm_context, "context", None) or get_active_ha_context(),
+                    exposed_entities,
+                    due_at=planned_due,
+                )
+                from .function_tool_resolution import latest_function_tool_for_execution
+
+                latest_function_tool_for_execution(self, function_tool)
+            if (
                 not duration
                 and due_at is None
                 and getattr(current_snapshot(), "require_positive_delay", False)
@@ -3368,6 +3402,11 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     )
                 # The scheduler owns the receipt at its transactional write,
                 # after admission checks and before a durable effect is possible.
+                options: _ScheduledActionOptions = {}
+                if timing is not None:
+                    options["action_timing"] = timing
+                if native_plan is not None:
+                    options["native_plan"] = native_plan
                 record = await manager.async_schedule(
                     self,
                     str(spec.get("name", tool_input.tool_name)),
@@ -3376,8 +3415,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     function_tool=function_tool,
                     execution_delay=duration,
                     exposed_entities=exposed_entities,
-                    **({"action_timing": timing} if timing is not None else {}),
-                    **({"native_plan": native_plan} if native_plan is not None else {}),
+                    **options,
                 )
                 return make_tool_result_content(
                     agent_id=self.entity_id,
@@ -3393,6 +3431,12 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             time_zone=timing.time_zone
                             if due_at is not None and timing
                             else None,
+                        ),
+                        **(
+                            {"execution_scope": "workflow_start"}
+                            if composite_scheduling_mode(function_tool["function"])
+                            == DEFERRED
+                            else {}
                         ),
                     ),
                 )

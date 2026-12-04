@@ -603,7 +603,10 @@ async function validateDialogTool(panel, operation = captureToolEditorOperation(
     if (!isCurrent()) return null;
     if(!result.valid){status.className="validation invalid";status.textContent=`Function configuration is invalid: ${toolErrorText(result.errors)}`;return null;}
     status.className="validation valid";
-    status.textContent=`Valid function tool / Name: ${result.name} / Type: ${result.type}`;
+    status.textContent = [
+      `Valid function tool / Name: ${result.name} / Type: ${result.type}`,
+      result.scheduling_preview?.message,
+    ].filter(Boolean).join(" ");
     root.querySelector("#tool-dialog-meta").textContent=`${result.name} / ${result.type}`;
     return result.config;
   } catch(err){if(isCurrent()){status.className="validation invalid";status.textContent=err.message||String(err);}return null;}

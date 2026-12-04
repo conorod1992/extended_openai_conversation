@@ -734,6 +734,14 @@ def check_materialized_native_timing(
     arguments: Mapping[str, Any], records: list[Any] | None = None
 ) -> None:
     """Validate all actual records before a model-origin native dispatch."""
+    from .composite_scheduling import deferred_composite_arguments
+
+    if deferred_composite_arguments.get() is arguments:
+        # A deferred workflow owns its shared variables and aliases. Only a
+        # concrete native batch record is a scheduling-metadata boundary here.
+        if _native_timing_evidence({}, records):
+            raise TimingClarificationRequired()
+        return
     business = model_timing_business_inputs()
     if business is not None and _native_timing_evidence(
         arguments, records, business=business
@@ -766,6 +774,13 @@ async def async_classify_model_timing(
     execution_arguments = execution_inputs(arguments)
     fields = scheduling_evidence_fields(execution_arguments)
     function = tool["function"]
+    from .composite_scheduling import composite_scheduling_mode
+
+    if composite_scheduling_mode(function) is not None:
+        # The explicit contract owns ordering and effect scope. Authored,
+        # named business fields may resemble timing without becoming timing.
+        declared = tool["spec"].get("parameters", {}).get("properties", {})
+        return bool(fields - declared.keys()), set(), None
     composite = function.get("type") == "composite"
     if not fields and not composite and not isinstance(arguments.get("list"), list):
         return False, set(), None
@@ -892,6 +907,12 @@ def action_timing_access(
 ) -> TimingAccess:
     """Project known writes and read-only operations without executing the tool."""
     function = tool["function"]
+    from .composite_scheduling import composite_scheduling_mode
+
+    if composite_scheduling_mode(function) is not None:
+        # Prepared plans override this fallback with their real effects.
+        # Deferred workflows can read live state and make arbitrary writes.
+        return TimingAccess(None, reads=True)
     if is_ha_tool(tool):
         live = current_snapshot().tools.get(reference_key(function))
         annotations = getattr(live.tool, "annotations", None) if live else None

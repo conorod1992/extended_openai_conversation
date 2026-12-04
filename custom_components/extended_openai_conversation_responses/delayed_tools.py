@@ -260,6 +260,7 @@ class DelayedExecutionContext:
     due_at: datetime
     expires_at: str | None
     native_plan: NativeActionPlan | None = None
+    legacy_composite: bool = False
 
     def require_due(self) -> None:
         """Reject untimely work at a boundary after the claim was accepted."""
@@ -854,6 +855,16 @@ class DelayedToolManager:
             )
         if not self._setup_complete or self._stopping:
             raise HomeAssistantError("Delayed Function Tool scheduler is unavailable")
+        from .composite_scheduling import (
+            PREPARED,
+            composite_scheduling_mode,
+            scheduled_native_implementation,
+        )
+
+        configured_tool = function_tool or {}
+        contract = composite_scheduling_mode(configured_tool.get("function", {}))
+        if contract == PREPARED and native_plan is None:
+            raise HomeAssistantError("Prepared Composite has no validated native plan")
         exact_due_at = action_timing.due_at if action_timing is not None else None
         planned_due = (
             _parse_scheduled_utc(native_plan.plan.due_at)
@@ -862,7 +873,9 @@ class DelayedToolManager:
         )
         if native_plan is not None and planned_due is None:
             raise HomeAssistantError("A scheduled native plan must have a due time")
-        check_admission = action_timing is not None or native_plan is not None
+        check_admission = (
+            action_timing is not None or native_plan is not None or contract is not None
+        )
         configuration = current_configuration_data(entity) if check_admission else None
         guest_policy = getattr(entity, "_effective_guest_policy", None)
         admitted_policy = (
@@ -876,8 +889,10 @@ class DelayedToolManager:
                 raise HomeAssistantError(
                     "Delayed Function Tool scheduler is unavailable"
                 )
-            if exact_due_at is not None:
-                check_exact_admission(self.hass, exact_due_at, action_timing.time_zone)
+            if action_timing is not None and action_timing.due_at is not None:
+                check_exact_admission(
+                    self.hass, action_timing.due_at, action_timing.time_zone
+                )
             if native_plan is not None:
                 assert planned_due is not None
                 if planned_due <= dt_util.utcnow():
@@ -974,7 +989,8 @@ class DelayedToolManager:
             if native_plan is not None:
                 if (
                     function_tool is None
-                    or native_name != native_plan.plan.implementation
+                    or scheduled_native_implementation(function_tool)
+                    != native_plan.plan.implementation
                 ):
                     raise HomeAssistantError("Scheduled native implementation changed")
                 context = context or get_active_ha_context()
@@ -1005,6 +1021,18 @@ class DelayedToolManager:
                     exposed_entities,
                     single=native_name == "execute_service_single",
                 )
+            elif contract is not None:
+                context = context or get_active_ha_context()
+                if not await _async_origin_is_active(
+                    self.hass, getattr(context, "user_id", None)
+                ):
+                    raise HomeAssistantError(
+                        "Scheduled Action caller is no longer active"
+                    )
+                if due_at <= dt_util.utcnow():
+                    raise ActionTimingError(
+                        "Scheduled Action due time passed before saving"
+                    )
             recheck_admission()
             satellite_id = get_request_satellite()
             record = DelayedToolCall(
@@ -1920,12 +1948,35 @@ class DelayedToolManager:
                     call_id, "originating user is no longer active"
                 )
 
-            if (
-                record.definition_fingerprint is None
-                or _record_definition_fingerprint(
+            from .composite_scheduling import (
+                PREPARED,
+                SCHEDULING,
+                composite_scheduling_mode,
+            )
+
+            function = current_tool["function"]
+            mode = composite_scheduling_mode(function)
+            matches = (
+                _record_definition_fingerprint(
                     record, tool_definition_fingerprint(current_tool)
                 )
-                != record.definition_fingerprint
+                == record.definition_fingerprint
+            )
+            legacy_composite = False
+            if not matches and mode is not None and record.native_plan is None:
+                # Opting in by adding only the contract preserves older jobs.
+                # Their original workflow runs without applying the new contract.
+                previous = {
+                    key: value for key, value in function.items() if key != SCHEDULING
+                }
+                legacy_composite = (
+                    record.definition_fingerprint
+                    == tool_definition_fingerprint(
+                        {**current_tool, "function": previous}
+                    )
+                )
+            if not legacy_composite and (
+                not matches or (mode == PREPARED and record.native_plan is None)
             ):
                 return not await self._async_discard(
                     call_id,
@@ -1970,6 +2021,7 @@ class DelayedToolManager:
                     due_at=due_at,
                     expires_at=record.expires_at,
                     native_plan=record.native_plan,
+                    legacy_composite=legacy_composite,
                 )
                 satellite_id = (
                     er.async_get(self.hass).async_get_entity_id(

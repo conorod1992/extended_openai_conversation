@@ -94,6 +94,66 @@ For example, `"delay": {"minutes": 10}` schedules the configured operation for l
 
 The legacy scheduling schema must declare an object with at least one of `hours`, `minutes`, or `seconds` as a numeric property and no other named properties. Other arguments named `delay` keep their authored meaning.
 
+## Scheduling a custom Composite
+
+Open the Composite in **Capabilities → Functions** and select **Validate**.
+The scheduling preview checks the YAML locally and explains which contract the
+sequence can use. It leaves the draft and the queue untouched.
+
+Choose **prepared** scheduling when declared inputs and Template aliases can
+produce the native action records before the workflow runs. For example, this
+Composite turns off an exposed light selected by the request.
+
+```yaml
+action_timing: true
+spec:
+  name: turn_off_selected_light
+  description: Turn off the selected light.
+  parameters:
+    type: object
+    properties:
+      light_id: {type: string}
+    required: [light_id]
+function:
+  type: composite
+  scheduling: {mode: prepared, targets: fixed}
+  sequence:
+    - type: template
+      value_template: "{{ [{'domain': 'light', 'service': 'turn_off', 'service_data': {'entity_id': light_id}}] }}"
+      parse_result: true
+      response_variable: list
+    - type: native
+      name: execute_service
+```
+
+Prepared sequences end in one native service step. That step can take multiple
+actions. The preceding steps can use declared inputs, earlier aliases, container
+literals, bracket lookups, conditionals, `default`, and `list`. There can be up
+to eight preparation templates, each up to 2,048 characters and 128 syntax
+nodes. Preparation data is limited to 8,192 UTF-8 bytes, 1,024 values, and 24
+levels of nesting. For a future request, Home Assistant renders the steps once
+when the request is admitted. EOAI validates and saves the resulting service
+records with their fixed targets. If the target set or comparable HA service
+arguments change before dispatch, EOAI settles the job without sending it to
+the service. Services whose effect scope cannot be proven are treated
+conservatively when ordering calls.
+
+Use **deferred** scheduling for workflows that read current state, run scripts,
+or depend on other child results. Place
+`scheduling: {mode: deferred, targets: dynamic}` under the Composite's
+`function`. The scheduled time is when EOAI starts the workflow. The authored
+sequence chooses targets and makes decisions at that time, under current HA
+permissions. For example, a workflow can wait until 11 pm and then choose a
+light based on occupancy. Any effects within that workflow follow its authored
+logic.
+
+The top-level model-facing `timing` envelope and supported legacy duration
+argument belong to EOAI. Template variables and aliases contain the authored
+business data. Service-specific parameters belong under `service_data`. Adding
+only the scheduling contract preserves matching pending calls and their original
+workflow behavior. Edits to the authored inputs or sequence are still subject
+to the existing pending-job definition check.
+
 ## What happens if Home Assistant restarts?
 
 Pending delayed calls are saved. If Home Assistant or the integration restarts before a call is due, an eligible pending action can be restored and dispatched using the original Home Assistant caller’s context. An existing provider entry can load its local runtime after a temporary connection error or timeout during the startup probe. Saved actions can then dispatch while model-backed requests still need the provider to recover. Invalid credentials can still prevent the entry from loading.

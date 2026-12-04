@@ -11,8 +11,16 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, llm
 
+from ..composite_scheduling import (
+    DEFERRED,
+    PREPARED,
+    SCHEDULING,
+    composite_scheduling_mode,
+    deferred_composite_arguments,
+)
 from ..execution_outcomes import owns_execution_receipts
 from ..function_execution import propagate_function_execution_errors
+from ..native_action_plan import prepared_dispatch_plan
 from .base import Function, _RuntimeFunctionConfig
 
 MAX_COMPOSITE_DEPTH = 32
@@ -79,7 +87,8 @@ class CompositeFunction(Function):
                         cv.ensure_list,
                         vol.Length(min=1),
                         [self.function_schema],
-                    )
+                    ),
+                    vol.Optional(SCHEDULING): dict,
                 }
             )
         )
@@ -94,6 +103,8 @@ class CompositeFunction(Function):
 
         if not isinstance(function_config, dict):
             raise vol.Invalid("expected dictionary")
+        if SCHEDULING in function_config and function_config.get("type") == "composite":
+            raise vol.Invalid("Only the top-level Composite can declare scheduling")
 
         function = get_function(function_config["type"])
         nested = deepcopy(function_config)
@@ -125,6 +136,43 @@ class CompositeFunction(Function):
         llm_context: llm.LLMContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> Any:
+        mode = (
+            None
+            if getattr(llm_context, "legacy_composite", False)
+            else composite_scheduling_mode(function_config)
+        )
+        if mode == PREPARED:
+            from . import get_function
+
+            if prepared_dispatch_plan(arguments) is None:
+                raise HomeAssistantError(
+                    "Prepared Composite has no validated native plan"
+                )
+            return await get_function("native").execute(
+                hass,
+                function_config["sequence"][-1],
+                arguments,
+                llm_context,
+                exposed_entities,
+            )
+        deferred = mode == DEFERRED or deferred_composite_arguments.get() is arguments
+        shared = arguments.copy()
+        token = deferred_composite_arguments.set(shared if deferred else None)
+        try:
+            return await self._async_execute_sequence(
+                hass, function_config, shared, llm_context, exposed_entities
+            )
+        finally:
+            deferred_composite_arguments.reset(token)
+
+    async def _async_execute_sequence(
+        self,
+        hass: HomeAssistant,
+        function_config: dict[str, Any],
+        new_arguments: dict[str, Any],
+        llm_context: llm.LLMContext | None,
+        exposed_entities: list[dict[str, Any]],
+    ) -> Any:
         from . import get_function
 
         # Preflight every child before allowing any earlier child to execute.
@@ -137,7 +185,6 @@ class CompositeFunction(Function):
                 "Composite function sequence must contain at least one function"
             )
 
-        new_arguments = arguments.copy()
         result: Any = None
 
         for index, next_function_config in enumerate(sequence):

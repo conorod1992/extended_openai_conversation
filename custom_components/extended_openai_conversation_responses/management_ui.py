@@ -2552,6 +2552,8 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
             ]
         }
     if action == "validate_yaml":
+        from .composite_scheduling import composite_scheduling_preview
+
         result = _validation_result(
             lambda: validate_single_function_tool(message.get("yaml"))
         )
@@ -2565,6 +2567,8 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
                     "description": tool["spec"].get("description", ""),
                 }
             )
+            if preview := composite_scheduling_preview(tool):
+                result["scheduling_preview"] = preview
         return result
     if action == "validate_current":
         state, _ = repair_state_for_projection(persisted_config_projection(subentry))

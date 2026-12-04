@@ -812,6 +812,9 @@ def validate_function_tools(value: Any) -> list[dict[str, Any]]:
                 f"{field}.function.type", f"unrecognized function type: {function_type}"
             )
         try:
+            from .composite_scheduling import validate_composite_scheduling
+
+            validate_composite_scheduling(tool)
             get_function(function_type).validate_schema(deepcopy(function_config))
         except Exception as err:
             raise AgentConfigError(
