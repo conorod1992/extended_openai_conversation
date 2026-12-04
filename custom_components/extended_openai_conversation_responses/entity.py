@@ -2679,6 +2679,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         current_tool_calls: dict[tuple[int, int], _ChatToolFragments] = {}
         reasoning_parts: list[str] | None = None
         first_chunk = True
+        answer_seen = False
         refusal_seen = False
         terminal_finish_seen = False
         terminal_finish_reason: str | None = None
@@ -2811,8 +2812,19 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 await async_recover_trailing_usage(result, request_usage)
                 raise
 
+            # A refusal-only response is usable. Adding a refusal to an answer
+            # that the provider filtered cannot clear the answer for presentation.
+            if finish_reason == "content_filter" and (
+                answer_seen or content_value or not (refusal_seen or refusal_value)
+            ):
+                await async_recover_trailing_usage(result, request_usage)
+                raise HomeAssistantError(
+                    "OpenAI response was blocked by the provider content filter"
+                )
+
             if delta_content:
                 if content_value:
+                    answer_seen = True
                     yield {"content": content_value}
                 elif not isinstance(delta_content, str):
                     _LOGGER.warning(
@@ -2920,22 +2932,18 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 "content_filter",
             }:
                 terminal_native_finish_reason = native_reason
-            if finish_reason in {"stop", "tool_calls", "function_call"}:
+            if finish_reason in {
+                "stop",
+                "tool_calls",
+                "function_call",
+                "content_filter",
+            }:
                 terminal_finish_seen = True
                 terminal_finish_reason = finish_reason
             if finish_reason == "length":
                 token_limit_reached = True
                 terminal_finish_seen = True
                 terminal_finish_reason = finish_reason
-            if finish_reason == "content_filter":
-                if not refusal_seen:
-                    await async_recover_trailing_usage(result, request_usage)
-                    raise HomeAssistantError(
-                        "OpenAI response was blocked by the provider content filter"
-                    )
-                terminal_finish_seen = True
-                terminal_finish_reason = finish_reason
-
             # Keep consuming after the stop chunk so providers that honor
             # stream_options.include_usage can deliver their final usage-only chunk.
 

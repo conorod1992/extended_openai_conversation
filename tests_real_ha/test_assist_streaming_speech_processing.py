@@ -340,13 +340,22 @@ async def test_assist_tts_engine_receives_cleaned_text(hass, hass_ws_client, mon
     )
 
 
-def _chat_sse_deltas(parts: list[str]) -> bytes:
+def _chat_sse_deltas(
+    parts: list[str], *, filtered_refusal: str | None = None
+) -> bytes:
     """Return one real Chat Completions SSE response split across provider deltas."""
     events: list[str] = []
     for index, content in enumerate(parts):
         delta: dict[str, Any] = {"content": content}
         if index == 0:
             delta["role"] = "assistant"
+        finish_reason = None
+        if index == len(parts) - 1:
+            if filtered_refusal is None:
+                finish_reason = "stop"
+            else:
+                delta["refusal"] = filtered_refusal
+                finish_reason = "content_filter"
         chunk = {
             "id": "chatcmpl-assist-streaming-speech",
             "object": "chat.completion.chunk",
@@ -356,7 +365,7 @@ def _chat_sse_deltas(parts: list[str]) -> bytes:
                 {
                     "index": 0,
                     "delta": delta,
-                    "finish_reason": "stop" if index == len(parts) - 1 else None,
+                    "finish_reason": finish_reason,
                 }
             ],
         }
@@ -436,11 +445,15 @@ async def _speech_agent(hass: HomeAssistant, *, azure: bool = False, **options) 
     [
         "blocked",
         "filter-error",
+        "content-with-refusal",
+        "refusal-only",
         "allowed",
         "tool",
         "conditional",
         "env-blocked",
         "env-filter-error",
+        "env-content-with-refusal",
+        "env-refusal-only",
         "env-allowed",
     ],
 )
@@ -498,6 +511,7 @@ async def test_azure_moderation_precedes_assist_progress_and_tts(
     content = (
         "The kitchen window was open for the entire morning and is now ready to close."
     )
+    refusal = "I cannot help with that request."
     allowed = {"violence": {"filtered": False, "severity": "safe"}}
     annotations = {
         "blocked": {"violence": {"filtered": True, "severity": "high"}},
@@ -540,17 +554,21 @@ async def test_azure_moderation_precedes_assist_progress_and_tts(
         )
 
     calls = await _prepare_service(hass) if decision == "tool" else []
-    answer = (
-        _chat_sse_tool_call(
+    if decision == "conditional":
+        answer = _chat_sse_tool_call(
             name="set_continue_conversation",
             arguments={
                 "continue_conversation": True,
                 "response": content,
             },
         )
-        if decision == "conditional"
-        else _chat_sse_deltas([content[:48], content[48:]])
-    )
+    else:
+        parts = [content[:48], content[48:]]
+        if decision in {"content-with-refusal", "refusal-only"}:
+            parts = [*parts, ""] if decision == "content-with-refusal" else [""]
+            answer = _chat_sse_deltas(parts, filtered_refusal=refusal)
+        else:
+            answer = _chat_sse_deltas(parts)
     followup = (
         _chat_sse_tool_call(
             "followup-finalizer",
@@ -587,17 +605,19 @@ async def test_azure_moderation_precedes_assist_progress_and_tts(
         assert wire.requests[0]["path"] == "/openai/v1/chat/completions"
     run = (await agent._usage.async_backup_data())["runs"][-1]
     assert run["total_tokens"] == 30
-    rejected = decision in annotations
-    assert run["successful"] is not rejected
+    expected = refusal if decision == "refusal-only" else content
+    rejected = decision in annotations or decision == "content-with-refusal"
     if rejected:
         error = _final_speech(events)
+        assert content not in json.dumps(events)
+        assert all(content not in text for text in spoken)
         assert "content filter" in error
         assert (_progressive_text(events), spoken) == ("", [error])
-        assert content not in json.dumps(events)
     else:
-        assert _progressive_text(events) == content
-        assert _final_speech(events) == content
-        assert spoken == [content]
+        assert _progressive_text(events) == expected
+        assert _final_speech(events) == expected
+        assert spoken == [expected]
+    assert run["successful"] is not rejected
     if decision == "tool":
         assert len(calls) == 1
         assert _tool_result_from_chat_request(wire.requests[1]["body"])["result"][0][
@@ -611,7 +631,8 @@ async def test_azure_moderation_precedes_assist_progress_and_tts(
     )
     assert _final_speech(events) == "Follow-up reply."
     history = json.dumps(wire.requests[-1]["body"]["messages"])
-    assert (content in history) is not rejected
+    assert (expected in history) is not rejected
+    assert (refusal in history) is (decision == "refusal-only")
 
 
 async def test_assist_progressive_speech_preserves_split_literal_identifiers(
