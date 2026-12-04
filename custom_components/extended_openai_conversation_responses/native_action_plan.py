@@ -10,12 +10,17 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 
+from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import Context, HomeAssistant, valid_entity_id
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
 from .execution_arguments import prepare_service_arguments
-from .ha_actions import async_authorize_ha_action, resolve_action_entity_ids
+from .ha_actions import (
+    action_requires_available_entities,
+    async_authorize_ha_action,
+    resolve_action_entity_ids,
+)
 from .ha_permissions import bind_active_ha_context
 from .ha_service_compat import (
     NativeTimingEffect,
@@ -190,6 +195,17 @@ class PreparedNativePlan:
     user_id: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class NativePreparationRefusal:
+    """Keep an immediate refusal bound to its call without submitting a service."""
+
+    implementation: str
+    error: HomeAssistantError
+
+
+type NativePreparation = PreparedNativePlan | NativePreparationRefusal
+
+
 def _scope(hass: HomeAssistant, entity_ids: set[str]) -> TargetScope:
     registry = er.async_get(hass)
     return tuple(
@@ -228,6 +244,13 @@ def require_current_action(hass: HomeAssistant, prepared: PreparedNativeAction) 
         raise HomeAssistantError(
             "Home Assistant service or targets changed after preparation"
         )
+    require_available = action_requires_available_entities(
+        action.domain, action.service
+    )
+    for entity_id, _ in action.scope:
+        state = hass.states.get(entity_id)
+        if state is None or (require_available and state.state == STATE_UNAVAILABLE):
+            raise HomeAssistantError("A Home Assistant target is no longer available")
 
 
 async def async_authorize_prepared_action(
@@ -352,14 +375,14 @@ async def async_prepare_native_plan(
     )
 
 
-_DISPATCH_PLAN: ContextVar[tuple[dict[str, Any], PreparedNativePlan] | None] = (
+_DISPATCH_PLAN: ContextVar[tuple[dict[str, Any], NativePreparation] | None] = (
     ContextVar("eoai_stock_native_dispatch_plan", default=None)
 )
 
 
 @contextmanager
 def native_dispatch_plan(
-    arguments: dict[str, Any], plan: PreparedNativePlan | None
+    arguments: dict[str, Any], plan: NativePreparation | None
 ) -> Iterator[None]:
     token = _DISPATCH_PLAN.set((arguments, plan) if plan is not None else None)
     try:
@@ -368,6 +391,6 @@ def native_dispatch_plan(
         _DISPATCH_PLAN.reset(token)
 
 
-def prepared_dispatch_plan(arguments: dict[str, Any]) -> PreparedNativePlan | None:
+def prepared_dispatch_plan(arguments: dict[str, Any]) -> NativePreparation | None:
     binding = _DISPATCH_PLAN.get()
     return binding[1] if binding is not None and binding[0] is arguments else None

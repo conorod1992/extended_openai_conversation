@@ -137,7 +137,7 @@ from .function_execution import (
     async_execution_arguments,
     function_execution_errors_propagate,
     prepared_action_timing,
-    prepared_native_plan,
+    prepared_native_action,
     split_legacy_execution_delay,
 )
 from .function_groups import FunctionToolAdmission, is_function_group_loader
@@ -170,7 +170,12 @@ from .ha_tool_result_compat import (
 from .helpers import api_provider_from_data, get_api_mode, is_native_openai_connection
 from .model_payload import RETRIEVED_DATA_SAFETY
 from .model_tool_results import async_prepare_tool_results, serialize_model_tool_result
-from .native_action_plan import async_prepare_native_plan, native_dispatch_plan
+from .native_action_plan import (
+    NativePreparationRefusal,
+    PreparedNativePlan,
+    async_prepare_native_plan,
+    native_dispatch_plan,
+)
 from .non_streaming import completed_chat_chunks, completed_responses_events
 from .operational_errors import log_handled_failure
 from .provider_chat_filter import (
@@ -235,7 +240,6 @@ from .usage import UsageManager, extract_usage
 if TYPE_CHECKING:
     from . import ExtendedOpenAIConfigEntry
     from .action_timing import ActionTiming
-    from .native_action_plan import PreparedNativePlan
 
     class _ScheduledActionOptions(TypedDict, total=False):
         action_timing: ActionTiming
@@ -3299,7 +3303,12 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
     ) -> conversation.ToolResultContent:
         """Execute a configured Function Tool."""
         delayed = getattr(llm_context, _DELAYED_EXECUTION_MARKER, False)
-        native_plan = prepared_native_plan(tool_input) if not delayed else None
+        native_preparation = prepared_native_action(tool_input) if not delayed else None
+        native_plan = (
+            native_preparation
+            if isinstance(native_preparation, PreparedNativePlan)
+            else None
+        )
         if is_ha_tool(function_tool):
             if delayed:
                 raise HomeAssistantError(
@@ -3492,7 +3501,12 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
 
             with (
                 function_tool_log_context(tool_input.tool_name),
-                native_dispatch_plan(execution_arguments, native_plan),
+                native_dispatch_plan(
+                    execution_arguments,
+                    native_preparation
+                    if isinstance(native_preparation, NativePreparationRefusal)
+                    else native_plan,
+                ),
             ):
                 from .execution_outcomes import execute_backend
 

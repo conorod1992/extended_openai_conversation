@@ -72,6 +72,8 @@ from .model_search_hardening import (
 )
 from .native_action_plan import (
     NativeActionInputError,
+    NativePreparation,
+    NativePreparationRefusal,
     PreparedNativePlan,
     adapt_native_aliases,
     async_prepare_native_plan,
@@ -485,6 +487,7 @@ class _TimingPreflight:
     terminal: bool = False
     clarify: bool = False
     native_plan: PreparedNativePlan | None = None
+    native_refusal: NativePreparationRefusal | None = None
 
 
 def _native_dispatch_outcome(
@@ -663,8 +666,13 @@ async def _async_preflight_timing_call(
     )
     terminal = False
     plan = None
+    refusal = None
     if isinstance(outcome, CorrectableToolFailure):
-        if native_name and not _has_native_action(native_name, arguments):
+        if (
+            native_name
+            and (opted_in or intent is not TimingIntent.IMMEDIATE)
+            and not _has_native_action(native_name, arguments)
+        ):
             outcome = correctable_validation_failure(_UnmatchedTimingAction())
             terminal = True
             if intent is not TimingIntent.IMMEDIATE:
@@ -725,10 +733,19 @@ async def _async_preflight_timing_call(
                         due_at=due_at,
                     )
             except HomeAssistantError as err:
-                terminal = not isinstance(
-                    err, (NativeActionInputError, ScheduledServiceSchemaError)
-                )
-                outcome = correctable_validation_failure(err)
+                if (
+                    native_name is not None
+                    and intent is TimingIntent.IMMEDIATE
+                    and not isinstance(err, NativeActionInputError)
+                ):
+                    # Preserve the admitted refusal while allowing the live
+                    # policy and the native result boundary to report it.
+                    refusal = NativePreparationRefusal(native_name, err)
+                else:
+                    terminal = not isinstance(
+                        err, (NativeActionInputError, ScheduledServiceSchemaError)
+                    )
+                    outcome = correctable_validation_failure(err)
     if plan is not None:
         return _TimingPreflight(outcome, intent, plan.effects, native_plan=plan)
     effects = (
@@ -736,7 +753,7 @@ async def _async_preflight_timing_call(
         if intent in FUTURE_TIMING or isinstance(outcome, CorrectableToolFailure)
         else None
     )
-    return _TimingPreflight(outcome, intent, effects, terminal)
+    return _TimingPreflight(outcome, intent, effects, terminal, native_refusal=refusal)
 
 
 async def _async_validate_recoverable_call(
@@ -848,7 +865,7 @@ async def _execute_bound(
     retained_tool_input: llm.ToolInput,
     timing: ActionTiming | None,
     business_fields: set[str],
-    native_plan: PreparedNativePlan | None,
+    native_preparation: NativePreparation | None,
 ) -> conversation.ToolResultContent:
     """Execute one prepared call with strict runtime-failure semantics bound."""
     with (
@@ -863,7 +880,7 @@ async def _execute_bound(
                 for key in business_fields
                 if key in tool_input.tool_args
             },
-            native_plan=native_plan,
+            native_preparation=native_preparation,
         ),
     ):
         return cast(
@@ -1113,7 +1130,7 @@ async def _async_execute_with_recovery(
                 tool_input,
                 timing,
                 business_fields.get(tool_input.id, set()),
-                checked.native_plan if checked else None,
+                (checked.native_plan or checked.native_refusal) if checked else None,
             )
         except BaseException as err:
             if (

@@ -20,7 +20,7 @@ from ..composite_scheduling import (
 )
 from ..execution_outcomes import owns_execution_receipts
 from ..function_execution import propagate_function_execution_errors
-from ..native_action_plan import prepared_dispatch_plan
+from ..native_action_plan import PreparedNativePlan, prepared_dispatch_plan
 from .base import Function, _RuntimeFunctionConfig
 
 MAX_COMPOSITE_DEPTH = 32
@@ -144,7 +144,7 @@ class CompositeFunction(Function):
         if mode == PREPARED:
             from . import get_function
 
-            if prepared_dispatch_plan(arguments) is None:
+            if not isinstance(prepared_dispatch_plan(arguments), PreparedNativePlan):
                 raise HomeAssistantError(
                     "Prepared Composite has no validated native plan"
                 )

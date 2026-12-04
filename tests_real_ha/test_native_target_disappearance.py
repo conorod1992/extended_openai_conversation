@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 import voluptuous as vol
 
+from custom_components.extended_openai_conversation_responses import ha_actions
 from custom_components.extended_openai_conversation_responses.built_in_functions import (
     BUILT_IN_FUNCTION_PRESETS,
 )
@@ -19,9 +20,6 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONF_CHAT_MODEL,
     CONF_FUNCTION_TOOL_ERROR_RECOVERY,
     CONF_FUNCTION_TOOLS,
-)
-from custom_components.extended_openai_conversation_responses.functions import (
-    native as native_module,
 )
 from homeassistant.components import conversation
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
@@ -63,7 +61,7 @@ def _arguments() -> dict[str, Any]:
                 "service": _SERVICE,
                 "service_data": {ATTR_ENTITY_ID: [_ENTITY_ID]},
             }
-        ]
+        ],
     }
 
 
@@ -151,14 +149,15 @@ async def test_native_service_target_disappears_before_dispatch_and_next_turn_re
 
     dispatch_entered = asyncio.Event()
     allow_dispatch = asyncio.Event()
-    real_call = native_module.async_call_ha_action
+    real_call = ha_actions.async_dispatch_ha_service
 
     async def gated_call(*args: Any, **kwargs: Any) -> Any:
+        assert kwargs["native_action"] is not None
         dispatch_entered.set()
         await allow_dispatch.wait()
         return await real_call(*args, **kwargs)
 
-    monkeypatch.setattr(native_module, "async_call_ha_action", gated_call)
+    monkeypatch.setattr(ha_actions, "async_dispatch_ha_service", gated_call)
 
     failing_wire = _install_wire(
         monkeypatch,
@@ -203,7 +202,10 @@ async def test_native_service_target_disappears_before_dispatch_and_next_turn_re
         assert len(failed_tool_result["result"]) == 1
         error = failed_tool_result["result"][0]
         assert "error" in error
-        assert error["error"] == "Function execution failed. Check the tool configuration and permissions."
+        assert (
+            error["error"]
+            == "Function execution failed. Check the tool configuration and permissions."
+        )
         assert _ENTITY_ID not in error["error"]
 
     # Restore the same real target and prove a completely separate public Assist

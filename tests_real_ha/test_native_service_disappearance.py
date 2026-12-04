@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from custom_components.extended_openai_conversation_responses import ha_actions
 from custom_components.extended_openai_conversation_responses.built_in_functions import (
     BUILT_IN_FUNCTION_PRESETS,
 )
@@ -17,9 +18,6 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONF_CHAT_MODEL,
     CONF_FUNCTION_TOOL_ERROR_RECOVERY,
     CONF_FUNCTION_TOOLS,
-)
-from custom_components.extended_openai_conversation_responses.functions import (
-    native as native_module,
 )
 from homeassistant.components import conversation
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
@@ -59,7 +57,7 @@ def _arguments() -> dict[str, Any]:
                 "service": _SERVICE,
                 "service_data": {ATTR_ENTITY_ID: [_ENTITY_ID]},
             }
-        ]
+        ],
     }
 
 
@@ -128,22 +126,22 @@ async def test_native_service_disappears_before_dispatch_and_next_turn_recovers(
     agent = conversation.async_get_agent(hass, entry.entry_id)
     assert agent is not None
 
-    real_call = native_module.async_call_ha_action
+    real_call = ha_actions.async_dispatch_ha_service
     remove_service_once = True
 
     async def remove_before_dispatch(*args: Any, **kwargs: Any) -> Any:
         nonlocal remove_service_once
+        assert kwargs["native_action"] is not None
         if remove_service_once:
             remove_service_once = False
-            # Reaching this seam proves execute_service_single() already saw the
-            # service as registered and completed the native target/exposure checks.
+            # The prepared service was registered and authorized before this seam.
             hass.services.async_remove(_DOMAIN, _SERVICE)
             assert not hass.services.has_service(_DOMAIN, _SERVICE)
         return await real_call(*args, **kwargs)
 
     monkeypatch.setattr(
-        native_module,
-        "async_call_ha_action",
+        ha_actions,
+        "async_dispatch_ha_service",
         remove_before_dispatch,
     )
 
@@ -187,7 +185,10 @@ async def test_native_service_disappears_before_dispatch_and_next_turn_recovers(
         failure = failed_tool_result["result"][0]
         assert "error" in failure
         error_text = failure["error"].casefold()
-        assert error_text == "function execution failed. check the tool configuration and permissions."
+        assert (
+            error_text
+            == "function execution failed. check the tool configuration and permissions."
+        )
 
     # Restore the exact same real HA service and prove the same loaded agent/tool
     # succeeds on a completely separate public Conversation turn.

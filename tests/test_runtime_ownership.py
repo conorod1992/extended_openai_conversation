@@ -324,7 +324,7 @@ async def test_validation_once_and_results_in_provider_order(
             },
             "function": {
                 "type": "native",
-                "name": "get_history" if read_only else "execute_service_single",
+                "name": "get_history" if read_only else "send_broadcast",
             },
         }
         for index in range(2)
@@ -413,7 +413,7 @@ async def test_owned_executor_failure_closes_every_retained_call(
             "spec": {"name": str(index), "parameters": {"type": "object"}},
             "function": {
                 "type": "native",
-                "name": "get_history" if read_only else "execute_service_single",
+                "name": "get_history" if read_only else "send_broadcast",
             },
         }
         for index in range(3)

@@ -49,6 +49,7 @@ from ..helpers import get_exposed_entities
 from ..indirect_targets import validate_indirect_targets
 from ..intercom import async_get_intercom
 from ..native_action_plan import (
+    NativePreparationRefusal,
     PreparedNativeAction,
     PreparedNativePlan,
     async_authorize_prepared_action,
@@ -540,13 +541,21 @@ class NativeFunction(Function):
 
         if name not in NATIVE_FUNCTION_IMPLEMENTATIONS:
             raise NativeNotFound(name)
-        if (plan := prepared_dispatch_plan(arguments)) is not None:
-            if name != plan.plan.implementation:
+        if isinstance(
+            preparation := prepared_dispatch_plan(arguments), NativePreparationRefusal
+        ):
+            if name != preparation.implementation:
+                raise HomeAssistantError(
+                    "Prepared native action implementation changed"
+                )
+            return self._refuse_native_plan(name, preparation.error)
+        if preparation is not None:
+            if name != preparation.plan.implementation:
                 raise HomeAssistantError(
                     "Prepared native action implementation changed"
                 )
             return await self._async_execute_native_plan(
-                hass, plan, llm_context, exposed_entities
+                hass, preparation, llm_context, exposed_entities
             )
         if name == "execute_service":
             return await self.execute_service(
@@ -762,8 +771,13 @@ class NativeFunction(Function):
         context = getattr(llm_context, "context", None) or get_active_ha_context()
         if getattr(context, "user_id", None) != plan.user_id:
             raise HomeAssistantError("Native action caller changed after preparation")
-        for item in plan.actions:
-            await async_authorize_prepared_action(hass, item, context, exposed_entities)
+        try:
+            for item in plan.actions:
+                await async_authorize_prepared_action(
+                    hass, item, context, exposed_entities
+                )
+        except HomeAssistantError as err:
+            return self._refuse_native_plan(plan.plan.implementation, err)
 
         async def execute(item: PreparedNativeAction) -> dict[str, Any]:
             action = item.action
@@ -789,6 +803,17 @@ class NativeFunction(Function):
             with execution_child(index):
                 results.append(await execute(item))
         return results
+
+    @staticmethod
+    def _refuse_native_plan(
+        implementation: str, err: HomeAssistantError
+    ) -> list[dict[str, Any]] | dict[str, Any]:
+        from ..execution_outcomes import execution_refused
+
+        execution_refused()
+        log_handled_failure(_LOGGER, "Native Function Tool preparation refused", err)
+        failure = backend_failure(str(err), err)
+        return [failure] if implementation == "execute_service" else failure
 
     async def _async_execute_service_record(
         self,

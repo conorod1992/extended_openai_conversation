@@ -28,7 +28,7 @@ from .schema_references import local_pointer_parts, resolve_pointer
 
 if TYPE_CHECKING:
     from .action_timing import ActionTiming
-    from .native_action_plan import PreparedNativePlan
+    from .native_action_plan import NativePreparation
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1202,7 +1202,7 @@ class PreparedFunctionCall:
     retained_input: llm.ToolInput | None = None
     timing: ActionTiming | None = None
     timing_business_inputs: dict[str, Any] | None = None
-    native_plan: PreparedNativePlan | None = None
+    native_preparation: NativePreparation | None = None
 
 
 _VALIDATED_CALL: ContextVar[PreparedFunctionCall | None] = ContextVar(
@@ -1218,7 +1218,7 @@ def validated_function_call(
     retained_tool_input: llm.ToolInput | None = None,
     timing: ActionTiming | None = None,
     timing_business_inputs: dict[str, Any] | None = None,
-    native_plan: PreparedNativePlan | None = None,
+    native_preparation: NativePreparation | None = None,
 ) -> Iterator[None]:
     """Own prepared-call validation and its retained alias across dispatch."""
     token = _VALIDATED_CALL.set(
@@ -1229,7 +1229,7 @@ def validated_function_call(
             retained_tool_input,
             timing,
             deepcopy(timing_business_inputs),
-            native_plan,
+            native_preparation,
         )
     )
     try:
@@ -1264,18 +1264,18 @@ def model_timing_business_inputs() -> Mapping[str, Any] | None:
     return None
 
 
-def prepared_native_plan(tool_input: llm.ToolInput) -> PreparedNativePlan | None:
-    """Use the server-owned plan only for its validated invocation."""
+def prepared_native_action(tool_input: llm.ToolInput) -> NativePreparation | None:
+    """Use the server-owned preparation result only for its validated invocation."""
     prepared = _VALIDATED_CALL.get()
     if prepared is not None and prepared.tool_input is tool_input:
         if (
-            prepared.native_plan is not None
+            prepared.native_preparation is not None
             and prepared.arguments_snapshot != tool_input.tool_args
         ):
             raise HomeAssistantError(
                 "Native action arguments changed after preparation"
             )
-        return prepared.native_plan
+        return prepared.native_preparation
     return None
 
 
