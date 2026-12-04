@@ -402,15 +402,7 @@ class _InputEvaluation:
 
         if isinstance(plan, _TemplateOutput):
             value = self.project(plan.expression, plan.aliases, plan.globals, depth + 1)
-            if isinstance(value, str):
-                # TemplateFunction parses the entire rendered text, not the
-                # individual string values inside a returned collection.
-                return (
-                    _parse_result(value.strip())
-                    if len(value) <= _MAX_TEMPLATE_SOURCE
-                    else _MISSING
-                )
-            return _MISSING if value is _ABSENT else value
+            return self.parse_output(value, depth)
         if isinstance(plan, _InputConstant):
             return plan.value
         if isinstance(plan, _InputPath):
@@ -461,6 +453,26 @@ class _InputEvaluation:
                 return _MISSING
             return default if value is _ABSENT else value
         return value if isinstance(value, (list, _UnresolvedInput)) else _MISSING
+
+    def parse_output(self, value: Any, depth: int) -> Any:
+        """Apply HA's result conversion to each possible rendered output."""
+        if isinstance(value, _UnresolvedInput) and value.choices:
+            if depth >= _MAX_PLAN_DEPTH or self.remaining < len(value.choices):
+                return _UnresolvedInput(truncated=True)
+            self.remaining -= len(value.choices)
+            return _UnresolvedInput(
+                tuple(self.parse_output(choice, depth + 1) for choice in value.choices),
+                value.truncated,
+            )
+        if isinstance(value, str):
+            # TemplateFunction parses the entire rendered text, not the
+            # individual string values inside a returned collection.
+            return (
+                _parse_result(value.strip())
+                if len(value) <= _MAX_TEMPLATE_SOURCE
+                else _MISSING
+            )
+        return _MISSING if value is _ABSENT else value
 
 
 def _known_input(value: Any) -> bool:
@@ -557,6 +569,33 @@ def _inspect_projected_record(record: Mapping[str, Any]) -> _NativeAdmission:
     return _NativeAdmission(status)
 
 
+def _possible_native_record_timing(value: _UnresolvedInput, *, member: bool) -> bool:
+    """Inspect candidate records only at positions consumed by the native batch."""
+    pending: list[tuple[Any, bool]] = [(value, member)]
+    for _ in range(_MAX_TEMPLATE_NODES):
+        if not pending:
+            return False
+        candidate, member = pending.pop()
+        if isinstance(candidate, _UnresolvedInput):
+            if candidate.truncated:
+                return True
+            pending.extend((choice, member) for choice in candidate.choices)
+        elif isinstance(candidate, list) and not member:
+            if len(candidate) > _MAX_TEMPLATE_NODES:
+                return True
+            pending.extend((record, True) for record in candidate)
+        elif isinstance(candidate, Mapping) and (
+            member
+            or (
+                isinstance(candidate.get("domain"), str)
+                and isinstance(candidate.get("service"), str)
+            )
+        ):
+            if _inspect_projected_record(candidate).requires_clarification:
+                return True
+    return bool(pending)
+
+
 def _native_admission(
     arguments: Mapping[str, Any], leaf: _FunctionInputs
 ) -> _NativeAdmission:
@@ -588,6 +627,10 @@ def _native_admission(
         uncertain = False
         for record in records:
             if not isinstance(record, Mapping):
+                if isinstance(
+                    record, _UnresolvedInput
+                ) and _possible_native_record_timing(record, member=True):
+                    return _NativeAdmission(_TimingStatus.UNRESOLVED, relevant=True)
                 uncertain = True
                 continue
             checked = _inspect_projected_record(record)
@@ -597,10 +640,7 @@ def _native_admission(
         if not uncertain:
             return _NativeAdmission(_TimingStatus.CLEAR)
     if isinstance(records, _UnresolvedInput) and (records.choices or records.truncated):
-        relevant = records.truncated or any(
-            _native_timing_evidence({}, value, recognizable=True)
-            for value in records.choices
-        )
+        relevant = _possible_native_record_timing(records, member=False)
     else:
         # A dependency can show relevant timing. It cannot certify what an
         # unprojected Template or an opaque Composite child ultimately returns.
@@ -631,22 +671,27 @@ async def async_classify_model_timing(
     *,
     timing_spec: Mapping[str, Any] | None,
     legacy_delay: bool,
-) -> tuple[bool, set[str]]:
+) -> tuple[bool, set[str], TimingEffects]:
     """Check model timing before argument recovery and remember business inputs."""
-    execution_arguments = (
-        without_timing_arguments(arguments, timing_spec)
-        if timing_spec is not None
-        else arguments
-    )
-    if legacy_delay:
-        execution_arguments = {
-            key: value for key, value in execution_arguments.items() if key != "delay"
-        }
+
+    def execution_inputs(candidate: Mapping[str, Any]) -> Mapping[str, Any]:
+        if timing_spec is not None:
+            return without_timing_arguments(candidate, timing_spec)
+        if legacy_delay:
+            return {key: value for key, value in candidate.items() if key != "delay"}
+        return candidate
+
+    def reject(
+        candidate: Mapping[str, Any] = arguments,
+    ) -> tuple[bool, set[str], TimingEffects]:
+        return True, set(), action_timing_access(hass, tool, candidate).writes
+
+    execution_arguments = execution_inputs(arguments)
     fields = scheduling_evidence_fields(execution_arguments)
     function = tool["function"]
     composite = function.get("type") == "composite"
     if not fields and not composite and not isinstance(arguments.get("list"), list):
-        return False, set()
+        return False, set(), None
     leaves: tuple[_FunctionInputs, ...] = ()
     if not is_ha_tool(tool):
         if composite:
@@ -654,25 +699,55 @@ async def async_classify_model_timing(
 
             _validate_resources(function)
         leaves = tuple(_function_inputs(hass, function, {}))
+    native_leaves = tuple(leaf for leaf in leaves if native_service_name(leaf.function))
     if any(
         _native_admission(execution_arguments, leaf).requires_clarification
-        for leaf in leaves
+        for leaf in native_leaves
     ):
-        return True, set()
+        return reject()
+    # Configured schemas can coerce a key or container used by a Template.
+    # Inspect the values the native projection will actually consume too.
+    if any(
+        SCHEDULING_ARGUMENT_FIELDS.intersection(leaf.aliases)
+        or (
+            "list" in leaf.aliases
+            and native_service_name(leaf.function) == "execute_service"
+        )
+        for leaf in native_leaves
+    ):
+        try:
+            coerced = await async_validate_function_arguments(
+                hass,
+                timing_spec if timing_spec is not None else tool["spec"],
+                arguments,
+                distinguish_infrastructure=True,
+            )
+        except FunctionValidationInfrastructureError:
+            raise
+        except HomeAssistantError:
+            # Leave ordinary validation errors to the existing recovery path.
+            pass
+        else:
+            validated = execution_inputs(coerced)
+            if any(
+                _native_admission(validated, leaf).requires_clarification
+                for leaf in native_leaves
+            ):
+                return reject(coerced)
     if not fields:
-        return False, set()
-    native = any(native_service_name(leaf.function) for leaf in leaves)
+        return False, set(), None
+    native = bool(native_leaves)
     if native:
         eligible: set[str] = set()
         for leaf in leaves:
             eligible.update(leaf.template.unshadowed.difference(leaf.aliases))
         if not fields <= eligible:
-            return True, set()
+            return reject()
     elif timing_spec is not None:
-        return False, set()
+        return False, set(), None
     parameters = tool["spec"].get("parameters")
     if not isinstance(parameters, Mapping):
-        return True, set()
+        return reject()
     direct: set[str] = set()
     patterns: set[str] = set()
     for node in unconditional_schema_nodes(parameters):
@@ -697,7 +772,7 @@ async def async_classify_model_timing(
             if not matches_pattern
         ]
     if not remaining:
-        return False, fields if native else set()
+        return False, fields if native else set(), None
     prepared = arguments
     if not is_ha_tool(tool):
         try:
@@ -714,8 +789,8 @@ async def async_classify_model_timing(
         match_authored_schema_keys, parameters, prepared, remaining
     )
     if set(remaining) != accepted:
-        return True, set()
-    return False, fields if native else set()
+        return reject()
+    return False, fields if native else set(), None
 
 
 @dataclass(frozen=True, slots=True)
@@ -736,7 +811,7 @@ class TimingAccess:
 
 
 def action_timing_access(
-    hass: HomeAssistant, tool: dict[str, Any], arguments: Any
+    hass: HomeAssistant, tool: Mapping[str, Any], arguments: Any
 ) -> TimingAccess:
     """Project known writes and read-only operations without executing the tool."""
     function = tool["function"]

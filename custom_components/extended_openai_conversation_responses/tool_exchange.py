@@ -813,7 +813,7 @@ async def _async_execute_with_recovery(
                         continue
                     checked = _unmatched_timing_preflight()
                 else:
-                    unmatched, accepted = await async_classify_model_timing(
+                    unmatched, accepted, effects = await async_classify_model_timing(
                         entity.hass,
                         tool,
                         call.tool_args,
@@ -825,11 +825,7 @@ async def _async_execute_with_recovery(
                     if accepted:
                         business_fields[call.id] = accepted
                     if unmatched:
-                        checked = _unmatched_timing_preflight(
-                            action_timing_access(
-                                entity.hass, tool, call.tool_args
-                            ).writes
-                        )
+                        checked = _unmatched_timing_preflight(effects)
                     elif opted_in or (
                         legacy_delay and call.tool_args.get("delay") is not None
                     ):

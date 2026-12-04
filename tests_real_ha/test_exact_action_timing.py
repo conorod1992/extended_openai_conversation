@@ -920,8 +920,11 @@ async def test_native_consumed_timing_paths(
     "shape",
     [
         "lookup",
+        "coerced-lookup",
         "constructed",
         "unresolved-lookup",
+        "unresolved-member",
+        "unresolved-text",
         "unresolved-record",
         "unresolved-filter",
     ],
@@ -935,8 +938,11 @@ async def test_native_timing_admission_uses_typed_projection(
     target, other = "light.timing_target", "light.timing_other"
     expression = {
         "lookup": "payload[action_key]",
+        "coerced-lookup": "payload[action_key]",
         "constructed": "[{'domain': domain, 'service': service, 'service_data': service_data, 'timing': requested_timing}]",
         "unresolved-lookup": "payload[states('sensor.action_key')]",
+        "unresolved-member": "[payload[states('sensor.action_key')]]",
+        "unresolved-text": "payload[states('sensor.action_key')]",
         "unresolved-record": "[dict(domain=domain, service=service, service_data=service_data, timing=(states('sensor.child_timing') | from_json))]",
         "unresolved-filter": "[{'domain': domain, 'service': service, 'service_data': service_data, 'timing': requested_timing}] | reverse | list",
     }[shape]
@@ -944,7 +950,12 @@ async def test_native_timing_admission_uses_typed_projection(
         "spec": {
             "name": "run_projected",
             "description": "Operate lights using a projected action.",
-            "parameters": {"type": "object"},
+            "parameters": {
+                "type": "object",
+                "properties": {"action_key": {"type": "integer"}}
+                if shape == "coerced-lookup"
+                else {},
+            },
         },
         "function": {
             "type": "composite",
@@ -972,6 +983,12 @@ async def test_native_timing_admission_uses_typed_projection(
         "selected": [{**action, "timing": child_timing}],
         "unused": [{**disjoint, "timing": future}] if shape == "lookup" else [disjoint],
     }
+    if shape == "coerced-lookup":
+        payload = list(payload.values())
+    elif shape == "unresolved-member":
+        payload = {key: records[0] for key, records in payload.items()}
+    elif shape == "unresolved-text":
+        payload = {key: repr(records) for key, records in payload.items()}
     now = {"mode": "now"}
     outer = (
         now
@@ -983,8 +1000,12 @@ async def test_native_timing_admission_uses_typed_projection(
         "run_projected",
         {
             **(
-                {"payload": payload, "action_key": "selected"}
+                {
+                    "payload": payload,
+                    "action_key": "0" if shape == "coerced-lookup" else "selected",
+                }
                 if "lookup" in shape
+                or shape in {"unresolved-member", "unresolved-text"}
                 else {**action, "requested_timing": child_timing}
             ),
             "timing": outer,
