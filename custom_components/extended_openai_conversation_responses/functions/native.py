@@ -719,6 +719,9 @@ class NativeFunction(Function):
         llm_context: llm.LLMContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> dict[str, Any]:
+        from ..timing_dispatch import check_materialized_native_timing
+
+        check_materialized_native_timing(service_argument)
         service_argument, domain, service, service_data = self._prepare_native_service(
             hass, service_argument, exposed_entities
         )
@@ -757,6 +760,9 @@ class NativeFunction(Function):
         exposed_entities: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
         actions = _validate_execute_service_request(arguments)
+        from ..timing_dispatch import check_materialized_native_timing
+
+        check_materialized_native_timing(arguments, actions)
         result = []
         from ..execution_outcomes import execution_child
 

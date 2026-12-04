@@ -9,18 +9,21 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .action_timing import (
     ActionTimingError,
+    TimingClarificationRequired,
     TimingIntent,
     scheduling_evidence_fields,
     without_timing_arguments,
 )
 from .execution_arguments import prepare_service_arguments
-from .function_execution import supports_function_tool_delay
+from .function_execution import (
+    model_timing_business_inputs,
+    supports_function_tool_delay,
+)
 from .function_tool_policy import is_integration_owned_read_only_tool
 from .ha_llm_tools import current_snapshot, is_ha_tool, reference_key
 from .ha_service_compat import NativeTimingEffect, native_service_timing_effects
-from .regex_execution import match_configured_property_keys
+from .regex_execution import match_authored_schema_keys
 from .safety_hardening import _validate_execute_service_request
-from .schema_references import local_pointer_parts, resolve_pointer
 
 NATIVE_SERVICE_TOOLS = {"execute_service", "execute_service_single"}
 FUTURE_TIMING = {TimingIntent.AT, TimingIntent.DELAY, TimingIntent.FUTURE}
@@ -68,60 +71,88 @@ def _composite_children(
             dynamic = dynamic | {variable}
 
 
-def _model_native_wrappers(
+def _configured_leaves(
     function: Mapping[str, Any], dynamic: frozenset[str]
-) -> Iterator[str]:
+) -> Iterator[tuple[Mapping[str, Any], frozenset[str]]]:
     if function.get("type") == "composite":
         for child, child_dynamic in _composite_children(function, dynamic):
             if isinstance(child, dict):
-                yield from _model_native_wrappers(child, child_dynamic)
-    elif name := _static_native_service_name(function, dynamic):
-        yield name
+                yield from _configured_leaves(child, child_dynamic)
+    else:
+        yield function, dynamic
 
 
-def _custom_field_declarations(
-    parameters: Mapping[str, Any], fields: set[str]
-) -> tuple[set[str], list[str]]:
-    """Resolve named root declarations without inspecting nested input schemas."""
-    remaining = set(fields)
-    patterns: set[str] = set()
-    seen = set()
-    pending = [parameters]
-    while pending and remaining:
-        schema = pending.pop()
-        if not isinstance(schema, Mapping) or id(schema) in seen:
-            continue
-        seen.add(id(schema))
-        if isinstance(properties := schema.get("properties"), Mapping):
-            remaining.difference_update(properties)
-        if isinstance(required := schema.get("required"), list):
-            remaining.difference_update(key for key in required if isinstance(key, str))
-        if isinstance(pattern_properties := schema.get("patternProperties"), Mapping):
-            patterns.update(key for key in pattern_properties if isinstance(key, str))
-        if isinstance(all_of := schema.get("allOf"), list):
-            pending.extend(all_of)
-        if "$ref" in schema:
-            try:
-                pending.append(
-                    resolve_pointer(parameters, local_pointer_parts(schema["$ref"]))
-                )
-            except ValueError, KeyError, TypeError, IndexError:
-                continue
-    return remaining, sorted(patterns)
+def _batch_has_timing(records: Any, *, recognizable: bool = False) -> bool:
+    return isinstance(records, list) and any(
+        scheduling_evidence_fields(record)
+        for record in records
+        if not recognizable
+        or (
+            isinstance(record, Mapping)
+            and isinstance(record.get("domain"), str)
+            and isinstance(record.get("service"), str)
+        )
+    )
 
 
-async def async_has_unconsumed_timing(
+def unavailable_action_timing(
+    hass: HomeAssistant | None, arguments: Any
+) -> tuple[bool, TimingEffects]:
+    """Only treat immediate child mappings shaped like native calls as evidence."""
+    if scheduling_evidence_fields(arguments):
+        return True, None
+    if not isinstance(arguments, Mapping) or not _batch_has_timing(
+        arguments.get("list"), recognizable=True
+    ):
+        return False, None
+    if hass is None:
+        return True, None
+    access = action_timing_access(
+        hass, {"function": {"type": "native", "name": "execute_service"}}, arguments
+    )
+    return True, access.writes
+
+
+def _template_inputs(hass: HomeAssistant, function: Mapping[str, Any]) -> set[str]:
+    """Recognize variables an authored Template child actually references."""
+    from jinja2 import TemplateError, meta
+
+    from homeassistant.helpers.template import TemplateEnvironment
+
+    template = function.get("value_template")
+    source = getattr(template, "template", template)
+    if not isinstance(source, str):
+        return set()
+    try:
+        environment = TemplateEnvironment(hass, limited=False, strict=False)
+        return meta.find_undeclared_variables(environment.parse(source))
+    except TemplateError:
+        return set()
+
+
+def check_materialized_native_timing(
+    arguments: Mapping[str, Any], records: list[Any] | None = None
+) -> None:
+    """Validate all actual records before a model-origin native dispatch."""
+    business = model_timing_business_inputs()
+    if business is None:
+        return
+    if _batch_has_timing(records) or any(
+        field not in business or arguments[field] != business[field]
+        for field in scheduling_evidence_fields(arguments)
+    ):
+        raise TimingClarificationRequired()
+
+
+async def async_classify_model_timing(
     hass: HomeAssistant,
     tool: Mapping[str, Any],
     arguments: Mapping[str, Any],
     *,
     timing_spec: Mapping[str, Any] | None,
     legacy_delay: bool,
-) -> bool:
-    """Check the model call's timing before its schema or native dispatch."""
-    # Exact timing validation already handles its envelope and reserved
-    # top-level keys. A declared field outside that contract can still be
-    # ignored by a native wrapper, as can timing on a batch member.
+) -> tuple[bool, set[str]]:
+    """Check model timing before argument recovery and remember business inputs."""
     fields = scheduling_evidence_fields(
         without_timing_arguments(arguments, timing_spec)
         if timing_spec is not None
@@ -129,35 +160,50 @@ async def async_has_unconsumed_timing(
     )
     records = arguments.get("list")
     if not fields and not isinstance(records, list):
-        return False
+        return False, set()
     function = tool["function"]
-    wrappers: set[str] = set()
+    leaves = ()
     if not is_ha_tool(tool):
         if function.get("type") == "composite":
             from .functions.composite import _validate_resources
 
             _validate_resources(function)
-        wrappers.update(_model_native_wrappers(function, frozenset()))
-    if wrappers:
-        if legacy_delay:
-            fields.discard("delay")
-        return bool(fields) or (
-            "execute_service" in wrappers
-            and isinstance(records, list)
-            and any(scheduling_evidence_fields(record) for record in records)
-        )
-    if timing_spec is not None or not fields:
-        return False
+        leaves = tuple(_configured_leaves(function, frozenset()))
+    if any(
+        _static_native_service_name(child, dynamic) == "execute_service"
+        for child, dynamic in leaves
+    ) and _batch_has_timing(records):
+        return True, set()
+    if legacy_delay:
+        fields.discard("delay")
+    if not fields:
+        return False, set()
+    native = any(native_service_name(child) for child, _ in leaves)
+    if native:
+        eligible: set[str] = set()
+        for child, dynamic in leaves:
+            if child.get("type") == "template":
+                eligible.update(_template_inputs(hass, child).difference(dynamic))
+        if not fields <= eligible:
+            return True, set()
+    elif timing_spec is not None:
+        return False, set()
     parameters = tool["spec"].get("parameters")
     if not isinstance(parameters, Mapping):
-        return True
-    remaining, patterns = _custom_field_declarations(parameters, fields)
-    if not remaining or not patterns:
-        return bool(remaining)
-    matches = await hass.async_add_executor_job(
-        match_configured_property_keys, sorted(remaining), patterns
+        return True, set()
+    properties = parameters.get("properties", {})
+    required = parameters.get("required", [])
+    direct = set(properties if isinstance(properties, Mapping) else ())
+    if isinstance(required, list):
+        direct.update(key for key in required if isinstance(key, str))
+    if fields <= direct:
+        # A root declaration is always active. Leave argument validation and
+        # ordinary recovery to the configured tool's existing validator.
+        return False, fields if native else set()
+    accepted = await hass.async_add_executor_job(
+        match_authored_schema_keys, parameters, arguments, sorted(fields)
     )
-    return not all(matches)
+    return fields != accepted, accepted if native else set()
 
 
 @dataclass(frozen=True, slots=True)

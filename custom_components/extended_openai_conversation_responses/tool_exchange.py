@@ -19,7 +19,6 @@ from .action_timing import (
     TimingIntent,
     check_exact_admission,
     parse_action_timing,
-    scheduling_evidence_fields,
     timing_intent,
     uses_action_timing,
     without_timing_arguments,
@@ -69,10 +68,11 @@ from .timing_dispatch import (
     TimingEffects,
     TimingRestriction,
     action_timing_access,
-    async_has_unconsumed_timing,
+    async_classify_model_timing,
     native_service_name,
     supports_legacy_action_delay,
     timing_effects_may_substitute,
+    unavailable_action_timing,
 )
 from .tool_replay_guard import (
     async_was_unacknowledged_equivalent,
@@ -743,6 +743,7 @@ async def _execute_bound(
     recovery_state: ToolRecoveryState,
     retained_tool_input: llm.ToolInput,
     timing: ActionTiming | None,
+    business_fields: set[str],
 ) -> conversation.ToolResultContent:
     """Execute one prepared call with strict runtime-failure semantics bound."""
     with (
@@ -752,6 +753,11 @@ async def _execute_bound(
             function_tool.get("spec", {}),
             retained_tool_input=retained_tool_input,
             timing=timing,
+            timing_business_inputs={
+                key: tool_input.tool_args[key]
+                for key in business_fields
+                if key in tool_input.tool_args
+            },
         ),
     ):
         return cast(
@@ -779,6 +785,7 @@ async def _async_execute_with_recovery(
     """Apply one timing policy before either provider can dispatch a write."""
     request_tools_by_name = _index_tools(request_function_tools)
     preflight: dict[str, _TimingPreflight] = {}
+    business_fields: dict[str, set[str]] = {}
     future_calls: dict[str, TimingEffects] = {}
     restrictions = recovery_state.timing_restrictions
     terminal_error: BaseException | None = None
@@ -790,9 +797,12 @@ async def _async_execute_with_recovery(
             tool = request_tools_by_name.get(call.tool_name)
             malformed = recovery_state.malformed_calls.get(call.id)
             if tool is None:
-                if malformed is None and not scheduling_evidence_fields(call.tool_args):
+                unmatched, effects = unavailable_action_timing(
+                    getattr(entity, "hass", None), call.tool_args
+                )
+                if malformed is None and not unmatched:
                     continue
-                checked = _unmatched_timing_preflight()
+                checked = _unmatched_timing_preflight(effects)
             else:
                 opted_in = uses_action_timing(tool)
                 legacy_delay = supports_legacy_action_delay(tool)
@@ -802,34 +812,42 @@ async def _async_execute_with_recovery(
                             raise malformed.original
                         continue
                     checked = _unmatched_timing_preflight()
-                elif await async_has_unconsumed_timing(
-                    entity.hass,
-                    tool,
-                    call.tool_args,
-                    timing_spec=timing_specs.get(call.tool_name) if opted_in else None,
-                    legacy_delay=legacy_delay and not opted_in,
-                ):
-                    checked = _unmatched_timing_preflight(
-                        action_timing_access(entity.hass, tool, call.tool_args).writes
-                    )
-                elif opted_in or (
-                    legacy_delay and call.tool_args.get("delay") is not None
-                ):
-                    current = _resolve_current_tool(
-                        entity, call, request_tools_by_name, function_tools_factory
-                    )
-                    checked = await _async_preflight_timing_call(
-                        entity,
-                        current,
-                        call,
-                        recovery_state,
-                        timing_specs,
-                        timing_zone,
-                        llm_context,
-                        exposed_entities,
-                    )
                 else:
-                    continue
+                    unmatched, accepted = await async_classify_model_timing(
+                        entity.hass,
+                        tool,
+                        call.tool_args,
+                        timing_spec=timing_specs.get(call.tool_name)
+                        if opted_in
+                        else None,
+                        legacy_delay=legacy_delay and not opted_in,
+                    )
+                    if accepted:
+                        business_fields[call.id] = accepted
+                    if unmatched:
+                        checked = _unmatched_timing_preflight(
+                            action_timing_access(
+                                entity.hass, tool, call.tool_args
+                            ).writes
+                        )
+                    elif opted_in or (
+                        legacy_delay and call.tool_args.get("delay") is not None
+                    ):
+                        current = _resolve_current_tool(
+                            entity, call, request_tools_by_name, function_tools_factory
+                        )
+                        checked = await _async_preflight_timing_call(
+                            entity,
+                            current,
+                            call,
+                            recovery_state,
+                            timing_specs,
+                            timing_zone,
+                            llm_context,
+                            exposed_entities,
+                        )
+                    else:
+                        continue
             if malformed is not None:
                 recovery_state.pop_malformed(call.id)
             preflight[call.id] = checked
@@ -945,6 +963,7 @@ async def _async_execute_with_recovery(
                 recovery_state,
                 tool_input,
                 timing,
+                business_fields.get(tool_input.id, set()),
             )
         except BaseException as err:
             if reason != "handler_failed":

@@ -168,6 +168,39 @@ elif op == "match_keys":
                               for key in keys], "invalid": []}
     except re.error as err:
         output = {"results": [False] * len(keys), "invalid": [[0, str(err)]]}
+elif op == "schema_keys":
+    from jsonschema import Draft202012Validator
+    from jsonschema._utils import find_evaluated_property_keys_by_schema
+    from referencing import Registry
+
+    def explicit_contract(schema):
+        if not isinstance(schema, dict):
+            return schema
+        projected = dict(schema)
+        # A permissive default does not establish that the tool consumes a key.
+        for key in ("additionalProperties", "unevaluatedProperties"):
+            if projected.get(key) is True:
+                del projected[key]
+        for key in ("properties", "patternProperties", "dependentSchemas", "$defs", "definitions"):
+            if isinstance(projected.get(key), dict):
+                projected[key] = {name: explicit_contract(child) for name, child in projected[key].items()}
+        for key in ("allOf", "anyOf", "oneOf", "prefixItems"):
+            if isinstance(projected.get(key), list):
+                projected[key] = [explicit_contract(child) for child in projected[key]]
+        for key in ("if", "then", "else", "not", "items", "contains", "additionalProperties", "unevaluatedProperties"):
+            if isinstance(projected.get(key), dict):
+                projected[key] = explicit_contract(projected[key])
+        return projected
+
+    schema, instance, keys = payload["schema"], payload["instance"], payload["keys"]
+    registry = Registry()  # No network retrieval for authored references.
+    evaluated = set()
+    if Draft202012Validator(schema, registry=registry).is_valid(instance):
+        explicit = explicit_contract(schema)
+        evaluated.update(find_evaluated_property_keys_by_schema(
+            Draft202012Validator(explicit, registry=registry), instance, explicit
+        ))
+    output = {"results": [key in evaluated for key in keys], "invalid": []}
 elif op == "sub_many":
     original = payload.get("text", "")
     text = original
@@ -359,6 +392,22 @@ def match_configured_property_keys(keys: list[str], patterns: list[str]) -> list
         return []
     result = _run_regex_worker({"op": "match_keys", "keys": keys, "patterns": patterns})
     return _checked_search_results(result, len(keys))
+
+
+def match_authored_schema_keys(
+    schema: Mapping[str, Any], instance: Mapping[str, Any], keys: list[str]
+) -> set[str]:
+    """Use JSON Schema in the killable worker for active property declarations."""
+    result = _run_regex_worker(
+        {"op": "schema_keys", "schema": schema, "instance": instance, "keys": keys}
+    )
+    return {
+        key
+        for key, matched in zip(
+            keys, _checked_search_results(result, len(keys)), strict=True
+        )
+        if matched
+    }
 
 
 def _checked_search_results(result: dict[str, Any], count: int) -> list[bool]:

@@ -510,6 +510,189 @@ async def test_native_action_records_cannot_drop_future_timing(
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize(
+    "case", ["unavailable", "template-list", "template-alias", "template-outer-now"]
+)
+async def test_native_timing_at_visible_and_materialized_boundaries(
+    hass, monkeypatch, api_mode, case
+):
+    tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
+    target, other = "light.timing_target", "light.timing_other"
+    requested = _timing_light_action(target, brightness=100)
+    independent = _timing_light_action(other, brightness=150)
+    future = {**requested, "timing": {"mode": "delay", "delay_seconds": 1200}}
+    if case != "unavailable":
+        properties = tool["spec"]["parameters"]["properties"]
+        properties["actions"] = properties.pop("list")
+        tool["spec"]["parameters"]["required"] = ["actions"]
+        source = (
+            "{{ [actions[0], dict(actions[1], timing={'mode': 'delay', 'delay_seconds': 1200})] if actions|length == 2 else actions }}"
+            if case != "template-alias"
+            else "{{ [actions[0], dict(actions[1], delay={'minutes': 20})] }}"
+        )
+        tool["function"] = {
+            "type": "composite",
+            "sequence": [
+                {
+                    "type": "template",
+                    "value_template": source,
+                    "parse_result": True,
+                    "response_variable": "list",
+                },
+                tool["function"],
+            ],
+        }
+    agent = await _timed_agent(
+        hass,
+        api_mode,
+        recovery=case != "template-alias",
+        opt_in=case == "template-outer-now",
+        tool=tool,
+    )
+    calls = await _install_timing_lights(hass, target, other)
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    first = (
+        _wire_batch(
+            api_mode,
+            ("earlier", _NAME, {"list": [requested]}),
+            ("unavailable", "unknown_tool", {"list": [future]}),
+            ("independent", _NAME, {"list": [independent]}),
+        )
+        if case == "unavailable"
+        else emit_call(
+            "materialize",
+            _NAME,
+            {
+                "actions": [independent, requested],
+                **({"timing": {"mode": "now"}} if case == "template-outer-now" else {}),
+            },
+        )
+    )
+    remaining = (
+        [
+            emit_call(
+                "confirmed-now",
+                _NAME,
+                {"actions": [requested], "timing": {"mode": "now"}},
+            ),
+            emit_text("Done."),
+        ]
+        if case == "template-outer-now"
+        else [emit_text("Done.")]
+    )
+    wire = _install_wire(monkeypatch, agent, [first, *remaining])
+    result = await _converse(hass, agent, "Turn one light on later and the other now")
+    assert calls == ([(other, 150)] if case == "unavailable" else [])
+    assert hass.states.get(target).state == "off"
+    assert hass.states.get(other).state == ("on" if case == "unavailable" else "off")
+    assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+    assert len(wire.requests) == 1
+    assert (
+        "confirm which action should run and when"
+        in result.response.as_dict()["speech"]["plain"]["speech"]
+    )
+    if case == "template-outer-now":
+        confirmed = await _converse(
+            hass, agent, "Confirm turning the light on now", result.conversation_id
+        )
+        assert _speech(confirmed) == "Done."
+        assert calls == [(target, 100)]
+        assert hass.states.get(target).state == "on"
+        assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize(
+    "declaration", ["any-of", "one-of", "condition", "additional", "inactive", "mixed"]
+)
+async def test_active_custom_contract_can_consume_business_timing(
+    hass, monkeypatch, api_mode, declaration
+):
+    selected = {"properties": {"kind": {"const": "use"}, "timing": {"type": "string"}}}
+    inactive = {"properties": {"kind": {"const": "skip"}}}
+    parameters = {
+        "any-of": {"anyOf": [selected, inactive]},
+        "one-of": {"oneOf": [selected, inactive]},
+        "condition": {
+            "if": {"properties": {"kind": {"const": "use"}}},
+            "then": selected,
+        },
+        "additional": {
+            "properties": {"kind": {"type": "string"}},
+            "additionalProperties": {"type": "string"},
+        },
+        "inactive": {"anyOf": [selected, inactive]},
+        "mixed": {
+            "properties": {
+                "timing": {"type": "string"},
+                "kind": {"type": "string"},
+                "list": {"type": "array", "items": {"type": "object"}},
+            }
+        },
+    }[declaration]
+    function = {"type": "template", "value_template": "{{ timing }}"}
+    written = []
+    target = "light.timing_target"
+    payload = {
+        "kind": "skip" if declaration == "inactive" else "use",
+        "timing": "business window",
+    }
+    if declaration == "mixed":
+        payload["list"] = [
+            {
+                "domain": "light",
+                "service": "record_metadata",
+                "data": {"entity_id": target, "value": "dispatch"},
+            }
+        ]
+        function = {
+            "type": "composite",
+            "sequence": [
+                {
+                    "type": "template",
+                    "value_template": "{{ timing }}",
+                    "response_variable": "business_value",
+                },
+                {"type": "native", "name": "execute_service"},
+                {"type": "template", "value_template": "{{ business_value }}"},
+            ],
+        }
+    tool = {
+        "spec": {
+            "name": "business",
+            "description": "Use business metadata",
+            "parameters": {"type": "object", **parameters},
+        },
+        "function": function,
+    }
+    agent = await _timed_agent(hass, api_mode, opt_in=False, additional_tools=[tool])
+    if declaration == "mixed":
+        await _install_timing_lights(hass, target)
+
+        async def record(call):
+            written.append(call.data["value"])
+
+        hass.services.async_register("light", "record_metadata", record)
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [emit_call("business", "business", payload), emit_text("Done.")],
+    )
+    result = await _converse(hass, agent, "Use the business metadata")
+    assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+    if declaration == "inactive":
+        assert result.response.error_code
+        assert len(wire.requests) == 1
+    else:
+        assert _speech(result) == "Done."
+        output = _wire_result(api_mode, wire.requests[1], "business")["result"]
+        assert output == "business window"
+        if declaration == "mixed":
+            assert written == ["dispatch"]
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
 @pytest.mark.parametrize("exact", [False, True])
 async def test_supported_outer_timing_queues_and_runs_once(
     hass, freezer, monkeypatch, api_mode, exact

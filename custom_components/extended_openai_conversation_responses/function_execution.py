@@ -1200,6 +1200,7 @@ class PreparedFunctionCall:
     arguments_snapshot: dict[str, Any]
     retained_input: llm.ToolInput | None = None
     timing: ActionTiming | None = None
+    timing_business_inputs: dict[str, Any] | None = None
 
 
 _VALIDATED_CALL: ContextVar[PreparedFunctionCall | None] = ContextVar(
@@ -1214,6 +1215,7 @@ def validated_function_call(
     *,
     retained_tool_input: llm.ToolInput | None = None,
     timing: ActionTiming | None = None,
+    timing_business_inputs: dict[str, Any] | None = None,
 ) -> Iterator[None]:
     """Own prepared-call validation and its retained alias across dispatch."""
     token = _VALIDATED_CALL.set(
@@ -1223,6 +1225,7 @@ def validated_function_call(
             deepcopy(tool_input.tool_args),
             retained_tool_input,
             timing,
+            deepcopy(timing_business_inputs),
         )
     )
     try:
@@ -1244,6 +1247,16 @@ def prepared_action_timing(tool_input: llm.ToolInput) -> ActionTiming | None:
     prepared = _VALIDATED_CALL.get()
     if prepared is not None and prepared.tool_input is tool_input:
         return prepared.timing
+    return None
+
+
+def model_timing_business_inputs() -> Mapping[str, Any] | None:
+    """Return model-dispatch provenance and the input values admitted as business data."""
+    from .function_tool_recovery import current_tool_recovery_state
+
+    prepared = _VALIDATED_CALL.get()
+    if prepared is not None and current_tool_recovery_state() is not None:
+        return prepared.timing_business_inputs
     return None
 
 

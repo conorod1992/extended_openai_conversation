@@ -172,6 +172,10 @@ def safe_operational_explanation(error: BaseException) -> str | None:
 
 
 def sanitize_backend_error(error: BaseException) -> BaseException:
+    from .action_timing import TimingClarificationRequired
+
+    if isinstance(error, TimingClarificationRequired):
+        return error
     if isinstance(error, (EffectResultUnavailable, SQLiteResultValueError)):
         return error
     public = sanitize_template_error(error)

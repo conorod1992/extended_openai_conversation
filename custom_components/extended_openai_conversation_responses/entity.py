@@ -39,7 +39,11 @@ from homeassistant.helpers import device_registry as dr, llm, selector
 from homeassistant.helpers.entity import Entity
 from homeassistant.util import slugify
 
-from .action_timing import action_timing_prompt, uses_action_timing
+from .action_timing import (
+    TimingClarificationRequired,
+    action_timing_prompt,
+    uses_action_timing,
+)
 from .agent_config import normalized_context_threshold, normalized_function_call_budget
 from .assistant_response import (
     classify_provider_output,
@@ -3427,6 +3431,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         EffectOutcomeUnknown,
                         EffectReplayBlocked,
                         FunctionResponseParseError,
+                        TimingClarificationRequired,
                     ),
                 )
                 or strict_execution_failures_enabled()
