@@ -603,9 +603,12 @@ async def test_native_timing_at_visible_and_materialized_boundaries(
 
 @pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
 @pytest.mark.parametrize("source", ["list", "actions"])
+@pytest.mark.parametrize(
+    "syntax", ["plain", "parenthesised", "list-filtered", "computed"]
+)
 @pytest.mark.parametrize("case", ["earlier-now", "outer-conflict", "valid-future"])
 async def test_forwarded_native_timing_is_visible_before_dispatch_and_queueing(
-    hass, freezer, monkeypatch, api_mode, source, case
+    hass, freezer, monkeypatch, api_mode, source, syntax, case
 ):
     freezer.move_to("2026-12-02T22:00:00Z")
     hass.config.time_zone = "UTC"
@@ -614,13 +617,32 @@ async def test_forwarded_native_timing_is_visible_before_dispatch_and_queueing(
     forwarded["action_timing"] = True
     properties = forwarded["spec"]["parameters"]["properties"]
     properties[source] = properties.pop("list")
+    properties["business_records"] = deepcopy(properties[source])
     forwarded["spec"]["parameters"]["required"] = [source]
-    forwarded["function"] = {
+    expression = {
+        "plain": source,
+        "parenthesised": f"({source})",
+        "list-filtered": f"{source} | list",
+        "computed": "(forwarded_records | from_json)[:1]",
+    }[syntax]
+    nested = {
         "type": "composite",
         "sequence": [
             {
                 "type": "template",
-                "value_template": "{{ " + source + " }}",
+                "value_template": "{{ " + source + " | to_json }}",
+                "parse_result": False,
+            },
+        ],
+        "response_variable": "forwarded_records",
+    }
+    forwarded["function"] = {
+        "type": "composite",
+        "sequence": [
+            *([nested] if syntax == "computed" else []),
+            {
+                "type": "template",
+                "value_template": "{{ " + expression + " }}",
                 "parse_result": True,
                 "response_variable": "list",
             },
@@ -642,6 +664,12 @@ async def test_forwarded_native_timing_is_visible_before_dispatch_and_queueing(
         "run_forwarded",
         {
             source: [record],
+            "business_records": [
+                {
+                    **_timing_light_action(other, brightness=150),
+                    "timing": {"mode": "at", "local_time": "2026-12-02T23:30:00"},
+                }
+            ],
             "timing": {"mode": "now"} if case == "earlier-now" else schedule,
         },
     )
@@ -674,7 +702,11 @@ async def test_forwarded_native_timing_is_visible_before_dispatch_and_queueing(
     wire = _install_wire(monkeypatch, agent, [first, emit_text("Scheduled.")])
     result = await _converse(hass, agent, "Confirm the light timing")
     manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
-    assert calls == ([(other, 150), (other, "off")] if case == "earlier-now" else [])
+    assert calls == (
+        [(other, 150), (other, "off")]
+        if case == "earlier-now" and syntax != "computed"
+        else []
+    )
     assert hass.states.get(target).state == hass.states.get(other).state == "off"
     if case == "valid-future":
         assert _speech(result) == "Scheduled."
@@ -719,8 +751,9 @@ async def test_forwarded_native_timing_is_visible_before_dispatch_and_queueing(
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("case", ["coerce", "recover"])
 async def test_patterned_business_delay_preserves_argument_coercion(
-    hass, monkeypatch, api_mode
+    hass, monkeypatch, api_mode, case
 ):
     tool = {
         "spec": {
@@ -739,21 +772,46 @@ async def test_patterned_business_delay_preserves_argument_coercion(
             "parse_result": True,
         },
     }
-    agent = await _timed_agent(hass, api_mode, opt_in=False, additional_tools=[tool])
+    agent = await _timed_agent(
+        hass, api_mode, opt_in=False, recovery=True, additional_tools=[tool]
+    )
     emit_call, emit_text, _ = _wire_formats(api_mode)
     wire = _install_wire(
         monkeypatch,
         agent,
         [
             emit_call(
-                "business", "business_count", {"delay": "business window", "count": "2"}
+                "business",
+                "business_count",
+                {
+                    "delay": "business window",
+                    "count": "two" if case == "recover" else "2",
+                },
+            ),
+            *(
+                [
+                    emit_call(
+                        "corrected",
+                        "business_count",
+                        {"delay": "business window", "count": 2},
+                    )
+                ]
+                if case == "recover"
+                else []
             ),
             emit_text("Done."),
         ],
     )
     result = await _converse(hass, agent, "Use the business metadata")
     assert _speech(result) == "Done."
-    output = _wire_result(api_mode, wire.requests[1], "business")["result"]
+    if case == "recover":
+        refused = _wire_result(api_mode, wire.requests[1], "business")["result"]
+        assert refused["stage"] == "pre_dispatch_validation"
+        assert refused["code"] == "invalid_arguments"
+        assert "count" in refused["error"]
+        output = _wire_result(api_mode, wire.requests[2], "corrected")["result"]
+    else:
+        output = _wire_result(api_mode, wire.requests[1], "business")["result"]
     assert output == {"delay": "business window", "count": 2}
     assert type(output["count"]) is int
     assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records

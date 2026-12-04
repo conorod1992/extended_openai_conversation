@@ -1,12 +1,15 @@
 """Turn-local admission for writes that could substitute for a timed action."""
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from dataclasses import dataclass, replace
-import re
 from typing import Any
+
+from jinja2 import TemplateError, nodes
+from jinja2.filters import do_list
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.template import TemplateEnvironment
 
 from .action_timing import (
     ActionTimingError,
@@ -25,15 +28,38 @@ from .function_execution import (
 from .function_tool_policy import is_integration_owned_read_only_tool
 from .ha_llm_tools import current_snapshot, is_ha_tool, reference_key
 from .ha_service_compat import NativeTimingEffect, native_service_timing_effects
-from .regex_execution import match_authored_schema_keys
+from .regex_execution import match_authored_schema_keys, match_configured_property_keys
 from .safety_hardening import _validate_execute_service_request
 
 NATIVE_SERVICE_TOOLS = {"execute_service", "execute_service_single"}
 FUTURE_TIMING = {TimingIntent.AT, TimingIntent.DELAY, TimingIntent.FUTURE}
-_FORWARDED_VARIABLE = re.compile(r"\{\{-?\s*([A-Za-z_][A-Za-z0-9_]{0,127})\s*-?\}\}")
+_MAX_TEMPLATE_SOURCE = 16_384
+_MAX_TEMPLATE_NODES = 1024
 
 type TimingEffects = tuple[NativeTimingEffect, ...] | None
-type ArgumentAliases = Mapping[str, str | None]
+
+
+@dataclass(frozen=True, slots=True)
+class _ArgumentOrigin:
+    inputs: frozenset[str] = frozenset()
+    exact: str | None = None
+
+
+type _ArgumentAliases = Mapping[str, _ArgumentOrigin]
+
+
+@dataclass(frozen=True, slots=True)
+class _TemplateInputs:
+    references: frozenset[str] = frozenset()
+    unshadowed: frozenset[str] = frozenset()
+    exact: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _FunctionInputs:
+    function: Mapping[str, Any]
+    aliases: _ArgumentAliases
+    template: _TemplateInputs = _TemplateInputs()
 
 
 def supports_legacy_action_delay(tool: Mapping[str, Any]) -> bool:
@@ -53,55 +79,115 @@ def native_service_name(function: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _forwarded_argument(function: Mapping[str, Any]) -> str | None:
-    """Recognize only a Template returning one input with native parsing enabled."""
-    if function.get("type") != "template" or function.get("parse_result") is not True:
-        return None
+def _template_arguments(
+    hass: HomeAssistant, function: Mapping[str, Any]
+) -> _TemplateInputs:
+    """Find input dependencies without evaluating the Template."""
     template = function.get("value_template")
     source = getattr(template, "template", template)
-    if not isinstance(source, str) or len(source) > 256:
-        return None
-    match = _FORWARDED_VARIABLE.fullmatch(source.strip())
-    if match is None:
-        return None
-    name = match[1]
-    return None if name.lower() in {"true", "false", "none"} else name
+    if not isinstance(source, str) or len(source) > _MAX_TEMPLATE_SOURCE:
+        return _TemplateInputs()
+    try:
+        environment = TemplateEnvironment(hass, limited=False, strict=False)
+        tree = environment.parse(source.strip())
+    except TemplateError, RecursionError:
+        return _TemplateInputs()
+    pending: list[nodes.Node] = [tree]
+    references: set[str] = set()
+    declarations: set[str] = set()
+    for _ in range(_MAX_TEMPLATE_NODES):
+        if not pending:
+            break
+        node = pending.pop()
+        pending.extend(node.iter_child_nodes())
+        if isinstance(node, nodes.Name):
+            (references if node.ctx == "load" else declarations).add(node.name)
+        elif isinstance(node, nodes.Macro):
+            declarations.add(node.name)
+        elif isinstance(node, nodes.Import):
+            declarations.add(node.target)
+        elif isinstance(node, nodes.FromImport):
+            declarations.update(
+                name if isinstance(name, str) else name[1] for name in node.names
+            )
+    if pending:
+        return _TemplateInputs()
+    # Dependencies may include shadowed names. Ownership needs an unshadowed
+    # reference, because it is used to exempt a field from timing admission.
+    inputs = frozenset(references)
+    unshadowed = inputs - declarations
+    if (
+        function.get("parse_result") is True
+        and len(tree.body) == 1
+        and isinstance(output := tree.body[0], nodes.Output)
+        and len(output.nodes) == 1
+    ):
+        expression: nodes.Expr | None = output.nodes[0]
+        if (
+            isinstance(expression, nodes.Filter)
+            and environment.filters.get(expression.name) is do_list
+            and not (
+                expression.args
+                or expression.kwargs
+                or expression.dyn_args
+                or expression.dyn_kwargs
+            )
+        ):
+            # The stock list filter preserves every record of an input list.
+            expression = expression.node
+        if isinstance(expression, nodes.Name):
+            return _TemplateInputs(inputs, unshadowed, expression.name)
+    return _TemplateInputs(inputs, unshadowed)
 
 
-def _composite_children(
-    function: Mapping[str, Any], aliases: ArgumentAliases
-) -> Iterator[tuple[Any, ArgumentAliases]]:
-    sequence = function.get("sequence")
-    if isinstance(sequence, dict):
-        sequence = [sequence]
-    for child in sequence or ():
-        yield child, aliases
-        if isinstance(child, dict) and (variable := child.get("response_variable")):
-            source = _forwarded_argument(child)
-            # Unknown results shadow earlier bindings. A nested Composite's
-            # own argument updates stay inside it, just as at execution.
-            aliases = {
-                **aliases,
-                variable: aliases.get(source, source) if source is not None else None,
-            }
+def _argument_origin(aliases: _ArgumentAliases, name: str) -> _ArgumentOrigin:
+    if name in aliases:
+        return aliases[name]
+    return _ArgumentOrigin(frozenset({name}), name)
 
 
-def _configured_leaves(
-    function: Mapping[str, Any], aliases: ArgumentAliases
-) -> Iterator[tuple[Mapping[str, Any], ArgumentAliases]]:
+def _function_inputs(
+    hass: HomeAssistant, function: Mapping[str, Any], aliases: _ArgumentAliases
+) -> Generator[_FunctionInputs, None, _ArgumentOrigin]:
+    """Follow Composite response variables in execution order within their scope."""
     if function.get("type") == "composite":
-        for child, child_aliases in _composite_children(function, aliases):
-            if isinstance(child, dict):
-                yield from _configured_leaves(child, child_aliases)
-    else:
-        yield function, aliases
+        sequence = function.get("sequence")
+        if isinstance(sequence, Mapping):
+            sequence = [sequence]
+        if not sequence:
+            yield _FunctionInputs(function, aliases)
+            return _ArgumentOrigin()
+        result = _ArgumentOrigin()
+        for child in sequence:
+            if not isinstance(child, Mapping):
+                yield _FunctionInputs({}, aliases)
+                result = _ArgumentOrigin()
+                continue
+            result = yield from _function_inputs(hass, child, aliases)
+            if variable := child.get("response_variable"):
+                aliases = {**aliases, variable: result}
+        return result
+    if function.get("type") != "template":
+        yield _FunctionInputs(function, aliases)
+        return _ArgumentOrigin()
+    template = _template_arguments(hass, function)
+    yield _FunctionInputs(function, aliases, template)
+    if template.exact is not None:
+        return _argument_origin(aliases, template.exact)
+    return _ArgumentOrigin(
+        frozenset(
+            source
+            for name in template.references
+            for source in _argument_origin(aliases, name).inputs
+        )
+    )
 
 
 def _original_argument(
-    arguments: Mapping[str, Any], aliases: ArgumentAliases, name: str
+    arguments: Mapping[str, Any], aliases: _ArgumentAliases, name: str
 ) -> Any:
     """Project a name in a Composite child back to an original model argument."""
-    source = aliases.get(name, name)
+    source = _argument_origin(aliases, name).exact
     return arguments.get(source) if source is not None else None
 
 
@@ -136,21 +222,17 @@ def unavailable_action_timing(
     return True, access.writes
 
 
-def _template_inputs(hass: HomeAssistant, function: Mapping[str, Any]) -> set[str]:
-    """Recognize variables an authored Template child actually references."""
-    from jinja2 import TemplateError, meta
-
-    from homeassistant.helpers.template import TemplateEnvironment
-
-    template = function.get("value_template")
-    source = getattr(template, "template", template)
-    if not isinstance(source, str):
-        return set()
-    try:
-        environment = TemplateEnvironment(hass, limited=False, strict=False)
-        return meta.find_undeclared_variables(environment.parse(source))
-    except TemplateError:
-        return set()
+def _visible_batch_timing(
+    arguments: Mapping[str, Any], aliases: _ArgumentAliases
+) -> bool:
+    """Check uncertain inputs only for structured records that could feed this list."""
+    origin = _argument_origin(aliases, "list")
+    if origin.exact is not None:
+        return _batch_has_timing(arguments.get(origin.exact))
+    return any(
+        _batch_has_timing(arguments.get(name), recognizable=True)
+        for name in origin.inputs
+    )
 
 
 def check_materialized_native_timing(
@@ -185,29 +267,28 @@ async def async_classify_model_timing(
     composite = function.get("type") == "composite"
     if not fields and not composite and not isinstance(arguments.get("list"), list):
         return False, set()
-    leaves: tuple[tuple[Mapping[str, Any], ArgumentAliases], ...] = ()
+    leaves: tuple[_FunctionInputs, ...] = ()
     if not is_ha_tool(tool):
         if composite:
             from .functions.composite import _validate_resources
 
             _validate_resources(function)
-        leaves = tuple(_configured_leaves(function, {}))
+        leaves = tuple(_function_inputs(hass, function, {}))
     if any(
-        native_service_name(child) == "execute_service"
-        and _batch_has_timing(_original_argument(arguments, aliases, "list"))
-        for child, aliases in leaves
+        native_service_name(leaf.function) == "execute_service"
+        and _visible_batch_timing(arguments, leaf.aliases)
+        for leaf in leaves
     ):
         return True, set()
     if legacy_delay:
         fields.discard("delay")
     if not fields:
         return False, set()
-    native = any(native_service_name(child) for child, _ in leaves)
+    native = any(native_service_name(leaf.function) for leaf in leaves)
     if native:
         eligible: set[str] = set()
-        for child, aliases in leaves:
-            if child.get("type") == "template":
-                eligible.update(_template_inputs(hass, child).difference(aliases))
+        for leaf in leaves:
+            eligible.update(leaf.template.unshadowed.difference(leaf.aliases))
         if not fields <= eligible:
             return True, set()
     elif timing_spec is not None:
@@ -220,9 +301,20 @@ async def async_classify_model_timing(
     direct = set(properties if isinstance(properties, Mapping) else ())
     if isinstance(required, list):
         direct.update(key for key in required if isinstance(key, str))
-    if fields <= direct:
-        # A root declaration is always active. Leave argument validation and
-        # ordinary recovery to the configured tool's existing validator.
+    remaining = sorted(fields - direct)
+    patterns = parameters.get("patternProperties")
+    if remaining and isinstance(patterns, Mapping) and patterns:
+        # Root patterns declare ownership by key, independently of other
+        # argument errors. The configured validator still owns recovery.
+        matches = await hass.async_add_executor_job(
+            match_configured_property_keys, remaining, list(patterns)
+        )
+        remaining = [
+            field
+            for field, matches_pattern in zip(remaining, matches, strict=True)
+            if not matches_pattern
+        ]
+    if not remaining:
         return False, fields if native else set()
     prepared = arguments
     if not is_ha_tool(tool):
@@ -237,9 +329,11 @@ async def async_classify_model_timing(
             # validation path can still report or recover from its error.
             pass
     accepted = await hass.async_add_executor_job(
-        match_authored_schema_keys, parameters, prepared, sorted(fields)
+        match_authored_schema_keys, parameters, prepared, remaining
     )
-    return fields != accepted, accepted if native else set()
+    if set(remaining) != accepted:
+        return True, set()
+    return False, fields if native else set()
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,40 +371,35 @@ def action_timing_access(
             from .functions.composite import _validate_resources
 
             _validate_resources(function)
-        return _function_access(hass, function, arguments, {})
+        effects: list[NativeTimingEffect] = []
+        reads = False
+        for leaf in _function_inputs(hass, function, {}):
+            access = _function_access(hass, leaf, arguments)
+            if access.writes is None:
+                return TimingAccess(None)
+            effects.extend(access.writes)
+            reads = reads or access.reads
+        return TimingAccess(tuple(effects), reads)
     except HomeAssistantError, RecursionError:
         return TimingAccess(None)
 
 
 def _function_access(
     hass: HomeAssistant,
-    function: dict[str, Any],
+    leaf: _FunctionInputs,
     arguments: Any,
-    aliases: ArgumentAliases,
 ) -> TimingAccess:
+    function = leaf.function
+    aliases = leaf.aliases
     if is_integration_owned_read_only_tool({"function": function}):
         return TimingAccess((), reads=True)
     if (
-        (source := _forwarded_argument(function)) is not None
+        (source := leaf.template.exact) is not None
         and isinstance(arguments, Mapping)
         and isinstance(_original_argument(arguments, aliases, source), list)
     ):
         # Forwarding a model list neither writes nor observes HA state.
         return TimingAccess(())
-    if function.get("type") == "composite":
-        effects: list[NativeTimingEffect] = []
-        reads = False
-        children = False
-        for child, child_aliases in _composite_children(function, aliases):
-            children = True
-            if not isinstance(child, dict):
-                return TimingAccess(None)
-            access = _function_access(hass, child, arguments, child_aliases)
-            if access.writes is None:
-                return TimingAccess(None)
-            effects.extend(access.writes)
-            reads = reads or access.reads
-        return TimingAccess(tuple(effects), reads) if children else TimingAccess(None)
     name = native_service_name(function)
     if name is None or not isinstance(arguments, Mapping):
         return TimingAccess(None)
@@ -324,7 +413,7 @@ def _function_access(
         ):
             return TimingAccess(None)
         actions = [arguments]
-    effects = []
+    effects: list[NativeTimingEffect] = []
     for action in actions:
         prepared = prepare_service_arguments(action, replay=True)
         service_effects = native_service_timing_effects(
