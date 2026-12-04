@@ -28,6 +28,7 @@ from ..const import (
     DOMAIN,
     FILE_READ_SIZE_LIMIT,
 )
+from ..delayed_authorization import async_recheck_delayed_origin
 from ..exceptions import InvalidFunction
 from ..execution_outcomes import (
     execution_completed,
@@ -361,9 +362,11 @@ class ReadFileFunction(FileFunction):
             target_path = await hass.async_add_executor_job(
                 self._resolve_path, hass, path_str, allow_dirs
             )
+            await async_recheck_delayed_origin(hass)
             await async_ensure_workspace(
                 hass, self.get_working_dir(hass), target=target_path
             )
+            await async_recheck_delayed_origin(hass)
             content, file_size = await hass.async_add_executor_job(
                 _read_text_bounded, target_path, path_str
             )
@@ -486,10 +489,12 @@ class WriteFileFunction(FileFunction):
             target_path = await hass.async_add_executor_job(
                 self._resolve_path, hass, path_str, allow_dirs
             )
+            await async_recheck_delayed_origin(hass)
             await async_ensure_workspace(
                 hass, self.get_working_dir(hass), target=target_path
             )
             async with _get_edit_lock(hass, target_path):
+                await async_recheck_delayed_origin(hass)
                 receipt = execution_started(
                     kind="file_write",
                     prepared={
@@ -566,6 +571,7 @@ class EditFileFunction(FileFunction):
             target_path = await hass.async_add_executor_job(
                 self._resolve_path, hass, path_str, allow_dirs
             )
+            await async_recheck_delayed_origin(hass)
             await async_ensure_workspace(
                 hass, self.get_working_dir(hass), target=target_path
             )
@@ -592,6 +598,7 @@ class EditFileFunction(FileFunction):
                     + new_text
                     + content[first_match + len(old_text) :]
                 )
+                await async_recheck_delayed_origin(hass)
                 receipt = execution_started(
                     kind="file_edit",
                     prepared={

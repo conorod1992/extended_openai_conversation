@@ -35,6 +35,7 @@ from .action_timing import ActionTiming, ActionTimingError, check_exact_admissio
 from .agent_config import function_tool_enabled
 from .agent_maintenance import AgentRestoreRecoveryRequired, get_agent_maintenance_gate
 from .const import DOMAIN
+from .delayed_authorization import bind_delayed_origin
 from .exceptions import EffectOutcomeUnknown, EffectReplayBlocked
 from .execution_outcomes import ExecutionAttempt, execution_attempt
 from .function_tool_quarantine import (
@@ -270,11 +271,15 @@ class DelayedExecutionContext:
 
     async def async_require_active_origin(self, hass: HomeAssistant) -> None:
         """Recheck the account and clock after asynchronous preparation."""
+        await self.async_require_active_user(hass)
+        self.require_due()
+
+    async def async_require_active_user(self, hass: HomeAssistant) -> None:
+        """Check authority without reinterpreting when a workflow starts."""
         if not await _async_origin_is_active(hass, self.context.user_id):
             raise HomeAssistantError(
                 "Scheduled Action originating user is no longer active"
             )
-        self.require_due()
 
 
 def _validate_argument_budget(arguments: dict[str, Any]) -> None:
@@ -2030,9 +2035,15 @@ class DelayedToolManager:
                     if record.satellite_identity is not None
                     else record.satellite_id
                 )
+                recheck_origin = (
+                    delayed_context.async_require_active_user
+                    if delayed_context.function_type in {"composite", "script"}
+                    else delayed_context.async_require_active_origin
+                )
                 with (
                     bind_active_ha_context(execution_context),
                     bind_request_satellite(satellite_id),
+                    bind_delayed_origin(recheck_origin),
                     local_function_results(),
                 ):
                     exposed_entities = get_exposed_entities(self.hass)

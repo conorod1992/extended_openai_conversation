@@ -18,6 +18,7 @@ from ..composite_scheduling import (
     composite_scheduling_mode,
     deferred_composite_arguments,
 )
+from ..delayed_authorization import async_recheck_delayed_origin
 from ..execution_outcomes import owns_execution_receipts
 from ..function_execution import propagate_function_execution_errors
 from ..native_action_plan import PreparedNativePlan, prepared_dispatch_plan
@@ -204,6 +205,7 @@ class CompositeFunction(Function):
                 persisted,
             )
             with propagate_function_execution_errors(), execution_child(index):
+                await async_recheck_delayed_origin(hass)
                 result = await execute_backend(
                     next_function,
                     hass,

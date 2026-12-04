@@ -347,5 +347,11 @@ async def async_prepare_composite_plan(
     # of the same JSON types whether the plan runs now or returns from storage.
     records = json.loads(json.dumps(actions, ensure_ascii=False, allow_nan=False))
     return await async_prepare_native_plan(
-        hass, implementation, records, context, exposed_entities, due_at=due_at
+        hass,
+        implementation,
+        records,
+        context,
+        exposed_entities,
+        due_at=due_at,
+        fixed_targets=True,
     )

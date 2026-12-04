@@ -138,6 +138,11 @@ arguments change before dispatch, EOAI settles the job without sending it to
 the service. Services whose effect scope cannot be proven are treated
 conservatively when ordering calls.
 
+Fixed native plans and prepared Composites require individual targets when
+Home Assistant would otherwise forward the action through a group. Group
+handlers choose their members when they run, so a group target is refused at
+admission. An existing fixed plan targeting a group settles without dispatch.
+
 Use **deferred** scheduling for workflows that read current state, run scripts,
 or depend on other child results. Place
 `scheduling: {mode: deferred, targets: dynamic}` under the Composite's
@@ -145,14 +150,17 @@ or depend on other child results. Place
 sequence chooses targets and makes decisions at that time, under current HA
 permissions. For example, a workflow can wait until 11 pm and then choose a
 light based on occupancy. Any effects within that workflow follow its authored
-logic.
+logic. EOAI checks the originating account before later steps and again before
+submitting an effect after asynchronous preparation.
 
 The top-level model-facing `timing` envelope and supported legacy duration
 argument belong to EOAI. Template variables and aliases contain the authored
-business data. Service-specific parameters belong under `service_data`. Adding
-only the scheduling contract preserves matching pending calls and their original
-workflow behavior. Edits to the authored inputs or sequence are still subject
-to the existing pending-job definition check.
+business data. A custom native tool can also require named inputs such as a
+confirmation flag. EOAI validates those inputs under the authored schema and
+sends the native action fields to HA. Service-specific parameters belong under
+`service_data`. Adding only the scheduling contract preserves matching pending
+calls and their original workflow behavior. Edits to the authored inputs or
+sequence are still subject to the existing pending-job definition check.
 
 ## What happens if Home Assistant restarts?
 

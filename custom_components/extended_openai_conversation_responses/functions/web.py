@@ -40,6 +40,7 @@ from homeassistant.helpers.template import Template, render_complex
 from homeassistant.util.json import JSON_DECODE_EXCEPTIONS, json_loads
 
 from ..const import CONF_PAYLOAD_TEMPLATE
+from ..delayed_authorization import async_recheck_delayed_origin
 from ..exceptions import (
     EffectOutcomeUnknown,
     EffectReplayBlocked,
@@ -440,7 +441,9 @@ def _install_bounded_session(
     )
 
 
-async def _private_rest_update(data: rest.data.RestData) -> None:
+async def _private_rest_update(
+    data: rest.data.RestData, *, hass: HomeAssistant | None = None
+) -> None:
     """Use HA's parsed request and bounded session without URL-bearing HA logs.
 
     The request URL is unchanged. No process-global logger state is modified.
@@ -498,6 +501,8 @@ async def _private_rest_update(data: rest.data.RestData) -> None:
     resource = URL(data._resource)
     if resource.scheme not in {"http", "https"} or not resource.host:
         raise HomeAssistantError("REST requires a valid HTTP or HTTPS endpoint")
+    if hass is not None:
+        await async_recheck_delayed_origin(hass)
     receipt = execution_started(
         kind="rest",
         prepared={
@@ -584,7 +589,7 @@ def get_rest_data(
         async def sanitized_update(log_errors: bool = False) -> None:
             # ScrapeCoordinator also calls this entry point without arguments.
             # HA's ordinary error logger includes the credential-bearing URL.
-            await _private_rest_update(rest_data)
+            await _private_rest_update(rest_data, hass=hass)
 
         cast(Any, rest_data).async_update = sanitized_update
 
@@ -772,11 +777,10 @@ class ScrapeFunction(Function):
         coordinator_type = scrape.coordinator.ScrapeCoordinator
         # The stock coordinator fetches only through our RestData adapter.
         # A replacement coordinator may perform effects outside that seam.
-        opaque_receipt = (
-            execution_started()
-            if coordinator_type is not _HA_SCRAPE_COORDINATOR
-            else None
-        )
+        opaque_receipt = None
+        if coordinator_type is not _HA_SCRAPE_COORDINATOR:
+            await async_recheck_delayed_origin(hass)
+            opaque_receipt = execution_started()
         coordinator = coordinator_type(
             hass,
             None,

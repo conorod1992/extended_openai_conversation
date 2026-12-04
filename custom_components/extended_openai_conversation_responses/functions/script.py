@@ -181,11 +181,11 @@ class ScriptFunction(Function):
         )
         from ..delayed_tools import DelayedExecutionContext
 
-        if (
-            isinstance(llm_context, DelayedExecutionContext)
-            and llm_context.function_type == "script"
-        ):
-            await llm_context.async_require_active_origin(hass)
+        if isinstance(llm_context, DelayedExecutionContext):
+            if llm_context.function_type == "script":
+                await llm_context.async_require_active_origin(hass)
+            else:
+                await llm_context.async_require_active_user(hass)
         script_hass = _AuthorizedScriptHass(hass, self, exposed_entities)
         script = Script(
             cast(HomeAssistant, script_hass),

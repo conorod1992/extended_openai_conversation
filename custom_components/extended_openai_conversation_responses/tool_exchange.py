@@ -731,6 +731,7 @@ async def _async_preflight_timing_call(
                         context,
                         exposed_entities,
                         due_at=due_at,
+                        authored_spec=tool["spec"],
                     )
             except HomeAssistantError as err:
                 if (

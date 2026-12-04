@@ -23,6 +23,7 @@ from ..const import (
     SHELL_OUTPUT_LIMIT,
     SHELL_TIMEOUT,
 )
+from ..delayed_authorization import async_recheck_delayed_origin
 from ..exceptions import EffectOutcomeUnknown, EffectResultUnavailable
 from ..execution_outcomes import (
     execution_completed,
@@ -726,6 +727,7 @@ class BashFunction(Function):
             if cwd_template
             else None
         )
+        await async_recheck_delayed_origin(hass)
         cwd = await hass.async_add_executor_job(
             self._prepare_cwd, self.get_working_dir(hass), configured_cwd
         )
@@ -761,6 +763,7 @@ class BashFunction(Function):
             return backend_failure(str(err), err)
 
         environment = dict(os.environ)
+        await async_recheck_delayed_origin(hass)
         receipt = execution_started(
             kind="bash",
             prepared={

@@ -29,6 +29,7 @@ from homeassistant.helpers import (
     target as target_helpers,
 )
 
+from .delayed_authorization import async_recheck_delayed_origin
 from .execution_arguments import SERVICE_TARGET_KEYS
 from .ha_schema import schema_for_ha
 from .schema_errors import SCHEMA_ERRORS
@@ -167,6 +168,17 @@ class NativeTimingEffect:
         )
 
 
+def entity_may_forward_to_members(hass: HomeAssistant, entity_id: str) -> bool:
+    """Recognize HA groups and entities that advertise group-style membership."""
+    state = hass.states.get(entity_id)
+    entry = er.async_get(hass).async_get(entity_id)
+    return (
+        entity_id.startswith("group.")
+        or (entry is not None and entry.platform == "group")
+        or (state is not None and ATTR_ENTITY_ID in state.attributes)
+    )
+
+
 def _timing_service_data(
     handler: Service, data: dict[str, Any]
 ) -> dict[str, Any] | None:
@@ -280,9 +292,7 @@ def native_service_timing_effects(
             entry = registry.async_get(entity_id)
             if state is None and entry is None:
                 return None  # An unresolved selector cannot establish independence.
-            if (entry is not None and entry.platform == "group") or (
-                state is not None and ATTR_ENTITY_ID in state.attributes
-            ):
+            if entity_may_forward_to_members(hass, entity_id):
                 return None  # Group helper services can forward to other targets.
         values = (
             _timing_service_data(delegate, processed)
@@ -430,6 +440,7 @@ async def prepare_service_dispatch(
         or getattr(registry.async_call, "__func__", None)
         is not ServiceRegistry.async_call
     ):
+        await async_recheck_delayed_origin(hass)
         return registry, {
             "data": dict(kwargs["service_data"]),
             "target": dict(kwargs.get("target", {})),
@@ -453,6 +464,7 @@ async def prepare_service_dispatch(
         kwargs.get("context"),
         **({"require_active": True} if prepared_data is not None else {}),
     )
+    await async_recheck_delayed_origin(hass)
     if (
         registry.async_services_for_domain(domain.lower()).get(service.lower())
         is not handler

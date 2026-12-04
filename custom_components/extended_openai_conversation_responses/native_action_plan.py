@@ -15,7 +15,7 @@ from homeassistant.core import Context, HomeAssistant, valid_entity_id
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
-from .execution_arguments import prepare_service_arguments
+from .execution_arguments import prepare_service_arguments, prepare_service_target
 from .ha_actions import (
     action_requires_available_entities,
     async_authorize_ha_action,
@@ -25,10 +25,12 @@ from .ha_permissions import bind_active_ha_context
 from .ha_service_compat import (
     NativeTimingEffect,
     PreparedServiceData,
+    entity_may_forward_to_members,
     native_service_timing_effects,
     prepare_native_service_data,
 )
 from .safety_hardening import _validate_execute_service_request
+from .schema_references import unconditional_schema_nodes
 
 _VERSION = 1
 _MULTI = "execute_service"
@@ -79,6 +81,57 @@ def adapt_native_aliases(
     if not isinstance(arguments.get("list"), list):
         return arguments
     return {**arguments, "list": [adapt(action) for action in arguments["list"]]}
+
+
+def _named_inputs(schema: Mapping[str, Any]) -> set[str]:
+    names: set[str] = set()
+    for node in unconditional_schema_nodes(schema):
+        if isinstance(properties := node.get("properties"), Mapping):
+            names.update(properties)
+        if isinstance(required := node.get("required"), list):
+            names.update(required)
+    return names
+
+
+def _without_authored_inputs(
+    implementation: str, arguments: Mapping[str, Any], spec: Mapping[str, Any]
+) -> Mapping[str, Any]:
+    """Keep authored inputs in the validated call and out of the action wrapper."""
+    schema = spec.get("parameters")
+    if not isinstance(schema, Mapping):
+        return arguments
+    fields = _FIELDS | _ALIASES
+    inputs = _named_inputs(schema)
+    if implementation == _SINGLE:
+        authored_only = inputs - fields
+        return {
+            key: value for key, value in arguments.items() if key not in authored_only
+        }
+    authored_only = inputs - {"list"}
+    wrapper = {
+        key: value for key, value in arguments.items() if key not in authored_only
+    }
+    if not isinstance(actions := wrapper.get("list"), list):
+        return wrapper
+    item_inputs: set[str] = set()
+    for node in unconditional_schema_nodes(schema):
+        properties = node.get("properties")
+        if not isinstance(properties, Mapping) or not isinstance(
+            batch := properties.get("list"), Mapping
+        ):
+            continue
+        for array in unconditional_schema_nodes(batch):
+            if isinstance(items := array.get("items"), Mapping):
+                item_inputs.update(_named_inputs(items))
+    authored_only = item_inputs - fields
+    if authored_only:
+        wrapper["list"] = [
+            {key: value for key, value in action.items() if key not in authored_only}
+            if isinstance(action, Mapping)
+            else action
+            for action in actions
+        ]
+    return wrapper
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +238,7 @@ class PreparedNativeAction:
     action: NativeAction
     service_data: PreparedServiceData
     require_due: Callable[[], None] | None = None
+    fixed_targets: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,6 +266,24 @@ def _scope(hass: HomeAssistant, entity_ids: set[str]) -> TargetScope:
         (entity_id, entry.id if (entry := registry.async_get(entity_id)) else None)
         for entity_id in sorted(entity_ids)
     )
+
+
+def _require_fixed_targets(
+    hass: HomeAssistant, scope: TargetScope, service_data: Mapping[str, Any]
+) -> None:
+    # HA can expand a legacy group selector before returning participants.
+    # Check explicitly named selectors as well as the resolved entity services.
+    selected = {entity_id for entity_id, _ in scope}
+    selected.update(
+        entity_id
+        for entity_id in (prepare_service_target(service_data.get("entity_id")) or ())
+        if isinstance(entity_id, str)
+    )
+    if any(entity_may_forward_to_members(hass, entity_id) for entity_id in selected):
+        raise HomeAssistantError(
+            "Fixed native actions cannot target groups with dynamic membership; "
+            "select the individual entities"
+        )
 
 
 def _effect_identity(domain: str, service: str, data: dict[str, Any]) -> str | None:
@@ -244,6 +316,8 @@ def require_current_action(hass: HomeAssistant, prepared: PreparedNativeAction) 
         raise HomeAssistantError(
             "Home Assistant service or targets changed after preparation"
         )
+    if prepared.fixed_targets:
+        _require_fixed_targets(hass, action.scope, prepared.service_data.processed)
     require_available = action_requires_available_entities(
         action.domain, action.service
     )
@@ -290,10 +364,15 @@ async def async_prepare_native_plan(
     due_at: datetime | None = None,
     saved: NativeActionPlan | None = None,
     require_due: Callable[[], None] | None = None,
+    fixed_targets: bool = False,
+    authored_spec: Mapping[str, Any] | None = None,
 ) -> PreparedNativePlan:
     """Prepare every member before admission or dispatch. A saved plan fixes scope."""
     from .functions.native import NativeFunction
 
+    if authored_spec is not None:
+        arguments = _without_authored_inputs(implementation, arguments, authored_spec)
+    fixed_targets = fixed_targets or due_at is not None or saved is not None
     records: list[dict[str, Any]]
     if saved is not None:
         if saved.implementation != implementation:
@@ -349,7 +428,9 @@ async def async_prepare_native_plan(
                 raise HomeAssistantError(
                     "Scheduled Action effect or target scope changed"
                 )
-            item = PreparedNativeAction(action, service_data, require_due)
+            item = PreparedNativeAction(
+                action, service_data, require_due, fixed_targets
+            )
             await async_authorize_prepared_action(hass, item, context, exposed_entities)
             prepared.append(item)
             if effects is not None:
