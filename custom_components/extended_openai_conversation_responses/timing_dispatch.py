@@ -94,9 +94,15 @@ class _InputConditional:
 
 
 @dataclass(frozen=True, slots=True)
-class _InputFilter:
+class _InputListCopy:
     source: _InputProjection | None
-    default: _InputProjection | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _InputDefault:
+    source: _InputProjection | None
+    fallback: _InputProjection | None
+    replace_falsey: _InputProjection | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,7 +124,8 @@ type _InputProjection = (
     | _InputObject
     | _InputLookup
     | _InputConditional
-    | _InputFilter
+    | _InputListCopy
+    | _InputDefault
     | _OpaqueInput
     | _TemplateOutput
 )
@@ -237,16 +244,29 @@ def _template_projection(
         )
     if (
         isinstance(output, nodes.Filter)
-        and not (output.kwargs or output.dyn_args or output.dyn_kwargs)
+        and not (output.dyn_args or output.dyn_kwargs)
         and output.node is not None
     ):
         implementation = environment.filters.get(output.name)
-        if implementation is do_list and not output.args:
-            return _InputFilter(compile_child(output.node))
-        if implementation is do_default and len(output.args) == 1:
-            default = compile_child(output.args[0])
-            if default is not None:
-                return _InputFilter(compile_child(output.node), default)
+        if implementation is do_list and not (output.args or output.kwargs):
+            return _InputListCopy(compile_child(output.node))
+        if implementation is do_default and len(output.args) <= 2:
+            names = ("default_value", "boolean")
+            options = dict(zip(names, output.args, strict=False))
+            for item in output.kwargs:
+                key = item.key
+                if not isinstance(key, str) or key not in names or key in options:
+                    return None
+                options[key] = item.value
+            return _InputDefault(
+                compile_child(output.node),
+                compile_child(options["default_value"])
+                if "default_value" in options
+                else _InputConstant(""),
+                compile_child(options["boolean"])
+                if "boolean" in options
+                else _InputConstant(False),
+            )
     if isinstance(output, nodes.Filter) and output.node is not None:
         # A filter outside the data plan can hide the shape of its output,
         # but its input is still evidence about the result.
@@ -468,17 +488,30 @@ class _InputEvaluation:
                 return source
             return _UnresolvedInput((source, _ABSENT))
         value = part(plan.source)
-        if plan.default is not None:
-            default = part(plan.default)
-            if value is _ABSENT:
-                return default
-            if isinstance(value, _UnresolvedInput):
-                if _may_be_undefined(value):
-                    return _UnresolvedInput((value, default))
-                return value
-            # Jinja evaluates the default expression even when it is unused.
-            return value if _known_input(default) else _UnresolvedInput((value,))
-        return value if isinstance(value, (list, _UnresolvedInput)) else _MISSING
+        if isinstance(plan, _InputListCopy):
+            return value if isinstance(value, (list, _UnresolvedInput)) else _MISSING
+
+        fallback, replace_falsey = part(plan.fallback), part(plan.replace_falsey)
+        flag_known = _known_input(replace_falsey)
+        if value is _ABSENT:
+            return fallback if flag_known else _UnresolvedInput((fallback,))
+        if isinstance(value, _UnresolvedInput):
+            if _may_select_default(
+                value, replace_falsey=not flag_known or bool(replace_falsey)
+            ):
+                return _UnresolvedInput((value, fallback))
+            return value
+        if not value:
+            if not flag_known:
+                return _UnresolvedInput((value, fallback))
+            if replace_falsey:
+                return fallback
+        # Jinja evaluates the filter arguments even when the value is retained.
+        return (
+            value
+            if flag_known and _known_input(fallback)
+            else _UnresolvedInput((value,))
+        )
 
     def parse_output(self, value: Any, depth: int) -> Any:
         """Apply HA's result conversion to each possible rendered output."""
@@ -501,8 +534,8 @@ class _InputEvaluation:
         return _MISSING if value is _ABSENT else value
 
 
-def _may_be_undefined(value: _UnresolvedInput) -> bool:
-    """Check whether an unresolved expression can select a Jinja default."""
+def _may_select_default(value: _UnresolvedInput, *, replace_falsey: bool) -> bool:
+    """Check whether a possible value activates the configured fallback."""
     pending: list[Any] = [value]
     for _ in range(_MAX_TEMPLATE_NODES):
         if not pending:
@@ -514,6 +547,8 @@ def _may_be_undefined(value: _UnresolvedInput) -> bool:
             if candidate.truncated or not candidate.choices:
                 return True
             pending.extend(candidate.choices)
+        elif replace_falsey and not candidate:
+            return True
     return bool(pending)
 
 

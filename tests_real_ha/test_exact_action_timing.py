@@ -924,6 +924,8 @@ async def test_native_consumed_timing_paths(
         "conditional",
         "unresolved-conditional",
         "unresolved-default",
+        "boolean-default",
+        "keyword-default",
         "constructed",
         "unresolved-lookup",
         "unresolved-member",
@@ -945,6 +947,8 @@ async def test_native_timing_admission_uses_typed_projection(
         "conditional": "[dict(domain=domain, service=service, service_data=service_data, timing=requested_timing)] if select_timed else [clear_action]",
         "unresolved-conditional": "[dict(domain=domain, service=service, service_data=service_data, timing=requested_timing)] if is_state('sensor.action_key', 'selected') else [clear_action]",
         "unresolved-default": "payload[states('sensor.action_key')] | default([dict(domain=domain, service=service, service_data=service_data, timing=requested_timing)])",
+        "boolean-default": "payload | default([dict(domain=domain, service=service, service_data=service_data, timing=requested_timing)], true)",
+        "keyword-default": "payload | default(boolean=replace_empty, default_value=[dict(domain=domain, service=service, service_data=service_data, timing=requested_timing)])",
         "constructed": "[{'domain': domain, 'service': service, 'service_data': service_data, 'timing': requested_timing}]",
         "unresolved-lookup": "payload[states('sensor.action_key')]",
         "unresolved-member": "[payload[states('sensor.action_key')]]",
@@ -1019,6 +1023,12 @@ async def test_native_timing_admission_uses_typed_projection(
             )
         elif shape == "unresolved-default":
             projection_inputs["payload"] = {"other": [disjoint]}
+        elif shape in {"boolean-default", "keyword-default"}:
+            projection_inputs.update(
+                payload=[action] if case == "clear" else [],
+                requested_timing=future,
+                replace_empty=True,
+            )
     projected = ("projected", "run_projected", {**projection_inputs, "timing": outer})
     _, emit_text, _ = _wire_formats(api_mode)
     first = (
