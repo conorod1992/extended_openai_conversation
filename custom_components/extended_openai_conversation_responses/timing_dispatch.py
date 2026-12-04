@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
+import re
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -14,8 +15,10 @@ from .action_timing import (
     scheduling_evidence_fields,
     without_timing_arguments,
 )
+from .exceptions import FunctionValidationInfrastructureError
 from .execution_arguments import prepare_service_arguments
 from .function_execution import (
+    async_validate_function_arguments,
     model_timing_business_inputs,
     supports_function_tool_delay,
 )
@@ -27,8 +30,10 @@ from .safety_hardening import _validate_execute_service_request
 
 NATIVE_SERVICE_TOOLS = {"execute_service", "execute_service_single"}
 FUTURE_TIMING = {TimingIntent.AT, TimingIntent.DELAY, TimingIntent.FUTURE}
+_FORWARDED_VARIABLE = re.compile(r"\{\{-?\s*([A-Za-z_][A-Za-z0-9_]{0,127})\s*-?\}\}")
 
 type TimingEffects = tuple[NativeTimingEffect, ...] | None
+type ArgumentAliases = Mapping[str, str | None]
 
 
 def supports_legacy_action_delay(tool: Mapping[str, Any]) -> bool:
@@ -48,38 +53,56 @@ def native_service_name(function: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _static_native_service_name(
-    function: Mapping[str, Any], dynamic: frozenset[str]
-) -> str | None:
-    name = native_service_name(function)
-    if name == "execute_service":
-        return name if "list" not in dynamic else None
-    if dynamic & {"domain", "service", "service_data", "data", "entity_id"}:
+def _forwarded_argument(function: Mapping[str, Any]) -> str | None:
+    """Recognize only a Template returning one input with native parsing enabled."""
+    if function.get("type") != "template" or function.get("parse_result") is not True:
         return None
-    return name
+    template = function.get("value_template")
+    source = getattr(template, "template", template)
+    if not isinstance(source, str) or len(source) > 256:
+        return None
+    match = _FORWARDED_VARIABLE.fullmatch(source.strip())
+    if match is None:
+        return None
+    name = match[1]
+    return None if name.lower() in {"true", "false", "none"} else name
 
 
 def _composite_children(
-    function: Mapping[str, Any], dynamic: frozenset[str]
-) -> Iterator[tuple[Any, frozenset[str]]]:
+    function: Mapping[str, Any], aliases: ArgumentAliases
+) -> Iterator[tuple[Any, ArgumentAliases]]:
     sequence = function.get("sequence")
     if isinstance(sequence, dict):
         sequence = [sequence]
     for child in sequence or ():
-        yield child, dynamic
+        yield child, aliases
         if isinstance(child, dict) and (variable := child.get("response_variable")):
-            dynamic = dynamic | {variable}
+            source = _forwarded_argument(child)
+            # Unknown results shadow earlier bindings. A nested Composite's
+            # own argument updates stay inside it, just as at execution.
+            aliases = {
+                **aliases,
+                variable: aliases.get(source, source) if source is not None else None,
+            }
 
 
 def _configured_leaves(
-    function: Mapping[str, Any], dynamic: frozenset[str]
-) -> Iterator[tuple[Mapping[str, Any], frozenset[str]]]:
+    function: Mapping[str, Any], aliases: ArgumentAliases
+) -> Iterator[tuple[Mapping[str, Any], ArgumentAliases]]:
     if function.get("type") == "composite":
-        for child, child_dynamic in _composite_children(function, dynamic):
+        for child, child_aliases in _composite_children(function, aliases):
             if isinstance(child, dict):
-                yield from _configured_leaves(child, child_dynamic)
+                yield from _configured_leaves(child, child_aliases)
     else:
-        yield function, dynamic
+        yield function, aliases
+
+
+def _original_argument(
+    arguments: Mapping[str, Any], aliases: ArgumentAliases, name: str
+) -> Any:
+    """Project a name in a Composite child back to an original model argument."""
+    source = aliases.get(name, name)
+    return arguments.get(source) if source is not None else None
 
 
 def _batch_has_timing(records: Any, *, recognizable: bool = False) -> bool:
@@ -158,21 +181,22 @@ async def async_classify_model_timing(
         if timing_spec is not None
         else arguments
     )
-    records = arguments.get("list")
-    if not fields and not isinstance(records, list):
-        return False, set()
     function = tool["function"]
-    leaves: tuple[tuple[Mapping[str, Any], frozenset[str]], ...] = ()
+    composite = function.get("type") == "composite"
+    if not fields and not composite and not isinstance(arguments.get("list"), list):
+        return False, set()
+    leaves: tuple[tuple[Mapping[str, Any], ArgumentAliases], ...] = ()
     if not is_ha_tool(tool):
-        if function.get("type") == "composite":
+        if composite:
             from .functions.composite import _validate_resources
 
             _validate_resources(function)
-        leaves = tuple(_configured_leaves(function, frozenset()))
+        leaves = tuple(_configured_leaves(function, {}))
     if any(
-        _static_native_service_name(child, dynamic) == "execute_service"
-        for child, dynamic in leaves
-    ) and _batch_has_timing(records):
+        native_service_name(child) == "execute_service"
+        and _batch_has_timing(_original_argument(arguments, aliases, "list"))
+        for child, aliases in leaves
+    ):
         return True, set()
     if legacy_delay:
         fields.discard("delay")
@@ -181,9 +205,9 @@ async def async_classify_model_timing(
     native = any(native_service_name(child) for child, _ in leaves)
     if native:
         eligible: set[str] = set()
-        for child, dynamic in leaves:
+        for child, aliases in leaves:
             if child.get("type") == "template":
-                eligible.update(_template_inputs(hass, child).difference(dynamic))
+                eligible.update(_template_inputs(hass, child).difference(aliases))
         if not fields <= eligible:
             return True, set()
     elif timing_spec is not None:
@@ -200,8 +224,20 @@ async def async_classify_model_timing(
         # A root declaration is always active. Leave argument validation and
         # ordinary recovery to the configured tool's existing validator.
         return False, fields if native else set()
+    prepared = arguments
+    if not is_ha_tool(tool):
+        try:
+            prepared = await async_validate_function_arguments(
+                hass, tool["spec"], arguments, distinguish_infrastructure=True
+            )
+        except FunctionValidationInfrastructureError:
+            raise
+        except HomeAssistantError:
+            # If the raw contract already establishes ownership, the normal
+            # validation path can still report or recover from its error.
+            pass
     accepted = await hass.async_add_executor_job(
-        match_authored_schema_keys, parameters, arguments, sorted(fields)
+        match_authored_schema_keys, parameters, prepared, sorted(fields)
     )
     return fields != accepted, accepted if native else set()
 
@@ -241,7 +277,7 @@ def action_timing_access(
             from .functions.composite import _validate_resources
 
             _validate_resources(function)
-        return _function_access(hass, function, arguments, frozenset())
+        return _function_access(hass, function, arguments, {})
     except HomeAssistantError, RecursionError:
         return TimingAccess(None)
 
@@ -250,30 +286,43 @@ def _function_access(
     hass: HomeAssistant,
     function: dict[str, Any],
     arguments: Any,
-    dynamic: frozenset[str],
+    aliases: ArgumentAliases,
 ) -> TimingAccess:
     if is_integration_owned_read_only_tool({"function": function}):
         return TimingAccess((), reads=True)
+    if (
+        (source := _forwarded_argument(function)) is not None
+        and isinstance(arguments, Mapping)
+        and isinstance(_original_argument(arguments, aliases, source), list)
+    ):
+        # Forwarding a model list neither writes nor observes HA state.
+        return TimingAccess(())
     if function.get("type") == "composite":
         effects: list[NativeTimingEffect] = []
         reads = False
         children = False
-        for child, child_dynamic in _composite_children(function, dynamic):
+        for child, child_aliases in _composite_children(function, aliases):
             children = True
             if not isinstance(child, dict):
                 return TimingAccess(None)
-            access = _function_access(hass, child, arguments, child_dynamic)
+            access = _function_access(hass, child, arguments, child_aliases)
             if access.writes is None:
                 return TimingAccess(None)
             effects.extend(access.writes)
             reads = reads or access.reads
         return TimingAccess(tuple(effects), reads) if children else TimingAccess(None)
-    name = _static_native_service_name(function, dynamic)
+    name = native_service_name(function)
     if name is None or not isinstance(arguments, Mapping):
         return TimingAccess(None)
     if name == "execute_service":
-        actions = _validate_execute_service_request(arguments)
+        actions = _validate_execute_service_request(
+            {"list": _original_argument(arguments, aliases, "list")}
+        )
     else:
+        if {"domain", "service", "service_data", "data", "entity_id"}.intersection(
+            aliases
+        ):
+            return TimingAccess(None)
         actions = [arguments]
     effects = []
     for action in actions:

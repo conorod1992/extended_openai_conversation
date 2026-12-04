@@ -602,6 +602,164 @@ async def test_native_timing_at_visible_and_materialized_boundaries(
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("source", ["list", "actions"])
+@pytest.mark.parametrize("case", ["earlier-now", "outer-conflict", "valid-future"])
+async def test_forwarded_native_timing_is_visible_before_dispatch_and_queueing(
+    hass, freezer, monkeypatch, api_mode, source, case
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    forwarded = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
+    forwarded["spec"]["name"] = "run_forwarded"
+    forwarded["action_timing"] = True
+    properties = forwarded["spec"]["parameters"]["properties"]
+    properties[source] = properties.pop("list")
+    forwarded["spec"]["parameters"]["required"] = [source]
+    forwarded["function"] = {
+        "type": "composite",
+        "sequence": [
+            {
+                "type": "template",
+                "value_template": "{{ " + source + " }}",
+                "parse_result": True,
+                "response_variable": "list",
+            },
+            forwarded["function"],
+        ],
+    }
+    agent = await _timed_agent(hass, api_mode, additional_tools=[forwarded])
+    target, other = "light.timing_target", "light.timing_other"
+    calls = await _install_timing_lights(hass, target, other)
+    on = _timing_light_action(target, brightness=100)
+    schedule = {"mode": "at", "local_time": "2026-12-02T22:20:00"}
+    record = (
+        on
+        if case == "valid-future"
+        else {**on, "timing": {"mode": "at", "local_time": "2026-12-02T23:00:00"}}
+    )
+    scheduled = (
+        "forwarded",
+        "run_forwarded",
+        {
+            source: [record],
+            "timing": {"mode": "now"} if case == "earlier-now" else schedule,
+        },
+    )
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    first = (
+        _wire_batch(
+            api_mode,
+            ("earlier", _NAME, {"list": [on], "timing": {"mode": "now"}}),
+            scheduled,
+            (
+                "other-on",
+                _NAME,
+                {
+                    "list": [_timing_light_action(other, brightness=150)],
+                    "timing": {"mode": "now"},
+                },
+            ),
+            (
+                "other-off",
+                _NAME,
+                {
+                    "list": [_timing_light_action(other, service="turn_off")],
+                    "timing": {"mode": "now"},
+                },
+            ),
+        )
+        if case == "earlier-now"
+        else _wire_batch(api_mode, scheduled)
+    )
+    wire = _install_wire(monkeypatch, agent, [first, emit_text("Scheduled.")])
+    result = await _converse(hass, agent, "Confirm the light timing")
+    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    assert calls == ([(other, 150), (other, "off")] if case == "earlier-now" else [])
+    assert hass.states.get(target).state == hass.states.get(other).state == "off"
+    if case == "valid-future":
+        assert _speech(result) == "Scheduled."
+        (job,) = manager._records.values()
+        assert job.due_at == "2026-12-02T22:20:00+00:00"
+        assert (
+            _wire_result(api_mode, wire.requests[1], "forwarded")["action_id"]
+            == job.call_id
+        )
+        await _execute_now(hass, manager, job.call_id, freezer)
+        assert not await manager._async_execute_due(job.call_id)
+        assert calls == [(target, 100)]
+        assert hass.states.get(target).state == "on"
+    else:
+        assert [job.due_at for job in manager._records.values()] == []
+        assert result.response.error_code
+        assert (
+            "confirm which action should run and when"
+            in result.response.as_dict()["speech"]["plain"]["speech"]
+        )
+        assert len(wire.requests) == 1
+        if case == "outer-conflict":
+            _install_wire(
+                monkeypatch,
+                agent,
+                [
+                    emit_call(
+                        "confirmed-now",
+                        "run_forwarded",
+                        {source: [on], "timing": {"mode": "now"}},
+                    ),
+                    emit_text("Done."),
+                ],
+            )
+            confirmed = await _converse(
+                hass, agent, "Confirm turning the light on now", result.conversation_id
+            )
+            assert _speech(confirmed) == "Done."
+            assert calls == [(target, 100)]
+            assert hass.states.get(target).state == "on"
+    assert not manager._records
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+async def test_patterned_business_delay_preserves_argument_coercion(
+    hass, monkeypatch, api_mode
+):
+    tool = {
+        "spec": {
+            "name": "business_count",
+            "description": "Use business metadata",
+            "parameters": {
+                "type": "object",
+                "properties": {"count": {"type": "integer"}},
+                "patternProperties": {"^delay$": {"type": "string"}},
+                "additionalProperties": False,
+            },
+        },
+        "function": {
+            "type": "template",
+            "value_template": "{{ {'delay': delay, 'count': count} }}",
+            "parse_result": True,
+        },
+    }
+    agent = await _timed_agent(hass, api_mode, opt_in=False, additional_tools=[tool])
+    emit_call, emit_text, _ = _wire_formats(api_mode)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            emit_call(
+                "business", "business_count", {"delay": "business window", "count": "2"}
+            ),
+            emit_text("Done."),
+        ],
+    )
+    result = await _converse(hass, agent, "Use the business metadata")
+    assert _speech(result) == "Done."
+    output = _wire_result(api_mode, wire.requests[1], "business")["result"]
+    assert output == {"delay": "business window", "count": 2}
+    assert type(output["count"]) is int
+    assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
 @pytest.mark.parametrize(
     "declaration", ["any-of", "one-of", "condition", "additional", "inactive", "mixed"]
 )
