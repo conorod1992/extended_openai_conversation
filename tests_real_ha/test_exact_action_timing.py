@@ -814,7 +814,7 @@ async def test_native_consumed_timing_paths(
         unrelated = [{**disjoint, "timing": future}]
         return {
             **{
-                "direct-batch": {"list": [record], "audit_records": unrelated},
+                "direct-batch": {"list": [record]},
                 "direct-single": {
                     **action,
                     **(
@@ -822,7 +822,6 @@ async def test_native_consumed_timing_paths(
                         if child_timing
                         else {}
                     ),
-                    "audit_records": unrelated,
                 },
                 "wrapped-action": {"action": record, "audit_records": unrelated},
                 "payload-path": {

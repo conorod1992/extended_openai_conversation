@@ -32,6 +32,7 @@ from ..execution_arguments import SERVICE_TARGET_KEYS, prepare_service_target
 from ..execution_outcomes import owns_execution_receipts
 from ..function_execution import backend_failure
 from ..ha_actions import (
+    _async_call_ha_action_unchecked,
     _service_participants,
     action_requires_available_entities,
     async_authorize_ha_action,
@@ -47,6 +48,12 @@ from ..ha_service_compat import validate_scheduled_service_data
 from ..helpers import get_exposed_entities
 from ..indirect_targets import validate_indirect_targets
 from ..intercom import async_get_intercom
+from ..native_action_plan import (
+    PreparedNativeAction,
+    PreparedNativePlan,
+    async_authorize_prepared_action,
+    prepared_dispatch_plan,
+)
 from ..native_read_scope import current_native_read_entities
 from ..operational_errors import log_handled_failure
 from ..recorder_budget import bounded_history, bounded_statistics
@@ -533,6 +540,14 @@ class NativeFunction(Function):
 
         if name not in NATIVE_FUNCTION_IMPLEMENTATIONS:
             raise NativeNotFound(name)
+        if (plan := prepared_dispatch_plan(arguments)) is not None:
+            if name != plan.plan.implementation:
+                raise HomeAssistantError(
+                    "Prepared native action implementation changed"
+                )
+            return await self._async_execute_native_plan(
+                hass, plan, llm_context, exposed_entities
+            )
         if name == "execute_service":
             return await self.execute_service(
                 hass, function_config, arguments, llm_context, exposed_entities
@@ -725,20 +740,97 @@ class NativeFunction(Function):
         service_argument, domain, service, service_data = self._prepare_native_service(
             hass, service_argument, exposed_entities
         )
+        return await self._async_execute_service_record(
+            hass,
+            service_argument,
+            domain,
+            service,
+            service_data,
+            getattr(llm_context, "context", None),
+            exposed_entities,
+        )
+
+    async def _async_execute_native_plan(
+        self,
+        hass: HomeAssistant,
+        plan: PreparedNativePlan,
+        llm_context: llm.LLMContext | None,
+        exposed_entities: list[dict[str, Any]],
+    ) -> list[dict[str, Any]] | dict[str, Any]:
+        from ..execution_outcomes import execution_child
+
+        context = getattr(llm_context, "context", None) or get_active_ha_context()
+        if getattr(context, "user_id", None) != plan.user_id:
+            raise HomeAssistantError("Native action caller changed after preparation")
+        for item in plan.actions:
+            await async_authorize_prepared_action(hass, item, context, exposed_entities)
+
+        async def execute(item: PreparedNativeAction) -> dict[str, Any]:
+            action = item.action
+            return await self._async_execute_service_record(
+                hass,
+                {
+                    "domain": action.domain,
+                    "service": action.service,
+                    "service_data": action.service_data,
+                },
+                action.domain,
+                action.service,
+                action.service_data,
+                context,
+                exposed_entities,
+                native_action=item,
+            )
+
+        if plan.plan.implementation == "execute_service_single":
+            return await execute(plan.actions[0])
+        results = []
+        for index, item in enumerate(plan.actions):
+            with execution_child(index):
+                results.append(await execute(item))
+        return results
+
+    async def _async_execute_service_record(
+        self,
+        hass: HomeAssistant,
+        service_argument: dict[str, Any],
+        domain: str,
+        service: str,
+        service_data: dict[str, Any],
+        context: Context | None,
+        exposed_entities: list[dict[str, Any]],
+        *,
+        native_action: PreparedNativeAction | None = None,
+    ) -> dict[str, Any]:
 
         from ..execution_outcomes import execution_operation, execution_refused
 
         with execution_operation("ha_service", service_argument) as operation:
             try:
-                action_result = await async_call_ha_action(
-                    hass,
-                    domain,
-                    service,
-                    data=service_data,
-                    blocking=True,
-                    context=getattr(llm_context, "context", None),
-                    include_response=True,
-                )
+                if native_action is None:
+                    action_result = await async_call_ha_action(
+                        hass,
+                        domain,
+                        service,
+                        data=service_data,
+                        blocking=True,
+                        context=context,
+                        include_response=True,
+                    )
+                else:
+                    await async_authorize_prepared_action(
+                        hass, native_action, context, exposed_entities
+                    )
+                    action_result = await _async_call_ha_action_unchecked(
+                        hass,
+                        domain,
+                        service,
+                        data=native_action.service_data.processed,
+                        blocking=True,
+                        context=context,
+                        include_response=True,
+                        native_action=native_action,
+                    )
                 result: dict[str, Any] = {"success": True}
                 if action_result:
                     result.update(action_result)

@@ -55,6 +55,12 @@ from .ha_tool_result_compat import tool_result_has_execution_error
 from .helpers import get_exposed_entities
 from .model_tool_results import local_function_results
 from .mutation_outcomes import mark_mutation_failure, mutation_failure
+from .native_action_plan import (
+    NativeActionPlan,
+    PreparedNativePlan,
+    async_authorize_prepared_action,
+    require_current_action,
+)
 from .operation_settlement import async_wait_owned_cleanup
 from .operational_errors import (
     StorageSerializationFailure,
@@ -78,7 +84,7 @@ _LOGGER = logging.getLogger(__name__)
 
 DATA_DELAYED_TOOL_MANAGER = "delayed_tool_manager"
 _DATA_DELAYED_STORE_LOCK = "delayed_tool_store_lock"
-DELAYED_TOOL_STORAGE_VERSION = 1
+DELAYED_TOOL_STORAGE_VERSION = 2
 DELAYED_TOOL_STORAGE_KEY = f"{DOMAIN}.delayed_tools"
 MAX_DELAYED_CALLS = 256
 MAX_DELAYED_CALLS_PER_AGENT = 32
@@ -253,6 +259,7 @@ class DelayedExecutionContext:
     function_type: str
     due_at: datetime
     expires_at: str | None
+    native_plan: NativeActionPlan | None = None
 
     def require_due(self) -> None:
         """Reject untimely work at a boundary after the claim was accepted."""
@@ -335,6 +342,7 @@ class DelayedToolCall:
     satellite_identity: tuple[str, str] | None = None
     # Missing/null means eventual execution, including all pre-expiry jobs.
     expires_at: str | None = None
+    native_plan: NativeActionPlan | None = None
     # Preserve absent legacy metadata on read/write, while newly scheduled
     # catch-up jobs explicitly persist null. This flag is never stored.
     _expiry_metadata_present: bool = field(default=True, repr=False, compare=False)
@@ -343,6 +351,10 @@ class DelayedToolCall:
         """Serialize the call for Home Assistant storage."""
         payload = asdict(self)
         payload.pop("_expiry_metadata_present")
+        if self.native_plan is None:
+            payload.pop("native_plan")
+        else:
+            payload["native_plan"] = self.native_plan.as_dict()
         if self.satellite_id is None:
             # Preserve legacy queue shape when there is no physical origin.
             payload.pop("satellite_id")
@@ -373,6 +385,8 @@ class DelayedToolCall:
         if not isinstance(raw.get("arguments"), dict):
             raise ValueError("stored delayed call has invalid arguments")
         _validate_argument_budget(raw["arguments"])
+        if "native_plan" in raw:
+            _validate_argument_budget(raw["native_plan"])
         status = raw.get("status", _PENDING)
         if not isinstance(status, str) or status not in {_PENDING, _EXECUTING}:
             raise ValueError("stored delayed call has invalid status")
@@ -434,8 +448,33 @@ class DelayedToolCall:
                 else None
             ),
             expires_at=expires_at,
+            native_plan=NativeActionPlan.from_storage(raw["native_plan"], raw["due_at"])
+            if "native_plan" in raw
+            else None,
             _expiry_metadata_present="expires_at" in raw,
         )
+
+
+def _record_definition_fingerprint(record: DelayedToolCall, definition: str) -> str:
+    if record.native_plan is None:
+        return definition
+    # A missing or changed plan must not degrade to a legacy dispatch. Bind its
+    # portable records to the saved execution identity as well as the live tool.
+    identity = (
+        definition,
+        record.call_id,
+        record.entry_id,
+        record.subentry_id,
+        record.user_id,
+        record.device_id,
+        record.satellite_id,
+        record.satellite_identity,
+        record.created_at,
+        record.expires_at,
+        record.arguments,
+        record.native_plan.as_dict(),
+    )
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
 def _delay_as_timedelta(value: Any) -> timedelta:
@@ -552,6 +591,32 @@ class _ScheduledActionStore(PropagatingWriteStore):
     """Preserve malformed native queue envelopes for repair."""
 
     _null_payload_label = "Scheduled Actions"
+
+    async def _async_migrate_func(
+        self, old_major_version: int, old_minor_version: int, old_data: Any
+    ) -> Any:
+        if old_major_version == 1 and old_data is not None:
+            # V2 preserves all V1 records. V1 readers reject the newer envelope
+            # rather than interpreting planned jobs with legacy authorization.
+            if old_data != {}:
+                if not isinstance(old_data, dict) or not isinstance(
+                    calls := old_data.get("calls"), list
+                ):
+                    raise ValueError(
+                        "Persisted delayed Function Tool queue is malformed"
+                    )
+                _require_unique_saved_call_ids(calls)
+                if any(
+                    isinstance(record, dict) and "native_plan" in record
+                    for record in calls
+                ):
+                    raise ValueError(
+                        "A native plan requires V2 Scheduled Action storage"
+                    )
+            return old_data
+        return await super()._async_migrate_func(
+            old_major_version, old_minor_version, old_data
+        )
 
 
 def _require_unique_saved_call_ids(raw_calls: list[Any]) -> None:
@@ -778,6 +843,7 @@ class DelayedToolManager:
         execution_delay: dict[str, Any] | timedelta | None = None,
         exposed_entities: list[dict[str, Any]] | None = None,
         action_timing: ActionTiming | None = None,
+        native_plan: PreparedNativePlan | None = None,
     ) -> DelayedToolCall:
         """Persist a delayed call before exposing it as scheduled."""
         if self._quarantined:
@@ -789,18 +855,22 @@ class DelayedToolManager:
         if not self._setup_complete or self._stopping:
             raise HomeAssistantError("Delayed Function Tool scheduler is unavailable")
         exact_due_at = action_timing.due_at if action_timing is not None else None
-        configuration = (
-            current_configuration_data(entity) if action_timing is not None else None
+        planned_due = (
+            _parse_scheduled_utc(native_plan.plan.due_at)
+            if native_plan is not None and native_plan.plan.due_at is not None
+            else None
         )
+        if native_plan is not None and planned_due is None:
+            raise HomeAssistantError("A scheduled native plan must have a due time")
+        check_admission = action_timing is not None or native_plan is not None
+        configuration = current_configuration_data(entity) if check_admission else None
         guest_policy = getattr(entity, "_effective_guest_policy", None)
         admitted_policy = (
-            guest_policy()
-            if action_timing is not None and callable(guest_policy)
-            else None
+            guest_policy() if check_admission and callable(guest_policy) else None
         )
 
         def recheck_admission() -> None:
-            if action_timing is None:
+            if not check_admission:
                 return
             if not self.available or self._stopping:
                 raise HomeAssistantError(
@@ -808,6 +878,14 @@ class DelayedToolManager:
                 )
             if exact_due_at is not None:
                 check_exact_admission(self.hass, exact_due_at, action_timing.time_zone)
+            if native_plan is not None:
+                assert planned_due is not None
+                if planned_due <= dt_util.utcnow():
+                    raise ActionTimingError(
+                        "Scheduled Action due time passed before saving"
+                    )
+                for action in native_plan.actions:
+                    require_current_action(self.hass, action)
             if current_configuration_data(entity) is not configuration or (
                 callable(guest_policy) and guest_policy() != admitted_policy
             ):
@@ -870,10 +948,10 @@ class DelayedToolManager:
             try:
                 if delay is None:
                     assert exact_due_at is not None
-                    due_at = exact_due_at
+                    due_at = planned_due or exact_due_at
                     timing_identity = {"due_at": due_at.isoformat()}
                 else:
-                    due_at = now + delay
+                    due_at = planned_due or now + delay
                     timing_identity = {"delay_seconds": delay.total_seconds()}
                 expires_at = (
                     None
@@ -893,7 +971,28 @@ class DelayedToolManager:
                 context = (
                     get_active_ha_context() or context or require_active_ha_context()
                 )
-            if native_name in (
+            if native_plan is not None:
+                if (
+                    function_tool is None
+                    or native_name != native_plan.plan.implementation
+                ):
+                    raise HomeAssistantError("Scheduled native implementation changed")
+                context = context or get_active_ha_context()
+                if getattr(context, "user_id", None) != native_plan.user_id:
+                    raise HomeAssistantError(
+                        "Scheduled Action caller changed after preparation"
+                    )
+                _validate_argument_budget(native_plan.plan.as_dict())
+                exposed = (
+                    get_exposed_entities(self.hass)
+                    if exposed_entities is None
+                    else exposed_entities
+                )
+                for action in native_plan.actions:
+                    await async_authorize_prepared_action(
+                        self.hass, action, context, exposed
+                    )
+            elif native_name in (
                 "execute_service",
                 "execute_service_single",
             ):
@@ -921,10 +1020,18 @@ class DelayedToolManager:
                 device_id=getattr(llm_context, "device_id", None),
                 satellite_id=satellite_id,
                 satellite_identity=satellite_registry_identity(self.hass, satellite_id),
-                definition_fingerprint=tool_definition_fingerprint(function_tool)
-                if function_tool is not None
-                else None,
+                native_plan=native_plan.plan if native_plan is not None else None,
             )
+            if function_tool is not None:
+                definition = tool_definition_fingerprint(function_tool)
+                record = replace(
+                    record,
+                    definition_fingerprint=_record_definition_fingerprint(
+                        record, definition
+                    ),
+                )
+            else:
+                definition = None
             updated = {**available_records, record.call_id: record}
             with execution_operation(
                 "delayed_job",
@@ -935,7 +1042,7 @@ class DelayedToolManager:
                     "tool_name": tool_name,
                     "arguments": arguments,
                     **timing_identity,
-                    "definition": record.definition_fingerprint,
+                    "definition": definition,
                     "user_id": record.user_id,
                     "device_id": record.device_id,
                     "satellite_id": record.satellite_id,
@@ -945,9 +1052,7 @@ class DelayedToolManager:
                     await self._async_save_durable_transition(
                         updated,
                         record.call_id,
-                        admission_check=recheck_admission
-                        if action_timing is not None
-                        else None,
+                        admission_check=recheck_admission if check_admission else None,
                     )
                 except Exception as err:
                     outcome = mutation_failure(err)
@@ -1161,7 +1266,12 @@ class DelayedToolManager:
                 # Remember an unavailable fingerprint for this listing only.
                 fingerprints[name] = None
                 fingerprints[name] = tool_definition_fingerprint(tool)
-            if fingerprints[name] == record.definition_fingerprint:
+            definition = fingerprints[name]
+            if (
+                definition is not None
+                and _record_definition_fingerprint(record, definition)
+                == record.definition_fingerprint
+            ):
                 return (
                     describe_native_action(
                         self.hass,
@@ -1812,7 +1922,9 @@ class DelayedToolManager:
 
             if (
                 record.definition_fingerprint is None
-                or tool_definition_fingerprint(current_tool)
+                or _record_definition_fingerprint(
+                    record, tool_definition_fingerprint(current_tool)
+                )
                 != record.definition_fingerprint
             ):
                 return not await self._async_discard(
@@ -1857,6 +1969,7 @@ class DelayedToolManager:
                     function_type=current_tool["function"]["type"],
                     due_at=due_at,
                     expires_at=record.expires_at,
+                    native_plan=record.native_plan,
                 )
                 satellite_id = (
                     er.async_get(self.hass).async_get_entity_id(

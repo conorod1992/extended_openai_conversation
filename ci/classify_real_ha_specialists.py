@@ -18,6 +18,14 @@ SPECIALIST_SHARDS = {
     "b": ("process-restart-b-active-request", "process-restart-b-immediate-tool"),
     "c": ("process-restart-c-before-commit", "process-restart-c-after-commit"),
 }
+PROCESS_RESTART_FILES = {
+    "a": (
+        "test_delayed_tool_process_restart.py",
+        "test_restore_transaction_process_crash.py",
+    ),
+    "b": ("test_active_request_shutdown_recovery.py", "test_immediate_tool_process_crash.py"),
+    "c": ("test_pending_store_write_shutdown_recovery.py",),
+}
 
 # These modules have no request, delayed-tool, Store, or shutdown ownership.
 # Broad parallel-safe Real-HA still runs for their backend PRs.
@@ -27,7 +35,6 @@ UNRELATED_MODULES = {
     "model_capabilities.py",
     "frontend_assets.py",
     "frontend_version.py",
-    "management_ui.py",
     "management_projections.py",
 }
 
@@ -39,15 +46,9 @@ def classify_path(path: str) -> frozenset[str]:
         return frozenset()
     if path.startswith("tests_real_ha/"):
         name = path.removeprefix("tests_real_ha/")
-        if name == "test_delayed_tool_process_restart.py":
-            return frozenset("a")
-        if name in {
-            "test_active_request_shutdown_recovery.py",
-            "test_immediate_tool_process_crash.py",
-        }:
-            return frozenset("b")
-        if name == "test_pending_store_write_shutdown_recovery.py":
-            return frozenset("c")
+        for category, files in PROCESS_RESTART_FILES.items():
+            if name in files:
+                return frozenset(category)
         # Shared HA fixtures and harnesses can affect every process boundary.
         if not name.startswith("test_"):
             return ALL
@@ -72,6 +73,7 @@ def classify_path(path: str) -> frozenset[str]:
         if name in {
             "delayed_tools.py", "function_tool_recovery.py", "restore_recovery.py",
             "agent_maintenance.py", "function_execution.py", "agent.py",
+            "native_action_plan.py",
         }:
             return frozenset("ab")
         # Provider/request execution, cancellation, tool calls and cleanup.

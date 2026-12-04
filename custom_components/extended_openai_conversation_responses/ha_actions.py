@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import (
     ATTR_AREA_ID,
@@ -40,6 +40,9 @@ from .ha_service_compat import (
 from .indirect_targets import validate_indirect_targets
 from .operational_errors import log_handled_failure
 from .schema_errors import SCHEMA_ERRORS as _SERVICE_SCHEMA_ERRORS
+
+if TYPE_CHECKING:
+    from .native_action_plan import PreparedNativeAction
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -135,7 +138,12 @@ async def async_authorize_ha_action(
 
 
 async def async_dispatch_ha_service(
-    hass: HomeAssistant, domain: str, service: str, kwargs: dict[str, Any]
+    hass: HomeAssistant,
+    domain: str,
+    service: str,
+    kwargs: dict[str, Any],
+    *,
+    native_action: PreparedNativeAction | None = None,
 ) -> Any:
     """Dispatch an already authorized call with a shared, prepared effect receipt.
 
@@ -154,9 +162,21 @@ async def async_dispatch_ha_service(
     )
 
     try:
-        registry, prepared = await prepare_service_dispatch(
-            hass, domain, service, kwargs
-        )
+        if native_action is None:
+            registry, prepared = await prepare_service_dispatch(
+                hass, domain, service, kwargs
+            )
+        else:
+            from .native_action_plan import require_current_action
+
+            registry, prepared = await prepare_service_dispatch(
+                hass, domain, service, kwargs, prepared_data=native_action.service_data
+            )
+            require_current_action(hass, native_action)
+            if revalidator := _ACTIVE_ACTION_TARGET_REVALIDATOR.get():
+                revalidator(
+                    hass, {entity_id for entity_id, _ in native_action.action.scope}
+                )
     except _SERVICE_SCHEMA_ERRORS as err:
         execution_refused()
         raise HomeAssistantError(str(err)) from err
@@ -228,6 +248,7 @@ async def _async_call_ha_action_unchecked(
     blocking: bool = False,
     context: Context | None = None,
     include_response: bool = False,
+    native_action: PreparedNativeAction | None = None,
 ) -> dict[str, Any]:
     """Call an action after the caller completed policy enforcement."""
     if not hass.services.has_service(domain, service):
@@ -246,7 +267,13 @@ async def _async_call_ha_action_unchecked(
     )
     if request_response:
         kwargs.update(return_response=True, blocking=True)
-    response = await async_dispatch_ha_service(hass, domain, service, kwargs)
+    response = await async_dispatch_ha_service(
+        hass,
+        domain,
+        service,
+        kwargs,
+        **({"native_action": native_action} if native_action else {}),
+    )
     if include_response:
         result: dict[str, Any] = {}
         if previous_state:

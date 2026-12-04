@@ -11,6 +11,15 @@ certifies that cohort. The release workflow performs its own packaged-install,
 upgrade, and Firefox/WebKit checks before tagging the same source SHA. It does
 not create a version commit, and there is no certification override.
 
+For Scheduled Actions, retain the Real HA minimum and current compatibility
+results, the process-restart cases, and the native HA whole-installation backup
+restore result from that Full Validation cohort. The native action plan tests
+cover both provider APIs, ambiguous write acknowledgements, authorization scope,
+and the V1 queue reader's refusal of V2 storage. Preserve the `.storage` snapshot
+before any integration rollback. A V1 reader leaves a V2 queue intact and
+unavailable. Reinstall a V2-capable version to resume its pending work, or restore
+the pre-upgrade HA snapshot if the rollback must run the V1 queue.
+
 `ci/release_certification.py` requires a successful exact-source Full Validation
 parent in full mode on `develop` and rechecks its recorded child run IDs and attempts. Children
 must have succeeded on that parent's temporary candidate ref. The programme

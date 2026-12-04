@@ -130,6 +130,7 @@ from .function_execution import (
     async_execution_arguments,
     function_execution_errors_propagate,
     prepared_action_timing,
+    prepared_native_plan,
     split_legacy_execution_delay,
 )
 from .function_groups import FunctionToolAdmission, is_function_group_loader
@@ -162,6 +163,11 @@ from .ha_tool_result_compat import (
 from .helpers import api_provider_from_data, get_api_mode, is_native_openai_connection
 from .model_payload import RETRIEVED_DATA_SAFETY
 from .model_tool_results import async_prepare_tool_results, serialize_model_tool_result
+from .native_action_plan import (
+    async_prepare_native_plan,
+    native_dispatch_plan,
+    stock_native_implementation,
+)
 from .non_streaming import completed_chat_chunks, completed_responses_events
 from .operational_errors import log_handled_failure
 from .provider_chat_filter import (
@@ -3283,6 +3289,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
     ) -> conversation.ToolResultContent:
         """Execute a configured Function Tool."""
         delayed = getattr(llm_context, _DELAYED_EXECUTION_MARKER, False)
+        native_plan = prepared_native_plan(tool_input) if not delayed else None
         if is_ha_tool(function_tool):
             if delayed:
                 raise HomeAssistantError(
@@ -3304,6 +3311,21 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             if isinstance(llm_context, DelayedExecutionContext):
                 from .function_tool_resolution import latest_function_tool_for_execution
 
+                if saved := llm_context.native_plan:
+                    implementation = stock_native_implementation(function_tool)
+                    if implementation is None:
+                        raise HomeAssistantError(
+                            "Scheduled Action native implementation changed"
+                        )
+                    native_plan = await async_prepare_native_plan(
+                        self.hass,
+                        implementation,
+                        arguments,
+                        llm_context.context,
+                        exposed_entities,
+                        saved=saved,
+                        require_due=llm_context.require_due,
+                    )
                 await llm_context.async_require_active_origin(self.hass)
                 latest_function_tool_for_execution(self, function_tool)
                 if callable(guest_policy) and guest_policy() != admitted_policy:
@@ -3355,6 +3377,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     execution_delay=duration,
                     exposed_entities=exposed_entities,
                     **({"action_timing": timing} if timing is not None else {}),
+                    **({"native_plan": native_plan} if native_plan is not None else {}),
                 )
                 return make_tool_result_content(
                     agent_id=self.entity_id,
@@ -3423,7 +3446,10 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             function = get_function(function_config["type"])
             from .operational_errors import function_tool_log_context
 
-            with function_tool_log_context(tool_input.tool_name):
+            with (
+                function_tool_log_context(tool_input.tool_name),
+                native_dispatch_plan(execution_arguments, native_plan),
+            ):
                 from .execution_outcomes import execute_backend
 
                 result = await execute_backend(

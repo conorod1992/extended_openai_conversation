@@ -65,7 +65,10 @@ def main():
     contract = json.loads(CONTRACT.read_text(encoding="utf-8"))
     campaign = os.environ["STRESS_CAMPAIGN"]
     if sys.argv[1] == "select":
-        print(" ".join(contract["selections"][campaign]))
+        selectors = contract["selections"].get(campaign)
+        if not selectors:
+            raise SystemExit(f"No reviewed test selectors for {campaign}")
+        print(" ".join(selectors))
         return 0
     item = json.loads(
         (Path(sys.argv[2]) / "certification.json").read_text(encoding="utf-8")

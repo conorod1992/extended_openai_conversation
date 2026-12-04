@@ -147,7 +147,7 @@ async def test_explicit_null_queue_is_quarantined_and_preserved(hass) -> None:
 @pytest.mark.parametrize(
     "envelope",
     [
-        {"version": 2, "minor_version": 1, "data": {"calls": []}},
+        {"version": 3, "minor_version": 1, "data": {"calls": []}},
         {"version": 1, "minor_version": 1},
     ],
     ids=["future-format", "missing-data"],

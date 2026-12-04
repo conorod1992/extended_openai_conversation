@@ -509,12 +509,22 @@ async def test_custom_service_target_and_payload_order_remain_significant(
 async def test_rejected_receipt_eviction_does_not_retire_safe_conversation(
     hass, monkeypatch
 ):
+    from custom_components.extended_openai_conversation_responses import ha_actions
+
     monkeypatch.setattr(outcomes, "_MAX_RETAINED_EFFECT_RECEIPTS", 2)
     entity, log, exchange, effects, _ = await _service_owner(
         hass, vol.Schema({"amount": int, "entity_id": [str]})
     )
+    prepare = ha_actions.prepare_service_dispatch
+
+    async def refuse_at_dispatch(hass, domain, service, kwargs, **options):
+        if kwargs["service_data"]["amount"] != 5:
+            raise vol.Invalid("refused before dispatch")
+        return await prepare(hass, domain, service, kwargs, **options)
+
+    monkeypatch.setattr(ha_actions, "prepare_service_dispatch", refuse_at_dispatch)
     for index in range(4):
-        await exchange(_args(f"invalid-{index}"))
+        await exchange(_args(index))
         guard.remember_unacknowledged_calls(entity, log, set())
     assert effects == []
     # Discarded authoritative refusals cannot masquerade as unknown effects.
@@ -536,8 +546,10 @@ async def test_rejected_receipt_eviction_does_not_retire_safe_conversation(
 @pytest.mark.parametrize("failure", ["handler", "later_schema"])
 @pytest.mark.parametrize("changed", [False, True])
 async def test_precise_unknown_or_partial_effect_guards_only_same_operation(
-    hass, failure, changed
+    hass, monkeypatch, failure, changed
 ):
+    from custom_components.extended_openai_conversation_responses import ha_actions
+
     effects = []
     targets = []
 
@@ -562,10 +574,18 @@ async def test_precise_unknown_or_partial_effect_guards_only_same_operation(
     )
     first = [_args(1, scalar=True)]
     if failure == "later_schema":
-        first.append(_args("invalid"))
-    await exchange({"list": first, "noise": "first"})
+        first.append(_args(99))
+        prepare = ha_actions.prepare_service_dispatch
+
+        async def refuse_second_at_dispatch(hass, domain, service, kwargs, **options):
+            if kwargs["service_data"]["amount"] == 99:
+                raise vol.Invalid("refused before the second dispatch")
+            return await prepare(hass, domain, service, kwargs, **options)
+
+        monkeypatch.setattr(ha_actions, "prepare_service_dispatch", refuse_second_at_dispatch)
+    await exchange({"list": first})
     guard.remember_unacknowledged_calls(entity, log, set())
-    retry = {"list": [_args(2 if changed else 1)], "noise": "retry"}
+    retry = {"list": [_args(2 if changed else 1)]}
     # The whole-call input differs, and scalar/list forms of the same
     # requested target must still identify the same possible native effect.
     if changed:

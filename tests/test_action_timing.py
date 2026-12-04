@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -262,7 +263,8 @@ async def test_bad_timing_cannot_dispatch_or_enqueue(hass, freezer, extra):
     manager._store.async_save.assert_not_awaited()
 
 
-async def test_bad_timing_cannot_be_corrected_to_now(hass, freezer):
+async def test_bad_timing_cannot_be_corrected_to_now(hass, freezer, monkeypatch):
+    _mock_native_plan(monkeypatch)
     freezer.move_to("2026-12-02T22:00:00Z")
     hass.config.time_zone = "Europe/Dublin"
     tool = _preset()
@@ -291,7 +293,8 @@ async def test_bad_timing_cannot_be_corrected_to_now(hass, freezer):
     entity._execute_function_tool.assert_not_awaited()
 
 
-async def test_mixed_batch_applies_timing_failure_to_overlapping_sibling(hass):
+async def test_mixed_batch_applies_timing_failure_to_overlapping_sibling(hass, monkeypatch):
+    _mock_native_plan(monkeypatch)
     tool = _preset()
     name = tool["spec"]["name"]
     entity = _entity(hass)
@@ -318,6 +321,14 @@ async def test_mixed_batch_applies_timing_failure_to_overlapping_sibling(hass):
     )
     assert state.used == 2
     entity._execute_function_tool.assert_not_awaited()
+
+
+def _mock_native_plan(monkeypatch):
+    """These exchange units replace execution and have no registered HA services."""
+    monkeypatch.setattr(
+        "custom_components.extended_openai_conversation_responses.tool_exchange.async_prepare_native_plan",
+        AsyncMock(return_value=SimpleNamespace(effects=None)),
+    )
 
 
 @pytest.mark.parametrize("changed", ["clock", "zone", "config"])

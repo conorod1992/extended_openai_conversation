@@ -44,7 +44,36 @@ def _registered_service(
 
 
 class ScheduledServiceSchemaError(HomeAssistantError):
-    """A native service schema refused a future action before any queue write."""
+    """A native service schema refused an action during preparation."""
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedServiceData:
+    """One registered schema's input and output for a stock native action."""
+
+    handler: Service
+    raw: dict[str, Any]
+    processed: dict[str, Any]
+
+
+def prepare_native_service_data(
+    hass: HomeAssistant, domain: str, service: str, data: Mapping[str, Any]
+) -> PreparedServiceData:
+    """Run the actual HA schema once for this preparation phase."""
+    handler = _registered_service(hass.services, domain, service)
+    raw = deepcopy(dict(data))
+    try:
+        processed = handler.schema(raw) if handler.schema is not None else raw
+    except SCHEMA_ERRORS as err:
+        raise ScheduledServiceSchemaError(
+            f"Home Assistant service {domain}.{service} arguments do not match "
+            "the registered schema"
+        ) from err
+    if not isinstance(processed, Mapping):
+        raise ScheduledServiceSchemaError(
+            f"Home Assistant service {domain}.{service} did not prepare an object"
+        )
+    return PreparedServiceData(handler, raw, dict(processed))
 
 
 def validate_scheduled_service_data(
@@ -199,7 +228,12 @@ def _timing_operation(
 
 
 def native_service_timing_effects(
-    hass: HomeAssistant, domain: str, service: str, data: dict[str, Any]
+    hass: HomeAssistant,
+    domain: str,
+    service: str,
+    data: dict[str, Any],
+    *,
+    prepared_data: PreparedServiceData | None = None,
 ) -> tuple[NativeTimingEffect, ...] | None:
     """Resolve effective HA selectors for admission, using only copied inputs."""
     from .ha_actions import _action_supports_previous_state, _resolve_action_targets
@@ -210,7 +244,11 @@ def native_service_timing_effects(
         handler.job.target, domain, service
     ):
         return None
-    processed = _timing_service_data(handler, data)
+    processed = (
+        prepared_data.processed
+        if prepared_data is not None
+        else _timing_service_data(handler, data)
+    )
     selected, _ = _resolve_action_targets(
         hass, domain, service, data if processed is None else processed, None
     )
@@ -269,6 +307,8 @@ async def _entity_target_identity(
     domain: str,
     service: str,
     context: Any,
+    *,
+    require_active: bool = False,
 ) -> tuple[Any, dict[str, Any]]:
     """Resolve complete participant sets, retaining callable handler semantics."""
     target = handler.job.target
@@ -317,17 +357,26 @@ async def _entity_target_identity(
     if user_id := getattr(context, "user_id", None):
         user = await hass.auth.async_get_user(user_id)
         if user is None:
+            if require_active:
+                raise HomeAssistantError(
+                    "Home Assistant user is unavailable or inactive"
+                )
             return object(), {}  # Unknown ownership cannot establish a distinct effect.
         if not user.is_active:
             raise HomeAssistantError("Home Assistant user is unavailable or inactive")
         if not user.is_admin:
             from homeassistant.auth.permissions.const import POLICY_CONTROL
 
-            selected = {
+            authorized = {
                 item
                 for item in selected
                 if user.permissions.check_entity(item, POLICY_CONTROL)
             }
+            if require_active and authorized != selected:
+                raise HomeAssistantError(
+                    "Home Assistant target permission changed after preparation"
+                )
+            selected = authorized
     if generic and refused:
         refusing_domains = {item.split(".", 1)[0] for item in refused}
         if any(item.split(".", 1)[0] not in refusing_domains for item in selected):
@@ -367,7 +416,12 @@ async def _entity_target_identity(
 
 
 async def prepare_service_dispatch(
-    hass: HomeAssistant, domain: str, service: str, kwargs: dict[str, Any]
+    hass: HomeAssistant,
+    domain: str,
+    service: str,
+    kwargs: dict[str, Any],
+    *,
+    prepared_data: PreparedServiceData | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """Return a prepared local registry, or the original opaque adapter."""
     registry = hass.services
@@ -381,11 +435,23 @@ async def prepare_service_dispatch(
             "target": dict(kwargs.get("target", {})),
         }
     handler = _registered_service(registry, domain, service)
-    raw = dict(kwargs["service_data"])
-    raw.update(kwargs.get("target", {}))
-    processed = handler.schema(raw) if handler.schema is not None else raw
+    if prepared_data is None:
+        raw = dict(kwargs["service_data"])
+        raw.update(kwargs.get("target", {}))
+        processed = handler.schema(raw) if handler.schema is not None else raw
+    else:
+        if handler is not prepared_data.handler:
+            raise HomeAssistantError("Home Assistant service changed after preparation")
+        raw = dict(prepared_data.raw)
+        processed = dict(prepared_data.processed)
     identity, power = await _entity_target_identity(
-        hass, handler, processed, domain.lower(), service.lower(), kwargs.get("context")
+        hass,
+        handler,
+        processed,
+        domain.lower(),
+        service.lower(),
+        kwargs.get("context"),
+        **({"require_active": True} if prepared_data is not None else {}),
     )
     if (
         registry.async_services_for_domain(domain.lower()).get(service.lower())

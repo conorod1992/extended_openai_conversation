@@ -1,7 +1,6 @@
 """Legacy aliases cannot turn a failed future action into immediate dispatch."""
 
 from copy import deepcopy
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -13,9 +12,6 @@ from custom_components.extended_openai_conversation_responses.function_call_budg
 )
 from custom_components.extended_openai_conversation_responses.function_tool_recovery import (
     ToolRecoveryState,
-)
-from custom_components.extended_openai_conversation_responses.functions.native import (
-    NativeFunction,
 )
 from custom_components.extended_openai_conversation_responses.ha_llm_tools import (
     ToolSnapshot,
@@ -39,9 +35,9 @@ from tests.test_timed_tool_validation_edges import _exchange
 async def test_timing_required_by_live_policy_follows_action_across_tool_alias(
     hass, monkeypatch, legacy_delay
 ):
-    monkeypatch.setattr(
-        NativeFunction, "async_authorize_scheduled_services", AsyncMock()
-    )
+    from tests.test_action_timing import _mock_native_plan
+
+    _mock_native_plan(monkeypatch)
     hass.config.time_zone = "Europe/Dublin"
     timed = _preset()
     legacy = deepcopy(_LEGACY_DEFAULT_CONF_FUNCTION_TOOLS[0])

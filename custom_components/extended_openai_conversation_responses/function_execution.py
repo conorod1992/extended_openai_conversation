@@ -28,6 +28,7 @@ from .schema_references import local_pointer_parts, resolve_pointer
 
 if TYPE_CHECKING:
     from .action_timing import ActionTiming
+    from .native_action_plan import PreparedNativePlan
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1201,6 +1202,7 @@ class PreparedFunctionCall:
     retained_input: llm.ToolInput | None = None
     timing: ActionTiming | None = None
     timing_business_inputs: dict[str, Any] | None = None
+    native_plan: PreparedNativePlan | None = None
 
 
 _VALIDATED_CALL: ContextVar[PreparedFunctionCall | None] = ContextVar(
@@ -1216,6 +1218,7 @@ def validated_function_call(
     retained_tool_input: llm.ToolInput | None = None,
     timing: ActionTiming | None = None,
     timing_business_inputs: dict[str, Any] | None = None,
+    native_plan: PreparedNativePlan | None = None,
 ) -> Iterator[None]:
     """Own prepared-call validation and its retained alias across dispatch."""
     token = _VALIDATED_CALL.set(
@@ -1226,6 +1229,7 @@ def validated_function_call(
             retained_tool_input,
             timing,
             deepcopy(timing_business_inputs),
+            native_plan,
         )
     )
     try:
@@ -1257,6 +1261,21 @@ def model_timing_business_inputs() -> Mapping[str, Any] | None:
     prepared = _VALIDATED_CALL.get()
     if prepared is not None and current_tool_recovery_state() is not None:
         return prepared.timing_business_inputs
+    return None
+
+
+def prepared_native_plan(tool_input: llm.ToolInput) -> PreparedNativePlan | None:
+    """Use the server-owned plan only for its validated invocation."""
+    prepared = _VALIDATED_CALL.get()
+    if prepared is not None and prepared.tool_input is tool_input:
+        if (
+            prepared.native_plan is not None
+            and prepared.arguments_snapshot != tool_input.tool_args
+        ):
+            raise HomeAssistantError(
+                "Native action arguments changed after preparation"
+            )
+        return prepared.native_plan
     return None
 
 
