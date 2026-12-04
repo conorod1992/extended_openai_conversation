@@ -13,13 +13,13 @@ from ci.release_certification import (
     HEAVY_JOBS,
     MUTATION_CAMPAIGNS,
     REQUIRED_WORKFLOWS,
-    SCHEDULED_CERTIFICATION_WORKFLOWS,
     SPECIALIST_CERTIFICATION_WORKFLOWS,
     SUPPORTED_SDK_HA_VERSIONS,
     SUPPORTED_SDK_LANES,
     UPGRADE_EPOCHS,
     certify,
 )
+from ci.validation_inventory import CERTIFICATION_WORKFLOW, TEST_WORKFLOWS
 
 SOURCE = "b" * 40
 PARENT = "a" * 40
@@ -38,10 +38,7 @@ class FakeActions:
                     "workflow_id": index,
                     "head_sha": SOURCE,
                     "head_branch": "develop",
-                    "event": "workflow_dispatch"
-                    if filename == "enhanced-stress.yml"
-                    or filename in SCHEDULED_CERTIFICATION_WORKFLOWS
-                    else "push",
+                    "event": "workflow_dispatch",
                     "status": "completed",
                     "conclusion": "success",
                     "html_url": f"https://example.test/actions/runs/{index}",
@@ -237,14 +234,46 @@ class FakeActions:
 
 
 def test_exact_sha_with_all_certifications_passes():
+    actions = CohortActions()
+    assert certify(actions, SOURCE) == {
+        name: actions.runs[name][0]["html_url"] for name in REQUIRED_WORKFLOWS
+    }
+
+
+@pytest.mark.parametrize("parent_mode", ["absent", "quick"])
+def test_standalone_exact_sha_runs_cannot_certify_release(parent_mode):
     actions = FakeActions()
-    assert set(certify(actions, SOURCE)) == set(REQUIRED_WORKFLOWS)
+    if parent_mode == "quick":
+        actions.runs["full-validation.yml"] = [
+            {
+                "id": 100,
+                "workflow_id": 1000,
+                "head_sha": SOURCE,
+                "head_branch": "develop",
+                "event": "workflow_dispatch",
+                "run_attempt": 1,
+                "status": "completed",
+                "conclusion": "success",
+            }
+        ]
+        actions.artifacts[100] = []
+        actions._artifact(
+            100,
+            "full-validation-cohort",
+            {
+                "schema": 1,
+                "candidate_sha": SOURCE,
+                "mode": "quick",
+                "passed": True,
+            },
+        )
+    with pytest.raises(RuntimeError, match="Full Validation in full mode"):
+        certify(actions, SOURCE)
 
 
 def test_passing_parent_sha_cannot_certify_source():
-    actions = FakeActions()
-    for runs in actions.runs.values():
-        runs[0]["head_sha"] = PARENT
+    actions = CohortActions()
+    actions.runs["full-validation.yml"][0]["head_sha"] = PARENT
     with pytest.raises(RuntimeError, match=f"Release source {SOURCE} is not certified"):
         certify(actions, SOURCE)
 
@@ -260,7 +289,7 @@ def test_passing_parent_sha_cannot_certify_source():
     ],
 )
 def test_ordinary_ci_does_not_replace_complete_heavy_nightly(nightly_change):
-    actions = FakeActions()
+    actions = CohortActions()
     nightly = actions.runs["enhanced-stress.yml"]
     if nightly_change == "missing":
         nightly.clear()
@@ -280,7 +309,7 @@ def test_ordinary_ci_does_not_replace_complete_heavy_nightly(nightly_change):
 
 
 def test_unrelated_workflow_and_cancelled_or_skipped_runs_do_not_count():
-    actions = FakeActions()
+    actions = CohortActions()
     actions.runs["ci.yml"][0]["workflow_id"] = 999
     actions.runs["ci.yml"].append(
         {**actions.runs["ci.yml"][0], "workflow_id": 1, "conclusion": "cancelled"}
@@ -292,15 +321,26 @@ def test_unrelated_workflow_and_cancelled_or_skipped_runs_do_not_count():
         certify(actions, SOURCE)
 
 
-def test_any_complete_successful_heavy_run_is_sufficient():
-    actions = FakeActions()
-    failed = {**actions.runs["enhanced-stress.yml"][0], "conclusion": "failure"}
-    actions.runs["enhanced-stress.yml"].insert(0, failed)
-    assert "enhanced-stress.yml" in certify(actions, SOURCE)
+def test_only_the_recorded_complete_heavy_run_can_certify_its_cohort():
+    actions = CohortActions()
+    nightly_runs = actions.runs["enhanced-stress.yml"]
+    recorded = nightly_runs[0]
+    unrecorded = {
+        **recorded,
+        "id": 999,
+        "html_url": "https://example.test/actions/runs/999",
+    }
+    actions.jobs[unrecorded["id"]] = actions.jobs[recorded["id"]]
+    actions.artifacts[unrecorded["id"]] = actions.artifacts[recorded["id"]]
+    nightly_runs.insert(0, unrecorded)
+    assert certify(actions, SOURCE)["enhanced-stress.yml"] == recorded["html_url"]
+    recorded["conclusion"] = "failure"
+    with pytest.raises(RuntimeError, match=r"enhanced-stress\.yml"):
+        certify(actions, SOURCE)
 
 
 def test_unavailable_workflow_metadata_fails_with_source_and_expected_check():
-    actions = FakeActions()
+    actions = CohortActions()
 
     def unavailable(filename, source_sha):
         if filename == "frontend.yml":
@@ -317,21 +357,21 @@ def test_unavailable_workflow_metadata_fails_with_source_and_expected_check():
 
 @pytest.mark.parametrize("other", [PARENT, "c" * 40])
 def test_ancestor_and_descendant_never_replace_candidate(other):
-    actions = FakeActions()
+    actions = CohortActions()
     actions.runs["upgrade-acceptance.yml"][0]["head_sha"] = other
     with pytest.raises(RuntimeError, match="upgrade-acceptance"):
         certify(actions, SOURCE)
 
 
 def test_same_sha_on_other_branch_does_not_certify_release_policy():
-    actions = FakeActions()
+    actions = CohortActions()
     actions.runs["ci.yml"][0]["head_branch"] = "another-branch"
     with pytest.raises(RuntimeError, match=r"ci\.yml"):
         certify(actions, SOURCE)
 
 
 def test_latest_only_upgrade_cannot_replace_historical_epochs():
-    actions = FakeActions()
+    actions = CohortActions()
     actions.jobs[7] = [actions.jobs[7][0]]
     with pytest.raises(RuntimeError, match=r"6\.2\.0 to develop"):
         certify(actions, SOURCE)
@@ -339,7 +379,7 @@ def test_latest_only_upgrade_cannot_replace_historical_epochs():
 
 @pytest.mark.parametrize("change", ["missing", "failed", "wrong_sdk", "wrong_sha"])
 def test_supported_sdk_lane_requires_exact_successful_environment(change):
-    actions = FakeActions()
+    actions = CohortActions()
     if change == "missing":
         actions.artifacts[8].pop(0)
     elif change == "failed":
@@ -358,7 +398,7 @@ def test_supported_sdk_lane_requires_exact_successful_environment(change):
 
 
 def test_advisory_sdk_failure_does_not_replace_or_block_supported_lanes():
-    actions = FakeActions()
+    actions = CohortActions()
     actions.jobs[8][-1]["conclusion"] = "failure"
     actions.artifacts[8].pop()
     assert certify(actions, SOURCE)
@@ -379,7 +419,7 @@ def test_advisory_sdk_failure_does_not_replace_or_block_supported_lanes():
     ],
 )
 def test_release_rechecks_exact_enhanced_execution_artifact(change):
-    actions = FakeActions()
+    actions = CohortActions()
     index = actions.contents[actions.artifacts[6][0]["id"]]
     if change == "missing_artifact":
         actions.artifacts[6].clear()
@@ -398,7 +438,7 @@ def test_release_rechecks_exact_enhanced_execution_artifact(change):
 
 
 def test_upgrade_envelope_must_name_the_actual_reviewed_source_epoch():
-    actions = FakeActions()
+    actions = CohortActions()
     item = actions.contents[actions.artifacts[7][-1]["id"]]
     item["source_version"] = "6.8.4"
     with pytest.raises(RuntimeError, match="matching released payload"):
@@ -406,7 +446,7 @@ def test_upgrade_envelope_must_name_the_actual_reviewed_source_epoch():
 
 
 def test_release_requires_every_mutation_campaign():
-    actions = FakeActions()
+    actions = CohortActions()
     run_id = REQUIRED_WORKFLOWS.index("mutation.yml") + 1
     actions.jobs[run_id].pop()
     with pytest.raises(RuntimeError, match="Required mutation campaigns absent"):
@@ -427,7 +467,7 @@ def test_release_requires_every_mutation_campaign():
     ],
 )
 def test_official_container_evidence_is_source_bound_and_complete(change):
-    actions = FakeActions()
+    actions = CohortActions()
     run_id = REQUIRED_WORKFLOWS.index("official-ha-container.yml") + 1
     artifact = actions.artifacts[run_id][0]
     proof = actions.contents[artifact["id"]]
@@ -535,24 +575,24 @@ def test_specialist_environment_workflows_are_exact_sha_release_requirements():
     }
     assert set(SPECIALIST_CERTIFICATION_WORKFLOWS) == expected
     assert expected <= set(REQUIRED_WORKFLOWS)
-    assert expected <= SCHEDULED_CERTIFICATION_WORKFLOWS
+    assert expected <= {name for name, _ in TEST_WORKFLOWS}
 
 
 @pytest.mark.parametrize("workflow", SPECIALIST_CERTIFICATION_WORKFLOWS)
-def test_specialist_release_workflow_requires_success_on_exact_develop_sha(workflow):
-    actions = FakeActions()
+def test_specialist_release_workflow_requires_success_on_exact_cohort_sha(workflow):
+    actions = CohortActions()
     assert certify(actions, SOURCE)
 
     actions.runs[workflow][0]["head_sha"] = PARENT
     with pytest.raises(RuntimeError, match=workflow.replace(".", r"\.")):
         certify(actions, SOURCE)
 
-    actions = FakeActions()
+    actions = CohortActions()
     actions.runs[workflow][0]["head_branch"] = "feature-branch"
     with pytest.raises(RuntimeError, match=workflow.replace(".", r"\.")):
         certify(actions, SOURCE)
 
-    actions = FakeActions()
+    actions = CohortActions()
     actions.runs[workflow][0]["event"] = "pull_request"
     with pytest.raises(RuntimeError, match=workflow.replace(".", r"\.")):
         certify(actions, SOURCE)
@@ -560,12 +600,12 @@ def test_specialist_release_workflow_requires_success_on_exact_develop_sha(workf
 
 @pytest.mark.parametrize("workflow", SPECIALIST_CERTIFICATION_WORKFLOWS)
 def test_missing_or_failed_specialist_workflow_blocks_release(workflow):
-    actions = FakeActions()
+    actions = CohortActions()
     actions.runs[workflow][0]["conclusion"] = "failure"
     with pytest.raises(RuntimeError, match=workflow.replace(".", r"\.")):
         certify(actions, SOURCE)
 
-    actions = FakeActions()
+    actions = CohortActions()
     actions.runs[workflow] = []
     with pytest.raises(RuntimeError, match=workflow.replace(".", r"\.")):
         certify(actions, SOURCE)
@@ -574,7 +614,7 @@ def test_missing_or_failed_specialist_workflow_blocks_release(workflow):
 @pytest.mark.parametrize("workflow", SPECIALIST_CERTIFICATION_WORKFLOWS)
 @pytest.mark.parametrize("fault", ["missing", "empty", "expired", "skipped-job", "skipped-step", "zero-tests", "wrong-tests", "candidate", "run", "attempt"])
 def test_specialist_execution_evidence_is_mandatory(workflow, fault):
-    actions = FakeActions()
+    actions = CohortActions()
     run_id = actions.runs[workflow][0]["id"]
     artifact = actions.artifacts[run_id][0]
     item = actions.contents[artifact["id"]]
@@ -667,7 +707,6 @@ class CohortActions(FakeActions):
     def __init__(self):
         super().__init__()
         from ci.nightly_programme import collect
-        from ci.validation_inventory import CERTIFICATION_WORKFLOW, TEST_WORKFLOWS
 
         self.ref = "full-validation-100-1"
         for name in [*(name for name, _ in TEST_WORKFLOWS), CERTIFICATION_WORKFLOW]:
@@ -702,6 +741,7 @@ class CohortActions(FakeActions):
         self.artifacts[100] = []
         self.proof = {
             "schema": 1,
+            "mode": "full",
             "candidate_sha": SOURCE,
             "passed": True,
             "validation_ref": self.ref,
@@ -785,6 +825,9 @@ def test_full_validation_cohort_can_certify_release():
         "failed_child",
         "expired",
         "candidate",
+        "missing_mode",
+        "unknown_mode",
+        "missing_programme",
         "escaped",
         "environment",
         "cases",
@@ -806,6 +849,13 @@ def test_full_validation_cohort_rejects_incomplete_or_stale_proof(damage):
         actions.artifacts[100][0]["expired"] = True
     elif damage == "candidate":
         actions.proof["candidate_sha"] = PARENT
+    elif damage == "missing_mode":
+        del actions.proof["mode"]
+    elif damage == "unknown_mode":
+        actions.proof["mode"] = "unsupported"
+    elif damage == "missing_programme":
+        programme = actions.runs[CERTIFICATION_WORKFLOW][0]["id"]
+        actions.artifacts[programme].clear()
     elif damage == "escaped":
         actions.certificate["workflows"]["ci.yml"]["run"]["id"] = 9876
     elif damage == "environment":
