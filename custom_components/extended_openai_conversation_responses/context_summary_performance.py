@@ -31,12 +31,13 @@ _DEFER_CONTEXT_SUMMARY: ContextVar[bool] = ContextVar(
 
 @dataclass(frozen=True, slots=True)
 class ContextSummaryProvider:
-    """The parent route's transport, capability resolution and accounting owner."""
+    """The parent route's transport, capabilities, moderation and accounting."""
 
     client: AsyncClient
     provider: str
     capabilities: Mapping[str, Any]
     usage: UsageManager | None
+    moderate_azure: bool
 
 
 def _manager(entity: Any) -> DeferredContextSummaryManager:

@@ -60,6 +60,7 @@ from .const import (
 from .guest_mode import async_get_guest_mode
 from .ha_schema import schema_for_ha
 from .helpers import (
+    api_provider_from_data,
     configured_api_provider,
     get_api_mode,
     get_authenticated_client,
@@ -70,7 +71,10 @@ from .live_subentry_updates import update_live_subentry
 from .memory import async_get_memory, memory_as_dict
 from .model_capabilities import model_capability_snapshot
 from .operational_errors import log_handled_failure
-from .provider_chat_filter import validate_chat_completion_filters
+from .provider_chat_filter import (
+    validate_azure_responses_filters,
+    validate_chat_completion_filters,
+)
 from .provider_errors import (
     clear_provider_authentication_rejection,
     ensure_successful_responses_result,
@@ -79,6 +83,7 @@ from .provider_errors import (
     provider_user_message,
     request_reauthentication,
 )
+from .provider_output_budget import ProviderOutputBudget
 from .request import (
     async_capacity_ha_snapshot,
     query_image_request_settings,
@@ -401,6 +406,9 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             )
 
             if api_mode == API_MODE_RESPONSES:
+                moderate_azure = (
+                    api_provider_from_data(entry_data, client=client) == "azure"
+                )
                 messages = [
                     {
                         "role": "user",
@@ -429,6 +437,8 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
                     **request_settings,
                     store=False,
                 )
+                if moderate_azure:
+                    validate_azure_responses_filters(response, ProviderOutputBudget())
                 _ensure_complete_image_result(response, api_mode)
                 ensure_successful_responses_result(response)
             else:

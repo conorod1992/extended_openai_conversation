@@ -167,6 +167,7 @@ from .provider_chat_filter import (
     chat_choice_metadata,
     validate_azure_chat_filter_results,
     validate_azure_responses_filter_event,
+    validate_azure_responses_filters,
     validate_chat_completion_filters,
     validate_chat_prompt_filters,
 )
@@ -1420,6 +1421,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     provider,
                     provider_snapshot.model_capabilities,
                     usage_manager,
+                    moderate_azure=moderate_azure,
                 )
                 if provider_snapshot.model_capabilities is not None
                 else None
@@ -3628,6 +3630,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 {**options, CONF_CHAT_MODEL: model}, data, client=client
             ),
             self._usage,
+            moderate_azure=api_provider_from_data(data, client=client) == "azure",
         )
 
     async def _async_summary_attempt(
@@ -3685,6 +3688,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             _capture_provider_usage(measurements, getattr(response, "usage", None))
             provider_record(response, "context summary response")
             if api_mode == API_MODE_RESPONSES:
+                if binding.moderate_azure:
+                    validate_azure_responses_filters(response, ProviderOutputBudget())
                 exhausted = (
                     getattr(response, "error", None) is None
                     and getattr(response, "status", None) == "incomplete"
