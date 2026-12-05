@@ -74,13 +74,12 @@ for (const bundled of [false, true]) {
     await page.goto(fixtureUrl("data-memory/conversations", bundled ? "&bundle=1" : ""));
     const panel = page.locator("extended-openai-management-panel");
     await expect(panel.getByRole("heading", {name: "Conversation history", exact: true})).toBeVisible();
-    const order = await panel.evaluate(host => {
+    await expect.poll(() => panel.evaluate(host => {
       const root = host.shadowRoot;
       const selectors = ['h1', '[aria-label="Conversation scope"]', '[data-eoc-active-conversations]', '[data-eoc-history-config]'];
       const nodes = selectors.map(selector => root.querySelector(selector));
       return nodes.every(Boolean) && nodes.every((node, index) => !index || Boolean(nodes[index - 1].compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING));
-    });
-    expect(order).toBe(true);
+    })).toBe(true);
     await page.goto(fixtureUrl("usage-maintenance/backup-restore", bundled ? "&bundle=1" : ""));
     await expect(panel.locator(".page-intro")).toContainText("Back up, restore, or move your assistant setup and saved data.");
     expect(await panel.evaluate(host => {

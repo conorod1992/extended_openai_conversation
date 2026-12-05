@@ -153,6 +153,7 @@ async def test_broadcast_resolves_destination_and_passes_origin(
         origin_device_id="origin-device",
         source="llm_tool",
         context=context,
+        _admission_started=ANY,
     )
 
 
@@ -184,7 +185,9 @@ async def test_broadcast_whole_home_without_context(hass, monkeypatch) -> None:
         whole_home=True,
         destination=None,
         source="llm_tool",
+        _admission_started=ANY,
     )
+    manager.async_send.await_args.kwargs["_admission_started"]()
 
 
 async def test_broadcast_named_area_target_keeps_indirect_selection(
@@ -211,6 +214,7 @@ async def test_broadcast_named_area_target_keeps_indirect_selection(
         whole_home=False,
         destination="Upstairs",
         source="llm_tool",
+        _admission_started=ANY,
     )
 
 
