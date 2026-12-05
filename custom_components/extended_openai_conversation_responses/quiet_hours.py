@@ -11,7 +11,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
-from homeassistant.core import HomeAssistant, ServiceCall, State
+from homeassistant.core import CoreState, HomeAssistant, ServiceCall, State
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_time_interval
@@ -480,7 +480,11 @@ async def async_restore_saved_quiet_hours(
     controls remain in the existing private store for a later recovery attempt.
     """
     async with global_runtime_lock(hass):
-        if global_runtime_available(hass) or hass.is_stopping is True:
+        if (
+            global_runtime_available(hass)
+            or hass.is_stopping is True
+            or hass.state is CoreState.stopped
+        ):
             return
         if final:
             async_cancel_quiet_hours_restoration_retry(hass)

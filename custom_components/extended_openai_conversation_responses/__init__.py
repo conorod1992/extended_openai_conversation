@@ -13,7 +13,7 @@ from openai._exceptions import AuthenticationError, OpenAIError
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigSubentry
 from homeassistant.const import CONF_API_KEY, Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     ConfigEntryError,
@@ -453,6 +453,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             isinstance(entry, ConfigEntry)
             and not initialize_global_runtime(hass)
             and not hass.is_stopping
+            and hass.state is not CoreState.stopped
         ):
             hass.async_create_background_task(
                 restore_after_unload(), "EOAI Quiet Hours recovery after unload"

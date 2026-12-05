@@ -266,6 +266,7 @@
     "tests_real_ha/test_public_version_journeys.py::test_failed_owned_session_remains_expirable[reused-processing-cancel]",
     "tests_real_ha/test_global_runtime_suspension.py::test_crash_startup_restores_without_successful_provider_setup[False]",
     "tests_real_ha/test_global_runtime_suspension.py::test_crash_startup_restores_without_successful_provider_setup[True]",
+    "tests_real_ha/test_global_runtime_suspension.py::test_last_entry_unload_does_not_restore_after_core_has_stopped",
     "tests_real_ha/test_global_runtime_suspension.py::test_last_loaded_entry_unload_and_reload_preserve_global_policy[False]",
     "tests_real_ha/test_global_runtime_suspension.py::test_last_loaded_entry_unload_and_reload_preserve_global_policy[True]",
     "tests_real_ha/test_request_rules_script_semantics.py::test_apostrophe_sentence_rule_consumes_without_provider[straight-pattern]",
