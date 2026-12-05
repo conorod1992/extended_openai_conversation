@@ -141,7 +141,11 @@ export function bindOverviewBroadcast(panel) {
   const current = () => panel.isConnected !== false && panel._viewKey?.() === "overview" && panel._loadToken === token
     && panel._eocBroadcastSettingsRevision === settingsRevision
     && panel.shadowRoot.querySelector("#broadcast-card") === card;
-  implementation.bindOverviewBroadcast(panel, startOverviewBroadcastSnapshot(panel), current);
+  // Keep the eager snapshot for ordinary visits. An explicit refresh starts
+  // its read inside Broadcast, where it can capture any uncertain setting.
+  const snapshot = panel._eocOverviewBroadcastRefreshVisit === token
+    ? null : startOverviewBroadcastSnapshot(panel);
+  implementation.bindOverviewBroadcast(panel, snapshot, current);
 }
 
 export function bindOverview(panel) {

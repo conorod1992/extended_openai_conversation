@@ -299,7 +299,7 @@ test("Broadcast pending history settles without device refresh or draft replacem
   await page.goto(fixtureUrl("overview"));
   const panel=page.locator("extended-openai-management-panel");
   await panel.locator("#broadcast-enabled").check();
-  await expect(panel.locator("#broadcast-refresh")).toBeVisible();
+  await expect(panel.locator(".broadcast-history")).toBeVisible();
   await panel.evaluate(async host=>{
     const original=host._hass.callWS;let reads=0;
     host._hass={...host._hass,callWS:async message=>{
@@ -307,7 +307,7 @@ test("Broadcast pending history settles without device refresh or draft replacem
       return original(message);
     }};
   });
-  await panel.locator("#broadcast-refresh").click();
+  await panel.getByRole("button", {name:"Refresh Overview", exact:true}).click();
   await expect(panel.locator(".broadcast-history")).toContainText("Waiting for idle");
   await panel.locator("#broadcast-message").fill("Keep this unsent draft");
   await expect(panel.locator(".broadcast-history")).toContainText("Service completed");
@@ -321,7 +321,7 @@ test("Broadcast keeps polling pending deliveries beyond recent history", async (
   await page.goto(fixtureUrl("overview"));
   const panel = page.locator("extended-openai-management-panel");
   await panel.locator("#broadcast-enabled").check();
-  await expect(panel.locator("#broadcast-refresh")).toBeVisible();
+  await expect(panel.locator(".broadcast-history")).toBeVisible();
   await panel.evaluate(host => {
     const original = host._hass.callWS;
     host._pendingBroadcastReads = 0;
@@ -339,7 +339,7 @@ test("Broadcast keeps polling pending deliveries beyond recent history", async (
       return original(message);
     }};
   });
-  await panel.locator("#broadcast-refresh").click();
+  await panel.getByRole("button", {name:"Refresh Overview", exact:true}).click();
   await expect(panel.locator(".broadcast-history")).toContainText("Old pending announcement");
   await panel.locator("#broadcast-message").fill("Keep this draft");
   await expect.poll(() => panel.evaluate(host => host._pendingBroadcastReads)).toBeGreaterThanOrEqual(3);
@@ -371,7 +371,7 @@ test("Whole-home Broadcast omits retained specific selections", async ({page}) =
       return original(message);
     }};
   });
-  await panel.locator("#broadcast-refresh").click();
+  await panel.getByRole("button", {name:"Refresh Overview", exact:true}).click();
   await panel.locator('[data-broadcast-entity="assist_satellite.hall"]').check();
   await panel.locator('input[value="whole"]').check();
   await panel.locator("#broadcast-message").fill("Dinner is ready");

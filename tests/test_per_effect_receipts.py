@@ -86,7 +86,9 @@ async def test_queue_settlement_owns_one_receipt_and_preserves_earlier_unknown(
     manager._store = SimpleNamespace(async_save=save, async_load=load)
     entity, call, tool = _entity(hass), _call("first", "effect", RAW), _tool()
     outcome = {
-        "rejected": pytest.raises(OSError, match="lost acknowledgement"),
+        "rejected": pytest.raises(
+            HomeAssistantError, match="Scheduled Action could not be saved"
+        ),
         "unreadable": pytest.raises(EffectOutcomeUnknown),
     }.get(mode, nullcontext())
     with receipts.execution_attempt(entity, call, tool):
@@ -528,8 +530,11 @@ async def test_queue_readback_cannot_settle_an_interleaved_effect(hass, committe
         if committed:
             assert (await task).call_id == persisted["calls"][0]["call_id"]
         else:
-            with pytest.raises(OSError, match="lost acknowledgement"):
+            with pytest.raises(
+                HomeAssistantError, match="Scheduled Action could not be saved"
+            ) as refusal:
                 await task
+            assert isinstance(refusal.value.__cause__, OSError)
         assert unrelated.outcome == "uncertain"
     effects = entity._execution_effect_receipts[id(call)]
     assert [(r.kind, r.outcome) for r in effects] == [

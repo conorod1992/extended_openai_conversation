@@ -223,27 +223,50 @@ test("idle Broadcast watches discover external changes only when visible", async
 test("Broadcast renders independent terminal history beside a full active history window", async ({page}) => {
   await page.goto(fixtureUrl("overview"));
   const panel = page.locator("extended-openai-management-panel");
-  await expect(panel.locator("#broadcast-refresh")).toBeVisible();
+  await expect(panel.locator(".broadcast-history")).toBeVisible();
   await panel.evaluate(host => {
     const call = host.hass.callWS.bind(host.hass);
     const row = (id, message, status) => ({id, message, created_at:"2026-11-30T12:00:00Z",
       deliveries:{"assist_satellite.kitchen":{status}}});
     const pending = Array.from({length:50}, (_, i) => row(`active-${i}`, `Waiting message ${i}`, "queued_busy"));
-    window.broadcastTerminal = row("completed", "Earlier announcement", "delivered");
+    window.overviewRefreshState = {
+      title: "Refreshed assistant", terminal: row("completed", "Earlier announcement", "delivered"),
+      sends: 0,
+    };
     host.hass.callWS = async request => {
+      if (request.section === "overview" && request.action === "primary") {
+        const result = await call(request);
+        return {...result, agent: {...result.agent, title: overviewRefreshState.title}};
+      }
+      if (request.type.endsWith("/broadcast") && request.action === "send") overviewRefreshState.sends++;
       if (!request.type.endsWith("/broadcast") || request.action !== "snapshot") return call(request);
-      return {...await call(request), pending, history:pending, terminal_history:[broadcastTerminal]};
+      return {...await call(request), enabled:true,
+        catalog:{satellites:[{id:"assist_satellite.kitchen", name:"Kitchen"}], areas:[]},
+        pending, history:pending, terminal_history:[overviewRefreshState.terminal]};
     };
   });
-  const refresh = panel.locator("#broadcast-refresh");
+  const refresh = panel.getByRole("button", {name:"Refresh Overview", exact:true});
+  await expect(panel.locator("#broadcast-card").getByRole("button", {name:/refresh/i})).toHaveCount(0);
   await refresh.click();
+  await expect(panel.getByRole("heading", {name:"Refreshed assistant", exact:true})).toBeVisible();
   await expect(panel.locator('section[aria-label="Pending broadcasts"] article')).toHaveCount(50);
   const recent = panel.locator('section[aria-label="Recent broadcasts"]');
   await expect(recent).toContainText("Earlier announcement");
   await expect(recent).toContainText("Service completed");
-  await page.evaluate(() => { broadcastTerminal = {...broadcastTerminal, message:"Next completed announcement"}; });
+  const message = panel.locator("#broadcast-message");
+  const target = panel.locator('[data-broadcast-entity="assist_satellite.kitchen"]');
+  await message.fill("Keep this draft");
+  await target.check();
+  await page.evaluate(() => {
+    overviewRefreshState.title = "Updated assistant";
+    overviewRefreshState.terminal = {...overviewRefreshState.terminal, message:"Next completed announcement"};
+  });
   await refresh.click();
+  await expect(panel.getByRole("heading", {name:"Updated assistant", exact:true})).toBeVisible();
   await expect(recent).toContainText("Next completed announcement");
+  await expect(message).toHaveValue("Keep this draft");
+  await expect(target).toBeChecked();
+  expect(await page.evaluate(() => overviewRefreshState.sends)).toBe(0);
 });
 
 test("revisiting cached Overview retries a failed initial Broadcast snapshot", async ({page}) => {
@@ -255,7 +278,8 @@ test("revisiting cached Overview retries a failed initial Broadcast snapshot", a
     const call = host.hass.callWS.bind(host.hass);
     window.broadcastRecoveryReads = 0;
     host.hass.callWS = async request => {
-      if (request.type.endsWith("/broadcast") && request.action === "snapshot" && ++window.broadcastRecoveryReads === 1) {
+      if (request.type.endsWith("/broadcast") && request.action === "snapshot"
+          && [1, 3].includes(++window.broadcastRecoveryReads)) {
         throw new Error("Snapshot temporarily unavailable");
       }
       return call(request);
@@ -269,6 +293,13 @@ test("revisiting cached Overview retries a failed initial Broadcast snapshot", a
   await expect(panel.locator("#broadcast-enabled")).toBeVisible();
   expect(await page.evaluate(() => window.broadcastRecoveryReads)).toBe(2);
   expect(await original.evaluate(node => node.isConnected)).toBe(true);
+  const refresh = panel.getByRole("button", {name:"Refresh Overview", exact:true});
+  await refresh.click();
+  await expect(card).toContainText("Broadcast information may be out of date");
+  await expect(panel.locator("#broadcast-enabled")).toBeVisible();
+  await refresh.click();
+  await expect(card).not.toContainText("Broadcast information may be out of date");
+  expect(await page.evaluate(() => window.broadcastRecoveryReads)).toBe(4);
   await expectHarnessClean(page, errors);
 });
 

@@ -80,7 +80,7 @@ for (const bundle of [false, true]) {
     await panel.locator("#broadcast-send").click();
     expect(await panel.evaluate(host => host._testBroadcastSends)).toBe(1);
     await panel.evaluate(host => host._testFailBroadcastRefresh = false);
-    await panel.locator("#broadcast-refresh").click();
+    await panel.getByRole("button", {name:"Refresh Overview", exact:true}).click();
     await expect(panel.locator(".broadcast-history")).toContainText("Service completed");
     await expect(panel.locator(".broadcast-history-item")).toHaveCount(Math.min(10, priorHistoryCount + 1));
     await expectHarnessClean(page, errors);

@@ -6,7 +6,7 @@ for (const failure of [false,true]) test(`Broadcast preserves new drafts and pen
   const errors=trackPageErrors(page);
   await page.goto(fixtureUrl("overview"));const panel=management(page);
   await panel.locator("#broadcast-enabled").check();
-  await panel.locator("#broadcast-refresh").waitFor();
+  await panel.locator(".broadcast-history").waitFor();
   await panel.evaluate(async host => {
     const original=host._hass.callWS.bind(host._hass);
     host._hass={...host._hass,callWS:async message=>{
@@ -14,7 +14,7 @@ for (const failure of [false,true]) test(`Broadcast preserves new drafts and pen
       if(message.type?.endsWith("/broadcast")&&message.action==="send") {host._testSendCount=(host._testSendCount||0)+1;return new Promise((resolve,reject)=>{host._releaseSend=resolve;host._rejectSend=reject;});}
       return original(message);
     }};
-    host.shadowRoot.querySelector("#broadcast-refresh").click();
+    host.shadowRoot.querySelector('[data-overview-focus="refresh"]').click();
   });
   await expect(panel.locator('[data-broadcast-entity="satellite.one"]')).toBeVisible();
   await panel.locator('[data-broadcast-entity="satellite.one"]').check();
@@ -22,7 +22,7 @@ for (const failure of [false,true]) test(`Broadcast preserves new drafts and pen
   await expect(panel.locator("#broadcast-send")).toBeDisabled();
   await panel.locator("#broadcast-message").fill("New draft");
   await panel.locator('input[value="whole"]').check();await expect(panel.locator("#broadcast-send")).toBeDisabled();
-  await panel.locator("#broadcast-refresh").click();await expect(panel.locator("#broadcast-send")).toBeDisabled();
+  await panel.getByRole("button", {name:"Refresh Overview", exact:true}).click();await expect(panel.locator("#broadcast-send")).toBeDisabled();
   await panel.evaluate((host,failure)=>failure?host._rejectSend(new Error("controlled send failure")):host._releaseSend({id:"broadcast-1",targets:["satellite.one"],deliveries:{"satellite.one":{status:"queued_idle"}}}),failure);
   await expect(panel.locator("#broadcast-send")).toBeEnabled();await expect(panel.locator("#broadcast-message")).toHaveValue("New draft");
   expect(await panel.evaluate(host=>host._testSendCount)).toBe(1);
@@ -31,12 +31,12 @@ for (const failure of [false,true]) test(`Broadcast preserves new drafts and pen
 
 for(const failure of [false,true])test(`Broadcast newest refresh owns roster and selection over stale ${failure?"error":"success"}`,async({page})=>{
   const errors=trackPageErrors(page);await page.goto(fixtureUrl("overview"));const panel=management(page);
-  await panel.locator("#broadcast-enabled").check();await panel.locator("#broadcast-refresh").waitFor();
+  await panel.locator("#broadcast-enabled").check();await panel.locator(".broadcast-history").waitFor();
   await panel.evaluate(async host=>{
     const original=host._hass.callWS.bind(host._hass);host._heldSnapshots=[];
     host._hass={...host._hass,callWS:message=>message.type?.endsWith("/broadcast")&&message.action==="snapshot"?new Promise((resolve,reject)=>host._heldSnapshots.push({resolve,reject})):original(message)};
   });
-  await panel.locator("#broadcast-refresh").click();await panel.locator("#broadcast-refresh").click();
+  await panel.getByRole("button", {name:"Refresh Overview", exact:true}).click();await panel.getByRole("button", {name:"Refresh Overview", exact:true}).click();
   await expect.poll(()=>panel.evaluate(host=>host._heldSnapshots.length)).toBe(2);
   await panel.evaluate(host=>host._heldSnapshots[1].resolve({enabled:true,can_manage:true,catalog:{satellites:[{id:"new",name:"New satellite"}],areas:[]},history:[]}));
   await panel.locator('[data-broadcast-entity="new"]').check();
