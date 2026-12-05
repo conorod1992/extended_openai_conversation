@@ -246,7 +246,6 @@ async def exercise_local(hass, entry, root, phase):
 
 async def main(root, phase, endpoint, *, healthy_provider=False):
     from homeassistant import bootstrap, runner
-    from homeassistant.components import conversation
     from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 
     before = await asyncio.to_thread(packages)
@@ -336,6 +335,9 @@ async def main(root, phase, endpoint, *, healthy_provider=False):
         assert (root / "custom_components" / DOMAIN) in Path(
             module.__file__
         ).resolve().parents
+        # Cold runtimes acquire conversation's dependencies through HA setup.
+        from homeassistant.components import conversation
+
         agent = conversation.async_get_agent(hass, entry.entry_id)
         assert agent is not None
         outage = phase in ("recover", "recover-recorder-first") and not healthy_provider
