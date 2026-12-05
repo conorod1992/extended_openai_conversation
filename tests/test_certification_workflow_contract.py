@@ -175,9 +175,13 @@ python() {
 def test_release_browser_selection_matches_clean_install():
     release = workflow("release.yml")["jobs"]["release"]
     steps = {step.get("name"): step for step in release["steps"]}
-    installed = steps["Install Firefox and WebKit"]["run"].split()[-2:]
-    command = steps["Verify Firefox and WebKit critical browser paths"]["run"]
-    assert release["env"]["PLAYWRIGHT_BROWSERS_PATH"].endswith("/release-browsers")
+    install = steps["Install Firefox and WebKit"]
+    smoke = steps["Verify Firefox and WebKit critical browser paths"]
+    installed = install["run"].split()[-2:]
+    command = smoke["run"]
+    assert install["env"] == smoke["env"] == {
+        "PLAYWRIGHT_BROWSERS_PATH": "${{ runner.temp }}/release-browsers"
+    }
     assert [flag.removeprefix("--project=") for flag in command.split() if flag.startswith("--project=")] == installed
     assert "--config=playwright.cross-browser-smoke.config.mjs" in command
 

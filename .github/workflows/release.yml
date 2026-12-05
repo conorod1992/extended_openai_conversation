@@ -20,8 +20,6 @@ jobs:
   release:
     if: github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
-    env:
-      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/release-browsers
     steps:
       - name: Checkout exact release source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -132,9 +130,13 @@ jobs:
         run: npm install --no-save --package-lock=false --no-audit --no-fund @playwright/test@1.63.0
 
       - name: Install Firefox and WebKit
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/release-browsers
         run: npx playwright install --with-deps firefox webkit
 
       - name: Verify Firefox and WebKit critical browser paths
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/release-browsers
         run: npx playwright test --config=playwright.cross-browser-smoke.config.mjs --project=firefox --project=webkit
 
       - name: Install stable Home Assistant test harness
