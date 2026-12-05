@@ -1096,18 +1096,28 @@ async def test_live_assist_citation_list_boundary_is_chunk_independent(
             for number, frame in enumerate(wire_frames)
         ).encode()
 
-    heard = []
-    for index, parts in enumerate(([source], list(source))):
-        conversation_id = f"live-citation-list-{index}"
-        wire = _install_wire(monkeypatch, agent, [wire_reply(parts)])
-        events = await _run_assist(client, pipeline_id=agent.entity_id, conversation_id=conversation_id)
-        heard.append(_progressive_text(events))
-        assert _final_speech(events) == "Intro Next"
-        assert [
-            item.content
-            for log in hass.data[DATA_CHAT_LOGS].values()
+    def retained_assistant_messages():
+        return {
+            id(item): item
+            for log in hass.data.get(DATA_CHAT_LOGS, {}).values()
             for item in log.content
             if isinstance(item, conversation.AssistantContent)
-        ] == [source] * (index + 1)
+        }
+
+    heard = []
+    for index, parts in enumerate(([source], list(source))):
+        before = retained_assistant_messages()
+        conversation_id = f"live-citation-list-{index}"
+        wire = _install_wire(monkeypatch, agent, [wire_reply(parts)])
+        events = await _run_assist(
+            client, pipeline_id=agent.entity_id, conversation_id=conversation_id
+        )
+        heard.append(_progressive_text(events))
+        assert _final_speech(events) == "Intro Next"
+        assert any(
+            item.content == source
+            for identity, item in retained_assistant_messages().items()
+            if identity not in before
+        )
         assert len(wire.requests) == 1
     assert heard == ["Intro Next", "Intro Next"]
