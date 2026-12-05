@@ -230,8 +230,12 @@ async def test_scheduler_receipts_follow_authoritative_queue_generation(hass, mo
             "scheduled_at_local": record.due_at,
         }
     elif mode == "rejected_write":
-        with pytest.raises(OSError, match="write acknowledgement"):
+        with pytest.raises(
+            HomeAssistantError, match="Scheduled Action could not be saved"
+        ) as refusal:
             await _execute(entity, tool, call)
+        assert isinstance(refusal.value.__cause__, OSError)
+        assert str(refusal.value.__cause__) == "write acknowledgement failed"
     else:
         with pytest.raises(EffectOutcomeUnknown, match="may have taken effect"):
             await _execute(entity, tool, call)
