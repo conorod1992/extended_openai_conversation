@@ -129,4 +129,13 @@ After a completed save by the current version, re-upgrading can recover 6.8.3 st
 - daily aggregates: indefinite
 - lifetime totals: indefinite
 
-Detailed retention can be disabled or set to 7, 30, 90, 180, or 365 days. Pruning or clearing recent detail records does not alter daily, monthly, selectable-period, or lifetime totals. Existing cumulative usage is loaded without losing its lifetime counters, and initialization retries do not append already loaded detail a second time.
+Detailed retention can be set to **Disabled** or 7, 30, 90, 180, or 365 days for
+requests and runs separately. **Suspended · History kept** means the saved
+setting is invalid. EOAI keeps existing details of that type and pauses
+recording new ones until you save a supported setting. Saving **Disabled**
+stops recording and deletes existing details of that type.
+
+Pruning or clearing recent detail records does not alter daily, monthly,
+selectable-period, or lifetime totals. Existing cumulative usage is loaded
+without losing its lifetime counters, and initialization retries do not append
+already loaded detail a second time.

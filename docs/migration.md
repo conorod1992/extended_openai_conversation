@@ -85,6 +85,8 @@ assistant’s settings.
 | --- | --- |
 | Request Rule fuzzy matching | Add explicit wording alternatives for important phrases that relied on fuzzy matching. Legacy enablement and sensitivity are discarded. Rules retain their triggers and still match deterministically. [Matching modes](features/request-rules.md#matching-modes) |
 | Function results in Home Assistant templates | Review scripts and rules that read a `call_function` response. 6.8.3 returned a nested `result` containing JSON text. The current action exposes the Function value directly under one `result`. Update paths and remove any now-unnecessary `from_json`. [Updating Function result templates](features/request-rules.md#repair-rules-from-earlier-versions) |
+| Image analysis automations | With direct OpenAI, `query_image` with no model and **Auto** API mode now uses GPT-6 Luna over Responses instead of GPT-4.1 mini over Chat Completions. Review templates that read the raw response and set an explicit `max_tokens` if you need to keep the old budget. [Image analysis upgrade details](#query_image) |
+| Automations that list, delete, or clear Memory | `memory_list`, `memory_delete`, and `memory_clear` no longer fall back to anonymous Memory. Calls need an active, non-system Home Assistant user and use only that user's Personal scope. Review automations that run without a user. Administrators can manage or reassign **Legacy anonymous** records in Management. [Memory actions](services.md) · [Managing memories](features/persistent-memory.md#management-safety-backup-and-limits) |
 | The old delayed device command preference | Review **Use EOAI for delayed actions** in **Home Assistant & local handling**. It now covers the model path, including when EOAI local handling is off. Ordinary HA timers stay separate. Use a tool with `action_timing: true` or a compatible legacy `delay` schema and confirm a test command appears in **Scheduled Actions**. [Set up and test Scheduled Actions](features/delayed-function-tools.md) |
 | Usage sensors in automations or statistics cards | **Usage today** and **Usage this month** retain their IDs and live state history, but stop contributing new long-term statistics. Use **Lifetime usage** for cumulative statistics. It uses `total` rather than the old `total_increasing`. Use the `period_start` date for calendar buckets. If a development build exposed `last_reset`, update those references. [Period sensors and rollback](features/usage-statistics.md#upgrading-period-sensors) |
 | Targeted Broadcast voice phrases | The automatic free-form targeted parser gives way to the `Broadcast {message}` shortcut, which queues a whole-home announcement. The existing master setting and saved per-agent `HassBroadcast` exclusions are preserved. **Built-in voice command** defaults on. Use a Request Rule or AI for targeted phrases and check whether HA's own local handling intercepts them first. [Broadcast upgrade details](features/broadcast.md#upgrading-from-683) |
@@ -121,10 +123,18 @@ assistant’s settings.
 
 ### Recovery and rollback
 
-Use the complete pre-upgrade Home Assistant backup for a return to the recorded
-6.8.3 state. New private agent files can include provider credentials and retained
-data, and are unencrypted. Keep them private.
+**To roll back to 6.8.3, restore the complete Home Assistant backup you took
+before upgrading.** Reinstalling 6.8.3 through HACS or replacing the integration
+files does not roll back its saved data. A 7.0.0 **Full Backup (private)** is an
+agent export, not a Home Assistant backup, and 6.8.3 cannot import it. Private
+agent files can contain provider credentials and retained data. Keep them
+private.
 
+- **Request Rules:** 6.8.3 cannot read the newer format after 7.0.0 migrates or
+  saves the rules. Because 6.8.3 loads those rules during assistant startup, a
+  files-only downgrade can prevent that assistant from starting.
+- **Knowledge:** 6.8.3 cannot open the store once 7.0.0 has written it in the
+  newer format.
 - **Persistent Memory:** older releases may reject newly accepted sensitive
   values on restore or purge them on startup.
 - **Temporary Memory:** 6.8.3 cannot open the upgraded store and leaves it on
@@ -230,4 +240,18 @@ You can change the context strategy under **Extended OpenAI → Assistant → Co
 
 ## `query_image`
 
-The fork's `extended_openai_conversation_responses.query_image` action accepts `api_mode`; its default is `auto`.
+With a direct OpenAI connection, omitting `model` and leaving `api_mode`
+omitted or set to `auto` now uses GPT-6 Luna over Responses. In 6.8.3 the same
+call used GPT-4.1 mini over Chat Completions.
+
+- **Response templates:** the action returns the raw provider response.
+  Chat Completions templates that read `choices[0].message.content` will not
+  work with Responses. Read text from the Responses `output` items, or
+  explicitly select a compatible vision model and Chat Completions if you
+  need to keep the old response shape.
+- **Token budget:** with no `max_tokens`, the new default call uses an output
+  budget of 8,192 tokens instead of 300. Reasoning and visible text share that
+  budget. Set `max_tokens` explicitly if you need a tighter limit, then test
+  that the model can complete within it.
+
+See [Request image analysis](services.md#request-image-analysis).

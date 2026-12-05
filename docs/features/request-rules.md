@@ -274,6 +274,13 @@ Preview match uses the real matcher and current Only when conditions without run
 
 Preview does not interpret nested branches, loops, parallel actions, service outcomes or action templates. When those actions could stop the script or set a final response, the AI handoff is marked **conditional**. Use **Run live request** (with confirmation) or Assist to observe execution.
 
+Neither Management test reproduces the identity or device context of an
+unsigned Assist satellite. **Run live request** uses the signed-in Management
+user and calls the selected assistant directly. To check satellite-specific
+tools, Memory ownership, or whether the Assist pipeline handles the request
+before it reaches EOAI, test on the affected satellite and
+[capture that turn](request-debugging.md).
+
 ### What should be sent to AI?
 
 The following choices apply to **Send request to AI** and to local rules with **Continue to AI** enabled.

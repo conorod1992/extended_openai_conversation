@@ -14,6 +14,12 @@ Because it is only a preview, it cannot include details that exist only during a
 
 **Request debugging** captures actual turns. A turn handled locally by Extended OpenAI can include its input and result with zero provider calls. When a turn does call the provider, the capture helps explain what was sent and how the provider responded.
 
+For satellite-specific tools, Memory ownership, or local-handling precedence,
+enable capture and reproduce the request on the affected satellite. Management
+tests do not reproduce its unsigned identity or device context. If Home
+Assistant handles the command before it reaches EOAI, EOAI has no turn to
+capture. Check the Assist pipeline's own trace in that case.
+
 An incomplete capture means the recorder could not retain some diagnostic data. The turn can still succeed. Token totals use the settled provider counts used by Usage, including provider calls whose detailed capture was omitted. The view distinguishes reported zero, partial usage and unavailable usage. A capture can show preparation time or an early failure before a Usage run ID exists.
 
 **Cached** shows cached input tokens reported for model calls, including calls whose detail was omitted. A dash means the provider did not supply a cache count. A partial value means some calls lacked a cache count or a comparable input total. The cache ratio uses only calls with both counts. Embedding calls are excluded from model cache statistics.

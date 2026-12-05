@@ -27,7 +27,7 @@ When Temporary Memory is available to the assistant, it can use temporary_memory
 
 After an upgrade or restore, older conversation- or device-scoped records whose owner cannot be established keep their original expiry. They are excluded from prompts and appear as a count in diagnostics and backup previews.
 
-For non-administrators, Temporary Memory Management reports the active count for the selected Personal or Shared owner. Administrators can also see assistant-wide cleanup and legacy record counts. Expiry cleanup and owner migration are independent of the outcome of a requested add, edit or delete.
+Non-administrators can see the active Temporary Memory count only for their own Personal scope. Administrators can see counts for other owners, including Shared household, as well as assistant-wide cleanup and legacy record counts. Expiry cleanup and owner migration are independent of the outcome of a requested add, edit or delete.
 
 EOAI no longer classifies Temporary Memory content or categories to block secrets,
 credentials, financial information or sensitive personal topics. Current user statements override stored

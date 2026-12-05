@@ -89,6 +89,10 @@ These notes describe the upcoming release compared with published 6.8.3.
 - **Function responses:** Update Home Assistant templates that read the older
   nested JSON result. `call_function` now provides the returned value under a
   single `result` key.
+- **Image and Memory automations:** Default direct-OpenAI `query_image` calls
+  change API and token budget. Personal Memory actions no longer fall back
+  to anonymous records when called without a user.
+  [Automation upgrade checklist](migration.md#check-behaviour-that-changes-from-683)
 - **Transfers and Skills:** The public configuration export command and the
   built-in Skill downloader are retired. Existing configuration export files
   import, and installed Skills carry over.
