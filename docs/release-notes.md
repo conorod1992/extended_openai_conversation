@@ -1,9 +1,8 @@
 # Release notes
 
-## 7.0.0 — in preparation
+## 7.0.0
 
-These notes describe the upcoming release compared with published 6.8.3.
-7.0.0 has not been published.
+These notes cover the changes since 6.8.3.
 
 ### New features
 
@@ -122,7 +121,7 @@ settings, Shareable Setup, Rule Packs and legacy Quiet Hours ownership.
 
 ### Upgrade instructions
 
-When 7.0.0 is available, use Home Assistant **2026.7.0 or newer** and make a
+Before upgrading to 7.0.0, use Home Assistant **2026.7.0 or newer** and make a
 complete Home Assistant backup. Follow the [6.8.3 upgrade
 checklist](migration.md#upgrading-this-fork-to-700) before updating. It covers
 settings, automation changes, pending actions and rollback precautions. Refresh

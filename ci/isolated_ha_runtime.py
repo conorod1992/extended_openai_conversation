@@ -22,9 +22,13 @@ async def until(predicate, timeout=120):
 
 
 async def write(root, name, value):
-    await asyncio.to_thread(
-        (root / name).write_text, json.dumps(value), encoding="utf-8"
-    )
+    def write_marker():
+        destination = root / name
+        temporary = destination.with_suffix(".tmp")
+        temporary.write_text(json.dumps(value), encoding="utf-8")
+        temporary.replace(destination)
+
+    await asyncio.to_thread(write_marker)
 
 
 def packages():
@@ -66,7 +70,9 @@ async def late_controls(hass, phase):
         for entity_id in (satellite, media, late_satellite, late_media):
             domain, object_id = entity_id.split(".", 1)
             row = registry.async_get_or_create(
-                domain, "isolated_acceptance", object_id,
+                domain,
+                "isolated_acceptance",
+                object_id,
                 suggested_object_id=object_id,
             )
             assert row.entity_id == entity_id
@@ -126,32 +132,35 @@ async def late_controls(hass, phase):
     }
 
 
-async def exercise(hass, entry, endpoint, expected):
-    import voluptuous as vol
-
-    from custom_components.extended_openai_conversation_responses.functions import (
-        get_function,
-    )
-    from custom_components.extended_openai_conversation_responses.knowledge import (
-        async_get_knowledge,
-    )
-    from custom_components.extended_openai_conversation_responses.memory import (
-        async_get_memory,
-    )
-    from homeassistant.components import ai_task, conversation
+async def converse(hass, entry, text):
+    from homeassistant.components import conversation
     from homeassistant.core import Context
-    from homeassistant.helpers import entity_registry as er
 
-    result = await conversation.async_converse(
+    return await conversation.async_converse(
         hass=hass,
-        text="Verify isolated runtime",
+        text=text,
         conversation_id=None,
         context=Context(),
         language="en",
         agent_id=entry.entry_id,
     )
+
+
+async def exercise(hass, entry, endpoint):
+    import voluptuous as vol
+
+    from custom_components.extended_openai_conversation_responses.functions import (
+        get_function,
+    )
+    from homeassistant.components import ai_task
+    from homeassistant.helpers import entity_registry as er
+
+    result = await converse(hass, entry, "Verify isolated runtime")
     assert result.response.error_code is None, result.response.as_dict()
-    assert result.response.as_dict()["speech"]["plain"]["speech"] == expected
+    assert (
+        result.response.as_dict()["speech"]["plain"]["speech"]
+        == "Isolated runtime healthy"
+    )
     task_sub = next(
         s for s in entry.subentries.values() if s.subentry_type == "ai_task_data"
     )
@@ -188,16 +197,56 @@ async def exercise(hass, entry, endpoint, expected):
         config = function.validate_schema({"type": kind, **config})
         actual = await function.execute(hass, config, {}, None, [])
         assert actual == expected_result, (kind, actual)
+
+
+async def exercise_local(hass, entry, root, phase):
+    from custom_components.extended_openai_conversation_responses.knowledge import (
+        async_get_knowledge,
+    )
+    from custom_components.extended_openai_conversation_responses.memory import (
+        async_get_memory,
+    )
+
+    controls = await late_controls(hass, phase)
     sub = next(
         s for s in entry.subentries.values() if s.subentry_type == "conversation"
     )
     memory = await async_get_memory(hass, entry.entry_id, sub.subentry_id)
     knowledge = await async_get_knowledge(hass, entry.entry_id, sub.subentry_id)
-    return memory, knowledge, sub
+    marker = root / "retained.json"
+    if phase == "seed":
+        await memory.async_add(
+            "user:isolated-owner", "retained-private-note", "acceptance", "explicit"
+        )
+        source = await knowledge.async_create(
+            "Retained manual", "acceptance", "retained-source-text"
+        )
+        await write(
+            root,
+            "retained.json",
+            {
+                "entry": entry.entry_id,
+                "subentry": sub.subentry_id,
+                "source": source.source_id,
+            },
+        )
+    else:
+        saved = json.loads(await asyncio.to_thread(marker.read_text))
+        assert entry.entry_id == saved["entry"] and sub.subentry_id == saved["subentry"]
+        assert any(
+            item.content == "retained-private-note"
+            for item in await memory.async_list("user:isolated-owner")
+        )
+        source = await knowledge.async_get(saved["source"])
+        assert source is not None and source.content == "retained-source-text"
+    indexed = await knowledge.async_search("retained-source-text")
+    assert [result.source_id for result in indexed] == [source.source_id]
+    return controls
 
 
 async def main(root, phase, endpoint, *, healthy_provider=False):
     from homeassistant import bootstrap, runner
+    from homeassistant.components import conversation
     from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 
     before = await asyncio.to_thread(packages)
@@ -256,95 +305,69 @@ async def main(root, phase, endpoint, *, healthy_provider=False):
             assert result["type"] == "create_entry", result
         await until(lambda: len(hass.config_entries.async_entries(DOMAIN)) == 1)
         entry = hass.config_entries.async_entries(DOMAIN)[0]
-        # The official Container restart keeps its provider healthy. Only the
-        # fault-injection controller expects a transient setup failure first.
-        if phase not in ("seed", "recover-provider-first") and not healthy_provider:
-            expected = (
-                ConfigEntryState.SETUP_RETRY
-                if phase.startswith("recover")
-                else ConfigEntryState.SETUP_ERROR
+        if phase == "auth" and not healthy_provider:
+            await until(lambda: entry.state is ConfigEntryState.SETUP_ERROR)
+            await until(
+                lambda: bool(hass.config_entries.flow.async_progress_by_handler(DOMAIN))
             )
-            await until(lambda: entry.state is expected)
+            assert entry.reason == "API credentials are invalid or expired", (
+                entry.reason
+            )
             flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
-            if phase == "auth":
-                await until(
-                    lambda: bool(
-                        hass.config_entries.flow.async_progress_by_handler(DOMAIN)
-                    )
-                )
-                assert entry.reason == "API credentials are invalid or expired", (
-                    entry.reason
-                )
-                flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
-                assert flows[0]["context"]["source"] == "reauth"
-                await write(
-                    root,
-                    "observed.json",
-                    {"state": entry.state.value, "reason": entry.reason},
-                )
-                await until(lambda: (root / "release").exists())
-                # Credential failure must not magically heal merely because the
-                # endpoint becomes reachable. A native reauth flow is required.
-                assert entry.state is ConfigEntryState.SETUP_ERROR
-                assert (
-                    len(hass.config_entries.flow.async_progress_by_handler(DOMAIN)) == 1
-                )
-                result = await hass.config_entries.flow.async_configure(
-                    flows[0]["flow_id"], {"api_key": "sk-isolated-restored"}
-                )
-                assert (
-                    result["type"] == "abort"
-                    and result["reason"] == "reauth_successful"
-                ), result
-            else:
-                assert not flows, "Transient unavailability incorrectly started reauth"
-                await write(root, "observed.json", {"state": entry.state.value})
+            assert flows[0]["context"]["source"] == "reauth"
+            await write(
+                root,
+                "observed.json",
+                {"state": entry.state.value, "reason": entry.reason},
+            )
+            await until(lambda: (root / "release").exists())
+            # Connectivity alone must not clear a credential failure.
+            assert entry.state is ConfigEntryState.SETUP_ERROR
+            assert len(hass.config_entries.flow.async_progress_by_handler(DOMAIN)) == 1
+            result = await hass.config_entries.flow.async_configure(
+                flows[0]["flow_id"], {"api_key": "sk-isolated-restored"}
+            )
+            assert (
+                result["type"] == "abort" and result["reason"] == "reauth_successful"
+            ), result
         await until(lambda: entry.state is ConfigEntryState.LOADED)
         await hass.async_block_till_done()
         module = importlib.import_module("custom_components." + DOMAIN)
         assert (root / "custom_components" / DOMAIN) in Path(
             module.__file__
         ).resolve().parents
-        memory, knowledge, sub = await exercise(
-            hass, entry, endpoint, "Isolated runtime healthy"
-        )
-        controls = await late_controls(hass, phase)
-        marker = root / "retained.json"
-        if phase == "seed":
-            await memory.async_add(
-                "user:isolated-owner", "retained-private-note", "acceptance", "explicit"
+        agent = conversation.async_get_agent(hass, entry.entry_id)
+        assert agent is not None
+        outage = phase in ("recover", "recover-recorder-first") and not healthy_provider
+        if outage:
+            unavailable = await converse(hass, entry, "Verify the provider is offline")
+            assert unavailable.response.error_code is not None, (
+                unavailable.response.as_dict()
             )
-            source = await knowledge.async_create(
-                "Retained manual", "acceptance", "retained-source-text"
+        controls = await exercise_local(hass, entry, root, phase)
+        if outage:
+            assert entry.state is ConfigEntryState.LOADED
+            assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN), (
+                "Transient unavailability incorrectly started reauth"
             )
+            # The controller restores the provider only after this local proof.
             await write(
                 root,
-                "retained.json",
-                {
-                    "entry": entry.entry_id,
-                    "subentry": sub.subentry_id,
-                    "source": source.source_id,
-                },
+                "observed.json",
+                {"state": entry.state.value, "local_operation": True},
             )
-        else:
-            saved = json.loads(await asyncio.to_thread(marker.read_text))
-            assert (
-                entry.entry_id == saved["entry"]
-                and sub.subentry_id == saved["subentry"]
-            )
-            assert any(
-                item.content == "retained-private-note"
-                for item in await memory.async_list("user:isolated-owner")
-            )
-            source = await knowledge.async_get(saved["source"])
-            assert source is not None and source.content == "retained-source-text"
-        indexed = await knowledge.async_search("retained-source-text")
-        assert [result.source_id for result in indexed] == [source.source_id]
+            await until(lambda: (root / "release").exists())
+
+        await exercise(hass, entry, endpoint)
+        assert entry.state is ConfigEntryState.LOADED
+        assert conversation.async_get_agent(hass, entry.entry_id) is agent
         rows = er_rows(hass, entry.entry_id)
         assert len({row.unique_id for row in rows}) == len(rows)
         after = await asyncio.to_thread(packages)
         after_test_packages = {
-            name: version for name, version in after.items() if name.startswith("pytest")
+            name: version
+            for name, version in after.items()
+            if name.startswith("pytest")
         }
         assert after_test_packages == baseline_test_packages, (
             "EOAI acceptance installed or changed pytest packages inside the official runtime",

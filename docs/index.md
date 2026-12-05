@@ -1,7 +1,7 @@
 # Extended OpenAI Conversation (Responses)
 
-!!! note "Development documentation — 7.0.0 is in preparation"
-    This site describes the `develop` branch, including its requirements and unreleased changes. The latest published release is [6.8.3](https://github.com/conorod1992/extended_openai_conversation/releases/tag/6.8.3). For that version, start with the [6.8.3 README](https://github.com/conorod1992/extended_openai_conversation/blob/6.8.3/README.md). A normal HACS release installation does not include all development features described here.
+!!! note "Documentation for 7.0.0"
+    Check your installed version in HACS. If you have 6.8.3, use its versioned documentation. [Published releases](https://github.com/conorod1992/extended_openai_conversation/releases) · [6.8.3 README](https://github.com/conorod1992/extended_openai_conversation/blob/6.8.3/README.md)
 
 Bring a more capable AI conversation agent to Home Assistant.
 
@@ -41,7 +41,7 @@ You do **not** need to configure all of these features. For most users, the best
 - [Get an OpenAI API key](getting-started/api-key.md)
 - [First setup](getting-started/setup.md)
 - [Configuration](configuration.md)
-- [Upcoming 7.0.0 release notes and upgrade considerations](release-notes.md)
+- [7.0.0 release notes and upgrade considerations](release-notes.md)
 - [Troubleshooting](troubleshooting.md)
 
 ## Find the right guide

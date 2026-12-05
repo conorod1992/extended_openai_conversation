@@ -4,8 +4,8 @@ Extended OpenAI Conversation (Responses) began as a fork of `jekalmin/extended_o
 
 ## Upgrading this fork to 7.0.0
 
-7.0.0 is in preparation. Use this checklist to plan an upgrade from the
-published 6.8.3 release of **Extended OpenAI Conversation (Responses)**.
+Use this checklist to upgrade **Extended OpenAI Conversation (Responses)**
+from 6.8.3 to 7.0.0.
 For installations of the original project, see [Side-by-side
 installation](#side-by-side-installation).
 

@@ -31,5 +31,5 @@
     "zstandard>=0.24.0",
     "voluptuous-openapi==0.4.1"
   ],
-  "version": "6.8.3"
+  "version": "7.0.0"
 }
