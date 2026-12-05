@@ -175,6 +175,7 @@ from .native_action_plan import (
     PreparedNativePlan,
     async_prepare_native_plan,
     native_dispatch_plan,
+    stock_native_implementation,
 )
 from .non_streaming import completed_chat_chunks, completed_responses_events
 from .operational_errors import log_handled_failure
@@ -3366,10 +3367,20 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 else None
             )
             due_at = timing.due_at if timing is not None else None
+            from .request_rules import request_rule_function_active
+
+            implementation = (
+                stock_native_implementation(function_tool)
+                if request_rule_function_active()
+                else None
+            )
             if (
                 not delayed
-                and native_plan is None
-                and composite_scheduling_mode(function_tool["function"]) == PREPARED
+                and native_preparation is None
+                and (
+                    implementation is not None
+                    or composite_scheduling_mode(function_tool["function"]) == PREPARED
+                )
             ):
                 from .ha_permissions import get_active_ha_context
 
@@ -3379,14 +3390,29 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     raise HomeAssistantError(
                         "Delay exceeds the supported scheduling range"
                     ) from err
-                native_plan = await async_prepare_composite_plan(
-                    self.hass,
-                    function_tool,
-                    execution_arguments,
-                    getattr(llm_context, "context", None) or get_active_ha_context(),
-                    exposed_entities,
-                    due_at=planned_due,
+                context = (
+                    getattr(llm_context, "context", None) or get_active_ha_context()
                 )
+                if implementation is not None:
+                    native_plan = await async_prepare_native_plan(
+                        self.hass,
+                        implementation,
+                        execution_arguments,
+                        context,
+                        exposed_entities,
+                        due_at=planned_due,
+                        authored_spec=spec,
+                        authored_arguments=arguments,
+                    )
+                else:
+                    native_plan = await async_prepare_composite_plan(
+                        self.hass,
+                        function_tool,
+                        execution_arguments,
+                        context,
+                        exposed_entities,
+                        due_at=planned_due,
+                    )
                 from .function_tool_resolution import latest_function_tool_for_execution
 
                 latest_function_tool_for_execution(self, function_tool)

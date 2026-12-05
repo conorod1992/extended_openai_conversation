@@ -744,3 +744,88 @@ async def test_pending_builtin_admission_rechecks_live_policy(hass, monkeypatch,
             pending.cancel()
         await asyncio.gather(pending, return_exceptions=True)
         await manager.async_shutdown()
+
+
+@pytest.mark.parametrize("change", ["active", "deactivated", "control", "read", "busy", "expired"])
+async def test_queued_broadcast_rechecks_current_sender_authority(hass, monkeypatch, change):
+    import asyncio
+
+    from homeassistant.auth.permissions.const import POLICY_READ
+    from tests_stress.test_native_broadcast_authorization import _SATELLITE, _user
+
+    monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
+    monkeypatch.setattr(intercom, "async_call_later", lambda *_: lambda: None)
+    entry = _make_entry()
+    await _setup_entry(hass, entry)
+    caller = _user(can_control=True).add_to_hass(hass)
+    manager = await async_get_intercom(hass)
+    await manager.async_set_enabled(True)
+    announced = []
+    attrs = {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE}
+
+    async def announce(call):
+        announced.append(call.context.user_id)
+
+    hass.services.async_register("assist_satellite", "announce", announce)
+    hass.states.async_set(_SATELLITE, "responding", attrs)
+    try:
+        await manager.async_send(
+            "Queued fixture", entity_ids=[_SATELLITE], context=Context(user_id=caller.id)
+        )
+        assert manager.pending() and not announced
+        if change == "deactivated":
+            caller.is_active = False
+        elif change in {"control", "read"}:
+            actual = caller.permissions.check_entity
+            monkeypatch.setattr(
+                caller.permissions, "check_entity",
+                lambda entity, policy: False
+                if (policy == POLICY_READ) == (change == "read")
+                else actual(entity, policy),
+            )
+        if change in {"busy", "expired"}:
+            entered, release = asyncio.Event(), asyncio.Event()
+            authorize = intercom.async_broadcast_user
+
+            async def waiting_authorization(*args):
+                user = await authorize(*args)
+                entered.set()
+                await release.wait()
+                return user
+
+            with monkeypatch.context() as during_check:
+                during_check.setattr(intercom, "async_broadcast_user", waiting_authorization)
+                hass.states.async_set(_SATELLITE, "idle", attrs)
+                try:
+                    await asyncio.wait_for(entered.wait(), 5)
+                    if change == "busy":
+                        hass.states.async_set(_SATELLITE, "responding", attrs)
+                    else:
+                        manager._queues[_SATELLITE][0].deadline = 0
+                finally:
+                    release.set()
+                await hass.async_block_till_done()
+            assert not announced
+        if change == "busy":
+            assert manager.pending()
+        hass.states.async_set(_SATELLITE, "idle", attrs)
+        await hass.async_block_till_done()
+        assert not manager.pending()
+        (row,) = manager.terminal_history()
+        delivery = row["deliveries"][_SATELLITE]
+        if change in {"active", "busy"}:
+            assert announced == [caller.id]
+            assert delivery["status"] == "delivered"
+        elif change == "expired":
+            assert delivery["status"] == "expired"
+            assert delivery["detail"] == "queue_expired"
+        else:
+            assert announced == []
+            assert delivery["status"] == "failed"
+            assert delivery["detail"] == "authorization_refused"
+        hass.states.async_set(_SATELLITE, "responding", attrs)
+        hass.states.async_set(_SATELLITE, "idle", attrs)
+        await hass.async_block_till_done()
+        assert len(announced) == int(change in {"active", "busy"})
+    finally:
+        await manager.async_shutdown()

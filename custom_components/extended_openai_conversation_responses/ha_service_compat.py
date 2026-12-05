@@ -453,6 +453,7 @@ async def prepare_service_dispatch(
         processed = handler.schema(raw) if handler.schema is not None else raw
     else:
         if handler is not prepared_data.handler:
+            execution_refused()
             raise HomeAssistantError("Home Assistant service changed after preparation")
         raw = dict(prepared_data.raw)
         processed = dict(prepared_data.processed)
@@ -476,6 +477,7 @@ async def prepare_service_dispatch(
         registry.async_services_for_domain(domain.lower()).get(service.lower())
         is not handler
     ):
+        execution_refused()
         raise HomeAssistantError(
             "Home Assistant service changed during preparation; retry"
         )

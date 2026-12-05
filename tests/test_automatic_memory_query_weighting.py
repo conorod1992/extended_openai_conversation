@@ -77,7 +77,12 @@ async def test_standalone_reminder_request_preserves_topic_matches(automatic_rec
         "alice", question, automatic_recall=automatic_recall, allow_fuzzy_only=False
     )
     assert short[0].content == target
+    clauses = (
+        "Could you jog my memory and help me think of what we discussed?",
+        "Can you help me recall what we said about this before?",
+    )
     for query in (
+        *(variant for clause in clauses for variant in (f"{clause} {question}", f"{question} {clause}")),
         f"{question} {reminder}.",
         f"{reminder}: {question}",
         f"Please help me remember something we discussed previously. {question} "
@@ -97,6 +102,9 @@ async def test_standalone_reminder_request_preserves_topic_matches(automatic_rec
         assert [item.content for item in results] == [target]
 
     for query in (
+        *clauses,
+        *(f"{clause} Where is Selene's turquoise compass?" for clause in clauses),
+        *(f"Where is Selene's turquoise compass? {clause}" for clause in clauses),
         reminder,
         refresher,
         f"{refresher} Where is Selene's turquoise compass?",
@@ -113,6 +121,15 @@ async def test_standalone_reminder_request_preserves_topic_matches(automatic_rec
         "about the Selene indigo laboratory envelope?"
     )
     assert _RECALL_REQUEST_FRAMING.sub("", embedded_topic) == embedded_topic
+    for clause in clauses:
+        topic_bearing = clause[:-1] + " regarding the Selene indigo envelope?"
+        assert _RECALL_REQUEST_FRAMING.sub("", topic_bearing) == topic_bearing
+        results = await memory.async_search(
+            "bob", f"{question} {clause}", automatic_recall=automatic_recall, allow_fuzzy_only=False
+        )
+        assert [item.content for item in results] == [
+            "The Selene indigo laboratory envelope is in the red cabinet."
+        ]
 
 
 async def test_phrase_discount_preserves_admitted_score_with_surviving_anchors():

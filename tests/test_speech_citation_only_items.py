@@ -66,3 +66,9 @@ def test_suppressed_item_prefix_remains_bounded():
         assert len(z._pending_list_prefix) <= 32
         assert z.buffered_chars <= 128
     z.finish()
+
+
+def test_consecutive_citations_after_list_keep_the_same_live_boundary():
+    source = "Intro\n- https://example.test\n[example.test](https://example.test)\nNext"
+    assert Sanitizer().process_complete(source) == "Intro Next"
+    all_splits(source, "Intro Next")

@@ -23,6 +23,7 @@ from custom_components.extended_openai_conversation_responses.const import (
 from custom_components.extended_openai_conversation_responses.delayed_tools import (
     DATA_DELAYED_TOOL_MANAGER,
     DelayedToolManager,
+    ScheduledActionOwner,
 )
 from custom_components.extended_openai_conversation_responses.native_action_plan import (
     NativeActionInputError,
@@ -212,6 +213,9 @@ async def test_prepared_uses_only_selected_actions_and_renders_once(
         restored = DelayedToolManager(hass)
         await restored.async_setup()
         assert restored._records == {record.call_id: record}
+        owner = ScheduledActionOwner(record.entry_id, record.subentry_id, administrator=True)
+        actions = (await restored.async_list_scheduled_actions(owner))["actions"]
+        assert actions[0]["description"] == f"light.turn_on ({_TARGET}, brightness 60/255)"
         await _execute_now(hass, restored, record.call_id, freezer)
         assert not await restored._async_execute_due(record.call_id)
         assert (await restored._store.async_load())["calls"] == []

@@ -2961,6 +2961,11 @@ def rule_has_sensitive_actions(rule: Mapping[str, Any]) -> bool:
     return False
 
 
+def request_rule_function_active() -> bool:
+    """Identify execution that belongs to a configured Request Rule."""
+    return _ACTIVE_RULE_ACTION.get().function_executor is not None
+
+
 async def async_call_active_function(function: str, arguments: Any) -> Any:
     """Execute an integration function in the active Request Rule context."""
     execution = _ACTIVE_RULE_ACTION.get()

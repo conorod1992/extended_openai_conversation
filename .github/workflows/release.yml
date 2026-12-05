@@ -20,6 +20,8 @@ jobs:
   release:
     if: github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/release-browsers
     steps:
       - name: Checkout exact release source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -133,7 +135,7 @@ jobs:
         run: npx playwright install --with-deps firefox webkit
 
       - name: Verify Firefox and WebKit critical browser paths
-        run: npx playwright test --config=playwright.cross-browser-smoke.config.mjs
+        run: npx playwright test --config=playwright.cross-browser-smoke.config.mjs --project=firefox --project=webkit
 
       - name: Install stable Home Assistant test harness
         run: |
@@ -278,7 +280,16 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           RELEASE_SHA: ${{ steps.source.outputs.sha }}
         run: |
+          set -euo pipefail
+          TAG_REF="refs/tags/$VERSION"
+          # A non-forced push cannot replace a tag created after preflight.
+          git push origin "$RELEASE_SHA:$TAG_REF"
+          TAG_ROW="$(git ls-remote --exit-code --tags origin "$TAG_REF")"
+          if [[ "$TAG_ROW" != "$RELEASE_SHA"$'\t'"$TAG_REF" ]]; then
+            echo "Release tag $VERSION does not point to the certified release commit" >&2
+            exit 1
+          fi
           gh release create "$VERSION" \
-            --target "$RELEASE_SHA" \
+            --verify-tag \
             --title "$VERSION" \
             --generate-notes

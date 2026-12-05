@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.homeassistant.exposed_entities import (
     DATA_EXPOSED_ENTITIES,
@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import (
     area_registry as ar,
     device_registry as dr,
+    entity_registry as er,
     floor_registry as fr,
     label_registry as lr,
 )
@@ -23,6 +24,9 @@ from .ha_actions import (
     _target_selection,
     resolve_action_entity_ids,
 )
+
+if TYPE_CHECKING:
+    from .native_action_plan import NativeActionPlan
 
 _HA_IDENTIFIER = re.compile(r"[a-z0-9_]{1,64}")
 _ENTITY_ID = re.compile(r"[a-z0-9_]{1,64}\.[a-z0-9_]{1,128}")
@@ -203,7 +207,43 @@ def describe_native_action(
         descriptions.append(
             f"{description} ({', '.join(details)})" if details else description
         )
-    remainder = f" (+{len(calls) - _MAX_CALLS} more)" if len(calls) > _MAX_CALLS else ""
+    return _finish_summary(descriptions, len(calls))
+
+
+def describe_native_plan(
+    hass: HomeAssistant,
+    plan: NativeActionPlan,
+    visible: Callable[[list[str]], list[str]],
+) -> str | None:
+    """Describe the stored service and fixed participants of each plan action."""
+    if not plan.actions:
+        return None
+    descriptions = []
+    registry = er.async_get(hass)
+    for action in plan.actions[:_MAX_CALLS]:
+        if not (
+            _HA_IDENTIFIER.fullmatch(action.domain)
+            and _HA_IDENTIFIER.fullmatch(action.service)
+        ):
+            return None
+        sample = [
+            entity_id
+            for entity_id, registry_id in action.scope[:_MAX_TARGETS]
+            if getattr(registry.async_get(entity_id), "id", None) == registry_id
+        ]
+        targets = visible(sample)
+        if len(targets) < len(action.scope):
+            targets.append("additional targets omitted")
+        details = targets + _parameter_descriptions(
+            action.domain, action.service, action.service_data
+        )
+        service = f"{action.domain}.{action.service}"
+        descriptions.append(f"{service} ({', '.join(details)})" if details else service)
+    return _finish_summary(descriptions, len(plan.actions))
+
+
+def _finish_summary(descriptions: list[str], count: int) -> str:
+    remainder = f" (+{count - _MAX_CALLS} more)" if count > _MAX_CALLS else ""
     summary = "; ".join(descriptions)
     max_length = _MAX_SUMMARY_LENGTH - len(remainder)
     if len(summary) > max_length:

@@ -529,7 +529,7 @@ async def test_device_origin_script_records_suppressed_target_refusal(
 
 
 @pytest.mark.parametrize("route", ["script", "composite"])
-@pytest.mark.parametrize("revoked", [False, True])
+@pytest.mark.parametrize("revoked", [False, True, "registration-changed"])
 async def test_delayed_script_records_suppressed_service_preparation_refusal(
     hass, freezer, monkeypatch, real_store_io, route, revoked, caplog
 ):
@@ -588,8 +588,13 @@ async def test_delayed_script_records_suppressed_service_preparation_refusal(
                 (reached, execution), return_when=asyncio.FIRST_COMPLETED
             )
             assert reached in done and not effects
-            if revoked:
+            if revoked is True:
                 await hass.auth.async_update_user(caller, is_active=False)
+            elif revoked == "registration-changed":
+                hass.services.async_remove("light", "scheduled_fixture_turn_on")
+                hass.data[LIGHT_COMPONENT].async_register_entity_service(
+                    "scheduled_fixture_turn_on", {}, "async_turn_on"
+                )
         finally:
             release.set()
 
@@ -821,3 +826,129 @@ async def test_required_native_confirmation_checks_its_pattern_value(
             await _execute_now(hass, manager, record.call_id, freezer)
             assert not await manager._async_execute_due(record.call_id)
         assert effects == [(_TARGET, 73)]
+
+
+@pytest.mark.parametrize("api", _APIS)
+async def test_stock_native_call_avoids_authored_schema_worker(hass, monkeypatch, api):
+    agent = await _timed_agent(hass, api)
+    effects = await _install_timing_lights(hass, _TARGET)
+    _, text, _ = _wire_formats(api)
+
+    def unexpected_worker(*args):
+        pytest.fail("The trusted stock contract does not need a schema worker")
+
+    monkeypatch.setattr(
+        native_action_plan, "match_native_schema_keys", unexpected_worker
+    )
+    _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _wire_batch(
+                api,
+                (
+                    "stock",
+                    DEFAULT_CONF_FUNCTION_TOOLS[0]["spec"]["name"],
+                    {
+                        "list": [_timing_light_action(_TARGET, brightness=62)],
+                        "timing": _NOW,
+                    },
+                ),
+            ),
+            text("Accepted."),
+        ],
+    )
+    assert _speech(await _converse(hass, agent, "Set the fixture light")) == "Accepted."
+    assert effects == [(_TARGET, 62)]
+
+
+@pytest.mark.parametrize("condition", ["reference", "conditional"])
+@pytest.mark.parametrize("future", [False, True])
+async def test_request_rule_native_checks_rendered_required_inputs(
+    hass, freezer, monkeypatch, real_store_io, condition, future
+):
+    from tests_real_ha.test_cross_feature_acceptance import _agent, _provider, _say
+    from tests_real_ha.test_request_rules_script_semantics import _local
+
+    freezer.move_to("2026-12-02T22:00:00Z")
+    name = "confirmed_rule"
+    row = {
+        "type": "object",
+        "properties": {
+            "domain": {"type": "string"},
+            "service": {"type": "string"},
+            "service_data": {"type": "object"},
+            "confirmed": {"const": True},
+        },
+        "required": ["domain", "service", "service_data"],
+    }
+    parameters = {
+        "type": "object",
+        "properties": {
+            "list": {"type": "array", "items": row},
+            "delay": _REST_TOOL["spec"]["parameters"]["properties"]["delay"],
+        },
+        "required": ["list"],
+    }
+    if condition == "reference":
+        parameters["$defs"] = {"approval": {"required": ["confirmed"]}}
+        row["$ref"] = "#/$defs/approval"
+    else:
+        row.update(
+            {
+                "if": {"properties": {"domain": {"const": "light"}}},
+                "then": {"required": ["confirmed"]},
+            }
+        )
+    tool = {
+        "spec": {
+            "name": name,
+            "description": "Set a fixture light",
+            "parameters": parameters,
+        },
+        "function": {"type": "native", "name": "execute_service"},
+    }
+    from custom_components.extended_openai_conversation_responses.const import (
+        CONF_FUNCTION_TOOLS,
+        DOMAIN,
+    )
+
+    agent = await _agent(hass, **{CONF_FUNCTION_TOOLS: [tool]})
+    sent = _provider(monkeypatch, agent, [])
+    effects = await _install_timing_lights(hass, _TARGET)
+    manager = delayed_tool_manager(hass)
+    assert manager is not None
+    for confirmed in (False, True):
+        action = _timing_light_action(_TARGET, brightness=63)
+        if confirmed:
+            action["confirmed"] = "{{ true }}"
+        args = {"list": [action]}
+        if future:
+            args["delay"] = {"seconds": 30}
+        phrase = f"Run approval fixture {int(confirmed)}"
+        await agent._request_rules.async_create(
+            _local(
+                [
+                    {
+                        "action": f"{DOMAIN}.call_function",
+                        "data": {"function": name, "arguments": args},
+                    }
+                ],
+                phrase=phrase,
+            )
+        )
+        reply = await _say(hass, agent, phrase)
+        if not confirmed:
+            assert reply.response.error_code
+            assert not effects and not manager._records
+            stored = await manager._store.async_load()
+            assert stored is None or stored["calls"] == []
+            continue
+        assert _speech(reply) == "Done"
+        if future:
+            assert not effects
+            (record,) = manager._records.values()
+            await _execute_now(hass, manager, record.call_id, freezer)
+            assert not await manager._async_execute_due(record.call_id)
+        assert effects == [(_TARGET, 63)]
+    assert not sent

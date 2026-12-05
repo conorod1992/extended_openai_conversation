@@ -423,6 +423,7 @@ class StreamingSpeechSanitizer:
         self._pending_list_prefix = ""
         self._pending_list_link = False
         self._pending_list_newline = False
+        self._pending_list_boundary = ""
         self._format_backslashes = 0
         self._paired_open = {"__": False, "~~": False}
         self._triple_open = {"*": False, "_": False}
@@ -448,6 +449,7 @@ class StreamingSpeechSanitizer:
             + len(self._format_buffer)
             + self._format_label_chars
             + len(self._long_url_tail or "")
+            + len(self._pending_list_boundary)
         )
 
     def feed(self, delta: str) -> str:
@@ -505,7 +507,9 @@ class StreamingSpeechSanitizer:
             if "\n" in text and text.isspace():
                 prefix = self._pending_list_prefix
                 removed_line = self._pending_list_link and (
-                    not self._last_output or self._last_output.endswith("\n")
+                    not self._last_output
+                    or self._last_output.endswith("\n")
+                    or bool(self._pending_list_boundary)
                 )
                 preserve_number = (
                     not self._pending_list_link
@@ -514,6 +518,7 @@ class StreamingSpeechSanitizer:
                 self._pending_list_prefix = ""
                 self._needs_separator = False
                 self._pending_list_link = False
+                self._emit_pending_list_boundary(output)
                 if preserve_number:
                     self._emit_plain(output, prefix)
                 if removed_line:
@@ -555,6 +560,9 @@ class StreamingSpeechSanitizer:
             elif not text.isspace():
                 prefix = self._pending_list_prefix
                 self._pending_list_prefix = ""
+                if self._pending_list_boundary:
+                    self._needs_separator = False
+                    self._emit_pending_list_boundary(output)
                 if self._pending_list_link:
                     prefix = self._without_redundant_item_period(prefix)
                     self._needs_separator = False
@@ -697,6 +705,12 @@ class StreamingSpeechSanitizer:
         self._needs_separator = True
         self.suppressed_constructs += 1
         return end
+
+    def _emit_pending_list_boundary(self, output: list[str]) -> None:
+        boundary = self._pending_list_boundary
+        self._pending_list_boundary = ""
+        if boundary:
+            self._emit_plain(output, boundary)
 
     def _hold_preceding_whitespace(self, output: list[str]) -> str:
         """Hold emitted whitespace without rewinding consumed source characters."""
@@ -1667,6 +1681,14 @@ class StreamingSpeechSanitizer:
                         self._pending_list_newline = (
                             bool(self._recent_nonspace) and not self._needs_separator
                         )
+                        # A citation-only item has no spoken content. Keep its
+                        # boundary with the prefix until the item is resolved.
+                        if output and output[-1] == "\n":
+                            boundary = output.pop()
+                            if output and output[-1] == "\r":
+                                boundary = output.pop() + boundary
+                            self._pending_list_boundary = boundary
+                            self._last_output = self._last_output[: -len(boundary)]
                     self._pending_list_prefix += text[index : index + count]
                     self._pending_list_link = False
                     self._link_line_start = False
@@ -1979,7 +2001,9 @@ class StreamingSpeechSanitizer:
             prefix = self._pending_list_prefix
             self._pending_list_prefix = ""
             if not self._pending_list_link:
+                self._emit_pending_list_boundary(output)
                 self._emit(output, prefix)
+            self._pending_list_boundary = ""
             self._pending_list_link = False
         offset = len(self._format_buffer)
         for part_index, part in enumerate(output):

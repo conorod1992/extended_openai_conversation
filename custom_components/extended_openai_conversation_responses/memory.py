@@ -247,6 +247,8 @@ _RECALL_COURTESY_CLAUSE = (
     r"|(?:(?:if|when)\s+you\s+have\s+a\s+moment,?\s+)?"
     r"(?:would\s+you\s+mind\s+refreshing\s+my\s+memory"
     r"|could\s+you\s+help\s+me\s+think\s+back\s+to\s+this)"
+    r"|could\s+you\s+jog\s+my\s+memory\s+and\s+help\s+me\s+think\s+of\s+what\s+we\s+discussed"
+    r"|can\s+you\s+help\s+me\s+recall\s+what\s+we\s+said\s+about\s+this\s+before"
     r"|i\s+just\s+want\s+to\s+remember,?\s+if\s+you\s+can\s+help"
     r"|(?:can|could|would)\s+you\s+give\s+me\s+a\s+"
     r"(?:(?:little|brief|quick|short)\s+)?refresher\s+(?:on|about)\s+something\s+we\s+"

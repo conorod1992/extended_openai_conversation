@@ -1064,3 +1064,50 @@ async def test_actual_assist_stream_sanitizes_split_provider_deltas(
     # both Markdown and URLs, so this cannot accidentally pass with plain provider
     # output that needed no transformation.
     assert _RAW_RESPONSE != _SPOKEN_RESPONSE
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+async def test_live_assist_citation_list_boundary_is_chunk_independent(
+    hass, hass_ws_client, monkeypatch, api_mode
+):
+    from homeassistant.components.conversation.chat_log import DATA_CHAT_LOGS
+
+    source = "Intro\n- https://example.test\n[example.test](https://example.test)\nNext"
+    agent = await _speech_agent(hass, **{CONF_API_MODE: api_mode})
+    assert await async_setup_component(hass, "assist_pipeline", {})
+    client = await hass_ws_client(hass)
+
+    def wire_reply(parts):
+        if api_mode == API_MODE_CHAT_COMPLETIONS:
+            return _chat_sse_deltas(parts)
+        frames = [
+            json.loads(line.removeprefix("data: "))
+            for line in _responses_sse_text(source).decode().splitlines()
+            if line.startswith("data: {")
+        ]
+        wire_frames = []
+        for frame in frames:
+            if frame["type"] == "response.output_text.delta":
+                wire_frames.extend({**frame, "delta": part} for part in parts)
+            else:
+                wire_frames.append(frame)
+        return "".join(
+            f"data: {json.dumps({**frame, 'sequence_number': number})}\n\n"
+            for number, frame in enumerate(wire_frames)
+        ).encode()
+
+    heard = []
+    for index, parts in enumerate(([source], list(source))):
+        conversation_id = f"live-citation-list-{index}"
+        wire = _install_wire(monkeypatch, agent, [wire_reply(parts)])
+        events = await _run_assist(client, pipeline_id=agent.entity_id, conversation_id=conversation_id)
+        heard.append(_progressive_text(events))
+        assert _final_speech(events) == "Intro Next"
+        assert [
+            item.content
+            for log in hass.data[DATA_CHAT_LOGS].values()
+            for item in log.content
+            if isinstance(item, conversation.AssistantContent)
+        ] == [source] * (index + 1)
+        assert len(wire.requests) == 1
+    assert heard == ["Intro Next", "Intro Next"]

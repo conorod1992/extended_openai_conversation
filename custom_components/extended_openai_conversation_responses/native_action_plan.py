@@ -15,6 +15,7 @@ from homeassistant.core import Context, HomeAssistant, valid_entity_id
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
+from .const import DEFAULT_CONF_FUNCTION_TOOLS
 from .execution_arguments import prepare_service_arguments, prepare_service_target
 from .ha_actions import (
     action_requires_available_entities,
@@ -113,6 +114,14 @@ async def _async_without_authored_inputs(
         for index, action in enumerate(actions):
             if isinstance(action, Mapping) and (extra := action.keys() - fields):
                 queries["list", index] = extra
+    # The stock schema only uses assertions already enforced by the local
+    # coercing validator. Exact equality keeps authored contracts in isolation.
+    if (
+        not queries
+        and implementation == _MULTI
+        and parameters == DEFAULT_CONF_FUNCTION_TOOLS[0]["spec"]["parameters"]
+    ):
+        return arguments
     # References and conditional requirements can reject an omitted field even
     # when there are no extra keys to remove from the native wrapper.
     try:

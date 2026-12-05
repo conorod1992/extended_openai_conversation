@@ -1012,12 +1012,31 @@ class IntercomManager:
                 if delivery.status in _TERMINAL:
                     self._finish_delivery(item, entity_id, delivery.status)
                     continue
-                state = self._idle_state(item, entity_id)
-                if state is None:
-                    if delivery.status in _TERMINAL:
+                authorized = True
+                if item.context is not None and item.context.user_id:
+                    try:
+                        user = await async_broadcast_user(self.hass, item.context)
+                        require_broadcast_targets(user, (entity_id,))
+                    except HomeAssistantError:
+                        authorized = False
+                    if (
+                        self._queues.get(entity_id) is not queue
+                        or not queue
+                        or queue[0] is not item
+                        or delivery.status in _TERMINAL
+                    ):
                         continue
+                state = self._idle_state(item, entity_id)
+                if delivery.status in _TERMINAL:
+                    continue
+                if not authorized:
+                    self._finish_delivery(
+                        item, entity_id, "failed", "authorization_refused"
+                    )
+                    continue
+                if state is None:
                     return
-                # Attribute-only state changes do not break continuous idle.
+                # Keep the continuous idle wait across permission lookup.
                 if self._state_generations.get(entity_id, 0) != generation:
                     continue
                 if not self._state_announce_capable(state):

@@ -78,7 +78,11 @@ from .request_origin import (
     get_request_satellite,
     satellite_registry_identity,
 )
-from .scheduled_action_summary import describe_native_action, present_entities
+from .scheduled_action_summary import (
+    describe_native_action,
+    describe_native_plan,
+    present_entities,
+)
 from .strict_store import PropagatingWriteStore, _async_settle_store_io
 
 _LOGGER = logging.getLogger(__name__)
@@ -1291,10 +1295,18 @@ class DelayedToolManager:
         fallback = (
             f"Function Tool: {name}" if _TOOL_LABEL.fullmatch(name) else "Function Tool"
         )
-        if tool is None or record.definition_fingerprint is None:
-            return fallback
+
+        def visible(entities: list[str]) -> list[str]:
+            return self._visible_summary_entities(entities, owner)
 
         try:
+            if record.native_plan is not None:
+                return (
+                    describe_native_plan(self.hass, record.native_plan, visible)
+                    or fallback
+                )
+            if tool is None or record.definition_fingerprint is None:
+                return fallback
             if name not in fingerprints:
                 # Remember an unavailable fingerprint for this listing only.
                 fingerprints[name] = None
@@ -1310,9 +1322,7 @@ class DelayedToolManager:
                         self.hass,
                         tool["function"]["name"],
                         record.arguments,
-                        lambda entities: self._visible_summary_entities(
-                            entities, owner
-                        ),
+                        visible,
                     )
                     or fallback
                 )

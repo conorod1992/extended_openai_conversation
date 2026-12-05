@@ -249,7 +249,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 async def _async_setup_integration(hass: HomeAssistant, config: ConfigType) -> None:
     """Initialize integration-wide dependencies and public entry points."""
     apply_openai_compatibility()
-    await async_migrate_integration(hass)
+    await async_migrate_integration(hass, settle_provider_restores=True)
     from .agent_deletion import async_reconcile_with_retry, async_setup_agent_deletion
 
     async_setup_agent_deletion(hass)
@@ -341,6 +341,7 @@ async def async_setup_entry(
     if recovery_error is not None:
         raise recovery_error from None
 
+    _normalize_inferred_provider(hass, entry)
     authentication_snapshot = provider_authentication_snapshot(entry)
     setup_error: (
         ConfigEntryAuthFailed | ConfigEntryError | ConfigEntryNotReady | None
@@ -703,7 +704,19 @@ def _migrate_saved_agent_defaults(
     return changed
 
 
-async def async_migrate_integration(hass: HomeAssistant) -> None:
+def _normalize_inferred_provider(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    if (
+        entry.data.get(CONF_API_PROVIDER) != "azure"
+        and api_provider_from_data(entry.data) == "azure"
+    ):
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_API_PROVIDER: "azure"}
+        )
+
+
+async def async_migrate_integration(
+    hass: HomeAssistant, *, settle_provider_restores: bool = False
+) -> None:
     """Migrate entry structure and historical stock configuration defaults."""
 
     entries = sorted(
@@ -715,14 +728,28 @@ async def async_migrate_integration(hass: HomeAssistant) -> None:
         key=lambda e: e.disabled_by is not None,
     )
 
+    ready = []
     for entry in entries:
-        provider = api_provider_from_data(entry.data)
-        if provider == "azure" and entry.data.get(CONF_API_PROVIDER) != provider:
-            hass.config_entries.async_update_entry(
-                entry, data={**entry.data, CONF_API_PROVIDER: provider}
-            )
+        if (
+            settle_provider_restores
+            and api_provider_from_data(entry.data) == "azure"
+            and entry.data.get(CONF_API_PROVIDER) != "azure"
+        ):
+            try:
+                # The exact provider generation in the journal predates startup
+                # normalization. Discover deleted owners before changing it too.
+                await async_recover_pending_provider_restore(hass, entry)
+            except Exception as err:
+                log_handled_failure(
+                    _LOGGER,
+                    "Provider normalization deferred pending restore recovery",
+                    err,
+                )
+                continue
+        _normalize_inferred_provider(hass, entry)
+        ready.append(entry)
 
-    for entry in entries:
+    for entry in ready:
         legacy = entry.version < CONFIG_ENTRY_VERSION
         if legacy:
             _LOGGER.warning(

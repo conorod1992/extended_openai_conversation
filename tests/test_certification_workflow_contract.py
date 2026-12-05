@@ -172,6 +172,77 @@ python() {
         assert not history.exists()
 
 
+def test_release_browser_selection_matches_clean_install():
+    release = workflow("release.yml")["jobs"]["release"]
+    steps = {step.get("name"): step for step in release["steps"]}
+    installed = steps["Install Firefox and WebKit"]["run"].split()[-2:]
+    command = steps["Verify Firefox and WebKit critical browser paths"]["run"]
+    assert release["env"]["PLAYWRIGHT_BROWSERS_PATH"].endswith("/release-browsers")
+    assert [flag.removeprefix("--project=") for flag in command.split() if flag.startswith("--project=")] == installed
+    assert "--config=playwright.cross-browser-smoke.config.mjs" in command
+
+
+def test_release_publication_verifies_certified_tag_before_creating_release():
+    release = workflow("release.yml")["jobs"]["release"]["steps"]
+    certification = next(step for step in release if step.get("name") == "Verify exact-source certification")
+    publish = next(step for step in release if step.get("name") == "Create GitHub release")
+    assert release.index(certification) < release.index(publish)
+    assert publish["env"]["RELEASE_SHA"] == certification["env"]["SOURCE_SHA"]
+    command = publish["run"]
+    assert 'git push origin "$RELEASE_SHA:$TAG_REF"' in command
+    assert command.index("git ls-remote") < command.index("gh release create")
+    assert '!= "$RELEASE_SHA"' in command
+    assert "--verify-tag" in command
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or not shutil.which("bash"), reason="GitHub Bash runner"
+)
+@pytest.mark.parametrize("existing", ["absent", "certified", "different"])
+def test_publish_shell_fails_closed_on_concurrent_tag(tmp_path, existing):
+    steps = workflow("release.yml")["jobs"]["release"]["steps"]
+    command = next(step["run"] for step in steps if step.get("name") == "Create GitHub release")
+    source = "a" * 40
+    tag = "refs/tags/7.0.0"
+    fixture = """\
+git() {
+    case "$1" in
+      push)
+        [[ "$*" == "push origin $RELEASE_SHA:refs/tags/$VERSION" ]] || return 99
+        if [[ "$EXISTING" == absent ]]; then printf '%s' "$RELEASE_SHA" > "$TAG_FILE"; fi ;;
+      ls-remote)
+        printf '%s\trefs/tags/%s\n' "$(cat "$TAG_FILE")" "$VERSION" ;;
+      *) return 99 ;;
+    esac
+}
+gh() {
+    [[ "$*" == "release create $VERSION --verify-tag --title $VERSION --generate-notes" ]]
+    touch "$PUBLISHED"
+}
+"""
+    tag_file = tmp_path / "tag"
+    published = tmp_path / "published"
+    if existing != "absent":
+        tag_file.write_text(source if existing == "certified" else "b" * 40)
+    result = subprocess.run(
+        ["bash", "-ec", fixture + command],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "EXISTING": existing,
+            "RELEASE_SHA": source,
+            "TAG_FILE": str(tag_file),
+            "PUBLISHED": str(published),
+            "VERSION": tag.rsplit("/", 1)[-1],
+        },
+        check=False,
+    )
+    assert (result.returncode == 0) == (existing != "different"), result.stderr
+    assert published.exists() == (existing != "different")
+    assert tag_file.read_text() == (source if existing != "different" else "b" * 40)
+
+
 def test_release_requires_fresh_upgrade_from_verified_published_release():
     release = workflow("release.yml")["jobs"]["release"]["steps"]
     by_id = {step.get("id"): step for step in release}

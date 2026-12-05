@@ -139,6 +139,7 @@ def test_stable_environment_helpers_select_every_reconciler():
         ("ci/execution_contract.py", {BROWSER}),
         ("tests_stress/nightly_execution_contract.json", {BROWSER}),
         ("ci/historical_runtime_identity.py", {"upgrade-acceptance"}),
+        ("ci/sdk_advisory.py", {"release-smoke", "upgrade-acceptance"}),
         (
             "ci/verify_release_ha_environment.py",
             {"release-smoke", "upgrade-acceptance"},
