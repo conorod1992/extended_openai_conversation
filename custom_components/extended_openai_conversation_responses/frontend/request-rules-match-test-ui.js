@@ -1,7 +1,6 @@
 const matchLabel = (value) => ({equals:"Equals",starts_with:"Starts with",ends_with:"Ends with",contains:"Contains",sentence_pattern:"Sentence pattern"}[value] || value);
 
 export const REQUEST_RULE_MATCH_MAX_CHARS = 2048;
-const unchanged = " Nothing was changed.";
 
 function localActionSummary(response) {
   const action = response?.would_do || {};
@@ -10,25 +9,26 @@ function localActionSummary(response) {
   const outcome = action.conditional ? "Actions may stop or fail. If they complete, AI would handle the selected input."
     : action.consumed ? "The command would be consumed locally."
     : "After success, AI would handle the selected input.";
-  return `Configured: ${count} local action${count === 1 ? "" : "s"}${functions ? `, including ${functions}` : ""}. ${outcome} No action ran; no Function result was invented.`;
+  return `Configured: ${count} local action${count === 1 ? "" : "s"}${functions ? `, including ${functions}` : ""}. ${outcome}`;
 }
 
 function routingSummary(response) {
   const action = response?.would_do || {};
+  if (action.routing_changes === false) return "Would send the selected AI input using current settings.";
   const consumed = Boolean(action.consumed);
   const conversation = action.scope === "conversation";
   if (action.reset) {
-    if (consumed) return `Would consume this command locally and reset conversation routing. The AI provider would not receive this command.${unchanged}`;
-    if (conversation) return `Would clear conversation routing, then send the selected AI input using configured model settings.${unchanged}`;
-    return `Would use configured model settings for this request only. The saved conversation routing override would remain for the next request.${unchanged}`;
+    if (consumed) return "Would consume this command locally and reset conversation routing.";
+    if (conversation) return "Would clear conversation routing and send the AI input using configured model settings.";
+    return "Would use configured model settings for this request only. Saved settings apply again on the next request.";
   }
   const changes = [];
   if (action.model) changes.push(`model ${action.model}`);
   if (action.reasoning_effort) changes.push(`${action.reasoning_effort} reasoning`);
   const route = changes.join(" and ") || "the routing override";
-  if (consumed) return `Would consume this command locally and apply ${route} for this conversation. The AI provider would not receive this command.${unchanged}`;
+  if (consumed) return `Would consume this command locally and apply ${route} for this conversation.`;
   const scope = conversation ? "this request and later requests in this conversation" : "this request only";
-  return `Would send the selected AI input using ${route} for ${scope}.${unchanged}`;
+  return `Would send the selected AI input using ${route} for ${scope}.`;
 }
 
 export function formatRequestRuleMatchResult(panel, response) {
@@ -39,14 +39,15 @@ export function formatRequestRuleMatchResult(panel, response) {
   }
   const rule = response.rule || {};
   const captured = Object.entries(response.captured_values || {});
-  const matchKind = "Normal match";
-  const actionType = rule.action_type === "local_action" ? "Local command" : "AI routing";
-  const wouldDo = response.would_do?.needs_repair
-    ? "The matched rule needs repair. The request would stop here."
+  const actionType = rule.action_type === "local_action" ? "Local command" : "AI rule";
+  const execution = response.execution;
+  const wouldDo = execution?.status === "blocked" || response.would_do?.needs_repair
+    ? "The request would stop here."
     : rule.action_type === "local_action" ? localActionSummary(response) : routingSummary(response);
   const aiInput = response.matched_rules?.[0]?.ai_input;
-  const inputDetail = aiInput ? `<div><dt>${aiInput.conditional ? "Possible AI input" : "AI input"}</dt><dd>${aiInput.mode === "capture" ? panel._e(aiInput.capture) : "Original request"} → ${panel._e(aiInput.provider_input)}</dd></div>` : "";
-  return `<div class="notice on rule-match-preview"><strong>${response.conditional ? "Conditional match" : "Matched"}: ${panel._e(rule.name || "Unnamed rule")}</strong><p>${panel._e(actionType)} · ${panel._e(matchLabel(rule.match_type))} · ${panel._e(matchKind)}</p><dl class="match-preview-details"><div><dt>Matched phrase</dt><dd>${panel._e(response.matched_phrase || "—")}</dd></div>${captured.length ? `<div><dt>Captured values</dt><dd>${captured.map(([name,value]) => `${panel._e(name)} → ${panel._e(value)}`).join("<br>")}</dd></div>` : ""}${skipped ? `<div><dt>Skipped</dt><dd>${panel._e(skipped)}: Only when conditions were false</dd></div>` : ""}${inputDetail}<div><dt>Would happen</dt><dd>${panel._e(wouldDo)}</dd></div></dl></div>`;
+  const inputDetail = aiInput ? `<div><dt>${aiInput.conditional ? "Possible AI input" : "AI input"}</dt><dd>${aiInput.mode === "capture" ? panel._e(aiInput.capture) : aiInput.mode === "custom" ? "Custom request" : "Original request"} → ${panel._e(aiInput.provider_input)}</dd></div>` : "";
+  const readiness = execution ? `<div><dt>Execution readiness</dt><dd>${execution.status === "blocked" ? "Blocked." : "Checked at runtime."} ${panel._e(execution.diagnostics.join(" "))}</dd></div>` : "";
+  return `<div class="notice on rule-match-preview"><strong>Matched: ${panel._e(rule.name || "Unnamed rule")}</strong><p>${actionType} · ${panel._e(matchLabel(rule.match_type))}</p><dl class="match-preview-details"><div><dt>Matched phrase</dt><dd>${panel._e(response.matched_phrase || "—")}</dd></div>${captured.length ? `<div><dt>Captured values</dt><dd>${captured.map(([name,value]) => `${panel._e(name)} → ${panel._e(value)}`).join("<br>")}</dd></div>` : ""}${skipped ? `<div><dt>Skipped</dt><dd>${panel._e(skipped)}: Only when conditions were false</dd></div>` : ""}${readiness}${inputDetail}<div><dt>Would happen</dt><dd>${panel._e(wouldDo)}</dd></div></dl></div>`;
 }
 
 export function renderRequestRuleMatchTester() {

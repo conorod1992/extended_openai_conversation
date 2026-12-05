@@ -94,4 +94,7 @@ if (!panel) {
 }
 window.browserHarness.panel = panel;
 // Home Assistant supplies a new route property when its browser history changes.
-window.addEventListener("popstate", () => { panel.route = {path: location.pathname}; });
+window.addEventListener("popstate", () => {
+  const mounted = document.querySelector("extended-openai-management-panel");
+  if (mounted) mounted.route = {path: location.pathname};
+});

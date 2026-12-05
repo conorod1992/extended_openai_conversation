@@ -6,14 +6,48 @@ from types import SimpleNamespace
 from typing import Any
 
 from .non_streaming import completed_responses_output_events
-from .provider_errors import ProviderStreamError
-from .provider_output_budget import MAX_OUTPUT_ITEMS, ProviderOutputBudget
+from .provider_errors import (
+    ProviderStreamError,
+    ensure_successful_responses_result,
+    malformed_provider_output as _malformed,
+)
+from .provider_output_budget import (
+    MAX_ARGUMENT_CHARACTERS,
+    MAX_OUTPUT_ITEMS,
+    ProviderOutputBudget,
+    provider_array,
+    provider_record,
+    provider_string,
+    provider_text,
+    validate_response_item,
+)
 
 _ADDED = "response.output_item.added"
 _DONE = "response.output_item.done"
 _ARGUMENT_DELTA = "response.function_call_arguments.delta"
 _ARGUMENT_DONE = "response.function_call_arguments.done"
+_ARGUMENT_EVENTS = {_ARGUMENT_DELTA, _ARGUMENT_DONE}
+_PART_SNAPSHOTS = {
+    "response.output_text.done",
+    "response.refusal.done",
+    "response.content_part.done",
+}
+_CONTENT_EVENTS = {
+    *_PART_SNAPSHOTS,
+    "response.output_text.delta",
+    "response.refusal.delta",
+    "response.output_text.annotation.added",
+    "response.content_part.added",
+}
 _USAGE = {"response.usage", "response.usage.updated"}
+_WEB_SEARCH_COMPLETED = "response.web_search_call.completed"
+_ITEM_EVENTS = {
+    _ADDED,
+    _DONE,
+    *_ARGUMENT_EVENTS,
+    *_CONTENT_EVENTS,
+    _WEB_SEARCH_COMPLETED,
+}
 _RESPONSE_EVENTS = {
     "response.created",
     "response.in_progress",
@@ -24,20 +58,94 @@ _RESPONSE_EVENTS = {
     "response.error",
     *_USAGE,
 }
+_KNOWN_RESPONSE_EVENTS = _ITEM_EVENTS | _RESPONSE_EVENTS
 
 
-def _malformed(reason: str) -> ProviderStreamError:
-    return ProviderStreamError(
-        f"Provider returned malformed data: {reason}",
-        error_type="invalid_event_sequence",
+type _MessageParts = tuple[tuple[Any, Any, Any], ...]
+
+
+def _part_identity(part: Any) -> tuple[Any, Any, Any]:
+    return (
+        getattr(part, "type", None),
+        getattr(part, "text", None),
+        getattr(part, "refusal", None),
     )
 
 
 def _item_identity(item: Any) -> tuple[Any, ...]:
-    return tuple(
+    identity = tuple(
         getattr(item, field, None)
         for field in ("type", "id", "call_id", "name", "arguments")
     )
+    if identity[0] != "message" or getattr(item, "status", None) == "incomplete":
+        return identity
+    return (
+        *identity,
+        getattr(item, "role", None),
+        getattr(item, "phase", None),
+        tuple(
+            _part_identity(part)
+            for part in provider_array(getattr(item, "content", ()), "message content")
+        ),
+    )
+
+
+def _reconcile_item_metadata(streamed: Any, terminal: Any) -> None:
+    """Retain terminal details alongside the validated streamed item body."""
+    kind = getattr(terminal, "type", None)
+    if kind == "function_call":
+        status = getattr(terminal, "status", None)
+        prior_status = getattr(streamed, "status", None)
+        if status is not None and (
+            status != "completed" or prior_status not in (None, status)
+        ):
+            raise _malformed("conflicting function call status")
+    elif kind == "reasoning":
+        for field in ("summary", "encrypted_content"):
+            before = getattr(streamed, field, None)
+            after = getattr(terminal, field, None)
+            if before and after and before != after:
+                raise _malformed("conflicting reasoning metadata")
+            if after and not before:
+                setattr(streamed, field, after)
+    elif kind == "web_search_call":
+        status = getattr(terminal, "status", None)
+        prior_status = getattr(streamed, "status", None)
+        if prior_status and status and prior_status != status:
+            raise _malformed("conflicting hosted search status")
+        action = getattr(terminal, "action", None)
+        prior_action = getattr(streamed, "action", None)
+        if action is not None and prior_action is not None:
+            for field in ("type", "query", "url", "pattern"):
+                before = getattr(prior_action, field, None)
+                after = getattr(action, field, None)
+                if before is not None and after is not None and before != after:
+                    raise _malformed("conflicting hosted search action")
+        if action is not None:
+            streamed.action = action
+        if status is not None:
+            streamed.status = status
+    elif kind == "message":
+        status = getattr(terminal, "status", None)
+        if status is not None and status != "completed":
+            raise _malformed("unfinished terminal assistant message")
+        streamed_parts = getattr(streamed, "content", None) or ()
+        terminal_parts = getattr(terminal, "content", None) or ()
+        for before, after in zip(streamed_parts, terminal_parts, strict=True):
+            annotations = getattr(after, "annotations", None)
+            if annotations is not None:
+                before.annotations = annotations
+
+
+@dataclass
+class _IndexedEvent:
+    """Keep the provider's event intact while associating it with a known item."""
+
+    event: Any
+    output_index: int
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.event, name)
 
 
 @dataclass(slots=True)
@@ -47,7 +155,11 @@ class _OutputItem:
     item_id: str | None = None
     signature: tuple[Any, ...] | None = None
     completion: tuple[Any, ...] | None = None
+    completed_item: Any = None
     arguments: str | None = None
+    argument_chunks: list[str] | None = None
+    argument_size: int = 0
+    arguments_done: bool = False
     opening: Any = None
     presented: bool = False
     done: bool = False
@@ -58,16 +170,36 @@ class _OutputItem:
     def ready(self) -> bool:
         return self.presented or self.opening is not None
 
-    def observe(self, event: Any, kind: str, item_id: str | None) -> None:
+    @property
+    def has_arguments(self) -> bool:
+        return self.arguments is not None or self.argument_chunks is not None
+
+    def bind_identity(self, item_id: str | None, kind: str) -> None:
         if item_id:
             if self.item_id and self.item_id != item_id:
                 reason = (
                     "conflicting argument item"
-                    if kind in {_ARGUMENT_DELTA, _ARGUMENT_DONE}
+                    if kind in _ARGUMENT_EVENTS
                     else "conflicting output item id"
                 )
                 raise _malformed(reason)
             self.item_id = item_id
+
+    def observe_signature(
+        self, item: Any, conflict: str = "conflicting output item"
+    ) -> None:
+        signature = tuple(
+            getattr(item, field, None) for field in ("type", "call_id", "name")
+        )
+        if self.signature is not None and any(
+            before is not None and before != after
+            for before, after in zip(self.signature, signature, strict=True)
+        ):
+            raise _malformed(conflict)
+        self.signature = signature
+
+    def observe(self, event: Any, kind: str, item_id: str | None) -> None:
+        self.bind_identity(item_id, kind)
         if self.done:
             if kind == _DONE:
                 raise _malformed("repeated completed output item")
@@ -76,20 +208,13 @@ class _OutputItem:
 
         if kind in {_ADDED, _DONE}:
             item = event.item
-            signature = tuple(
-                getattr(item, field, None) for field in ("type", "call_id", "name")
-            )
-            if self.signature is not None and self.signature != signature:
-                raise _malformed("conflicting output item")
-            self.signature = signature
             if kind == _ADDED:
+                self.observe_signature(item)
                 if self.ready:
                     raise _malformed("repeated output item start")
                 self.opening = event
             else:
-                self.check_arguments(getattr(item, "arguments", None))
-                self.done = True
-                self.completion = _item_identity(item)
+                self.complete(item)
                 # A done-only provider still needs an opening to select the
                 # correct role and phase before presenting deferred content.
                 if not self.ready:
@@ -100,14 +225,62 @@ class _OutputItem:
             self.observe_arguments(event, kind)
 
     def observe_arguments(self, event: Any, kind: str) -> None:
+        identity = self.signature or self.completion
+        if kind in _ARGUMENT_EVENTS and identity and identity[0] != "function_call":
+            raise _malformed("tool arguments belong to a non-function output item")
         if kind == _ARGUMENT_DELTA:
-            self.arguments = (self.arguments or "") + event.delta
+            if self.arguments_done:
+                raise _malformed("tool argument delta after completion")
+            self.argument_size += len(event.delta)
+            if self.argument_size > MAX_ARGUMENT_CHARACTERS:
+                raise ProviderStreamError(
+                    "Provider output exceeded local safety limits",
+                    error_type="output_limit_exceeded",
+                )
+            if self.argument_chunks is None:
+                self.argument_chunks = []
+            if event.delta:
+                self.argument_chunks.append(event.delta)
         elif kind == _ARGUMENT_DONE:
             self.check_arguments(event.arguments)
+            self.arguments = event.arguments
+            self.argument_chunks = None
+            self.arguments_done = True
+
+    def complete(self, item: Any, *, conflict: str = "conflicting output item") -> None:
+        self.observe_signature(item, conflict)
+        arguments = getattr(item, "arguments", None)
+        if getattr(item, "status", None) != "incomplete":
+            self.check_arguments(arguments)
+        self.arguments = arguments
+        self.argument_chunks = None
+        self.arguments_done = self.done = True
+        self.completion = _item_identity(item)
+        self.completed_item = item
 
     def check_arguments(self, arguments: str | None) -> None:
-        if self.arguments is not None and self.arguments != arguments:
+        if self.argument_chunks is not None:
+            if (
+                arguments is None
+                or len(arguments) != self.argument_size
+                or "".join(self.argument_chunks) != arguments
+            ):
+                raise _malformed("conflicting tool arguments")
+        elif self.arguments is not None and self.arguments != arguments:
             raise _malformed("conflicting tool arguments")
+
+    def merge_arguments(self, previous: _OutputItem) -> None:
+        if not previous.has_arguments:
+            return
+        if self.has_arguments:
+            if not self.arguments_done or not previous.arguments_done:
+                raise _malformed("ambiguous mixed-index tool arguments")
+            self.check_arguments(previous.arguments)
+        else:
+            self.arguments = previous.arguments
+            self.argument_chunks = previous.argument_chunks
+            self.argument_size = previous.argument_size
+            self.arguments_done = previous.arguments_done
 
     def buffer(self, event: Any, budget: ProviderOutputBudget) -> None:
         self.pending_weight += budget.buffer(event)
@@ -126,10 +299,209 @@ class _OutputItem:
                 yield event
 
 
+@dataclass(slots=True)
+class _MessagePart:
+    kind: str
+    chunks: list[str] = field(default_factory=list)
+    snapshot: str | None = None
+    emitted: int = 0
+    received: int = 0
+
+    def complete(self, text: str) -> None:
+        valid = (
+            text == self.snapshot
+            if self.snapshot is not None
+            else text.startswith("".join(self.chunks))
+        )
+        if not valid:
+            raise _malformed("completed message text conflicts with streamed text")
+        self.snapshot = text
+
+    def remaining(self) -> Iterator[str]:
+        if not self.emitted:
+            yield from self.chunks
+        if self.snapshot is not None and (tail := self.snapshot[self.received :]):
+            yield tail
+
+
+def _message_text(event: Any) -> tuple[str, str] | None:
+    kind = event.type
+    if kind == "response.content_part.done":
+        part = getattr(event, "part", None)
+        part_type = provider_string(
+            getattr(part, "type", None), "message content part type"
+        )
+        if part_type not in {"output_text", "refusal"}:
+            return None
+        value = getattr(part, "text" if part_type == "output_text" else "refusal", None)
+    elif kind in _TEXT_EVENTS:
+        part_type = "refusal" if ".refusal." in kind else "output_text"
+        attr = (
+            "delta"
+            if kind.endswith(".delta")
+            else ("refusal" if part_type == "refusal" else "text")
+        )
+        value = getattr(event, attr, None)
+    else:
+        return None
+    if not isinstance(value, str):
+        if part_type != "refusal" or value is None:
+            raise _malformed("invalid message text")
+        # Legacy compatible providers use refusal objects.
+        value = provider_text(str(value), "refusal text")
+    return part_type, value
+
+
+class ResponseMessageText:
+    """Assemble one ordered assistant item before publishing ambiguous text."""
+
+    def __init__(self) -> None:
+        self.opened = False
+        self.phase: str | None = None
+        self.role: str | None = None
+        self.parts: dict[int, _MessagePart] = {}
+        self.unindexed = False
+
+    def start(self, item: Any) -> None:
+        if self.opened or self.parts:
+            raise _malformed("message started before previous text completed")
+        self.opened = True
+        self.phase = getattr(item, "phase", None)
+        self.role = getattr(item, "role", None)
+
+    def observe(self, event: Any) -> str:
+        """Stream the first part only when its phase is already established."""
+        if (text := _message_text(event)) is None:
+            return ""
+        part_type, value = text
+        index = getattr(event, "content_index", None)
+        if index is None:
+            self.unindexed = True
+            index = 0
+        part_state = self.parts.setdefault(index, _MessagePart(part_type))
+        if part_state.kind != part_type:
+            raise _malformed("conflicting message content part type")
+        if event.type.endswith(".delta"):
+            if part_state.snapshot is not None:
+                raise _malformed("text delta after completed content part")
+            if value:
+                part_state.chunks.append(value)
+                part_state.received += len(value)
+            if index == 0 and self.phase in {"commentary", "final_answer"}:
+                part_state.emitted += len(value)
+                return value
+        else:
+            part_state.complete(value)
+        return ""
+
+    def complete(self, item: Any) -> Iterator[str]:
+        """Reconcile snapshots before emitting the remaining parts in order."""
+        content = getattr(item, "content", None)
+        phase = getattr(item, "phase", None)
+        if phase is None and content is None:
+            phase = self.phase
+        if self.phase != phase and (
+            self.phase == "commentary" or None not in (self.phase, phase)
+        ):
+            raise _malformed("conflicting assistant message phase")
+        role = getattr(item, "role", None)
+        if self.role is not None and role is not None and self.role != role:
+            raise _malformed("conflicting assistant message role")
+        if content is not None:
+            if self.unindexed and len(content) > 1:
+                raise _malformed("unindexed text belongs to an ambiguous message part")
+            if self.parts.keys() - range(len(content)):
+                raise _malformed("completed message is missing a streamed part")
+            for index, native in enumerate(content):
+                part_type = getattr(native, "type", None)
+                if part_type not in {"output_text", "refusal"}:
+                    if index in self.parts:
+                        raise _malformed("conflicting completed message content part")
+                    continue
+                text = getattr(
+                    native, "text" if part_type == "output_text" else "refusal", ""
+                )
+                part = self.parts.setdefault(index, _MessagePart(part_type))
+                if part.kind != part_type:
+                    raise _malformed("conflicting completed message content part")
+                part.complete(text)
+        yield from self.remaining()
+
+    def received_length(self, index: int | None) -> int:
+        part = self.parts.get(index or 0)
+        if part is None:
+            return 0
+        return len(part.snapshot) if part.snapshot is not None else part.received
+
+    def remaining(self) -> Iterator[str]:
+        for _, part in sorted(self.parts.items()):
+            yield from part.remaining()
+
+
+_TEXT_EVENTS = {
+    "response.output_text.delta",
+    "response.output_text.done",
+    "response.refusal.delta",
+    "response.refusal.done",
+}
+
+
+@dataclass(slots=True)
+class _DeferredMessageSnapshots:
+    """Bound anonymous snapshots whose output item is not known yet."""
+
+    events: list[Any] = field(default_factory=list)
+    weight: int = 0
+
+    def add(self, event: Any, budget: ProviderOutputBudget) -> None:
+        self.weight += budget.buffer(event)
+        self.events.append(event)
+
+    def clear(self, budget: ProviderOutputBudget) -> None:
+        budget.release_buffer(self.weight, len(self.events))
+        self.events.clear()
+        self.weight = 0
+
+    def confirms(self, previous: _MessageParts, candidate: Any) -> bool:
+        """Require evidence for one new message and account for any late duplicates."""
+        content = getattr(candidate, "content", None)
+        if (
+            not self.events
+            or getattr(candidate, "type", None) != "message"
+            or getattr(candidate, "role", None) not in (None, "assistant")
+            or content is None
+        ):
+            return False
+        parts = provider_array(content, "message content")
+        confirmed = False
+        for event in self.events:
+            if (text := _message_text(event)) is None:
+                continue
+            part_type, value = text
+            snapshot = (
+                (part_type, value, None)
+                if part_type == "output_text"
+                else (part_type, None, value)
+            )
+            content_index = getattr(event, "content_index", None)
+            index = content_index or 0
+            if (
+                (content_index is not None or len(parts) == 1)
+                and index < len(parts)
+                and _part_identity(parts[index]) == snapshot
+            ):
+                confirmed = True
+            elif index >= len(previous) or previous[index] != snapshot:
+                return False
+        return confirmed
+
+
 async def ordered_output_events(
     events: AsyncIterator[Any],
     *,
     recover_usage: Callable[[], Awaitable[None]] | None = None,
+    record_web_search: Callable[[], None] | None = None,
+    validate_native: Callable[[Any], None] | None = None,
 ) -> AsyncGenerator[Any]:
     """Validate in wire order and present each indexed item as one HA entry."""
     budget = ProviderOutputBudget()
@@ -139,30 +511,154 @@ async def ordered_output_events(
     terminal_seen = False
     legacy = _OutputItem()
     legacy_start = False
-    legacy_completions: set[str] = set()
+    legacy_message_active = False
+    implicit_legacy_text = False
+    legacy_completions: dict[str, _OutputItem] = {}
+    legacy_native: list[Any] = []
+    last_legacy_completed: _OutputItem | None = None
     legacy_items: list[tuple[Any, ...]] = []
     legacy_output_seen = False
+    # A snapshot without an owner can be late or introduce an implicit message.
+    finished_parts: _MessageParts | None = None
+    deferred_snapshots = _DeferredMessageSnapshots()
+
+    def advance_message_boundary(completion: tuple[Any, ...] | None = None) -> None:
+        nonlocal finished_parts
+        if finished_parts is not None:
+            deferred_snapshots.clear(budget)
+        finished_parts = (
+            completion[-1] if completion and completion[0] == "message" else None
+        )
+
     try:
         async for event in events:
-            index = getattr(event, "output_index", None)
-            if index is not None and (type(index) is not int or index < 0):
-                raise _malformed("invalid output index")
-            budget.responses_event(event)
-            kind = getattr(event, "type", "")
+            kind = provider_text(getattr(event, "type", None), "event type")
+            budget.charge_work(len(kind))
             if terminal_seen and kind.startswith("response.") and kind not in _USAGE:
                 raise _malformed("event after terminal response")
+            if kind.startswith("response.") and kind not in _KNOWN_RESPONSE_EVENTS:
+                # Only events consumed by this integration may claim an output slot.
+                budget.event()
+                continue
+            index = getattr(event, "output_index", None)
+            if index is not None and (
+                type(index) is not int or index < 0 or index.bit_length() > 64
+            ):
+                raise _malformed("invalid output index")
+            raw_item_id = getattr(event, "item_id", None)
+            if raw_item_id is not None:
+                budget.charge_work(len(provider_text(raw_item_id, "output item id")))
+            if (
+                kind in {"response.completed", "response.incomplete"}
+                and (response := getattr(event, "response", None)) is not None
+            ):
+                provider_record(response, "response")
+            anonymous_output_index = None
+            late_snapshot = defer_snapshot = False
+            if index is None and kind in {_ADDED, _DONE}:
+                lifecycle_id = getattr(getattr(event, "item", None), "id", None)
+                if isinstance(lifecycle_id, str) and lifecycle_id in owners:
+                    index = owners[lifecycle_id]
+                    event = _IndexedEvent(event, index)
+            if index is None and kind in _CONTENT_EVENTS:
+                content_owner = getattr(event, "item_id", None)
+                if isinstance(content_owner, str) and content_owner in owners:
+                    index = owners[content_owner]
+                    event = _IndexedEvent(event, index)
+                elif not content_owner and (active := items.get(next_index)):
+                    if (
+                        active.presented
+                        and active.signature
+                        and active.signature[0] == "message"
+                    ):
+                        # The visible indexed message already owns anonymous parts.
+                        anonymous_output_index = next_index
+                if index is None and kind in _PART_SNAPSHOTS:
+                    late_snapshot = (
+                        isinstance(content_owner, str)
+                        and content_owner in legacy_completions
+                    )
+                    defer_snapshot = (
+                        not content_owner
+                        and anonymous_output_index is None
+                        and finished_parts is not None
+                    )
+            budget.responses_event(
+                event,
+                anonymous_output_index=anonymous_output_index,
+                discard_snapshot=late_snapshot or defer_snapshot,
+            )
+            if (
+                kind == _DONE
+                and validate_native is not None
+                and getattr(event.item, "status", None) in (None, "completed")
+            ):
+                validate_native(event.item)
+            if late_snapshot:
+                continue
+            if defer_snapshot:
+                deferred_snapshots.add(event, budget)
+                continue
 
             if kind == "response.completed":
                 if any(index >= next_index for index in items):
                     raise _malformed("unfinished output item")
+                if legacy.has_arguments:
+                    raise _malformed("tool arguments have no completed output item")
                 response = getattr(event, "response", None)
-                output = getattr(response, "output", ())
-                if isinstance(output, (list, tuple)) and output:
-                    if len(output) > MAX_OUTPUT_ITEMS:
-                        raise ProviderStreamError(
-                            "Provider output exceeded local safety limits",
-                            error_type="output_limit_exceeded",
+                ensure_successful_responses_result(response)
+                output = provider_array(
+                    getattr(response, "output", ()), "response output"
+                )
+                if len(output) > MAX_OUTPUT_ITEMS:
+                    raise ProviderStreamError(
+                        "Provider output exceeded local safety limits",
+                        error_type="output_limit_exceeded",
+                    )
+                if output:
+                    budget.inspect(output)
+                    for output_item in output:
+                        validate_response_item(output_item, done=True)
+                completed_count = next_index + len(legacy_items)
+                final = output[-1] if len(output) == completed_count + 1 else None
+                snapshot_message = (
+                    finished_parts is not None
+                    and deferred_snapshots.confirms(finished_parts, final)
+                )
+                advance_message_boundary()
+                recovered = None
+                if (
+                    legacy_start
+                    or legacy_message_active
+                    or (implicit_legacy_text and output)
+                    or snapshot_message
+                ):
+                    if (
+                        final is None
+                        or getattr(final, "type", None) != "message"
+                        or (legacy.signature and legacy.signature[0] != "message")
+                        or (
+                            implicit_legacy_text
+                            and (
+                                getattr(final, "role", None) not in {None, "assistant"}
+                                or getattr(final, "content", None) is None
+                            )
                         )
+                    ):
+                        raise _malformed("unfinished legacy output item")
+                    final_id = getattr(final, "id", None)
+                    if final_id and (
+                        final_id in legacy_completions or final_id in owners
+                    ):
+                        raise _malformed("repeated completed output item")
+                    legacy.bind_identity(final_id, _DONE)
+                    recovered = SimpleNamespace(type=_DONE, item=final)
+                    budget.responses_event(recovered)
+                    if validate_native is not None:
+                        validate_native(final)
+                    legacy_items.append(_item_identity(final))
+                    legacy_native.append(final)
+                if output:
                     if items or legacy_output_seen:
                         completed = [
                             items[index].completion for index in range(next_index)
@@ -174,6 +670,17 @@ async def ordered_output_events(
                             raise _malformed(
                                 "terminal output conflicts with streamed items"
                             )
+                        completed_native = [
+                            items[index].completed_item for index in range(next_index)
+                        ]
+                        completed_native.extend(legacy_native)
+                        for streamed, terminal in zip(
+                            completed_native, output, strict=True
+                        ):
+                            if streamed is not terminal:
+                                _reconcile_item_metadata(streamed, terminal)
+                                if validate_native is not None:
+                                    validate_native(streamed)
                     else:
                         # Local tool dispatch requires item lifecycle evidence.
                         # A terminal-only response can recover assistant text/refusal.
@@ -195,7 +702,9 @@ async def ordered_output_events(
                                 or any(
                                     getattr(part, "type", None)
                                     not in {"output_text", "refusal"}
-                                    for part in getattr(item, "content", ())
+                                    for part in provider_array(
+                                        getattr(item, "content", ()), "message content"
+                                    )
                                 )
                                 for item in messages
                             )
@@ -210,7 +719,11 @@ async def ordered_output_events(
                             raise _malformed("duplicate terminal output item id")
                         for frame in completed_responses_output_events(response):
                             budget.responses_event(frame)
+                            if frame.type == _DONE and validate_native is not None:
+                                validate_native(frame.item)
                             yield frame
+                if recovered is not None:
+                    yield recovered
                 terminal_seen = True
 
             if kind in _RESPONSE_EVENTS or not kind.startswith("response."):
@@ -222,22 +735,93 @@ async def ordered_output_events(
                 if kind in {_ADDED, _DONE}
                 else getattr(event, "item_id", None)
             )
+            if index is not None and item_id in legacy_completions:
+                if kind in {_ADDED, _DONE}:
+                    raise _malformed("repeated completed output item")
+                if kind in _PART_SNAPSHOTS:
+                    continue
+                if kind in _ARGUMENT_EVENTS:
+                    legacy_completions[item_id].observe_arguments(event, kind)
+                    yield event
+                    continue
+            if index is None and kind in _ARGUMENT_EVENTS:
+                if item_id:
+                    index = owners.get(item_id)
+                    if index is None and (
+                        legacy_item := legacy_completions.get(item_id)
+                    ):
+                        legacy_item.observe_arguments(event, kind)
+                        yield event
+                        continue
+                elif not legacy_start and not legacy.has_arguments:
+                    candidates = [
+                        candidate
+                        for candidate, item in items.items()
+                        if item.signature and item.signature[0] == "function_call"
+                    ]
+                    last_was_function = bool(
+                        last_legacy_completed
+                        and last_legacy_completed.completion
+                        and last_legacy_completed.completion[0] == "function_call"
+                    )
+                    if len(candidates) + last_was_function > 1:
+                        raise _malformed("ambiguous unindexed tool arguments")
+                    if candidates:
+                        index = candidates[0]
+                    elif last_was_function and last_legacy_completed is not None:
+                        last_legacy_completed.observe_arguments(event, kind)
+                        yield event
+                        continue
             if index is None:
                 # Older providers and synthetic streams may omit all indices.
                 legacy_output_seen = True
                 if kind == _ADDED:
-                    legacy.item_id = item_id
+                    if legacy_start:
+                        raise _malformed("unfinished legacy output item")
+                    legacy.observe(event, kind, item_id)
                     legacy_start = True
+                    implicit_legacy_text = False
+                    advance_message_boundary()
                 elif kind == _DONE:
-                    if item_id:
-                        if item_id in legacy_completions:
+                    legacy.bind_identity(item_id, kind)
+                    legacy.complete(
+                        event.item, conflict="conflicting legacy output item"
+                    )
+                    if completed_id := legacy.item_id:
+                        if completed_id in legacy_completions:
                             raise _malformed("repeated completed output item")
-                        legacy_completions.add(item_id)
-                    legacy_items.append(_item_identity(event.item))
+                        legacy_completions[completed_id] = legacy
+                    if (
+                        record_web_search is not None
+                        and getattr(event.item, "type", None) == "web_search_call"
+                    ):
+                        record_web_search()
+                    last_legacy_completed = legacy
+                    assert legacy.completion is not None
+                    advance_message_boundary(legacy.completion)
+                    legacy_items.append(legacy.completion)
+                    legacy_native.append(legacy.completed_item)
                     legacy = _OutputItem()
-                    legacy_start = False
+                    legacy_start = legacy_message_active = implicit_legacy_text = False
                 else:
-                    legacy.observe_arguments(event, kind)
+                    if kind in _ARGUMENT_EVENTS:
+                        legacy.bind_identity(item_id, kind)
+                        legacy.observe_arguments(event, kind)
+                    elif kind in _TEXT_EVENTS or kind.startswith(
+                        "response.content_part."
+                    ):
+                        advance_message_boundary()
+                        if anonymous_output_index is None:
+                            if item_id or (
+                                kind.startswith("response.content_part.")
+                                or getattr(event, "content_index", None) is not None
+                            ):
+                                legacy.bind_identity(item_id, kind)
+                                legacy_message_active = True
+                            elif kind in _TEXT_EVENTS:
+                                implicit_legacy_text = True
+                if kind == _WEB_SEARCH_COMPLETED and record_web_search is not None:
+                    record_web_search()
                 yield event
                 continue
 
@@ -250,24 +834,34 @@ async def ordered_output_events(
 
             # Keep a legacy opener when it already introduced this item before
             # a compatible provider supplied its index.
-            if (
+            legacy_opener_matches = (
                 index == next_index
                 and legacy_start
                 and not item.ready
                 and kind != _ADDED
                 and legacy.item_id == item_id
-            ):
+            )
+            if legacy_opener_matches:
                 item.presented = True
-                item.arguments = legacy.arguments
+                item.signature = legacy.signature
+            if legacy_opener_matches or (
+                item_id and legacy.item_id == item_id and legacy.has_arguments
+            ):
+                item.merge_arguments(legacy)
                 legacy = _OutputItem()
-                legacy_start = False
+                legacy_start = legacy_message_active = implicit_legacy_text = False
 
             was_done = item.done
             item.observe(event, kind, item_id)
-            if was_done and kind in {
-                "response.output_text.done",
-                "response.refusal.done",
-            }:
+            if record_web_search is not None and (
+                kind == _WEB_SEARCH_COMPLETED
+                or (
+                    kind == _DONE
+                    and getattr(event.item, "type", None) == "web_search_call"
+                )
+            ):
+                record_web_search()
+            if was_done and kind in _PART_SNAPSHOTS:
                 # A late part snapshot cannot alter already finalized content.
                 continue
             if index < next_index:
@@ -278,17 +872,21 @@ async def ordered_output_events(
                 continue
 
             is_opening = event is item.opening
+            if not item.presented:
+                advance_message_boundary()
             if not item.presented or item.pending:
                 for frame in item.release(budget):
                     yield frame
             if not is_opening:
                 yield event
-            while item.done:
+            while item.completion is not None:
+                advance_message_boundary(item.completion)
                 next_index += 1
                 following = items.get(next_index)
                 if following is None or not following.ready:
                     break
                 item = following
+                advance_message_boundary()
                 for frame in item.release(budget):
                     yield frame
     except ProviderStreamError:

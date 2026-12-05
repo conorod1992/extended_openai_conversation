@@ -26,12 +26,13 @@ test("Request Rules links to its Guide topic instead of repeating routing help",
 });
 
 test("Guide explains current Request Rules matching and AI handoff", async () => {
-  const source = renderGuide(panel);
+  const source = renderGuide(panel).split('id="guide-request-rules"')[1].split("</details>")[0];
 
-  assert.match(source, /Original request/i);
-  assert.match(source, /Captured value/i);
-  assert.match(source, /ExtendedOpenAI sentence patterns/i);
-  assert.match(source, /global priority order/i);
+  for (const label of [
+    "Run actions locally", "Send request to AI", "Change AI settings for this conversation",
+    "Sentence pattern", "Reset AI settings to defaults", "Preview match",
+  ]) assert.ok(source.includes(label), `Guide should use the current label: ${label}`);
+  assert.match(source, /features\/request-rules\/#ai-routing/);
   assert.doesNotMatch(source, /Fuzzy matching/i);
   assert.doesNotMatch(source, /Home Assistant sentence patterns|Hassil sentence format/i);
 });

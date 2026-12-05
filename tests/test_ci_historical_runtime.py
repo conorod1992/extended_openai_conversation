@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import zipfile
 
 import pytest
@@ -6,6 +7,30 @@ import pytest
 from ci.historical_runtime_identity import identity
 from ci.install_ha_test_plugin import verify_wheel
 from ci.resolve_ha_test_plugin import GENERATED_FIXTURES, resolve_ha_test_plugin
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    [
+        "frontend-backend-version-skew.yml",
+        "hacs-install-update-acceptance.yml",
+        "ipv6-only-networking-acceptance.yml",
+        "release-smoke.yml",
+    ],
+)
+def test_stable_specialist_setup_keeps_runtime_and_fixture_versions_paired(workflow):
+    source = (Path(__file__).parents[1] / ".github/workflows" / workflow).read_text(
+        encoding="utf-8"
+    )
+    assert "pip install --upgrade homeassistant" not in source
+    reconcile = source.index("bash ci/reconcile_stable_environment.sh")
+    resolution = source.index('python ci/resolve_ha_test_plugin.py "$VERSION"')
+    assert resolution < reconcile
+    assert 'export EOAI_EXPECTED_HA_VERSION="$VERSION"' in source[resolution:reconcile]
+    assert (
+        'export EOAI_EXPECTED_HA_TEST_PLUGIN_VERSION="$PLUGIN_VERSION"'
+        in source[resolution:reconcile]
+    )
 
 
 @pytest.mark.parametrize("ha_version", list(GENERATED_FIXTURES))
@@ -221,9 +246,11 @@ def test_official_fixture_bridge_preserves_source_and_single_plugin(
     )
     (core / "homeassistant").mkdir()
     const = core / "homeassistant/const.py"
-    patch_version = ha_version.rsplit(".", 1)[-1]
+    major_version, minor_version, patch_version = ha_version.split(".")
     const.write_text(
-        f'MAJOR_VERSION: Final = 2026\nMINOR_VERSION: Final = 11\nPATCH_VERSION: Final = "{patch_version}"\n',
+        f"MAJOR_VERSION: Final = {major_version}\n"
+        f"MINOR_VERSION: Final = {minor_version}\n"
+        f'PATCH_VERSION: Final = "{patch_version}"\n',
         encoding="utf-8",
     )
     if drift == "metadata":
@@ -274,10 +301,9 @@ def test_official_fixture_bridge_preserves_source_and_single_plugin(
 @pytest.mark.usefixtures("socket_enabled")
 def test_native_coverage_does_not_import_eoai_during_dependency_initialization():
     """Avoid reentrant package imports while Cython dependencies define enums."""
+    import configparser
     import subprocess
     import sys
-    from pathlib import Path
-    import configparser
 
     config = configparser.ConfigParser()
     config.read("ci/coverage-native-config-flow.ini")

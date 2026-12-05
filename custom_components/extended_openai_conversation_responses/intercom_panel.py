@@ -14,6 +14,7 @@ from homeassistant.exceptions import HomeAssistantError
 from .const import DOMAIN
 from .ha_schema import websocket_command as ha_websocket_command
 from .intercom import BroadcastMessageSnapshot, BroadcastRetryError, async_get_intercom
+from .mutation_outcomes import mutation_error_code, mutation_failure
 
 WS_BROADCAST = f"{DOMAIN}/broadcast"
 _SETUP_KEY = f"{DOMAIN}.broadcast_api_setup"
@@ -41,10 +42,11 @@ async def websocket_broadcast(
     try:
         manager = await async_get_intercom(hass)
         if msg["action"] == "snapshot":
-            catalog, history, pending = (
+            catalog, history, pending, terminal_history = (
                 manager.catalog(),
                 manager.history(),
                 manager.pending(),
+                manager.terminal_history(),
             )
             if not connection.user.is_admin:
 
@@ -76,7 +78,11 @@ async def websocket_broadcast(
                         )
                     ]
 
-                history, pending = visible(history), visible(pending)
+                history, pending, terminal_history = (
+                    visible(history),
+                    visible(pending),
+                    visible(terminal_history),
+                )
             connection.send_result(
                 msg["id"],
                 {
@@ -86,6 +92,7 @@ async def websocket_broadcast(
                     "catalog": catalog,
                     "history": history,
                     "pending": pending,
+                    "terminal_history": terminal_history,
                     "retry_token": manager.retry_token(),
                 },
             )
@@ -98,25 +105,32 @@ async def websocket_broadcast(
             enabled = msg.get("enabled")
             if not isinstance(enabled, bool):
                 raise HomeAssistantError("enabled must be true or false")
-            if msg["action"] == "set_builtin_voice_command":
-                await manager.async_set_builtin_voice_command(enabled)
-                settings_result = {
-                    "builtin_voice_command": manager.builtin_voice_command
-                }
-            else:
-                await manager.async_set_enabled(enabled)
-                settings_result = {"enabled": manager.enabled}
+            try:
+                if msg["action"] == "set_builtin_voice_command":
+                    await manager.async_set_builtin_voice_command(enabled)
+                    settings_result = {
+                        "builtin_voice_command": manager.builtin_voice_command
+                    }
+                else:
+                    await manager.async_set_enabled(enabled)
+                    settings_result = {"enabled": manager.enabled}
+            except Exception as err:
+                failure = mutation_failure(err)
+                if failure is None and isinstance(err, HomeAssistantError):
+                    raise
+                connection.send_error(
+                    msg["id"],
+                    mutation_error_code(err)
+                    if failure is not None
+                    else "eoai_mutation_uncertain",
+                    "Broadcast settings could not be confirmed. Refresh to check saved settings.",
+                )
+                return
             connection.send_result(msg["id"], settings_result)
             return
-        message = str(msg.get("message", "")).strip()
-        if not message:
-            raise HomeAssistantError("Message cannot be empty")
-        whole_home = msg.get("whole_home") is True
-        entity_ids = [str(item) for item in msg.get("entity_ids", [])]
-        if not whole_home and not entity_ids:
-            raise HomeAssistantError(
-                "Choose at least one Assist satellite or Whole home"
-            )
+        message = msg.get("message", "")
+        whole_home = msg.get("whole_home", False)
+        entity_ids = msg.get("entity_ids", [])
 
         # Queue admission owns target authorization for this HA caller.
         context = connection.context(msg)

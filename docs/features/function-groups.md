@@ -31,6 +31,8 @@ Availability is resolved from the effective runtime state, not merely from saved
 
 This also applies to the built-in `load_skill` Function Tool. If it is grouped, the Skills group is loadable only while at least one selected installed Skill can actually be loaded. The live conversation path and the management **Preview** use the same effective availability rules.
 
+When the Skill loader is reachable through an on-demand group, the generated prompt tells the model to load that group first. Tool instructions follow each request's admitted tools. Facts already retrieved remain available when a later round has no calls left or sends only the conversation finalizer.
+
 Existing groups that were saved before the group enabled switch existed are treated as enabled, so no migration step is required from the user.
 
 A function belongs to at most one group. Group membership is stored separately from the function YAML, so the existing `spec` and `function` format does not change.
@@ -78,7 +80,7 @@ Loaded groups persist for the same active conversation. For example:
 
 A separate or expired conversation starts with no on-demand groups loaded. State is isolated by provider entry, conversation agent, and active conversation key. It is stored explicitly rather than inferred from textual history, so context truncation does not unload a group halfway through a conversation.
 
-Loaded state is intentionally ephemeral and resets when Home Assistant or the integration restarts, when the agent is reconfigured/reloaded, or when its conversation state expires. The model can load the group again naturally after a reset. No separate function-group timeout is added.
+Loaded state is intentionally ephemeral and resets when Home Assistant or the integration restarts, when the agent is reloaded (including a configuration change that requires a reload), or when its conversation state expires. Each assistant also retains at most 512 inactive conversation sessions, evicting the oldest inactive entries first. Active requests keep their loaded groups. The model can load the group again after a reset or eviction.
 
 If an on-demand group is disabled or loses all executable members while it is loaded, its loaded state is discarded and its members disappear from subsequent model requests. If a provider had already returned a call for a member before the change, Extended OpenAI re-checks the latest persisted tool/group state immediately before execution and rejects a stale disabled call.
 
@@ -87,7 +89,7 @@ Setting **Tool-call limit per request** to zero makes configured Functions and t
 Native OpenAI and Azure OpenAI Chat Completions requests can include up to 128
 tools. The limit counts built-in tools and the Group loader alongside the
 configured Functions sent on that request. Request Preview reports an oversize
-request, and group loading rejects additions that would exceed the limit.
+request. The catalogue offers groups that can fit individually. When the model requests multiple groups at once, group loading still checks that the combined set fits.
 If tools added between turns make the loaded groups exceed the limit, the
 conversation clears its loaded groups and offers the loader again.
 

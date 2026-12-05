@@ -206,8 +206,7 @@ async def test_mixed_ai_tasks_remain_request_isolated_after_concurrency_and_relo
             entity_id=task_entities["Detailed task"],
             instructions=failure_marker,
         )
-    assert isinstance(failure.value.__cause__, APIError)
-    assert "deterministic provider failure" in str(failure.value.__cause__)
+    assert failure.value.__cause__ is None
     assert "deterministic provider failure" not in str(failure.value)
     # Restore the dependency and retry the same public feature before a sibling.
     await task(9999)

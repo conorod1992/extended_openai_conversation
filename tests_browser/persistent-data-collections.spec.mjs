@@ -213,24 +213,65 @@ for (const kind of ["knowledge", "persistent", "temporary"]) {
   });
 }
 
-test("Persistent Memory: category edits and pagination retain other loaded records", async ({page}) => {
+test("Persistent Memory: pagination and edits retain browse and matching card identity", async ({page}) => {
   const panel = await openDataCollection(page, "persistent", 230);
+  const search = panel.locator("#list-search");
+  await card(panel, "persistent", 0).evaluate(node => { window.browseMemory = node; });
   await beginDataMeasure(page); await panel.locator("#load-more-memories").click();
   await expect(panel.locator(".memory-list article")).toHaveCount(200);
   expect(await finishDataMeasure(page)).toMatchObject({retainedCards: 100, initialCards: 100, mainChildReplacements: 0, routeRenders: 0});
   await panel.locator("#load-more-memories").click();
   await expect(panel.locator(".memory-list article")).toHaveCount(230);
   await expect(panel.locator("#load-more-memories")).toBeHidden();
-  // Search beyond the initial page preserves the already-loaded card nodes.
-  await beginDataMeasure(page); await panel.locator("#list-search").fill("Memory 220");
+  await card(panel, "persistent", 220).evaluate(node => { window.matchingMemory = node; });
+  // Keep the first browse page and the existing matching card.
+  await beginDataMeasure(page); await search.fill("Memory 220");
   await page.waitForFunction(() => browserHarness.panel._managementBrowserState.memoryQuery === "Memory 220");
+  await expect(panel.locator(".memory-list article")).toHaveCount(101);
   await expect(panel.locator(".memory-list article:visible")).toHaveCount(1);
-  expect(await finishDataMeasure(page)).toMatchObject({retainedCards: 230, elementsAdded: 0, elementsRemoved: 0, routeRenders: 0});
+  expect(await card(panel, "persistent", 220).evaluate(node => node === window.matchingMemory)).toBe(true);
+  expect(await finishDataMeasure(page)).toMatchObject({
+    retainedCards: 101, initialCards: 230, elementsAdded: 0, routeRenders: 0,
+    mainChildReplacements: 0, inputRetained: true,
+  });
   await card(panel, "persistent", 220).locator(".memory-edit-button").click();
   await panel.locator("#memory-category").fill("Moved category");
   await panel.locator("#memory-save").click();
   await expect(card(panel, "persistent", 220)).toContainText("Moved category");
+  await beginDataMeasure(page); await search.clear();
+  await page.waitForFunction(() => browserHarness.panel._managementBrowserState.memoryQuery === "");
+  await expect(panel.locator(".memory-list article:visible")).toHaveCount(100);
+  await expect(panel.locator("#load-more-memories")).toBeVisible();
+  await expect(card(panel, "persistent", 220)).toContainText("Moved category");
+  expect(await card(panel, "persistent", 0).evaluate(node => node === window.browseMemory)).toBe(true);
+  expect(await finishDataMeasure(page)).toMatchObject({routeRenders: 0, mainChildReplacements: 0, inputRetained: true});
 });
+
+for (const bundled of [false, true]) {
+  test("Persistent Memory: authoritative search refreshes retained browse records " + (bundled ? "(bundle)" : "(source)"), async ({page}) => {
+    const panel = await openDataCollection(page, "persistent", 230, bundled);
+    const browseCard = card(panel, "persistent", 5);
+    await expect(browseCard).toContainText("Memory 5");
+    await page.evaluate(() => {
+      Object.assign(window.dataCollectionBackend.state.memories[5], {
+        content: "Externally updated fact", updated_at: "2026-09-10T12:00:00Z", revision: 2,
+      });
+    });
+    const search = panel.locator("#list-search");
+    await search.fill("Externally updated fact");
+    await expect(browseCard).toBeVisible();
+    await expect(browseCard).toContainText("Externally updated fact");
+    await browseCard.evaluate(node => { window.updatedBrowseMemory = node; });
+    await beginDataMeasure(page); await search.fill("Memory 220");
+    await page.waitForFunction(() => browserHarness.panel._managementBrowserState.memoryQuery === "Memory 220");
+    await expect(panel.locator(".memory-list article:visible")).toHaveText(/Memory 220/);
+    await expect(panel.locator(".memory-list article")).toHaveCount(101);
+    await expect(browseCard).toBeHidden();
+    await expect(browseCard).toContainText("Externally updated fact");
+    expect(await browseCard.evaluate(node => node === window.updatedBrowseMemory)).toBe(true);
+    expect(await finishDataMeasure(page)).toMatchObject({routeRenders: 0, mainChildReplacements: 0, inputRetained: true});
+  });
+}
 
 async function installOtherScope(page, temporary) {
   await page.evaluate(temporary => {

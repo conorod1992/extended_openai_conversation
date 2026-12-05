@@ -18,30 +18,36 @@ assert.doesNotMatch(guideSource, /querySelectorAll\("\.guide-topic\[open\]"\)/);
 assert.match(guideSource, /panel\._openGuideTopicElement/);
 assert.doesNotMatch(guideSource, /return `<style>/);
 
-const guideContentSource = await readFile(
-  new URL("../custom_components/extended_openai_conversation_responses/frontend/guide-content.js", import.meta.url),
-  "utf8",
-);
-const requestRulesStart = guideContentSource.indexOf('id: "request-rules"');
-const requestRulesEnd = guideContentSource.indexOf("\n  {\n    id:", requestRulesStart + 1);
-const requestRulesGuide = guideContentSource.slice(requestRulesStart, requestRulesEnd);
-assert.match(requestRulesGuide, /ExtendedOpenAI sentence patterns/);
-assert.match(requestRulesGuide, /continue to AI using the current model/);
-assert.match(requestRulesGuide, /Captured value/);
-assert.match(requestRulesGuide, /Backup & Restore/);
-assert.match(requestRulesGuide, /Set conversation response overrides the generic success response/);
-assert.match(requestRulesGuide, /Continue to AI runs only after normal completion/);
-assert.match(requestRulesGuide, /response_variable stay within the action sequence/);
-assert.match(requestRulesGuide, /Set conversation response/);
-assert.match(requestRulesGuide, /Home Assistant response variable such as battery/);
-assert.match(requestRulesGuide, /repair message before its actions, a lower-priority rule, or an AI handoff/);
-assert.doesNotMatch(requestRulesGuide, /alias when later steps/);
-assert.match(requestRulesGuide, /Newly created rules start enabled/);
-assert.match(requestRulesGuide, /groups only help organise and filter rules/i);
-assert.doesNotMatch(requestRulesGuide, /Home Assistant sentence patterns|Hassil sentence format/);
-
-
 const {GUIDE_TOPICS} = await import("../custom_components/extended_openai_conversation_responses/frontend/guide-content.js");
+const {GUIDE_GROUPS, GUIDE_QUICK_TASKS, bindGuide, renderGuide} = await import("../custom_components/extended_openai_conversation_responses/frontend/guide-page-impl.js");
+const {NAVIGATION, routeFromPath, routePath} = await import("../custom_components/extended_openai_conversation_responses/frontend/frontend-navigation.js");
+const topicIds = GUIDE_TOPICS.map(topic => topic.id);
+const topicIdSet = new Set(topicIds);
+const groupedIds = GUIDE_GROUPS.flatMap(group => group.topicIds);
+assert.equal(topicIdSet.size, topicIds.length, "Guide topic IDs must be unique");
+assert.equal(new Set(GUIDE_GROUPS.map(group => group.id)).size, GUIDE_GROUPS.length);
+assert.deepEqual(groupedIds.sort(), [...topicIds].sort(), "Assign every Guide topic to exactly one group");
+const capabilities = GUIDE_GROUPS.find(group => group.id === "capabilities");
+for (const id of ["home-assistant", "scheduled-actions"]) {
+  assert.ok(capabilities.topicIds.includes(id), `Put ${id} in the Capabilities group`);
+}
+for (const {topic} of GUIDE_QUICK_TASKS) {
+  assert.ok(topicIdSet.has(topic), `Quick-start topic is missing: ${topic}`);
+}
+for (const {id, action, body} of GUIDE_TOPICS) {
+  assert.ok(body.some(block => block.type === "docs-link"), `Add a documentation link for ${id}`);
+  assert.ok(action.label, `Name the configuration action for ${id}`);
+  if (id === "ai-task") {
+    assert.equal(action.href, "/config/integrations/integration/extended_openai_conversation_responses");
+  } else {
+    const page = NAVIGATION.find(item => item.id === action.page);
+    assert.ok(page, `Unknown Guide configuration page for ${id}: ${action.page}`);
+    assert.deepEqual(routeFromPath(routePath(action.page, action.section)), {
+      page:action.page, section:action.section || null, legacy:false,
+    }, `Unknown Guide configuration section for ${id}: ${action.section}`);
+  }
+}
+
 const backupPrivacyTopics = GUIDE_TOPICS.filter(topic => /privacy|backup/.test(topic.id));
 assert.equal(backupPrivacyTopics.length, 2);
 for (const topic of backupPrivacyTopics) {
@@ -57,24 +63,11 @@ const backupSection = configurationGuide.split("## Backup & Restore")[1].split("
 assert.match(backupSection, /preserve inline credentials and include the parent provider connection/);
 assert.match(backupSection, /when configuration is selected/);
 assert.match(backupSection, /not encrypted/);
-assert.match(backupSection, /explicit shared-connection choice/);
+assert.match(backupSection, /Also restore the provider connection/);
 assert.doesNotMatch(backupSection, /Provider API keys, OAuth tokens, parent config-entry credentials.*are excluded/);
 assert.doesNotMatch(backupSection, /Re-enter provider credentials separately|Reconnect or re-enter provider credentials separately/);
 
 
-const broadcastGuide = GUIDE_TOPICS.find(topic => topic.id === "broadcast");
-const broadcastText = broadcastGuide.body.map(block => [block.title || "", block.text || (block.items || []).join(" ")].join(" ")).join(" ");
-assert.match(broadcastText, /Broadcast dinner is ready/);
-assert.match(broadcastText, /Built-in voice command/);
-assert.match(broadcastText, /tell the kitchen \{message\}/);
-assert.match(broadcastText, /6\.8\.3/);
-assert.match(broadcastText, /upstream/);
-assert.match(broadcastText, /CONTROL/);
-assert.doesNotMatch(broadcastText, /clear targeted wording can be resolved without/);
-const broadcastCode = broadcastGuide.body.find(block => block.type === "code").text;
-assert.equal(broadcastCode, '- action: extended_openai_conversation_responses.call_function\n  data:\n    function: send_broadcast\n    arguments:\n      destination: kitchen\n      message: "{{ message }}"');
-
-const {bindGuide, renderGuide} = await import("../custom_components/extended_openai_conversation_responses/frontend/guide-page-impl.js");
 const escape = value => String(value ?? "").replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const guideMarkup = renderGuide({_e:escape});
 assert.match(guideMarkup, /href="https:\/\/conorod1992\.github\.io\/extended_openai_conversation\/features\/quiet-hours\/#legacy-ownership-recovery" target="_blank" rel="noopener noreferrer">Legacy ownership recovery<\/a>/);
@@ -99,17 +92,12 @@ function node(properties = {}) {
 }
 const search = node({value:""});
 const topics = new Map(GUIDE_TOPICS.map(topic => [topic.id, node({id:`guide-${topic.id}`})]));
-const groups = new Map([...guideMarkup.matchAll(/data-guide-group="([^"]+)"/g)].map(([, id]) => {
-  const description = {textContent:""};
-  return [id, node({dataset:{guideGroup:id}, querySelector:() => description})];
-}));
+const groups = new Map(GUIDE_GROUPS.map(({id}) => [id, node()]));
 const quickTasks = [...guideMarkup.matchAll(/data-guide-topic="([^"]+)"/g)].map(([, topic]) => node({dataset:{guideTopic:topic}}));
 const noResults = node();
-const host = {insertBefore() {}};
 const root = {
   querySelector(selector) {
     if (selector === "#guide-search") return search;
-    if (selector === ".guide-groups") return host;
     if (selector === ".guide-no-results") return noResults;
     if (selector === ".guide-topic[open]") return [...topics.values()].find(topic => topic.open) || null;
     if (selector.startsWith("#guide-")) return topics.get(selector.slice(7)) || null;
@@ -118,7 +106,6 @@ const root = {
   },
   querySelectorAll(selector) {
     if (selector === ".guide-topic") return [...topics.values()];
-    if (selector === ".guide-group") return [...groups.values()];
     if (selector === "[data-guide-topic]") return quickTasks;
     return [];
   },
@@ -141,7 +128,7 @@ try {
     filter(topic.title.toUpperCase());
     assert.equal(topics.get(topic.id).hidden, false, `The displayed title must find ${topic.id}`);
   }
-  for (const [query, id] of [["shareable setup", "backup-restore"], ["captures", "request-debugging"], ["capture limit", "request-debugging"]]) {
+  for (const [query, id] of [["shareable setup", "backup-restore"], ["captures", "request-debugging"], ["capture limit", "request-debugging"], ["extra attributes", "home-assistant"], ["keep listening", "voice-followups"], ["internet browse", "web-search"], ["ai_task", "ai-task"], ["pending function tools", "scheduled-actions"]]) {
     filter(query);
     assert.equal(topics.get(id).hidden, false, `Visible topic content must be searchable: ${query}`);
   }

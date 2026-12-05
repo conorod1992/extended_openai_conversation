@@ -23,6 +23,7 @@ from custom_components.extended_openai_conversation_responses.const import (
 async def test_startup_migrates_only_exact_stock_conversation_prompts(
     version,
     stock_prompt,
+    monkeypatch,
 ) -> None:
     """Migration persists once, preserves custom/AI Task data, and is retry-safe."""
     original = {CONF_PROMPT: stock_prompt, "unrelated": "keep-me"}
@@ -68,15 +69,21 @@ async def test_startup_migrates_only_exact_stock_conversation_prompts(
                 setattr(parent, key, value)
 
     hass = SimpleNamespace(config_entries=ConfigEntries())
+    from custom_components.extended_openai_conversation_responses import request_rules
+
+    async def read_rules(_hass, _entry_id, _subentry_id):
+        return []
+
+    monkeypatch.setattr(request_rules, "async_read_committed_request_rules", read_rules)
     await async_migrate_integration(hass)
 
     assert stock.data[CONF_PROMPT] == DEFAULT_PROMPT
     assert stock.data["unrelated"] == "keep-me"
     assert original[CONF_PROMPT] == stock_prompt
     assert custom.data[CONF_PROMPT] == custom_prompt
-    assert ai_task.data == {CONF_PROMPT: stock_prompt}
+    assert ai_task.data == {CONF_PROMPT: stock_prompt, "chat_model": "gpt-6.1-terra"}
     assert updates.count("stock") == 1
-    assert "task" not in updates
+    assert updates.count("task") == 1
     assert entry.version == CONFIG_ENTRY_VERSION
     first_updates = list(updates)
 

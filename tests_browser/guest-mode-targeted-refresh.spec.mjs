@@ -14,6 +14,9 @@ test("Guest Mode primary UI paints before capability details settle", async ({pa
       if (message.section === "guest_mode" && message.action === "details") {
         await new Promise((resolve) => { releaseDetails = resolve; });
       }
+      if (message.section === "guest_mode" && message.action === "get") {
+        return {...await original(message), pipeline_conflicts:[{id:"visitor-assist", name:"Visitor <b>Assist</b>"}]};
+      }
       return original(message);
     };
 
@@ -36,6 +39,9 @@ test("Guest Mode primary UI paints before capability details settle", async ({pa
 
     const primaryVisible = primaryIsVisible();
     const loadingDetails = detailsAreLoading();
+    const warning = host.shadowRoot.querySelector('[aria-label="Assist pipeline warning"]');
+    const namesVisibleBeforeDetails = warning?.textContent.includes("Visitor <b>Assist</b>");
+    const namesAreLiteral = !warning?.querySelector("b");
 
     releaseDetails();
     await pending;
@@ -48,6 +54,8 @@ test("Guest Mode primary UI paints before capability details settle", async ({pa
       navigationResolved,
       primaryVisible,
       loadingDetails,
+      namesVisibleBeforeDetails,
+      namesAreLiteral,
       detailsLoaded: host._result?.loading?.details === false,
       policyPresent: Boolean(host._result?.policy),
     };
@@ -57,6 +65,8 @@ test("Guest Mode primary UI paints before capability details settle", async ({pa
     navigationResolved:true,
     primaryVisible:true,
     loadingDetails:true,
+    namesVisibleBeforeDetails:true,
+    namesAreLiteral:true,
     detailsLoaded:true,
     policyPresent:true,
   });
@@ -222,6 +232,7 @@ test("saving Guest exclusions refreshes visible derived counts without reloading
   await page.goto(fixtureUrl("capabilities/guest-mode"));
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.getByRole("heading", {name:"Guest Mode", exact:true})).toBeVisible();
+  await expect.poll(() => panel.evaluate(host => host._result?.loading?.details)).toBe(false);
   await panel.evaluate(host => {
     const original = host._hass.callWS.bind(host._hass);
     let config = structuredClone(host._result.config);
@@ -236,7 +247,7 @@ test("saving Guest exclusions refreshes visible derived counts without reloading
       if (message.section === "guest_mode" && message.action === "policy") {
         window.guestProjectionCalls.push("policy");
         const excluded = (config.guest_excluded_domains || []).length + (config.guest_excluded_entities || []).length;
-        return {policy:{readable_entity_count:7-excluded, controllable_entity_count:7-excluded, configured_tool_count:0}, knowledge_sources:[], functions:[], function_groups:[], domains:["camera"]};
+        return {policy:{readable_entity_count:7-excluded, controllable_entity_count:7-excluded, configured_tool_count:0}, policy_preview:true, unresolved_exclusions:config.guest_excluded_entities || []};
       }
       return original(message);
     };
@@ -251,19 +262,24 @@ test("saving Guest exclusions refreshes visible derived counts without reloading
   const agentReads = await page.evaluate(() => browserHarness.calls.filter(call => call.action === "agents").length);
   await panel.locator(".save-bar #save-page").click();
   await expect(visibleCount()).toContainText("6");
+  await expect(panel.locator("[data-guest-policy-label]")).toContainText("Saved policy preview");
+  await expect(visibleCount()).not.toContainText("Refreshing");
   expect(await page.evaluate(() => browserHarness.calls.filter(call => call.action === "agents").length)).toBe(agentReads);
   expect(await page.evaluate(() => guestProjectionCalls)).toEqual(["save_policy", "policy"]);
 
   await exclusions.evaluate(node => { node.value = []; node.dispatchEvent(new CustomEvent("value-changed", {detail:{value:[]}, bubbles:true})); });
+  await expect(panel.locator("[data-guest-broadening]")).toBeVisible();
   await panel.locator(".save-bar #save-page").click();
   await expect(visibleCount()).toContainText("7");
   expect(await page.evaluate(() => guestProjectionCalls)).toEqual(["save_policy", "policy", "save_policy", "policy"]);
 
   const entities = panel.locator('ha-selector[data-guest-key="guest_excluded_entities"]');
-  await entities.evaluate(node => { node.value = ["light.kitchen"]; node.dispatchEvent(new CustomEvent("value-changed", {detail:{value:["light.kitchen"]}, bubbles:true})); });
+  await entities.evaluate(node => { node.value = ["light.missing"]; node.dispatchEvent(new CustomEvent("value-changed", {detail:{value:["light.missing"]}, bubbles:true})); });
   await expect(panel.locator(".save-bar #save-page")).toBeEnabled();
   await panel.locator(".save-bar #save-page").click();
   await expect(visibleCount()).toContainText("6");
+  await expect(panel.locator("[data-guest-unresolved]")).toContainText("light.missing");
+  await expect.poll(() => panel.evaluate(host => host._guestDraft.guest_excluded_entities)).toEqual(["light.missing"]);
   expect(await page.evaluate(() => guestProjectionCalls)).toEqual(["save_policy", "policy", "save_policy", "policy", "save_policy", "policy"]);
   await expectHarnessClean(page, errors);
 });

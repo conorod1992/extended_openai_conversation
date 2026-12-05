@@ -8,7 +8,8 @@ validation finishes before a receipt starts; later failures cannot prove refusal
 """
 
 from collections.abc import Mapping
-from copy import copy
+from copy import copy, deepcopy
+from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
@@ -18,12 +19,78 @@ from homeassistant.const import (
     ATTR_ENTITY_ID,
     ATTR_FLOOR_ID,
     ATTR_LABEL_ID,
+    CONF_EXCLUDE,
 )
-from homeassistant.core import HomeAssistant, ServiceRegistry
+from homeassistant.core import HomeAssistant, Service, ServiceRegistry
 from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
-from homeassistant.helpers import service as service_helpers
+from homeassistant.helpers import (
+    entity_registry as er,
+    service as service_helpers,
+    target as target_helpers,
+)
 
+from .delayed_authorization import async_recheck_delayed_origin
+from .execution_arguments import SERVICE_TARGET_KEYS
+from .execution_outcomes import execution_refused
 from .ha_schema import schema_for_ha
+from .schema_errors import SCHEMA_ERRORS
+
+
+def _registered_service(
+    registry: ServiceRegistry, domain: str, service: str
+) -> Service:
+    handler = registry.async_services_for_domain(domain.lower()).get(service.lower())
+    if handler is None:
+        raise ServiceNotFound(domain, service)
+    return handler
+
+
+class ScheduledServiceSchemaError(HomeAssistantError):
+    """A native service schema refused an action during preparation."""
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedServiceData:
+    """One registered schema's input and output for a stock native action."""
+
+    handler: Service
+    raw: dict[str, Any]
+    processed: dict[str, Any]
+
+
+def prepare_native_service_data(
+    hass: HomeAssistant, domain: str, service: str, data: Mapping[str, Any]
+) -> PreparedServiceData:
+    """Run the actual HA schema once for this preparation phase."""
+    handler = _registered_service(hass.services, domain, service)
+    raw = deepcopy(dict(data))
+    try:
+        processed = handler.schema(raw) if handler.schema is not None else raw
+    except SCHEMA_ERRORS as err:
+        raise ScheduledServiceSchemaError(
+            f"Home Assistant service {domain}.{service} arguments do not match "
+            "the registered schema"
+        ) from err
+    if not isinstance(processed, Mapping):
+        raise ScheduledServiceSchemaError(
+            f"Home Assistant service {domain}.{service} did not prepare an object"
+        )
+    return PreparedServiceData(handler, raw, dict(processed))
+
+
+def validate_scheduled_service_data(
+    hass: HomeAssistant, domain: str, service: str, data: Mapping[str, Any]
+) -> None:
+    """Check the registered schema without dispatching or changing saved arguments."""
+    handler = _registered_service(hass.services, domain, service)
+    if handler.schema is not None:
+        try:
+            handler.schema(deepcopy(dict(data)))
+        except SCHEMA_ERRORS as err:
+            raise ScheduledServiceSchemaError(
+                f"Home Assistant service {domain}.{service} arguments do not match "
+                "the registered schema"
+            ) from err
 
 
 def _entity_dispatcher(target: Any) -> str | None:
@@ -56,6 +123,194 @@ def _generic_power(target: Any, domain: str, service: str) -> bool:
     )
 
 
+def _consumes_entity_selection(handler: Any, domain: str, service: str) -> bool:
+    if _entity_dispatcher(handler) == "entity":
+        return True
+    # Core light handlers consume the prepared parameters, while arbitrary
+    # callable entity handlers may inspect the original selector order.
+    name = {
+        "turn_on": "async_handle_light_on_service",
+        "turn_off": "async_handle_light_off_service",
+        "toggle": "async_handle_toggle_service",
+    }.get(service)
+    if (
+        domain != "light"
+        or name is None
+        or not (
+            isinstance(handler, partial)
+            and handler.func is service_helpers.entity_service_call
+        )
+    ):
+        return False
+    func = handler.args[2] if len(handler.args) > 2 else handler.keywords.get("func")
+    callback = getattr(func, "target", None)
+    return (
+        getattr(callback, "__module__", None),
+        getattr(callback, "__qualname__", None),
+    ) in {
+        ("homeassistant.components.light", f"async_setup.<locals>.{name}"),
+        ("homeassistant.components.light.services", f"_{name}"),
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class NativeTimingEffect:
+    """Known HA target scope and, where proven, the resulting light power state."""
+
+    entities: frozenset[str]
+    light_power: bool | None = None
+    operation: str | None = None
+
+    def may_substitute_for(self, other: NativeTimingEffect) -> bool:
+        return not self.entities.isdisjoint(other.entities) and (
+            self.light_power is None
+            or other.light_power is None
+            or self.light_power == other.light_power
+        )
+
+
+def entity_may_forward_to_members(hass: HomeAssistant, entity_id: str) -> bool:
+    """Recognize HA groups and entities that advertise group-style membership."""
+    state = hass.states.get(entity_id)
+    entry = er.async_get(hass).async_get(entity_id)
+    return (
+        entity_id.startswith("group.")
+        or (entry is not None and entry.platform == "group")
+        or (state is not None and ATTR_ENTITY_ID in state.attributes)
+    )
+
+
+def _timing_service_data(
+    handler: Service, data: dict[str, Any]
+) -> dict[str, Any] | None:
+    if handler.schema is not None:
+        try:
+            processed = handler.schema(deepcopy(data))
+        except SCHEMA_ERRORS:
+            pass
+        else:
+            if isinstance(processed, dict):
+                return processed
+        return None
+    return data
+
+
+def _light_timing_power(service: str, processed: dict[str, Any] | None) -> bool | None:
+    if service == "turn_off":
+        return False
+    if service != "turn_on" or processed is None:
+        return None
+    # Recent Core computes light parameters in the service schema. Older Core
+    # leaves them flat and converts percentage brightness in the handler.
+    parameters = processed.get("params", processed)
+    if not isinstance(parameters, Mapping) or parameters.keys() & {
+        "profile",
+        "brightness_step",
+        "brightness_step_pct",
+        "white",
+    }:
+        # Core can use the entity's current brightness or replace white with
+        # explicit brightness. The white value alone proves no power outcome.
+        return None
+    brightness = parameters.get("brightness")
+    if type(brightness) is int:
+        return brightness > 0
+    percent = parameters.get("brightness_pct")
+    if isinstance(percent, (int, float)) and not isinstance(percent, bool):
+        return round(255 * percent / 100) > 0
+    return None
+
+
+def _timing_operation(
+    domain: str, service: str, processed: dict[str, Any] | None
+) -> str | None:
+    """Identify a stock operation independently of its resolved target set."""
+    from .tool_replay_guard import UnidentifiableEffect, effect_signature
+
+    if processed is None:
+        return None
+    parameters = {
+        key: value for key, value in processed.items() if key not in SERVICE_TARGET_KEYS
+    }
+    if hasattr(target_helpers, "async_extract_excluded_entity_ids"):
+        parameters.pop(CONF_EXCLUDE, None)
+    try:
+        return effect_signature("timing_operation", (domain, service, parameters))
+    except UnidentifiableEffect, RecursionError:
+        return None
+
+
+def native_service_timing_effects(
+    hass: HomeAssistant,
+    domain: str,
+    service: str,
+    data: dict[str, Any],
+    *,
+    prepared_data: PreparedServiceData | None = None,
+) -> tuple[NativeTimingEffect, ...] | None:
+    """Resolve effective HA selectors for admission, using only copied inputs."""
+    from .ha_actions import _action_supports_previous_state, _resolve_action_targets
+
+    handler = _registered_service(hass.services, domain, service)
+    generic = _generic_power(handler.job.target, domain, service)
+    if not generic and not _consumes_entity_selection(
+        handler.job.target, domain, service
+    ):
+        return None
+    processed = (
+        prepared_data.processed
+        if prepared_data is not None
+        else _timing_service_data(handler, data)
+    )
+    selected, _ = _resolve_action_targets(
+        hass, domain, service, data if processed is None else processed, None
+    )
+    registry = er.async_get(hass)
+    effects = []
+    for entity_domain in {item.partition(".")[0] for item in selected}:
+        if not generic and entity_domain != domain:
+            continue
+        if generic and (
+            entity_domain == "homeassistant"
+            or not hass.services.has_service(entity_domain, service)
+        ):
+            continue  # Core skips targets with no generic power delegate.
+        delegate = (
+            _registered_service(hass.services, entity_domain, service)
+            if generic
+            else handler
+        )
+        if not (
+            _action_supports_previous_state(entity_domain, service)
+            and _consumes_entity_selection(delegate.job.target, entity_domain, service)
+        ):
+            return None
+        entities = frozenset(
+            item for item in selected if item.startswith(f"{entity_domain}.")
+        )
+        for entity_id in entities:
+            state = hass.states.get(entity_id)
+            entry = registry.async_get(entity_id)
+            if state is None and entry is None:
+                return None  # An unresolved selector cannot establish independence.
+            if entity_may_forward_to_members(hass, entity_id):
+                return None  # Group helper services can forward to other targets.
+        values = (
+            _timing_service_data(delegate, processed)
+            if generic and processed is not None
+            else processed
+        )
+        power = (
+            _light_timing_power(service, values) if entity_domain == "light" else None
+        )
+        effects.append(
+            NativeTimingEffect(
+                entities, power, _timing_operation(entity_domain, service, values)
+            )
+        )
+    return tuple(effects) or None
+
+
 async def _entity_target_identity(
     hass: HomeAssistant,
     handler: Any,
@@ -63,6 +318,8 @@ async def _entity_target_identity(
     domain: str,
     service: str,
     context: Any,
+    *,
+    require_active: bool = False,
 ) -> tuple[Any, dict[str, Any]]:
     """Resolve complete participant sets, retaining callable handler semantics."""
     target = handler.job.target
@@ -71,16 +328,13 @@ async def _entity_target_identity(
     if not isinstance(processed, Mapping) or not (generic or dispatcher):
         return processed, {}
     from .ha_actions import (
-        _resolve_target_entity_ids,
+        _resolve_action_targets,
         explicit_service_refusal_entity_ids,
-        resolve_action_entity_ids,
         service_target_entity_ids,
     )
 
-    selected = (
-        _resolve_target_entity_ids(hass, processed, None)
-        if generic
-        else resolve_action_entity_ids(hass, domain, service, processed)
+    selected, explicit = _resolve_action_targets(
+        hass, domain, service, processed, None, reject_match_all=not generic
     )
     if generic:
         # Core forwards selector data to its delegates. A callable delegate can
@@ -98,8 +352,6 @@ async def _entity_target_identity(
             return identity, {}
     # Indirect nonparticipants are skipped, but an explicit feature/device-class
     # refusal makes the entire entity call different from its valid correction.
-    explicit = processed.get(ATTR_ENTITY_ID, [])
-    explicit = {explicit} if isinstance(explicit, str) else set(explicit)
     refused = set()
     for entity_domain in domains if generic else (domain,):
         refused.update(
@@ -116,15 +368,26 @@ async def _entity_target_identity(
     if user_id := getattr(context, "user_id", None):
         user = await hass.auth.async_get_user(user_id)
         if user is None:
+            if require_active:
+                raise HomeAssistantError(
+                    "Home Assistant user is unavailable or inactive"
+                )
             return object(), {}  # Unknown ownership cannot establish a distinct effect.
+        if not user.is_active:
+            raise HomeAssistantError("Home Assistant user is unavailable or inactive")
         if not user.is_admin:
             from homeassistant.auth.permissions.const import POLICY_CONTROL
 
-            selected = {
+            authorized = {
                 item
                 for item in selected
                 if user.permissions.check_entity(item, POLICY_CONTROL)
             }
+            if require_active and authorized != selected:
+                raise HomeAssistantError(
+                    "Home Assistant target permission changed after preparation"
+                )
+            selected = authorized
     if generic and refused:
         refusing_domains = {item.split(".", 1)[0] for item in refused}
         if any(item.split(".", 1)[0] not in refusing_domains for item in selected):
@@ -145,6 +408,8 @@ async def _entity_target_identity(
             ATTR_LABEL_ID,
         }
     }
+    if hasattr(target_helpers, "async_extract_excluded_entity_ids"):
+        identity.pop(CONF_EXCLUDE, None)
     identity[ATTR_ENTITY_ID] = sorted(selected)
     power = {}
     if generic or (
@@ -162,7 +427,12 @@ async def _entity_target_identity(
 
 
 async def prepare_service_dispatch(
-    hass: HomeAssistant, domain: str, service: str, kwargs: dict[str, Any]
+    hass: HomeAssistant,
+    domain: str,
+    service: str,
+    kwargs: dict[str, Any],
+    *,
+    prepared_data: PreparedServiceData | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """Return a prepared local registry, or the original opaque adapter."""
     registry = hass.services
@@ -171,25 +441,43 @@ async def prepare_service_dispatch(
         or getattr(registry.async_call, "__func__", None)
         is not ServiceRegistry.async_call
     ):
+        await async_recheck_delayed_origin(hass)
         return registry, {
             "data": dict(kwargs["service_data"]),
             "target": dict(kwargs.get("target", {})),
         }
-    handler = registry.async_services_for_domain(domain.lower()).get(service.lower())
-    if handler is None:
-        # Script callers rely on HA's recoverable error contract as well as
-        # native callers; a missing registration must not escape as KeyError.
-        raise ServiceNotFound(domain, service)
-    raw = dict(kwargs["service_data"])
-    raw.update(kwargs.get("target", {}))
-    processed = handler.schema(raw) if handler.schema is not None else raw
-    identity, power = await _entity_target_identity(
-        hass, handler, processed, domain.lower(), service.lower(), kwargs.get("context")
-    )
+    handler = _registered_service(registry, domain, service)
+    if prepared_data is None:
+        raw = dict(kwargs["service_data"])
+        raw.update(kwargs.get("target", {}))
+        processed = handler.schema(raw) if handler.schema is not None else raw
+    else:
+        if handler is not prepared_data.handler:
+            execution_refused()
+            raise HomeAssistantError("Home Assistant service changed after preparation")
+        raw = dict(prepared_data.raw)
+        processed = dict(prepared_data.processed)
+    try:
+        identity, power = await _entity_target_identity(
+            hass,
+            handler,
+            processed,
+            domain.lower(),
+            service.lower(),
+            kwargs.get("context"),
+            **({"require_active": True} if prepared_data is not None else {}),
+        )
+    except HomeAssistantError:
+        # Target preparation can refuse the live user before the final
+        # delayed check. Preserve that refusal if Script continues past it.
+        execution_refused()
+        raise
+    await async_recheck_delayed_origin(hass)
     if (
         registry.async_services_for_domain(domain.lower()).get(service.lower())
         is not handler
     ):
+        execution_refused()
         raise HomeAssistantError(
             "Home Assistant service changed during preparation; retry"
         )

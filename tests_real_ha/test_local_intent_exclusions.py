@@ -130,6 +130,10 @@ async def test_real_ha_allowed_local_intent_stays_provider_free(
 
     agent = conversation.async_get_agent(hass, entry.entry_id)
     assert isinstance(agent, ExtendedOpenAIAgentEntity)
+    from custom_components.extended_openai_conversation_responses.debug import get_debug_manager
+
+    debug_manager = get_debug_manager(hass, entry.entry_id, agent.subentry.subentry_id)
+    debug_manager.configure(enabled=True)
 
     provider_path = AsyncMock(
         side_effect=AssertionError(
@@ -149,6 +153,12 @@ async def test_real_ha_allowed_local_intent_stays_provider_free(
 
     provider_path.assert_not_awaited()
     assert result.response.as_dict()["speech"]["plain"]["speech"]
+    [trace] = debug_manager.summaries()
+    run = agent._usage.runs[-1]
+    assert trace["successful"] is True
+    assert trace["usage_run_id"] == run.run_id
+    assert trace["resolved_conversation_id"] == run.home_assistant_conversation_id == result.conversation_id
+    assert trace["provider_request_count"] == run.request_count == 0
 
 
 @pytest.mark.asyncio

@@ -57,20 +57,25 @@ from tests.test_review_replay_execution import (
     "mode", ["success", "committed_error", "rejected", "unreadable"]
 )
 async def test_queue_settlement_owns_one_receipt_and_preserves_earlier_unknown(
-    hass, mode
+    hass, mode, monkeypatch
 ):
     from custom_components.extended_openai_conversation_responses.delayed_tools import (
         DelayedToolManager,
     )
 
+    monkeypatch.setattr(
+        "custom_components.extended_openai_conversation_responses.functions.native.NativeFunction.async_authorize_scheduled_services",
+        AsyncMock(),
+    )
     manager = DelayedToolManager(hass)
     manager._setup_complete = True
     persisted = {"calls": []}
 
     async def save(data):
+        initial_write = not persisted["calls"]
         if mode != "rejected":
             persisted.update(deepcopy(data))
-        if mode != "success":
+        if mode != "success" and (mode != "committed_error" or initial_write):
             raise OSError("lost acknowledgement")
 
     async def load():
@@ -210,9 +215,14 @@ async def test_real_native_batch_records_each_effect_and_prepared_target(
     assert len({r.ordinal for r in effects}) == 3
     call.tool_args["list"][0]["entity_id"] = "light.changed"
     assert effects[0].signature == effects[1].signature
-    assert hass.services.async_call.call_args.kwargs["service_data"] == {
-        "entity_id": ["light.kitchen"]
-    }
+    assert [
+        dispatch.kwargs["service_data"]
+        for dispatch in hass.services.async_call.await_args_list
+    ] == [
+        {"entity_id": "light.kitchen"},
+        {"entity_id": ["light.kitchen"]},
+        {"entity_id": "light.kitchen"},
+    ]
 
 
 @pytest.mark.parametrize("recovery", [False, True])
@@ -472,22 +482,28 @@ def test_receipt_ceiling_refuses_effects_and_bounds_rejection_markers(monkeypatc
 
 
 @pytest.mark.parametrize("committed", [False, True])
-async def test_queue_readback_cannot_settle_an_interleaved_effect(hass, committed):
+async def test_queue_readback_cannot_settle_an_interleaved_effect(hass, committed, monkeypatch):
     from custom_components.extended_openai_conversation_responses.delayed_tools import (
         DelayedToolManager,
     )
 
+    monkeypatch.setattr(
+        "custom_components.extended_openai_conversation_responses.functions.native.NativeFunction.async_authorize_scheduled_services",
+        AsyncMock(),
+    )
     manager = DelayedToolManager(hass)
     manager._setup_complete = True
     entered, finish = asyncio.Event(), asyncio.Event()
     persisted = {"calls": []}
 
     async def save(data):
+        initial_write = not entered.is_set()
         entered.set()
         await finish.wait()
         if committed:
             persisted.update(deepcopy(data))
-        raise OSError("lost acknowledgement")
+        if initial_write or not committed:
+            raise OSError("lost acknowledgement")
 
     manager._store = SimpleNamespace(
         async_save=save, async_load=AsyncMock(side_effect=lambda: deepcopy(persisted))
@@ -504,7 +520,7 @@ async def test_queue_readback_cannot_settle_an_interleaved_effect(hass, committe
                 function_tool=tool,
             )
         )
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), timeout=5)
         unrelated = receipts.execution_started(
             kind="unrelated", prepared={"effect": "unknown"}
         )
@@ -987,3 +1003,87 @@ async def test_rendered_bash_default_is_one_effect_during_recovery(tmp_path):
         ] == ["1", "2", "1"]
     finally:
         await hass.async_stop(force=True)
+def test_call_signature_keeps_ha_normalized_mapping_keys_and_types():
+    from homeassistant.helpers import llm
+
+    from custom_components.extended_openai_conversation_responses.tool_replay_guard import (
+        _signature,
+    )
+
+    def signature(value):
+        return _signature(
+            llm.ToolInput(id="call", tool_name="tool", tool_args={"value": value})
+        )
+
+    assert signature({1: "int", "1": "text"}) == signature({"1": "text", 1: "int"})
+    assert signature({1: "int"}) != signature({"1": "int"})
+    assert signature((1, 2)) != signature([1, 2])
+
+
+@pytest.mark.parametrize(
+    ("dispatched_value", "candidate_value"),
+    [
+        (float("inf"), 1),
+        (1, float("inf")),
+        (float("-inf"), "unrelated"),
+    ],
+)
+async def test_unidentifiable_call_arguments_conservatively_block_same_tool(
+    hass, dispatched_value, candidate_value
+):
+    entity, log = SimpleNamespace(), _chat_log(hass)
+    tool = _tool({"type": "opaque"})
+    first = _call("first", "effect", {"value": dispatched_value})
+    candidate = _call("retry", "effect", {"value": candidate_value})
+    unrelated = _call("unrelated", "other_effect", {"value": candidate_value})
+    _retain_calls(log, [first])
+
+    with receipts.execution_attempt(entity, first, tool):
+        handle = receipts.execution_started(kind="service", prepared={"channel": "a"})
+        receipts.execution_completed(handle)
+    remember_unacknowledged_calls(entity, log, set())
+
+    assert await async_was_unacknowledged_equivalent(entity, log, candidate)
+    assert not await async_was_unacknowledged_equivalent(entity, log, unrelated)
+    clear_unacknowledged_calls(entity, log.conversation_id)
+    assert not await async_was_unacknowledged_equivalent(entity, log, candidate)
+
+
+@pytest.mark.parametrize("container", [list, tuple])
+def test_prepared_identity_does_not_assume_builtin_container_subclass_semantics(
+    container,
+):
+    from custom_components.extended_openai_conversation_responses.tool_replay_guard import (
+        UnidentifiableEffect,
+    )
+
+    class HandlerVisibleContainer(container):
+        pass
+
+    with pytest.raises(UnidentifiableEffect):
+        effect_signature("ha_service", {"value": HandlerVisibleContainer([1])})
+
+
+def test_dispatch_bookkeeping_failure_does_not_create_effect_provenance(monkeypatch):
+    from homeassistant.helpers import llm
+
+    from types import SimpleNamespace
+
+    from custom_components.extended_openai_conversation_responses import (
+        execution_outcomes,
+        tool_replay_guard,
+    )
+
+    def broken_bookkeeping(*args, **kwargs):
+        raise RuntimeError("bookkeeping failed")
+
+    monkeypatch.setattr(tool_replay_guard, "record_dispatch", broken_bookkeeping)
+    entity = SimpleNamespace()
+    call = llm.ToolInput(id="never-started", tool_name="tool", tool_args={})
+    with execution_outcomes.execution_attempt(entity, call, {}) as attempt:
+        with pytest.raises(RuntimeError, match="bookkeeping failed"):
+            execution_outcomes.execution_started(kind="ha_service", prepared={})
+        assert attempt.receipts == []
+        assert not attempt.dispatch_recorded
+    assert entity._execution_tool_outcomes[id(call)] == "rejected"
+    assert id(call) not in getattr(entity, "_dispatched_tool_inputs", {})

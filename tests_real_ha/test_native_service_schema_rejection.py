@@ -51,6 +51,7 @@ def _native_execute_service_tool() -> dict[str, Any]:
 def _arguments(mode: str) -> dict[str, Any]:
     """Build syntactically valid native-tool arguments for the live HA service."""
     return {
+        "timing": {"mode": "now"},
         "list": [
             {
                 "domain": _DOMAIN,
@@ -144,6 +145,8 @@ async def test_live_service_schema_rejection_is_model_visible_and_next_turn_reco
     agent = conversation.async_get_agent(hass, entry.entry_id)
     assert agent is not None
 
+    invalid_batch = _arguments("turbo")
+    invalid_batch["list"].insert(0, _arguments("eco")["list"][0])
     failing_wire = _install_wire(
         monkeypatch,
         agent,
@@ -151,7 +154,7 @@ async def test_live_service_schema_rejection_is_model_visible_and_next_turn_reco
             _chat_sse_tool_call(
                 "call-live-schema-reject",
                 _TOOL_NAME,
-                _arguments("turbo"),
+                invalid_batch,
             ),
             _chat_sse_text("Home Assistant rejected that service value."),
         ],
@@ -162,6 +165,7 @@ async def test_live_service_schema_rejection_is_model_visible_and_next_turn_reco
         entry.entry_id,
         "Set the schema boundary target to turbo mode",
     )
+    assert calls == []
 
     if recovery_enabled:
         assert failed.response.error_code is not None
@@ -169,7 +173,6 @@ async def test_live_service_schema_rejection_is_model_visible_and_next_turn_reco
         assert agent._usage.runs[0].successful is False
     else:
         assert _speech(failed) == "Home Assistant rejected that service value."
-        assert calls == []
         failed_state = hass.states.get(_ENTITY_ID)
         assert failed_state is not None
         assert failed_state.state == "idle"

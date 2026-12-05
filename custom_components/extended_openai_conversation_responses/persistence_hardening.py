@@ -20,12 +20,13 @@ _PRIVATE_STORE_MODE = 0o600
 class StorageRepairRequired(ValueError):
     """Lossy persistence is blocked while the original store is repair evidence."""
 
-    def __init__(self, category: str) -> None:
-        super().__init__(
+    def __init__(self, category: str, *, detail: str | None = None) -> None:
+        message = (
             f"{category} storage needs repair; its original data has been preserved. "
             "Ask an administrator to repair the store while Home Assistant is stopped, "
             "or recover a validated backup into a clean assistant."
         )
+        super().__init__(f"{message} {detail}" if detail else message)
         mark_mutation_failure(self, "rejected")
 
 
@@ -54,12 +55,16 @@ async def _async_settle_transactional_save(
     invalidate_state: Callable[[], None],
     *,
     record_execution: bool = True,
+    record_failure: bool = True,
+    reconcile_committed_state: Callable[[], Awaitable[object]] | None = None,
 ) -> None:
-    """Settle a write and authoritative readback before reporting failure.
+    """Settle a write, its readback, and any required committed follow-up.
 
     Managers install their entire validated generation in reconcile_failed_state.
+    Committed follow-up runs after publication and receipt settlement.
     Set record_execution=False when an enclosing operation owns the receipt;
     internal persistence must not start or settle that enclosing operation.
+    Set record_failure=False for housekeeping unrelated to the requested write.
     """
     from .execution_outcomes import execution_completed, execution_started
 
@@ -75,7 +80,7 @@ async def _async_settle_transactional_save(
         raise
     cancellation: asyncio.CancelledError | None = None
 
-    async def settle(operation: Awaitable[None]) -> None:
+    async def settle(operation: Awaitable[object]) -> None:
         nonlocal cancellation
         task = asyncio.ensure_future(operation)
         # The lock owner must observe both surviving writes and readbacks. A
@@ -100,7 +105,7 @@ async def _async_settle_transactional_save(
                 invalidate_state()
         if cancellation is not None:
             raise cancellation from err
-        if isinstance(err, Exception):
+        if record_failure and isinstance(err, Exception):
             # Reconciliation restores a usable generation, but does not certify
             # this write's durability or establish whether its candidate committed.
             mark_mutation_failure(err, "uncertain")
@@ -109,5 +114,14 @@ async def _async_settle_transactional_save(
     remember_committed_state()
     if record_execution:
         execution_completed(receipt)
+    if reconcile_committed_state is not None:
+        try:
+            await settle(reconcile_committed_state())
+        except BaseException as err:
+            if cancellation is not None:
+                raise cancellation from err
+            if record_failure and isinstance(err, Exception):
+                mark_mutation_failure(err, "committed")
+            raise
     if cancellation is not None:
         raise cancellation

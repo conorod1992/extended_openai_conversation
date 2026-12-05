@@ -15,6 +15,7 @@ from custom_components.extended_openai_conversation_responses.request_rules impo
     async_evaluate_rule,
     validate_rule,
 )
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.typing import UNDEFINED
 from tests.test_request_rules import FakeServices, MemoryStore, local_rule
 
@@ -148,3 +149,98 @@ async def test_local_captured_handoff_only_after_success(hass, monkeypatch) -> N
     )
     assert failed is not None and failed.consume and not failed.successful
     assert failed.provider_input is None
+
+
+def custom_rule(prompt, phrases=None):
+    phrases = phrases or ["morning briefing"]
+    rule = local_rule("Custom request", phrases, "sentence_pattern" if "{" in phrases[0] else "equals")
+    rule.update(
+        action_type="model_routing",
+        action={"continue_to_ai": True, "scope": "conversation"},
+        ai_input_mode="custom",
+        ai_input_custom=prompt,
+    )
+    return rule
+
+
+@pytest.mark.parametrize(
+    ("phrases", "prompt", "error"),
+    [
+        (["ask {topic}"], "Explain {missing}", "every trigger"),
+        (["ask {topic}", "explain [{topic}]"], "Explain {topic}", "every match"),
+        (["ask [{topic}]"], "Explain {topic}", "every match"),
+        (["morning briefing"], "Explain {topic}", "every trigger"),
+        (None, "  ", "required"),
+        (None, "\ud800", "Unicode"),
+        (None, "a" * 2049, "too long"),
+    ],
+)
+def test_custom_input_requires_valid_authored_text_and_guaranteed_captures(phrases, prompt, error):
+    with pytest.raises(ValueError, match=error):
+        validate_rule(custom_rule(prompt, phrases))
+
+
+async def test_custom_ai_only_uses_effective_settings_without_retaining_a_route(hass):
+    rule = custom_rule("Explain {topic}\nKeep {{ 1 / 0 }} literal.", ["ask {topic}"])
+    store = RequestRules(MemoryStore())
+    await store.async_initialize()
+    saved = await store.async_create(rule)
+    runtime = RequestRuleRuntime()
+    raw = "ask {other} and {{ its value }}"
+    expected = "Explain {other} and {{ its value }}\nKeep {{ 1 / 0 }} literal."
+    for keep_route in (False, True):
+        if keep_route:
+            runtime.set("session", {"chat_model": "gpt-5"}, rule_id="previous")
+        before = runtime._conversation_overrides.copy()
+        result = await async_evaluate_rule(hass, store, runtime, raw, "session")
+        assert not result.consume
+        assert result.provider_input == expected
+        assert result.request_override is None
+        assert runtime._conversation_overrides == before
+    preview = await async_request_rule_match_preview(hass, store, raw)
+    assert preview["matched_rules"][0]["ai_input"]["provider_input"] == expected
+    duplicate = await store.async_duplicate(saved["id"])
+    assert duplicate["ai_input_custom"] == rule["ai_input_custom"]
+    restored = RequestRules(MemoryStore())
+    await restored.async_initialize()
+    await restored.async_replace_backup(await store.async_backup_data())
+    assert restored.match(raw).rule["ai_input_custom"] == rule["ai_input_custom"]
+
+
+@pytest.mark.parametrize("route", ["local_action", "model_routing"])
+async def test_oversized_custom_expansion_fails_before_actions_or_reset(hass, monkeypatch, route):
+    from custom_components.extended_openai_conversation_responses import request_rules as rr
+
+    rule = custom_rule("{topic}" * 5, ["ask {topic}"])
+    if route == "local_action":
+        rule["action_type"] = route
+        rule["action"] = {**local_rule()["action"], "continue_to_ai": True}
+    else:
+        rule["action"]["reset"] = True
+    stored = RequestRules(MemoryStore())
+    await stored.async_initialize()
+    await stored.async_create(rule)
+    runtime = RequestRuleRuntime()
+    runtime.set("session", {"chat_model": "gpt-5"})
+    monkeypatch.setattr(rr, "Script", lambda *_a, **_kw: pytest.fail("Native Script started"))
+    text = "ask " + "x" * 900
+    with pytest.raises(HomeAssistantError, match="Expanded custom AI input is too long"):
+        await async_evaluate_rule(hass, stored, runtime, text, "session")
+    assert runtime.peek("session") == {"chat_model": "gpt-5"}
+    preview = await async_request_rule_match_preview(hass, stored, text)
+    assert preview["matched"] and preview["execution"]["status"] == "blocked"
+    assert preview["matched_rules"][0]["ai_input"] is None
+
+
+@pytest.mark.parametrize("length", [1024, 1025])
+async def test_custom_expansion_respects_exact_character_boundary(hass, length):
+    stored = RequestRules(MemoryStore())
+    await stored.async_initialize()
+    await stored.async_create(custom_rule("{topic}" * 4, ["ask {topic}"]))
+    text = "ask " + "é" * length
+    if length == 1024:
+        result = await async_evaluate_rule(hass, stored, RequestRuleRuntime(), text, "session")
+        assert result.provider_input == "é" * 4096
+    else:
+        with pytest.raises(HomeAssistantError, match="maximum 4096 characters"):
+            await async_evaluate_rule(hass, stored, RequestRuleRuntime(), text, "session")

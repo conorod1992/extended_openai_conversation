@@ -251,7 +251,8 @@ async def test_private_storage_unreadable_at_boot_recovers_without_overwriting_s
     await hass.async_block_till_done()
     failed_agent = conversation.async_get_agent(hass, entry.entry_id)
     assert failed_agent is not None
-    assert not failed_agent._agent_initialization_failed
+    assert failed_agent._agent_registration.ready.is_set()
+    assert not failed_agent._agent_registration.failed
     assert failed_agent._memory is None
     assert loads > 0
     assert saves == 0

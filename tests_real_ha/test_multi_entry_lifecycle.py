@@ -243,7 +243,9 @@ async def test_real_ha_multi_entry_reload_isolated_without_lifecycle_leaks(
     assert conversation.async_get_agent(hass, second.entry_id) is second_agent
 
     assert await hass.config_entries.async_unload(second.entry_id)
-    await hass.async_block_till_done()
+    # Quiet Hours settles the last entry after HA releases its reload lock.
+    async with asyncio.timeout(10):
+        await hass.async_block_till_done(wait_background_tasks=True)
 
     assert first.state is ConfigEntryState.NOT_LOADED
     assert second.state is ConfigEntryState.NOT_LOADED

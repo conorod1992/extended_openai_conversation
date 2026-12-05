@@ -887,3 +887,40 @@ def test_future_transfer_version_is_rejected_cleanly() -> None:
 
     with pytest.raises(backup.BackupError, match="newer unsupported format"):
         transfer.inspect_transfer(document, "target-agent")
+
+
+@pytest.mark.parametrize(
+    "enabled,arguments,error",
+    [
+        (True, {}, "Missing required function input: count"),
+        (False, [], "Function arguments must be an object"),
+    ],
+)
+async def test_retained_rule_dependency_validation_keeps_active_and_structural_checks(
+    hass, enabled, arguments, error
+):
+    from tests.test_function_dependency_integrity import _call, _tool
+
+    tool = _tool(
+        {
+            "type": "object",
+            "properties": {"count": {"type": "integer"}},
+            "required": ["count"],
+        }
+    )
+    call = _call()
+    call["data"]["arguments"] = arguments
+    rule = {
+        "name": "check",
+        "enabled": enabled,
+        "action": {
+            "actions": [
+                {"enabled": False, "sequence": [_call("unavailable")]},
+                call,
+            ]
+        },
+    }
+    with pytest.raises(backup.BackupError, match=error):
+        await transfer._async_validate_request_rule_function_dependencies(
+            hass, {"rules": [rule]}, {"functions": [tool]}
+        )

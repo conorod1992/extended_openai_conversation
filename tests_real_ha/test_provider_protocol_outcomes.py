@@ -13,12 +13,20 @@ from custom_components.extended_openai_conversation_responses.const import (
 from custom_components.extended_openai_conversation_responses.debug import (
     get_debug_manager,
 )
+from homeassistant.components import conversation
+from tests_real_ha.chat_sessions import async_get_chat_session
+from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
+from tests_real_ha.test_cross_feature_acceptance import _say as _say_in_history
+from tests_real_ha.test_provider_input_history import _owned_chat_session
 from tests_real_ha.test_provider_wire_e2e import (
     _agent,
     _chat_sse_text,
     _install_wire,
+    _prepare_service,
     _responses_sse_text,
+    _responses_sse_tool_call,
     _say,
+    _speech,
 )
 
 
@@ -35,6 +43,164 @@ def _duplicated_native_content():
         ):
             result.append(event)
     return ("\n\n".join(result) + "\n\n").encode()
+
+
+@pytest.mark.parametrize("field", ["name", "call_id"])
+@pytest.mark.parametrize("omitted", [False, True], ids=["conflict", "omission"])
+async def test_unindexed_tool_completion_preserves_opening_identity(
+    hass, monkeypatch, field, omitted
+):
+    agent = await _agent(hass, API_MODE_RESPONSES)
+    calls = await _prepare_service(hass)
+    events = [
+        json.loads(line.removeprefix("data: "))
+        for line in _responses_sse_tool_call("call-unindexed").decode().splitlines()
+        if line
+    ]
+    added, done, _ = events
+    del added["output_index"], done["output_index"]
+    if omitted:
+        del added["item"][field]
+    else:
+        added["item"][field] = "contradictory-opening-value"
+    stream = "".join(f"data: {json.dumps(event)}\n\n" for event in events).encode()
+    wire = _install_wire(monkeypatch, agent, [stream, _responses_sse_text("Ready")])
+
+    with _owned_chat_session(hass, agent) as session:
+        cid = session.conversation_id
+    result = await _say_in_history(
+        hass, agent, "Turn off the provider wire test light", cid
+    )
+    if omitted:
+        assert _speech(result) == "Ready"
+        assert len(calls) == 1
+        retained = wire.requests[1]["body"]["input"]
+        [call, receipt] = [
+            item
+            for item in retained
+            if item.get("type") in {"function_call", "function_call_output"}
+        ]
+        assert call["type"] == "function_call" and call["name"] == "execute_services"
+        assert receipt["type"] == "function_call_output"
+        assert call["call_id"] == receipt["call_id"] == "call-unindexed"
+    else:
+        assert calls == []
+        assert result.response.error_code is not None
+        assert len(wire.requests) == 1
+        followup = await _say_in_history(hass, agent, "Are you ready?", cid)
+        assert _speech(followup) == "Ready"
+        assert followup.conversation_id == cid
+        retained = wire.requests[1]["body"]["input"]
+        assert not any(
+            item.get("type") in {"function_call", "function_call_output"}
+            for item in retained
+        )
+        assert calls == []
+
+
+@pytest.mark.parametrize(
+    "decision",
+    ["allowed", "blocked", "filter-error", "prompt-blocked", "blocked-length"],
+)
+async def test_azure_filter_decisions_control_summary_retention(
+    hass, monkeypatch, decision
+):
+    entry = _make_entry(
+        include_ai_task=False,
+        base_url="https://resource.openai.azure.com",
+        data={"api_provider": "azure", "api_version": "2024-10-21"},
+        conversation_options={
+            "api_mode": API_MODE_CHAT_COMPLETIONS,
+            "azure_model": "gpt-4o",
+            "chat_model": "gpt-4o",
+            "prompt": "System",
+            "context_threshold": 3000,
+            "context_truncate_strategy": "summarize",
+            "memory_mode": "off",
+            "temporary_memory": "off",
+        },
+    )
+    await _setup_entry(hass, entry)
+    agent = conversation.async_get_agent(hass, entry.entry_id)
+    with _owned_chat_session(hass, agent) as session:
+        cid = session.conversation_id
+        with conversation.async_get_chat_log(hass, session) as log:
+            log.content.extend(
+                [
+                    conversation.UserContent(
+                        content="Oversized older turn " + "x" * 20000
+                    ),
+                    conversation.AssistantContent(
+                        agent_id=agent.entity_id, content="Old reply"
+                    ),
+                    conversation.UserContent(content="Recent device question"),
+                    conversation.AssistantContent(
+                        agent_id=agent.entity_id, content="Recent device answer"
+                    ),
+                ]
+            )
+
+    completion_filter = {
+        "violence": {"filtered": decision in {"blocked", "blocked-length"}}
+    }
+    if decision == "filter-error":
+        completion_filter["error"] = {"code": "content_filter_error"}
+    summary = {
+        "id": "summary",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "gpt-4o",
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "Generated historical synopsis",
+                },
+                "finish_reason": "length" if decision == "blocked-length" else "stop",
+                "content_filter_results": completion_filter,
+            }
+        ],
+        "prompt_filter_results": [
+            {
+                "prompt_index": 0,
+                "content_filter_results": {
+                    "violence": {"filtered": decision == "prompt-blocked"}
+                },
+            }
+        ],
+    }
+    wire = _install_wire(
+        monkeypatch, agent, [(200, summary), _chat_sse_text("Current reply")]
+    )
+
+    result = await _say_in_history(hass, agent, "Current question", cid)
+    assert _speech(result) == "Current reply"
+    auxiliary, foreground = wire.requests
+    assert (
+        auxiliary["path"]
+        == foreground["path"]
+        == "/openai/deployments/gpt-4o/chat/completions"
+    )
+    assert auxiliary["body"]["stream"] is False
+    messages = json.dumps(foreground["body"]["messages"])
+    assert "Oversized older turn" in json.dumps(auxiliary["body"]["messages"])
+    assert "Oversized older turn" not in messages
+    assert "Recent device question" in messages and "Recent device answer" in messages
+    assert ("Generated historical synopsis" in messages) is (decision == "allowed")
+    with (
+        async_get_chat_session(hass, cid) as retained_session,
+        conversation.async_get_chat_log(hass, retained_session) as log,
+    ):
+        assert any(item.content == "Recent device answer" for item in log.content)
+        assert any(
+            "Generated historical synopsis" in (item.content or "")
+            for item in log.content
+        ) is (decision == "allowed")
+    assert [record.successful for record in agent._usage.requests] == [
+        decision == "allowed",
+        True,
+    ]
 
 
 @pytest.mark.parametrize(

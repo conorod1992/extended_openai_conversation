@@ -4,14 +4,17 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_CHAT_COMPLETIONS,
+    API_MODE_RESPONSES,
     CONF_API_MODE,
     CONF_CHAT_MODEL,
     CONF_CONTEXT_TRUNCATE_STRATEGY,
     CONF_EXPOSED_ENTITIES_ENABLED,
+    CONF_FUNCTION_TOOLS,
     CONF_MEMORY_AUTO_CREATE,
     CONF_MEMORY_ENABLED,
     CONF_MEMORY_MODE,
@@ -26,11 +29,21 @@ from custom_components.extended_openai_conversation_responses.const import (
 from custom_components.extended_openai_conversation_responses.conversation import (
     ExtendedOpenAIAgentEntity,
 )
+from custom_components.extended_openai_conversation_responses.request_rules import (
+    RequestRules,
+    _request_rule_store,
+)
 from homeassistant.components import conversation
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_API_KEY
 from homeassistant.core import Context, HomeAssistant
-from tests_real_ha.test_provider_wire_e2e import _chat_sse_text, _install_wire, _speech
+from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
+from tests_real_ha.test_provider_wire_e2e import (
+    _chat_sse_text,
+    _install_wire,
+    _responses_sse_text,
+    _speech,
+)
 
 _LEGACY_PROMPT = "Legacy persisted startup marker."
 _LEGACY_MODEL = "gpt-5.6"
@@ -164,3 +177,84 @@ async def test_persisted_v1_entry_migrates_before_agent_start_and_survives_reloa
         for item in reloaded_wire.requests[0]["body"]["messages"]
         if item.get("role") == "system"
     )
+
+
+@pytest.mark.parametrize("effort", ["minimal", "low"])
+async def test_inherited_model_startup_migration_preserves_saved_rule(
+    hass, monkeypatch, caplog, effort
+):
+    from custom_components.extended_openai_conversation_responses.agent_test import (
+        async_test_agent,
+    )
+    from custom_components.extended_openai_conversation_responses.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    entry = _make_entry(
+        include_ai_task=False,
+        conversation_options={
+            CONF_API_MODE: API_MODE_RESPONSES,
+            CONF_FUNCTION_TOOLS: [],
+        },
+    )
+    subentry = _conversation_subentry(entry)
+    rules = RequestRules(
+        _request_rule_store(hass, entry.entry_id, subentry.subentry_id)
+    )
+    await rules.async_initialize()
+    created = await rules.async_create(
+        {
+            "name": "Careful answer",
+            "phrases": ["Use my saved reasoning setting"],
+            "match_type": "equals",
+            "action_type": "model_routing",
+            "action": {
+                "reasoning_effort": effort,
+                "scope": "request",
+                "continue_to_ai": True,
+            },
+        }
+    )
+    saved = rules.snapshot()["rules"]
+    await _setup_entry(hass, entry)
+    agent = conversation.async_get_agent(hass, entry.entry_id)
+    model = "gpt-5-mini" if effort == "minimal" else "gpt-6.1-terra"
+    if effort == "minimal":
+        assert CONF_CHAT_MODEL not in _conversation_subentry(entry).data
+        assert "Careful answer" in caplog.text
+    else:
+        assert _conversation_subentry(entry).data[CONF_CHAT_MODEL] == model
+    assert agent._request_rules.snapshot()["rules"] == saved
+    wire = _install_wire(
+        monkeypatch, agent, [_responses_sse_text("Matched saved rule.")]
+    )
+    assert (
+        _speech(await _say(hass, agent, "Use my saved reasoning setting"))
+        == "Matched saved rule."
+    )
+    (request,) = wire.requests
+    assert request["body"]["model"] == model
+    assert request["body"]["reasoning"]["effort"] == effort
+
+    _install_wire(monkeypatch, agent, [_responses_sse_text("Diagnostic reply.")])
+    subentry = _conversation_subentry(entry)
+    test = await async_test_agent(hass, entry, subentry)
+    checks = [check for check in test.checks if check.name == "Inherited model"]
+    exported = await async_get_config_entry_diagnostics(hass, entry)
+    notices = exported.get("model_selection_notices", [])
+    if effort == "minimal":
+        (check,) = checks
+        assert check.status == "Warning"
+        assert "Request Rule" in check.message
+        assert notices == [
+            {
+                "subentry_id": subentry.subentry_id,
+                "subentry_type": subentry.subentry_type,
+                "message": check.message,
+            }
+        ]
+        assert created["id"] not in str(exported)
+        assert "Careful answer" not in str(exported)
+        assert "Use my saved reasoning setting" not in str(exported)
+    else:
+        assert checks == notices == []

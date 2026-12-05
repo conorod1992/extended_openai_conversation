@@ -25,6 +25,7 @@ from custom_components.extended_openai_conversation_responses.conversation impor
 from custom_components.extended_openai_conversation_responses.functions import web
 from custom_components.extended_openai_conversation_responses.functions.exact_text import (
     ExactTextTemplate,
+    render_exact_text,
 )
 from custom_components.extended_openai_conversation_responses.guest_mode import (
     GuestCapabilityPolicy,
@@ -32,6 +33,7 @@ from custom_components.extended_openai_conversation_responses.guest_mode import 
 from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
     tool_result_data,
 )
+from homeassistant.exceptions import TemplateError
 from homeassistant.helpers.template import Template
 from tests.test_remote_response_bounds import _FakeResponse, _FakeSession
 
@@ -129,6 +131,26 @@ async def test_literal_and_omitted_fields(execute_scrape):
     assert request["headers"] == {"X-Literal": "plain"}
     assert request["params"] == {"q": "plain"}
     assert "https://example.com/page" in args
+
+
+async def test_exact_text_preserves_mixed_line_endings(hass):
+    hass.config.legacy_templates = False
+    source = ExactTextTemplate("  before\r\n{{ value }}\rafter  ", hass)
+    assert render_exact_text(source, {"value": "inside\nline"}) == (
+        "  before\r\ninside\nline\rafter  "
+    )
+
+
+async def test_exact_text_rejects_invalid_jinja_and_missing_boundaries(hass, monkeypatch):
+    hass.config.legacy_templates = False
+    with pytest.raises(TemplateError):
+        ExactTextTemplate("before\r\n{% invalid_tag %}", hass).ensure_valid()
+    rendered = ExactTextTemplate("content", hass)
+    monkeypatch.setattr(
+        ExactTextTemplate, "async_render", lambda *_args, **_kwargs: "unexpected"
+    )
+    with pytest.raises(TemplateError, match="could not be rendered as exact text"):
+        render_exact_text(rendered, {})
 
 
 async def test_each_template_renders_once_with_arguments_and_ha_context(
@@ -282,3 +304,39 @@ def _scrape_tools(value):
     elif isinstance(value, list):
         for item in value:
             yield from _scrape_tools(item)
+@pytest.mark.parametrize("names", [["same", "same"], ["value", "other"], ["value_json"]])
+def test_scrape_rejects_static_name_collisions(hass, names):
+    config = _literal_config()
+    config["sensor"] = [{"select": ".value", "name": name} for name in names]
+    with pytest.raises(AgentConfigError, match="extraction name"):
+        validate_function_tools([_tool(config)])
+
+
+@pytest.mark.parametrize("name", ["fixed", "value", "value_json"])
+async def test_scrape_rejects_rendered_name_collision_before_request(
+    hass, execute_scrape, name
+):
+    from homeassistant.exceptions import HomeAssistantError
+
+    execute, session = execute_scrape
+    config = _literal_config()
+    config["sensor"] = [
+        {"select": ".value", "name": "{{ name }}"},
+        {"select": ".value", "name": "fixed"},
+    ]
+    with pytest.raises(HomeAssistantError, match="extraction name"):
+        await web.ScrapeFunction().execute(
+            hass, web.ScrapeFunction().validate_schema(config), {"name": name}, None, []
+        )
+    assert session.calls == []
+@pytest.mark.parametrize("name", ["value", "{{ name }}"])
+async def test_scrape_preserves_unambiguous_final_value_alias(execute_scrape, name):
+    execute, session = execute_scrape
+    config = _literal_config()
+    config["sensor"] = [
+        {"select": ".value", "name": "first", "value_template": "different"},
+        {"select": ".value", "name": name},
+    ]
+    config["value_template"] = "{{ first }}:{{ value }}"
+    assert await execute(config, {"name": "value"}) == "different:42"
+    assert len(session.calls) == 1

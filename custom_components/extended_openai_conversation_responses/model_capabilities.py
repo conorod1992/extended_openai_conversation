@@ -7,16 +7,29 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, cast
 
-from .const import API_MODE_AUTO, API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES
+from .model_api_modes import (
+    API_MODE_AUTO,
+    API_MODE_CHAT_COMPLETIONS,
+    API_MODE_RESPONSES,
+)
 from .model_catalog import (
     compatibility_capabilities,
     evaluate_tool_rule,
+    function_calling_allowed,
     model_metadata,
 )
 
 
 class ModelCapabilityError(ValueError):
     """A configuration is incompatible with the selected model capabilities."""
+
+
+class OutputTokenLimitError(ModelCapabilityError):
+    """The configured maximum response length is invalid for the model."""
+
+
+class APIPathError(ModelCapabilityError):
+    """The selected API path conflicts with a Basic setting."""
 
 
 _ACTIVE_CAPABILITY_SNAPSHOT: ContextVar[tuple[str, Mapping[str, Any]] | None] = (
@@ -94,12 +107,7 @@ def capability_allowed(
             return api == API_MODE_RESPONSES and bool(
                 capabilities.get("responses_web_search")
             )
-        legacy = capabilities["function_calling"][api]
-        return (
-            legacy
-            if type(legacy) is bool
-            else effort in legacy["allowed_reasoning_efforts"]
-        )
+        return function_calling_allowed(capabilities["function_calling"][api], effort)
     return evaluate_tool_rule(
         capabilities["tools"][tool][api],
         effort=effort,
@@ -145,6 +153,19 @@ def parameter_is_allowed(model: str, parameter: str, effort: str | None) -> bool
     return False
 
 
+def _web_search_capability_error(
+    model: str, api: str, effort: str | None
+) -> ModelCapabilityError:
+    """Classify a Web Search failure by whether Advanced can repair it."""
+    message = f"{model} does not support Web Search through {api} at reasoning_effort={effort}."
+    if any(
+        capability_allowed(model, "web_search", api, effort=choice)
+        for choice in reasoning_efforts_for_api(model, api) or (None,)
+    ):
+        return ModelCapabilityError(message)
+    return APIPathError(message)
+
+
 def validate_api_path(
     model: str,
     api: str,
@@ -154,10 +175,10 @@ def validate_api_path(
 ) -> str:
     """Validate API and function-calling support for one selected path."""
     if api not in {API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS}:
-        raise ModelCapabilityError(f"Unknown API path: {api}")
+        raise APIPathError(f"Unknown API path: {api}")
     capabilities = _request_capabilities(model)
     if not capabilities["api"][api]:
-        raise ModelCapabilityError(f"{model} does not support {api}.")
+        raise APIPathError(f"{model} does not support {api}.")
     validate_reasoning_effort(model, effort, api)
     if tools_required and not capability_allowed(model, "function", api, effort=effort):
         raise ModelCapabilityError(
@@ -165,13 +186,11 @@ def validate_api_path(
         )
     if web_search and not capability_allowed(model, "web_search", api, effort=effort):
         if api == API_MODE_CHAT_COMPLETIONS:
-            raise ModelCapabilityError(
+            raise APIPathError(
                 "Web Search requires the Responses API. Select Responses API mode "
                 "or use a model for which Auto resolves to Responses."
             )
-        raise ModelCapabilityError(
-            f"{model} does not support Web Search through {api} at reasoning_effort={effort}."
-        )
+        raise _web_search_capability_error(model, api, effort)
     return api
 
 
@@ -221,6 +240,8 @@ def select_api_path(
     for api in (API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES):
         if compatible(api):
             return api
+    if web_search:
+        raise _web_search_capability_error(model, API_MODE_RESPONSES, effort)
     raise ModelCapabilityError(f"{model} has no supported conversational API path.")
 
 
@@ -240,15 +261,15 @@ def normalize_output_token_limit(
     try:
         value = int(configured_limit)
     except (TypeError, ValueError) as err:
-        raise ModelCapabilityError("Output token limit must be an integer.") from err
+        raise OutputTokenLimitError("Output token limit must be an integer.") from err
     if value <= 0:
-        raise ModelCapabilityError("Output token limit must be greater than zero.")
+        raise OutputTokenLimitError("Output token limit must be greater than zero.")
     if api == API_MODE_RESPONSES and value < 16:
-        raise ModelCapabilityError("Responses output token limit must be at least 16.")
+        raise OutputTokenLimitError("Responses output token limit must be at least 16.")
     capabilities = _request_capabilities(model)
     ceiling = capabilities["limits"]["max_output_tokens"]
     if value > ceiling:
-        raise ModelCapabilityError(
+        raise OutputTokenLimitError(
             f"Output token limit {value} exceeds {model}'s maximum of {ceiling}."
         )
     field = cast(str, capabilities["output_tokens"][api])

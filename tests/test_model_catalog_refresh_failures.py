@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 import inspect
 import json
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -59,6 +61,96 @@ def check_manager(hass):
     return result
 
 
+@pytest.mark.parametrize("outcome", ["rejected", "committed", "uncertain"])
+async def test_catalogue_publication_reconciles_the_generation_before_reporting_outcome(
+    check_manager, monkeypatch, outcome,
+):
+    manager = check_manager
+    candidate = _label_candidate()
+    manager.available_catalog = candidate
+    await manager._save(None, candidate, None, 0)
+    original_load = manager.store.async_load
+    original_save = manager.store.async_save
+    writes = 0
+
+    async def interrupted_save(payload):
+        nonlocal writes
+        writes += 1
+        if outcome != "rejected":
+            await original_save(payload)
+        raise OSError("writer did not acknowledge")
+
+    monkeypatch.setattr(manager.store, "async_save", interrupted_save)
+    if outcome == "uncertain":
+        monkeypatch.setattr(manager.store, "async_load", AsyncMock(side_effect=OSError("offline")))
+    result = await manager.async_apply_update()
+    if outcome == "rejected":
+        assert result["storage_error_code"] == "eoai_mutation_rejected"
+        assert result["update_available"] and result["source"] == "bundled"
+    elif outcome == "uncertain":
+        assert result["storage_error_code"] == "eoai_mutation_uncertain_recovery_pending"
+        assert result["source"] == "bundled"
+        assert (await manager.async_reset())["storage_error_code"] == result["storage_error_code"]
+        with pytest.raises(runtime.HomeAssistantError):
+            runtime.require_catalogue_publication_complete(manager.hass)
+        monkeypatch.setattr(manager.store, "async_load", original_load)
+        result = await manager.async_apply_update()
+        assert result["catalog_version"] == candidate["catalog_version"]
+        runtime.require_catalogue_publication_complete(manager.hass)
+    else:
+        assert result["catalog_version"] == candidate["catalog_version"]
+        assert result["last_error"] is None
+    assert writes == 1
+
+
+async def test_read_only_native_store_cannot_acknowledge_catalogue_publication(hass):
+    manager = runtime.ModelCatalogManager(hass)
+    resident_version = manager.status()["catalog_version"]
+    manager.available_catalog = _label_candidate()
+    manager.store.make_read_only()
+
+    status = await manager.async_apply_update()
+
+    assert status["storage_error_code"] == "eoai_mutation_rejected"
+    assert status["catalog_version"] == resident_version
+    assert status["update_available"]
+
+
+async def test_durable_model_update_recovers_from_repeated_publication_failure(
+    check_manager, monkeypatch
+):
+    manager = check_manager
+    candidate = _label_candidate()
+    manager.available_catalog = candidate
+    activate = runtime.activate_catalog
+    attempts = 0
+
+    def fail_then_publish(value):
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise RuntimeError("active catalogue could not be installed")
+        activate(value)
+
+    monkeypatch.setattr(runtime, "activate_catalog", fail_then_publish)
+    for _ in range(2):
+        pending = await manager.async_apply_update()
+        assert pending["source"] == "bundled"
+        assert pending["storage_error_code"] == "eoai_mutation_committed_recovery_pending"
+        assert manager.store.saved["catalog"] == candidate
+        assert manager.store.save_calls == 1
+        with pytest.raises(runtime.HomeAssistantError):
+            runtime.require_catalogue_publication_complete(manager.hass)
+
+    recovered = await manager.async_apply_update()
+    assert recovered["catalog_version"] == candidate["catalog_version"]
+    assert recovered["last_error"] is None
+    assert "storage_error_code" not in recovered
+    assert not recovered["update_available"]
+    assert attempts == 3 and manager.store.save_calls == 1
+    runtime.require_catalogue_publication_complete(manager.hass)
+
+
 def _chunked_transport(monkeypatch, raw, *, status=200, etag='"v3"', error=None):
     async def chunks(_size):
         for offset in range(0, len(raw), 100):
@@ -76,6 +168,46 @@ def _chunked_transport(monkeypatch, raw, *, status=200, etag='"v3"', error=None)
     session = SimpleNamespace(get=Mock(return_value=context))
     monkeypatch.setattr(runtime, "async_get_clientsession", lambda _: session)
     return session.get
+
+
+@pytest.mark.parametrize("commit", [True, False])
+async def test_cancelled_model_refresh_drains_writer_and_reconciles_next_read(
+    check_manager, monkeypatch, commit
+):
+    manager = check_manager
+    candidate = _label_candidate()
+    fetch = _chunked_transport(monkeypatch, json.dumps(candidate).encode())
+    original_save = manager.store.async_save
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def write(payload):
+        entered.set()
+        await release.wait()
+        if commit:
+            await original_save(payload)
+        else:
+            raise OSError("write was rejected")
+
+    monkeypatch.setattr(manager.store, "async_save", write)
+    refresh = asyncio.create_task(manager.async_check(force=True))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        refresh.cancel()
+        await asyncio.sleep(0)
+        assert not refresh.done()
+        assert manager.available_catalog is None
+        assert manager._lock.locked()
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await refresh
+
+    monkeypatch.setattr(manager.store, "async_save", original_save)
+    status = await manager.async_check()
+    assert status["update_available"]
+    assert manager.available_catalog == candidate
+    assert fetch.call_count == (1 if commit else 2)
+    assert manager.store.save_calls == 1
 
 
 async def test_clock_rollback_expires_future_refresh_timestamp(
@@ -180,6 +312,77 @@ async def test_incompatible_check_preserves_catalog_and_etag_recovery(
     assert recovered["update_available"] is True
     assert recovered["available_catalog_version"] == compatible["catalog_version"]
     assert get.call_args.kwargs["headers"] == {}
+
+
+@pytest.mark.parametrize("offset", [-1, 0])
+async def test_incompatible_rollbacks_do_not_replace_staged_status(manager, monkeypatch, offset):
+    staged = _downloaded_candidate()
+    _install_transport(monkeypatch, staged, etag='"staged"')
+    assert (await manager.async_check(force=True))["update_available"]
+    incompatible = deepcopy(staged)
+    incompatible["schema_version"] += 1
+    incompatible["catalog_version"] += offset
+    _install_transport(monkeypatch, incompatible, etag='"rollback"')
+
+    result = await manager.async_check(force=True)
+
+    assert result["check_outcome"] == "validation"
+    assert result["incompatible_catalog"] is None
+    assert result["available_catalog_version"] == staged["catalog_version"]
+    assert manager.etag == '"staged"'
+
+
+async def test_integration_upgrade_rechecks_a_now_compatible_cached_response(manager, monkeypatch):
+    compatible = _downloaded_candidate()
+    manager.store.saved = {
+        "last_checked": 100.0,
+        "check_outcome": "incompatible",
+        "etag": '"obsolete"',
+        "incompatible_catalog": {
+            **compatible["compatibility"],
+            "catalog_version": compatible["catalog_version"],
+            "schema_version": compatible["schema_version"],
+        },
+    }
+    monkeypatch.setattr(runtime.time, "time", lambda: 101.0)
+    transport = _install_transport(monkeypatch, compatible, etag='"compatible"')
+
+    await manager.async_load()
+    transport.assert_not_called()
+    assert manager.last_checked == 0.0
+    assert manager.incompatible_catalog is None
+    assert manager.check_outcome == "unchecked"
+    checked = await manager.async_check()
+    assert checked["source"] == "bundled"
+    assert checked["update_available"]
+    assert transport.call_args.kwargs["headers"] == {}
+
+
+async def test_ordinary_refresh_recovers_after_persistence_returns(manager, monkeypatch):
+    publication = _downloaded_candidate()
+    now = 1000.0
+    monkeypatch.setattr(runtime.time, "time", lambda: now)
+    transport = _install_transport(monkeypatch, publication, etag='"new"')
+    manager.store.fail = True
+
+    failed = await manager.async_check()
+    assert failed["check_outcome"] == "persistence"
+    assert failed["last_checked"] == 0
+    assert manager.available_catalog is None
+    assert manager.etag is None
+
+    now += 3600
+    manager.store.fail = False
+    recovered = await manager.async_check()
+    assert transport.call_count == 2
+    assert recovered["last_checked"] == now
+    assert recovered["source"] == "bundled"
+    assert manager.available_catalog == publication
+    restarted = _stored_manager(manager.hass)
+    restarted.store = MemoryStore(manager.store.saved)
+    await restarted.async_load()
+    assert restarted.available_catalog == publication
+    assert restarted.status()["source"] == "bundled"
 
 
 def _versioned_candidate(*, increment: int = 1) -> dict:
@@ -317,10 +520,11 @@ async def test_failed_check_never_replaces_current_data(
         ),
     )
     result = await check_manager.async_check(force=True)
-    assert (
-        result["last_error"]
-        == "Model data check failed; the current catalogue was kept."
-    )
+    if failure == "storage":
+        assert result["storage_error_code"] == "eoai_mutation_rejected"
+        assert "Check Home Assistant storage and retry" in result["last_error"]
+    else:
+        assert result["last_error"] == "Model data check failed; the current catalogue was kept."
     assert check_manager.etag == previous_etag
     assert check_manager.catalog == previous
     assert check_manager.available_catalog is None
@@ -354,6 +558,56 @@ async def test_migrated_load_survives_rewrite_failure(hass, monkeypatch) -> None
     )
 
 
+async def test_load_rejects_same_version_conflict_and_keeps_independent_update(hass):
+    manager = _stored_manager(hass)
+    conflicting = deepcopy(data.BUNDLED_CATALOG)
+    conflicting["models"][0]["display_name"] = "Conflicting same version"
+    pending = _downloaded_candidate()
+    manager.store = MemoryStore({
+        "catalog": conflicting,
+        "available_catalog": pending,
+        "etag": '"checked"',
+        "last_checked": 12,
+    })
+
+    await manager.async_load()
+
+    assert manager.status()["source"] == "bundled"
+    assert manager.available_catalog == pending
+    assert manager.last_checked == 0
+    assert manager.etag is None
+    assert "using bundled data" in manager.last_error
+    assert manager.store.saved["catalog"] == conflicting
+
+
+async def test_load_rejects_same_version_staging_conflict_but_keeps_active(hass):
+    manager = _stored_manager(hass)
+    active = _downloaded_candidate()
+    conflicting = deepcopy(active)
+    conflicting["models"][0]["display_name"] = "Conflicting staged version"
+    manager.store = MemoryStore({
+        "catalog": active,
+        "available_catalog": conflicting,
+        "etag": '"checked"',
+        "last_checked": 12,
+    })
+
+    await manager.async_load()
+
+    assert manager.catalog == active
+    assert manager.available_catalog is None
+    assert manager.etag is None
+    assert "Stored model update could not be loaded" in manager.last_error
+
+
+async def test_v1_replacement_at_bundled_version_remains_a_valid_migration(hass):
+    manager = _stored_manager(hass)
+    manager.store = MemoryStore({"catalog": {"schema_version": 1, "catalog_version": 1}})
+    await manager.async_load()
+    assert manager.catalog == manager.store.saved["catalog"] == data.BUNDLED_CATALOG
+    assert manager.last_error is None
+
+
 async def test_unsolicited_not_modified_is_rejected(hass, monkeypatch) -> None:
     manager = _stored_manager(hass)
     response = SimpleNamespace(status=304, headers={}, content=None)
@@ -369,7 +623,9 @@ async def test_unsolicited_not_modified_is_rejected(hass, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("etag", ["x" * 257, '"bad\nvalue"', '"bad\rvalue"'])
+@pytest.mark.parametrize(
+    "etag", ["x" * 257, '"bad\nvalue"', '"bad\rvalue"', '"bad\x00value"', '"bad\udcffvalue"']
+)
 async def test_update_rejects_invalid_response_etag(
     hass, monkeypatch, etag: str
 ) -> None:
@@ -543,7 +799,7 @@ async def test_reset_persistence_failure_keeps_published_catalog_and_can_retry(
         "etag": manager.etag,
         "last_checked": manager.last_checked,
     }
-    runtime.activate_catalog(downloaded)
+    await manager.async_load()
     monkeypatch.setattr(
         manager.hass.config_entries, "async_entries", lambda _domain: []
     )
@@ -552,7 +808,8 @@ async def test_reset_persistence_failure_keeps_published_catalog_and_can_retry(
     failed = await manager.async_reset()
 
     assert failed["source"] == "downloaded"
-    assert "reset failed" in failed["last_error"]
+    assert failed["storage_error_code"] == "eoai_mutation_rejected"
+    assert "Check Home Assistant storage and retry" in failed["last_error"]
     assert manager.catalog == downloaded
     assert manager.etag == '"v2"'
     assert manager.store.saved["catalog"] == downloaded
@@ -616,6 +873,29 @@ async def test_failed_refresh_keeps_downloaded_catalog_and_forced_retry_succeeds
     assert manager.etag == '"v3"'
     assert manager.store.saved["catalog"] == downloaded
     assert manager.store.saved["available_catalog"] == refreshed
+
+
+@pytest.mark.parametrize("damaged", ["available_catalog", "etag", "last_checked"])
+async def test_load_keeps_active_catalog_when_other_cached_data_is_invalid(
+    hass, damaged
+):
+    active = _versioned_candidate(increment=1)
+    pending = _versioned_candidate(increment=2)
+    saved = {
+        "catalog": active,
+        "available_catalog": pending,
+        "etag": '"pending"',
+        "last_checked": 1,
+    }
+    saved[damaged] = {"invalid": True}
+    manager = runtime.ModelCatalogManager(hass)
+    manager.store = MemoryStore(saved)
+    await manager.async_load()
+    assert manager.catalog == active and manager.status()["source"] == "downloaded"
+    assert manager.available_catalog == (
+        None if damaged == "available_catalog" else pending
+    )
+    assert manager.etag is None and manager.last_checked == 0.0
 
 
 @pytest.mark.parametrize("pending", [False, True])
@@ -759,8 +1039,277 @@ async def test_future_timestamp_does_not_bypass_other_storage_validation(
     manager.store = MemoryStore(saved)
     monkeypatch.setattr(runtime.time, "time", lambda: 100.0)
     await manager.async_load()
-    assert manager.catalog is None
-    assert manager.available_catalog is None
+    assert manager.catalog == (None if corruption == "catalog" else saved["catalog"])
+    assert manager.available_catalog == (
+        None if corruption == "available_catalog" else saved["available_catalog"]
+    )
+    assert manager.incompatible_catalog is None
+    assert manager.last_checked == 0.0
     assert manager.etag is None
     assert manager.last_error
     assert manager.store.save_calls == 0
+
+
+@pytest.mark.parametrize("raw", [[], "invalid catalogue"])
+async def test_malformed_catalogue_store_falls_back_without_overwriting(
+    check_manager, raw
+):
+    check_manager.store = MemoryStore(raw)
+    await check_manager.async_load()
+    assert check_manager.catalog is None
+    assert check_manager.available_catalog is None
+    assert check_manager.status()["source"] == "bundled"
+    assert "using bundled data" in check_manager.last_error
+    assert check_manager.store.saved == raw
+    assert check_manager.store.save_calls == 0
+
+
+@pytest.mark.parametrize("malformed", ["v3", "deep"])
+async def test_malformed_active_generation_preserves_independent_staged_update(
+    hass, malformed
+):
+    if malformed == "v3":
+        damaged = {
+            "schema_version": 3,
+            "catalog_version": 3,
+            "defaults": {},
+            "models": [None],
+        }
+    else:
+        nested = []
+        for _ in range(1200):
+            nested = [nested]
+        damaged = {
+            "schema_version": data.BUNDLED_CATALOG["schema_version"],
+            "extra": nested,
+        }
+    staged = _versioned_candidate()
+    manager = runtime.ModelCatalogManager(hass)
+    # Return the decoded Store payload, without adding a recursive copy in the test.
+    manager.store = SimpleNamespace(
+        async_load=AsyncMock(
+            return_value={"catalog": damaged, "available_catalog": staged}
+        ),
+        async_save=AsyncMock(),
+    )
+    await manager.async_load()
+    assert manager.catalog is None
+    assert manager.available_catalog == staged
+    assert manager.status()["last_error"]
+    manager.store.async_save.assert_not_awaited()
+
+
+@pytest.mark.parametrize("increment", [0, 1, 2])
+async def test_staged_integrity_and_failed_check_status_survive_restart(
+    check_manager, monkeypatch, increment
+):
+    staged = _versioned_candidate(increment=2)
+    _chunked_transport(monkeypatch, json.dumps(staged).encode())
+    assert (await check_manager.async_check(force=True))["check_outcome"] == "success"
+
+    replacement = _versioned_candidate(increment=increment)
+    replacement["models"][0]["display_name"] = "Different release"
+    _chunked_transport(monkeypatch, json.dumps(replacement).encode())
+    rejected = await check_manager.async_check(force=True)
+    assert rejected["check_outcome"] == "validation"
+    assert rejected["last_check_error"]
+    assert check_manager.available_catalog == staged
+
+    restarted = runtime.ModelCatalogManager(check_manager.hass)
+    restarted.store = check_manager.store
+    await restarted.async_load()
+    assert restarted.available_catalog == staged
+    assert (await restarted.async_check())["last_check_error"] == rejected[
+        "last_check_error"
+    ]
+
+    newer = _versioned_candidate(increment=3)
+    _chunked_transport(monkeypatch, json.dumps(newer).encode())
+    assert (await restarted.async_check(force=True))["last_check_error"] is None
+    assert restarted.available_catalog == newer
+
+
+async def test_explicit_bundled_reset_repairs_native_store_and_keeps_evidence(
+    hass, monkeypatch
+):
+    manager = runtime.ModelCatalogManager(hass)
+    path = Path(manager.store.path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    evidence = path.with_name(path.name + ".corrupt.test")
+    evidence.write_bytes(b"quarantined catalogue bytes")
+    await manager.async_load()
+    assert manager.store.corruption_unavailable
+    assert manager.status()["source"] == "bundled"
+    assert manager.status()["check_outcome"] == "unchecked"
+    assert not path.exists()
+    inventory = AsyncMock(side_effect=ValueError("Unavailable assistant"))
+    monkeypatch.setattr(manager, "_candidate_inventory", inventory)
+
+    result = await manager.async_reset()
+    assert result["last_error"] is None
+    inventory.assert_not_awaited()
+    assert evidence.read_bytes() == b"quarantined catalogue bytes"
+    assert not manager.store.corruption_unavailable
+    restarted = runtime.ModelCatalogManager(hass)
+    await restarted.async_load()
+    assert restarted.status()["last_error"] is None
+    assert restarted.catalog is None
+    staged = _versioned_candidate()
+    _chunked_transport(monkeypatch, json.dumps(staged).encode())
+    assert (await restarted.async_check(force=True))["update_available"]
+    assert evidence.read_bytes() == b"quarantined catalogue bytes"
+
+
+async def test_catalogue_setup_retry_cleans_up_partial_registration(hass, monkeypatch):
+    cancelled = Mock()
+    register = Mock(side_effect=[RuntimeError("registration failed"), None])
+    monkeypatch.setattr(
+        runtime, "async_track_time_interval", Mock(return_value=cancelled)
+    )
+    monkeypatch.setattr(runtime.websocket_api, "async_register_command", register)
+    monkeypatch.setattr(runtime.ModelCatalogManager, "async_load", AsyncMock())
+    with pytest.raises(RuntimeError, match="registration failed"):
+        await runtime.async_setup_model_catalog(hass)
+    assert runtime.DATA_MANAGER not in hass.data
+    assert runtime._DATA_REFRESH not in hass.data
+    cancelled.assert_called_once()
+
+    await runtime.async_setup_model_catalog(hass)
+    manager = hass.data[runtime.DATA_MANAGER]
+    await runtime.async_setup_model_catalog(hass)
+    assert hass.data[runtime.DATA_MANAGER] is manager
+    assert register.call_count == 2
+    runtime.async_stop_model_catalog_refresh(hass)
+
+
+async def test_refresh_waits_for_authoritative_readback_after_lost_write_acknowledgement(
+    check_manager, monkeypatch
+):
+    manager = check_manager
+    candidate = _label_candidate()
+    fetch = _chunked_transport(monkeypatch, json.dumps(candidate).encode())
+    write = manager.store.async_save
+
+    async def committed_then_failed(payload):
+        await write(payload)
+        raise OSError("catalogue write acknowledgement lost")
+
+    unavailable = AsyncMock(side_effect=OSError("readback unavailable"))
+    with monkeypatch.context() as fault:
+        fault.setattr(manager.store, "async_save", committed_then_failed)
+        fault.setattr(manager.store, "async_load", unavailable)
+        pending = await manager.async_check(force=True)
+        assert not pending["update_available"]
+        assert (
+            pending["storage_error_code"] == "eoai_mutation_uncertain_recovery_pending"
+        )
+        assert await manager.async_check(force=True) == pending
+        assert fetch.call_count == 1
+        assert manager.store.save_calls == 1
+        assert unavailable.await_count == 2
+    recovered = await manager.async_check()
+    assert recovered["update_available"]
+    assert recovered["last_error"] is None
+    assert "storage_error_code" not in recovered
+    assert manager.available_catalog == candidate
+    assert fetch.call_count == 1 and manager.store.save_calls == 1
+
+
+async def test_reset_recovers_committed_bundled_catalogue_without_second_write(
+    check_manager, monkeypatch
+):
+    manager = check_manager
+    candidate = _label_candidate()
+    manager.available_catalog = candidate
+    assert (await manager.async_apply_update())["source"] == "downloaded"
+    activate = runtime.activate_catalog
+
+    def interrupt(value):
+        if value is None:
+            raise RuntimeError("cannot publish bundled model metadata yet")
+        activate(value)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(runtime, "activate_catalog", interrupt)
+        pending = await manager.async_reset()
+        assert pending["source"] == "downloaded"
+        assert (
+            pending["storage_error_code"] == "eoai_mutation_committed_recovery_pending"
+        )
+        assert manager.store.saved["catalog"] is None
+        assert manager.store.save_calls == 2
+    recovered = await manager.async_reset()
+    assert recovered["source"] == "bundled"
+    assert recovered["last_error"] is None
+    assert recovered["update_available"]
+    assert manager.available_catalog == candidate
+    assert manager.store.save_calls == 2
+
+
+async def test_bundled_reset_keeps_store_restored_by_operator_during_repair(
+    hass, monkeypatch
+):
+    manager = runtime.ModelCatalogManager(hass)
+    native_store = manager.store
+    path = Path(native_store.path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    evidence = path.with_name(path.name + ".corrupt.test")
+    evidence.write_bytes(b"quarantined")
+    await manager.async_load()
+    assert native_store.corruption_unavailable and not path.exists()
+    restored = json.dumps(
+        {
+            "version": 1,
+            "minor_version": 1,
+            "key": native_store.key,
+            "data": {"catalog": _label_candidate()},
+        }
+    ).encode()
+    write = manager._write_repaired_store
+
+    def concurrent_restore(payload):
+        path.write_bytes(restored)
+        write(payload)
+
+    monkeypatch.setattr(manager, "_write_repaired_store", concurrent_restore)
+    outcome = await manager.async_reset()
+    assert outcome["last_error"]
+    assert path.read_bytes() == restored
+    assert evidence.read_bytes() == b"quarantined"
+    assert manager.catalog is None
+
+
+async def test_catalogue_setup_failure_before_listener_registration_is_retryable(
+    hass, monkeypatch
+):
+    load = AsyncMock(side_effect=[OSError("catalogue load failed"), None])
+    monkeypatch.setattr(runtime.ModelCatalogManager, "async_load", load)
+    timer = Mock(return_value=Mock())
+    monkeypatch.setattr(runtime, "async_track_time_interval", timer)
+    register = Mock()
+    monkeypatch.setattr(runtime.websocket_api, "async_register_command", register)
+    initial_listeners = hass.bus.async_listen_once.call_count
+    with pytest.raises(OSError, match="catalogue load failed"):
+        await runtime.async_setup_model_catalog(hass)
+    assert runtime.DATA_MANAGER not in hass.data
+    assert hass.bus.async_listen_once.call_count == initial_listeners
+    timer.assert_not_called()
+    register.assert_not_called()
+    await runtime.async_setup_model_catalog(hass)
+    try:
+        assert runtime.DATA_MANAGER in hass.data
+        assert hass.bus.async_listen_once.call_count == initial_listeners + 1
+        timer.assert_called_once()
+        register.assert_called_once()
+    finally:
+        runtime.async_stop_model_catalog_refresh(hass)
+
+
+def test_catalogue_rejects_hosted_web_search_on_chat_completions():
+    candidate = _versioned_candidate()
+    model = next(item for item in candidate["models"] if item["id"] == "gpt-4.1")
+    model["tools"]["web_search"]["chat_completions"] = {"support": "always"}
+    with pytest.raises(
+        ValueError, match="Hosted web search requires the Responses API"
+    ):
+        data.validate_catalog(candidate)

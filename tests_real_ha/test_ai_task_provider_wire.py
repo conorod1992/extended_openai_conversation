@@ -19,15 +19,18 @@ from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_AUTO,
     API_MODE_CHAT_COMPLETIONS,
     API_MODE_RESPONSES,
+    CONF_CHAT_MODEL,
+    DEFAULT_AI_TASK_OPTIONS,
     DOMAIN,
 )
-from homeassistant.components import ai_task
+from homeassistant.components import ai_task, conversation
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.script import Script
 from tests.strict_provider_contract import validate_request
+from tests_real_ha.test_acceptance_lifecycle import _make_entry
 from tests_real_ha.test_ai_task_runtime import CallerAPI, ContextProbeTool, _entry
 from tests_real_ha.test_provider_wire_e2e import (
     _chat_sse_text,
@@ -36,9 +39,54 @@ from tests_real_ha.test_provider_wire_e2e import (
     _raw_client,
     _responses_sse_text,
     _responses_sse_tool_call,
+    _say,
+    _speech,
 )
 
 MODES = (API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("suggestions", [[], ["suggested"]], ids=["empty", "suggested"])
+async def test_custom_select_schema_matches_home_assistant(hass, monkeypatch, mode, suggestions):
+    from jsonschema import Draft202012Validator
+
+    from homeassistant.helpers.selector import SelectSelector
+
+    single = SelectSelector({"options": suggestions, "custom_value": True})
+    multiple = SelectSelector({"options": suggestions, "custom_value": True, "multiple": True})
+    closed = SelectSelector({"options": ["closed"]})
+    structure = vol.Schema(
+        {
+            vol.Required("single"): single,
+            vol.Required("nested"): {
+                vol.Required("multiple"): multiple,
+                vol.Required("closed"): closed,
+            },
+        }
+    )
+    payload = {"single": "custom", "nested": {"multiple": ["another", "another"], "closed": "closed"}}
+    assert structure(payload) == payload
+    entry, entity_id = await _task_entity(hass, mode)
+    wire = _wire(monkeypatch, entry, [_text_reply(mode, json.dumps(payload))])
+    result = await ai_task.async_generate_data(
+        hass, task_name="Custom Select", entity_id=entity_id,
+        instructions="Return selections", structure=structure,
+    )
+    assert result.data == payload
+    body = wire.requests[0]["body"]
+    response_format = (
+        body["text"]["format"]
+        if mode == API_MODE_RESPONSES
+        else body["response_format"]["json_schema"]
+    )
+    assert response_format["strict"] is True
+    validator = Draft202012Validator(response_format["schema"])
+    validator.validate(payload)
+    invalid = {**payload, "nested": {**payload["nested"], "closed": "custom"}}
+    assert not validator.is_valid(invalid)
+    with pytest.raises(vol.Invalid):
+        structure(invalid)
 
 
 @pytest.mark.parametrize(
@@ -277,6 +325,107 @@ async def test_plain_and_structured_ai_tasks_cross_sdk_wire(
     assert output_format["strict"] is True
     assert set(output_format["schema"]["properties"]) == {"answer", "count"}
     assert output_format["schema"]["required"] == ["answer", "count"]
+
+
+@pytest.mark.parametrize("model", ["gpt-6.2-sol", "gpt-6.2-astra"])
+@pytest.mark.parametrize("mode", MODES)
+async def test_gpt_62_ai_task_structured_output(hass, monkeypatch, model, mode):
+    entry, entity_id = await _task_entity(hass, mode, chat_model=model)
+    wire = _wire(monkeypatch, entry, [_text_reply(mode, '{"ready":true}')])
+
+    result = await ai_task.async_generate_data(
+        hass,
+        task_name="Readiness",
+        entity_id=entity_id,
+        instructions="Return readiness.",
+        structure=vol.Schema({vol.Required("ready"): bool}),
+    )
+
+    assert result.data == {"ready": True}
+    _assert_paths(wire, mode, 1)
+    body = wire.requests[0]["body"]
+    assert body["model"] == model
+    if mode == API_MODE_RESPONSES:
+        output_format = body["text"]["format"]
+        assert body["reasoning"] == {"effort": "low"}
+    else:
+        output_format = body["response_format"]["json_schema"]
+        assert body["reasoning_effort"] == "low"
+    assert output_format["strict"] is True
+    assert output_format["schema"]["required"] == ["ready"]
+    assert {"temperature", "top_p", "logprobs", "top_logprobs", "max_tokens"}.isdisjoint(body)
+    assert "message.output_text.logprobs" not in body.get("include", [])
+
+
+@pytest.mark.parametrize(
+    ("mode", "saved_model", "effort", "expected_model", "wire_mode"),
+    [
+        (API_MODE_AUTO, None, "low", "gpt-6.1-terra", API_MODE_RESPONSES),
+        (API_MODE_CHAT_COMPLETIONS, None, "medium", "gpt-5.2", API_MODE_CHAT_COMPLETIONS),
+        (API_MODE_CHAT_COMPLETIONS, "gpt-6-luna", "none", "gpt-6-luna", API_MODE_CHAT_COMPLETIONS),
+        (API_MODE_CHAT_COMPLETIONS, None, "minimal", None, API_MODE_CHAT_COMPLETIONS),
+    ],
+    ids=["auto", "chat", "explicit-model", "no-compatible-model"],
+)
+async def test_omitted_direct_model_upgrades_for_conversation_and_ai_task(
+    hass, monkeypatch, mode, saved_model, effort, expected_model, wire_mode
+):
+    from custom_components.extended_openai_conversation_responses.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    options = {"api_mode": mode, "reasoning_effort": effort, "max_tokens": 777}
+    if saved_model is not None:
+        options[CONF_CHAT_MODEL] = saved_model
+    entry = _make_entry(conversation_options=options)
+    entry.add_to_hass(hass)
+    task = next(s for s in entry.subentries.values() if s.subentry_type == "ai_task_data")
+    task_options = dict(DEFAULT_AI_TASK_OPTIONS)
+    task_options.pop(CONF_CHAT_MODEL)
+    task_options.update(options)
+    hass.config_entries.async_update_subentry(entry, task, data=task_options)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    agent = conversation.async_get_agent(hass, entry.entry_id)
+    entity_id = er.async_get(hass).async_get_entity_id(ai_task.DOMAIN, DOMAIN, task.subentry_id)
+    wire = _wire(
+        monkeypatch,
+        entry,
+        [_text_reply(wire_mode, "Assist ready."), _text_reply(wire_mode, '{"ready":true}')],
+    )
+
+    assert _speech(await _say(hass, agent)) == "Assist ready."
+    result = await ai_task.async_generate_data(
+        hass,
+        task_name="Readiness",
+        entity_id=entity_id,
+        instructions="Report readiness.",
+        structure=vol.Schema({vol.Required("ready"): bool}),
+    )
+    assert result.data == {"ready": True}
+    _assert_paths(wire, wire_mode, 2)
+    for request in wire.requests:
+        body = request["body"]
+        assert body["model"] == (expected_model or "gpt-5-mini")
+        if wire_mode == API_MODE_RESPONSES:
+            assert body["reasoning"]["effort"] == effort
+            assert body["max_output_tokens"] == 777
+        else:
+            assert body["reasoning_effort"] == effort
+            assert body["max_completion_tokens"] == 777
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+    if expected_model is None:
+        assert agent.subentry.data == options
+        assert task.data == task_options
+        notices = diagnostics["model_selection_notices"]
+        assert {notice["subentry_type"] for notice in notices} == {
+            "conversation", "ai_task_data"
+        }
+        assert all("Select a current model" in notice["message"] for notice in notices)
+    else:
+        assert agent.subentry.data == {**options, CONF_CHAT_MODEL: expected_model}
+        assert task.data == {**task_options, CONF_CHAT_MODEL: expected_model}
+        assert "model_selection_notices" not in diagnostics
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -958,7 +1107,8 @@ async def test_provider_failure_script_respects_continue_on_error(
         ) as raised:
             await script.async_run(context=Context())
         assert "Optional summary rate limited" not in str(raised.value)
-        assert isinstance(raised.value.__cause__, RateLimitError)
+        assert raised.value.__cause__ is None
+        assert raised.value.__context__ is None
     await hass.async_block_till_done()
     assert len(followups) == int(continue_on_error)
     _assert_paths(wire, mode, 1)

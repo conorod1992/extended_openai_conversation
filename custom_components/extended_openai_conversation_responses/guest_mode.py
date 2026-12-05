@@ -9,21 +9,27 @@ from datetime import datetime
 import logging
 from typing import Any, cast
 
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import (
     area_registry as ar,
     device_registry as dr,
     entity_registry as er,
+    label_registry as lr,
     target as target_helpers,
 )
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.util import dt as dt_util
 
-from .agent_config import CONF_GUEST_WEB_SEARCH, DEFAULT_GUEST_WEB_SEARCH
+from .agent_config import (
+    DEFAULT_GUEST_WEB_SEARCH,
+    GUEST_EXCLUSION_FIELDS,
+    guest_policy_repair_fields,
+    has_current_guest_policy,
+    valid_guest_exclusion,
+)
 from .agent_maintenance import get_agent_maintenance_gate
 from .const import (
-    CONF_FUNCTION_GROUPS,
     CONF_GUEST_ALLOWED_FUNCTION_NAMES,
     CONF_GUEST_ALLOWED_GROUP_IDS,
     CONF_GUEST_CONTROL_EXCLUDED_AREAS,
@@ -52,7 +58,7 @@ from .const import (
     CONF_GUEST_SHARED_MEMORY_POLICY,
     CONF_GUEST_SHARED_MEMORY_READ,
     CONF_GUEST_SHARED_MEMORY_WRITE,
-    DEFAULT_PERSISTED_GUEST_MODE_ENABLED,
+    CONF_GUEST_WEB_SEARCH,
     DOMAIN,
     GUEST_POLICY_VERSION,
 )
@@ -60,10 +66,13 @@ from .function_tool_policy import runtime_function_tool_name
 from .functions.security import FunctionSecurity, classify_tool
 from .helpers import get_exposed_entities
 from .mutation_outcomes import after_confirmed_mutation
-from .persistence_hardening import _async_settle_transactional_save
+from .persistence_hardening import (
+    StorageRepairRequired,
+    _async_settle_transactional_save,
+)
 from .record_timestamps import parse_datetime
 from .storage_namespaces import GUEST_MODE_PREFIX as GUEST_MODE_STORAGE_PREFIX
-from .strict_store import PropagatingWriteStore
+from .strict_store import STORE_ENVELOPE_ERRORS, PropagatingWriteStore
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -218,12 +227,19 @@ def can_reuse_request_policy(request_policy: Any, guest_mode: Any) -> bool:
     )
 
 
+class _GuestModeStore(PropagatingWriteStore):
+    """Distinguish a corrupt null payload from absent Guest Mode settings."""
+
+    _allow_legacy_empty_envelope = True
+    _null_payload_label = "Guest Mode"
+
+
 class GuestModeManager:
     """Integration-owned, per-agent Guest Mode schedule."""
 
     def __init__(self, hass: HomeAssistant, entry_id: str, subentry_id: str) -> None:
         self.hass = hass
-        self._store = PropagatingWriteStore(
+        self._store = _GuestModeStore(
             hass,
             GUEST_MODE_STORAGE_VERSION,
             f"{GUEST_MODE_STORAGE_PREFIX}.{entry_id}.{subentry_id}",
@@ -232,6 +248,8 @@ class GuestModeManager:
             serialize_in_event_loop=False,
         ).bind_agent(entry_id, subentry_id)
         self._schedule: GuestModeSchedule | None = None
+        self._continuity_epoch = object()
+        self._last_observed_active = False
         self._listeners: set[Callable[[], None]] = set()
         self._cancel_transition: Callable[[], None] | None = None
         self._clock_check: asyncio.TimerHandle | None = None
@@ -254,9 +272,11 @@ class GuestModeManager:
             # later getter/setup can retry instead of silently disabling Guest Mode.
             try:
                 data = await self._store.async_load()
-            except Exception:
+            except Exception as err:
                 self._persistence_unavailable = True
                 self._cancel_transition_timer()
+                if isinstance(err, STORE_ENVELOPE_ERRORS):
+                    raise StorageRepairRequired("Guest Mode") from err
                 raise
             recovering = self._persistence_unavailable
             try:
@@ -264,14 +284,21 @@ class GuestModeManager:
             except TypeError, ValueError:
                 self._persistence_unavailable = True
                 self._cancel_transition_timer()
-                from .persistence_hardening import StorageRepairRequired
-
                 raise StorageRepairRequired("Guest Mode") from None
             self._schedule = schedule
             self._persistence_unavailable = False
             self._initialized = True
+            if recovering:
+                self._continuity_epoch = object()
             if recovering or self._listeners:
-                self._notify()
+                try:
+                    self._notify()
+                except Exception:
+                    _LOGGER.warning(
+                        "Guest Mode storage recovered, but transition notifications "
+                        "could not be scheduled",
+                        exc_info=True,
+                    )
 
     def _decode_stored_schedule(self, data: Any) -> GuestModeSchedule | None:
         """Read local legacy state consistently on startup and uncertain saves.
@@ -363,6 +390,10 @@ class GuestModeManager:
                 if scheduled
                 else "inactive"
             )
+        if now is None and self.authoritative_available:
+            if active and not self._last_observed_active:
+                self._continuity_epoch = object()
+            self._last_observed_active = active
         return {
             "state": state,
             "active_from": schedule.active_from if schedule else None,
@@ -373,6 +404,13 @@ class GuestModeManager:
             "source": schedule.source if schedule else None,
             "updated_at": schedule.updated_at if schedule else None,
         }
+
+    @property
+    def continuity_activation(self) -> object | None:
+        """Identify this interval without exposing or persisting a session identifier."""
+        if not self.authoritative_available or not self.is_active():
+            return None
+        return self._continuity_epoch
 
     def is_active(self, now: Any | None = None) -> bool:
         return bool(self.status(now)["currently_active"])
@@ -389,23 +427,30 @@ class GuestModeManager:
         """Apply a monotonic LLM restriction that can only widen the interval."""
         if not isinstance(start_now, bool):
             raise ValueError("start_now must be a boolean")
+        if not isinstance(make_indefinite, bool):
+            raise ValueError("make_indefinite must be a boolean")
         if start_now and active_from is not None:
             raise ValueError("start_now and active_from cannot be supplied together")
-        current = _as_utc(now or dt_util.utcnow())
-        requested_start = (
-            _parse_timestamp(self.hass, active_from, "active_from")
-            if active_from is not None
-            else current
-        )
-        requested_end = (
-            _parse_timestamp(self.hass, active_until, "active_until")
-            if active_until is not None
-            else None
-        )
-        if requested_end is not None and requested_end <= requested_start:
-            raise ValueError("active_until must be later than active_from")
-
         async with self._mutation_lock:
+            current = _as_utc(now or dt_util.utcnow())
+            requested_start = (
+                _parse_model_timestamp(self.hass, active_from, "active_from")
+                if active_from is not None
+                else current
+            )
+            requested_end = (
+                _parse_model_timestamp(self.hass, active_until, "active_until")
+                if active_until is not None
+                else None
+            )
+            if requested_end is not None and requested_end <= requested_start:
+                raise ValueError("active_until must be later than active_from")
+            if (
+                not make_indefinite
+                and requested_end is not None
+                and requested_end <= current
+            ):
+                raise ValueError("active_until must be in the future")
             existing = self._live_or_future_schedule(current)
             if existing is None:
                 start = requested_start
@@ -450,14 +495,16 @@ class GuestModeManager:
         """Replace the interval from an authenticated HA control surface."""
         current = _as_utc(now or dt_util.utcnow())
         start = (
-            _parse_timestamp(self.hass, active_from, "active_from")
+            _parse_timestamp(self.hass, active_from, "active_from", authored=True)
             if active_from is not None
             else current
         )
         end = (
             None
             if indefinite
-            else _parse_timestamp(self.hass, active_until, "active_until")
+            else _parse_timestamp(
+                self.hass, active_until, "active_until", authored=True
+            )
             if active_until is not None
             else None
         )
@@ -528,7 +575,15 @@ class GuestModeManager:
         first_listener = not self._listeners
         self._listeners.add(listener)
         if first_listener:
-            self._reschedule_transition()
+            try:
+                self._reschedule_transition()
+            except Exception:
+                # The watchdog can retry a missing boundary timer. The listener
+                # must still get its unsubscribe callback even if both failed.
+                _LOGGER.warning(
+                    "Could not register Guest Mode transition notifications",
+                    exc_info=True,
+                )
 
         def remove() -> None:
             self._listeners.discard(listener)
@@ -542,11 +597,11 @@ class GuestModeManager:
         """Retire queued callbacks as well as the registered HA timer."""
         self._transition_token = None
         cancel, self._cancel_transition = self._cancel_transition, None
+        clock_check, self._clock_check = self._clock_check, None
+        if clock_check is not None:
+            clock_check.cancel()
         if cancel is not None:
             cancel()
-        if self._clock_check is not None:
-            self._clock_check.cancel()
-            self._clock_check = None
 
     @callback
     def _reschedule_transition(self) -> None:
@@ -572,8 +627,16 @@ class GuestModeManager:
                 return
             current = dt_util.utcnow()
             remaining = sum(current < boundary for boundary in boundaries)
-            if remaining != len(future):
-                self._notify()
+            if remaining != len(future) or (
+                remaining and self._cancel_transition is None
+            ):
+                try:
+                    self._notify()
+                except Exception:
+                    _LOGGER.warning(
+                        "Could not reschedule Guest Mode transition notifications",
+                        exc_info=True,
+                    )
             else:
                 self._clock_check = self.hass.loop.call_later(
                     _CLOCK_RECONCILE_SECONDS, check_clock
@@ -652,6 +715,11 @@ class GuestModeManager:
             )
             settled = True
         finally:
+            if self.authoritative_available != was_available or (
+                self._schedule != previous
+                and not self._continuously_active(previous, self._schedule)
+            ):
+                self._continuity_epoch = object()
             # A failed write followed by a failed authoritative readback can
             # leave the old in-memory schedule unchanged but untrustworthy.
             # Notify once on that availability edge and retire obsolete timers.
@@ -676,6 +744,24 @@ class GuestModeManager:
                             "Could not notify Guest Mode listeners during save recovery"
                         )
 
+    def _continuously_active(
+        self,
+        previous: GuestModeSchedule | None,
+        current: GuestModeSchedule | None,
+    ) -> bool:
+        """Keep the activation identity when a write leaves Guest Mode active."""
+        now = dt_util.utcnow()
+        return all(
+            schedule is not None
+            and _parse_timestamp(self.hass, schedule.active_from, "active_from") <= now
+            and (
+                schedule.active_until is None
+                or now
+                < _parse_timestamp(self.hass, schedule.active_until, "active_until")
+            )
+            for schedule in (previous, current)
+        )
+
     def _live_or_future_schedule(self, now: Any) -> GuestModeSchedule | None:
         if self._persistence_unavailable:
             raise HomeAssistantError(
@@ -689,6 +775,8 @@ class GuestModeManager:
 
     def _notify(self) -> None:
         try:
+            if self.authoritative_available:
+                self.is_active()
             self._reschedule_transition()
         finally:
             for listener in tuple(self._listeners):
@@ -755,7 +843,26 @@ def resolve_guest_policy(
     """Resolve one restrictive policy from the current Guest state and config."""
     if manager is None or not manager.is_active():
         return GuestCapabilityPolicy.unrestricted()
-    if options.get(CONF_GUEST_POLICY_VERSION) == GUEST_POLICY_VERSION:
+    return resolve_saved_guest_policy(
+        hass, options, configured_tools, exposed_entities=exposed_entities
+    )
+
+
+def resolve_saved_guest_policy(
+    hass: HomeAssistant,
+    options: Mapping[str, Any],
+    configured_tools: Sequence[Mapping[str, Any]] = (),
+    *,
+    exposed_entities: Sequence[Mapping[str, Any]] | None = None,
+) -> GuestCapabilityPolicy:
+    """Resolve the policy as enforced during an active interval."""
+    if CONF_GUEST_POLICY_VERSION not in options:
+        if exposed_entities is None:
+            return _resolve_legacy_policy(hass, options, configured_tools)
+        return _resolve_legacy_policy(
+            hass, options, configured_tools, exposed_entities=exposed_entities
+        )
+    if has_current_guest_policy(options) and not guest_policy_repair_fields(options):
         if exposed_entities is None:
             return _resolve_exclusion_policy(hass, options, configured_tools)
         return _resolve_exclusion_policy(
@@ -764,29 +871,50 @@ def resolve_guest_policy(
             configured_tools,
             exposed_entities=exposed_entities,
         )
-    return _resolve_legacy_policy(hass, options, configured_tools)
+    return GuestCapabilityPolicy(
+        True,
+        readable_entity_ids=frozenset(),
+        controllable_entity_ids=frozenset(),
+        configured_tool_names=frozenset(),
+        personal_memory_read=False,
+        personal_memory_write=False,
+        shared_memory_read=False,
+        shared_memory_write=False,
+        archive_access=False,
+        archive_retention=False,
+        knowledge_access=False,
+        temporary_memory=False,
+        skills=False,
+        web_search=False,
+        private_capabilities=False,
+    )
 
 
 def _resolve_legacy_policy(
     hass: HomeAssistant,
     options: Mapping[str, Any],
     configured_tools: Sequence[Mapping[str, Any]],
+    *,
+    exposed_entities: Sequence[Mapping[str, Any]] | None = None,
 ) -> GuestCapabilityPolicy:
     """Preserve the pre-v2 allow-list policy without broadening access."""
-    readable = _resolve_legacy_entity_ids(hass, options, control=False)
-    controllable = _resolve_legacy_entity_ids(hass, options, control=True) & readable
-    groups = options.get(CONF_FUNCTION_GROUPS, ())
-    membership = (
-        {
-            name: group
-            for group in groups
-            if isinstance(group, Mapping)
-            for name in group.get("functions", ())
-            if isinstance(name, str)
-        }
-        if isinstance(groups, Sequence) and not isinstance(groups, (str, bytes))
-        else {}
+    baseline = _guest_exposure_ids(hass, exposed_entities)
+    readable = _resolve_legacy_entity_ids(
+        hass, options, control=False, entity_ids=baseline
     )
+    controllable = (
+        _resolve_legacy_entity_ids(hass, options, control=True, entity_ids=baseline)
+        & readable
+    )
+    from .function_groups import (
+        effective_configured_function_names,
+        safe_function_groups,
+    )
+
+    tools = [dict(tool) for tool in configured_tools]
+    groups = safe_function_groups(options, tools)
+    effective_names = effective_configured_function_names(options, tools, groups)
+    membership = {name: group for group in groups for name in group["functions"]}
     guest_tools = frozenset(
         str(tool.get("spec", {}).get("name"))
         for tool in configured_tools
@@ -798,6 +926,7 @@ def _resolve_legacy_policy(
             or membership[str(tool.get("spec", {}).get("name"))].get("guest_allowed")
             is True
         )
+        and tool["spec"]["name"] in effective_names
         and classify_tool(tool) <= FunctionSecurity.CONTROL
     )
     return GuestCapabilityPolicy(
@@ -808,16 +937,29 @@ def _resolve_legacy_policy(
         legacy_function_flags=True,
         personal_memory_read=False,
         personal_memory_write=False,
-        shared_memory_read=bool(options.get(CONF_GUEST_SHARED_MEMORY_READ, False)),
-        shared_memory_write=bool(options.get(CONF_GUEST_SHARED_MEMORY_WRITE, False)),
+        shared_memory_read=options.get(CONF_GUEST_SHARED_MEMORY_READ) is True,
+        shared_memory_write=options.get(CONF_GUEST_SHARED_MEMORY_WRITE) is True,
         archive_access=False,
         archive_retention=False,
-        knowledge_access=bool(options.get(CONF_GUEST_KNOWLEDGE_ENABLED, False)),
+        knowledge_access=options.get(CONF_GUEST_KNOWLEDGE_ENABLED) is True,
         temporary_memory=False,
         skills=False,
         web_search=False,
         private_capabilities=False,
     )
+
+
+def _guest_exposure_ids(
+    hass: HomeAssistant, exposed_entities: Sequence[Mapping[str, Any]] | None
+) -> set[str]:
+    exposed = (
+        exposed_entities if exposed_entities is not None else get_exposed_entities(hass)
+    )
+    return {
+        item["entity_id"]
+        for item in exposed
+        if isinstance(item, Mapping) and isinstance(item.get("entity_id"), str)
+    }
 
 
 def _resolve_exclusion_policy(
@@ -828,14 +970,7 @@ def _resolve_exclusion_policy(
     exposed_entities: Sequence[Mapping[str, Any]] | None = None,
 ) -> GuestCapabilityPolicy:
     """Resolve v2 against HA's normal assistant exposure, then subtract denies."""
-    exposed = (
-        exposed_entities if exposed_entities is not None else get_exposed_entities(hass)
-    )
-    baseline = {
-        item["entity_id"]
-        for item in exposed
-        if isinstance(item, Mapping) and isinstance(item.get("entity_id"), str)
-    }
+    baseline = _guest_exposure_ids(hass, exposed_entities)
     readable = baseline - resolve_guest_selector_entity_ids(
         hass,
         baseline,
@@ -861,22 +996,27 @@ def _resolve_exclusion_policy(
         if isinstance(tool.get("spec"), Mapping)
         and isinstance(tool["spec"].get("name"), str)
     }
+    from .function_groups import (
+        effective_configured_function_names,
+        safe_function_groups,
+    )
+
+    tools = [dict(tool) for tool in configured_by_name.values()]
+    groups = safe_function_groups(options, tools)
+    effective_names = effective_configured_function_names(options, tools, groups)
     function_policy = options.get(CONF_GUEST_FUNCTION_POLICY, "off")
     if function_policy == "on":
-        guest_tools = set(configured_by_name)
+        guest_tools = effective_names
     elif function_policy == "custom":
         guest_tools = _string_set(options.get(CONF_GUEST_ALLOWED_FUNCTION_NAMES, ()))
         selected_groups = _string_set(options.get(CONF_GUEST_ALLOWED_GROUP_IDS, ()))
-        groups = options.get(CONF_FUNCTION_GROUPS, ())
-        if isinstance(groups, Sequence) and not isinstance(groups, (str, bytes)):
-            guest_tools.update(
-                name
-                for group in groups
-                if isinstance(group, Mapping) and group.get("id") in selected_groups
-                for name in group.get("functions", ())
-                if isinstance(name, str)
-            )
-        guest_tools &= set(configured_by_name)
+        guest_tools.update(
+            name
+            for group in groups
+            if group["id"] in selected_groups
+            for name in group["functions"]
+        )
+        guest_tools &= effective_names
     else:
         guest_tools = set()
     guest_tools = {
@@ -907,12 +1047,25 @@ def _resolve_exclusion_policy(
         knowledge_access=knowledge_policy == "on" or bool(knowledge_sources),
         temporary_memory=False,
         skills=False,
-        web_search=bool(options.get(CONF_GUEST_WEB_SEARCH, DEFAULT_GUEST_WEB_SEARCH)),
+        web_search=options.get(CONF_GUEST_WEB_SEARCH, DEFAULT_GUEST_WEB_SEARCH) is True,
         private_capabilities=False,
     )
 
 
 GUEST_MODE_RESTRICT_TOOL_NAME = runtime_function_tool_name("guest_mode", "restrict")
+
+
+def validate_guest_activation_arguments(arguments: object) -> None:
+    """Validate opt-in Guest activation before generic tool coercion."""
+    properties = guest_mode_restrict_tool()["spec"]["parameters"]["properties"]
+    if not isinstance(arguments, Mapping):
+        raise ValueError("Guest Mode activation arguments must be an object")
+    if arguments.keys() - properties.keys():
+        raise ValueError("Unknown Guest Mode activation arguments")
+    for field, value in arguments.items():
+        expected = properties[field]["type"]
+        if not isinstance(value, str if expected == "string" else bool):
+            raise ValueError(f"{field} must be a {expected}")
 
 
 def guest_mode_restrict_tool() -> dict[str, Any]:
@@ -958,33 +1111,28 @@ def guest_policy_editor_snapshot(
     exposed_entities: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Return a v2 editor draft, conservatively translating legacy settings."""
-    activation_enabled = options.get(
-        CONF_GUEST_MODE_ENABLED, DEFAULT_PERSISTED_GUEST_MODE_ENABLED
-    )
-    keys = (
-        CONF_GUEST_EXCLUDED_ENTITIES,
-        CONF_GUEST_EXCLUDED_DOMAINS,
-        CONF_GUEST_EXCLUDED_AREAS,
-        CONF_GUEST_EXCLUDED_LABELS,
-        CONF_GUEST_CONTROL_EXCLUDED_ENTITIES,
-        CONF_GUEST_CONTROL_EXCLUDED_DOMAINS,
-        CONF_GUEST_CONTROL_EXCLUDED_AREAS,
-        CONF_GUEST_CONTROL_EXCLUDED_LABELS,
-        CONF_GUEST_KNOWLEDGE_SOURCE_IDS,
-        CONF_GUEST_ALLOWED_FUNCTION_NAMES,
-        CONF_GUEST_ALLOWED_GROUP_IDS,
-    )
-    if options.get(CONF_GUEST_POLICY_VERSION) == GUEST_POLICY_VERSION:
+    activation_enabled = options.get(CONF_GUEST_MODE_ENABLED) is True
+    if has_current_guest_policy(options):
+        separate_control = options.get(CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS, False)
         return {
             CONF_GUEST_POLICY_VERSION: GUEST_POLICY_VERSION,
             CONF_GUEST_MODE_ENABLED: activation_enabled,
-            CONF_GUEST_WEB_SEARCH: bool(
-                options.get(CONF_GUEST_WEB_SEARCH, DEFAULT_GUEST_WEB_SEARCH)
+            CONF_GUEST_WEB_SEARCH: (
+                options.get(CONF_GUEST_WEB_SEARCH, DEFAULT_GUEST_WEB_SEARCH) is True
             ),
-            **{key: sorted(_string_set(options.get(key, ()))) for key in keys},
-            CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS: options.get(
-                CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS, False
-            ),
+            **{
+                key: _guest_exclusion_editor_values(key, options.get(key, []))
+                for key in GUEST_EXCLUSION_FIELDS
+            },
+            **{
+                key: sorted(_string_set(options.get(key, ())))
+                for key in (
+                    CONF_GUEST_KNOWLEDGE_SOURCE_IDS,
+                    CONF_GUEST_ALLOWED_FUNCTION_NAMES,
+                    CONF_GUEST_ALLOWED_GROUP_IDS,
+                )
+            },
+            CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS: separate_control is not False,
             CONF_GUEST_KNOWLEDGE_POLICY: options.get(
                 CONF_GUEST_KNOWLEDGE_POLICY, "off"
             ),
@@ -994,19 +1142,22 @@ def guest_policy_editor_snapshot(
             ),
         }
 
-    exposed = (
-        exposed_entities if exposed_entities is not None else get_exposed_entities(hass)
+    baseline = _guest_exposure_ids(hass, exposed_entities)
+    baseline.update(getattr(er.async_get(hass), "entities", {}))
+    # An unrecognized stored version is blocked by the runtime. Starting with
+    # no legacy grants keeps its conversion draft conservative as well.
+    if CONF_GUEST_POLICY_VERSION in options:
+        options = {}
+    readable = _resolve_legacy_entity_ids(
+        hass, options, control=False, entity_ids=baseline
     )
-    baseline = {
-        item["entity_id"]
-        for item in exposed
-        if isinstance(item, Mapping) and isinstance(item.get("entity_id"), str)
-    }
-    readable = _resolve_legacy_entity_ids(hass, options, control=False)
-    controllable = _resolve_legacy_entity_ids(hass, options, control=True) & readable
+    controllable = (
+        _resolve_legacy_entity_ids(hass, options, control=True, entity_ids=baseline)
+        & readable
+    )
     legacy_tools = _resolve_legacy_policy(hass, options, configured_tools)
-    shared_read = bool(options.get(CONF_GUEST_SHARED_MEMORY_READ, False))
-    shared_write = bool(options.get(CONF_GUEST_SHARED_MEMORY_WRITE, False))
+    shared_read = options.get(CONF_GUEST_SHARED_MEMORY_READ) is True
+    shared_write = options.get(CONF_GUEST_SHARED_MEMORY_WRITE) is True
     return {
         CONF_GUEST_POLICY_VERSION: GUEST_POLICY_VERSION,
         CONF_GUEST_MODE_ENABLED: activation_enabled,
@@ -1021,7 +1172,7 @@ def guest_policy_editor_snapshot(
         CONF_GUEST_CONTROL_EXCLUDED_AREAS: [],
         CONF_GUEST_CONTROL_EXCLUDED_LABELS: [],
         CONF_GUEST_KNOWLEDGE_POLICY: (
-            "on" if options.get(CONF_GUEST_KNOWLEDGE_ENABLED, False) else "off"
+            "on" if options.get(CONF_GUEST_KNOWLEDGE_ENABLED) is True else "off"
         ),
         CONF_GUEST_KNOWLEDGE_SOURCE_IDS: [],
         CONF_GUEST_FUNCTION_POLICY: (
@@ -1043,6 +1194,39 @@ def guest_policy_editor_snapshot(
     }
 
 
+def unresolved_guest_exclusions(
+    hass: HomeAssistant, options: Mapping[str, Any]
+) -> list[str]:
+    """Return saved IDs absent from their authoritative registry."""
+    if not has_current_guest_policy(options):
+        return []
+    entities = hass.data.get(er.DATA_REGISTRY)
+    areas = hass.data.get(ar.DATA_REGISTRY)
+    labels = hass.data.get(lr.DATA_REGISTRY)
+    unresolved: set[str] = set()
+    for field in GUEST_EXCLUSION_FIELDS:
+        for value in _string_set(options.get(field)):
+            if not valid_guest_exclusion(field, value):
+                continue
+            if field.endswith("_entities"):
+                if (
+                    entities is not None
+                    and entities.async_get(value) is None
+                    and hass.states.get(value) is None
+                ):
+                    unresolved.add(value)
+            elif field.endswith("_areas"):
+                if areas is not None and areas.async_get_area(value) is None:
+                    unresolved.add(value)
+            elif (
+                field.endswith("_labels")
+                and labels is not None
+                and labels.async_get_label(value) is None
+            ):
+                unresolved.add(value)
+    return sorted(unresolved)
+
+
 def _effective_guest_entity_area(
     hass: HomeAssistant, entity: Any, device: Any
 ) -> str | None:
@@ -1058,7 +1242,11 @@ def _effective_guest_entity_area(
 
 
 def _resolve_legacy_entity_ids(
-    hass: HomeAssistant, options: Mapping[str, Any], *, control: bool
+    hass: HomeAssistant,
+    options: Mapping[str, Any],
+    *,
+    control: bool,
+    entity_ids: set[str] | None = None,
 ) -> set[str]:
     prefix = "controllable" if control else "readable"
     entity_key = (
@@ -1075,12 +1263,18 @@ def _resolve_legacy_entity_ids(
     domains = _string_set(options.get(domain_key, ()))
     areas = _string_set(options.get(area_key, ()))
     labels = _string_set(options.get(label_key, ()))
+    if not (explicit or domains or areas or labels):
+        return set()
     entity_registry = er.async_get(hass)
     device_registry = dr.async_get(hass)
     area_registry = ar.async_get(hass)
     allowed: set[str] = set()
-    for state in hass.states.async_all():
-        entity_id = state.entity_id
+    candidates = (
+        (state.entity_id for state in hass.states.async_all())
+        if entity_ids is None
+        else entity_ids
+    )
+    for entity_id in candidates:
         registry_entry = entity_registry.async_get(entity_id)
         device = (
             device_registry.async_get(registry_entry.device_id)
@@ -1103,6 +1297,51 @@ def _resolve_legacy_entity_ids(
             allowed.add(entity_id)
     _LOGGER.debug("Resolved %d Guest %s entities", len(allowed), prefix)
     return allowed
+
+
+def async_setup_guest_entity_renames(hass: HomeAssistant) -> None:
+    """Follow Home Assistant entity renames for saved individual exclusions."""
+    from .live_subentry_updates import update_live_subentry
+
+    listener_key = f"{DOMAIN}.guest_entity_renames"
+    if listener_key in hass.data:
+        return
+
+    @callback
+    def renamed(event: Event[Any]) -> None:
+        changes = event.data.get("changes", {})
+        old = changes.get("entity_id") if isinstance(changes, Mapping) else None
+        new = event.data.get("entity_id")
+        if (
+            event.data.get("action") != "update"
+            or not isinstance(old, str)
+            or not isinstance(new, str)
+            or old == new
+        ):
+            return
+        for entry in hass.config_entries.async_entries(DOMAIN):
+            for subentry in tuple(entry.subentries.values()):
+                candidate = dict(subentry.data)
+                changed = False
+                for key in (
+                    CONF_GUEST_EXCLUDED_ENTITIES,
+                    CONF_GUEST_CONTROL_EXCLUDED_ENTITIES,
+                    CONF_GUEST_READABLE_ENTITIES,
+                    CONF_GUEST_CONTROLLABLE_ENTITIES,
+                ):
+                    selectors = candidate.get(key)
+                    if isinstance(selectors, (list, tuple)) and old in selectors:
+                        candidate[key] = [
+                            new if selector == old else selector
+                            for selector in selectors
+                        ]
+                        changed = True
+                if changed:
+                    update_live_subentry(hass, entry, subentry, data=candidate)
+
+    hass.data[listener_key] = hass.bus.async_listen(
+        er.EVENT_ENTITY_REGISTRY_UPDATED, renamed
+    )
 
 
 def resolve_guest_selector_entity_ids(
@@ -1338,13 +1577,34 @@ def guest_arguments_allowed_runtime(
     return inspect(value)
 
 
+def _guest_exclusion_editor_values(field: str, values: Any) -> list[str]:
+    """Keep recognizable selectors in the explicit repair draft."""
+    candidates = [values] if isinstance(values, str) else values
+    return sorted(
+        {
+            value.strip()
+            for value in _string_set(candidates)
+            if valid_guest_exclusion(field, value.strip())
+        }
+    )
+
+
 def _string_set(value: Any) -> set[str]:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
         return set()
     return {item for item in value if isinstance(item, str) and item}
 
 
-def _parse_timestamp(hass: HomeAssistant | None, value: str, field: str) -> datetime:
+def _parse_model_timestamp(hass: HomeAssistant, value: str, field: str) -> datetime:
+    """Require a time of day in addition to the ISO date."""
+    if not isinstance(value, str) or not any(marker in value for marker in "Tt "):
+        raise ValueError(f"{field} must be an ISO 8601 timestamp with a time of day")
+    return _parse_timestamp(hass, value, field, authored=True)
+
+
+def _parse_timestamp(
+    hass: HomeAssistant | None, value: str, field: str, *, authored: bool = False
+) -> datetime:
     parsed = parse_datetime(value) if isinstance(value, str) else None
     if parsed is None:
         if hass is None:
@@ -1356,6 +1616,20 @@ def _parse_timestamp(hass: HomeAssistant | None, value: str, field: str) -> date
         zone = dt_util.get_time_zone(hass.config.time_zone)
         if zone is None:
             raise ValueError("Home Assistant timezone is unavailable")
+        if authored:
+            from .local_time import wall_time_instants
+
+            try:
+                candidates = wall_time_instants(parsed, zone)
+            except (OverflowError, ValueError) as err:
+                raise ValueError(f"{field} is outside the supported range") from err
+            if not candidates:
+                raise ValueError(f"{field} does not exist in Home Assistant's timezone")
+            if len(candidates) != 1:
+                raise ValueError(
+                    f"{field} occurs twice in Home Assistant's timezone; specify a UTC offset"
+                )
+            return candidates.pop()
         parsed = parsed.replace(tzinfo=zone)
     return _as_utc(parsed, field=field)
 

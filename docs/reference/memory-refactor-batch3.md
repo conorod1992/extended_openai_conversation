@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Memory refactor — Batch 3: conversation-model semantic resolution (historical)
 
 !!! note "Historical policy — superseded"

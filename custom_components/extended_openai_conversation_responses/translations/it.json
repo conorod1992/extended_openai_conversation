@@ -96,6 +96,10 @@
             "name": "Interrogazione immagine",
             "description": "Prendi le immagini e rispondi alle domande su di esse",
             "fields": {
+                "azure_model": {
+                    "name": "Modello Azure sottostante",
+                    "description": "Per un nome di distribuzione Azure personalizzato, inserisci l’ID del modello sottostante per determinare il formato dell’API e il limite predefinito di token in uscita."
+                },
                 "config_entry": {
                     "name": "Voce di configurazione",
                     "description": "La voce di configurazione da utilizzare per questo servizio"

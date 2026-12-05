@@ -46,12 +46,13 @@ const local_run_summary = {count: 46, start_date: usageBounds.startDate, end_dat
 const all = await loadAllUsageDays(async () => ({days: [], local_run_summary}));
 assert.deepEqual(all.local_run_summary, local_run_summary);
 const e = value => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
-const ui = {_e: e, _usageHistoryWindow: "7", _hass: {config: {time_zone: "UTC"}}};
-const markup = renderUsageDiagnostics(ui, {summary: {today: {date: today}}, days: {days: [], local_run_summary}, runs: {runs: [{request_count: 0}]}});
+const ui = {_e: e, _usageHistoryWindow: "7", _hass: {config: {time_zone: "UTC"}},
+  _call: async () => ({days: [], local_run_summary})};
+const markup = renderUsageDiagnostics(ui, {summary: {today: {date: today}}, days: await loadUsageWindow(ui, "7"), runs: {runs: [{request_count: 0}]}});
 assert.match(markup, /Retained runs without provider requests<\/span><strong>46<\/strong>/);
 assert.match(markup, /retention may exclude older runs/);
 ui._usageHistoryWindow = "30";
-assert.match(renderUsageDiagnostics(ui, {summary: {today: {date: today}}, days: {days: [], local_run_summary}}), /<strong>Unavailable<\/strong>/);
+assert.match(renderUsageDiagnostics(ui, {summary: {today: {date: today}}, days: await loadUsageWindow(ui, "30")}), /<strong>Unavailable<\/strong>/);
 
 const hit = {session_id: "long", turn_index: 25, turn_id: "t25", excerpt: "needle <script>", timestamp: today};
 const conversation = {_e: e, _formatDate: x => x, _empty: x => x, _contentData: {sessions: {sessions: searchSessionRows({results: [hit]})}}};

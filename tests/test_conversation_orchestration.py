@@ -13,6 +13,7 @@ import pytest
 
 from custom_components.extended_openai_conversation_responses import (
     conversation as conversation_module,
+    debug,
 )
 from custom_components.extended_openai_conversation_responses.const import (
     CONF_CONTINUE_CONVERSATION,
@@ -137,15 +138,16 @@ def _pipeline_fixture(monkeypatch, *, text: str = "hello"):
         lambda *_args, **_kwargs: nullcontext(chat_log),
     )
 
-    async def process():
+    async def process(*, turn_scope=scope, continuity=resolution, continuity_device_id=None):
         return await entity._async_process_claimed(
             user_input,
             llm_context,
             policy,
-            scope,
+            turn_scope,
             "kitchen",
             15,
-            resolution,
+            continuity,
+            continuity_device_id=continuity_device_id,
         )
 
     return entity, user_input, chat_log, policy, process
@@ -232,7 +234,16 @@ async def test_consumed_request_rule_bypasses_local_intent_and_provider(
         conversation_module, "async_try_handle_local_intent", try_local_intent
     )
 
-    result = await process()
+    manager = debug.get_debug_manager(entity.hass, "entry", "agent")
+    manager.configure(enabled=True)
+    with debug.conversation_debug_trace(entity, _user_input):
+        result = await process()
+
+    [summary] = manager.summaries()
+    assert summary["usage_run_id"] == ("run-1" if with_usage else None)
+    assert summary["successful"] is successful
+    assert summary["error_type"] == (None if successful else "RequestRuleExecutionFailed")
+    assert summary["provider_request_count"] == 0
 
     assert result.response.speech["plain"]["speech"] == speech
     assert result.continue_conversation is (
@@ -249,6 +260,23 @@ async def test_consumed_request_rule_bypasses_local_intent_and_provider(
         None if successful else intent.IntentResponseErrorCode.UNKNOWN
     )
     assert payload["handled_locally"] is True
+
+
+async def test_debug_records_admitted_chat_id_before_archive_preparation(monkeypatch):
+    entity, user_input, chat_log, _, process = _pipeline_fixture(monkeypatch)
+    entity._async_begin_archive_session.side_effect = RuntimeError("archive preparation failed")
+    manager = debug.get_debug_manager(entity.hass, "entry", "agent")
+    manager.configure(enabled=True)
+
+    with pytest.raises(RuntimeError, match="archive preparation failed"):
+        with debug.conversation_debug_trace(entity, user_input):
+            await process(continuity=ContinuityResolution(None, None, [], False))
+
+    [summary] = manager.summaries()
+    assert summary["resolved_conversation_id"] == chat_log.conversation_id
+    assert summary["usage_run_id"] is None
+    capture = manager.get(summary["debug_id"])
+    assert capture["continuity"]["admitted_conversation_id"] == chat_log.conversation_id
 
 
 @pytest.mark.parametrize("native_response", ["Native response", "Done"])
@@ -730,8 +758,10 @@ async def test_assist_passes_configured_continuity_scope_timeout_and_guest_names
     assert args[1].device_id == "kitchen"
     assert args[2:] == ("kitchen", "incoming-ha-id", 37)
     assert resolve.await_args.kwargs == {
-        "namespace": "guest" if guest else None,
-        "native_user_id": "alice",
+        "namespace": entity._continuity.guest_namespace(
+            entity._guest_continuity_access(GuestCapabilityPolicy(guest))
+        ),
+        "native_authenticated": True,
     }
 
 
@@ -771,20 +801,21 @@ async def test_assist_continue_mode_reaches_final_conversation_result(
 ):
     entity, invoke, _, _ = _assist_fixture(monkeypatch)
     entity.subentry.data[CONF_CONTINUE_CONVERSATION] = mode
+    reply = "Reply?" if ha_default else "Reply"
 
     async def model(log, **kwargs):
         assert kwargs["conditional_continue"] is (
             mode == CONTINUE_CONVERSATION_CONDITIONAL
         )
-        log.continue_conversation = ha_default
+        log.continue_conversation = not ha_default
         log.content.append(
-            conversation.AssistantContent(agent_id=entity.entity_id, content="Reply")
+            conversation.AssistantContent(agent_id=entity.entity_id, content=reply)
         )
         return decision
 
     entity._async_handle_chat_log.side_effect = model
     result = await invoke()
-    assert result.response.speech["plain"]["speech"] == "Reply"
+    assert result.response.speech["plain"]["speech"] == reply
     assert result.continue_conversation is expected
 
 
@@ -1092,15 +1123,118 @@ async def test_broadcast_failure_after_queue_insertion_never_repeats_effect(hass
     manager = IntercomManager(hass)
     manager._enabled = True
     monkeypatch.setattr(manager, "resolve_targets", lambda **_: ["assist_satellite.kitchen"])
-    def fail_after_insertion(_entity_id):
-        raise HomeAssistantError("delivery setup failed after insertion")
-    monkeypatch.setattr(manager, "_schedule_drain", fail_after_insertion)
+    hass.async_create_task.side_effect = HomeAssistantError("delivery worker unavailable")
     monkeypatch.setattr(broadcast_command, "async_get_intercom", AsyncMock(return_value=manager))
     send = AsyncMock(wraps=manager.async_send)
     manager.async_send = send
     result = await process()
-    assert result.response.error_code is not None
+    assert result.response.speech["plain"]["speech"] == "Broadcast queued."
     send.assert_awaited_once()
-    assert len(manager.history()) == len(manager._queues["assist_satellite.kitchen"]) == 1
+    [item] = manager.history()
+    delivery = item["deliveries"]["assist_satellite.kitchen"]
+    assert (delivery["status"], delivery["detail"]) == ("failed", "worker_unavailable")
+    assert not manager.pending() and not manager._expiry_by_message
+    hass.services.async_call.assert_not_awaited()
     entity._async_handle_message_with_ha_tools.assert_not_awaited()
     assert entity.hass.bus.async_fire.call_args.args[1]["handled_locally"] is True
+
+
+async def test_resumed_mapped_voice_archive_keeps_live_private_marker_through_restore(
+    monkeypatch,
+):
+    from custom_components.extended_openai_conversation_responses import (
+        restore_recovery,
+    )
+    from custom_components.extended_openai_conversation_responses.const import (
+        CONF_ARCHIVE_ENABLED,
+        CONF_ARCHIVE_SESSION_TIMEOUT_MINUTES,
+    )
+    from custom_components.extended_openai_conversation_responses.conversation_archive import (
+        ConversationArchive,
+    )
+    from tests.test_conversation_archive import FakeArchiveStorage
+    from tests.test_selective_restore_concurrency import RestoreHarness
+
+    tx = RestoreHarness(monkeypatch)
+    entity, request, log, _, process = _pipeline_fixture(monkeypatch)
+    config = {
+        CONF_ARCHIVE_ENABLED: True,
+        CONF_ARCHIVE_SESSION_TIMEOUT_MINUTES: 1,
+        CONF_CONVERSATION_CONTINUITY: CONVERSATION_CONTINUITY_DEVICE,
+        CONF_CONVERSATION_TIMEOUT_MINUTES: 15,
+    }
+    entity.subentry.data.update(config)
+    request.context = Context()
+    entity._usage = _UsageRecorder()
+    scope = user_scope(
+        "alice", source="device_mapping", device_id="assist_satellite.kitchen"
+    )
+    device_id = "kitchen-registry-id"
+    now = dt_util.utcnow()
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    agent_id = tx.subentry.subentry_id
+    continuity = entity._continuity = ConversationContinuity(agent_id)
+    resolution = await continuity.async_resolve(
+        CONVERSATION_CONTINUITY_DEVICE,
+        scope,
+        device_id,
+        None,
+        15,
+        native_authenticated=False,
+    )
+    log.conversation_id = resolution.conversation_id
+    archive = entity._archive = ConversationArchive(FakeArchiveStorage(), agent_id)
+    await archive.async_initialize()
+
+    async def begin(key, archive_scope, conversation_id, *_args, **_kwargs):
+        assert archive_scope.device_id == device_id
+        return await archive.async_begin_session(
+            key,
+            archive_scope,
+            conversation_id,
+            archive_enabled=True,
+            shared_archive_enabled=False,
+            inactivity_minutes=1,
+        )
+
+    async def handle(*_args, **_kwargs):
+        assert _ACTIVE_TURN.get().scope.device_id == scope.device_id
+        for operation in ("private", "resume", "private"):
+            result = await entity._async_execute_archive_tool(operation, {})
+            assert "error" not in result, result
+        return conversation.ConversationResult(
+            response=intent.IntentResponse(language="en"),
+            conversation_id=log.conversation_id,
+        )
+
+    entity._async_begin_archive_session.side_effect = begin
+    entity._async_handle_message_with_ha_tools.side_effect = handle
+    monkeypatch.setattr(
+        conversation_module,
+        "async_try_handle_local_intent",
+        AsyncMock(return_value=None),
+    )
+    await process(
+        turn_scope=scope, continuity=resolution, continuity_device_id=device_id
+    )
+    await continuity.async_release(resolution.key, resolution.claim_token)
+
+    current = replace(
+        tx.state,
+        config=config,
+        archive_sessions=list(archive._sessions.values()),
+        archive_active=dict(archive._active),
+    )
+    target = replace(current, archive_sessions=[], archive_active=None)
+    monkeypatch.setattr(restore_recovery, "_active_agent", lambda *_: entity)
+    now += timedelta(minutes=2)
+    verified = await restore_recovery._async_destination_archive_liveness(
+        tx.hass, tx.entry.entry_id, agent_id, current, target
+    )
+    prepared = restore_recovery._with_destination_archive_privacy(
+        target, current, agent_id, verified_live=verified
+    )
+    assert prepared.archive_active == current.archive_active
+    [private] = prepared.archive_sessions
+    assert private.retention_state == "private"
+    assert private.source_device_id == device_id

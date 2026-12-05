@@ -337,6 +337,7 @@ def test_full_validation_includes_specialists_and_accounts_for_all_workflows():
         "live-openai-catalog-conformance.yml",
         "live-openai-canary.yml",
         "live-openai-full-e2e.yml",
+        "live-openai-release-models.yml",
     }
     assert set(workflows) | {"nightly-programme.yml"} | excluded == {
         path.name for path in (root / ".github/workflows").iterdir()

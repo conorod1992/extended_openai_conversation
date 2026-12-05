@@ -14,6 +14,8 @@ from tests.test_speech_scope_regressions import all_splits, streamed
     "source,expected",
     [
         ("```yaml\nname: house\n```", "name: house"),
+        ("~~~~yaml\nurl: https://example.com/automation\n  delay: 5\n~~~~~\n~~After~~", "url: https://example.com/automation\n  delay: 5\nAfter"),
+        ("~~~text\n```\nhttps://example.com\n~~~", "```\nhttps://example.com"),
         (
             "Intro\n  ```python title\nprint('hello')\n  ```\nAfter",
             "Intro\nprint('hello')\nAfter",

@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import timedelta
 from functools import partial
 import json
+from threading import get_ident
 
 import pytest
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
@@ -19,6 +20,7 @@ from custom_components.extended_openai_conversation_responses.agent_config impor
 from custom_components.extended_openai_conversation_responses.sensor import UsageSensor
 from custom_components.extended_openai_conversation_responses.usage import (
     RequestUsage,
+    UsageRun,
     async_get_usage,
 )
 from homeassistant.components.sensor import SensorStateClass
@@ -389,6 +391,54 @@ async def test_local_run_counts_use_recorded_days_after_timezone_change(
     assert after_clear["local_run_summary"]["count"] == 0
 
 
+async def test_usage_daily_pages_share_an_off_loop_count_until_retention_expires(hass, freezer):
+    from tests_real_ha.test_entry_point_contract_matrix import _management
+
+    freezer.move_to("2026-10-10T12:00:00Z")
+    agent = await _sensor_agent(hass)
+    command = await _management(hass, agent)
+    manager = agent._usage
+    reads = []
+    loop_thread = get_ident()
+
+    class ObservedRuns(list):
+        def __iter__(self):
+            reads.append(get_ident())
+            return super().__iter__()
+
+    now = dt_util.utcnow()
+    stamp = (now - timedelta(days=manager.run_retention_days) + timedelta(hours=1)).isoformat()
+    record = UsageRun(
+        "cached", stamp, stamp, 0, agent.subentry.subentry_id, None, None,
+        accounting_date="2026-10-09",
+    )
+    manager.runs = ObservedRuns([record])
+    for day in ("2026-10-08", "2026-10-09"):
+        manager._day_for_accounting(day)
+
+    async def report(offset):
+        return await command(
+            "daily", section="usage", start_date="2026-10-08", end_date="2026-10-09",
+            limit=1, offset=offset,
+        )
+
+    first, second = await report(0), await report(1)
+    assert first["days"][0]["date"] != second["days"][0]["date"]
+    assert first["local_run_summary"] == second["local_run_summary"]
+    assert first["local_run_summary"]["count"] == 1
+    assert len(reads) == 1 and reads[0] != loop_thread
+
+    freezer.move_to(now + timedelta(hours=2))
+    assert (await report(1))["local_run_summary"]["count"] == 0
+    assert len(reads) == 2 and reads[1] != loop_thread
+    manager.runs = ObservedRuns([UsageRun(
+        "replacement", now.isoformat(), now.isoformat(), 0, agent.subentry.subentry_id,
+        None, None, accounting_date="2026-10-09",
+    )])
+    assert (await report(1))["local_run_summary"]["count"] == 1
+    assert len(reads) == 3 and reads[2] != loop_thread
+
+
 async def test_usage_sensors_rebind_from_volatile_to_durable_without_polling(hass):
     from custom_components.extended_openai_conversation_responses.sensor import (
         rebind_usage_sensors,
@@ -515,6 +565,58 @@ async def test_last_response_keeps_recorder_counters_with_oversized_labels(hass,
     assert recorded.attributes["input"] == 17
     assert recorded.attributes["success"] is True
     assert usage.latest_run.models == [model]
+
+
+@pytest.mark.parametrize("mode", ["chat_completions", "responses"])
+async def test_last_response_usage_bounds_oversized_provider_counts(hass, monkeypatch, mode):
+    from homeassistant.components import conversation
+    from tests_real_ha.test_provider_wire_e2e import (
+        _chat_sse_text,
+        _install_wire,
+        _responses_sse_text,
+        _say,
+        _speech,
+    )
+
+    agent = await _sensor_agent(hass, api_mode=mode, memory_mode="off", usage_run_retention_days=7)
+    entities = await _enabled_usage_entities(hass, agent)
+    entity_id = entities["last_response_usage"].entity_id
+    agent = conversation.async_get_agent(hass, agent.entry.entry_id)
+    assert agent is not None
+
+    def reply(text, input_tokens, output_tokens, total_tokens, cached, reasoning):
+        responses = mode == "responses"
+        body = _responses_sse_text(text) if responses else _chat_sse_text(text)
+        events = [json.loads(line[6:]) for line in body.splitlines() if line.startswith(b"data: {")]
+        event = events[-1]["response"] if responses else events[-1]
+        input_key, output_key = ("input", "output") if responses else ("prompt", "completion")
+        event["usage"] = {
+            f"{input_key}_tokens": input_tokens,
+            f"{output_key}_tokens": output_tokens,
+            "total_tokens": total_tokens,
+            f"{input_key}_tokens_details": {"cached_tokens": cached},
+            f"{output_key}_tokens_details": {"reasoning_tokens": reasoning},
+        }
+        data = "".join(f"data: {json.dumps(item)}\n\n" for item in events)
+        return (data if responses else data + "data: [DONE]\n\n").encode()
+
+    oversized = 10**255
+    wire = _install_wire(monkeypatch, agent, [
+        reply("First answer", 17, 39, oversized, 3, oversized),
+        reply("Next answer", 5, 6, 11, 1, 2),
+    ])
+    for text, totals in (
+        ("First answer", (56, 17, 39, 3, 0)),
+        ("Next answer", (11, 5, 6, 1, 2)),
+    ):
+        assert _speech(await _say(hass, agent)) == text
+        await hass.async_block_till_done()
+        state = hass.states.get(entity_id)
+        assert int(state.state) == totals[0]
+        assert tuple(state.attributes[key] for key in ("input", "output", "cached_input", "reasoning")) == totals[1:]
+    assert len(wire.requests) == 2
+    saved = await agent._usage.async_backup_data()
+    assert [run["total_tokens"] for run in saved["runs"]][-2:] == [56, 11]
 
 
 @pytest.mark.parametrize("checkpoint_total", [0, 503])
@@ -893,7 +995,7 @@ async def test_usage_aggregate_repair_preserves_recorder(hass, freezer, damaged_
     summary = usage_summary(manager)
     assert summary["latest"] is None
     assert "storage repair" in summary["storage_warning"]
-    chart = usage_daily_page(manager, start_date="2026-06-30", end_date="2026-06-30")
+    chart = await usage_daily_page(manager, start_date="2026-06-30", end_date="2026-06-30")
     assert chart["storage_warning"] == summary["storage_warning"]
     assert {hass.states.get(entity_id).state for entity_id in ids.values()} == {
         "unavailable" if damaged_store == "daily" else "85"

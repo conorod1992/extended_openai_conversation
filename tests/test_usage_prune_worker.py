@@ -15,13 +15,20 @@ from tests.test_usage_detail_lifecycle import _manager, _request, _run
 async def test_prune_survivors_worker_and_transaction(monkeypatch, scenario):
     loop_thread = threading.get_ident()
     threads = set()
-    convert = usage.asdict
+    scan_threads = set()
+    convert = usage._serialize_usage_details
+    scan = usage.UsageManager._pruned_detail_state
 
-    def checked(record):
+    def checked(requests, runs):
         threads.add(threading.get_ident())
-        return convert(record)
+        return convert(requests, runs)
 
-    monkeypatch.setattr(usage, "asdict", checked)
+    def checked_scan(manager, retention=None):
+        scan_threads.add(threading.get_ident())
+        return scan(manager, retention)
+
+    monkeypatch.setattr(usage, "_serialize_usage_details", checked)
+    monkeypatch.setattr(usage.UsageManager, "_pruned_detail_state", checked_scan)
     now = dt_util.utcnow()
     size = 30000 if scenario != "tiny" else 1
     run_count = 10000 if scenario != "tiny" else 1
@@ -78,6 +85,8 @@ async def test_prune_survivors_worker_and_transaction(monkeypatch, scenario):
             assert len(saved) == 1
             assert len(saved[0]["requests"]) == size
             assert len(saved[0]["runs"]) == run_count
+    assert scan_threads
+    assert (loop_thread in scan_threads) is (scenario == "tiny")
 
 
 async def test_pruning_allows_loop_work_while_survivor_conversion_is_pending(
@@ -89,18 +98,18 @@ async def test_pruning_allows_loop_work_while_survivor_conversion_is_pending(
     loop_thread = threading.get_ident()
     started = asyncio.Event()
     release = threading.Event()
-    convert = usage.asdict
+    convert = usage._serialize_usage_details
     first = True
 
-    def gated(record):
+    def gated(requests, runs):
         nonlocal first
         if first and threading.get_ident() != loop_thread:
             first = False
             loop.call_soon_threadsafe(started.set)
             assert release.wait(10), "test did not release worker"
-        return convert(record)
+        return convert(requests, runs)
 
-    monkeypatch.setattr(usage, "asdict", gated)
+    monkeypatch.setattr(usage, "_serialize_usage_details", gated)
     manager = _manager(
         DetailStorage(), request_retention_days=365, run_retention_days=365
     )
@@ -123,3 +132,31 @@ async def test_pruning_allows_loop_work_while_survivor_conversion_is_pending(
         result = await task
     assert result == {"deleted_requests": 1, "deleted_runs": 0}
     assert len(manager.requests) == 30000 and len(manager.runs) == 10000
+
+
+async def test_failed_retention_prune_retries_during_inactivity(monkeypatch):
+    from tests.test_usage_accounting_recovery import (
+        FailingCheckpointStorage,
+        _wait_for_checkpoint,
+    )
+
+    monkeypatch.setattr(usage, "_USAGE_PRUNE_RETRY_SECONDS", 0.03)
+    store = FailingCheckpointStorage()
+    manager = _manager(store, request_retention_days=7, run_retention_days=7)
+    manager.requests = [
+        _request("expired", (dt_util.utcnow() - timedelta(days=8)).isoformat()),
+        _request("retained", dt_util.utcnow().isoformat()),
+    ]
+    store.remaining_failures = 1
+    await manager._async_prune_usage_if_due()
+    await manager._prune_task
+    assert [record.request_id for record in manager.requests] == ["expired", "retained"]
+    assert manager._prune_retry_handle is not None
+    await _wait_for_checkpoint(
+        lambda: store.data is not None and len(manager.requests) == 1
+    )
+    assert [record["request_id"] for record in store.data["requests"]] == ["retained"]
+    assert [record.request_id for record in manager.requests] == ["retained"]
+    assert store.attempted_writes == 2
+    assert manager._prune_retry_handle is None
+    await manager.async_prepare_for_deletion()

@@ -17,7 +17,7 @@ An API key is simply a private code that lets Home Assistant send requests to Op
 6. Create the key.
 7. **Copy it immediately.** OpenAI only shows the full secret key when it is created.
 8. Return to Home Assistant and paste it into **OpenAI API key**.
-9. Leave **Show advanced provider settings** off unless you know you need a custom endpoint.
+9. Leave **Show advanced provider settings** off for global OpenAI if Home Assistant has no `OPENAI_BASE_URL` environment override. If it does, enable advanced settings and set **Base URL** to `https://api.openai.com/v1` to use the global endpoint explicitly.
 
 That's it.
 

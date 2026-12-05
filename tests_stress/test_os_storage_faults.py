@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from builtins import open as open_file
 from collections.abc import Iterator
 from datetime import timedelta
 import errno
+import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import atomicwrites
 import pytest
@@ -81,6 +84,7 @@ async def test_delayed_scheduler_same_process_recovers_after_write_and_read_fail
     from copy import deepcopy
     import json
 
+    from custom_components.extended_openai_conversation_responses import delayed_tools
     from custom_components.extended_openai_conversation_responses.agent_config import (
         normalize_agent_config,
     )
@@ -113,6 +117,7 @@ async def test_delayed_scheduler_same_process_recovers_after_write_and_read_fail
 
     async def turn_off(call):
         effects.append(call)
+        hass.states.async_set("light.scheduler_recovery", "off")
         delivered.set()
 
     hass.services.async_register("light", "turn_off", turn_off)
@@ -180,46 +185,59 @@ async def test_delayed_scheduler_same_process_recovers_after_write_and_read_fail
     original_worker = next(iter(manager._tasks.values()))
     assert not effects
     replace = atomicwrites.replace_atomic
-    load = ha_storage.json_util.load_json
     write_attempted = asyncio.Event()
+    fail_writes = True
+    failed_reads = 0
+    monkeypatch.setattr(delayed_tools, "_STORAGE_RECOVERY_DELAYS", (0, 0, 0))
 
     def failed_replace(source, destination):
-        if Path(destination) == path:
+        if fail_writes and Path(destination) == path:
             if boundary == "after":
                 replace(source, destination)
             hass.loop.call_soon_threadsafe(write_attempted.set)
             raise OSError(errno.EIO, "Controlled delayed write failure")
         return replace(source, destination)
 
-    def failed_read(filename, *args, **kwargs):
-        if Path(filename) == path:
+    def failed_open(filename, *args, **kwargs):
+        nonlocal failed_reads
+        # Fail both the transactional readback and the first recovery read.
+        # Let HA's real JSON reader wrap the filesystem error.
+        if Path(filename) == path and failed_reads < 2:
+            failed_reads += 1
             raise OSError(errno.EIO, "Controlled delayed readback failure")
-        return load(filename, *args, **kwargs)
+        return open_file(filename, *args, **kwargs)
 
     with monkeypatch.context() as fault:
         fault.setattr(atomicwrites, "replace_atomic", failed_replace)
-        fault.setattr(ha_storage.json_util, "load_json", failed_read)
-        if phase == "schedule":
-            await schedule("unacknowledged", expect_uncertain=True)
-            assert write_attempted.is_set()
-        else:
-            await asyncio.wait_for(write_attempted.wait(), 8)
-            await asyncio.gather(original_worker, return_exceptions=True)
-        assert not manager._setup_complete and not manager._started
-        assert not manager._quarantined
-        assert not manager._records and not manager._tasks and not effects
-        # A retry while the read fault is active now enters permanent startup
-        # quarantine. This scenario instead exercises successful same-process
-        # recovery after storage becomes readable again.
-        if phase == "schedule" and timing == "overdue":
-            await asyncio.sleep(2.1)
-    disk = json.loads(path.read_text())["data"]["calls"]
-    expected = len(disk) if phase == "schedule" else int(boundary == "before")
-    recovered = await async_setup_delayed_tools(hass)
-    assert recovered is manager
+        fault.setattr(ha_storage.json_util, "open", failed_open, raising=False)
+        # Let the triggering transaction finish before releasing the automatic
+        # recovery task to perform its first read.
+        async with manager._setup_lock:
+            if phase == "schedule":
+                await schedule("unacknowledged", expect_uncertain=True)
+                assert write_attempted.is_set()
+            else:
+                await asyncio.wait_for(write_attempted.wait(), 8)
+                await asyncio.gather(original_worker, return_exceptions=True)
+            assert not manager._quarantined
+            assert not manager.available and not manager._started
+            assert not manager._records and not manager._tasks and not effects
+            assert failed_reads == 1
+            recovery = manager._recovery_task
+            assert recovery is not None
+            if phase == "schedule" and timing == "overdue":
+                await asyncio.sleep(2.1)
+            disk = json.loads(path.read_text())["data"]["calls"]
+            pending_ids = {
+                item["call_id"] for item in disk if item["status"] == "pending"
+            }
+            fail_writes = False
+        await asyncio.wait_for(asyncio.shield(recovery), 8)
+        assert failed_reads == 2
+    expected = len(pending_ids)
     assert manager._setup_complete and manager._started
     assert not manager._invalidated_tasks
-    assert len(manager._tasks) == expected
+    assert manager._tasks.keys() <= pending_ids
     async with asyncio.timeout(8):
         while len(effects) < expected:
             delivered.clear()
@@ -227,6 +245,9 @@ async def test_delayed_scheduler_same_process_recovers_after_write_and_read_fail
         while manager._tasks:
             await asyncio.sleep(0.01)
     assert len(effects) == expected
+    assert hass.states.get("light.scheduler_recovery").state == (
+        "off" if expected else "on"
+    )
     assert not manager._records
     assert json.loads(path.read_text())["data"]["calls"] == []
     # A discarded executing tombstone must not hide or replay the next healthy call.
@@ -262,6 +283,74 @@ async def test_delayed_scheduler_same_process_recovers_after_write_and_read_fail
     )
 
 
+@pytest.mark.parametrize(
+    "barrier",
+    ["corrupt-json", "corrupt-rename-denied", "malformed-queue", "unsupported-version"],
+)
+async def test_delayed_scheduler_quarantines_native_storage_barriers(
+    hass, monkeypatch, real_store_io, barrier
+):
+    import json
+
+    await hass.async_start()
+    manager = DelayedToolManager(hass)
+    await manager.async_setup()
+    await manager._store.async_save({"calls": []})
+    path = Path(manager._store.path)
+    corrupt = barrier.startswith("corrupt-")
+    data = (
+        "{"
+        if corrupt
+        else json.dumps(
+            {
+                "version": 999
+                if barrier == "unsupported-version"
+                else manager._store.version,
+                "minor_version": manager._store.minor_version,
+                "key": manager._store.key,
+                "data": {"calls": [None]}
+                if barrier == "malformed-queue"
+                else {"calls": []},
+            }
+        )
+    )
+    await hass.async_add_executor_job(path.write_text, data)
+    replace = atomicwrites.replace_atomic
+    rename = os.rename
+
+    def failed_replace(source, destination):
+        if Path(destination) == path:
+            raise OSError(errno.EIO, "Controlled delayed write failure")
+        return replace(source, destination)
+
+    def failed_rename(source, destination, *args, **kwargs):
+        if Path(source) == path:
+            raise PermissionError(
+                errno.EACCES, "Controlled corrupt-file rename failure"
+            )
+        return rename(source, destination, *args, **kwargs)
+
+    entity = SimpleNamespace(
+        entry=SimpleNamespace(entry_id="entry"),
+        subentry=SimpleNamespace(subentry_id="assistant"),
+    )
+    with monkeypatch.context() as fault:
+        fault.setattr(atomicwrites, "replace_atomic", failed_replace)
+        if barrier == "corrupt-rename-denied":
+            fault.setattr(os, "rename", failed_rename)
+        with pytest.raises(OSError):
+            await manager.async_schedule(
+                entity, "probe", {}, None, execution_delay={"seconds": 900}
+            )
+
+    assert manager._quarantined and not manager.available
+    assert manager._recovery_task is None
+    assert not manager._tasks and not manager._records
+    if barrier == "corrupt-json":
+        [path] = list(path.parent.glob(path.name + ".corrupt.*"))
+    assert await hass.async_add_executor_job(path.read_text) == data
+
+
 def _raise_os_error(number: int):
     def fail(*args, **kwargs):
         del args, kwargs
@@ -279,9 +368,10 @@ def _files(path: str) -> set[str]:
 async def test_public_consumer_recovers_first_after_commit_and_failed_readback(
     hass, monkeypatch, real_store_io, stress_trace, owner, api_mode
 ):
-    """Assist is the first caller after restoration; no test getter heals runtime."""
+    """Assist recovers the committed generation on its first eligible attempt."""
     import json
 
+    from custom_components.extended_openai_conversation_responses import agent_configuration
     from custom_components.extended_openai_conversation_responses.memory import (
         PersistentMemory,
     )
@@ -308,6 +398,9 @@ async def test_public_consumer_recovers_first_after_commit_and_failed_readback(
         function_tool_error_recovery=True,
     )
     entry = agent.entry
+    now = 100.0
+    if owner == "knowledge":
+        monkeypatch.setattr(agent_configuration, "monotonic", lambda: now)
     if owner == "memory":
         manager = agent._memory
         await manager.async_add(
@@ -381,22 +474,28 @@ async def test_public_consumer_recovers_first_after_commit_and_failed_readback(
             fault.setattr(Store, "_async_load_data", unreadable)
             with pytest.raises(OSError, match="commit acknowledgement"):
                 await mutate()
+            reads_after_write = len(readbacks)
             result, failed_wire = await say("degraded-consumer")
             if owner == "knowledge":
+                assert len(readbacks) == reads_after_write + 1
                 assert result.response.error_code is not None
                 assert len(failed_wire.requests) == 1
             else:
-                # Native memory tools expose an explicit error to the model.
-                assert len(failed_wire.requests) == 2
-                failed = _provider_result(
-                    failed_wire.requests[1], api_mode, "degraded-consumer"
-                )
-                if isinstance(failed, str):
-                    failed = json.loads(failed)
-                assert failed["status"] == "error"
-                assert failed["error"] == "persistent memory has not been initialized"
+                # The tool catalogue withholds access until memory can recover.
+                assert result.response.error_code is not None
+                assert len(failed_wire.requests) == 1
+                tools = failed_wire.requests[0]["body"].get("tools", [])
+                assert all(tool.get("function", tool).get("name") != name for tool in tools)
+                assert not manager.initialized
         assert readbacks
-        # First request after restoring the dependency, with the original entity.
+        if owner == "knowledge":
+            # Restoring the disk does not probe it during cooldown. The first
+            # eligible Assist request owns recovery of the original manager.
+            result, cooldown_wire = await say("cooldown-consumer")
+            assert result.response.error_code is not None
+            assert len(cooldown_wire.requests) == 1
+            assert not manager.initialized
+            now += agent_configuration._KNOWLEDGE_FAILURE_RETRY_SECONDS
         result, recovered_wire = await say("restored-consumer")
         assert _speech(result) == "Read committed state"
         payload = json.dumps(
@@ -785,7 +884,7 @@ async def test_broadcast_switch_failure_does_not_report_enabled(
     await manager.async_initialize()
     assert manager.enabled is False
     with monkeypatch.context() as fault:
-        fault.setattr(ha_file.os, "replace", _raise_os_error(errno.EACCES))
+        fault.setattr(atomicwrites, "replace_atomic", _raise_os_error(errno.EACCES))
         with pytest.raises(OSError, match="Private storage write failed"):
             await manager.async_set_enabled(True)
     assert manager.enabled is False
@@ -912,7 +1011,10 @@ async def test_usage_explicit_deletion_requires_real_durable_write(
                 fresh = await _fresh_usage(hass, usage)
             assert len(fresh.requests) == len(fresh.runs) == 1
         result = await delete()
-        assert result == {"deleted_requests": 1, "deleted_runs": 1}
+        expected = {"deleted_requests": 1, "deleted_runs": 1}
+        if operation == "clear":
+            expected["storage_warning"] = None
+        assert result == expected
         assert usage.requests == usage.runs == []
         assert json.loads(path.read_bytes())["data"] == {"requests": [], "runs": []}
         assert usage._detail_storage._delay_handle is None

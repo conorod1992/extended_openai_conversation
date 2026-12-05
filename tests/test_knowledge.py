@@ -33,6 +33,9 @@ from custom_components.extended_openai_conversation_responses.knowledge import (
 from custom_components.extended_openai_conversation_responses.management_ui import (
     async_management_command,
 )
+from custom_components.extended_openai_conversation_responses.persistence_hardening import (
+    StorageRepairRequired,
+)
 from homeassistant.exceptions import HomeAssistantError
 
 
@@ -74,6 +77,106 @@ async def _library(storage=None) -> KnowledgeLibrary:
     library = KnowledgeLibrary(storage or FakeStorage())
     await library.async_initialize()
     return library
+
+
+@pytest.mark.parametrize(
+    ("options", "error"),
+    [
+        ({"create_token": "unknown"}, "Invalid Knowledge create token"),
+        ({"create_token": 42}, "Invalid Knowledge create token"),
+        ({"confirm_duplicate": 1}, "must be a boolean"),
+    ],
+)
+async def test_knowledge_rejects_invalid_create_receipt_arguments(options, error):
+    storage = FakeStorage()
+    library = await _library(storage)
+    before = deepcopy(storage.data)
+    with pytest.raises(ValueError, match=error):
+        await library.async_create("Guide", "", "Check the filter.", **options)
+    assert storage.data == before
+
+
+async def test_deleted_knowledge_receipt_does_not_authorize_another_submission():
+    storage = FakeStorage()
+    library = await _library(storage)
+    token = "1" * 32
+    original = await library.async_create(
+        "Guide", "", "Check the filter.", create_token=token
+    )
+    assert await library.async_delete(original.source_id)
+    reloaded = await _library(storage)
+    with pytest.raises(ValueError, match="belongs to a different submission"):
+        await reloaded.async_create("Guide", "", "Different text.", create_token=token)
+    result = await reloaded.async_create(
+        "Guide", "", "Check the filter.", create_token=token
+    )
+    assert result.source_id == original.source_id
+    assert await reloaded.async_search("filter") == []
+
+
+async def test_knowledge_deleted_receipt_limit_preserves_latest_acknowledgement(
+    monkeypatch,
+):
+    monkeypatch.setattr(knowledge, "_MAX_DELETED_CREATION_RECEIPTS", 1)
+    library = await _library()
+    first = await library.async_create("First", "", "First item", create_token="a" * 32)
+    second = await library.async_create(
+        "Second", "", "Second item", create_token="b" * 32
+    )
+    assert await library.async_delete(first.source_id)
+    assert await library.async_delete(second.source_id)
+    assert set(library._deleted_creation_receipts) == {second.source_id}
+
+
+@pytest.mark.parametrize("offset", [-1, True, "2"])
+async def test_knowledge_search_rejects_invalid_offset_before_ranking(offset):
+    library = await _library()
+    with pytest.raises(ValueError, match="offset must be a nonnegative integer"):
+        await library.async_search("filter", offset=offset)
+
+
+async def test_cancelled_backup_replacement_clears_committed_knowledge_repair():
+    storage = FakeStorage({"sources": [{"damaged": True}]})
+    library = await _library(storage)
+    assert library.needs_storage_repair
+    started, release = asyncio.Event(), asyncio.Event()
+    save = storage.async_save
+
+    async def delayed_save(data):
+        started.set()
+        await release.wait()
+        await save(data)
+
+    storage.async_save = delayed_save
+    task = asyncio.create_task(library.async_replace_backup([]))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert storage.data == {"sources": []}
+    assert not library.needs_storage_repair
+    assert await library.async_backup_data() == {"sources": []}
+
+
+async def test_nonempty_storage_without_sources_requires_repair():
+    from custom_components.extended_openai_conversation_responses.persistence_hardening import (
+        StorageRepairRequired,
+    )
+
+    data = {"recoverable": ["original contents"]}
+    storage = FakeStorage(data)
+    with pytest.raises(StorageRepairRequired):
+        await _library(storage)
+    with pytest.raises(StorageRepairRequired):
+        knowledge._migrated_storage_payload(data)
+    assert storage.data == data
+    assert (await _library(FakeStorage({}))).source_count == 0
 
 
 async def test_management_knowledge_create_replay_and_duplicate_confirmation(
@@ -118,6 +221,42 @@ async def test_management_knowledge_create_replay_and_duplicate_confirmation(
     with pytest.raises(ValueError, match="changed in another tab"):
         await fresh.async_update(replay.source_id, title="Stale edit", expected_revision=replay.updated_at)
     assert fresh.total_source_count == 3
+
+
+async def test_management_validates_source_ids_and_update_confirmation(
+    hass, management_agent, management_message, monkeypatch
+):
+    legacy_id = " 012 "
+    storage = StorageDouble({
+        "sources": [_stored_source("12"), {**_stored_source(legacy_id), "title": "Legacy guide"}]
+    })
+    library = await _library(storage)
+    monkeypatch.setattr(
+        "custom_components.extended_openai_conversation_responses.management_ui.async_get_knowledge",
+        AsyncMock(return_value=library),
+    )
+    for action in ("get", "update", "delete"):
+        with pytest.raises(ValueError, match="source_id"):
+            await async_management_command(
+                hass, "admin", True,
+                management_message("knowledge", action, source_id=12, title="Wrong", confirm=True),
+            )
+    for invalid_flag in ("true", 1, None):
+        with pytest.raises(ValueError, match="confirm_duplicate must be a boolean"):
+            await async_management_command(
+                hass, "admin", True,
+                management_message("knowledge", "update", source_id=legacy_id,
+                                   confirm_duplicate=invalid_flag, title="Wrong"),
+            )
+        with pytest.raises(ValueError, match="confirm_duplicate must be a boolean"):
+            await library.async_update(legacy_id, title="Wrong", confirm_duplicate=invalid_flag)
+    storage.async_save.assert_not_awaited()
+    updated = await async_management_command(
+        hass, "admin", True,
+        management_message("knowledge", "update", source_id=legacy_id, title="Exact match"),
+    )
+    assert updated["source"]["source_id"] == legacy_id
+    assert (await library.async_get("12")).title != "Exact match"
 
 
 async def test_knowledge_create_retries_after_disk_write_loses_acknowledgement(hass, monkeypatch):
@@ -450,8 +589,10 @@ async def test_search_ranking_prioritizes_boiler_terms_over_question_filler() ->
         "Reset the boiler by pressing its power switch for three seconds.",
     )
 
-    results = await library.async_search("how do I reset the boiler", limit=2)
-    assert [result.source_id for result in results] == [boiler.source_id]
+    await library.async_create("About the house", "Please read", "The house is green.")
+    for query in ("boiler", "What about the boiler?", "Please, what about the boiler?", "how do I reset the boiler"):
+        results = await library.async_search(query, limit=2)
+        assert [result.source_id for result in results] == [boiler.source_id]
 
     # Stop-word-only searches retain the former scoring and do not disappear.
     assert garage.source_id in {
@@ -792,6 +933,33 @@ async def test_empty_model_source_filter_is_optional_but_library_empty_is_deny_a
     assert await library.async_search("dishwasher", []) == []
 
 
+async def test_model_input_bounds_cover_full_library_and_persisted_id_width():
+    legacy_id = " é " + "x" * 125
+    source_ids = [legacy_id, *(f"source-{i}" for i in range(499))]
+    library = await _library(
+        FakeStorage({"sources": [{**_stored_source(legacy_id), "title": "Legacy guide"}]})
+    )
+    entity = _entity(True, 1)
+    entity._knowledge = library
+    assert (await entity._async_execute_knowledge_tool(
+        "get", {"source_id": legacy_id},
+    ))["source_id"] == legacy_id
+    await entity._async_execute_knowledge_tool(
+        "search", {"query": "x" * 2048, "source_ids": source_ids},
+    )
+    await entity._async_execute_knowledge_tool("list", {"query": " " * 2048})
+
+    for operation, arguments, error in (
+        ("search", {"query": "x" * 2049}, "2048"),
+        ("list", {"query": " " * 2049}, "2048"),
+        ("search", {"query": "x", "source_ids": [*source_ids, "extra"]}, "500"),
+        ("search", {"query": "x", "source_ids": [legacy_id + "x"]}, "128"),
+        ("get", {"source_id": legacy_id + "x"}, "128"),
+    ):
+        with pytest.raises(ValueError, match=error):
+            await entity._async_execute_knowledge_tool(operation, arguments)
+
+
 @pytest.mark.parametrize("policy_kind", ["unrestricted", "one", "none"])
 @pytest.mark.parametrize(
     "requested_kind", ["empty", "valid", "mixed", "invalid", "blank", "disabled"]
@@ -1098,7 +1266,7 @@ async def test_home_assistant_storage_adapter_builds_private_atomic_store_and_de
 async def test_invalid_source_structure_fails_closed_until_repaired() -> None:
     storage = StorageDouble({"sources": "not-a-list"})
     library = KnowledgeLibrary(storage)
-    with pytest.raises(ValueError, match="sources have invalid structure"):
+    with pytest.raises(StorageRepairRequired):
         await library.async_initialize()
     assert storage.data == {"sources": "not-a-list"}
     storage.data = {"sources": []}
@@ -1109,15 +1277,42 @@ async def test_invalid_source_structure_fails_closed_until_repaired() -> None:
 
 
 @pytest.mark.asyncio
-async def test_initialize_ignores_duplicate_source_ids(caplog) -> None:
-    first = _stored_source("duplicate")
-    second = {**_stored_source("duplicate"), "title": "Later duplicate"}
+@pytest.mark.parametrize("duplicate_title", ["Later duplicate", None])
+@pytest.mark.parametrize("duplicate_availability", [False, None, "false", 1])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_initialize_quarantines_ambiguous_source_ids(
+    caplog, monkeypatch, duplicate_title, duplicate_availability, reverse
+) -> None:
+    monkeypatch.setattr(knowledge, "MAX_SOURCES_PER_AGENT", 1)
+    duplicate = _stored_source("duplicate")
+    shadow = {
+        **_stored_source("duplicate", enabled=duplicate_availability),
+        "title": duplicate_title,
+    }
+    healthy = _stored_source("healthy")
+    sources = [shadow, healthy, duplicate] if reverse else [duplicate, healthy, shadow]
+    evidence = {"sources": sources}
+    library, storage = await _initialized(evidence)
 
-    library, _ = await _initialized({"sources": [first, second]})
-
+    assert library.enabled_source_ids() == {"healthy"}
     assert library.total_source_count == 1
+    assert (await library.async_get("healthy")).title == healthy["title"]
+    assert storage.data == evidence
+    storage.async_save.assert_not_awaited()
+    assert "Quarantining ambiguous Knowledge Library source IDs" in caplog.text
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_same_availability_duplicate_keeps_first_readable_record(enabled):
+    first = _stored_source("duplicate", enabled=enabled)
+    later = {**first, "title": "Later record"}
+    evidence = {"sources": [{**first, "title": None}, first, later]}
+    library, storage = await _initialized(evidence)
     assert (await library.async_get("duplicate")).title == first["title"]
-    assert "Ignoring duplicate Knowledge Library source ID" in caplog.text
+    assert library.source_count == int(enabled)
+    assert library.needs_storage_repair
+    assert storage.data == evidence
+    storage.async_save.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1336,7 +1531,7 @@ async def test_async_get_knowledge_creates_once_initializes_and_reuses(
 ) -> None:
     storage = object()
     storage_factory = Mock(return_value=storage)
-    library = SimpleNamespace(async_initialize=AsyncMock())
+    library = SimpleNamespace(async_initialize=AsyncMock(), needs_storage_repair=False)
     library_factory = Mock(return_value=library)
     monkeypatch.setattr(knowledge, "HomeAssistantKnowledgeStorage", storage_factory)
     monkeypatch.setattr(knowledge, "KnowledgeLibrary", library_factory)
@@ -1379,6 +1574,8 @@ def test_migrated_storage_payload_handles_mapping_invalid_and_non_mapping_inputs
         ({**_stored_source(), "title": 123}, "record fields must be strings"),
         ({**_stored_source(), "source_id": ""}, "invalid source ID"),
         ({**_stored_source(), "source_id": "x" * 129}, "invalid source ID"),
+        ({**_stored_source(), "source_id": "\ud800"}, "invalid source ID"),
+        ({**_stored_source(), "title": "Invalid \ud800"}, "malformed Unicode"),
     ],
 )
 def test_source_from_stored_rejects_invalid_record_shapes(raw, message) -> None:
@@ -1566,3 +1763,15 @@ async def test_chunk_overlap_preserves_real_matches_cjk_and_source_offsets():
     source = await library.async_create("Boundary", "", content)
     assert (await library.async_search("temperature sensor"))[0].source_id == source.source_id
     assert (await library.async_search("温度制御"))[0].source_id == source.source_id
+
+
+def test_line_boundary_keeps_overlap_when_newline_ends_previous_chunk():
+    phrase = "overlapping context"
+    prefix = "x" * (knowledge.CHUNK_SIZE - len(phrase) - 3)
+    content = f"{prefix} {phrase}\n" + "next line with the answer " * 10
+    chunks = knowledge._split_chunks(content)
+    assert len(chunks) == 2
+    assert phrase in chunks[0][1] and phrase in chunks[1][1]
+    assert (
+        0 < chunks[0][0] + len(chunks[0][1]) - chunks[1][0] <= knowledge.CHUNK_OVERLAP
+    )

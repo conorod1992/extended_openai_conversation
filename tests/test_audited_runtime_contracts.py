@@ -24,6 +24,9 @@ from custom_components.extended_openai_conversation_responses.entity import (
 from custom_components.extended_openai_conversation_responses.function_call_budget import (
     FunctionCallBudget,
 )
+from custom_components.extended_openai_conversation_responses.function_execution import (
+    prepared_native_action,
+)
 from custom_components.extended_openai_conversation_responses.function_tool_recovery import (
     ToolRecoveryState,
     bind_tool_recovery_state,
@@ -36,6 +39,10 @@ from custom_components.extended_openai_conversation_responses.guest_mode import 
 )
 from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
     tool_result_data,
+)
+from custom_components.extended_openai_conversation_responses.native_action_plan import (
+    PreparedNativePlan,
+    native_dispatch_plan,
 )
 from custom_components.extended_openai_conversation_responses.runtime_hardening import (
     MAX_MODEL_TOOL_RESULT_CHARACTERS,
@@ -53,6 +60,7 @@ from custom_components.extended_openai_conversation_responses.tool_replay_guard 
 from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED, ConfigEntryChange
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from tests.test_function_security import _execution_entity
@@ -71,7 +79,7 @@ from tests.test_request_rules_management import MemoryStore, local_rule
 
 @pytest.mark.parametrize("retry_target", [["light.x"], " light.x "])
 async def test_failed_continuation_blocks_normalized_service_retry(
-    hass, monkeypatch, retry_target
+    hass, retry_target
 ):
     entity = _entity(hass)
     chat = _chat_log(hass)
@@ -81,14 +89,21 @@ async def test_failed_continuation_blocks_normalized_service_retry(
         parameters={"type": "object", "additionalProperties": True},
     )
     native = NativeFunction()
-    monkeypatch.setattr(
-        native, "validate_service_targets", lambda *args, **kwargs: None
-    )
+    hass.data[er.DATA_REGISTRY] = SimpleNamespace(async_get=lambda _entity_id: None)
+    hass.services.async_services_for_domain.return_value = {
+        "turn_on": SimpleNamespace(schema=None, job=SimpleNamespace(target=None))
+    }
     hass.services.async_call.return_value = None
+    exposed = [{"entity_id": "light.x"}]
 
     async def execute(selected, call, *_):
         record_dispatch(entity, call, selected)
-        await native.execute(hass, selected["function"], call.tool_args, None, [])
+        preparation = prepared_native_action(call)
+        assert isinstance(preparation, PreparedNativePlan)
+        with native_dispatch_plan(call.tool_args, preparation):
+            await native.execute(
+                hass, selected["function"], call.tool_args, None, exposed
+            )
         return _result(entity, call)
 
     entity._execute_function_tool.side_effect = execute
@@ -100,7 +115,7 @@ async def test_failed_continuation_blocks_normalized_service_retry(
     before = {id(content) for content in chat.content}
     _retain_calls(chat, [first])
     await async_execute_tool_exchange(
-        entity, chat, [first], [tool], FunctionCallBudget(10), None, []
+        entity, chat, [first], [tool], FunctionCallBudget(10), None, exposed
     )
     remember_unacknowledged_calls(entity, chat, before)
     retry = _call(
@@ -115,7 +130,7 @@ async def test_failed_continuation_blocks_normalized_service_retry(
     _retain_calls(chat, [retry])
     with pytest.raises(HomeAssistantError, match="not acknowledged"):
         await async_execute_tool_exchange(
-            entity, chat, [retry], [tool], FunctionCallBudget(10), None, []
+            entity, chat, [retry], [tool], FunctionCallBudget(10), None, exposed
         )
     hass.services.async_call.assert_awaited_once()
 
@@ -190,13 +205,18 @@ async def test_invalid_legacy_action_is_retained_for_repair():
         {"action": "invalid-service", "target": {"entity_id": "light.x"}}
     ]
     store = MemoryStore({"rules": [rule]})
-    for _ in range(2):
+    for enabled in (True, False):
         manager = rr.RequestRules(store)
         await manager.async_initialize()
         saved = manager.snapshot()["rules"][0]
         assert saved["action"]["actions"] == rule["action"]["actions"]
         assert saved["id"] in manager.snapshot()["diagnostics"]
-        assert manager.match("good night") is None
+        match = manager.match("good night")
+        if enabled:
+            assert match is not None and match.rule[rr.MATCH_REPAIR]
+            assert manager.snapshot()["matching_diagnostic_ids"] == [saved["id"]]
+        else:
+            assert match is None
         await manager.async_update(saved["id"], {**saved, "enabled": False})
     repaired = deepcopy(saved)
     repaired.update(enabled=True)
@@ -205,7 +225,7 @@ async def test_invalid_legacy_action_is_retained_for_repair():
     assert manager.match("good night") is not None
 
 
-async def test_inactive_legacy_action_survives_backup_restore_and_reload():
+async def test_repair_blocked_legacy_action_survives_backup_restore_and_reload():
     rule = local_rule()
     rule["action"]["actions"] = [{"action": "invalid-service"}]
     original = rr.RequestRules(MemoryStore({"rules": [rule]}))
@@ -221,7 +241,9 @@ async def test_inactive_legacy_action_survives_backup_restore_and_reload():
             {"action": "invalid-service"}
         ]
         assert rule["id"] in snapshot["diagnostics"]
-        assert manager.match("good night") is None
+        match = manager.match("good night")
+        assert match is not None and match.rule[rr.MATCH_REPAIR]
+        assert snapshot["matching_diagnostic_ids"] == [rule["id"]]
 
 
 async def test_unrelated_save_returns_supported_model_reasoning(

@@ -96,6 +96,10 @@
             "name": "Query image",
             "description": "Take in images and answer questions about them",
             "fields": {
+                "azure_model": {
+                    "name": "Zugrunde liegendes Azure-Modell",
+                    "description": "Gib bei einem benutzerdefinierten Azure-Bereitstellungsnamen die zugrunde liegende Modell-ID ein. Sie bestimmt das API-Format und das standardmäßige Ausgabe-Tokenlimit."
+                },
                 "config_entry": {
                     "name": "Config Entry",
                     "description": "The config entry to use for this service"

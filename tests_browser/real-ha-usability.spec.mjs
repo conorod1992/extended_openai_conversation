@@ -95,7 +95,7 @@ test("shared Save cancellation preserves real usage details and confirmed disabl
   await panel.getByRole("button", {name:/^Assistant(?:,|$)/}).click();
   await panel.getByRole("button", {name:"Basics", exact:true}).click();
   await panel.locator("#save-config").click();
-  await expect(panel.locator("#confirm-message")).toContainText("request details and run details");
+  await expect(panel.locator("#confirm-message")).toContainText("all request details and all run details");
   await panel.locator("#confirm-cancel").click();
   const cancelled = await panel.evaluate(async host => ({runs:await host._call("usage", "runs"), draft:host._draft}));
   expect(cancelled.runs.runs.length).toBe(before.runs.runs.length);

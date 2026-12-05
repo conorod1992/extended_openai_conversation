@@ -31,7 +31,7 @@ export function loadRequestDebug(panel, silent = false) {
 
 const DEBUG_VIEW = "usage-maintenance/request-debug";
 const DEBUG_TAG = "extended-openai-debug-panel";
-const DEBUG_PROVIDER_PAGE_LIMIT = 5;
+const DEBUG_PROVIDER_PAGE_LIMIT = 1;
 let debugPanelPromise = null;
 
 function ensureDebugPanel() {
@@ -47,13 +47,17 @@ function ensureDebugPanel() {
 
 function sessionLabel(run) {
   const mode = run.continuity_mode;
+  const incoming = run.incoming_conversation_id;
+  const admitted = run.admitted_conversation_id;
+  if (run.continuity_history_source === "home_assistant") return "Reused HA history";
+  if (run.continuity_history_source === "none" && admitted && incoming === admitted) return "No history reused";
   if (run.continuity_resumed === true) {
     if (mode === "device") return "Restored by device";
     if (mode === "user") return "Restored by user";
     return "Restored";
   }
   if (mode === "ha_default") {
-    return run.incoming_conversation_id ? "HA session" : "New HA session";
+    return incoming && (!admitted || incoming === admitted) ? "HA session" : "New HA session";
   }
   if (mode === "device") return "New device session";
   if (mode === "user") return "New user session";

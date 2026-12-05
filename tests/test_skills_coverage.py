@@ -28,6 +28,15 @@ def _skill_text(description: str = "A useful skill", body: str = "Body") -> str:
     return f"---\ndescription: {description}\n---\n{body}\n"
 
 
+@pytest.mark.parametrize("name,path", [
+    ("broken\udcff", Path("SKILL.md")),
+    ("valid", Path("broken\udcff", "SKILL.md")),
+])
+def test_discovered_skill_metadata_rejects_invalid_unicode(name, path):
+    with pytest.raises(ValueError, match="valid Unicode"):
+        Skill(name, "installed skill", path)
+
+
 def test_discovery_releases_unicode_bodies_before_reading_the_next(hass, tmp_path):
     manager = SkillManager(hass)
     for number in range(18):
@@ -77,6 +86,19 @@ def test_skill_metadata_validation(tmp_path: Path) -> None:
         Skill(name="x" * 65, description="ok", path=tmp_path / "SKILL.md")
     with pytest.raises(ValueError, match="1024 characters"):
         Skill(name="ok", description="x" * 1025, path=tmp_path / "SKILL.md")
+
+
+def test_discovered_skill_descriptions_are_utf8_safe(hass, tmp_path):
+    _write_skill(tmp_path / "literal", description='"😀"')
+    _write_skill(tmp_path / "long-escape", description=r'"\U0001F600"')
+    _write_skill(tmp_path / "paired-escapes", description=r'"\uD83D\uDE00"')
+    _write_skill(tmp_path / "unpaired-escape", description=r'"\uD83D"')
+
+    discovered = SkillManager(hass)._discover_skills_sync(tmp_path)
+    assert set(discovered) == {"literal", "long-escape", "paired-escapes"}
+    assert {skill.description.encode("utf-8") for skill in discovered.values()} == {
+        "😀".encode("utf-8")
+    }
 
 
 @pytest.mark.parametrize(

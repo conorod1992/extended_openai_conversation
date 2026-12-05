@@ -5,6 +5,8 @@ import {
   renderUsagePage,
   usageWindowBounds,
 } from "../custom_components/extended_openai_conversation_responses/frontend/usage-chart.js";
+import {loadUsageWindow} from "../custom_components/extended_openai_conversation_responses/frontend/usage-data.js";
+import {usageDaysMatchWindow} from "../custom_components/extended_openai_conversation_responses/frontend/usage-calendar.js";
 
 const instant = Date.parse("2025-12-31T12:30:00Z");
 // HA has entered the next calendar year while UTC and the browser remain in 2025.
@@ -30,7 +32,7 @@ function createPanel(window, state) {
       return `<article><span>${escape(label)}</span><strong>${escape(value)}</strong><small>${escape(detail)}</small></article>`;
     },
     _result:{
-      days:{days:structuredClone(sparseHistory)}, runs:{runs:[]},
+      runs:{runs:[]},
       ...(state === "summary unavailable" ? {} : {summary:{today:{date:oldDate}}}),
       ...(state === "summary refreshing" ? {loading:{summary:true}}
         : {load_errors:[{key:"summary", label:"Usage summary", message:"Summary read failed"}]}),
@@ -53,6 +55,11 @@ for (const window of ["7", "30", "90", "year"]) {
       context.mock.timers.enable({apis:["Date"], now:instant});
       const {panel, range, calls, metrics} = createPanel(window, state);
       const bounds = usageWindowBounds(window, today);
+      panel._result.days = {
+        ...await loadUsageWindow(panel, window),
+        days: structuredClone(sparseHistory),
+      };
+      calls.length = 0;
       panel._render();
       assert.match(panel.markup, new RegExp(`${bounds.startDate} to ${today}`));
       assert.equal(metrics.get(bounds.label), 0, "old activity cannot be counted in a current relative period");
@@ -72,3 +79,29 @@ for (const window of ["7", "30", "90", "year"]) {
     });
   }
 }
+
+test("relative snapshots retain the date and timezone of the read across rollover", async context => {
+  context.mock.timers.enable({apis:["Date"], now:instant});
+  const {panel, metrics} = createPanel("7", "summary unavailable");
+  let finish;
+  panel._call = () => new Promise(resolve => { finish = resolve; });
+  const inFlight = loadUsageWindow(panel, "7");
+  context.mock.timers.setTime(instant + 24 * 60 * 60 * 1000);
+  finish({days:[{date:today, total_tokens:321}]});
+  panel._result.days = await inFlight;
+  assert.equal(panel._result.days.window_provenance.end_date, today);
+  assert.equal(usageDaysMatchWindow(panel, panel._result.days), false);
+  panel._render();
+  assert.equal(metrics.get("7 days"), "—");
+  assert.match(panel.markup, /refreshed for this calendar period/);
+  assert.doesNotMatch(panel.markup, /class="chart-column"/);
+
+  context.mock.timers.setTime(instant);
+  panel._hass.config.time_zone = "Pacific/Auckland";
+  assert.equal(usageDaysMatchWindow(panel, panel._result.days), false,
+    "a different timezone can have the same current date");
+  panel._call = async () => ({days:[{date:today, total_tokens:321}]});
+  panel._result.days = await loadUsageWindow(panel, "7");
+  panel._render();
+  assert.equal(metrics.get("7 days"), 321);
+});

@@ -114,7 +114,7 @@ async def test_usage_shutdown_propagates_storage_failure(hass, monkeypatch, guar
         if guarded
         else FakeStorage()
     )
-    manager = usage.UsageManager(store)
+    manager = usage.UsageManager(store, detail_storage=FakeStorage())
     flush = AsyncMock(side_effect=HomeAssistantError("flush unavailable"))
     monkeypatch.setattr(manager, "_async_save_aggregates", flush)
     detail = AsyncMock()
@@ -122,7 +122,7 @@ async def test_usage_shutdown_propagates_storage_failure(hass, monkeypatch, guar
     with pytest.raises(HomeAssistantError, match="flush unavailable"):
         await manager.async_shutdown()
     flush.assert_awaited_once()
-    detail.assert_not_awaited()
+    detail.assert_awaited_once()
     assert manager._stopping
 
 

@@ -76,7 +76,7 @@ for (const bundle of [false, true]) {
 
     await input.fill("uncertain");
     await input.press("Enter");
-    await expect(output.locator("strong")).toHaveText("Conditional match: First");
+    await expect(output.locator("strong")).toHaveText("Matched: First");
     await expect(output).toContainText("Possible AI input");
     await expect(output).toContainText("Original request → ask <later>");
     await expect(output).toContainText("Actions may stop or fail");

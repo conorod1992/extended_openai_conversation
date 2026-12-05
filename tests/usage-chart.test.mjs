@@ -8,6 +8,7 @@ import {
   summarizeUsageDiagnostics,
   tokenBreakdown,
 } from "../custom_components/extended_openai_conversation_responses/frontend/usage-chart.js";
+import {loadUsageWindow} from "../custom_components/extended_openai_conversation_responses/frontend/usage-data.js";
 
 assert.deepEqual(tokenBreakdown(100, 25), { total: 100, cached: 25, uncached: 75 });
 assert.deepEqual(tokenBreakdown(100, 0), { total: 100, cached: 0, uncached: 100 });
@@ -52,8 +53,21 @@ assert.equal(diagnostics.run_success_percent, 2 / 3 * 100);
 assert.equal(diagnostics.average_requests_per_run, 1);
 assert.equal(diagnostics.average_tokens_per_run, 400);
 assert.equal(summarizeUsageDiagnostics([{run_count: 2}]).average_tokens_per_run, null);
+for (const [tokens, rounded] of [[5, 2], [7, 4], [8, 4]]) {
+  assert.equal(summarizeUsageDiagnostics([{
+    run_count: 2, run_total_tokens: tokens, unattributed_run_count: 0,
+  }]).average_tokens_per_run, rounded);
+}
 assert.equal(diagnostics.average_duration_ms, 3000);
 assert.deepEqual(diagnostics.provider_breakdown, {OpenAI:1800});
+for (const field of ["model_breakdown", "provider_breakdown", "api_mode_breakdown"]) {
+  const breakdown = summarizeUsageDiagnostics([
+    {[field]:JSON.parse('{"constructor":120,"toString":60,"__proto__":20,"normal":100}')},
+    {[field]:JSON.parse('{"constructor":30,"toString":10,"__proto__":12,"normal":40}')},
+  ])[field];
+  assert.deepEqual(breakdown, JSON.parse('{"constructor":150,"toString":70,"__proto__":32,"normal":140}'));
+  assert.deepEqual(sortedUsageBreakdown(breakdown).map(({name}) => name), ["constructor", "normal", "toString", "__proto__"]);
+}
 assert.deepEqual(sortedUsageBreakdown({beta:20,alpha:20,gamma:40}), [
   {name:"gamma",tokens:40},{name:"alpha",tokens:20},{name:"beta",tokens:20},
 ]);
@@ -64,13 +78,13 @@ const diagnosticHtml = renderUsageDiagnostics({
   _usageHistoryWindow:"all",
   _hass:{config:{time_zone:"UTC"}},
 }, {
-  days:{days:[{
+  days:await loadUsageWindow({_call:async () => ({days:[{
     date:"2026-08-29",run_count:2,successful_run_count:1,failed_run_count:1,
     api_request_count:3,successful_request_count:2,failed_request_count:1,
     input_tokens:1000,output_tokens:250,total_tokens:1250,cached_input_tokens:500,
     reasoning_tokens:40,tool_call_count:2,web_search_run_count:1,total_run_duration_ms:5000,
     provider_breakdown:{OpenAI:1250},model_breakdown:{"gpt-test":1250},api_mode_breakdown:{responses:1250},
-  }]},
+  }]})}, "all"),
   runs:{runs:[{run_id:"run-1",completed_at:"2026-08-29T12:00:00+00:00",successful:false,error_type:"TimeoutError",request_count:2,duration_ms:3000}]},
 });
 assert.match(diagnosticHtml, /Usage diagnostics/);
@@ -89,7 +103,9 @@ const truncatedDays = [
 const truncatedSummary = summarizeUsageDiagnostics(truncatedDays);
 assert.deepEqual(truncatedSummary.model_breakdown, {"gpt-test":60});
 assert.deepEqual(truncatedSummary.breakdown_omitted_tokens, {model_breakdown:40, provider_breakdown:0, api_mode_breakdown:50});
-const truncatedHtml = renderUsageDiagnostics({_e:escape, _usageHistoryWindow:"all"}, {days:{days:truncatedDays}});
+const truncatedHtml = renderUsageDiagnostics({_e:escape, _usageHistoryWindow:"all"}, {
+  days:await loadUsageWindow({_call:async () => ({days:truncatedDays})}, "all"),
+});
 assert.match(truncatedHtml, /gpt-test<\/span><strong>60<\/strong><small>60\.0%/);
 assert.match(truncatedHtml, /Other \(omitted from daily breakdowns\)<\/span><strong>40<\/strong><small>40\.0%/);
 assert.match(truncatedHtml, /OpenAI<\/span><strong>50<\/strong><small>100%/);
@@ -102,7 +118,7 @@ assert.match(usageSource, /Cached input<\/strong> is input recognised as cached 
 assert.match(usageSource, /included in total tokens/);
 assert.match(usageSource, /may be billed at a lower rate/);
 assert.match(usageSource, /formatUsageTimestamp\(run\.completed_at, undefined, panel\._hass\?\.config\?\.time_zone\)/);
-assert.match(usageSource, /formatUsageNumber\(tokens\.total\)/);
+assert.match(usageSource, /measuredTokens\(tokens\.total\)/);
 assert.match(panelSource, /Promise\.allSettled/);
 assert.match(usageSource, /_call\("usage", "requests"/);
 assert.match(usageSource, /usage-request-dialog/);

@@ -52,19 +52,11 @@ async def test_backup_and_runtime_isolation_do_not_use_management_analysis(
     }
 
     # Runtime may execute strictly validated siblings, never the invalid source.
-    names_token = runtime._RUNTIME_QUARANTINED_FUNCTION_NAMES.set(frozenset())
-    all_token = runtime._RUNTIME_QUARANTINE_ALL_FUNCTIONS.set(False)
-    try:
-        tools = runtime._runtime_configured_function_tools(source)
-        assert [tool["spec"]["name"] for tool in tools] == ["usable"]
-        assert runtime._RUNTIME_QUARANTINED_FUNCTION_NAMES.get() == frozenset(
-            {"future"}
-        )
-        with pytest.raises(HomeAssistantError):
-            configured_function_tools_from_data(source)
-    finally:
-        runtime._RUNTIME_QUARANTINE_ALL_FUNCTIONS.reset(all_token)
-        runtime._RUNTIME_QUARANTINED_FUNCTION_NAMES.reset(names_token)
+    tools = runtime._runtime_configured_function_tools(source)
+    assert [tool["spec"]["name"] for tool in tools] == ["usable"]
+    assert [tool["name"] for tool in state.invalid] == ["future"]
+    with pytest.raises(HomeAssistantError):
+        configured_function_tools_from_data(source)
 
     assert source == original
     forbidden.assert_not_called()

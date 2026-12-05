@@ -75,7 +75,8 @@ async def test_blocking_nested_request_does_not_reenter_parent_conversation(
     )
     if child is not parent:
         _provider(monkeypatch, child, [])
-    parent_id = "nested-parent-conversation"
+    # Core can replace expired 26-character native IDs before EOAI sees them.
+    parent_id = "eoai-test-nested-parent-conversation"
     child_id = "nested-isolated-child" if target == "new-id" else parent_id
     sent = _provider(
         monkeypatch,

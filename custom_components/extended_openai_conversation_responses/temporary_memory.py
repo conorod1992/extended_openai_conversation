@@ -4,28 +4,33 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 import logging
 from pathlib import Path
+import re
 from typing import Any, cast
+import unicodedata
 from uuid import uuid4
 
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
+from .exceptions import DuplicateMemoryEdit
 from .function_tool_policy import (
     runtime_function_tool_name,
     runtime_function_tool_names,
 )
 from .memory_tool_arguments import nullable_memory_tool_arguments
+from .model_search_hardening import _require_nonblank_query
 from .persistence_hardening import (
     StorageRepairRequired,
     _async_settle_transactional_save,
 )
 from .record_timestamps import parse_datetime, stored_timestamp_instant
+from .retrieval_text import bounded_phrase, word_tokens
 from .scope import SHARED_HOUSEHOLD_SCOPE_ID
 from .storage_namespaces import TEMPORARY_MEMORY_PREFIX as STORAGE_KEY_PREFIX
 from .strict_store import PropagatingWriteStore, async_storage_lock
@@ -44,6 +49,11 @@ MAX_CATEGORY_LENGTH = 64
 MAX_DELETE_RECORDS = 50
 MAX_INJECT_RECORDS = 30
 MAX_INJECT_CHARACTERS = 6_000
+MAX_TEMPORARY_SEARCH_QUERY = 512
+MAX_TEMPORARY_SEARCH_RESULTS = 10
+_SEARCH_WORDS = re.compile(r"\w+[+#]*")
+# These scripts also commonly omit word separators. CJK is handled by bounded_phrase.
+_UNSEGMENTED_WORD = re.compile(r"[\u0e01-\u0eff\u1000-\u109f\u1780-\u17ff]+")
 
 TEMPORARY_MEMORY_TOOL_NAMES = runtime_function_tool_names("temporary_memory")
 
@@ -73,6 +83,17 @@ class TemporaryMemoryRecord:
         )
 
 
+def _edit_identity(record: TemporaryMemoryRecord) -> tuple[Any, ...]:
+    return (
+        record.owner_scope_id,
+        record.scope_id,
+        record.content,
+        record.category,
+        record.source,
+        stored_timestamp_instant(record.expires_at),
+    )
+
+
 def temporary_memory_record_counts(
     records: Iterable[TemporaryMemoryRecord],
 ) -> tuple[int, int]:
@@ -96,6 +117,7 @@ class _InvalidStoredMetadata(ValueError):
 class TemporaryMemoryStore(PropagatingWriteStore):
     """Versioned private Home Assistant storage."""
 
+    _null_payload_label = "Temporary Memory"
     needs_format_upgrade = False
     _migration_payload: tuple[dict[str, Any]] | None = None
 
@@ -107,8 +129,13 @@ class TemporaryMemoryStore(PropagatingWriteStore):
             self._migration_payload = None
 
     async def _async_migrate_func(
-        self, old_major_version: int, old_minor_version: int, old_data: dict[str, Any]
+        self,
+        old_major_version: int,
+        old_minor_version: int,
+        old_data: dict[str, Any] | None,
     ) -> dict[str, Any]:
+        if old_data is None:
+            self._raise_null_payload_repair()
         if old_major_version != 1:
             raise NotImplementedError
         # Inspect v1 in place. A manager validates and commits it as v2;
@@ -187,13 +214,17 @@ class TemporaryMemory:
                 self._normalization_pending = True
             self._initialized = True
             if self.expired_pruned:
-                await self._async_save_locked(reconcile_failure=False)
-        except Exception:
-            self._records.clear()
-            self.expired_pruned = 0
-            self._initialized = False
-            self._committed_state = None
-            self._normalization_pending = False
+                await self._async_save_locked(
+                    housekeeping=True, reconcile_failure=False
+                )
+        except BaseException:
+            # An acknowledged expiry cleanup already installed its snapshot.
+            # A failed initial write can have no snapshot, even on cancellation.
+            if self._committed_state is None:
+                self._records.clear()
+                self.expired_pruned = 0
+                self._initialized = False
+                self._normalization_pending = False
             raise
         self._remember_committed_state()
         await self._async_normalize_loaded_records_locked()
@@ -300,37 +331,56 @@ class TemporaryMemory:
             await self._async_initialize_locked()
             await self._async_prune_locked()
             now = dt_util.utcnow().isoformat()
-            for current in self._records.values():
-                if (
-                    _matches_owner(current, scope_id, owner_scope_id)
-                    and current.content == content
-                ):
-                    # Explicitly created short-term memories are authoritative.
-                    # A later proactive model write may coalesce with them, but it
-                    # must not silently downgrade their provenance or replace the
-                    # user's chosen category/expiry.
-                    if current.source == "manual" and source == "automatic":
-                        return {
-                            "status": "unchanged",
-                            "memory": temporary_memory_as_dict(current),
-                        }
-                    updated = TemporaryMemoryRecord(
-                        current.memory_id,
-                        current.scope_id,
-                        content,
-                        category,
-                        source,
-                        expiry.isoformat(),
-                        current.created_at,
-                        now,
-                        current.owner_scope_id,
-                    )
-                    self._records[current.memory_id] = updated
-                    await self._async_save_locked()
+            matches = [
+                record
+                for record in self._records.values()
+                if _matches_owner(record, scope_id, owner_scope_id)
+                and record.content == content
+            ]
+            exact = [
+                record
+                for record in matches
+                if record.category == category
+                and record.source == source
+                and _parse_expiry(record.expires_at) == expiry
+            ]
+            if len(exact) == 1:
+                return {
+                    "status": "unchanged",
+                    "memory": temporary_memory_as_dict(exact[0]),
+                }
+            if len(matches) > 1:
+                raise ValueError(
+                    "Multiple matching temporary memories exist; edit the intended record"
+                )
+            if matches:
+                current = matches[0]
+                # Explicitly created short-term memories are authoritative.
+                # A later proactive model write may coalesce with them, but it
+                # must not silently downgrade their provenance or replace the
+                # user's chosen category/expiry.
+                if current.source == "manual" and source == "automatic":
                     return {
-                        "status": "updated",
-                        "memory": temporary_memory_as_dict(updated),
+                        "status": "unchanged",
+                        "memory": temporary_memory_as_dict(current),
                     }
+                updated = TemporaryMemoryRecord(
+                    current.memory_id,
+                    current.scope_id,
+                    content,
+                    category,
+                    source,
+                    expiry.isoformat(),
+                    current.created_at,
+                    now,
+                    current.owner_scope_id,
+                )
+                self._records[current.memory_id] = updated
+                await self._async_save_locked()
+                return {
+                    "status": "updated",
+                    "memory": temporary_memory_as_dict(updated),
+                }
             owned_count = sum(
                 record.owner_scope_id is not None for record in self._records.values()
             )
@@ -361,6 +411,8 @@ class TemporaryMemory:
         *,
         owner_scope_id: str | None = None,
         source: str | None = None,
+        expected_revision: str | None = None,
+        confirm_duplicate: bool = True,
     ) -> TemporaryMemoryRecord:
         """Update/supersede a temporary fact owned by the current request."""
         if source is not None and source not in {"automatic", "manual"}:
@@ -370,6 +422,13 @@ class TemporaryMemory:
             await self._async_initialize_locked()
             await self._async_prune_locked()
             current = self._owned(scope_id, memory_id, owner_scope_id)
+            if (
+                expected_revision is not None
+                and current.updated_at != expected_revision
+            ):
+                raise ValueError(
+                    "Temporary Memory changed since it was loaded; reopen it before saving"
+                )
             new_content = (
                 _clean(content, MAX_CONTENT_LENGTH, "content")
                 if content is not None
@@ -381,11 +440,12 @@ class TemporaryMemory:
                 if category is not None
                 else current.category
             )
-            new_expiry = (
-                _parse_future_expiry(expires_at).isoformat()
-                if expires_at is not None and expires_at != current.expires_at
-                else current.expires_at
-            )
+            new_expiry = current.expires_at
+            if expires_at is not None and expires_at != new_expiry:
+                parsed_expiry = _parse_expiry(expires_at)
+                if parsed_expiry != _parse_expiry(new_expiry):
+                    _validate_future_expiry(parsed_expiry)
+                    new_expiry = parsed_expiry.isoformat()
             if (
                 new_content == current.content
                 and new_category == current.category
@@ -404,6 +464,15 @@ class TemporaryMemory:
                 dt_util.utcnow().isoformat(),
                 current.owner_scope_id,
             )
+            if not confirm_duplicate:
+                identity = _edit_identity(updated)
+                if _edit_identity(current) != identity and any(
+                    other.memory_id != memory_id
+                    and other.owner_scope_id == owner_scope_id
+                    and _edit_identity(other) == identity
+                    for other in self._records.values()
+                ):
+                    raise DuplicateMemoryEdit
             self._records[memory_id] = updated
             await self._async_save_locked()
             return updated
@@ -422,10 +491,13 @@ class TemporaryMemory:
         async with async_storage_lock(self, self._lock):
             await self._async_initialize_locked()
             deleted = 0
+            now = dt_util.utcnow()
             for memory_id in set(memory_ids):
                 record = self._records.get(memory_id)
-                if record is not None and _matches_owner(
-                    record, scope_id, owner_scope_id
+                if (
+                    record is not None
+                    and _matches_owner(record, scope_id, owner_scope_id)
+                    and _parse_expiry(record.expires_at) > now
                 ):
                     del self._records[memory_id]
                     deleted += 1
@@ -546,18 +618,32 @@ class TemporaryMemory:
 
     async def _async_prune_locked(self) -> None:
         if self._prune_expired_locked():
-            await self._async_save_locked()
+            await self._async_save_locked(housekeeping=True)
 
-    async def _async_save_locked(self, *, reconcile_failure: bool = True) -> None:
+    async def _async_save_locked(
+        self,
+        *,
+        housekeeping: bool = False,
+        reconcile_failure: bool = True,
+        on_commit: Callable[[], None] | None = None,
+    ) -> None:
         """Settle writes and reload validated records after ambiguous failures."""
+
+        def commit() -> None:
+            self._remember_committed_state()
+            if on_commit is not None:
+                on_commit()
+
         await _async_settle_transactional_save(
             self._store.async_save(
                 {"records": [asdict(record) for record in self._records.values()]}
             ),
             self._restore_committed_state,
-            self._remember_committed_state,
+            commit if on_commit is not None else self._remember_committed_state,
             self._async_reconcile_failed_save if reconcile_failure else None,
             self._invalidate_after_unreadable_store,
+            record_execution=not housekeeping,
+            record_failure=not housekeeping,
         )
 
     async def _async_reconcile_failed_save(self) -> None:
@@ -580,7 +666,14 @@ class TemporaryMemory:
         self.invalid_owners_pruned = invalid_owners
         self.overflow_pruned = overflow
         self._normalization_pending = bool(
-            invalid_owners or normalized_owners or overflow
+            invalid_owners
+            or normalized_owners
+            or overflow
+            or (
+                records
+                and isinstance(self._store, TemporaryMemoryStore)
+                and self._store.needs_format_upgrade
+            )
         )
         self._initialized = True
         self._remember_committed_state()
@@ -610,24 +703,27 @@ class TemporaryMemory:
         if replacement == original and not self._normalization_pending:
             return
 
-        self._records = replacement
-        await self._async_save_locked()
-        self._normalization_pending = False
+        def publish_normalization() -> None:
+            self._normalization_pending = False
+            # Readback has already removed any counted rows from _records.
+            self.invalid_owners_pruned += invalid
+            self.overflow_pruned += overflow
+            if invalid:
+                _LOGGER.warning(
+                    "Removed %s Temporary Memory record(s) without a valid retained owner",
+                    invalid,
+                )
+            if overflow:
+                _LOGGER.warning(
+                    "Temporary Memory exceeded its record ceilings at startup; "
+                    "removed %s excess record(s)",
+                    overflow,
+                )
 
-        # Reconciliation has already removed any counted rows from _records.
-        self.invalid_owners_pruned += invalid
-        self.overflow_pruned += overflow
-        if invalid:
-            _LOGGER.warning(
-                "Removed %s Temporary Memory record(s) without a valid retained owner",
-                invalid,
-            )
-        if overflow:
-            _LOGGER.warning(
-                "Temporary Memory exceeded its record ceilings at startup; "
-                "removed %s excess record(s)",
-                overflow,
-            )
+        self._records = replacement
+        await self._async_save_locked(
+            housekeeping=True, on_commit=publish_normalization
+        )
 
     async def async_add_owned(
         self,
@@ -652,6 +748,61 @@ class TemporaryMemory:
             await self._async_prune_locked()
             return self._records_for_owner(owner_scope_id)
 
+    async def async_search(
+        self, query: object, *, limit: int = 5, owner_scope_id: str | None = None
+    ) -> list[TemporaryMemoryRecord]:
+        """Find active facts for the verified owner beyond the injection window."""
+        owner = _require_owner_scope_id(owner_scope_id)
+        validated_query = _require_nonblank_query(
+            {"query": query}, max_length=MAX_TEMPORARY_SEARCH_QUERY
+        )
+        if type(limit) is not int or not 1 <= limit <= MAX_TEMPORARY_SEARCH_RESULTS:
+            raise ValueError(f"limit must be 1 to {MAX_TEMPORARY_SEARCH_RESULTS}")
+        phrase = " ".join(
+            unicodedata.normalize("NFC", validated_query).casefold().split()
+        )
+        terms = set(word_tokens(phrase, _SEARCH_WORDS))
+        if not terms:
+            return []
+        unsegmented = bool(_UNSEGMENTED_WORD.fullmatch(phrase))
+        async with async_storage_lock(self, self._lock):
+            await self._async_initialize_locked()
+            records = self._records_for_owner(owner)
+        matches = []
+        for record in records:
+            fields = tuple(
+                unicodedata.normalize("NFC", value).casefold()
+                for value in (record.content, record.category)
+            )
+            matched_terms = len(
+                terms.intersection(
+                    {
+                        term
+                        for field in fields
+                        for term in word_tokens(field, _SEARCH_WORDS)
+                    }
+                )
+            )
+            phrase_match = any(
+                phrase in field if unsegmented else bounded_phrase(phrase, field)
+                for field in fields
+            )
+            if matched_terms or phrase_match:
+                matches.append((phrase_match, matched_terms, record))
+        matches.sort(key=lambda result: (result[0], result[1]), reverse=True)
+        return [record for _, _, record in matches[:limit]]
+
+    def management_memory_order(self, owner_scope_id: str) -> list[str]:
+        """Return the active owner's IDs from the last settled generation."""
+        if self._committed_state is None:
+            raise RuntimeError("Temporary Memory has no committed state")
+        return [
+            record.memory_id
+            for record in self._records_for_owner(
+                owner_scope_id, records=self._committed_state[0].values()
+            )
+        ]
+
     async def async_update_owned(
         self,
         owner_scope_id: str,
@@ -659,6 +810,9 @@ class TemporaryMemory:
         content: str | None,
         expires_at: str | None,
         category: str | None,
+        *,
+        expected_revision: str | None = None,
+        confirm_duplicate: bool = True,
     ) -> TemporaryMemoryRecord:
         owner = _require_owner_scope_id(owner_scope_id)
         return await self.async_update(
@@ -669,6 +823,8 @@ class TemporaryMemory:
             category,
             owner_scope_id=owner,
             source="manual",
+            expected_revision=expected_revision,
+            confirm_duplicate=confirm_duplicate,
         )
 
     async def async_delete_owned(
@@ -693,7 +849,7 @@ class TemporaryMemory:
             for memory_id in owned:
                 del self._records[memory_id]
             if owned or pruned:
-                await self._async_save_locked()
+                await self._async_save_locked(housekeeping=not owned)
             return len(owned)
 
     def owner_counts(self) -> dict[str, int]:
@@ -706,23 +862,30 @@ class TemporaryMemory:
                 counts[owner] += 1
         return dict(counts)
 
-    def _records_for_owner(self, owner_scope_id: str) -> list[TemporaryMemoryRecord]:
+    def _records_for_owner(
+        self,
+        owner_scope_id: str,
+        *,
+        records: Iterable[TemporaryMemoryRecord] | None = None,
+    ) -> list[TemporaryMemoryRecord]:
         """Return every active record belonging to an owner without injection limits."""
         owner = _require_owner_scope_id(owner_scope_id)
         now = dt_util.utcnow()
-        records = [
+        if records is None:
+            records = self._records.values()
+        active = [
             record
-            for record in self._records.values()
+            for record in records
             if record.owner_scope_id == owner
             and (parse_datetime(record.expires_at) or now) > now
         ]
-        records.sort(
+        active.sort(
             key=lambda record: (
                 stored_timestamp_instant(record.expires_at),
                 record.memory_id,
             )
         )
-        return records
+        return active
 
     def _prune_expired_locked(self) -> bool:
         """Remove expired records in RAM; the caller chooses the save boundary."""
@@ -748,7 +911,7 @@ class TemporaryMemory:
             try:
                 async with async_storage_lock(self, self._lock):
                     await self._async_initialize_locked()
-                    await self._async_save_locked()
+                    await self._async_save_locked(housekeeping=True)
             except Exception:
                 # Expired records remain invisible by timestamp even if persistence fails;
                 # the owner's transactional save restores the last committed state.
@@ -779,9 +942,13 @@ def _decode_stored_records(
     data: Any,
 ) -> Iterator[tuple[Mapping[str, Any], TemporaryMemoryRecord, datetime]]:
     """Validate a saved generation before offering live or preview context."""
-    if data is not None and not isinstance(data, Mapping):
+    if data is None:
+        return
+    if not isinstance(data, Mapping):
         raise ValueError("Temporary Memory store has invalid structure")
-    raw_records = data.get("records", []) if data is not None else []
+    if "records" not in data:
+        raise StorageRepairRequired("Temporary Memory")
+    raw_records = data["records"]
     if not isinstance(raw_records, list):
         raise ValueError("Temporary Memory records have invalid structure")
     seen_ids: set[str] = set()
@@ -880,11 +1047,16 @@ def _parse_expiry(value: str) -> datetime:
 
 def _parse_future_expiry(value: str):
     parsed = _parse_expiry(value)
-    if parsed <= dt_util.utcnow():
-        raise ValueError("expires_at must be in the future")
-    if parsed > dt_util.utcnow() + timedelta(days=366):
-        raise ValueError("temporary memory cannot last longer than one year")
+    _validate_future_expiry(parsed)
     return parsed
+
+
+def _validate_future_expiry(parsed: datetime) -> None:
+    now = dt_util.utcnow()
+    if parsed <= now:
+        raise ValueError("expires_at must be in the future")
+    if parsed > now + timedelta(days=366):
+        raise ValueError("temporary memory cannot last longer than one year")
 
 
 def _clean(value: str, limit: int, field: str) -> str:
@@ -915,7 +1087,8 @@ def temporary_memory_as_dict(
 
 TEMPORARY_MEMORY_OPTIONAL_ARGUMENTS = {
     "add": frozenset({"category"}),
-    "update": frozenset({"content", "expires_at", "category"}),
+    "search": frozenset({"limit"}),
+    "update": frozenset({"content", "expires_at", "category", "expected_revision"}),
 }
 
 
@@ -923,6 +1096,29 @@ def temporary_memory_tools() -> list[dict[str, Any]]:
     """Return the small model-facing maintenance surface."""
     common = {"type": "temporary_memory"}
     tools = [
+        {
+            "spec": {
+                "name": runtime_function_tool_name("temporary_memory", "search"),
+                "description": "Search the current owner's active short-term facts by keywords.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "maxLength": MAX_TEMPORARY_SEARCH_QUERY,
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": MAX_TEMPORARY_SEARCH_RESULTS,
+                        },
+                    },
+                    "required": ["query"],
+                    "additionalProperties": False,
+                },
+            },
+            "function": {**common, "operation": "search"},
+        },
         {
             "spec": {
                 "name": runtime_function_tool_name("temporary_memory", "add"),
@@ -951,6 +1147,10 @@ def temporary_memory_tools() -> list[dict[str, Any]]:
                     "type": "object",
                     "properties": {
                         "memory_id": {"type": "string"},
+                        "expected_revision": {
+                            "type": "string",
+                            "description": "Use the updated_at value from temporary_memory_search when available.",
+                        },
                         "content": {"type": "string"},
                         "expires_at": {"type": "string"},
                         "category": {"type": "string"},

@@ -17,7 +17,7 @@ test(`saved sampling booleans remain visible until explicitly repaired (${suppor
       if (message.section === "configuration" && ["save", "update"].includes(message.action)) {
         window.samplingSubmissions.push(JSON.parse(JSON.stringify(message)));
         const candidate = {...sampling, ...window.samplingSubmissions.at(-1).config};
-        if (typeof candidate.top_p !== "number") return {valid:false, errors:{top_p:"must be a int or float"}};
+        if (candidate.top_p !== null && typeof candidate.top_p !== "number") return {valid:false, errors:{top_p:"must be a int or float"}};
         Object.assign(sampling, message.config);
       }
       const result = await original(message);
@@ -57,16 +57,16 @@ test(`saved sampling booleans remain visible until explicitly repaired (${suppor
 
   await topP.fill("");
   await panel.locator("#save-config").click();
-  await expect(panel.locator('[data-error="top_p"]')).toHaveText("Enter a number.");
-  await expect(topP).toBeFocused();
-  expect(await page.evaluate(() => window.samplingSubmissions.length)).toBe(2);
-  await expect(panel.locator("#save-config")).toBeEnabled();
-  await topP.fill("0.75");
-  await panel.locator("#save-config").click();
   await expect.poll(() => page.evaluate(() => window.samplingSubmissions.length)).toBe(3);
-  expect(await page.evaluate(() => window.samplingSubmissions[2].config)).toEqual({temperature:0.25, top_p:0.75});
+  expect(await page.evaluate(() => window.samplingSubmissions[2].config)).toEqual({temperature:0.25, top_p:null});
   await expect(panel.locator("#save-config")).toHaveCount(0);
-  expect(await page.evaluate(() => browserHarness.getState().configuration.config.top_p)).toBe(0.75);
+  expect(await page.evaluate(() => browserHarness.getState().configuration.config.top_p)).toBeNull();
+  if (supported) {
+    await topP.fill("0.75");
+    await panel.locator("#save-config").click();
+    await expect(panel.locator("#save-config")).toHaveCount(0);
+    expect(await page.evaluate(() => browserHarness.getState().configuration.config.top_p)).toBe(0.75);
+  }
   await expectHarnessClean(page, errors);
 });
 }
@@ -74,6 +74,7 @@ test(`saved sampling booleans remain visible until explicitly repaired (${suppor
 // Reproduce the real HA cold-load case where HTTP/1.1 delays the full stylesheet.
 for (const bundled of [false, true]) {
 test(`critical CSS prevents shell and route-title FOUC while full stylesheet is delayed (${bundled ? "bundle" : "source"})`, async ({page}) => {
+  await page.setViewportSize({width:2542, height:1000});
   const errors = trackPageErrors(page);
   let releaseStylesheet;
   const stylesheetRequested = new Promise((resolve) => {
@@ -85,6 +86,8 @@ test(`critical CSS prevents shell and route-title FOUC while full stylesheet is 
   });
 
   await page.goto(fixtureUrl("capabilities/home-assistant", bundled ? "&bundle=1" : ""), {waitUntil:"domcontentloaded"});
+  // Give the panel the remaining width beside an open Home Assistant sidebar.
+  await page.addStyleTag({content:"body{margin-inline-start:246px}"});
   await stylesheetRequested;
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator(".page-heading .product-title")).toHaveText("Extended OpenAI");
@@ -114,6 +117,8 @@ test(`critical CSS prevents shell and route-title FOUC while full stylesheet is 
       mainDisplay: getComputedStyle(root.querySelector("main")).display,
       mainGap: getComputedStyle(root.querySelector("main")).gap,
       mobileNav: getComputedStyle(root.querySelector(".mobile-nav")).display,
+      host: rect(host),
+      shell: rect(root.querySelector(".page-shell")),
       shellTitle: textRect(shellTitle),
       routeTitle: textRect(routeTitle),
       routeIntro: rect(routeIntro),
@@ -130,6 +135,8 @@ test(`critical CSS prevents shell and route-title FOUC while full stylesheet is 
     mainGap:"30px",
     mobileNav:"none",
   });
+  expect(before.shell.width).toBe(1380);
+  expect(before.shell.x - before.host.x).toBeCloseTo((before.host.width - before.shell.width) / 2);
 
   releaseStylesheet();
   await expect.poll(() => panel.evaluate((host) => Boolean(host.shadowRoot.querySelector("link[data-eoc-persistent-styles]")?.sheet))).toBe(true);
@@ -147,12 +154,15 @@ test(`critical CSS prevents shell and route-title FOUC while full stylesheet is 
       return {x:box.x,y:box.y,width:box.width,height:box.height};
     };
     return {
+      shell:rect(".page-shell"),
       shellTitle:textRect(".page-heading .product-title"),
       routeTitle:textRect(".page-intro h1"),
       routeIntro:rect(".page-intro"),
     };
   });
 
+  expect(after.shell.x).toBeCloseTo(before.shell.x);
+  expect(after.shell.width).toBe(before.shell.width);
   for (const key of ["shellTitle","routeTitle","routeIntro"]) {
     for (const dimension of ["x","y","width","height"]) {
       expect(Math.abs(after[key][dimension] - before[key][dimension]), `${key} ${dimension}`).toBeLessThanOrEqual(1);
@@ -371,6 +381,7 @@ test("configuration live metadata is fetched only by routes that use it", async 
   await expect.poll(calls).toEqual([
     ["local_handling"],
     ["exposed_attribute_catalog"],
+    ["local_handling"],
   ]);
   await expectHarnessClean(page, errors);
 });
@@ -489,7 +500,7 @@ test(`Conversation History paints the selected scope before secondary data settl
   expect(result.loadingSettings).toBe(true);
   expect(result.scopeKinds.at(-1)).toBe("archive");
   const panel = page.locator("extended-openai-management-panel");
-  await expect.poll(() => panel.evaluate(host => host._contentData?.loading)).toEqual({scopes:false, config:false, active:false});
+  await expect.poll(() => panel.evaluate(host => host._contentData?.loading)).toEqual({scopes:false, config:false, active:false, sessions:false});
   await expect.poll(() => panel.evaluate(host => host._eocHistoryEditorLoading)).toBe(false);
   const retainedSearch = () => panel.evaluate(host => ({
     activeLoading: host._contentData?.loading?.active,

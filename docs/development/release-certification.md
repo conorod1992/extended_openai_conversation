@@ -1,8 +1,9 @@
 # Release certification
 
 Release a commit that already contains its final `X.Y.Z` version in the manifest
-and generated frontend version metadata. Merge that version change to `develop`,
-run **Full validation** on that exact `develop` SHA. After it succeeds,
+and generated frontend version metadata. Merge that version change to `develop`.
+Run **Full Validation** in **full** mode on the exact version-bumped `develop`
+SHA. After it succeeds,
 dispatch **Release** from `develop` with the same version. Full Validation runs
 all non-live acceptance workflows, complete historical upgrades, supported SDKs,
 heavy Enhanced campaigns, native mobile journeys, and both architectures, then
@@ -10,15 +11,27 @@ certifies that cohort. The release workflow performs its own packaged-install,
 upgrade, and Firefox/WebKit checks before tagging the same source SHA. It does
 not create a version commit, and there is no certification override.
 
+If GitHub release creation fails after the tag is pushed, retry Release from
+the same certified commit. The workflow reuses that tag only if it still points
+to the certified source and GitHub has no release for the version.
+
+For Scheduled Actions, retain the Real HA minimum and current compatibility
+results, the process-restart cases, and the native HA whole-installation backup
+restore result from that Full Validation cohort. The native action plan tests
+cover both provider APIs, ambiguous write acknowledgements, authorization scope,
+and the V1 queue reader's refusal of V2 storage. Preserve the `.storage` snapshot
+before any integration rollback. A V1 reader leaves a V2 queue intact and
+unavailable. Reinstall a V2-capable version to resume its pending work, or restore
+the pre-upgrade HA snapshot if the rollback must run the V1 queue.
+
 `ci/release_certification.py` requires a successful exact-source Full Validation
-parent on `develop` and rechecks its recorded child run IDs and attempts. Children
+parent in full mode on `develop` and rechecks its recorded child run IDs and attempts. Children
 must have succeeded on that parent's temporary candidate ref. The programme
 certificate must refer to those same runs and pass environment and execution
 checks. Cleanup of the temporary ref does not invalidate the recorded evidence.
 A different candidate, missing workflow, expired artifact, or stale child attempt
-fails closed. The previous exact-source individual `develop` dispatch route
-remains supported when no successful Full Validation parent exists; routine
-post-merge workflows no longer provide comprehensive release evidence.
+fails closed. Certification uses the full-mode programme certificate and its
+recorded child runs.
 
 The gate also downloads and rechecks the enhanced final certificate, including
 source-bound case ledgers, reviewed mandatory cases and semantic minimums. Green
@@ -29,9 +42,9 @@ actual released source version/commit. The existing 6.2.0 specialised Function
 Tool omission remains documented in the workflow; its config-flow/Assist/browser
 migration journeys remain mandatory.
 
-Supported SDK lanes are `2.21.0`, `2.45.0`, `3.10.0` and `3.26.0`; these match the manifest's
+Supported SDK lanes are `2.21.0`, `2.45.0`, `3.10.0`, `3.26.0` and `3.60.0`; these match the manifest's
 reviewed floor and ceiling. Each needs a successful job and an envelope recording
-that actual installed SDK on the candidate SHA. `latest-3x-early-warning` remains
+that actual installed SDK on the candidate SHA. `ha-dev-sdk-early-warning` remains
 advisory beyond that ceiling and cannot replace a supported lane. Each SDK lane selects a supported HA release whose Core constraints admit
 that SDK; all SDK installs enforce those constraints. The advisory lane can
 report "not run" when HA's exact SDK pin excludes its newer 3.x range. Its envelope

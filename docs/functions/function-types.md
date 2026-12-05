@@ -84,7 +84,7 @@ Template functions are useful for small calculated or combined values that do no
 
 ## `rest`
 
-REST functions request an HTTP endpoint and can process the response with templates.
+REST functions request an HTTP endpoint and can process the response with templates. A successful HTTP status acknowledges the request even if reading or processing the response fails. If the connection ends before acknowledgement or the server returns an error, the request may already have taken effect. Check the endpoint state before repeating an action.
 
 Use this when the assistant needs data from an API that Home Assistant does not already expose cleanly.
 
@@ -190,7 +190,13 @@ A read-only database connection prevents modification, but it does not guarantee
 
 Use generated SQL only when you accept that trade-off. For ordinary history questions, prefer the integration's built-in history function.
 
+## Scheduling a Function Tool
+
+The new **Execute services** preset accepts immediate actions, relative delays and Home Assistant local clock times. To opt in on an existing compatible card, add `action_timing: true` alongside `spec` and `function`. Use the [Scheduled Actions walkthrough](../features/delayed-function-tools.md) to set routing and test the saved action.
+
 ## `delay`
+
+### Legacy relative-delay input
 
 An object-shaped `delay` parameter with numeric `hours`, `minutes`, or `seconds` can defer execution. A parameter named `delay` with another schema remains an ordinary argument.
 
@@ -198,6 +204,6 @@ A function schema can expose hours, minutes, and seconds as non-negative integer
 
 For normal reminders or time-based automation, consider whether a Home Assistant automation, timer, calendar event, or dedicated reminder system is a better fit before relying on delayed tool execution.
 
-See [Delayed Function Tools](../features/delayed-function-tools.md) for a schema fragment and persistence limits.
+See the [legacy schema example](../features/delayed-function-tools.md#legacy-relative-delay-input) and [restart behaviour](../features/delayed-function-tools.md#what-happens-if-home-assistant-restarts).
 
 For file permissions and safe configuration, see [File Function Tools](file-tools.md). Bash execution requires an explicit unsafe-shell opt-in; see [Bash Function Tool](bash.md). For query limits and privacy considerations, see [SQLite Function Tool](sqlite.md).

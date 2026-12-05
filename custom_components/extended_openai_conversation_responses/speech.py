@@ -86,6 +86,8 @@ def _join_speech(parts: list[str], kinds: Mapping[int, _LiteralKind]) -> str:
 
 
 _BACKTICK_RUN = re.compile(r"`+")
+_QUOTE_PREFIX_PATTERN = r"(?: {0,3}>[ \t]?)+"
+_INLINE_CODE_BOUNDARY = re.compile(rf"`+|\n(?:{_QUOTE_PREFIX_PATTERN})?+[ \t\r]*+\n")
 _LABEL_SYNTAX = re.compile(r"`+|[\[\]]")
 _LINK_WHITESPACE = " \t\r\n"
 # Bare destinations stop at any whitespace, but only these separators can
@@ -175,8 +177,9 @@ DEFAULT_STREAMING_BUFFER_LIMIT = 4096
 COMPLETED_SPEECH_EXECUTOR_THRESHOLD = 4096
 _FORMAT_PREFIX_LIMIT = 32
 _QUOTE_MARKER = re.compile(r" {0,3}>[ \t]?")
-_QUOTE_PREFIX = re.compile(r"^(?: {0,3}>[ \t]?)+")
+_QUOTE_PREFIX = re.compile(rf"^{_QUOTE_PREFIX_PATTERN}")
 _LIST_PREFIX = re.compile(r"[ ]{0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+")
+_BARE_NUMBERED_TILDE_OPENER = re.compile(r"[ ]{0,3}[0-9]{1,9}[.)][ \t]+~{3,}")
 
 
 def _host_label_base(char: str) -> bool:
@@ -383,8 +386,10 @@ class StreamingSpeechSanitizer:
         self._format_previous = ""
         self._format_depth = 0
         self._link_code = 0
+        self._block_fence_char = ""
         self._link_block = False
         self._block_list_indent: int | None = None
+        self._unindented_list_tilde_close: tuple[int, int] | None = None
         self._format_fences: dict[int, tuple[int, bool]] = {}
         self._format_labels: dict[int, _RenderedLabel] = {}
         self._format_label_chars = 0
@@ -418,6 +423,7 @@ class StreamingSpeechSanitizer:
         self._pending_list_prefix = ""
         self._pending_list_link = False
         self._pending_list_newline = False
+        self._pending_list_boundary = ""
         self._format_backslashes = 0
         self._paired_open = {"__": False, "~~": False}
         self._triple_open = {"*": False, "_": False}
@@ -430,6 +436,7 @@ class StreamingSpeechSanitizer:
             None
         )
         self._complete_mode = False
+        self._complete_code_openers: set[int] = set()
         self._completed_last_markers: dict[int, dict[str, int]] | None = None
         self._completed_singles: dict[str, array] | None = None
         self._completed_nested_singles: dict[str, array] | None = None
@@ -442,6 +449,7 @@ class StreamingSpeechSanitizer:
             + len(self._format_buffer)
             + self._format_label_chars
             + len(self._long_url_tail or "")
+            + len(self._pending_list_boundary)
         )
 
     def feed(self, delta: str) -> str:
@@ -471,20 +479,37 @@ class StreamingSpeechSanitizer:
         if self._complete_mode or self._buffer or self._format_buffer:
             raise ValueError("Completed speech requires a fresh sanitizer")
         self._complete_mode = True
-        if self.markdown and len(text) > DEFAULT_STREAMING_BUFFER_LIMIT and "[" in text:
-            self._completed_links = self._index_complete_links(text)
+        if self.markdown:
+            if len(text) > DEFAULT_STREAMING_BUFFER_LIMIT and "[" in text:
+                self._completed_links = self._index_complete_links(text)
+            previous: dict[int, int] = {}
+            for match in _INLINE_CODE_BOUNDARY.finditer(text):
+                if text[match.start()] == "\n":
+                    previous.clear()
+                else:
+                    start, end = match.span()
+                    width = end - start
+                    if width in previous:
+                        self._complete_code_openers.add(previous[width])
+                    # In prose only the first backtick is escaped. Inside
+                    # code the full run can still close an existing span.
+                    start += self._is_escaped(text, start)
+                    if start < end:
+                        previous[end - start] = start
         self._buffer = text
         link_safe = self._drain_links(final=True)
         if self._needs_separator:
             self._needs_separator = False
         return self._format(link_safe, final=True)
 
-    def _emit(self, output: list[str], text: str) -> None:
+    def _emit(self, output: list[str], text: str, *, fence: bool = False) -> None:
         if self._pending_list_prefix:
             if "\n" in text and text.isspace():
                 prefix = self._pending_list_prefix
                 removed_line = self._pending_list_link and (
-                    not self._last_output or self._last_output.endswith("\n")
+                    not self._last_output
+                    or self._last_output.endswith("\n")
+                    or bool(self._pending_list_boundary)
                 )
                 preserve_number = (
                     not self._pending_list_link
@@ -493,6 +518,7 @@ class StreamingSpeechSanitizer:
                 self._pending_list_prefix = ""
                 self._needs_separator = False
                 self._pending_list_link = False
+                self._emit_pending_list_boundary(output)
                 if preserve_number:
                     self._emit_plain(output, prefix)
                 if removed_line:
@@ -507,9 +533,11 @@ class StreamingSpeechSanitizer:
                         : max(0, _FORMAT_PREFIX_LIMIT - len(self._pending_list_prefix))
                     ]
                 return
-            elif len(self._pending_list_prefix) + len(
-                text
-            ) <= _FORMAT_PREFIX_LIMIT and all(char in "*_~" for char in text):
+            elif (
+                not fence
+                and len(self._pending_list_prefix) + len(text) <= _FORMAT_PREFIX_LIMIT
+                and all(char in "*_~" for char in text)
+            ):
                 # An inline wrapper is not yet readable list content. Keep its
                 # bounded opener with the prefix until text or removal proves it.
                 self._pending_list_prefix += text
@@ -520,7 +548,8 @@ class StreamingSpeechSanitizer:
                     self._suppressed_opener = self._suppressed_closer = None
                 return
             elif (
-                self._pending_list_link
+                not fence
+                and self._pending_list_link
                 and len(self._pending_list_prefix) + len(text) <= _FORMAT_PREFIX_LIMIT
                 and all(char in _URL_TRAILING_PUNCTUATION for char in text)
             ):
@@ -531,6 +560,9 @@ class StreamingSpeechSanitizer:
             elif not text.isspace():
                 prefix = self._pending_list_prefix
                 self._pending_list_prefix = ""
+                if self._pending_list_boundary:
+                    self._needs_separator = False
+                    self._emit_pending_list_boundary(output)
                 if self._pending_list_link:
                     prefix = self._without_redundant_item_period(prefix)
                     self._needs_separator = False
@@ -649,26 +681,40 @@ class StreamingSpeechSanitizer:
         self._suppressed_line_break = False
         # A held list prefix has emitted no content on this line. Keep its
         # preceding line boundary so removing the item cannot duplicate it.
+        trimmed = 0
         while (
             not self._pending_list_prefix
             and output
             and output[-1]
             and output[-1][-1].isspace()
         ):
-            output[-1] = output[-1].rstrip()
+            stripped = output[-1].rstrip()
+            trimmed += len(output[-1]) - len(stripped)
+            output[-1] = stripped
             if not output[-1]:
                 output.pop()
         if not output and not self._pending_list_prefix:
             # The adjacent whitespace may still be waiting for an emphasis
             # closer in the next stage. Apply the same removal in either stage.
-            self._format_buffer = self._format_buffer.rstrip()
-        if not self._pending_list_prefix:
-            self._last_output = self._last_output.rstrip()
+            stripped = self._format_buffer.rstrip()
+            trimmed += len(self._format_buffer) - len(stripped)
+            self._format_buffer = stripped
+        if trimmed:
+            # Whitespace already sent to the listener cannot be retracted.
+            self._last_output = self._last_output[:-trimmed]
         self._needs_separator = True
         self.suppressed_constructs += 1
         return end
 
-    def _hold_preceding_whitespace(self, output: list[str]) -> str:
+    def _emit_pending_list_boundary(self, output: list[str]) -> None:
+        boundary = self._pending_list_boundary
+        self._pending_list_boundary = ""
+        if boundary:
+            self._emit_plain(output, boundary)
+
+    def _hold_preceding_whitespace(
+        self, output: list[str], *, limit: int | None = None
+    ) -> str:
         """Hold emitted whitespace without rewinding consumed source characters."""
         if self._pending_list_prefix:
             # Its source prefix has already been consumed. Replaying an earlier
@@ -676,6 +722,10 @@ class StreamingSpeechSanitizer:
             return ""
         held: list[str] = []
         while output and output[-1].isspace():
+            if limit is not None:
+                if len(output[-1]) > limit:
+                    break
+                limit -= len(output[-1])
             held.append(output.pop())
         whitespace = "".join(reversed(held))
         if whitespace:
@@ -724,6 +774,19 @@ class StreamingSpeechSanitizer:
         """
         if not self._needs_separator or text[index].isspace():
             return 0
+        if (
+            self.markdown
+            and text[index] == "\\"
+            and not self._is_escaped(text, index, self._link_backslashes)
+        ):
+            following = text[index + 1 : index + 2]
+            if not following and not final:
+                return None
+            if following and following in ")]}":
+                self._needs_separator = False
+                self._suppressed_line_break = False
+                self._suppressed_closer = self._suppressed_opener = None
+                return 0
         closer = self._suppressed_closer
         if closer and text[index] == closer[0]:
             remaining = text[index:]
@@ -1128,6 +1191,11 @@ class StreamingSpeechSanitizer:
         for char in text:
             if char == "\n":
                 self._link_line_start = True
+                if self._unindented_list_tilde_close is not None:
+                    width, lines = self._unindented_list_tilde_close
+                    self._unindented_list_tilde_close = (
+                        (width, lines - 1) if lines > 1 else None
+                    )
                 if not self._link_code:
                     # Only authored list structure permits continuation fences
                     # deeper than three spaces. Code-looking lines inside a
@@ -1235,6 +1303,7 @@ class StreamingSpeechSanitizer:
         self._inline_scope.block_boundary(False)
         self._link_block = False
         self._link_code = 0
+        self._block_fence_char = ""
         self._block_quote_prefix = ""
         self._block_list_indent = None
 
@@ -1433,6 +1502,15 @@ class StreamingSpeechSanitizer:
                 if prefix_length < 0:
                     # An implicit closer has no source characters. Notify the
                     # formatter without consuming the first line of prose.
+                    if (
+                        self._block_fence_char == "~"
+                        and not self._block_quote_prefix
+                        and char not in "~ \t"
+                        and _BARE_NUMBERED_TILDE_OPENER.fullmatch(
+                            self._original_previous_prefix
+                        )
+                    ):
+                        self._unindented_list_tilde_close = (self._link_code, 2)
                     fences[len(output)] = False
                     output.append("")
                     self._end_block_fence()
@@ -1443,18 +1521,35 @@ class StreamingSpeechSanitizer:
                     continue
             if (
                 self.markdown
-                and char == "`"
+                and (
+                    char == self._block_fence_char
+                    if self._link_block
+                    else char == "`"
+                    or (char == "~" and not self._link_code and not self._inline_only)
+                )
                 and (
                     self._link_code
                     or not self._is_escaped(text, index, self._link_backslashes)
                 )
             ):
                 end = index
-                while end < len(text) and text[end] == "`":
+                while end < len(text) and text[end] == char:
                     end += 1
                 if end == len(text) and not final:
                     break
                 count = end - index
+                if (
+                    char == "~"
+                    and not self._link_code
+                    and not self._original_line_prefix
+                    and self._unindented_list_tilde_close == (count, 1)
+                    and final
+                    and end == len(text)
+                ):
+                    # The directly adjacent bare closing marker belongs to
+                    # the numbered item that just ended at its unindented text.
+                    index = end
+                    continue
                 if self._link_block:
                     if count >= self._link_code and self._block_fence_can_close():
                         newline = text.find(
@@ -1469,7 +1564,7 @@ class StreamingSpeechSanitizer:
                             ):
                                 break
                             if newline >= 0 or final:
-                                self._emit(output, text[index:end])
+                                self._emit(output, text[index:end], fence=True)
                                 fences[len(output) - 1] = False
                                 self._end_block_fence()
                                 index = tail_end
@@ -1489,32 +1584,56 @@ class StreamingSpeechSanitizer:
                 ):
                     newline = text.find("\n", end, index + self.max_buffer_chars + 1)
                     info_end = newline if newline >= 0 else len(text)
-                    if "`" not in text[end:info_end]:
+                    if char == "~" or "`" not in text[end:info_end]:
                         if newline >= 0:
                             self._link_code = count
                             self._link_block = True
+                            self._block_fence_char = char
                             self._block_quote_prefix = quote_prefix
                             self._block_list_indent = list_indent
                             self._original_list_indent = list_indent
-                            self._emit(output, text[index:end])
+                            self._emit(output, text[index:end], fence=True)
                             fences[len(output) - 1] = True
                             self._inline_scope.block_boundary(True)
                             index = newline
                             continue
                         if not final and len(text) - index <= self.max_buffer_chars:
                             break
-                if not self._link_code:
-                    self._link_code = count
-                elif count == self._link_code:
-                    self._link_code = 0
-                    self._block_quote_prefix = ""
-                self._emit(output, text[index:end])
-                index = end
-                continue
+                if char == "`":
+                    if not self._link_code:
+                        has_closer = self._inline_code_has_closer(
+                            text, index, end, final
+                        )
+                        if has_closer is None:
+                            break
+                        if not has_closer:
+                            if count == 1:
+                                self._emit(output, _RenderedLabel(text[index:end], ()))
+                            index = end
+                            continue
+                        self._link_code = count
+                    elif count == self._link_code:
+                        self._link_code = 0
+                        self._block_quote_prefix = ""
+                    self._emit(output, text[index:end])
+                    index = end
+                    continue
             if self._link_code:
-                self._emit(output, char)
-                index += 1
-                continue
+                if (
+                    not self._link_block
+                    and char == "\n"
+                    and not _QUOTE_PREFIX.sub(
+                        "", self._original_line_prefix, count=1
+                    ).strip(" \t\r")
+                ):
+                    # A streaming span that exceeded lookahead cannot cross a paragraph.
+                    self._link_code = 0
+                    fences[len(output)] = False
+                    output.append("")
+                else:
+                    self._emit(output, char)
+                    index += 1
+                    continue
 
             # Recognize only bounded, top-level Setext underlines using authored
             # line context, before link removal can manufacture a heading.
@@ -1568,6 +1687,14 @@ class StreamingSpeechSanitizer:
                         self._pending_list_newline = (
                             bool(self._recent_nonspace) and not self._needs_separator
                         )
+                        # A citation-only item has no spoken content. Keep its
+                        # boundary with the prefix until the item is resolved.
+                        if output and output[-1] == "\n":
+                            self._pending_list_boundary = (
+                                self._hold_preceding_whitespace(
+                                    output, limit=self.max_buffer_chars
+                                )
+                            )
                     self._pending_list_prefix += text[index : index + count]
                     self._pending_list_link = False
                     self._link_line_start = False
@@ -1593,7 +1720,12 @@ class StreamingSpeechSanitizer:
                     index = self._suppress(output, end)
                     continue
 
-            if self.markdown and not self._inline_only and char == "(":
+            if (
+                self.markdown
+                and not self._inline_only
+                and char == "("
+                and not self._is_escaped(text, index, self._link_backslashes)
+            ):
                 link_start = index + 1
                 if link_start < len(text) and text[link_start] == "!":
                     link_start += 1
@@ -1702,7 +1834,6 @@ class StreamingSpeechSanitizer:
             markdown_start = index
             if (
                 self.markdown
-                and not self._inline_only
                 and char == "!"
                 and not self._is_escaped(text, index, self._link_backslashes)
             ):
@@ -1712,7 +1843,7 @@ class StreamingSpeechSanitizer:
                     markdown_start += 1
             if (
                 self.markdown
-                and not self._inline_only
+                and (not self._inline_only or markdown_start != index)
                 and text[markdown_start : markdown_start + 1] == "["
                 and not self._is_escaped(text, markdown_start, self._link_backslashes)
             ):
@@ -1876,7 +2007,9 @@ class StreamingSpeechSanitizer:
             prefix = self._pending_list_prefix
             self._pending_list_prefix = ""
             if not self._pending_list_link:
+                self._emit_pending_list_boundary(output)
                 self._emit(output, prefix)
+            self._pending_list_boundary = ""
             self._pending_list_link = False
         offset = len(self._format_buffer)
         for part_index, part in enumerate(output):
@@ -1891,6 +2024,26 @@ class StreamingSpeechSanitizer:
                 self._format_fences[offset] = len(part), fences[part_index]
             offset += len(part)
         return "".join(output)
+
+    def _inline_code_has_closer(
+        self, text: str, start: int, end: int, final: bool
+    ) -> bool | None:
+        """Decide before suppressing Markdown syntax inside an inline span."""
+        if self._complete_mode:
+            return start in self._complete_code_openers
+        count = end - start
+        limit = min(len(text), start + self.max_buffer_chars)
+        for match in _INLINE_CODE_BOUNDARY.finditer(text, end, limit):
+            if text[match.start()] == "\n":
+                return False
+            if match.end() - match.start() == count and (
+                match.end() < limit or (final and limit == len(text))
+            ):
+                return True
+        if limit - start >= self.max_buffer_chars:
+            # Stay bounded on long code spans. The drain resets at a blank line.
+            return True
+        return False if final else None
 
     @staticmethod
     def _index_complete_links(
@@ -2371,6 +2524,7 @@ class StreamingSpeechSanitizer:
                 continue
             if index == format_end:
                 width, self._format_block = self._format_fences[index]
+                self._format_code = 0
                 format_end = next(fences, buffer_end)
                 index += width
                 if width:
@@ -2816,8 +2970,10 @@ class StreamingSpeechSanitizer:
             char = text[index]
             if char == marker:
                 count += 1
-            elif char == "\n":
+            elif char == "\n" or text.startswith("\r\n", index):
                 return ("strip", index - start) if count >= 3 else ("none", 0)
+            elif char == "\r" and index == len(text) - 1 and not final:
+                return "incomplete", 0
             elif char not in " \t":
                 return "none", 0
             index += 1
@@ -2863,7 +3019,13 @@ class StreamingSpeechSanitizer:
                 if marker == "-":
                     if end == len(text) and not final:
                         return "incomplete", 0
-                    if end < len(text) and text[end].isdigit():
+                    if text[end : end + 1] == ".":
+                        fraction = text[end + 1 : end + 2]
+                        if not fraction and not final:
+                            return "incomplete", 0
+                        if fraction.isdecimal():
+                            return "none", 0
+                    if end < len(text) and text[end].isnumeric():
                         nested_action, nested_count = (
                             StreamingSpeechSanitizer._line_prefix(text, final, end)
                         )
@@ -2945,21 +3107,34 @@ class _SpeechDeltaListener:
         agent_config: Mapping[str, Any],
         *,
         completed: bool = False,
+        sanitize: bool = True,
     ) -> None:
         self._listener = listener
         self._agent_config = agent_config
-        self._sanitizer = self._new_sanitizer()
+        self._sanitize = sanitize
+        self._sanitizer = self._new_sanitizer() if sanitize and not completed else None
         self._completed = completed
         self._completed_deltas: list[dict[str, Any]] = []
 
-    def _new_sanitizer(self) -> StreamingSpeechSanitizer:
-        return StreamingSpeechSanitizer(
-            markdown=self._agent_config.get(
-                CONF_SPEECH_STRIP_MARKDOWN, DEFAULT_SPEECH_STRIP_MARKDOWN
-            ),
-            urls=self._agent_config.get(
-                CONF_SPEECH_STRIP_URLS, DEFAULT_SPEECH_STRIP_URLS
-            ),
+    def _new_sanitizer(self) -> StreamingSpeechSanitizer | None:
+        try:
+            return StreamingSpeechSanitizer(
+                markdown=self._agent_config.get(
+                    CONF_SPEECH_STRIP_MARKDOWN, DEFAULT_SPEECH_STRIP_MARKDOWN
+                ),
+                urls=self._agent_config.get(
+                    CONF_SPEECH_STRIP_URLS, DEFAULT_SPEECH_STRIP_URLS
+                ),
+            )
+        except Exception as err:
+            self._disable_sanitizer(err)
+            return None
+
+    def _disable_sanitizer(self, err: Exception) -> None:
+        self._sanitizer = None
+        _LOGGER.warning(
+            "Progressive speech cleanup failed; forwarding remaining deltas (%s)",
+            type(err).__name__,
         )
 
     def __call__(self, chat_log: Any, delta: dict[str, Any]) -> None:
@@ -2968,14 +3143,20 @@ class _SpeechDeltaListener:
             # the presentation deltas, never ChatLog's retained source content.
             self._completed_deltas.append(dict(delta))
             return
-        if "role" in delta:
+        if "role" in delta and self._sanitizer is not None:
             self.flush(chat_log)
-            self._sanitizer = self._new_sanitizer()
+            if self._sanitizer is not None:
+                self._sanitizer = self._new_sanitizer()
         content = delta.get("content")
-        if not isinstance(content, str):
+        if not isinstance(content, str) or self._sanitizer is None:
             self._listener(chat_log, delta)
             return
-        safe = self._sanitizer.feed(content)
+        try:
+            safe = self._sanitizer.feed(content)
+        except Exception as err:
+            self._disable_sanitizer(err)
+            self._listener(chat_log, delta)
+            return
         filtered = dict(delta)
         if safe:
             filtered["content"] = safe
@@ -2995,6 +3176,10 @@ class _SpeechDeltaListener:
             return
         pending = self._completed_deltas
         self._completed_deltas = []
+        if not self._sanitize:
+            for delta in pending:
+                self._listener(chat_log, delta)
+            return
         groups: list[list[dict[str, Any]]] = []
         group: list[dict[str, Any]] = []
         for delta in pending:
@@ -3011,24 +3196,33 @@ class _SpeechDeltaListener:
                 for delta in group
                 if isinstance(delta.get("content"), str)
             )
-            cleaned = (
-                await hass.async_add_executor_job(
-                    partial(
-                        _built_in_cleanup,
-                        text,
-                        markdown=self._agent_config.get(
-                            CONF_SPEECH_STRIP_MARKDOWN,
-                            DEFAULT_SPEECH_STRIP_MARKDOWN,
-                        ),
-                        urls=self._agent_config.get(
-                            CONF_SPEECH_STRIP_URLS,
-                            DEFAULT_SPEECH_STRIP_URLS,
-                        ),
+            try:
+                cleaned = (
+                    await hass.async_add_executor_job(
+                        partial(
+                            _built_in_cleanup,
+                            text,
+                            markdown=self._agent_config.get(
+                                CONF_SPEECH_STRIP_MARKDOWN,
+                                DEFAULT_SPEECH_STRIP_MARKDOWN,
+                            ),
+                            urls=self._agent_config.get(
+                                CONF_SPEECH_STRIP_URLS,
+                                DEFAULT_SPEECH_STRIP_URLS,
+                            ),
+                        )
                     )
+                    if text
+                    else ""
                 )
-                if text
-                else ""
-            )
+            except Exception as err:
+                _LOGGER.warning(
+                    "Completed speech cleanup failed; preserving original text (%s)",
+                    type(err).__name__,
+                )
+                for delta in group:
+                    self._listener(chat_log, delta)
+                continue
             emitted_content = False
             for delta in group:
                 presented = dict(delta)
@@ -3049,19 +3243,32 @@ class _SpeechDeltaListener:
             # potentially enormous, partially interpreted response on-loop.
             self._completed_deltas.clear()
             return
-        if tail := self._sanitizer.finish():
+        if self._sanitizer is None:
+            return
+        try:
+            tail = self._sanitizer.finish()
+        except Exception as err:
+            self._disable_sanitizer(err)
+            return
+        if tail:
             self._listener(chat_log, {"content": tail})
+
+    def discard(self) -> None:
+        """Release unsent output when the stream exits."""
+        self._completed_deltas.clear()
+        self._sanitizer = None
 
     def log_summary(self) -> None:
         """Log non-sensitive speech diagnostics."""
         if self._completed:
             _LOGGER.debug("Completed-response speech cleanup applied")
             return
-        _LOGGER.debug(
-            "Streaming speech cleanup suppressed %d constructs; maximum buffered chars: %d",
-            self._sanitizer.suppressed_constructs,
-            self._sanitizer.max_buffered_chars,
-        )
+        if self._sanitizer is not None:
+            _LOGGER.debug(
+                "Streaming speech cleanup suppressed %d constructs; maximum buffered chars: %d",
+                self._sanitizer.suppressed_constructs,
+                self._sanitizer.max_buffered_chars,
+            )
 
 
 @contextmanager
@@ -3096,22 +3303,28 @@ def async_streaming_speech_cleanup(
     *,
     completed: bool = False,
 ):
-    """Present cleaned speech without altering ChatLog's original content."""
+    """Buffer completed responses and optionally clean speech for the listener."""
     listener = getattr(chat_log, "delta_listener", None)
-    if listener is None or not streaming_speech_processing_enabled(agent_config):
+    sanitize = streaming_speech_processing_enabled(agent_config)
+    if listener is None or not (completed or sanitize):
         yield None
         return
-    wrapper = _SpeechDeltaListener(listener, agent_config, completed=completed)
+    wrapper = _SpeechDeltaListener(
+        listener, agent_config, completed=completed, sanitize=sanitize
+    )
     chat_log.delta_listener = wrapper
-    _LOGGER.debug("Streaming speech sanitizer enabled")
+    if sanitize:
+        _LOGGER.debug("Streaming speech sanitizer enabled")
     try:
         yield wrapper
-    finally:
-        try:
-            wrapper.flush(chat_log)
+        wrapper.flush(chat_log)
+        if sanitize:
             wrapper.log_summary()
-        finally:
-            chat_log.delta_listener = listener
+    finally:
+        wrapper.discard()
+        # This outer scope may unwind before a nested provider generator closes.
+        # Restore the original now so that generator cannot revive this wrapper.
+        chat_log.delta_listener = listener
 
 
 def _built_in_cleanup(text: str, *, markdown: bool, urls: bool) -> str:

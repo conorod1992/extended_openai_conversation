@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from pytest_homeassistant_custom_component.common import (
@@ -93,6 +94,49 @@ async def _user_token(hass: HomeAssistant, user: MockUser) -> str:
     user.add_to_hass(hass)
     refresh_token = await hass.auth.async_create_refresh_token(user, CLIENT_ID)
     return hass.auth.async_create_access_token(refresh_token)
+
+
+async def test_legacy_websocket_restore_requires_both_acknowledgements(hass, hass_ws_client):
+    from custom_components.extended_openai_conversation_responses import backup
+    from custom_components.extended_openai_conversation_responses.management_ui import (
+        WS_COMMAND,
+    )
+
+    entry = _entry()
+    await _setup_entry(hass, entry)
+    subentry = _conversation_subentry(entry)
+    client = await hass_ws_client(hass, await _user_token(hass, MockUser(is_owner=True)))
+    snapshot = await backup.async_collect_backup_snapshot(hass, entry, subentry)
+    snapshot["agent"]["config"].update(
+        {"guest_policy_version": 2, "guest_excluded_entities": ["light.unresolved_backup_device"]}
+    )
+    document = backup.finalize_backup_snapshot(snapshot)["document"]
+
+    async def command(action, **fields):
+        await client.send_json_auto_id({
+            "type": WS_COMMAND, "section": "backup", "action": action,
+            "entry_id": entry.entry_id, "subentry_id": subentry.subentry_id,
+            "document": document, **fields,
+        })
+        return await client.receive_json()
+
+    inspection = await command("inspect")
+    assert inspection["success"], inspection
+    assert inspection["result"]["destination_references"]["requires_acknowledgement"] is True
+    for fields, reason in (
+        ({"confirm": True}, "Acknowledge the unresolved destination references"),
+        ({"confirm": True, "confirm_references": False}, "Acknowledge the unresolved destination references"),
+        ({"confirm": False, "confirm_references": True}, "Explicit confirmation is required"),
+    ):
+        reply = await command("restore", **fields)
+        assert not reply["success"], reply
+        assert reason in reply["error"]["message"]
+        assert dict(_conversation_subentry(entry).data) == dict(subentry.data)
+
+    restored = await command("restore", confirm=True, confirm_references=True)
+    assert restored["success"], restored
+    assert restored["result"]["status"] == "restored"
+    assert _conversation_subentry(entry).data["guest_excluded_entities"] == ["light.unresolved_backup_device"]
 
 
 async def _transfer_call(
@@ -204,6 +248,263 @@ async def _upload_archive(
         assert uploaded["complete"] is (offset + chunk_size >= len(archive))
 
     return session_id
+
+
+async def _inspect_json_upload(client, entry, document, *, inspect_only):
+    session_id = await _upload_archive(
+        client,
+        entry=entry,
+        archive=json.dumps(document).encode(),
+        filename="backup.json",
+    )
+    try:
+        return await _transfer_call(
+            client,
+            entry=entry,
+            action="import_inspect",
+            data={"session_id": session_id, "inspect_only": inspect_only},
+        )
+    finally:
+        cancelled = await _transfer_call(
+            client, entry=entry, action="import_cancel", data={"session_id": session_id}
+        )
+        assert cancelled["success"], cancelled
+
+
+async def test_restore_reviews_exact_privacy_references_and_revalidates_destination(
+    hass, hass_ws_client
+):
+    from custom_components.extended_openai_conversation_responses import backup
+    from custom_components.extended_openai_conversation_responses.private_backup import (
+        encode_document,
+    )
+    from homeassistant.helpers import (
+        area_registry as ar,
+        device_registry as dr,
+        entity_registry as er,
+        label_registry as lr,
+    )
+
+    entry = _entry()
+    await _setup_entry(hass, entry)
+    subentry = _conversation_subentry(entry)
+    admin = MockUser(id="destination-owner", is_owner=True)
+    client = await hass_ws_client(hass, await _user_token(hass, admin))
+    area = ar.async_get(hass).async_create("Current Area")
+    label = lr.async_get(hass).async_create("Current Label")
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={("test", "current-device")}
+    )
+    entity = er.async_get(hass).async_get_or_create("light", "test", "current-light")
+    hass.states.async_set("assist_satellite.current", "idle")
+    before = deepcopy(dict(subentry.data))
+    snapshot = await backup.async_collect_backup_snapshot(hass, entry, subentry)
+    assignments = {
+        device.id: "user:source-owner",
+        "assist_satellite.current": "shared",
+        "source-device": "user:source-owner",
+        "assist_satellite.source": "unretained",
+    }
+    snapshot["agent"]["config"].update(
+        {
+            "guest_policy_version": 2,
+            "guest_excluded_entities": [entity.entity_id, "light.source"],
+            "guest_excluded_areas": [area.id, area.name],
+            "guest_separate_control_restrictions": True,
+            "guest_control_excluded_labels": [label.label_id, "source-label"],
+            "voice_scope_policy": "device_mapping",
+            "voice_device_mappings": assignments,
+        }
+    )
+    document = encode_document(snapshot)
+
+    async def upload():
+        return await _upload_archive(
+            client, entry=entry, archive=json.dumps(document).encode(), filename="backup.json"
+        )
+
+    async def call(action, data):
+        return await _transfer_call(client, entry=entry, action=action, data=data)
+
+    session_id = await upload()
+    schedule_only = await call("import_inspect", {"session_id": session_id, "sections": ["guest_mode"]})
+    assert schedule_only["success"], schedule_only
+    assert schedule_only["result"]["preview_token"]
+    assert "destination_references" not in schedule_only["result"]["preview"]
+
+    selection = {"session_id": session_id, "sections": ["configuration"]}
+    needs_owner = await call("import_inspect", selection)
+    assert needs_owner["success"], needs_owner
+    assert needs_owner["result"]["preview_token"] is None
+    assert needs_owner["result"]["preview"]["user_scope_mapping"]["missing_source_user_ids"] == ["source-owner"]
+    selection["user_scope_mappings"] = {"source-owner": admin.id}
+    preview = await call("import_inspect", selection)
+    assert preview["success"], preview
+    result = preview["result"]
+    references = result["preview"]["destination_references"]
+    assert references["requires_acknowledgement"] is True
+    assert {issue["kind"]: issue["ids"] for issue in references["issues"]} == {
+        "entity": ["light.source"],
+        "area": [area.name],
+        "label": ["source-label"],
+        "device": ["source-device"],
+        "satellite": ["assist_satellite.source"],
+    }
+    restore = {"session_id": session_id, "sections": ["configuration"], "preview_token": result["preview_token"]}
+    rejected = await call("import_restore", restore)
+    assert not rejected["success"]
+    assert "Acknowledge the unresolved destination references" in rejected["error"]["message"]
+    assert dict(_conversation_subentry(entry).data) == before
+
+    lr.async_get(hass).async_delete(label.label_id)
+    acknowledged = {**restore, "confirm_references": True}
+    stale = await call("import_restore", acknowledged)
+    assert not stale["success"]
+    assert "Destination references changed after preview" in stale["error"]["message"]
+    assert dict(_conversation_subentry(entry).data) == before
+
+    selection["session_id"] = await upload()
+    preview = await call("import_inspect", selection)
+    assert preview["success"], preview
+    applied = await call(
+        "import_restore",
+        {
+            **acknowledged,
+            "session_id": selection["session_id"],
+            "preview_token": preview["result"]["preview_token"],
+        },
+    )
+    assert applied["success"], applied
+    restored = _conversation_subentry(entry).data
+    assert restored["guest_excluded_areas"] == [area.id, area.name]
+    assert restored["guest_control_excluded_labels"] == [label.label_id, "source-label"]
+    assert restored["voice_device_mappings"] == {
+        **assignments,
+        device.id: "user:destination-owner",
+        "source-device": "user:destination-owner",
+    }
+
+
+async def test_optional_registry_failure_keeps_websocket_preview_usable(hass, hass_ws_client, monkeypatch):
+    from custom_components.extended_openai_conversation_responses import backup, restore_references
+    from custom_components.extended_openai_conversation_responses.private_backup import encode_document
+
+    entry = _entry()
+    await _setup_entry(hass, entry)
+    subentry = _conversation_subentry(entry)
+    manager = await async_get_request_rules(hass, entry.entry_id, subentry.subentry_id)
+    await manager.async_create({
+        "name": "Missing action", "phrases": ["run this"], "match_type": "equals",
+        "action_type": "local_action", "action": {"actions": [
+            {"action": "script.missing", "target": {"entity_id": "light.missing"}},
+        ]},
+    })
+    snapshot = await backup.async_collect_backup_snapshot(hass, entry, subentry)
+    admin = MockUser(id="advisory-fault-admin", is_owner=True)
+    client = await hass_ws_client(hass, await _user_token(hass, admin))
+
+    def fail_inventory(_hass):
+        raise RuntimeError("synthetic private registry details")
+
+    monkeypatch.setattr(restore_references, "_entity_ids", fail_inventory)
+    session = await _upload_archive(
+        client, entry=entry, archive=json.dumps(encode_document(snapshot)).encode(), filename="backup.json",
+    )
+    preview = await _transfer_call(client, entry=entry, action="import_inspect", data={
+        "session_id": session, "sections": [SECTION_REQUEST_RULES],
+    })
+    assert preview["success"], preview
+    assert preview["result"]["preview_token"]
+    assert [warning["kind"] for warning in preview["result"]["preview"]["compatibility_warnings"]] == ["service"]
+    assert "synthetic private registry details" not in str(preview)
+
+    snapshot["agent"]["config"].update(guest_policy_version=2, guest_excluded_entities=["light.private"])
+    session = await _upload_archive(
+        client, entry=entry, archive=json.dumps(encode_document(snapshot)).encode(), filename="backup.json",
+    )
+    guarded = await _transfer_call(client, entry=entry, action="import_inspect", data={
+        "session_id": session, "sections": ["configuration"],
+    })
+    assert not guarded["success"]
+    assert guarded["error"]["message"] == "Destination privacy references could not be verified"
+
+
+@pytest.mark.parametrize("kind", ["full", "custom", "setup", "legacy"])
+async def test_uploaded_backup_reports_malformed_version_and_mode(
+    hass, hass_ws_client, kind
+):
+    from custom_components.extended_openai_conversation_responses import (
+        backup,
+        transfer,
+    )
+    from custom_components.extended_openai_conversation_responses.private_backup import (
+        encode_document,
+    )
+    from tests.helpers import historical_shareable_export, legacy_agent_export
+
+    entry = _entry()
+    await _setup_entry(hass, entry)
+    subentry = _conversation_subentry(entry)
+    client = await hass_ws_client(
+        hass, await _user_token(hass, MockUser(is_owner=True))
+    )
+    if kind == "full":
+        document = encode_document(
+            await backup.async_collect_backup_snapshot(hass, entry, subentry)
+        )
+    elif kind == "custom":
+        document = encode_document(
+            await transfer.async_collect_transfer_snapshot(
+                hass, entry, subentry, sections=[SECTION_CONFIGURATION]
+            )
+        )
+    elif kind == "setup":
+        document = historical_shareable_export("setup")
+    else:
+        document = legacy_agent_export(subentry)
+
+    valid = await _inspect_json_upload(client, entry, document, inspect_only=True)
+    assert valid["success"] and valid["result"]["valid"], valid
+    cases = [
+        ("version", value, "unsupported")
+        for value in ([], {}, True, float(document["version"]))
+    ]
+    if kind in {"custom", "setup"}:
+        cases.extend(
+            ("mode", value, "transfer mode is invalid") for value in ([], {}, True)
+        )
+    for field, value, expected in cases:
+        rejected = await _inspect_json_upload(
+            client, entry, {**document, field: value}, inspect_only=True
+        )
+        assert not rejected["success"], (field, value, rejected)
+        assert expected in rejected["error"]["message"], (field, value, rejected)
+
+
+async def test_uploaded_backup_rejects_oversized_daily_usage(hass, hass_ws_client):
+    from custom_components.extended_openai_conversation_responses import backup, usage
+    from custom_components.extended_openai_conversation_responses.private_backup import (
+        encode_document,
+    )
+
+    entry = _entry()
+    await _setup_entry(hass, entry)
+    client = await hass_ws_client(
+        hass, await _user_token(hass, MockUser(is_owner=True))
+    )
+    snapshot = await backup.async_collect_backup_snapshot(
+        hass, entry, _conversation_subentry(entry)
+    )
+    date = "2026-11-01"
+    snapshot["usage"]["daily"][date] = usage._empty_day(date) | {
+        "run_count": 1,
+        "run_total_tokens": 10**309,
+    }
+    response = await _inspect_json_upload(
+        client, entry, encode_document(snapshot), inspect_only=False
+    )
+    assert not response["success"], response
+    assert "usage counter run_total_tokens is invalid" in response["error"]["message"]
 
 
 @pytest.mark.parametrize(
@@ -486,11 +787,26 @@ async def test_backup_transfer_rejects_non_admin_through_registered_websocket(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("storage_fails_before", ["preview", "restore"])
 async def test_custom_backup_selection_round_trip_through_registered_websocket(
     hass: HomeAssistant,
     hass_ws_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    storage_fails_before: str,
 ) -> None:
-    """A custom backup restores only selected sections and preserves configuration."""
+    """An unavailable unselected store does not prevent a Memory restore."""
+    from custom_components.extended_openai_conversation_responses import (
+        knowledge,
+        request_rules,
+    )
+
+    unavailable_knowledge = AsyncMock(side_effect=OSError("Knowledge storage failed"))
+    unavailable_rules = AsyncMock(side_effect=OSError("Request Rules storage failed"))
+
+    def fail_unselected_storage() -> None:
+        monkeypatch.setattr(knowledge, "async_get_knowledge", unavailable_knowledge)
+        monkeypatch.setattr(request_rules, "async_get_request_rules", unavailable_rules)
+
     entry = _entry()
     await _setup_entry(hass, entry)
     subentry = _conversation_subentry(entry)
@@ -534,6 +850,8 @@ async def test_custom_backup_selection_round_trip_through_registered_websocket(
         filename=metadata["filename"],
     )
     try:
+        if storage_fails_before == "preview":
+            fail_unselected_storage()
         inspected = await _transfer_call(
             admin_client,
             entry=entry,
@@ -547,6 +865,8 @@ async def test_custom_backup_selection_round_trip_through_registered_websocket(
         assert inspection["preview"]["selected_sections"] == [SECTION_PERSISTENT_MEMORY]
         assert inspection["can_create_new_agent"] is False
 
+        if storage_fails_before == "restore":
+            fail_unselected_storage()
         restored = await _transfer_call(
             admin_client,
             entry=entry,
@@ -580,6 +900,8 @@ async def test_custom_backup_selection_round_trip_through_registered_websocket(
 
     assert dict(subentry.data) == original_raw_config
     assert agent_config_snapshot(subentry.data) == original_config
+    unavailable_knowledge.assert_not_awaited()
+    unavailable_rules.assert_not_awaited()
 
 
 @pytest.mark.parametrize("route_owner", ["target", "sibling"])

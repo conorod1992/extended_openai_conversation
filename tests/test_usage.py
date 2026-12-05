@@ -234,6 +234,22 @@ async def test_run_lifecycle_groups_multiple_requests_and_finalizes_once() -> No
     assert manager.today_summary()["total_tokens"] == 12
 
 
+async def test_primary_request_model_ignores_interleaved_embeddings() -> None:
+    manager = await _manager()
+    async with manager.async_run() as run:
+        for stage, model in (
+            ("initial", "routed-model"),
+            ("embeddings", "embedding-model"),
+            ("after_tool", "routed-model"),
+        ):
+            await manager.async_record_request(
+                successful=True, model=model, request_stage=stage
+            )
+            assert manager.current_primary_request_model() == "routed-model"
+        assert run.models == ["routed-model", "embedding-model"]
+    assert manager.current_primary_request_model() is None
+
+
 async def test_exception_run_is_finalized_without_request_metadata() -> None:
     manager = await _manager()
     try:
@@ -266,6 +282,7 @@ async def test_persistence_failure_keeps_successful_request_and_run_in_memory(
     assert manager.totals.conversation_count == 1
     assert manager.totals.total_tokens == 5
     assert "Unable to persist usage" in caplog.text
+    await manager.async_prepare_for_deletion()
 
 
 class CoverageMemoryStorage:
@@ -760,6 +777,7 @@ async def test_legacy_totals_mirror_failure_is_non_fatal(caplog) -> None:
 
     assert daily.data["totals"]["conversation_count"] == 1
     assert "legacy usage totals mirror" in caplog.text
+    await manager.async_prepare_for_deletion()
 
 
 async def test_save_guards_and_listener_failures_do_not_escape(caplog) -> None:

@@ -159,8 +159,8 @@ async def test_failed_response_removes_only_its_reasoning_and_keeps_calls(hass):
 
 def test_debug_summary_uses_first_request_with_text():
     trace = DebugTrace("debug", "entry", "agent", "now", {}, None)
-    trace.start_provider_request("embeddings.create", (), {})
-    trace.start_provider_request("responses.create", (), {})  # tool-only prefix
-    request = trace.start_provider_request("responses.create", (), {})
+    trace.start_provider_request("embeddings", (), {})
+    trace.start_provider_request("responses", (), {})  # tool-only prefix
+    request = trace.start_provider_request("responses", (), {})
     request.first_text_ms = 123
     assert trace.summary()["first_text_ms"] == 123

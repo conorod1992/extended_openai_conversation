@@ -6,9 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 import json
 import logging
-import re
 from typing import Any
-from urllib.parse import unquote
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -19,10 +17,8 @@ from .const import (
     API_MODE_CHAT_COMPLETIONS,
     API_MODE_RESPONSES,
     CONF_API_MODE,
-    CONF_API_PROVIDER,
     CONF_ARCHIVE_ENABLED,
     CONF_ARCHIVE_MODEL_SEARCH_ENABLED,
-    CONF_BASE_URL,
     CONF_CHAT_MODEL,
     CONF_FUNCTION_GROUPS,
     CONF_FUNCTION_TOOLS,
@@ -43,7 +39,6 @@ from .const import (
     DEFAULT_ARCHIVE_MODEL_SEARCH_ENABLED,
     DEFAULT_CHAT_MODEL,
     DEFAULT_MAX_TOKENS,
-    DEFAULT_PERSISTED_GUEST_MODE_ENABLED,
     DEFAULT_REASONING_EFFORT,
     DEFAULT_SERVICE_TIER,
     DEFAULT_TEMPERATURE,
@@ -51,7 +46,6 @@ from .const import (
     DEFAULT_TOP_P,
     DEFAULT_WEB_SEARCH,
     DEFAULT_WEB_SEARCH_CONTEXT,
-    DOMAIN,
     TEMPORARY_MEMORY_OFF,
 )
 from .conversation_archive import archive_tools
@@ -66,11 +60,18 @@ from .guest_mode import (
     guest_mode_restrict_tool,
 )
 from .ha_llm_tools import ToolSnapshot, is_ha_tool
-from .helpers import effective_api_provider, is_native_openai_connection
+from .helpers import (
+    DEFAULT_OPENAI_SETUP_MODEL,
+    api_provider_from_data,
+    inherits_direct_openai_model,
+    is_native_openai_connection,
+)
 from .knowledge import KNOWLEDGE_TOOL_NAMES, knowledge_tools
 from .memory import MEMORY_TOOL_NAMES, memory_tools
 from .model_capabilities import (
+    APIPathError,
     ModelCapabilityError,
+    OutputTokenLimitError,
     capability_allowed,
     get_model_capabilities,
     model_capability_snapshot,
@@ -82,6 +83,8 @@ from .model_capabilities import (
     validate_reasoning_effort,
 )
 from .model_payload import count_model_function_tools, prepare_model_function_tools
+from .scheduled_action_tools import scheduled_action_tools
+from .schema_references import local_pointer_parts, resolve_pointer
 from .temporary_memory import TEMPORARY_MEMORY_TOOL_NAMES, temporary_memory_tools
 
 _LOGGER = logging.getLogger(__name__)
@@ -146,9 +149,7 @@ def has_chat_completions_tool_limit(
     entry_data: Mapping[str, Any], *, client: Any = None
 ) -> bool:
     """Identify endpoints whose Chat Completions requests have a known cap."""
-    return effective_api_provider(
-        entry_data.get(CONF_API_PROVIDER), entry_data.get(CONF_BASE_URL)
-    ) == "azure" or is_native_openai_connection(
+    return api_provider_from_data(entry_data) == "azure" or is_native_openai_connection(
         entry_data, client=client, allow_query=True
     )
 
@@ -228,7 +229,7 @@ def canonical_json(value: Any) -> str:
     )
 
 
-def _has_optional_properties(schema: Any) -> bool:
+def _has_optional_or_open_properties(schema: Any) -> bool:
     """Inspect reachable schema positions, following bounded local pointers.
 
     Responses' default normalization also changes optional nested properties.
@@ -250,40 +251,35 @@ def _has_optional_properties(schema: Any) -> bool:
         if "$dynamicRef" in node or "$recursiveRef" in node:
             return True
         if "$ref" in node:
-            reference = node["$ref"]
-            if not isinstance(reference, str) or not reference.startswith("#"):
-                return True
             try:
-                if re.search(r"%(?![0-9a-fA-F]{2})", reference):
-                    return True
-                pointer = unquote(reference[1:], errors="strict")
-                if pointer and (
-                    not pointer.startswith("/") or re.search(r"~(?:[^01]|$)", pointer)
-                ):
-                    return True
-                parts = pointer[1:].split("/") if pointer else []
+                parts = local_pointer_parts(node["$ref"])
                 if len(parts) > 32:
                     return True
-                target = schema
-                for part in parts:
-                    key = part.replace("~1", "/").replace("~0", "~")
-                    if (
-                        isinstance(target, list)
-                        and re.fullmatch(r"0|[1-9][0-9]*", key) is None
-                    ):
-                        return True
-                    target = (
-                        target[int(key)] if isinstance(target, list) else target[key]
-                    )
+                target = resolve_pointer(schema, parts)
                 if not isinstance(target, (dict, bool)):
                     return True
                 pending.append(target)
-            except KeyError, IndexError, TypeError, ValueError, UnicodeError:
+            except KeyError, IndexError, TypeError, ValueError:
                 return True
         properties = node.get("properties")
+        types = node.get("type")
+        is_object = types == "object" or (isinstance(types, list) and "object" in types)
+        additional = node.get("additionalProperties")
+        if (
+            additional is True
+            or isinstance(additional, dict)
+            or node.get("patternProperties")
+            or (
+                (is_object or isinstance(properties, dict))
+                and "additionalProperties" not in node
+            )
+        ):
+            return True
         if isinstance(properties, dict):
             required = node.get("required", [])
-            if isinstance(required, list) and properties.keys() - set(required):
+            if isinstance(required, list) and properties.keys() - {
+                item for item in required if isinstance(item, str)
+            }:
                 return True
         for key in (
             "properties",
@@ -334,7 +330,7 @@ def format_function_tools(
             api_mode == API_MODE_RESPONSES
             and "strict" not in spec
             and (
-                _has_optional_properties(spec.get("parameters"))
+                _has_optional_or_open_properties(spec.get("parameters"))
                 or (
                     isinstance(function, dict)
                     and function.get("type")
@@ -357,6 +353,10 @@ def format_function_tools(
     return formatted
 
 
+class BasicProviderSettingError(HomeAssistantError):
+    """A provider request needs a correction to its Basic settings."""
+
+
 def build_web_search_tool(
     options: Mapping[str, Any],
     api_mode: str,
@@ -369,12 +369,12 @@ def build_web_search_tool(
     if not options.get(CONF_WEB_SEARCH, DEFAULT_WEB_SEARCH):
         return None
     if api_mode != API_MODE_RESPONSES:
-        raise HomeAssistantError(
+        raise BasicProviderSettingError(
             "Web Search requires the Responses API. Select Responses API mode or "
             "use a model for which Auto resolves to Responses."
         )
     if not is_native_openai_connection(entry_data, client=client):
-        raise HomeAssistantError(
+        raise BasicProviderSettingError(
             "Web Search is available only with the direct OpenAI Responses API; "
             "Azure and custom base URLs are not supported."
         )
@@ -402,20 +402,9 @@ def build_web_search_tool(
 
 def function_call_budget_available(options: Mapping[str, Any]) -> bool:
     """Share the ordinary Function/Group-loader exposure rule with runtime."""
-    from .const import (
-        CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION,
-        DEFAULT_MAX_FUNCTION_CALLS_PER_CONVERSATION,
-    )
+    from .agent_config import normalized_function_call_budget
 
-    return (
-        int(
-            options.get(
-                CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION,
-                DEFAULT_MAX_FUNCTION_CALLS_PER_CONVERSATION,
-            )
-        )
-        > 0
-    )
+    return normalized_function_call_budget(options, allow_unlimited=True) != 0
 
 
 def ha_tool_discovery_references(
@@ -446,7 +435,7 @@ def conversation_tools_required(options: Mapping[str, Any]) -> bool:
     """Bound saved Conversation validation to the tools its fresh requests expose."""
     from .const import CONF_CONTINUE_CONVERSATION, CONTINUE_CONVERSATION_CONDITIONAL
 
-    # A positive budget exposes the lifecycle Function and ordinary/Group tools.
+    # A nonzero budget exposes the lifecycle Function and ordinary/Group tools.
     # Conditional continuation independently requires its finalizer at zero.
     return (
         function_call_budget_available(options)
@@ -464,13 +453,12 @@ def _configured_tools_required(options: Mapping[str, Any]) -> bool:
         return True
     if options.get(CONF_FUNCTION_GROUPS):
         return True
-    return any(
+    return options.get(CONF_GUEST_MODE_ENABLED) is True or any(
         bool(options.get(key))
         for key in (
             CONF_MEMORY_ENABLED,
             CONF_KNOWLEDGE_ENABLED,
             CONF_ARCHIVE_ENABLED,
-            CONF_GUEST_MODE_ENABLED,
         )
     )
 
@@ -510,12 +498,7 @@ def capability_model_identity(
 ) -> str:
     """Resolve model metadata independently of an Azure deployment name."""
     model = str(options.get(CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL))
-    if (
-        effective_api_provider(
-            entry_data.get(CONF_API_PROVIDER), entry_data.get(CONF_BASE_URL)
-        )
-        == "azure"
-    ):
+    if api_provider_from_data(entry_data) == "azure":
         return str(options.get("azure_model") or model)
     return model
 
@@ -533,17 +516,12 @@ def request_model_capabilities(
         if model_capabilities is not None
         else get_model_capabilities(
             capability_model_identity(options, entry_data),
-            provider=effective_api_provider(
-                entry_data.get(CONF_API_PROVIDER), entry_data.get(CONF_BASE_URL)
-            ),
+            provider=api_provider_from_data(entry_data),
         )
     )
     if (
         capabilities.get("status") == "unknown"
-        and effective_api_provider(
-            entry_data.get(CONF_API_PROVIDER), entry_data.get(CONF_BASE_URL)
-        )
-        != "azure"
+        and api_provider_from_data(entry_data) != "azure"
         and not is_native_openai_connection(entry_data, client=client)
     ):
         # Unknown third-party Chat Completions models use the broadly
@@ -680,6 +658,7 @@ def build_provider_request_snapshot(
     from .agent_config import (
         legacy_processing_tier_was_omitted,
         normalize_agent_numeric_values,
+        normalized_agent_integer,
     )
 
     # Decode legacy scalar representations without materializing defaults or
@@ -688,11 +667,11 @@ def build_provider_request_snapshot(
     options = dict(options)
     normalize_agent_numeric_values(options)
     model = str(options.get(CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL))
-    provider = effective_api_provider(
-        entry_data.get(CONF_API_PROVIDER), entry_data.get(CONF_BASE_URL)
-    )
+    if not model.strip():
+        raise BasicProviderSettingError("A model or deployment name is required")
+    provider = api_provider_from_data(entry_data)
     if options.get("azure_model") and provider != "azure":
-        raise HomeAssistantError(
+        raise BasicProviderSettingError(
             "Azure underlying model is only supported with Azure; clear the setting for this provider."
         )
     needs_tools = (
@@ -736,6 +715,10 @@ def build_provider_request_snapshot(
             }
 
             max_tokens = options.get(CONF_MAX_TOKENS, DEFAULT_MAX_TOKENS)
+            if max_tokens not in (None, ""):
+                max_tokens = normalized_agent_integer(
+                    options, CONF_MAX_TOKENS, DEFAULT_MAX_TOKENS
+                )
             normalized_limit = normalize_output_token_limit(model, api_mode, max_tokens)
             if normalized_limit is not None:
                 field, value = normalized_limit
@@ -776,6 +759,14 @@ def build_provider_request_snapshot(
 
             service_tier = options.get(CONF_SERVICE_TIER, DEFAULT_SERVICE_TIER)
             if (
+                service_tier == "ultrafast"
+                and api_mode == API_MODE_CHAT_COMPLETIONS
+                and model in {"gpt-6.2-astra", "gpt-6.2-sol"}
+            ):
+                raise ModelCapabilityError(
+                    f"{model} requires Responses for the Ultrafast processing tier."
+                )
+            if (
                 service_tier != DEFAULT_SERVICE_TIER
                 and service_tier not in capabilities.get("service_tiers", [])
             ):
@@ -787,6 +778,8 @@ def build_provider_request_snapshot(
                 or not legacy_processing_tier_was_omitted(model)
             ):
                 api_kwargs["service_tier"] = service_tier
+    except (APIPathError, OutputTokenLimitError) as err:
+        raise BasicProviderSettingError(str(err)) from err
     except ModelCapabilityError as err:
         raise HomeAssistantError(str(err)) from err
 
@@ -839,6 +832,7 @@ def assemble_integration_function_tools(
     archive_session_available: bool = True,
     guest_policy: GuestCapabilityPolicy | None = None,
     lifecycle_active: bool | None = None,
+    scheduled_action_owner_available: bool = False,
 ) -> list[dict[str, Any]]:
     """Assemble non-configured tools from the same feature/scope decisions."""
     result: list[dict[str, Any]] = []
@@ -846,6 +840,7 @@ def assemble_integration_function_tools(
     capabilities = resolve_effective_capabilities(
         options,
         memory_scope_available=memory_scope_available,
+        scheduled_action_owner_available=scheduled_action_owner_available,
         guest_policy=guest_policy,
     )
     if START_FRESH_CONVERSATION_TOOL_NAME in configured_names:
@@ -859,6 +854,8 @@ def assemble_integration_function_tools(
         else lifecycle_active
     ):
         result.append(START_FRESH_CONVERSATION_TOOL)
+    if capabilities.scheduled_actions:
+        result.extend(scheduled_action_tools())
     if capabilities.persistent_memory:
         conflicts = configured_names & MEMORY_TOOL_NAMES
         if conflicts:
@@ -923,7 +920,7 @@ def assemble_integration_function_tools(
                 + ", ".join(sorted(conflicts))
             )
         result.extend(knowledge_tools())
-    if options.get(CONF_GUEST_MODE_ENABLED, DEFAULT_PERSISTED_GUEST_MODE_ENABLED):
+    if options.get(CONF_GUEST_MODE_ENABLED) is True:
         if GUEST_MODE_RESTRICT_TOOL_NAME in configured_names:
             raise HomeAssistantError(
                 f"Reserved Guest Mode tool name configured: {GUEST_MODE_RESTRICT_TOOL_NAME}"
@@ -940,10 +937,8 @@ async def async_capacity_ha_snapshot(
     """Resolve eligible HA definitions when a management edit can hit a cap."""
     import yaml
 
-    from homeassistant.core import Context
-
     from .agent_config import parse_configured_function_tools
-    from .ha_llm_tools import async_discover
+    from .ha_llm_tools import async_discover, preview_context
     from .management_function_quarantine import (
         inspect_function_groups,
         inspect_function_tools,
@@ -966,19 +961,12 @@ async def async_capacity_ha_snapshot(
     if not references:
         return None
 
-    from homeassistant.helpers import llm
-
-    return await async_discover(
+    discovered = await async_discover(
         hass,
-        llm.LLMContext(
-            platform=DOMAIN,
-            context=Context(user_id=user_id),
-            language=hass.config.language,
-            assistant="conversation",
-            device_id=None,
-        ),
+        preview_context(hass, user_id),
         references,
     )
+    return discovered.with_delayed_action_preference(config)
 
 
 def validate_runtime_readiness(
@@ -990,6 +978,9 @@ def validate_runtime_readiness(
     ha_snapshot: ToolSnapshot | None = None,
     previous_model_capabilities: Mapping[str, Any] | None = None,
     reserve_ha_tools: bool = False,
+    responses_required: bool = False,
+    validated_catalogue: tuple[list[dict[str, Any]], list[dict[str, Any]]]
+    | None = None,
 ) -> ProviderRequestSnapshot:
     """Validate the initial Conversation catalogue for supported request scopes.
 
@@ -1007,13 +998,13 @@ def validate_runtime_readiness(
     from .const import CONF_CONTINUE_CONVERSATION, CONTINUE_CONVERSATION_CONDITIONAL
     from .function_configuration_repair import function_configuration_repair_state
     from .function_groups import (
+        FunctionToolAdmission,
         ToolRuntimeAvailability,
-        admit_function_group_loader,
         assemble_function_tools,
     )
     from .skill_availability import (
+        effective_skill_loader_status,
         is_canonical_skill_loader,
-        selected_installed_skill_names,
     )
     from .skills import SkillManager
 
@@ -1022,23 +1013,33 @@ def validate_runtime_readiness(
         options,
         entry_data,
         tools_required=tools_required,
+        responses_required=responses_required,
         model_capabilities=model_capabilities,
         client=client,
     )
     # Routes without a known tool limit need no catalogue traversal here.
     if snapshot.tool_limit is None:
         return snapshot
-    state = function_configuration_repair_state(dict(options))
-    configured = state.valid if state else configured_function_tools_from_data(options)
-    groups = (
-        state.groups
-        if state
-        else validate_function_groups(options.get(CONF_FUNCTION_GROUPS, []), configured)
-    )
+    if validated_catalogue is not None:
+        configured, groups = validated_catalogue
+    else:
+        state = function_configuration_repair_state(dict(options))
+        configured = (
+            state.valid if state else configured_function_tools_from_data(options)
+        )
+        groups = (
+            state.groups
+            if state
+            else validate_function_groups(
+                options.get(CONF_FUNCTION_GROUPS, []), configured
+            )
+        )
     budget_available = function_call_budget_available(options)
     reserve_configured_ha_tools = reserve_ha_tools
     if ha_snapshot is not None:
-        configured = ha_snapshot.project(configured)
+        configured = ha_snapshot.with_delayed_action_preference(options).project(
+            configured
+        )
     elif (
         previous_model_capabilities is not None
         and budget_available
@@ -1051,6 +1052,7 @@ def validate_runtime_readiness(
                 tools_required=tools_required,
                 model_capabilities=previous_model_capabilities,
                 client=client,
+                responses_required=responses_required,
             )
         except HomeAssistantError:
             pass
@@ -1065,10 +1067,16 @@ def validate_runtime_readiness(
 
     selected_skills = options.get(CONF_SKILLS, []) or []
     manager = SkillManager.get_loaded_instance() if selected_skills else None
-    skill_available = manager is not None and bool(
-        selected_installed_skill_names(
-            selected_skills, (skill.name for skill in manager.get_all_skills())
-        )
+    skill_available = (
+        manager is not None
+        and effective_skill_loader_status(
+            selected_skills,
+            (skill.name for skill in manager.get_all_skills()),
+            configured,
+            groups,
+            function_tools_supported=budget_available,
+            group_loader_supported=budget_available,
+        ).available
     )
 
     def guaranteed(tool: dict[str, Any]) -> bool:
@@ -1101,19 +1109,90 @@ def validate_runtime_readiness(
                 ),
                 knowledge_available=bool(options.get(CONF_KNOWLEDGE_ENABLED)),
                 lifecycle_active=True,
+                scheduled_action_owner_available=True,
             )
         )
     conditional_continue = (
         options.get(CONF_CONTINUE_CONVERSATION) == CONTINUE_CONVERSATION_CONDITIONAL
     )
-    tools = admit_function_group_loader(
-        tools,
-        snapshot.tool_limit,
+    tools = FunctionToolAdmission(
+        max_tools=snapshot.tool_limit,
         extra_tool_count=int(conditional_continue) + len(snapshot.provider_tools),
-    )
+    ).admit(tools)
     tools = request_function_tools(tools, conditional_continue=conditional_continue)
     validate_provider_tool_count(
         count_model_function_tools(tools) + len(snapshot.provider_tools),
         snapshot.tool_limit,
     )
     return snapshot
+
+
+def select_inherited_openai_replacement(
+    options: Mapping[str, Any],
+    entry_data: Mapping[str, Any],
+    subentry_type: str,
+) -> str | None:
+    """Find a current model that can serve the assistant's saved request settings."""
+    mode = options.get(CONF_API_MODE, DEFAULT_API_MODE)
+    # GPT-5.2 supports Chat function tools at reasoning efforts other than none.
+    models = (
+        (DEFAULT_OPENAI_SETUP_MODEL, "gpt-5.2")
+        if mode == API_MODE_CHAT_COMPLETIONS
+        else (DEFAULT_OPENAI_SETUP_MODEL,)
+    )
+    for model in models:
+        candidate = {**options, CONF_CHAT_MODEL: model}
+        snapshots: tuple[ProviderRequestSnapshot, ...]
+        try:
+            if subentry_type == "conversation":
+                snapshots = (
+                    validate_runtime_readiness(
+                        candidate, entry_data, reserve_ha_tools=True
+                    ),
+                )
+            else:
+                # AI Task callers can supply tools and a structure on any call.
+                snapshots = tuple(
+                    build_provider_request_snapshot(
+                        candidate, entry_data, tools_required=tools
+                    )
+                    for tools in (False, True)
+                )
+        except HomeAssistantError:
+            continue
+        if all(
+            (snapshot.model_capabilities or {}).get("status") == "current"
+            and (mode == API_MODE_AUTO or snapshot.api_mode == mode)
+            and (subentry_type == "conversation" or snapshot.structured_outputs)
+            for snapshot in snapshots
+        ):
+            return model
+    return None
+
+
+def _inherited_model_settings_notice(subentry_type: str) -> str:
+    destination = (
+        "Assistant → Basics"
+        if subentry_type == "conversation"
+        else "the AI Task's Reconfigure flow in Settings → Devices & services"
+    )
+    return (
+        f"This assistant still inherits {DEFAULT_CHAT_MODEL}. The supported upgrade "
+        "models could not preserve its saved request settings. "
+        f"Select a current model that supports those settings in {destination}."
+    )
+
+
+def inherited_openai_model_notice(
+    options: Mapping[str, Any],
+    entry_data: Mapping[str, Any],
+    subentry_type: str,
+    *,
+    client: Any = None,
+) -> str | None:
+    """Explain a base-setting conflict without loading persisted Request Rules."""
+    if not inherits_direct_openai_model(options, entry_data, client=client):
+        return None
+    if select_inherited_openai_replacement(options, entry_data, subentry_type):
+        return None
+    return _inherited_model_settings_notice(subentry_type)

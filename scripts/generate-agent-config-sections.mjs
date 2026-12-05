@@ -31,7 +31,7 @@ const groups = {
   const continuity = config.conversation_continuity !== "ha_default";
   const timeoutControl = () => {
     const timeoutChoices = choices("conversation_timeout_minutes");
-    const timeoutPreset = timeoutChoices.some((item) => Number(item.value) === Number(config.conversation_timeout_minutes)) ? String(config.conversation_timeout_minutes) : "custom";
+    const timeoutPreset = timeoutChoices.some((item) => String(item.value) === String(config.conversation_timeout_minutes)) ? String(config.conversation_timeout_minutes) : "custom";
     return ${timeoutExpression};
   };
   const capabilityField = (capability, renderer) => capabilities[capability] === true ? renderer(false) : capabilities[capability] === false ? renderer(true) : "";

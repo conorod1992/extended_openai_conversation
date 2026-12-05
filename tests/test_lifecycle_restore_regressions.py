@@ -124,6 +124,33 @@ async def test_removed_subentry_remains_known_until_cleanup_succeeds(hass, monke
     assert hass.data[agent_deletion.KNOWN_AGENTS]["entry"] == {"kept"}
 
 
+async def test_queue_only_orphans_are_removed_while_disabled_owners_are_preserved(hass):
+    from dataclasses import replace
+
+    from custom_components.extended_openai_conversation_responses.delayed_tools import (
+        DelayedToolManager,
+    )
+    from tests.test_delayed_tools import _record
+
+    owner = SimpleNamespace(
+        entry_id="entry",
+        domain=DOMAIN,
+        disabled_by="user",
+        subentries={"agent": object()},
+    )
+    hass.config_entries.async_entries.return_value = [owner]
+    hass.config_entries.async_get_entry.side_effect = {owner.entry_id: owner}.get
+    kept = _record()
+    deleted_child = replace(kept, call_id="orphan-child", subentry_id="deleted")
+    deleted_parent = replace(kept, call_id="orphan-parent", entry_id="deleted")
+    manager = DelayedToolManager(hass)
+    await manager._store.async_save(
+        {"calls": [call.as_dict() for call in (kept, deleted_child, deleted_parent)]}
+    )
+    await agent_deletion.async_reconcile_agent_storage(hass)
+    assert await manager._store.async_load() == {"calls": [kept.as_dict()]}
+
+
 async def test_restore_reload_is_deferred_until_exclusive_lease_released(hass):
     hass.async_create_task = asyncio.create_task
     entry = SimpleNamespace(entry_id="entry", state=ConfigEntryState.LOADED)
@@ -235,21 +262,24 @@ async def test_omitted_restore_sections_reuses_preview_selection(
     assert result["status"] == "restored"
 
 
-async def test_broadcast_shutdown_cancels_drains_and_timers(hass):
+async def test_broadcast_shutdown_cancels_drains_and_timers(hass, monkeypatch):
     manager = intercom.IntercomManager(hass)
     listener = Mock()
     timer = Mock()
     manager._unsub_state = listener
-    manager._expiry_unsubscribers.add(timer)
     manager._enabled = True
-    task = asyncio.create_task(asyncio.sleep(3600))
-    manager._drain_tasks.add(task)
+    entity_id = "assist_satellite.one"
+    monkeypatch.setattr(manager, "resolve_targets", lambda **_: [entity_id])
+    monkeypatch.setattr(intercom, "async_call_later", lambda *_: timer)
+    monkeypatch.setattr(hass, "async_create_task", asyncio.create_task)
+    await manager.async_send("Dinner", entity_ids=[entity_id])
+    task = manager._workers[entity_id]
     await manager.async_shutdown()
     assert task.cancelled()
     listener.assert_called_once()
     timer.assert_called_once()
     assert not manager._queues
-    assert not manager._drain_tasks
+    assert not manager._workers
     with pytest.raises(HomeAssistantError):
         await manager.async_send("should not send", whole_home=True)
 

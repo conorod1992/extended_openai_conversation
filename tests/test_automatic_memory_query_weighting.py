@@ -23,6 +23,7 @@ from custom_components.extended_openai_conversation_responses.guest_mode import 
     GuestCapabilityPolicy,
 )
 from custom_components.extended_openai_conversation_responses.memory import (
+    _RECALL_REQUEST_FRAMING,
     PersistentMemory,
     _automatic_query_weights,
     _bm25_score,
@@ -68,11 +69,28 @@ async def test_standalone_reminder_request_preserves_topic_matches(automatic_rec
 
     question = "Where is the Selene indigo laboratory envelope?"
     reminder = "I would appreciate a quick reminder of something from before"
+    refresher = "Can you give me a little refresher on something we covered earlier?"
+    brief_refresher = (
+        "I would appreciate a brief refresher about something from earlier."
+    )
     short = await memory.async_search(
         "alice", question, automatic_recall=automatic_recall, allow_fuzzy_only=False
     )
     assert short[0].content == target
+    clauses = (
+        "Could you jog my memory and help me think of what we discussed?",
+        "Can you help me recall what we said about this before?",
+    )
+    def variants(clause, topic):
+        return (
+            f"{clause} {topic}",
+            f"{topic} {clause}",
+            f"{clause.removesuffix('?')} {topic}",
+            f"{topic.removesuffix('?')}, {clause}",
+        )
+
     for query in (
+        *(variant for clause in clauses for variant in variants(clause, question)),
         f"{question} {reminder}.",
         f"{reminder}: {question}",
         f"Please help me remember something we discussed previously. {question} "
@@ -81,7 +99,10 @@ async def test_standalone_reminder_request_preserves_topic_matches(automatic_rec
         f"{question} Please remind me when you have a moment.",
         f"When you have a moment, could you help me think back to this? {question} "
         "I just want to remember, if you can help.",
-        f"{question.removesuffix('?')} I’d appreciate a reminder about something from before",
+        f"{question.removesuffix('?')} I\u2019d appreciate a reminder about something from before",
+        f"{refresher} {question}",
+        f"{question} {refresher}",
+        f"{brief_refresher} {question}",
     ):
         results = await memory.async_search(
             "alice", query, automatic_recall=automatic_recall, allow_fuzzy_only=False
@@ -89,7 +110,11 @@ async def test_standalone_reminder_request_preserves_topic_matches(automatic_rec
         assert [item.content for item in results] == [target]
 
     for query in (
+        *clauses,
+        *(variant for clause in clauses for variant in variants(clause, "Where is Selene's turquoise compass?")),
         reminder,
+        refresher,
+        f"{refresher} Where is Selene's turquoise compass?",
         f"{reminder}: where is Selene's turquoise compass?",
         "Please help me remember something we discussed previously. "
         "Where is Selene's turquoise compass? Please recall the details right now.",
@@ -97,6 +122,21 @@ async def test_standalone_reminder_request_preserves_topic_matches(automatic_rec
         assert not await memory.async_search(
             "alice", query, automatic_recall=automatic_recall, allow_fuzzy_only=False
         )
+
+    embedded_topic = (
+        "Can you give me a little refresher on something we covered earlier "
+        "about the Selene indigo laboratory envelope?"
+    )
+    assert _RECALL_REQUEST_FRAMING.sub("", embedded_topic) == embedded_topic
+    for clause in clauses:
+        topic_bearing = clause[:-1] + " regarding the Selene indigo envelope?"
+        assert _RECALL_REQUEST_FRAMING.sub("", topic_bearing) == topic_bearing
+        results = await memory.async_search(
+            "bob", f"{question} {clause}", automatic_recall=automatic_recall, allow_fuzzy_only=False
+        )
+        assert [item.content for item in results] == [
+            "The Selene indigo laboratory envelope is in the red cabinet."
+        ]
 
 
 async def test_phrase_discount_preserves_admitted_score_with_surviving_anchors():

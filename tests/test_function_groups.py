@@ -25,6 +25,7 @@ from custom_components.extended_openai_conversation_responses.conversation impor
 )
 from custom_components.extended_openai_conversation_responses.function_groups import (
     FunctionGroupRuntime,
+    FunctionToolAdmission,
     assemble_function_tools,
     function_tool_runtime_scope,
     get_function_group_runtime,
@@ -377,14 +378,17 @@ def test_capacity_counts_group_members_even_when_loader_will_be_omitted(
         ["reminders"],
         groups,
         tools,
-        max_tools=2,
-        extra_tool_count=1,
-        loader_available_next_round=loader_available_next_round,
+        admission=FunctionToolAdmission(
+            max_tools=2,
+            extra_tool_count=1,
+            loader_available=loader_available_next_round,
+        ),
     )
     assert accepted["loaded"] == ["reminders"]
     assert accepted["loadable_groups"] == []
     rejected = load_function_groups(
-        session, ["calendar"], groups, tools, max_tools=2, extra_tool_count=1
+        session, ["calendar"], groups, tools,
+        admission=FunctionToolAdmission(max_tools=2, extra_tool_count=1),
     )
     assert rejected["status"] == "error"
     assert session.loaded_group_ids == {"reminders"}
@@ -593,3 +597,40 @@ def test_group_reset_invalidates_old_completion(monkeypatch):
     runtime.finish_request(token, successful=True)
     assert replacement.last_active == 0.0
     assert not runtime._requests
+@pytest.mark.parametrize("successful", [False, True])
+def test_retention_bound_evicts_only_inactive_sessions(monkeypatch, successful):
+    from custom_components.extended_openai_conversation_responses import function_groups
+
+    monkeypatch.setattr(function_groups, "_MAX_INACTIVE_SESSIONS", 2, raising=False)
+    runtime = FunctionGroupRuntime()
+    active = runtime.begin("active", 30)
+    active.loaded_group_ids.add("work")
+    token = runtime.begin_request(active)
+    active.last_active -= 2
+    oldest = runtime.begin("old", 30)
+    oldest.loaded_group_ids.add("work")
+    oldest.last_active -= 1
+    other = runtime.begin("other", 30)
+    other.loaded_group_ids.add("independent")
+    latest = runtime.begin("latest", 30)
+    assert set(runtime._sessions) == {"active", "other", "latest"}
+    assert active.loaded_group_ids == {"work"}
+
+    runtime.finish_request(token, successful=successful)
+    assert runtime._sessions["latest"] is latest
+    assert len(runtime._sessions) == 2
+    if successful:
+        assert runtime._sessions["active"] is active
+    else:
+        assert runtime._sessions["other"] is other
+        assert other.loaded_group_ids == {"independent"}
+
+    recreated = runtime.begin("old", 30)
+    assert recreated is not oldest
+    assert recreated.loaded_group_ids == set()
+    tools = [_tool("task")]
+    groups = [_group("work", ["task"])]
+    assert (
+        load_function_groups(recreated, ["work"], groups, tools)["status"] == "success"
+    )
+    assert recreated.loaded_group_ids == {"work"}

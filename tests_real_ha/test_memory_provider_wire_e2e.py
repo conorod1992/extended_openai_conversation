@@ -29,8 +29,13 @@ from custom_components.extended_openai_conversation_responses.const import (
     SHARED_MEMORY_EXPLICIT,
     TEMPORARY_MEMORY_BALANCED,
 )
+from custom_components.extended_openai_conversation_responses.debug import (
+    get_debug_manager,
+    request_debug_trace,
+)
 from custom_components.extended_openai_conversation_responses.memory import memory_revision
 from custom_components.extended_openai_conversation_responses.temporary_memory import (
+    MAX_INJECT_RECORDS,
     TemporaryMemoryRecord,
 )
 from homeassistant.components import conversation
@@ -142,6 +147,38 @@ async def _say(
         language="en",
         agent_id=agent.entry.entry_id,
     )
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+@pytest.mark.parametrize("component", [True, "1.0", 1.0])
+async def test_embedding_wire_validates_before_sdk_numeric_coercion(
+    hass, monkeypatch, api_mode, component
+):
+    _, agent = await _memory_agent(hass, api_mode)
+    get_debug_manager(hass, agent.entry.entry_id, agent.subentry.subentry_id).configure(
+        enabled=True
+    )
+    body = {
+        "object": "list",
+        "data": [{"object": "embedding", "index": 0, "embedding": [component, 1.0]}],
+        "model": "embedding-test",
+        "usage": {"prompt_tokens": 1, "total_tokens": 1},
+    }
+    wire = _install_wire(monkeypatch, agent, [(200, body)])
+    valid = type(component) is float
+    with request_debug_trace(agent, {"text": "query"}, None) as trace:
+        if valid:
+            batch = await agent._async_create_embeddings(["query"], model="embedding-test")
+            assert batch.vectors == [[1.0, 1.0]]
+        else:
+            with pytest.raises(ValueError, match="real numbers"):
+                await agent._async_create_embeddings(["query"], model="embedding-test")
+    (usage,) = agent._usage.requests
+    (debug,) = trace.provider_requests
+    assert usage.successful is debug.successful is valid
+    assert usage.total_tokens == debug.usage["total_tokens"] == 1
+    assert len(wire.requests) == 1
+    assert wire.requests[0]["path"].endswith("/embeddings")
 
 
 def _request_text(body: dict[str, Any]) -> str:
@@ -410,14 +447,54 @@ async def test_memory_search_with_only_query_remains_optional_on_provider_wire(
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+async def test_temporary_memory_search_reaches_beyond_injection_on_provider_wire(
+    hass, monkeypatch, api_mode
+):
+    MockUser(id=_USER_ID, name="Temporary Memory Wire User", is_owner=True).add_to_hass(hass)
+    _, agent = await _memory_agent(hass, api_mode)
+    temporary = agent._temporary_memory
+    expiry = (dt_util.utcnow() + timedelta(hours=1)).isoformat()
+    await temporary.async_add_owned(_TEMP_SCOPE, "Orchid label is forest-green", expiry)
+    for index in range(MAX_INJECT_RECORDS):
+        await temporary.async_add_owned(_TEMP_SCOPE, f"Recent note {index}", expiry)
+    await temporary.async_add_owned(_FOREIGN_TEMP_SCOPE, "Orchid label is winter-white", expiry)
+
+    arguments = {"query": "orchid"}
+    first = (
+        _chat_sse_tool_call(_TOOL_CALL_ID, "temporary_memory_search", arguments)
+        if api_mode == API_MODE_CHAT_COMPLETIONS
+        else _responses_sse_tool_call(_TOOL_CALL_ID, "temporary_memory_search", arguments)
+    )
+    final = (
+        _chat_sse_text("The label is forest-green.")
+        if api_mode == API_MODE_CHAT_COMPLETIONS
+        else _responses_sse_text("The label is forest-green.")
+    )
+    wire = _install_wire(monkeypatch, agent, [first, final])
+    assert _speech(await _say(hass, agent, "What color is my orchid label?")) == "The label is forest-green."
+    assert "forest-green" not in json.dumps(wire.requests[0]["body"])
+    returned = _memory_tool_result(wire.requests[1]["body"], api_mode)
+    assert [item["content"] for item in returned["memories"]] == ["Orchid label is forest-green"]
+    assert "updated_at" in returned["memories"][0]
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
 @pytest.mark.parametrize("tool_search", [False, True], ids=["automatic", "tool"])
-@pytest.mark.parametrize("with_reminder", [False, True], ids=["short", "padded"])
+@pytest.mark.parametrize(
+    "reminder",
+    [
+        "short", "padded",
+        "jog-prefix", "jog-suffix", "recall-prefix", "recall-suffix",
+        "jog-bare-prefix", "jog-comma-suffix",
+        "recall-bare-prefix", "recall-comma-suffix",
+    ],
+)
 async def test_reminder_request_preserves_memory_recall_on_provider_wire(
     hass: HomeAssistant,
     monkeypatch: Any,
     api_mode: str,
     tool_search: bool,
-    with_reminder: bool,
+    reminder: str,
 ) -> None:
     """Recall finds the authored fact even with a standalone reminder request."""
     MockUser(id=_USER_ID, name="Memory Recall Wire User", is_owner=True).add_to_hass(
@@ -428,8 +505,22 @@ async def test_reminder_request_preserves_memory_recall_on_provider_wire(
     await agent._memory.async_add(_USER_ID, fact, "general", "explicit")
 
     query = "Where is the Selene indigo laboratory envelope?"
-    if with_reminder:
+    if reminder == "padded":
         query += " I would appreciate a quick reminder of something from before."
+    elif reminder != "short":
+        kind, position = reminder.split("-", 1)
+        clause = {
+            "jog": "Could you jog my memory and help me think of what we discussed?",
+            "recall": "Can you help me recall what we said about this before?",
+        }[kind]
+        if position == "bare-prefix":
+            clause = clause.removesuffix("?")
+        if position.endswith("prefix"):
+            query = f"{clause} {query}"
+        elif position == "comma-suffix":
+            query = f"{query.removesuffix('?')}, {clause}"
+        else:
+            query = f"{query} {clause}"
     text_reply, tool_reply = (
         (_chat_sse_text, _chat_sse_tool_call)
         if api_mode == API_MODE_CHAT_COMPLETIONS

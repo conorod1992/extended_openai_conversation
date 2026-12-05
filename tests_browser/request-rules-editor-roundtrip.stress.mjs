@@ -94,11 +94,11 @@ async function configureCase(panel, item, index, groupId) {
       await panel.locator("#rule-reset").check();
     }
     if (!item.continueAi) {
-      await panel.locator("#rule-continue-to-ai").uncheck();
-      await expect(panel.locator("#rule-scope")).toHaveValue("conversation");
+      await panel.locator("#rule-action-type").selectOption("conversation_settings");
+      await expect(panel.locator("#rule-scope")).toBeHidden();
       await panel.locator("#rule-routing-success").fill(`Routing acknowledgement ${index + 1}`);
     } else {
-      await panel.locator("#rule-continue-to-ai").check();
+      await panel.locator("#rule-action-type").selectOption("model_routing");
       await panel.locator("#rule-scope").selectOption(item.scope);
     }
   }
@@ -120,7 +120,8 @@ async function assertCase(panel, item, index, groupId) {
   await expect(panel.locator("#rule-name")).toHaveValue(nameFor(index, item));
   await expect(panel.locator("#rule-phrases")).toHaveValue(phraseFor(index, item));
   await expect(panel.locator("#rule-match")).toHaveValue(item.match);
-  await expect(panel.locator("#rule-action-type")).toHaveValue(item.action);
+  const behaviour = item.action === "model_routing" && !item.continueAi ? "conversation_settings" : item.action;
+  await expect(panel.locator("#rule-action-type")).toHaveValue(behaviour);
   await expect(panel.locator("#rule-ai-input-mode")).toHaveValue("original");
   await expect(panel.locator("#rule-group")).toHaveValue(index % 2 === 0 ? groupId : "");
 
@@ -144,7 +145,6 @@ async function assertCase(panel, item, index, groupId) {
     }
   } else {
     await expect(panel.locator("#rule-reset")).toBeChecked({checked:item.reset});
-    await expect(panel.locator("#rule-continue-to-ai")).toBeChecked({checked:item.continueAi});
     await expect(panel.locator("#rule-scope")).toHaveValue(item.continueAi ? item.scope : "conversation");
     if (item.reset) {
       await expect(panel.locator("#rule-model")).toHaveValue("");
@@ -157,7 +157,7 @@ async function assertCase(panel, item, index, groupId) {
   }
 
   if (item.match === "sentence_pattern") {
-    await expect(panel.locator("#rule-matching-behavior")).toBeDisabled();
+    await expect(panel.locator("#rule-matching-behavior")).toBeHidden();
   } else if (item.custom) {
     await expect(panel.locator("#rule-matching-behavior")).toHaveValue("custom");
     await expect(panel.locator("#rule-fuzzy")).toHaveCount(0);

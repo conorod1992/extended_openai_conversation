@@ -4,14 +4,74 @@ from __future__ import annotations
 
 import asyncio
 import errno
+from pathlib import Path
 
 import pytest
 
+from custom_components.extended_openai_conversation_responses.persistence_hardening import (
+    StorageRepairRequired,
+)
 from custom_components.extended_openai_conversation_responses.strict_store import (
     PropagatingWriteStore,
 )
+from homeassistant.exceptions import UnsupportedStorageVersionError
 from homeassistant.helpers.storage import Store
 from homeassistant.util.file import WriteError
+
+
+class _TestPrivateStore(PropagatingWriteStore):
+    _null_payload_label = "Test"
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [b"{}", b"null", b'{"version":1}', b'{"version":1,"data":null}'],
+)
+async def test_private_store_keeps_invalid_envelopes_for_repair(hass, evidence):
+    store = _TestPrivateStore(hass, 1, "test_private_store")
+    path = Path(store.path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(evidence)
+    with pytest.raises(StorageRepairRequired):
+        await store.async_load()
+    with pytest.raises(StorageRepairRequired):
+        await store.async_save({"valid": True})
+    assert path.read_bytes() == evidence
+
+
+async def test_private_store_does_not_overwrite_file_hidden_by_absence_cache(
+    hass, monkeypatch
+):
+    store = _TestPrivateStore(hass, 1, "test_private_store")
+    path = Path(store.path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    evidence = b'{"version":1,"data":{"generation":1}}'
+    path.write_bytes(evidence)
+
+    async def cached_absence(_store):
+        return None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Store, "_async_load_data", cached_absence)
+        with pytest.raises(StorageRepairRequired):
+            await store.async_load()
+        with pytest.raises(StorageRepairRequired):
+            await store.async_save({"generation": 2})
+    assert path.read_bytes() == evidence
+    assert await store.async_load() == {"generation": 1}
+
+
+async def test_private_store_preserves_unsupported_generation(hass):
+    store = PropagatingWriteStore(hass, 1, "test_future_store")
+    path = Path(store.path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    evidence = b'{"version":2,"data":{}}'
+    path.write_bytes(evidence)
+    with pytest.raises(UnsupportedStorageVersionError):
+        await store.async_load()
+    with pytest.raises(UnsupportedStorageVersionError):
+        await store.async_save({})
+    assert path.read_bytes() == evidence
 
 
 @pytest.mark.asyncio

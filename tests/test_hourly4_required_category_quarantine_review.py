@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import asdict
+import json
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -218,6 +219,50 @@ async def test_canonical_daily_keeps_unread_legacy_mirror_best_effort(
     assert await restore_recovery.async_recover_pending_restore(hass, entry, subentry)
     assert await journal.async_load() is None
     mirror_read.assert_not_awaited()
+    assert evidence.read_text(encoding="utf-8") == "Preserved bad JSON"
+
+
+@pytest.mark.parametrize("category", ["usage_totals", "usage_daily", "usage_details"])
+@pytest.mark.parametrize("payload", ["malformed", "null"])
+async def test_valid_journal_recovers_rejected_usage_envelope(
+    hass, monkeypatch, category, payload
+):
+    entry, subentry, selected, journal, evidence, native, _ = (
+        await _quarantined_category(hass, monkeypatch, "committed", category)
+    )
+    path = Path(native.path)
+    damaged = (
+        {"unexpected": 1}
+        if payload == "malformed"
+        else {"key": native.key, "version": native.version, "data": None}
+    )
+    path.write_text(json.dumps(damaged), encoding="utf-8")
+    before = await journal.async_load()
+    assert before is not None
+
+    assert await restore_recovery.async_recover_pending_restore(hass, entry, subentry)
+    manager = await usage.async_get_durable_usage(hass, entry.entry_id, subentry.subentry_id)
+    assert manager.as_dict() == asdict(selected.usage_totals)
+    assert not manager.persistence_status().get("storage_repair_required")
+    assert await journal.async_load() is None
+    assert json.loads(path.read_text(encoding="utf-8"))["data"] is not None
+    assert evidence.read_text(encoding="utf-8") == "Preserved bad JSON"
+
+
+async def test_usage_journal_cannot_replace_a_newer_sibling_store(hass, monkeypatch):
+    entry, subentry, _, journal, evidence, broken_daily, _ = await _quarantined_category(
+        hass, monkeypatch, "committed", "usage_daily"
+    )
+    _, _, details = usage._durable_usage_stores(hass, entry.entry_id, subentry.subentry_id)
+    future = {"version": details.version + 1, "key": details.key, "data": {"future": True}}
+    path = Path(details.path)
+    path.write_text(json.dumps(future), encoding="utf-8")
+
+    with pytest.raises(backup.BackupError, match="could not be recovered"):
+        await restore_recovery.async_recover_pending_restore(hass, entry, subentry)
+    assert await journal.async_load() is not None
+    assert json.loads(path.read_bytes()) == future
+    assert not Path(broken_daily.path).exists()
     assert evidence.read_text(encoding="utf-8") == "Preserved bad JSON"
 
 

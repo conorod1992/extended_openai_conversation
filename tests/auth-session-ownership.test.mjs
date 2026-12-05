@@ -67,12 +67,17 @@ for (const outcome of ["success", "failure"]) {
     t.after(async () => {gate.release.resolve("success"); await reading; retire(panel);});
     await flushUntil(() => gate.entered);
     const result = panel._result, error = panel._error, draft = panel._draft;
+    const current = state.holdRead();
+    state.records.get(panel._agentId).revision = "r1";
     changeUserAndReturn(panel);
+    await flushUntil(() => current.entered, "the returning account must restart the section read");
     gate.release.resolve(outcome); await reading;
     assert.equal(panel._result, result);
     assert.equal(panel._error, error);
     assert.equal(panel._draft, draft);
-    assert.equal(panel._configDataStale, true);
+    current.release.resolve("success");
+    await flushUntil(() => panel._configData?.revision === "r1");
+    assert.equal(panel._configDataStale, false);
   });
 }
 

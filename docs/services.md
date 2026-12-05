@@ -7,10 +7,10 @@ Extended OpenAI exposes Home Assistant actions for explicit automations and inte
 | `process` | Send text through an agent's normal request pipeline without routing through `conversation.process` again. |
 | `query_image` | Send images and a prompt to a configured provider/model. |
 | `change_config` | Validate and update provider connection settings for an integration entry. |
-| `broadcast` | Queue or send a spoken announcement to selected Assist Satellites. |
+| `broadcast` | Queue a spoken announcement for selected Assist Satellites. |
 | `call_function` | Invoke an enabled configured Function Tool from a Request Rule action sequence. |
 | `reload_skills` | Rescan installed Skill files. |
-| `memory_list`, `memory_delete`, `memory_clear` | Inspect and manage persistent memories in the calling user's scope. Deletion and clearing are destructive. |
+| `memory_list`, `memory_delete`, `memory_clear` | Inspect and manage persistent memories in the calling user's scope. These actions require an active Home Assistant user. Administrators can manage Legacy anonymous memories through Management. |
 | `enable_function_tools`, `disable_function_tools` | Change individual Function Tool availability for an agent. |
 | `enable_function_groups`, `disable_function_groups` | Change Function Group availability without changing member tool state. |
 | `guest_mode_update`, `guest_mode_disable` | Schedule or end Guest Mode for an agent. |
@@ -38,6 +38,8 @@ The response retains `response`, `conversation_id`, and local-handling metadata.
 
 A successful update retries setup for an enabled entry whose previous setup failed. Successfully validating an unchanged key also retries setup, allowing recovery after provider-side access is repaired. Disabled entries remain disabled; a changed, loaded entry uses its normal update-listener reload.
 
+Home Assistant can log the original action arguments when a background `change_config` call fails. For API key updates, use **Replace API key** in Management or Home Assistant's reauthentication flow to keep the key out of the action arguments.
+
 ## Request image analysis
 
 `query_image` takes a `config_entry`, `prompt`, and an `images` array of objects with a `url` field. It calls that provider connection directly; it does not run a conversation agent's Request Rules, memory, or custom Function Tools. With `model` omitted, the native OpenAI connection uses `gpt-6-luna`. Other connections retain `gpt-4.1-mini` as the fallback. Set `model` to the provider model ID or Azure deployment name when needed. The optional `api_mode` defaults to `auto`. Omit `max_tokens` to use a model-aware output budget: 300 for non-reasoning models, or up to 8192 (bounded by the model limit) for reasoning models. Explicit limits, including 300 or lower values, are respected. Supported reasoning-effort defaults come from the model catalogue for the selected provider and API. Reasoning shares the output budget with the visible answer.
@@ -57,7 +59,9 @@ Use a provider and model that support vision, and replace the example entry ID a
 
 ## Broadcast
 
-`broadcast` sends a TTS announcement to announcement-capable Assist Satellites. Choose targets by entity, device, area, floor, or label, or set `whole_home`. Busy satellites can queue the message until its configured TTL expires. Broadcast must be enabled in the Extended OpenAI management UI.
+`broadcast` admits a TTS announcement for announcement-capable Assist Satellites. Choose targets by entity, device, area, floor, or label, or set the Boolean `whole_home` flag. Busy satellites wait until idle or the configured queue TTL expires. Broadcast must be enabled in the Extended OpenAI management UI. The action response confirms queue admission. Overview shows subsequent service outcomes.
+
+Home Assistant scripts can pass a text message or a template that renders a number or Boolean. Broadcast converts those scalar results to spoken text. The optional queue TTL accepts whole seconds from 5 through 3,600.
 
 ## Reload skills
 

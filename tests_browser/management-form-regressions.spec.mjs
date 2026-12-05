@@ -1,5 +1,5 @@
 import {expect, test} from "@playwright/test";
-import {fixtureUrl} from "./browser-helpers.mjs";
+import {acceptConfirmation, fixtureUrl} from "./browser-helpers.mjs";
 
 test("an empty tool-call limit is rejected and explicit zero is saved", async ({page}) => {
   await page.goto(fixtureUrl("assistant/basics"));
@@ -62,6 +62,199 @@ test("an unfinished Voice assignment is still a draft after saving another polic
   await expect(panel.locator("[data-voice-mapping-row]")).toHaveCount(2);
   await panel.locator("#save-config").click();
   await expect(panel.locator("#configuration-errors")).toContainText("remove the empty assignment before saving");
+});
+
+for (const {change, bundled} of [
+  {change:null, bundled:false},
+  {change:null, bundled:true},
+  {change:"draft", bundled:false},
+  {change:"assistant", bundled:false},
+  {change:"authentication", bundled:false},
+  {change:"revision", bundled:false},
+]) {
+  test(`Default-user ownership from a cold Voice editor ${change ? `rejects stale confirmation when ${change} changes` : "saves on first confirmation"} (${bundled ? "bundle" : "source"})`, async ({page}) => {
+    const url = fixtureUrl("assistant/voice", bundled ? "&bundle=1" : "");
+    await page.goto(url);
+    await page.evaluate(() => {
+      const state = browserHarness.getState();
+      Object.assign(state.configuration.config, {
+        voice_scope_policy:"unretained", voice_default_user_id:"test-user",
+      });
+      localStorage.setItem("extended-openai-browser-harness-state-v3", JSON.stringify(state));
+    });
+    await page.goto(url);
+    const panel = page.locator("extended-openai-management-panel");
+    await panel.locator("#config-voice_scope_policy").selectOption("default_user");
+    await expect(panel.locator("#voice-mappings")).toHaveCount(0);
+    await panel.locator("#save-config").click();
+    await expect(panel.locator("#confirm-dialog")).toBeVisible();
+    if (change) await panel.evaluate((host, field) => {
+      if (field === "draft") host._draft.prompt = "Newer prompt edit";
+      if (field === "assistant") host._agentId += "-other";
+      if (field === "authentication") host._eocAuthentication = {
+        ...host._eocAuthentication, generation:host._eocAuthenticationGeneration + 1,
+      };
+      if (field === "revision") host._configData.revision += "-newer";
+    }, change);
+    await acceptConfirmation(panel);
+    const saves = () => page.evaluate(() => browserHarness.calls.filter(call => call.section === "configuration" && call.action === "save"));
+    if (change) {
+      await expect.poll(() => panel.evaluate(host => Boolean(host._configurationSaving))).toBe(false);
+      if (["draft", "revision"].includes(change)) {
+        await expect(panel.locator("#toast")).toContainText("Settings changed while confirmation was open");
+      }
+      expect(await saves()).toHaveLength(0);
+    } else {
+      await expect.poll(async () => (await saves()).map(call => call.config)).toEqual([
+        {voice_scope_policy:"default_user"},
+      ]);
+      await expect(panel.locator("#save-config")).toHaveCount(0);
+    }
+    await expect(panel.locator("#voice-mappings")).toHaveCount(0);
+  });
+}
+
+test("Voice Identity confirms removal that exposes a personal fallback", async ({page}) => {
+  await page.goto(fixtureUrl("assistant/voice"));
+  const panel = page.locator("extended-openai-management-panel");
+  await page.evaluate(() => {
+    const state = browserHarness.getState();
+    Object.assign(state.configuration.config, {
+      voice_scope_policy:"device_mapping", voice_unmapped_policy:"default_user",
+      voice_default_user_id:"test-user", voice_device_mappings:{"device-kitchen":"unretained"},
+    });
+    localStorage.setItem("extended-openai-browser-harness-state-v3", JSON.stringify(state));
+  });
+  await page.goto(fixtureUrl("assistant/voice"));
+  const dialog = panel.locator("#confirm-dialog");
+  const writes = () => page.evaluate(() => browserHarness.calls.filter(call => call.section === "configuration" && call.action === "save"));
+  await panel.getByRole("button", {name:"Remove", exact:true}).click();
+  await panel.locator("#save-config").click();
+  await expect(dialog).toContainText("Allow voice requests to use personal retained data?");
+  await expect(dialog).toContainText("anyone speaking through that device");
+  await panel.locator("#confirm-cancel").click();
+  await expect(dialog).not.toBeVisible();
+  expect(await writes()).toHaveLength(0);
+  await panel.locator("#save-config").click();
+  await acceptConfirmation(panel);
+  await expect.poll(async () => (await writes()).map(call => call.config)).toEqual([
+    {voice_device_mappings:{}},
+  ]);
+  await expect(panel.locator(".save-bar")).toHaveCount(0);
+
+  await panel.locator("#config-voice_scope_policy").selectOption("unretained");
+  await panel.locator("#save-config").click();
+  await expect.poll(async () => (await writes()).at(-1)?.config).toEqual({voice_scope_policy:"unretained"});
+  await expect(dialog).not.toBeVisible();
+});
+
+test("damaged General Settings selectors require an explicit repair", async ({page}) => {
+  const url = fixtureUrl("assistant/conversation");
+  await page.goto(url);
+  await page.evaluate(() => {
+    const state = browserHarness.getState();
+    Object.assign(state.configuration.config, {
+      conversation_continuity:null, context_truncate_strategy:"old_strategy", context_threshold:1000,
+    });
+    Object.assign(state.configuration.options, {
+      conversation_continuity:[{value:"ha_default", label:"Home Assistant"}, {value:"device", label:"Device"}],
+      context_truncate_strategy:[{value:"keep_recent", label:"Keep recent"}, {value:"clear", label:"Clear"}],
+    });
+    state.configuration.configuration_repair = {
+      conversation_continuity:"must be a str", context_truncate_strategy:"unsupported value",
+    };
+    localStorage.setItem("extended-openai-browser-harness-state-v3", JSON.stringify(state));
+  });
+  await page.goto(url);
+  const panel = page.locator("extended-openai-management-panel");
+  const continuity = panel.locator("#config-conversation_continuity");
+  const trimming = panel.locator("#config-context_truncate_strategy");
+  for (const control of [continuity, trimming]) {
+    await expect(control.locator("option:checked")).toHaveText("Invalid saved value");
+    await expect(control.locator("option:checked")).toBeDisabled();
+  }
+  const preview = await panel.evaluate(async host => {
+    const {readConfigurationPreview} = await import("/custom_components/extended_openai_conversation_responses/frontend/configuration-controls.js");
+    return readConfigurationPreview(host);
+  });
+  expect(preview).not.toHaveProperty("conversation_continuity");
+  expect(preview).not.toHaveProperty("context_truncate_strategy");
+
+  const writes = () => page.evaluate(() => browserHarness.calls.filter(call => call.section === "configuration" && call.action === "save").map(call => call.config));
+  await panel.locator("#config-context_threshold").fill("1100");
+  await panel.locator("#save-config").click();
+  await expect.poll(writes).toEqual([{context_threshold:1100}]);
+  await expect(panel.locator("#save-config")).toHaveCount(0);
+  await expect(continuity.locator("option:checked")).toHaveText("Invalid saved value");
+  await expect(trimming.locator("option:checked")).toHaveText("Invalid saved value");
+  await continuity.selectOption("ha_default");
+  await trimming.selectOption("keep_recent");
+  await panel.locator("#save-config").click();
+  await expect.poll(writes).toEqual([
+    {context_threshold:1100},
+    {conversation_continuity:"ha_default", context_truncate_strategy:"keep_recent"},
+  ]);
+});
+
+test("a legacy satellite assignment changes only after explicit conversion and save", async ({page}) => {
+  await page.goto(fixtureUrl("assistant/basics"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.locator("#config-max_tokens")).toBeVisible();
+  await panel.evaluate(async host => {
+    const saved = browserHarness.getState().configuration;
+    const callWS = host.hass.callWS.bind(host.hass);
+    await callWS({
+      type:"extended_openai_conversation_responses/management",
+      section:"configuration", action:"save", entry_id:"entry-1", subentry_id:"agent-1",
+      revision:saved.revision, title:saved.title,
+      config:{voice_scope_policy:"device_mapping", voice_device_mappings:{"assist_satellite.kitchen":"shared"}},
+    });
+    host.hass.callWS = request => request.type === "config/entity_registry/list"
+      ? Promise.resolve([{entity_id:"assist_satellite.kitchen", device_id:"device-kitchen"}])
+      : callWS(request);
+    host._invalidateAfterMutation(host._agentId, "configuration", "save");
+    host._clearConfigDraft();
+    await host._navigate("assistant", "voice");
+  });
+  const convert = panel.getByRole("button", {name:"Convert to device assignment"});
+  const savedMappings = () => page.evaluate(() => browserHarness.getState().configuration.config.voice_device_mappings);
+  await expect(convert).toBeVisible();
+  await expect(panel.locator(".voice-assignment-warning")).toContainText("Legacy Assist satellite assignment");
+  expect(await savedMappings()).toEqual({"assist_satellite.kitchen":"shared"});
+  await expect(panel.locator(".save-bar")).toHaveCount(0);
+  await convert.click();
+  await expect(convert).toBeHidden();
+  expect(await savedMappings()).toEqual({"assist_satellite.kitchen":"shared"});
+  await panel.locator("#save-config").click();
+  await expect.poll(savedMappings).toEqual({"device-kitchen":"shared"});
+});
+
+test("the Voice editor opens a damaged default owner and clears it only on save", async ({page}) => {
+  await page.goto(fixtureUrl("assistant/voice"));
+  const panel = page.locator("extended-openai-management-panel");
+  await page.evaluate(() => {
+    const state = browserHarness.getState();
+    Object.assign(state.configuration.config, {
+      voice_scope_policy:"default_user", voice_default_user_id:null, voice_device_mappings:null,
+    });
+    state.configuration.configuration_repair = {
+      voice_default_user_id:"Must be a user ID or empty",
+      voice_device_mappings:"Must map device IDs to scope owners",
+    };
+    localStorage.setItem("extended-openai-browser-harness-state-v3", JSON.stringify(state));
+  });
+  await page.goto(fixtureUrl("assistant/voice"));
+  await expect(panel.getByText("Saved settings need repair")).toBeVisible();
+  await expect(panel.locator("#voice-current-summary")).toContainText("no saved personal data");
+  await panel.getByRole("button", {name:"Clear invalid saved default user"}).click();
+  await panel.getByRole("button", {name:"Clear invalid saved assignments"}).click();
+  expect(await page.evaluate(() => browserHarness.getState().configuration.config.voice_default_user_id)).toBeNull();
+  expect(await page.evaluate(() => browserHarness.getState().configuration.config.voice_device_mappings)).toBeNull();
+  await panel.locator("#save-config").click();
+  await expect.poll(() => page.evaluate(() => browserHarness.calls.findLast(
+    call => call.section === "configuration" && call.action === "save"
+  )?.config)).toEqual({voice_default_user_id:"", voice_device_mappings:{}});
+  await expect(panel.locator("#confirm-dialog")).not.toBeVisible();
 });
 
 test("renaming a bound Azure deployment keeps its explicit reasoning effort", async ({page}) => {

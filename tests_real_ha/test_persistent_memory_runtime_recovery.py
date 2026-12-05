@@ -27,6 +27,44 @@ from tests_real_ha.test_provider_wire_e2e import _chat_sse_text, _chat_sse_tool_
 from tests_stress.test_os_storage_faults import real_store_io  # noqa: F401
 
 
+@pytest.mark.parametrize("operation", ["list", "delete", "clear"])
+async def test_userless_memory_actions_leave_legacy_records_untouched(
+    hass, hass_admin_user, operation
+):
+    entry = _make_entry("Memory actions", include_ai_task=False)
+    await _setup_entry(hass, entry)
+    agent_id = next(iter(entry.subentries))
+    manager = await memory.async_get_memory(hass, entry.entry_id, agent_id)
+    _, legacy = await manager.async_add_record(
+        memory.ANONYMOUS_USER_ID, "A legacy record", "general", "explicit"
+    )
+    _, personal = await manager.async_add_record(
+        hass_admin_user.id, "A personal record", "general", "explicit"
+    )
+    args = {"config_entry": entry.entry_id, "agent_id": agent_id}
+    if operation == "delete":
+        args["memory_ids"] = [legacy.memory_id, personal.memory_id]
+    if operation == "clear":
+        args["confirm"] = True
+
+    async def call(context):
+        return await hass.services.async_call(
+            DOMAIN, f"memory_{operation}", args, context=context,
+            blocking=True, return_response=True,
+        )
+
+    # A time-triggered automation has a parent but carries no authenticated user.
+    with pytest.raises(HomeAssistantError, match="active Home Assistant user"):
+        await call(Context(parent_id=Context().id))
+    assert [record.memory_id for record in await manager.async_list(memory.ANONYMOUS_USER_ID)] == [legacy.memory_id]
+    response = await call(Context(user_id=hass_admin_user.id))
+    if operation == "list":
+        assert [item["memory_id"] for item in response["memories"]] == [personal.memory_id]
+    else:
+        assert response == {"deleted": 1}
+    assert [record.memory_id for record in await manager.async_list(memory.ANONYMOUS_USER_ID)] == [legacy.memory_id]
+
+
 @pytest.mark.usefixtures("real_store_io")
 async def test_rebuild_embeddings_requires_durable_removal(hass, monkeypatch):
     entry = _make_entry("Cache reset", include_ai_task=False)

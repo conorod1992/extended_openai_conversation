@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-from probatio.error import MultipleInvalid
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUser
 
@@ -29,6 +29,9 @@ from custom_components.extended_openai_conversation_responses.const import (
 )
 from custom_components.extended_openai_conversation_responses.memory import (
     async_get_memory,
+)
+from custom_components.extended_openai_conversation_responses.schema_errors import (
+    SCHEMA_ERRORS,
 )
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_API_KEY
@@ -197,6 +200,104 @@ async def _response_service_call(
     )
 
 
+async def test_native_dispatch_preserves_genius_hub_scalar_entity_id(hass, monkeypatch):
+    from importlib import import_module
+    from importlib.util import find_spec, module_from_spec, spec_from_file_location
+    import sys
+
+    from custom_components.extended_openai_conversation_responses.functions.native import (
+        NativeFunction,
+    )
+
+    # Older Core versions define the same service schema in the package itself.
+    # Only its hardware client is replaced, and no Genius Hub is set up.
+    core_package = find_spec("homeassistant.components.geniushub")
+    package_name = "_eoai_test_genius_hub"
+    package_spec = spec_from_file_location(package_name, core_package.origin)
+    package = module_from_spec(package_spec)
+    monkeypatch.setitem(sys.modules, package_name, package)
+    services_module = f"{package_name}.services"
+    if find_spec(services_module) is None:
+        monkeypatch.setitem(
+            sys.modules, "geniushubclient", SimpleNamespace(GeniusHub=object)
+        )
+        package_spec.loader.exec_module(package)
+        schema = package.SET_ZONE_MODE_SCHEMA
+    else:
+        schema = import_module(services_module).SET_ZONE_MODE_SCHEMA
+
+    calls = []
+
+    async def record(call):
+        calls.append(dict(call.data))
+
+    hass.states.async_set("climate.landing", "heat")
+    hass.services.async_register("geniushub", "set_zone_mode", record, schema=schema)
+    data = {"entity_id": "climate.landing", "mode": "timer"}
+    await hass.services.async_call("geniushub", "set_zone_mode", data, blocking=True)
+    tool = NativeFunction()
+    exposed = [{"entity_id": "climate.landing"}]
+    action = {"domain": "geniushub", "service": "set_zone_mode", "service_data": data}
+    assert await tool.execute_service_single(hass, {}, action, None, exposed) == {
+        "success": True
+    }
+    assert await tool.execute_service(hass, {}, {"list": [action]}, None, exposed) == [
+        {"success": True}
+    ]
+    assert calls == [data, data, data]
+
+
+@pytest.mark.parametrize("api_mode", ["chat_completions", "responses"])
+async def test_query_image_clears_only_matching_credentials_rejection(
+    hass, monkeypatch, hass_admin_user, api_mode
+):
+    import httpx
+    from openai import AuthenticationError
+
+    from custom_components.extended_openai_conversation_responses.provider_errors import (
+        provider_authentication_rejected, request_reauthentication,
+    )
+
+    entry = _entry()
+    await _setup_entry(hass, entry)
+    monkeypatch.setattr(MockConfigEntry, "async_start_reauth", lambda *_args: None)
+    rejected = AuthenticationError(
+        "Rejected", response=httpx.Response(401, request=httpx.Request("POST", "https://example.test/")),
+        body={},
+    )
+    response = SimpleNamespace(status="completed", choices=[], model_dump=lambda: {"ok": True})
+    backend = entry.runtime_data.responses if api_mode == "responses" else entry.runtime_data.chat.completions
+    newer = SimpleNamespace(
+        entry_id=entry.entry_id, data={**entry.data, CONF_API_KEY: "new-credential"},
+        async_start_reauth=lambda *_: None,
+    )
+
+    async def outcomes(*_args, **_kwargs):
+        if create.await_count == 1:
+            raise rejected
+        if create.await_count == 3:
+            request_reauthentication(hass, newer, rejected)
+        return response
+
+    create = AsyncMock(side_effect=outcomes)
+    monkeypatch.setattr(backend, "create", create)
+    payload = {
+        "config_entry": entry.entry_id, "model": "gpt-4.1", "api_mode": api_mode,
+        "prompt": "Describe", "images": [{"url": "https://example.test/image.png"}],
+    }
+
+    async def query():
+        return await _response_service_call(hass, SERVICE_QUERY_IMAGE, payload, user_id=hass_admin_user.id)
+
+    with pytest.raises(HomeAssistantError):
+        await query()
+    assert provider_authentication_rejected(hass, entry)
+    assert await query() == {"ok": True}
+    assert not provider_authentication_rejected(hass, entry)
+    assert await query() == {"ok": True}
+    assert provider_authentication_rejected(hass, newer)
+
+
 @pytest.mark.asyncio
 async def test_memory_services_scope_reads_deletes_and_clears_to_caller(
     hass: HomeAssistant,
@@ -267,7 +368,7 @@ async def test_memory_service_schema_and_manager_failures_surface_through_regist
     user.add_to_hass(hass)
     base = {"config_entry": entry.entry_id, "agent_id": subentry.subentry_id}
 
-    with pytest.raises(MultipleInvalid):
+    with pytest.raises(SCHEMA_ERRORS, match="limit"):
         await _response_service_call(
             hass,
             SERVICE_MEMORY_LIST,
@@ -410,7 +511,7 @@ async def test_broadcast_service_routes_context_and_rejects_invalid_targets(
     )
     assert response["targets"] == ["assist_satellite.kitchen"]
     assert [item["id"] for item in manager.history()] == [response["id"]]
-    assert manager._history[0].context is broadcast_context
+    assert manager._active[response["id"]].context is broadcast_context
     assert manager.history()[0]["message"] == "Dinner is ready"
     assert len(manager._queues["assist_satellite.kitchen"]) == 1
 
@@ -428,6 +529,33 @@ async def test_broadcast_service_routes_context_and_rejects_invalid_targets(
         )
     assert manager.history() == before
     assert len(manager._queues["assist_satellite.kitchen"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("template", "spoken"), [("{{ 42 }}", "42"), ("{{ 21 / 2 }}", "10.5"), ("{{ true }}", "True")]
+)
+async def test_ha_script_broadcasts_native_template_scalar(hass, monkeypatch, template, spoken):
+    from homeassistant.helpers import config_validation as cv
+    from homeassistant.helpers.script import Script
+
+    from custom_components.extended_openai_conversation_responses import intercom
+
+    await _setup_entry(hass, _entry())
+    monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
+    manager = await intercom.async_get_intercom(hass)
+    await manager.async_set_enabled(True)
+    target = "assist_satellite.kitchen"
+    hass.states.async_set(target, "idle", {"supported_features": intercom.ANNOUNCE_FEATURE})
+    announce = AsyncMock()
+    hass.services.async_register("assist_satellite", "announce", announce)
+    sequence = cv.SCRIPT_SCHEMA([{
+        "action": f"{DOMAIN}.broadcast",
+        "data": {"entity_id": target, "message": template},
+    }])
+    await Script(hass, sequence, "Template Broadcast", DOMAIN).async_run(context=Context())
+    await hass.async_block_till_done()
+    announce.assert_awaited_once()
+    assert announce.await_args.args[0].data == {"entity_id": target, "message": spoken}
 
 
 @pytest.mark.asyncio
@@ -508,7 +636,7 @@ async def test_query_image_service_rejects_malformed_images_before_provider_call
     entry = _entry()
     await _setup_entry(hass, entry)
 
-    with pytest.raises(MultipleInvalid):
+    with pytest.raises(SCHEMA_ERRORS, match="images"):
         await _response_service_call(
             hass,
             SERVICE_QUERY_IMAGE,

@@ -10,8 +10,17 @@ import pytest
 from custom_components.extended_openai_conversation_responses.entity import (
     ExtendedOpenAIBaseLLMEntity,
 )
+from custom_components.extended_openai_conversation_responses import (
+    provider_output_budget,
+)
+from custom_components.extended_openai_conversation_responses.context_usage_hardening import (
+    RequestTokenMeasurements,
+)
 from custom_components.extended_openai_conversation_responses.exceptions import (
     TokenLengthExceededError,
+)
+from custom_components.extended_openai_conversation_responses.non_streaming import (
+    completed_chat_chunks,
 )
 from custom_components.extended_openai_conversation_responses.provider_errors import (
     ProviderStreamError,
@@ -105,6 +114,31 @@ def _azure_annotation(
     )
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("filtered", [False, True])
+async def test_azure_filter_decision_with_assistant_text(streaming, filtered):
+    chunk = _azure_annotation(
+        results={"hate": {"filtered": filtered}},
+        delta=SimpleNamespace(content="Candidate answer"),
+        finish_reason="stop",
+    )
+    if streaming:
+        frames = FakeStream([chunk])
+    else:
+        chunk.choices[0].message = chunk.choices[0].delta
+        frames = completed_chat_chunks(chunk)
+    emitted = []
+    if filtered:
+        with pytest.raises(HomeAssistantError, match="blocked by the provider content filter"):
+            async for delta in _entity()._transform_chat_stream(SimpleNamespace(), frames):
+                emitted.append(delta)
+        assert emitted == []
+    else:
+        async for delta in _entity()._transform_chat_stream(SimpleNamespace(), frames):
+            emitted.append(delta)
+        assert emitted[-1] == {"content": "Candidate answer"}
+
+
 async def test_azure_async_filter_annotations_can_interleave_and_follow_stop() -> None:
     """Azure's documented safe annotations don't terminate an answer early."""
     stream = FakeStream(
@@ -133,6 +167,8 @@ async def test_azure_async_filter_annotations_can_interleave_and_follow_stop() -
         ({"hate": {"filtered": True, "severity": "high"}}, "blocked"),
         ({"hate": {"error": {"code": "content_filter_error"}}}, "filtering failed"),
         ({"hate": {"filtered": "unknown"}}, "blocked"),
+        ([None, {"hate": {"filtered": True}}], "blocked"),
+        ([{"hate": {"filtered": False}}, "unrecognized-result"], "filtering failed"),
     ],
 )
 async def test_azure_async_filter_negative_annotations_are_not_ignored(
@@ -231,8 +267,35 @@ async def test_chat_completed_terminal_is_accepted() -> None:
         delta
         async for delta in _entity()._transform_chat_stream(SimpleNamespace(), stream)
     ]
-
     assert deltas == [{"role": "assistant"}, {"content": "Done"}]
+
+
+async def test_azure_large_filter_result_is_rejected_with_tail_usage_recovered(
+    monkeypatch,
+):
+    monkeypatch.setattr(provider_output_budget, "MAX_OUTPUT_NODES", 16)
+    usage = RequestTokenMeasurements()
+    terminal_usage = SimpleNamespace(
+        choices=[],
+        usage=SimpleNamespace(prompt_tokens=12, completion_tokens=5, total_tokens=17),
+    )
+    stream = FakeStream(
+        [
+            _chat_chunk(content="Visible so far"),
+            _chat_chunk(finish_reason="stop"),
+            _azure_annotation(results={"categories": [None] * 20}),
+            terminal_usage,
+        ]
+    )
+    presentation = []
+    with pytest.raises(ProviderStreamError) as failure:
+        async for delta in _entity()._transform_chat_stream(
+            SimpleNamespace(), stream, usage
+        ):
+            presentation.append(delta)
+    assert failure.value.type == "output_limit_exceeded"
+    assert presentation == [{"role": "assistant"}, {"content": "Visible so far"}]
+    assert usage.reported.total_tokens == 17
 
 
 @pytest.mark.parametrize(
@@ -257,13 +320,16 @@ async def test_chat_allows_empty_post_terminal_accounting_choices(
         prompt_tokens=11, completion_tokens=7, total_tokens=18
     )
     usage = RequestTokenMeasurements()
+    calls = [
+        SimpleNamespace(index=0, id="call", function=SimpleNamespace(name="test", arguments="{}"))
+    ] if finish_reason == "tool_calls" else None
     deltas = [
         delta
         async for delta in _entity()._transform_chat_stream(
             SimpleNamespace(async_trace=lambda _data: None),
             FakeStream(
                 [
-                    _chat_chunk(content="Done"),
+                    _chat_chunk(content="Done", tool_calls=calls),
                     _chat_chunk(finish_reason=finish_reason),
                     trailing,
                 ]
@@ -271,7 +337,11 @@ async def test_chat_allows_empty_post_terminal_accounting_choices(
             usage,
         )
     ]
-    assert deltas == [{"role": "assistant"}, {"content": "Done"}]
+    assert deltas[:2] == [{"role": "assistant"}, {"content": "Done"}]
+    if calls:
+        assert [call.id for call in deltas[2]["tool_calls"]] == ["call"]
+    else:
+        assert len(deltas) == 2
     assert (
         usage.reported.input_tokens,
         usage.reported.output_tokens,
@@ -584,7 +654,10 @@ async def test_responses_premature_eof_is_error() -> None:
             ),
             _event(
                 "response.output_item.done",
-                item=SimpleNamespace(type="message", content=[]),
+                item=SimpleNamespace(
+                    type="message",
+                    content=[SimpleNamespace(type="output_text", text="Partial answer")],
+                ),
             ),
         ]
     )
@@ -851,7 +924,17 @@ async def test_chat_accepts_documented_openrouter_sdk_usage_frame(finish_reason)
             "object": "chat.completion.chunk",
             "created": 1,
             "model": "test-model",
-            "choices": [{"index": 0, "delta": {"content": "Done"}, "finish_reason": None}],
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "content": "Done",
+                    **({"tool_calls": [{
+                        "index": 0, "id": "call", "type": "function",
+                        "function": {"name": "test", "arguments": "{}"},
+                    }]} if finish_reason == "tool_calls" else {}),
+                },
+                "finish_reason": None,
+            }],
         }
     )
     terminal = sdk_chunk()
@@ -882,7 +965,11 @@ async def test_chat_accepts_documented_openrouter_sdk_usage_frame(finish_reason)
                 usage,
             )
         ]
-        assert deltas == [{"role": "assistant"}, {"content": "Done"}]
+        assert deltas[:2] == [{"role": "assistant"}, {"content": "Done"}]
+        if finish_reason == "tool_calls":
+            assert [call.id for call in deltas[2]["tool_calls"]] == ["call"]
+        else:
+            assert len(deltas) == 2
     assert (
         usage.reported.input_tokens,
         usage.reported.output_tokens,
@@ -1006,3 +1093,16 @@ async def test_chat_openrouter_accounting_tail_never_republishes_tool_calls():
         usage.reported.output_tokens,
         usage.reported.total_tokens,
     ) == (11, 7, 18)
+
+
+async def test_chat_tool_call_finish_requires_an_actual_call():
+    with pytest.raises(
+        ProviderStreamError, match="tool-call finish without any tool calls"
+    ):
+        _ = [
+            delta
+            async for delta in _entity()._transform_chat_stream(
+                SimpleNamespace(),
+                FakeStream([_chat_chunk(finish_reason="tool_calls")]),
+            )
+        ]

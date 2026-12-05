@@ -7,17 +7,21 @@ import {
   requestRulesDialog,
 } from "../custom_components/extended_openai_conversation_responses/frontend/request-rules-ui-impl.js";
 
-test("Request Rule dialog exposes explicit Continue to AI control", () => {
+test("Request Rule dialog exposes three behaviours and local continuation", () => {
   const html = requestRulesDialog();
-  assert.match(html, /id="rule-continue-to-ai"/);
-  assert.match(html, /After applying these routing settings, send the selected AI input/);
+  assert.match(html, /Run actions locally/);
+  assert.match(html, /Send request to AI/);
+  assert.match(html, /Change AI settings for this conversation/);
+  assert.match(html, /id="rule-local-continue-to-ai"/);
+  assert.doesNotMatch(html, /id="rule-continue-to-ai"/);
 });
 
 test("AI input offers original or common required captures", () => {
   const html = requestRulesDialog();
   assert.match(html, /id="rule-ai-input-mode"/);
   assert.match(html, /<option value="original">Original request<\/option>/);
-  assert.match(html, /<option value="capture">Captured value<\/option>/);
+  assert.match(html, /<option value="capture">Send only a captured value<\/option>/);
+  assert.match(html, /<option value="custom">Send a custom request<\/option>/);
   assert.deepEqual(commonCapturedSlotNames("deep think {question}\nthink carefully {question}"), ["question"]);
   assert.deepEqual(commonCapturedSlotNames("deep think {question}\nthink carefully"), []);
   assert.deepEqual(commonCapturedSlotNames("deep think [{question}]"), []);

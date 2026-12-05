@@ -165,9 +165,12 @@ async def test_populated_export_mutate_restore_is_semantically_equal(
         usage_requests=1,
         nondefault_config_fields=nondefault_config_fields,
     )
-    assert (await backup.async_restore_backup(hass, entry, subentry, blank))[
-        "status"
-    ] == "restored"
+    # The maximal fixture intentionally refers to absent Guest and Voice IDs.
+    assert (
+        await backup.async_restore_backup(
+            hass, entry, subentry, blank, confirm_destination_references=True
+        )
+    )["status"] == "restored"
     hass.config_entries.async_update_subentry(
         entry, subentry, title="Mutated agent", data={}
     )
@@ -177,9 +180,11 @@ async def test_populated_export_mutate_restore_is_semantically_equal(
     ) != semantic(target)
     record(stress_trace, "mutate_all_populated_features")
 
-    assert (await backup.async_restore_backup(hass, entry, subentry, target))[
-        "status"
-    ] == "restored"
+    assert (
+        await backup.async_restore_backup(
+            hass, entry, subentry, target, confirm_destination_references=True
+        )
+    )["status"] == "restored"
     await hass.async_block_till_done()
     assert semantic(
         await backup.async_collect_backup_snapshot(hass, entry, subentry)

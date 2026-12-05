@@ -5,17 +5,20 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from copy import deepcopy
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
+import math
 import re
 from types import MappingProxyType
 from typing import Any, cast
 
 import yaml
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, valid_entity_id
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import template
 
+from .action_timing import ACTION_TIMING_OPTION, model_timing_spec, uses_action_timing
 from .const import (
     API_MODE_OPTIONS,
     ARCHIVE_RETENTION_OPTIONS,
@@ -67,6 +70,7 @@ from .const import (
     CONF_GUEST_SHARED_MEMORY_POLICY,
     CONF_GUEST_SHARED_MEMORY_READ,
     CONF_GUEST_SHARED_MEMORY_WRITE,
+    CONF_GUEST_WEB_SEARCH,
     CONF_KNOWLEDGE_ENABLED,
     CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION,
     CONF_MAX_TOKENS,
@@ -170,8 +174,12 @@ from .const import (
     SERVICE_TIER_OPTIONS,
     SHARED_MEMORY_MODES,
     TEMPORARY_MEMORY_OPTIONS,
+    USAGE_RETENTION_FIELDS,
     USAGE_RETENTION_OPTIONS,
+    VOICE_IDENTITY_FIELDS,
     VOICE_POLICIES,
+    VOICE_POLICY_DEVICE_MAPPING,
+    VOICE_UNMAPPED_POLICIES,
     WEB_SEARCH_CONTEXT_OPTIONS,
 )
 from .function_execution import (
@@ -198,6 +206,14 @@ from .local_intents import (
     DEFAULT_LOCAL_INTENTS_ENABLED,
 )
 from .memory import get_memory_mode
+from .scope import (
+    SHARED_HOUSEHOLD_SCOPE_ID,
+    UNRETAINED_SCOPE_ID,
+    normalized_voice_user_id,
+    valid_voice_identifier,
+    valid_voice_user_id,
+    voice_mapping_user_id,
+)
 from .skill_availability import preserves_skill_loader_availability, skill_loader_status
 from .yaml_serialization import (
     InvalidSerializedUnicode,
@@ -208,7 +224,6 @@ from .yaml_serialization import (
     validate_yaml_structure,
 )
 
-CONF_GUEST_WEB_SEARCH = "guest_web_search"
 DEFAULT_GUEST_WEB_SEARCH = False
 
 
@@ -352,6 +367,8 @@ PERSISTED_AGENT_DEFAULT_OVERRIDES = MappingProxyType(
         CONF_CURRENT_DATETIME_ENABLED: False,
         CONF_EXPOSED_ENTITIES_ENABLED: False,
         CONF_GUEST_MODE_ENABLED: DEFAULT_PERSISTED_GUEST_MODE_ENABLED,
+        CONF_TEMPERATURE: None,
+        CONF_TOP_P: None,
     }
 )
 GUEST_V2_FIELDS = frozenset(
@@ -375,6 +392,108 @@ GUEST_V2_FIELDS = frozenset(
         CONF_GUEST_SHARED_MEMORY_POLICY,
     }
 )
+GUEST_EXCLUSION_FIELDS = (
+    CONF_GUEST_EXCLUDED_ENTITIES,
+    CONF_GUEST_EXCLUDED_DOMAINS,
+    CONF_GUEST_EXCLUDED_AREAS,
+    CONF_GUEST_EXCLUDED_LABELS,
+    CONF_GUEST_CONTROL_EXCLUDED_ENTITIES,
+    CONF_GUEST_CONTROL_EXCLUDED_DOMAINS,
+    CONF_GUEST_CONTROL_EXCLUDED_AREAS,
+    CONF_GUEST_CONTROL_EXCLUDED_LABELS,
+)
+_LEGACY_GUEST_SELECTOR_FIELDS = (
+    CONF_GUEST_READABLE_ENTITIES,
+    CONF_GUEST_CONTROLLABLE_ENTITIES,
+    CONF_GUEST_READABLE_DOMAINS,
+    CONF_GUEST_CONTROLLABLE_DOMAINS,
+    CONF_GUEST_READABLE_AREAS,
+    CONF_GUEST_CONTROLLABLE_AREAS,
+    CONF_GUEST_READABLE_LABELS,
+    CONF_GUEST_CONTROLLABLE_LABELS,
+)
+_LEGACY_GUEST_BOOLEAN_FIELDS = (
+    CONF_GUEST_SHARED_MEMORY_READ,
+    CONF_GUEST_SHARED_MEMORY_WRITE,
+    CONF_GUEST_KNOWLEDGE_ENABLED,
+)
+
+
+def has_current_guest_policy(data: Mapping[str, Any]) -> bool:
+    """Recognize only the persisted integer v2 marker."""
+    version = data.get(CONF_GUEST_POLICY_VERSION)
+    return type(version) is int and version == GUEST_POLICY_VERSION
+
+
+def validate_guest_policy_migration(
+    current: Mapping[str, Any], updates: Mapping[str, Any]
+) -> None:
+    """Require a complete and explicitly versioned replacement."""
+    if not has_current_guest_policy(current) and not (
+        has_current_guest_policy(updates) and updates.keys() >= GUEST_V2_FIELDS
+    ):
+        raise AgentConfigError(
+            CONF_GUEST_POLICY_VERSION,
+            "submit the complete version 2 Guest policy to replace existing restrictions",
+        )
+
+
+def valid_guest_exclusion(field: str, value: str) -> bool:
+    """Validate selector syntax without requiring a current registry match."""
+    if not value or value.strip() != value:
+        return False
+    if field.endswith("_entities"):
+        return valid_entity_id(value)
+    if field.endswith("_domains"):
+        return valid_entity_id(f"{value}.entity")
+    return True
+
+
+def guest_policy_repair_fields(data: Mapping[str, Any]) -> tuple[str, ...]:
+    """Identify damaged v2 fields that make policy enforcement deny all."""
+    if not has_current_guest_policy(data):
+        return ()
+    damaged = []
+    for field in GUEST_EXCLUSION_FIELDS:
+        values = data.get(field, [])
+        if not isinstance(values, list) or not all(
+            isinstance(value, str) and valid_guest_exclusion(field, value)
+            for value in values
+        ):
+            damaged.append(field)
+    if not isinstance(data.get(CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS, False), bool):
+        damaged.append(CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS)
+    return tuple(damaged)
+
+
+def _superseded_legacy_guest_fields(
+    current: Mapping[str, Any], updates: Mapping[str, Any]
+) -> set[str]:
+    """Retire only inherited, malformed legacy fields on explicit replacement."""
+    if not (
+        not has_current_guest_policy(current)
+        and has_current_guest_policy(updates)
+        and updates.keys() >= GUEST_V2_FIELDS
+    ):
+        return set()
+    damaged = {
+        field
+        for field in _LEGACY_GUEST_SELECTOR_FIELDS
+        if field in current and not _is_list_of_nonblank_strings(current[field])
+    }
+    damaged.update(
+        field
+        for field in _LEGACY_GUEST_BOOLEAN_FIELDS
+        if field in current and not isinstance(current[field], bool)
+    )
+    return damaged - updates.keys()
+
+
+def _is_list_of_nonblank_strings(values: Any) -> bool:
+    """Accept an empty list or a list of non-blank strings."""
+    return isinstance(values, list) and all(
+        isinstance(value, str) and value.strip() for value in values
+    )
 
 
 def preserve_legacy_guest_policy(
@@ -461,7 +580,10 @@ def project_agent_config_updates(
     changed = set(updates)
     if _agent_reasoning_model_changed(current, updates, provider):
         changed.add(CONF_REASONING_EFFORT)
-    return project_agent_config_fields(current, changed, normalized)
+    persisted = project_agent_config_fields(current, changed, normalized)
+    for field in _superseded_legacy_guest_fields(current, updates):
+        persisted.pop(field)
+    return persisted
 
 
 def project_agent_config_transfer(
@@ -539,7 +661,9 @@ def agent_config_options() -> dict[str, list[dict[str, Any]]]:
             _choice(value, f"{value} days") for value in ARCHIVE_RETENTION_OPTIONS
         ],
         CONF_VOICE_SCOPE_POLICY: [_choice(value) for value in VOICE_POLICIES],
-        CONF_VOICE_UNMAPPED_POLICY: [_choice(value) for value in VOICE_POLICIES],
+        CONF_VOICE_UNMAPPED_POLICY: [
+            _choice(value) for value in VOICE_UNMAPPED_POLICIES
+        ],
         CONF_SHARED_MEMORY_MODE: [_choice(value) for value in SHARED_MEMORY_MODES],
         CONF_USAGE_REQUEST_RETENTION_DAYS: [
             _choice(value, f"{value} days" if value else "Disabled")
@@ -585,6 +709,12 @@ def validate_function_tools(value: Any) -> list[dict[str, Any]]:
             raise AgentConfigError(f"{field}.guest_allowed", "must be a boolean")
         if "delay_catch_up" in tool and not isinstance(tool["delay_catch_up"], bool):
             raise AgentConfigError(f"{field}.delay_catch_up", "must be a boolean")
+        if ACTION_TIMING_OPTION in tool and not isinstance(
+            tool[ACTION_TIMING_OPTION], bool
+        ):
+            raise AgentConfigError(
+                f"{field}.{ACTION_TIMING_OPTION}", "must be a boolean"
+            )
         spec = tool.get("spec")
         function_config = tool.get("function")
         if not isinstance(spec, dict):
@@ -617,6 +747,11 @@ def validate_function_tools(value: Any) -> list[dict[str, Any]]:
             raise AgentConfigError(f"{field}.spec.name", f"duplicate tool name: {name}")
         names.add(name)
         if is_ha_tool(tool):
+            if uses_action_timing(tool):
+                raise AgentConfigError(
+                    f"{field}.{ACTION_TIMING_OPTION}",
+                    "requires an EOAI Function Tool, such as Execute services",
+                )
             if set(tool) - {"spec", "function", "enabled"} or set(spec) != {"name"}:
                 raise AgentConfigError(
                     field,
@@ -641,8 +776,8 @@ def validate_function_tools(value: Any) -> list[dict[str, Any]]:
         description = spec.get("description")
         if description is not None and not isinstance(description, str):
             raise AgentConfigError(f"{field}.spec.description", "must be a string")
-        strict = spec.get("strict")
-        if strict is not None and not isinstance(strict, bool):
+        strict = spec.get("strict", False)
+        if not isinstance(strict, bool):
             raise AgentConfigError(f"{field}.spec.strict", "must be a boolean")
         parameters = spec.get("parameters", {})
         if not isinstance(parameters, dict):
@@ -659,6 +794,16 @@ def validate_function_tools(value: Any) -> list[dict[str, Any]]:
         except HomeAssistantError as err:
             message = str(err).removeprefix("Function input schema is invalid: ")
             raise AgentConfigError(f"{field}.spec.parameters", message) from err
+        if uses_action_timing(tool):
+            try:
+                projected = model_timing_spec(spec)["parameters"]
+                validate_function_schema(projected)
+                if strict:
+                    validate_strict_function_schema(projected)
+            except HomeAssistantError as err:
+                raise AgentConfigError(
+                    f"{field}.{ACTION_TIMING_OPTION}", str(err)
+                ) from err
         if not isinstance(function_config, dict):
             raise AgentConfigError(f"{field}.function", "must be an object")
         function_type = function_config.get("type")
@@ -667,6 +812,9 @@ def validate_function_tools(value: Any) -> list[dict[str, Any]]:
                 f"{field}.function.type", f"unrecognized function type: {function_type}"
             )
         try:
+            from .composite_scheduling import validate_composite_scheduling
+
+            validate_composite_scheduling(tool)
             get_function(function_type).validate_schema(deepcopy(function_config))
         except Exception as err:
             raise AgentConfigError(
@@ -961,7 +1109,7 @@ def validate_speech_regex_replacements(value: Any) -> list[dict[str, str]]:
             raise AgentConfigError(f"{field}.replacement", "is too long")
         try:
             compiled = re.compile(pattern)
-        except re.error as err:
+        except (re.error, OverflowError, RecursionError) as err:
             raise AgentConfigError(
                 f"{field}.pattern", f"invalid regular expression: {err}"
             ) from err
@@ -991,8 +1139,27 @@ def _require_type(
 
 
 def validate_agent_sampling_values(config: Mapping[str, Any]) -> None:
-    """Require numeric types for present sampling settings, excluding booleans."""
-    _require_type(config, (CONF_TOP_P, CONF_TEMPERATURE), (int, float))
+    """Validate sampling values shared by the editor and provider requests."""
+    for key, maximum in ((CONF_TOP_P, 1), (CONF_TEMPERATURE, 2)):
+        if (sampling := config.get(key)) is not None:
+            _require_type(config, (key,), (int, float))
+            if not 0 <= sampling <= maximum:
+                raise AgentConfigError(key, f"must be 0 to {maximum}")
+
+
+# Settings round-trip through JavaScript numbers in Management and portable JSON.
+_MAX_EXACT_CONFIG_INTEGER = 2**53 - 1
+
+
+def _validate_exact_config_integers(
+    config: Mapping[str, Any], keys: tuple[str, ...]
+) -> None:
+    _require_type(config, keys, int)
+    for key in keys:
+        if key in config and abs(config[key]) > _MAX_EXACT_CONFIG_INTEGER:
+            raise AgentConfigError(
+                key, "integer is outside the exact JSON number range"
+            )
 
 
 def _coerce_legacy_numbers(config: dict[str, Any]) -> None:
@@ -1012,17 +1179,35 @@ def _coerce_legacy_numbers(config: dict[str, Any]) -> None:
         value = config.get(key)
         if isinstance(value, str):
             stripped = value.strip()
-            if re.fullmatch(r"[+-]?\d+(?:\.0+)?", stripped):
-                config[key] = int(stripped.split(".", maxsplit=1)[0])
-        elif isinstance(value, float) and value.is_integer():
-            config[key] = int(value)
+            if not re.fullmatch(r"[+-]?\d+(?:\.0+)?", stripped):
+                continue
+            try:
+                integer = int(stripped.split(".", maxsplit=1)[0])
+            except ValueError:
+                # Leave the raw value for field validation or a repair projection.
+                continue
+        elif (
+            isinstance(value, float)
+            and abs(value) <= _MAX_EXACT_CONFIG_INTEGER
+            and value.is_integer()
+        ):
+            integer = int(value)
+        else:
+            continue
+        if key not in USAGE_RETENTION_FIELDS or integer in USAGE_RETENTION_OPTIONS:
+            config[key] = integer
 
-    for key in (CONF_TOP_P, CONF_TEMPERATURE):
+    for key, maximum in ((CONF_TOP_P, 1), (CONF_TEMPERATURE, 2)):
         value = config.get(key)
         if isinstance(value, str):
             try:
-                config[key] = float(value.strip())
-            except ValueError:
+                exact = Decimal(value.strip())
+                if not exact.is_finite() or not 0 <= exact <= maximum:
+                    continue
+                converted = float(exact)
+                if converted != 0 or exact == 0:
+                    config[key] = converted
+            except InvalidOperation, OverflowError, ValueError:
                 continue
 
 
@@ -1035,17 +1220,80 @@ def normalized_agent_integer(data: Mapping[str, Any], key: str, default: int) ->
     """Read one historical integer without validating unrelated settings."""
     scalar = {key: data.get(key, default)}
     normalize_agent_numeric_values(scalar)
-    _require_type(scalar, (key,), int)
+    _validate_exact_config_integers(scalar, (key,))
     return cast(int, scalar[key])
 
 
-def normalized_function_call_budget(data: Mapping[str, Any]) -> int:
+def normalized_context_threshold(data: Mapping[str, Any]) -> int:
+    """Read the same positive history limit in every request and summary path."""
+    threshold = normalized_agent_integer(
+        data, CONF_CONTEXT_THRESHOLD, DEFAULT_CONTEXT_THRESHOLD
+    )
+    if threshold < 1:
+        raise AgentConfigError(CONF_CONTEXT_THRESHOLD, "must be at least 1")
+    return threshold
+
+
+def validate_voice_identity_config(
+    config: Mapping[str, Any], previous: Mapping[str, Any] | None = None
+) -> None:
+    """Validate shapes, with lexical checks on newly authored owners and sources."""
+    previous = {} if previous is None else previous
+    for field, policies in (
+        (CONF_VOICE_SCOPE_POLICY, VOICE_POLICIES),
+        (CONF_VOICE_UNMAPPED_POLICY, VOICE_UNMAPPED_POLICIES),
+    ):
+        _require_type(config, (field,), str)
+        if (
+            field in config
+            and config[field] not in policies
+            and not (
+                field == CONF_VOICE_UNMAPPED_POLICY
+                and config[field] == previous.get(field) == VOICE_POLICY_DEVICE_MAPPING
+            )
+        ):
+            raise AgentConfigError(field, "unsupported value")
+
+    field = CONF_VOICE_DEFAULT_USER_ID
+    default_owner = config.get(field)
+    if default_owner is not None and not isinstance(default_owner, str):
+        raise AgentConfigError(field, "must be a user ID or empty")
+    if default_owner and default_owner != previous.get(field):
+        owner_id = normalized_voice_user_id(default_owner)
+        if owner_id is None or not valid_voice_user_id(owner_id):
+            raise AgentConfigError(field, "must be a valid Home Assistant user ID")
+
+    field = CONF_VOICE_DEVICE_MAPPINGS
+    mappings = config.get(field, {})
+    if not isinstance(mappings, dict) or not all(
+        isinstance(device, str) and isinstance(owner, str)
+        for device, owner in mappings.items()
+    ):
+        raise AgentConfigError(field, "must map device IDs to scope owners")
+    old_mappings = previous.get(field)
+    for device, owner in mappings.items():
+        if isinstance(old_mappings, Mapping) and old_mappings.get(device) == owner:
+            continue
+        if not valid_voice_identifier(device):
+            raise AgentConfigError(
+                field, "device assignments must have a valid source ID"
+            )
+        if owner in ("shared", SHARED_HOUSEHOLD_SCOPE_ID, UNRETAINED_SCOPE_ID):
+            continue
+        owner_id = voice_mapping_user_id(owner)
+        if owner_id is None or not valid_voice_user_id(owner_id):
+            raise AgentConfigError(field, "device assignments must have a valid owner")
+
+
+def normalized_function_call_budget(
+    data: Mapping[str, Any], *, allow_unlimited: bool = False
+) -> int:
     """Read and validate the historical Function Tool budget."""
     key = CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION
     budget = normalized_agent_integer(
         data, key, DEFAULT_MAX_FUNCTION_CALLS_PER_CONVERSATION
     )
-    if budget < 0:
+    if budget < 0 and not allow_unlimited:
         raise AgentConfigError(key, "must be at least 0")
     return budget
 
@@ -1097,7 +1345,8 @@ def _agent_config_value_base(
     """Interpret stored scalar values before either validation or projection."""
     result = agent_config_defaults() if apply_defaults else {}
     result.update(deepcopy(data))
-    if result.get(CONF_PROMPT) in LEGACY_DEFAULT_PROMPTS:
+    prompt = result.get(CONF_PROMPT)
+    if isinstance(prompt, str) and prompt in LEGACY_DEFAULT_PROMPTS:
         result[CONF_PROMPT] = DEFAULT_PROMPT
     normalize_agent_numeric_values(result)
     normalize_reasoning_defaults(
@@ -1129,14 +1378,7 @@ def agent_config_value_snapshot(
     )
     for key in (
         CONF_LOCAL_INTENT_EXCLUSIONS,
-        CONF_GUEST_READABLE_ENTITIES,
-        CONF_GUEST_CONTROLLABLE_ENTITIES,
-        CONF_GUEST_READABLE_DOMAINS,
-        CONF_GUEST_CONTROLLABLE_DOMAINS,
-        CONF_GUEST_READABLE_AREAS,
-        CONF_GUEST_CONTROLLABLE_AREAS,
-        CONF_GUEST_READABLE_LABELS,
-        CONF_GUEST_CONTROLLABLE_LABELS,
+        *_LEGACY_GUEST_SELECTOR_FIELDS,
         CONF_GUEST_EXCLUDED_ENTITIES,
         CONF_GUEST_EXCLUDED_DOMAINS,
         CONF_GUEST_EXCLUDED_AREAS,
@@ -1149,11 +1391,13 @@ def agent_config_value_snapshot(
         CONF_GUEST_ALLOWED_GROUP_IDS,
     ):
         values = result.get(key, [])
-        if not isinstance(values, list) or not all(
-            isinstance(value, str) and value.strip() for value in values
-        ):
+        if not _is_list_of_nonblank_strings(values):
             raise AgentConfigError(key, "must be a list of non-empty strings")
         result[key] = list(dict.fromkeys(value.strip() for value in values))
+        if key in GUEST_EXCLUSION_FIELDS and not all(
+            valid_guest_exclusion(key, value) for value in result[key]
+        ):
+            raise AgentConfigError(key, "contains an invalid Guest exclusion selector")
 
     # Source identifiers are opaque. Legacy stores and backups can already
     # contain two IDs that differ only by leading or trailing whitespace.
@@ -1179,25 +1423,45 @@ def agent_config_value_snapshot(
     return result
 
 
-def agent_retention_snapshot(data: Mapping[str, Any]) -> dict[str, Any]:
-    """Project the lightweight retention view with the same numeric semantics."""
+def _usage_retention_values(data: Mapping[str, Any]) -> dict[str, Any]:
     result = {
-        key: deepcopy(data.get(key, AGENT_CONFIG_DEFAULTS[key]))
-        for key in (CONF_USAGE_REQUEST_RETENTION_DAYS, CONF_USAGE_RUN_RETENTION_DAYS)
+        key: data.get(key, AGENT_CONFIG_DEFAULTS[key]) for key in USAGE_RETENTION_FIELDS
     }
     normalize_agent_numeric_values(result)
     return result
+
+
+def agent_retention_snapshot(data: Mapping[str, Any]) -> dict[str, Any]:
+    """Project the lightweight retention view without sharing invalid raw values."""
+    return deepcopy(_usage_retention_values(data))
+
+
+def effective_usage_retention(data: Mapping[str, Any]) -> dict[str, int | None]:
+    """Interpret saved Usage windows. Invalid values suspend expiry and recording."""
+    result: dict[str, int | None] = {}
+    for key, days in _usage_retention_values(data).items():
+        result[key] = (
+            days if type(days) is int and days in USAGE_RETENTION_OPTIONS else None
+        )
+    return result
+
+
+def _validate_usage_retention(data: Mapping[str, Any]) -> None:
+    _require_type(data, USAGE_RETENTION_FIELDS, int)
+    for key in USAGE_RETENTION_FIELDS:
+        if key in data and data[key] not in USAGE_RETENTION_OPTIONS:
+            raise AgentConfigError(key, "unsupported value")
 
 
 def shortened_usage_retention(
     current: Mapping[str, Any], target: Mapping[str, Any]
 ) -> dict[str, int]:
     """Return destination detail windows that can delete existing records."""
-    previous = agent_retention_snapshot(current)
+    previous = effective_usage_retention(current)
     result = {}
-    for key, days in agent_retention_snapshot(target).items():
+    for key, days in effective_usage_retention(target).items():
         old = previous[key]
-        if type(days) is int and (type(old) is not int or days < old):
+        if days is not None and (old is None or days < old):
             result[key] = days
     return result
 
@@ -1228,6 +1492,8 @@ def normalize_agent_config(
     | None = None,
     function_tools_as_list: bool = False,
     allow_unavailable_skills: bool = False,
+    allow_legacy_usage_retention: bool = False,
+    previous_voice_config: Mapping[str, Any] | None = None,
     provider: str | None = None,
 ) -> dict[str, Any]:
     """Validate config; reuse Function results only for identical Function inputs.
@@ -1238,6 +1504,7 @@ def normalize_agent_config(
 
     ``allow_unavailable_skills`` is an internal persisted/recovery policy, not an
     edit permission. Updates use merge_agent_config's blocker-transition check.
+    Legacy Usage retention can remain visible until the administrator repairs it.
     """
     if not isinstance(data, dict):
         raise AgentConfigError("config", "must be an object")
@@ -1249,6 +1516,7 @@ def normalize_agent_config(
     result = _agent_config_value_base(
         data, apply_defaults=apply_defaults, provider=provider
     )
+    validate_voice_identity_config(result, previous_voice_config)
     selected_model, provider, reasoning_options = _configuration_reasoning_context(
         result, provider
     )
@@ -1268,9 +1536,7 @@ def normalize_agent_config(
             CONF_FUNCTION_TOOL_ERROR_RECOVERY,
             CONF_GUEST_MODE_ENABLED,
             CONF_GUEST_WEB_SEARCH,
-            CONF_GUEST_SHARED_MEMORY_READ,
-            CONF_GUEST_SHARED_MEMORY_WRITE,
-            CONF_GUEST_KNOWLEDGE_ENABLED,
+            *_LEGACY_GUEST_BOOLEAN_FIELDS,
             CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS,
             CONF_SPEECH_PROCESSING_ENABLED,
             CONF_SPEECH_STRIP_MARKDOWN,
@@ -1296,8 +1562,6 @@ def normalize_agent_config(
             CONF_MEMORY_RETRIEVAL_MODE,
             CONF_MEMORY_EMBEDDING_MODEL,
             CONF_TEMPORARY_MEMORY,
-            CONF_VOICE_SCOPE_POLICY,
-            CONF_VOICE_UNMAPPED_POLICY,
             CONF_SHARED_MEMORY_MODE,
             CONF_GUEST_KNOWLEDGE_POLICY,
             CONF_GUEST_FUNCTION_POLICY,
@@ -1305,7 +1569,11 @@ def normalize_agent_config(
         ),
         str,
     )
-    _require_type(
+    if CONF_CHAT_MODEL in result and not result[CONF_CHAT_MODEL].strip():
+        raise AgentConfigError(
+            CONF_CHAT_MODEL, "must be a nonempty model or deployment name"
+        )
+    _validate_exact_config_integers(
         result,
         (
             CONF_MAX_TOKENS,
@@ -1316,7 +1584,6 @@ def normalize_agent_config(
             CONF_MEMORY_AUTO_RETRIEVE_LIMIT,
             CONF_GUEST_POLICY_VERSION,
         ),
-        int,
     )
     validate_agent_sampling_values(result)
 
@@ -1329,11 +1596,7 @@ def normalize_agent_config(
         CONF_MEMORY_RETRIEVAL_MODE: MEMORY_RETRIEVAL_MODES,
         CONF_TEMPORARY_MEMORY: TEMPORARY_MEMORY_OPTIONS,
         CONF_ARCHIVE_RETENTION_DAYS: ARCHIVE_RETENTION_OPTIONS,
-        CONF_VOICE_SCOPE_POLICY: VOICE_POLICIES,
-        CONF_VOICE_UNMAPPED_POLICY: VOICE_POLICIES,
         CONF_SHARED_MEMORY_MODE: SHARED_MEMORY_MODES,
-        CONF_USAGE_REQUEST_RETENTION_DAYS: USAGE_RETENTION_OPTIONS,
-        CONF_USAGE_RUN_RETENTION_DAYS: USAGE_RETENTION_OPTIONS,
         CONF_CONTEXT_TRUNCATE_STRATEGY: [
             item["key"] for item in CONTEXT_TRUNCATE_STRATEGIES
         ],
@@ -1360,6 +1623,8 @@ def normalize_agent_config(
         or not 1 <= timeout <= 1440
     ):
         raise AgentConfigError(CONF_CONVERSATION_TIMEOUT_MINUTES, "unsupported value")
+    if not allow_legacy_usage_retention:
+        _validate_usage_retention(result)
     for key, options in choices.items():
         if key in result and result[key] not in options:
             message = (
@@ -1389,10 +1654,6 @@ def normalize_agent_config(
             CONF_MEMORY_AUTO_RETRIEVE_LIMIT,
             f"must be 0 to {MAX_MEMORY_AUTO_RETRIEVE_LIMIT}",
         )
-    if not 0 <= float(result[CONF_TOP_P]) <= 1:
-        raise AgentConfigError(CONF_TOP_P, "must be 0 to 1")
-    if not 0 <= float(result[CONF_TEMPERATURE]) <= 2:
-        raise AgentConfigError(CONF_TEMPERATURE, "must be 0 to 2")
     for key in (
         CONF_PROMPT,
         CONF_CURRENT_DATETIME_TEMPLATE,
@@ -1410,14 +1671,6 @@ def normalize_agent_config(
         except Exception as err:
             concise = " ".join(str(err).split())[:300] or type(err).__name__
             raise AgentConfigError(key, f"invalid template: {concise}") from err
-    mappings = result.get(CONF_VOICE_DEVICE_MAPPINGS, {})
-    if not isinstance(mappings, dict) or not all(
-        isinstance(key, str) and isinstance(value, str)
-        for key, value in mappings.items()
-    ):
-        raise AgentConfigError(
-            CONF_VOICE_DEVICE_MAPPINGS, "must map device IDs to scope owners"
-        )
     skills = result.get(CONF_SKILLS, [])
     if not isinstance(skills, list) or not all(
         isinstance(skill, str) for skill in skills
@@ -1492,23 +1745,33 @@ def merge_agent_config(
         raise AgentConfigError(
             "config", "unknown fields: " + ", ".join(sorted(unknown))
         )
+    if CONF_GUEST_POLICY_VERSION in updates:
+        validate_guest_policy_migration(current, updates)
     known = {key: value for key, value in current.items() if key in AGENT_CONFIG_FIELDS}
+    for field in _superseded_legacy_guest_fields(current, updates):
+        known.pop(field)
     known = {**PERSISTED_AGENT_DEFAULT_OVERRIDES, **known}
     if CONF_FUNCTION_TOOLS not in updates and validated_functions is None:
         # Untouched fields belong to an existing agent, not a new collection edit.
         # Decode before merging so legacy falsy values and YAML null stay distinct.
         known[CONF_FUNCTION_TOOLS] = parse_configured_function_tools(current) or []
     model_changed = _agent_reasoning_model_changed(current, updates, provider)
-    if model_changed and CONF_REASONING_EFFORT not in updates:
+    if CONF_REASONING_EFFORT not in updates and (
+        model_changed or known.get(CONF_REASONING_EFFORT) is None
+    ):
         # A model change with no explicit effort should use the new model's
         # recommended profile. Retaining the prior model's effort can make a
-        # perfectly valid switch to a non-reasoning model unsavable.
+        # perfectly valid switch to a non-reasoning model unsavable. Legacy
+        # saved null inherits the runtime recommendation on unrelated edits.
         known.pop(CONF_REASONING_EFFORT, None)
+    _validate_usage_retention(agent_retention_snapshot(updates))
     normalized = normalize_agent_config(
         {**known, **updates},
         validated_functions=validated_functions,
         function_tools_as_list=function_tools_as_list,
         allow_unavailable_skills=True,
+        allow_legacy_usage_retention=True,
+        previous_voice_config=current,
         provider=provider,
     )
     if normalized.get(CONF_SKILLS):
@@ -1596,6 +1859,8 @@ def normalize_persisted_agent_config(
         source,
         function_tools_as_list=function_tools_as_list,
         allow_unavailable_skills=True,
+        allow_legacy_usage_retention=True,
+        previous_voice_config=data,
         provider=provider,
     )
 
@@ -1626,30 +1891,169 @@ def model_capabilities(model: str, *, provider: str | None = None) -> dict[str, 
     return capabilities
 
 
+REPAIRABLE_GENERAL_CONFIGURATION_FIELDS = (
+    frozenset(
+        {
+            CONF_CONTEXT_THRESHOLD,
+            CONF_CONTEXT_TRUNCATE_STRATEGY,
+            CONF_CONTINUE_CONVERSATION,
+            CONF_CONVERSATION_CONTINUITY,
+            CONF_CONVERSATION_TIMEOUT_MINUTES,
+            CONF_CURRENT_DATETIME_ENABLED,
+            CONF_CURRENT_DATETIME_TEMPLATE,
+            CONF_EXPOSED_ENTITIES_ENABLED,
+            CONF_EXPOSED_ENTITIES_TEMPLATE,
+            CONF_PROMPT,
+        }
+    )
+    | VOICE_IDENTITY_FIELDS
+)
+_RECOVERABLE_MODEL_SETTINGS = frozenset(
+    {
+        CONF_CHAT_MODEL,
+        CONF_MAX_TOKENS,
+        CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION,
+        CONF_TEMPERATURE,
+        CONF_TOP_P,
+        CONF_SERVICE_TIER,
+        CONF_REASONING_EFFORT,
+        CONF_SPEECH_REGEX_REPLACEMENTS,
+    }
+)
+REPAIRABLE_CONFIGURATION_FIELDS = (
+    REPAIRABLE_GENERAL_CONFIGURATION_FIELDS | _RECOVERABLE_MODEL_SETTINGS
+)
+
+
 def agent_config_model_repair_snapshot(
-    data: dict[str, Any], *, provider: str | None = None
+    data: dict[str, Any],
+    *,
+    provider: str | None = None,
+    preparsed_function_tools: bool = False,
+    issues: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Display invalid saved model controls without certifying a save or run.
+    """Display damaged saved fields without certifying a save or run.
 
     Validate every other setting using private stand-ins, then restore
     the exact damaged values for the editor. Never cache this as validated data.
     """
-    damaged = {
-        key: data[key]
-        for key in (CONF_TEMPERATURE, CONF_TOP_P)
-        if isinstance(data.get(key), bool)
-    }
+    from .strict_json import replace_surrogates
+
+    def editable_number(value: Any) -> Any:
+        if value is None or isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            return replace_surrogates(value)
+        if isinstance(value, int) and abs(value) <= 2**53 - 1:
+            return value
+        if isinstance(value, float) and math.isfinite(value):
+            return value
+        # Keep invalid values visible without breaking WebSocket serialization.
+        if isinstance(value, int) and value.bit_length() > 1024:
+            return "Saved integer is outside the supported range"
+        return replace_surrogates(str(value)) if isinstance(value, (int, float)) else ""
+
+    damaged: dict[str, Any] = {}
+    for key, minimum in (
+        (CONF_MAX_TOKENS, 1),
+        (CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION, 0),
+    ):
+        if key not in data:
+            continue
+        try:
+            if normalized_agent_integer(data, key, minimum) < minimum:
+                raise AgentConfigError(key, f"must be at least {minimum}")
+        except AgentConfigError, ValueError, OverflowError:
+            damaged[key] = editable_number(data[key])
+    for key in (CONF_TEMPERATURE, CONF_TOP_P):
+        if key not in data:
+            continue
+        scalar = {key: data[key]}
+        normalize_agent_numeric_values(scalar)
+        try:
+            validate_agent_sampling_values(scalar)
+        except AgentConfigError:
+            damaged[key] = editable_number(data[key])
+    if CONF_SPEECH_REGEX_REPLACEMENTS in data:
+        rules = data[CONF_SPEECH_REGEX_REPLACEMENTS]
+        try:
+            validate_speech_regex_replacements(rules)
+        except AgentConfigError:
+            damaged[CONF_SPEECH_REGEX_REPLACEMENTS] = [
+                {
+                    key: replace_surrogates(rule[key])
+                    if isinstance(rule, dict) and isinstance(rule.get(key), str)
+                    else ""
+                    for key in ("pattern", "replacement")
+                }
+                for rule in (rules if isinstance(rules, list) else [None])
+            ]
+    model_data = data
+    saved_model = data.get(CONF_CHAT_MODEL)
+    if CONF_CHAT_MODEL in data and (
+        not isinstance(saved_model, str) or not saved_model.strip()
+    ):
+        damaged[CONF_CHAT_MODEL] = editable_number(saved_model)
+        model_data = {**data, CONF_CHAT_MODEL: DEFAULT_CHAT_MODEL}
+    model, effective_provider, efforts = _configuration_reasoning_context(
+        model_data, provider
+    )
+    effort = data.get(CONF_REASONING_EFFORT)
+    if effort is not None and (
+        not isinstance(effort, str) or (efforts and effort not in efforts)
+    ):
+        damaged[CONF_REASONING_EFFORT] = editable_number(effort)
     tier = data.get(CONF_SERVICE_TIER)
     if isinstance(tier, str):
-        model, effective_provider, _ = _configuration_reasoning_context(data, provider)
         tiers = get_model_config(model, provider=effective_provider).get(
             "service_tier_options", []
         )
         if tier != DEFAULT_SERVICE_TIER and tier not in tiers:
             damaged[CONF_SERVICE_TIER] = tier
+    elif tier is not None:
+        damaged[CONF_SERVICE_TIER] = editable_number(tier)
     defaults = agent_config_defaults()
-    source = {**data, **{key: defaults[key] for key in damaged}}
-    return {**agent_config_snapshot(source, provider=provider), **damaged}
+    source = {**data, **{key: defaults[key] for key in damaged if key in defaults}}
+    if CONF_REASONING_EFFORT in damaged or source.get(CONF_REASONING_EFFORT) is None:
+        source.pop(CONF_REASONING_EFFORT, None)
+    if issues is not None:
+        issues.update(
+            {
+                field: "The saved value is invalid. Replace it to repair this setting."
+                for field in damaged
+            }
+        )
+    while True:
+        try:
+            snapshot = agent_config_snapshot(
+                source,
+                preparsed_function_tools=preparsed_function_tools,
+                provider=provider,
+            )
+            break
+        except AgentConfigError as err:
+            field = err.field
+            if field not in REPAIRABLE_GENERAL_CONFIGURATION_FIELDS or field in damaged:
+                raise
+            if issues is not None:
+                issues[field] = str(err).split(": ", 1)[-1]
+            value = data.get(field)
+            if field == CONF_VOICE_DEVICE_MAPPINGS and isinstance(value, dict):
+                damaged[field] = {
+                    replace_surrogates(device): replace_surrogates(owner)
+                    if isinstance(owner, str)
+                    else ""
+                    for device, owner in value.items()
+                    if isinstance(device, str)
+                }
+            elif field in (CONF_CONTEXT_THRESHOLD, CONF_CONVERSATION_TIMEOUT_MINUTES):
+                damaged[field] = editable_number(value)
+            else:
+                damaged[field] = (
+                    replace_surrogates(value) if isinstance(value, str) else None
+                )
+            source[field] = defaults[field]
+    return {**snapshot, **damaged}
 
 
 def _configured_tools_yaml(data: Mapping[str, Any]) -> str | None:

@@ -12,6 +12,8 @@ import {discardStoredConfigurationPrefetch} from "./management-route.js";
 // Reading it at recovery time also observes acknowledgements arriving after
 // disconnection, rather than resurrecting an already-saved submission.
 const retained = new Map();
+const recoveryCopies = new Map();
+let recoveryCopyId = 0;
 const recoveryConfigurationReads = new WeakMap();
 const recoveryConfigurationCopies = new WeakMap();
 const competingConfigurations = new WeakSet();
@@ -26,7 +28,7 @@ const hasRetainedWork = panel => hasOwnChanges(panel) || hasOwnPendingWork(panel
 let unloadBound = false;
 
 function hasRetainedChanges() {
-  return [...retained].some(([key, sources]) => [...sources].some(source => owner(source) === key && (hasOwnChanges(source) || hasOwnPendingWork(source))));
+  return recoveryCopies.size > 0 || [...retained].some(([key, sources]) => [...sources].some(source => owner(source) === key && (hasOwnChanges(source) || hasOwnPendingWork(source))));
 }
 
 function retainedBeforeUnload(event) {
@@ -50,6 +52,36 @@ function owner(panel) {
     ? JSON.stringify([user, agent.entry_id, agent.subentry_id]) : null;
 }
 
+export function retainRecoveryCopy(panel, agent, kind, values) {
+  const user = panel._eocPresentationOwnerId ?? panel.hass?.user?.id;
+  // A downgrade can be observed before the catalogue reports removal. Dormant
+  // configuration and policy drafts still carry their original access level.
+  const isAdmin = kind === "permission" || panel._data?.is_admin === true
+    || (kind === "removed" && (values.config != null || Object.keys(values.pages).length > 0));
+  const copy = {kind, values:clone(values), title:agent?.title, isAdmin};
+  if (user && agent?.entry_id && agent?.subentry_id && !panel._eocPresentationBlocked) {
+    Object.assign(copy, {id:++recoveryCopyId, user, entryId:agent.entry_id, agentId:agent.subentry_id});
+    recoveryCopies.set(copy.id, copy);
+    synchronizeUnloadGuard();
+  }
+  return copy;
+}
+
+export function visibleRecoveryCopies(panel) {
+  if (!panel._data || panel._eocPresentationBlocked || !recoveryCopies.size) return [];
+  const user = panel.hass?.user?.id;
+  return [...recoveryCopies.values()].filter(copy => copy.user === user
+    && (!copy.isAdmin || panel._data.is_admin === true));
+}
+
+export function dismissRecoveryCopy(panel, id) {
+  const copy = visibleRecoveryCopies(panel).find(item => item.id === id);
+  if (!copy) return false;
+  recoveryCopies.delete(id);
+  synchronizeUnloadGuard();
+  return true;
+}
+
 export function retainPanelDrafts(panel) {
   const key = owner(panel);
   if (!key) return;
@@ -62,7 +94,7 @@ export function retainPanelDrafts(panel) {
 }
 
 export function restorePanelDrafts(panel) {
-  if (panel._eocPresentationBlocked) return;
+  if (panel._eocPresentationBlocked || panel._eocRemovedAssistant) return;
   const key = owner(panel), sources = retained.get(key);
   for (const source of sources || []) {
     if (owner(source) !== key) { sources.delete(source); continue; }
@@ -108,7 +140,8 @@ export function restorePanelDrafts(panel) {
 }
 
 function restoreDraftSource(panel, source, key) {
-  if (!source || owner(source) !== key || source.isConnected || !panel.isConnected || panel._busy || panel._error) return;
+  if (!source || owner(source) !== key || source.isConnected || !panel.isConnected || panel._busy || panel._error
+      || source._data?.is_admin === true && panel._data?.is_admin === false) return;
   // Do not transfer ownership of a mutation still awaiting acknowledgement.
   if ([source, panel].some(value => hasOwnPendingWork(value)
       || pageCoordinator(value).scopes.get("retained-drafts")?.pending)) {
@@ -162,6 +195,11 @@ function restoreDraftSource(panel, source, key) {
       if (plan?.preserveTargetModel) panel._eocPendingModelPreparation?.rebindDraft?.(target.draft, recovered.draft);
       panel._draft = recovered.draft;
       panel._draftTitle = recovered.title;
+      if (source._eocConfigurationConflictFields?.length) {
+        panel._eocConfigurationConflictFields = [...new Set([...(panel._eocConfigurationConflictFields || []),
+          ...source._eocConfigurationConflictFields])];
+        source._eocConfigurationConflictFields = null;
+      }
       panel._draftAgentId = panel._agentId;
       if (!plan?.preserveTargetModel) {
         if (source._eocPendingModelPreparation) source._eocPendingModelPreparation.transferTo?.(panel);

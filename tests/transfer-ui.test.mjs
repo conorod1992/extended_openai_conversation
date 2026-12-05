@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {crc32} from "node:zlib";
 
 import {
   renderRestoreTransferDialog,
@@ -26,6 +27,7 @@ const makePanel = (handler) => ({
         session_id: "custom-1",
         mode: "custom",
         size: 3,
+        crc32: crc32(Uint8Array.of(1, 2, 3)),
         chunk_count: 1,
         content_type: "application/zip",
         filename: "jarvis-custom-backup-2026-09-08.zip",

@@ -22,21 +22,28 @@ def _parse_args() -> argparse.Namespace:
         "--manifest",
         type=Path,
         required=True,
-        help="Path to the EOAI manifest.json to inspect.",
+        action="append",
+        help="Path to an integration manifest.json (repeat for multiple payloads).",
+    )
+    parser.add_argument(
+        "--integration",
+        action="append",
+        default=[],
+        help="Additional HA integration needed at runtime but absent from the manifest graph.",
     )
     return parser.parse_args()
 
 
 def main() -> None:
     args = _parse_args()
-    manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-
     components = Path(next(iter(homeassistant.__path__))) / "components"
-    requirements = set(manifest.get("requirements", []))
-    pending = [
-        *manifest.get("dependencies", []),
-        *manifest.get("after_dependencies", []),
-    ]
+    requirements: set[str] = set()
+    pending = list(args.integration)
+    for path in args.manifest:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        requirements.update(manifest.get("requirements", []))
+        pending.extend(manifest.get("dependencies", []))
+        pending.extend(manifest.get("after_dependencies", []))
     visited: set[str] = set()
 
     while pending:

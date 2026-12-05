@@ -11,6 +11,14 @@ const GUEST = "capabilities/guest-mode";
 const QUIET = "capabilities/quiet-hours";
 const RULES = "capabilities/request-rules";
 const settings = (result) => ({defaults: clone(result.defaults || {}), wording_groups: clone(result.wording_groups || [])});
+export const guestPolicyNeedsReview = result => result?.legacy_policy || result?.policy_repair?.length;
+export const emptyGuestMetrics = {policy:null, policy_preview:false, unresolved_exclusions:[]};
+
+export function guestDetailsForStatus(panel, status, details) {
+  if (panel._result?.status === status && status?.state !== "unavailable") return details;
+  const {policy, policy_preview, unresolved_exclusions} = panel._result || {};
+  return {...details, policy, policy_preview, unresolved_exclusions};
+}
 
 export function pageCoordinator(panel) {
   if (!panel._unsavedState) panel._unsavedState = new UnsavedState();
@@ -104,6 +112,9 @@ export function initializePageDraft(panel) {
     destinations: () => [view],
     save: async (submitted, current) => {
       if (hasPendingPageSaveRead(panel)) throw new Error(PAGE_SAVE_READ_MESSAGE);
+      if (view === GUEST && guestPolicyNeedsReview(current.result) && !panel._guestMigrationReview) {
+        throw new Error("Review the replacement Guest policy before saving.");
+      }
       if (view === QUIET && panel._result?.available === false) throw new Error("Quiet Hours is unavailable");
       if (view === RULES) return saveRuleSettings(panel, submitted, current);
       if (view === QUIET && !current.revision && !same(current.baseline, current.result?.config || {})) {
@@ -117,16 +128,18 @@ export function initializePageDraft(panel) {
       const submission = view === GUEST ? captureConfigurationSubmission(panel) : captureConfigurationOwner(panel);
       const saved = await panel._call(view === GUEST ? "guest_mode" : "quiet_hours", view === GUEST ? "save_policy" : "update", {
         config: submitted, ...(current.revision ? {revision: current.revision} : {}),
+        ...(view === GUEST && current.result?.policy_repair?.length ? {confirm:true} : {}),
       });
       requireMutationAcknowledgement(completePolicyResponse(saved, view === GUEST || current.revision != null, view === QUIET ? current.baseline : null), "saving the policy");
       current.acknowledgedResponse = saved;
       current.revision = saved.revision;
       retainPageSaveAcknowledgement(panel, current, submission, view);
       processMutationResponse(saved, () => {
-        const savedResult = {...(current.result || result), ...saved, ...(view === GUEST ? {legacy_policy: false, migration_notice: null} : {})};
+        const savedReview = view === GUEST ? {legacy_policy:false, migration_notice:null, policy_repair:[]} : {};
+        const savedResult = {...(current.result || result), ...saved, ...savedReview};
         const ownsSave = configurationSubmissionIsCurrent(panel, submission);
         if (ownsSave && scope.isCurrent() && panel._viewKey?.() === view) {
-          panel._result = {...panel._result, ...saved, ...(view === GUEST ? {legacy_policy:false, migration_notice:null} : {})};
+          panel._result = {...panel._result, ...saved, ...savedReview};
         }
         // The mutation acknowledgement owns the baseline and revision. A later
         // capability read must neither undo that commit nor discard newer edits.
@@ -157,6 +170,7 @@ export function initializePageDraft(panel) {
     scope.revision = scope.result.revision;
     if (scope.uncertainSubmission) scope.uncertainSubmission = clone(scope.baseline);
     scope.write(clone(scope.baseline));
+    if (view === GUEST && scope.isCurrent()) panel._guestMigrationReview = panel._guestStartingFresh = false;
   };
   retainUncertainPolicyDraft(panel, scope, view);
   state.register(view, scope);
@@ -164,12 +178,14 @@ export function initializePageDraft(panel) {
 
 function retainUncertainPolicyDraft(panel, scope, view) {
   const save = scope.save.bind(scope), dirty = scope.dirty.bind(scope);
-  scope.dirty = () => dirty() || Boolean(scope.uncertainSubmission && !same(scope.read(), scope.uncertainSubmission));
+  scope.dirty = () => dirty() || Boolean(
+    (view === GUEST && scope.isCurrent() && panel._guestMigrationReview && guestPolicyNeedsReview(scope.result))
+    || (scope.uncertainSubmission && !same(scope.read(), scope.uncertainSubmission)));
   scope.reconcileUncertainRead = result => {
     if (!scope.uncertainSubmission || !scope.isCurrent() || scope.pending) return;
     const saved = view === RULES ? settings(result) : result.config;
     const current = clone(scope.read()), submitted = scope.uncertainSubmission;
-    const next = mergeAcknowledgedDraft(current, scope.baseline, saved);
+    const next = mergeAcknowledgedDraft(current, scope.committedSubmission ? submitted : scope.baseline, saved);
     // A reversion can equal the old baseline while still being newer than the
     // uncertain submission. Preserve both kinds of authoring against the read.
     for (const key of new Set([...Object.keys(current), ...Object.keys(submitted)])) {
@@ -181,6 +197,8 @@ function retainUncertainPolicyDraft(panel, scope, view) {
     scope.revision = result.revision;
     scope.result = result;
     scope.uncertainSubmission = null;
+    scope.committedSubmission = false;
+    if (view === GUEST && !guestPolicyNeedsReview(result)) panel._guestMigrationReview = panel._guestStartingFresh = false;
     scope.write(next);
   };
   scope.save = async () => {
@@ -189,54 +207,92 @@ function retainUncertainPolicyDraft(panel, scope, view) {
     try {
       const result = await save();
       scope.uncertainSubmission = null;
+      scope.committedSubmission = false;
       return result;
     } catch (error) {
-      if (error?.mutationOutcome === "uncertain") {
+      const committed = error?.mutationOutcome === "committed";
+      if (committed || error?.mutationOutcome === "uncertain") {
         scope.uncertainSubmission = submitted;
-        retainPageSaveAcknowledgement(panel, scope, owner, view, {uncertain:true});
+        scope.committedSubmission = committed;
+        retainPageSaveAcknowledgement(panel, scope, owner, view, {uncertain:true, committed});
       }
       throw error;
     }
   };
 }
 
+export function guestPolicyMetrics(panel, policy, fallback = "—") {
+  return panel._metric("Guest-visible entities", policy?.readable_entity_count ?? fallback)
+    + panel._metric("Guest-controllable entities", policy?.controllable_entity_count ?? fallback)
+    + panel._metric("Guest functions", policy?.configured_tool_count ?? fallback);
+}
+
+export function paintGuestPolicy(panel, loading = false) {
+  const unavailable = panel._result?.status?.state === "unavailable";
+  const {policy, policy_preview, unresolved_exclusions} = unavailable ? emptyGuestMetrics : panel._result || {};
+  const root = panel.shadowRoot;
+  const grid = root?.querySelector(".metric-grid");
+  const label = root?.querySelector("[data-guest-policy-label]");
+  const missing = root?.querySelector("[data-guest-unresolved]");
+  if (unavailable) grid?.removeAttribute("aria-busy");
+  if (grid) grid.innerHTML = guestPolicyMetrics(panel, policy, loading && !unavailable && !policy ? "Refreshing…" : "—");
+  if (label) label.textContent = policy_preview ? "Saved policy preview · applies when Guest Mode is active" : "";
+  if (missing) {
+    missing.hidden = !unresolved_exclusions?.length;
+    missing.textContent = missing.hidden ? "" : `Saved exclusions kept for missing resources (${unresolved_exclusions.join(", ")}).`;
+  }
+}
+
 function refreshSavedGuestPolicy(panel, scope, owner) {
   const state = {scope, token:owner.token, revision:owner.revision};
+  const status = panel._result?.status;
   const metrics = () => panel.shadowRoot?.querySelector(".metric-grid");
   const ownsVisit = () => configurationSubmissionIsCurrent(panel, owner.submission)
     && panel._loadToken === owner.token && panel._viewKey?.() === GUEST
     && panel._unsavedState?.scopes.get(GUEST) === scope;
   const current = () => panel._eocGuestPolicyRefresh === state
-    && ownsVisit() && panel._cacheGeneration === owner.generation && scope.revision === owner.revision;
-  if (!ownsVisit() || panel._cacheGeneration !== owner.generation || scope.revision !== owner.revision) return;
+    && ownsVisit() && panel._cacheGeneration === owner.generation && scope.revision === owner.revision
+    && panel._result?.status === status;
+  if (!ownsVisit() || panel._cacheGeneration !== owner.generation || scope.revision !== owner.revision
+      || status?.state === "unavailable") return;
   panel._eocGuestPolicyRefresh = state;
-  const paint = (policy) => {
-    const grid = metrics();
-    if (!grid) return;
-    grid.innerHTML = [
-      panel._metric("Guest-visible entities", policy?.readable_entity_count ?? "Refreshing…"),
-      panel._metric("Guest-controllable entities", policy?.controllable_entity_count ?? "Refreshing…"),
-      panel._metric("Guest functions", policy?.configured_tool_count ?? "Refreshing…"),
-    ].join("");
-  };
+  panel._result = {...panel._result, ...emptyGuestMetrics};
   metrics()?.setAttribute("aria-busy", "true");
-  paint(null);
-  scope.refreshPromise = panel._call("guest_mode", "policy").then((details) => {
+  paintGuestPolicy(panel, true);
+  const reloadDetails = Boolean(panel._result?.loading?.details);
+  scope.refreshPromise = panel._call("guest_mode", reloadDetails ? "details" : "policy").then((details) => {
     if (!current()) return;
-    if (details?.revision && details.revision !== owner.revision) throw new Error("Policy changed; reload the latest saved metrics");
-    panel._result = {...panel._result, policy:details.policy};
+    const revision = reloadDetails ? details?.policy_revision : details?.revision;
+    if (revision && revision !== owner.revision) throw new Error("Policy changed; reload the latest saved metrics");
+    if (reloadDetails) {
+      panel._result = {...panel._result, ...details, loading:{...panel._result.loading, details:false},
+        load_errors:(panel._result.load_errors || []).filter(issue => issue.key !== "details")};
+      scope.result = panel._result;
+      panel._render();
+      return;
+    }
+    const {policy, policy_preview, unresolved_exclusions} = details;
+    panel._result = {...panel._result, policy, policy_preview, unresolved_exclusions};
     scope.result = panel._result;
-    paint(details.policy);
+    paintGuestPolicy(panel);
   }).catch((err) => {
     if (!current()) return;
     scope.refreshWarning = `Saved policy metrics could not be refreshed: ${err.message || String(err)}`;
+    if (reloadDetails) {
+      panel._result = {...panel._result, loading:{...panel._result.loading, details:false},
+        load_errors:[...(panel._result.load_errors || []).filter(issue => issue.key !== "details"),
+          {key:"details", label:"Guest Mode capabilities", message:scope.refreshWarning}]};
+      scope.result = panel._result;
+      panel._render();
+    }
     const grid = metrics();
     if (grid) grid.innerHTML = panel._metric("Saved policy metrics", "Unavailable");
     panel._toast?.(`Changes saved. ${scope.refreshWarning}`, true);
   }).finally(() => {
     if (panel._eocGuestPolicyRefresh !== state) return;
     const mounted = ownsVisit();
-    const invalidated = mounted && scope.revision === owner.revision && panel._cacheGeneration !== owner.generation;
+    const invalidated = mounted && scope.revision === owner.revision && panel._result?.status === status
+      && panel._cacheGeneration !== owner.generation;
     // Invalidation can reach this callback before the Assistant acknowledgement
     // advances the revision. Leave its refresh eligible to restart in that gap.
     if (!invalidated) panel._eocGuestPolicyRefresh = null;
@@ -310,6 +366,7 @@ export function refreshPageSaveBar(panel) {
   const scope = currentPageScope(panel), root = panel.shadowRoot;
   if (!scope || !root?.querySelector) return;
   const dirty = scope.dirty();
+  getRouteFeature(GUEST)?.warnAboutGuestBroadening(panel, scope.baseline);
   const refreshing = hasPendingPageSaveRead(panel);
   const invalid = panel._viewKey?.() === RULES && panel._rulesSettingsDraft?.wording_groups.some((group) => group.validation_error);
   if (!enhancementChanged(panel, "page-save-bar", [scope, dirty, scope.pending, invalid, refreshing])) return;
@@ -396,7 +453,14 @@ export async function savePageChanges(panel) {
       refresh?.();
     }, scope.acknowledgedResponse);
   } catch (err) {
-    if (configurationSubmissionIsCurrent(panel, submission)) panel._toast(`Unable to save changes: ${err.message || String(err)}`, true);
+    const message = err.message || String(err);
+    if (configurationSubmissionIsCurrent(panel, submission)) {
+      const committed = err?.mutationOutcome === "committed";
+      panel._toast(committed ? `${submission.view === QUIET ? "Quiet Hours" : "Guest"} policy saved. ${message}` : `Unable to save changes: ${message}`, true);
+      if (committed && submission.view === GUEST && panel._viewKey?.() === GUEST && panel.isConnected !== false) {
+        void panel._loadSection(true).catch(() => {});
+      }
+    }
     return false;
   } finally { refreshPageSaveBar(panel); }
 }

@@ -319,6 +319,9 @@ async def test_open_browser_survives_true_home_assistant_process_restart(
             "Playwright did not recover after the real HA process restart:\n" + output
         )
         assert (sync_dir / "browser-complete").exists()
+        await _wait_for_stored_values(
+            config_dir / ".storage" / "core.config_entries", "After real HA restart"
+        )
     finally:
         if browser is not None and browser.returncode is None:
             browser.kill()

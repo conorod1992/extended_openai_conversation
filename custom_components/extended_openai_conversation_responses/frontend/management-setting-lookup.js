@@ -90,11 +90,11 @@ export const SETTING_LOOKUP = Object.freeze({
   },
   "voice_scope_policy": {
     "label": "Unidentified voice requests",
-    "aliases": "unidentified voice requests choose which retained-data scope is used when home assistant does not identify the speaker. voice unidentified speaker scope household user voice_scope_policy"
+    "aliases": "unidentified voice requests choose which retained-data scope is used for voice requests without an authenticated home assistant user. voice unidentified speaker scope household user voice_scope_policy"
   },
   "voice_unmapped_policy": {
     "label": "When a voice device is not assigned",
-    "aliases": "when a voice device is not assigned choose whose saved data to use when a voice device has no assignment. voice unmapped satellite device fallback scope unmapped-device fallback voice_unmapped_policy"
+    "aliases": "when a voice device is not assigned choose the unassigned-device fallback when a request has no usable assignment. voice unmapped satellite device fallback scope unmapped-device fallback voice_unmapped_policy"
   },
   "voice_default_user_id": {
     "label": "Default voice user",
@@ -125,8 +125,8 @@ export const SETTING_LOOKUP = Object.freeze({
     "aliases": "use extended openai local handling try home assistant's built-in commands after request rules and before ai. local home assistant intents prefer handling local_intents_enabled"
   },
   "local_intent_delayed_commands_to_ai": {
-    "label": "Send delayed device commands to AI",
-    "aliases": "send delayed device commands to ai lets deferred function tools handle commands such as turning something off later. local delayed scheduled deferred commands ai local_intent_delayed_commands_to_ai"
+    "label": "Use EOAI for delayed actions",
+    "aliases": "use eoai for delayed actions use delay-capable function tools for delayed commands and keep ordinary home assistant timers. local delayed scheduled deferred commands ai local_intent_delayed_commands_to_ai"
   },
   "local_intent_exclusions": {
     "label": "Command types sent to AI",

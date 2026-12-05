@@ -1,10 +1,11 @@
 """Specialist PR lanes follow production dependencies, not just their workflows."""
 
 import json
+import re
 
 import pytest
 
-from ci.pr_validation import main, select
+from ci.pr_validation import POLICY, main, select
 
 COMPONENT = "custom_components/extended_openai_conversation_responses/"
 SKEW = "frontend-backend-version-skew"
@@ -76,6 +77,79 @@ def test_branch_filters_and_mixed_windows_paths_are_preserved():
 
 def test_shared_group_changes_force_full_selection():
     assert all(select(["ci/pr_dependency_groups.json"], "develop").values())
+
+
+def test_direct_workflow_helpers_select_their_consumers():
+    root = POLICY.parent.parent
+    expected = json.loads(POLICY.read_text(encoding="utf-8"))
+    missing = []
+    for lane, rule in expected.items():
+        workflow = root / ".github/workflows" / rule["workflow"]
+        source = workflow.read_text(encoding="utf-8")
+        helpers = set(
+            re.findall(r"(?:ci|scripts)/[\w/.-]+\.(?:mjs|py|sh|json)\b", source)
+        )
+        helpers.update(
+            module.replace(".", "/") + ".py"
+            for module in re.findall(
+                r"(?<!\S)-m\s+((?:ci|scripts)(?:\.\w+)+)\b", source
+            )
+        )
+        for path in sorted(helpers):
+            if (root / path).is_file() and not select([path], "develop", expected)[
+                lane
+            ]:
+                missing.append((workflow.name, path))
+    assert not missing
+
+
+def test_stable_environment_helpers_select_every_reconciler():
+    root = POLICY.parent.parent
+    policy = json.loads(POLICY.read_text(encoding="utf-8"))
+    reconciler = "ci/reconcile_stable_environment.sh"
+    consumers = {
+        lane
+        for lane, rule in policy.items()
+        if f"bash {reconciler}"
+        in (root / ".github/workflows" / rule["workflow"]).read_text(encoding="utf-8")
+    }
+    assert {SKEW, UPGRADE, HACS, IPV6, "generator-proofs", "release-smoke"} <= consumers
+    recipes = re.findall(
+        r"^\s*--recipe (ci/\S+)$",
+        (root / reconciler).read_text(encoding="utf-8"),
+        flags=re.MULTILINE,
+    )
+    assert "ci/environment_fingerprint.py" in recipes
+    for path in recipes:
+        plan = select([path], "develop")
+        assert all(plan[lane] for lane in consumers | {"ci-image-stable"}), path
+
+    plan = select(["ci/verify_playwright_engine.mjs"], "develop")
+    assert not plan["android-companion-app"] and not plan["ci-image-dev"]
+
+
+@pytest.mark.parametrize(
+    "path,consumers",
+    [
+        ("ci/candidate_evidence.py", {BROWSER}),
+        (
+            "ci/enhanced_evidence.py",
+            {BROWSER, "openai-sdk-compatibility", "upgrade-acceptance"},
+        ),
+        ("ci/execution_contract.py", {BROWSER}),
+        ("tests_stress/nightly_execution_contract.json", {BROWSER}),
+        ("ci/historical_runtime_identity.py", {"upgrade-acceptance"}),
+        ("ci/sdk_advisory.py", {"release-smoke", "upgrade-acceptance"}),
+        (
+            "ci/verify_release_ha_environment.py",
+            {"release-smoke", "upgrade-acceptance"},
+        ),
+    ],
+)
+def test_indirect_evidence_and_runtime_helpers_select_their_consumers(path, consumers):
+    plan = select([path], "develop")
+    assert all(plan[lane] for lane in consumers)
+    assert not plan["ci-image-dev"] and not plan["ci-image-stable"]
 
 
 def test_selector_cli_writes_dependency_aware_plan(tmp_path, monkeypatch, capsys):

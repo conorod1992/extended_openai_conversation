@@ -37,6 +37,7 @@ async def test_websocket_broadcast_snapshot_returns_manager_state(
         builtin_voice_command=True,
         retry_token=lambda: "retry-window",
         pending=Mock(return_value=[]),
+        terminal_history=Mock(return_value=[]),
         catalog=Mock(return_value={"satellites": [{"id": "assist_satellite.kitchen"}]}),
         history=Mock(
             return_value=[
@@ -63,6 +64,7 @@ async def test_websocket_broadcast_snapshot_returns_manager_state(
             "retry_token": "retry-window",
             "can_manage": False,
             "pending": [],
+            "terminal_history": [],
             "catalog": {"satellites": [{"id": "assist_satellite.kitchen"}]},
             "history": [
                 {
@@ -150,18 +152,23 @@ async def test_websocket_broadcast_set_enabled_requires_admin(
 @pytest.mark.parametrize(
     ("message", "error"),
     [
-        ({"id": 5, "action": "send", "message": "   "}, "Message cannot be empty"),
+        ({"id": 5, "action": "send", "message": "   "}, "Broadcast message cannot be empty"),
         (
             {"id": 6, "action": "send", "message": "Dinner is ready"},
-            "Choose at least one Assist satellite or Whole home",
+            "Choose a Broadcast destination or whole_home",
         ),
+        ({"id": 8, "action": "send", "message": 7, "whole_home": True}, "Broadcast message must be text"),
+        ({"id": 9, "action": "send", "message": "Dinner", "whole_home": "false"}, "Broadcast whole_home must be true or false"),
     ],
 )
 async def test_websocket_broadcast_rejects_invalid_send_requests(
     hass, monkeypatch, message, error
 ) -> None:
     """Reject invalid send payloads before resolving or queueing targets."""
-    manager = SimpleNamespace(async_send=AsyncMock())
+    from custom_components.extended_openai_conversation_responses.intercom import IntercomManager
+
+    manager = IntercomManager(hass)
+    manager._enabled = True
     monkeypatch.setattr(
         intercom_panel, "async_get_intercom", AsyncMock(return_value=manager)
     )
@@ -169,7 +176,8 @@ async def test_websocket_broadcast_rejects_invalid_send_requests(
 
     await _call_handler(hass, connection, message)
 
-    manager.async_send.assert_not_awaited()
+    assert manager.history() == []
+    hass.services.async_call.assert_not_awaited()
     connection.send_error.assert_called_once_with(
         message["id"], "invalid_request", error
     )
@@ -206,7 +214,7 @@ async def test_websocket_broadcast_sends_to_whole_home_targets(
         }
     )
     manager.async_send.assert_awaited_once_with(
-        "Dinner is ready",
+        " Dinner is ready ",
         whole_home=True,
         entity_ids=[],
         source="frontend",
@@ -215,8 +223,22 @@ async def test_websocket_broadcast_sends_to_whole_home_targets(
     connection.send_result.assert_called_once_with(7, {"id": "broadcast-1"})
 
 
+async def test_websocket_settings_failure_preserves_outcome_without_storage_details(hass, monkeypatch):
+    from custom_components.extended_openai_conversation_responses.mutation_outcomes import mark_mutation_failure
+
+    write_error = mark_mutation_failure(OSError("private storage path"), "uncertain")
+    manager = SimpleNamespace(async_set_enabled=AsyncMock(side_effect=write_error))
+    monkeypatch.setattr(intercom_panel, "async_get_intercom", AsyncMock(return_value=manager))
+    connection = _connection(is_admin=True)
+    await _call_handler(hass, connection, {"id": 1, "action": "set_enabled", "enabled": True})
+    connection.send_error.assert_called_once()
+    assert connection.send_error.call_args.args[:2] == (1, "eoai_mutation_uncertain")
+    assert "private storage path" not in connection.send_error.call_args.args[2]
+    connection.send_result.assert_not_called()
+
+
 @pytest.mark.parametrize("is_admin", [False, True])
-async def test_pending_snapshot_uses_same_privacy_boundary_as_history(
+async def test_all_broadcast_snapshot_projections_use_the_same_privacy_boundary(
     hass, monkeypatch, is_admin
 ):
     visible = {
@@ -243,6 +265,7 @@ async def test_pending_snapshot_uses_same_privacy_boundary_as_history(
         catalog=Mock(return_value={"satellites": []}),
         history=lambda: items,
         pending=lambda: items,
+        terminal_history=lambda: items,
     )
     monkeypatch.setattr(
         intercom_panel, "async_get_intercom", AsyncMock(return_value=manager)
@@ -254,7 +277,7 @@ async def test_pending_snapshot_uses_same_privacy_boundary_as_history(
     await _call_handler(hass, connection, {"id": 1, "action": "snapshot"})
     snapshot = connection.send_result.call_args.args[1]
     expected = items if is_admin else [{**visible, "origin_device_id": None}]
-    assert snapshot["history"] == snapshot["pending"] == expected
+    assert snapshot["history"] == snapshot["pending"] == snapshot["terminal_history"] == expected
     assert visible["origin_device_id"] == "private-device"
 
 

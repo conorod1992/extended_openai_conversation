@@ -2,7 +2,7 @@
 
 When you first add the integration, choose your provider. **OpenAI** is the normal choice for most users; choose **Azure OpenAI** only if you already use an Azure OpenAI resource.
 
-If you are using OpenAI and do not have an API key yet, see the [simple OpenAI API key guide](api-key.md). The normal OpenAI setup only needs your API key; leave advanced provider settings off unless you specifically use a custom endpoint.
+If you are using OpenAI and do not have an API key yet, see the [OpenAI API key guide](api-key.md). For global OpenAI, the API key is enough when Home Assistant has no [Base URL override](../reference/compatibility.md#base-url).
 
 After the provider connection succeeds, connect the integration to a Home Assistant Voice Assistant and expose the entities you want it to use.
 
@@ -29,11 +29,13 @@ Home Assistant controls which entities are available to conversation agents thro
 Examples might include lights, switches, climate entities, media players, covers, or sensors whose state is useful in conversation.
 
 !!! important
-    Expose only entities you actually want conversation agents to access. Exposure is what gives the model Home Assistant entity context; it is not necessary to create a custom function just to control an ordinary exposed entity.
+    Expose only the entities you want conversation agents to access. Assist exposure makes an entity eligible for access, subject to the caller's permissions. In **Extended OpenAI → Assistant → Prompt & context**, **Include exposed devices** controls whether exposed names and current states are automatically added to model requests. It starts on for new assistants and may be off on an upgraded assistant. Ordinary control of an exposed entity can use Home Assistant's built-in tools.
 
-## Test a simple request
+## Test the provider and device control {#test-a-simple-request}
 
-Start with something easy to verify, for example:
+First, use [Run diagnostics](#use-test-agent-when-something-looks-wrong) to test the selected assistant’s provider. It can send a minimal model request without operating devices.
+
+Then test device control with an exposed light. If the Assist pipeline has **Prefer handling commands locally** enabled, Home Assistant can handle a simple command before it reaches EOAI. Say the following and check the light:
 
 > Turn on the kitchen light.
 
@@ -41,7 +43,7 @@ Then try a request that requires several entities:
 
 > Turn off all the lights downstairs except the hallway light.
 
-If the assistant cannot see an entity, first confirm that the entity is exposed to the assistant.
+If the assistant cannot see an entity, confirm that it is exposed to Assist and that the caller has permission to control it.
 
 ## Choose a model and API mode
 
@@ -70,7 +72,7 @@ See [Web Search](../features/web-search.md) for limitations and cost considerati
 
 ## Optional: enable persistent memory
 
-Under **Data & Memory → Memory settings**, set **Long-term memory** to **Manual** for an introduction to persistent memory. Save, then say:
+Under **Data & Memory → Memory settings**, set **Long-term memory** to **Manual** for an introduction to persistent memory. Test as an authenticated Home Assistant user, or deliberately configure the satellite's retained-data scope under **Assistant → Voice & identity**. Unidentified voice requests are unretained by default and cannot save or retrieve persistent memories. For household scope, enable Shared Memory and choose an appropriate shared-memory mode. See [Voice Identity](../features/voice-identity.md). Save, then say:
 
 > Remember that I prefer temperatures in Celsius.
 
@@ -92,7 +94,7 @@ See [Voice follow-ups](../features/voice-followups.md).
 
 ## Use Test agent when something looks wrong
 
-Open **Extended OpenAI → Usage & Maintenance → Diagnostics** for the selected agent. The integration's **Configure > Test agent** flow under **Settings > Devices & services** also remains available.
+Open **Extended OpenAI → Usage & Maintenance → Diagnostics** for the selected agent. In **Test assistant**, choose **Run diagnostics**. The integration's **Configure > Test agent** flow under **Settings > Devices & services** also remains available.
 
 The test checks the agent configuration and performs at most one minimal model request. It does not execute Home Assistant device or service actions.
 

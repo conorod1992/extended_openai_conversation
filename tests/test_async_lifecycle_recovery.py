@@ -144,7 +144,7 @@ async def test_bash_cleanup_signals_group_after_shell_leader_exits(
 async def test_broadcast_idle_transition_during_active_drain_is_rescheduled(
     hass, monkeypatch
 ) -> None:
-    """An idle callback lost to `_draining` is recovered during finalization."""
+    """An idle callback while a worker owns the queue is recovered at exit."""
     manager = IntercomManager(hass)
     manager._enabled = True
     entity_id = "assist_satellite.kitchen"
@@ -153,6 +153,7 @@ async def test_broadcast_idle_transition_during_active_drain_is_rescheduled(
         message="Dinner is ready",
         created_at=intercom.datetime.now(intercom.UTC).isoformat(),
         expires_at=intercom.datetime.now(intercom.UTC) + intercom.timedelta(seconds=30),
+        deadline=intercom.time.monotonic() + 30,
         source="test",
         origin_entity_id=None,
         origin_device_id=None,
@@ -160,17 +161,8 @@ async def test_broadcast_idle_transition_during_active_drain_is_rescheduled(
         deliveries={entity_id: Delivery(entity_id, "queued_busy")},
     )
     manager._queues[entity_id] = deque([item])
-    manager._draining.add(entity_id)
-
-    scheduled: list[str] = []
-
-    def schedule_drain(target: str) -> None:
-        if target in manager._draining:
-            return
-        manager._draining.add(target)
-        scheduled.append(target)
-
-    monkeypatch.setattr(manager, "_schedule_drain", schedule_drain)
+    hass.async_create_task.side_effect = asyncio.create_task
+    monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
     state_reads = 0
 
     def get_state(_entity_id: str):
@@ -181,20 +173,22 @@ async def test_broadcast_idle_transition_during_active_drain_is_rescheduled(
                 SimpleNamespace(
                     data={
                         "entity_id": entity_id,
-                        "new_state": SimpleNamespace(state="idle"),
+                        "new_state": SimpleNamespace(state="idle", attributes={"supported_features": 1}),
                     }
                 )
             )
             return SimpleNamespace(state="responding")
-        return SimpleNamespace(state="idle")
+        return SimpleNamespace(state="idle", attributes={"supported_features": 1})
 
     monkeypatch.setattr(hass.states, "get", get_state)
 
-    await manager._async_drain(entity_id)
-
+    manager._schedule_drain(entity_id)
+    await manager._workers[entity_id]
     assert item.deliveries[entity_id].status == "queued_busy"
-    assert scheduled == [entity_id]
-    assert entity_id in manager._draining
+    await manager._workers[entity_id]
+    assert item.deliveries[entity_id].status == "delivered"
+    hass.services.async_call.assert_awaited_once()
+    assert entity_id not in manager._workers
 
 
 async def test_failed_usage_prune_retries_after_cooldown_same_day(monkeypatch) -> None:

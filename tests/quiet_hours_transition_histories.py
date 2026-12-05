@@ -41,6 +41,16 @@ HISTORIES = {
         check(10, "baseline", "baseline"),
         check(10.1, "baseline"),
     ),
+    "satellite-gap-through-suspension": (
+        check(0, "quiet", "quiet"),
+        Step("satellite_missing", state="quiet"),
+        check(0.1, "quiet"),
+        Step("suspend", state="quiet"),
+        check(0.2, "quiet"),
+        Step("satellite_returns", state="quiet"),
+        check(0.3, "quiet"),
+        check(10, "baseline", "baseline"),
+    ),
     "manual-observed-before-crash": (
         check(0, "quiet", "quiet"),
         Step("report", "alternate"),
@@ -193,10 +203,79 @@ HISTORIES = {
         check(24, "quiet", "quiet"),
         check(34, "baseline", "baseline"),
     ),
+    "shared-definite-rejection-remains-retryable": (
+        Step("associate", "shared"),
+        Step("block_dispatch"),
+        check(0, "baseline"),
+        Step("associate", "second"),
+        Step("permit_dispatch"),
+        check(0.1, "quiet", "quiet"),
+        check(0.2, "quiet"),
+        check(10, "baseline", "baseline"),
+    ),
+    "shared-pending-reattaches-after-replacement": (
+        Step("associate", "shared"),
+        Step("interrupt", "pending", "baseline"),
+        Step("associate", "second"),
+        Step("startup_restore", state="baseline"),
+        Step("crash", state="quiet", commands=("quiet",)),
+        check(0.1, "quiet"),
+        check(10, "baseline", "baseline"),
+    ),
+    "shared-prepared-reattaches-after-replacement": (
+        Step("associate", "shared"),
+        Step("interrupt", "prepared", "baseline"),
+        Step("associate", "second"),
+        Step("startup_restore", state="baseline"),
+        Step("crash", state="quiet", commands=("quiet",)),
+        check(0.1, "quiet"),
+        check(10, "baseline", "baseline"),
+    ),
+    "shared-late-application-follows-physical-control": (
+        Step("associate", "shared"),
+        Step("hold_feedback"),
+        check(0, "baseline", "quiet"),
+        Step("associate", "second"),
+        check(0.1, "baseline"),
+        Step("crash", state="baseline"),
+        Step("release_feedback", state="quiet"),
+        check(0.2, "quiet"),
+        check(10, "baseline", "baseline"),
+    ),
+    "shared-offline-baseline-crosses-period-and-replacement": (
+        Step("associate", "shared"),
+        check(0, "quiet", "quiet"),
+        Step("offline"),
+        Step("associate", "second"),
+        check(0.1, "offline"),
+        Step("crash", state="offline"),
+        Step("report", "quiet"),
+        check(24, "quiet"),
+        check(34, "baseline", "baseline"),
+    ),
+    "shared-manual-reselection-preserves-quiet-ownership": (
+        Step("associate", "shared"),
+        Step("select", "shared", "quiet", ("quiet",)),
+        Step("associate", "second"),
+        Step("select", "second", "quiet"),
+        Step("crash", state="quiet"),
+        check(0.1, "quiet"),
+        check(10, "baseline", "baseline"),
+    ),
 }
 
 
 VOLUME_RETARGET_HISTORIES = {
+    "rejected-retarget-followed-by-independent-exact-report": (
+        check(0, "quiet", "quiet"),
+        Step("block_dispatch"),
+        Step("retarget", "retargeted", "quiet"),
+        Step("report", "retargeted"),
+        Step("permit_dispatch"),
+        Step("suspend", state="retargeted"),
+        check(0.1, "retargeted"),
+        check(10, "retargeted"),
+    ),
     "acknowledged-contextless-exact": (
         check(0, "quiet", "quiet"),
         Step("contextless"),
@@ -227,7 +306,17 @@ VOLUME_RETARGET_HISTORIES = {
         Step("lose_ack"),
         Step("retarget", "retargeted", "retargeted", ("retargeted",)),
         check(0.1, "retargeted"),
-        check(10, "retargeted"),
+        check(10, "baseline", "baseline"),
+    ),
+    "retargeted-shared-pending-preserves-independent-baseline-context": (
+        Step("associate", "shared"),
+        Step("interrupt", "pending", "baseline"),
+        Step("associate", "second"),
+        Step("report", "baseline"),
+        Step("retarget", "retargeted", "baseline"),
+        check(0.1, "baseline"),
+        check(24, "retargeted", "retargeted"),
+        check(34, "baseline", "baseline"),
     ),
 }
 
@@ -278,6 +367,7 @@ def retire_without_restoration(manager):
     for unsubscribe in manager._unsubscribers:
         unsubscribe()
     manager._unsubscribers.clear()
+    manager._detach_stop_listener()
     for field in ("_timezone_unsubscribe", "_registry_unsubscribe"):
         unsubscribe = getattr(manager, field, None)
         if unsubscribe is not None:
@@ -299,6 +389,14 @@ async def exercise_history(driver, history):
         elif step.action == "crash":
             await driver.crash()
             driver.feedback()
+        elif step.action == "suspend":
+            await driver.manager.async_suspend()
+            await driver.crash()
+            driver.feedback()
+        elif step.action == "satellite_missing":
+            driver.hass.states.async_remove(driver.satellites[0])
+        elif step.action == "satellite_returns":
+            driver.hass.states.async_set(driver.satellites[0], "idle")
         elif step.action == "lose_ack":
             driver.lose_ack = True
         elif step.action == "reject":
@@ -311,6 +409,28 @@ async def exercise_history(driver, history):
             driver.depart()
         elif step.action == "return":
             driver.return_to_policy()
+        elif step.action == "associate":
+            driver.associate(step.value)
+        elif step.action == "select":
+            field = (
+                "media_player_entity_id"
+                if driver.kind == "volume"
+                else "wake_sound_entity_id"
+            )
+            satellites = (
+                driver.satellites if step.value == "shared" else driver.satellites[1:]
+            )
+            await driver.manager.async_update_config(
+                {
+                    **driver.manager.config.as_dict(),
+                    "overrides": {
+                        satellite: {field: driver.entity} for satellite in satellites
+                    },
+                }
+            )
+            driver.feedback()
+        elif step.action in {"block_dispatch", "permit_dispatch"}:
+            driver.block_dispatch(step.action == "block_dispatch")
         elif step.action == "interrupt":
             await interrupt_application(driver, step.value)
         elif step.action == "startup_restore":
@@ -318,6 +438,8 @@ async def exercise_history(driver, history):
         elif step.action in {"contextless", "hold_contextless"}:
             driver.contextless = True
             driver.hold_feedback = step.action == "hold_contextless"
+        elif step.action == "hold_feedback":
+            driver.hold_feedback = True
         elif step.action == "release_feedback":
             driver.hold_feedback = False
             driver.feedback()

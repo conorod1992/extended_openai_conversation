@@ -174,6 +174,7 @@ async def test_management_contract_validates_and_enriches_owner_operations(
     )
     assert listed["scope_id"] == "user:alice"
     assert listed["memories"][0]["owner_scope_id"] == "user:alice"
+    assert listed["stats"] == {"active_temporary_memory_count": 1}
 
     with pytest.raises(HomeAssistantError, match="memory_id is required"):
         await management_ui.async_management_command(
@@ -477,9 +478,9 @@ async def test_normalize_loaded_records_prunes_invalid_and_overflow_and_persists
         for i in range(MAX_ACTIVE_RECORDS + 2)
     }
     records["invalid"] = _ownership_record("invalid", owner_scope_id="device:kitchen")
-    manager = TemporaryMemory(None)
+    store = SimpleNamespace(async_save=AsyncMock())
+    manager = TemporaryMemory(store)
     manager._records = records
-    manager._async_save_locked = AsyncMock()
     async with manager._lock:
         await manager._async_normalize_loaded_records_locked()
 
@@ -489,7 +490,7 @@ async def test_normalize_loaded_records_prunes_invalid_and_overflow_and_persists
     assert "r1" not in manager._records
     assert manager.invalid_owners_pruned == 1
     assert manager.overflow_pruned == 2
-    manager._async_save_locked.assert_awaited_once()
+    store.async_save.assert_awaited_once()
 
 
 @pytest.mark.asyncio

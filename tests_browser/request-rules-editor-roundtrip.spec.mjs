@@ -3,7 +3,57 @@ import {expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers
 
 const panelFor = (page) => page.locator("extended-openai-management-panel");
 
-for (const bundled of [false, true]) test(`New routing rules reflect and save the AI continuation choice (${bundled})`, async ({page}) => {
+for (const bundled of [false, true]) test(`AI-only custom input is editable and preview shows the resolved text (${bundled})`, async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.goto(fixtureUrl("capabilities/request-rules", bundled ? "&bundle=1" : ""));
+  const panel = panelFor(page);
+  await panel.locator("#rule-add").click();
+  await panel.locator("#rule-name").fill("Simple explanation");
+  await panel.locator("#rule-phrases").fill("explain simply {topic}");
+  await panel.locator("#rule-match").selectOption("sentence_pattern");
+  const behaviour = panel.locator("#rule-action-type");
+  await behaviour.selectOption("model_routing");
+  await expect(panel.locator("#rule-action-sequence-host")).toBeHidden();
+  await expect(panel.locator("#rule-response-section")).toBeHidden();
+  await expect(panel.locator("#rule-scope")).toBeHidden();
+  const input = panel.locator("#rule-ai-input-mode");
+  const custom = panel.locator("#rule-ai-input-custom");
+  await input.selectOption("custom");
+  await expect(panel.locator("#rule-ai-custom-help")).toContainText("{topic}");
+  await panel.locator("#rule-save").click();
+  await expect(panel.locator("#rule-error")).toHaveText("Enter a custom request.");
+  await custom.fill("Explain {topic}\nUse simple examples.");
+  await behaviour.selectOption("conversation_settings");
+  await expect(custom).toBeHidden();
+  await behaviour.selectOption("model_routing");
+  await expect(custom).toHaveValue("Explain {topic}\nUse simple examples.");
+  await panel.locator("#rule-save").click();
+  await openRule(panel, "Simple explanation");
+  await expect(custom).toHaveValue("Explain {topic}\nUse simple examples.");
+  await panel.locator(".rule-close").first().click();
+  const saved = await page.evaluate(() => browserHarness.getState().requestRules.rules.find(rule => rule.name === "Simple explanation"));
+  expect(saved).toMatchObject({action_type:"model_routing",ai_input_mode:"custom",ai_input_custom:"Explain {topic}\nUse simple examples.",action:{model:"",continue_to_ai:true,reset:false}});
+  expect(saved.action).not.toHaveProperty("actions");
+  await panel.evaluate(host => {
+    const send = host._hass.callWS.bind(host._hass);
+    host._hass.callWS = message => message.section === "request_rules" && message.action === "test_match"
+      ? Promise.resolve({
+        matched:true,rule:{name:"Simple explanation",action_type:"model_routing",match_type:"sentence_pattern"},
+        matched_phrase:"explain simply {topic}",captured_values:{topic:"the sky"},
+        would_do:{type:"model_routing",routing_changes:false},
+        matched_rules:[{ai_input:{mode:"custom",provider_input:"Explain the sky\nUse simple examples."}}],
+        execution:{status:"unchecked",diagnostics:[]},
+      }) : send(message);
+  });
+  await panel.locator("#rule-match-test-text").fill("explain simply the sky");
+  await panel.locator("#rule-match-test").click();
+  const preview = panel.locator("#rule-match-test-result");
+  await expect(preview).toContainText("Custom request → Explain the sky Use simple examples.");
+  await expect(preview).toContainText("using current settings");
+  await expectHarnessClean(page, errors);
+});
+
+for (const bundled of [false, true]) test(`Behaviour controls handoff and preserves draft settings across match types (${bundled})`, async ({page}) => {
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("capabilities/request-rules", bundled ? "&bundle=1" : ""));
   const panel = panelFor(page);
@@ -11,27 +61,26 @@ for (const bundled of [false, true]) test(`New routing rules reflect and save th
   await panel.locator("#rule-name").fill("Exact local route");
   await panel.locator("#rule-phrases").fill("change model");
   await panel.locator("#rule-action-type").selectOption("model_routing");
+  await expect(panel.locator("#rule-model")).toHaveAccessibleName("Model");
+  await expect(panel.locator("#rule-model")).toHaveAttribute("placeholder", "Keep current model");
   await panel.locator("#rule-model").fill("gpt-5-mini");
-  const handoff = panel.locator("#rule-continue-to-ai");
+  const behaviour = panel.locator("#rule-action-type");
   const help = panel.locator("#rule-routing-scope-help");
   const scope = panel.locator("#rule-scope");
-  await expect(handoff).not.toBeChecked();
-  await expect(scope).toBeDisabled();
-  await expect(scope).toHaveValue("conversation");
-  await expect(help).toContainText("acknowledged locally");
-  await panel.locator("#rule-match").selectOption("starts_with");
-  await expect(handoff).toBeChecked();
+  await expect(scope).toBeVisible();
   await expect(scope).toHaveValue("request");
-  await expect(help).toContainText("sends the original request");
-  await scope.selectOption("conversation");
+  await panel.locator("#rule-match").selectOption("starts_with");
+  await expect(behaviour).toHaveValue("model_routing");
+  await expect(scope).toHaveValue("request");
+  await behaviour.selectOption("conversation_settings");
+  await expect(scope).toBeHidden();
+  await expect(help).toContainText("acknowledges the change locally");
+  await expect(panel.locator("#rule-ai-input-settings")).toBeHidden();
+  await behaviour.selectOption("model_routing");
+  await expect(scope).toHaveValue("request");
+  await expect(panel.locator("#rule-model")).toHaveValue("gpt-5-mini");
   await panel.locator("#rule-match").selectOption("equals");
-  await expect(handoff).not.toBeChecked();
-  await handoff.check();
-  await expect(scope).toHaveValue("conversation");
-  await panel.locator("#rule-match").selectOption("sentence_pattern");
-  await expect(handoff).toBeChecked();
-  await panel.locator("#rule-match").selectOption("equals");
-  await handoff.uncheck();
+  await behaviour.selectOption("conversation_settings");
   await panel.locator("#rule-save").click();
   await expect(panel.locator("#rule-dialog")).not.toHaveJSProperty("open", true);
   const saved = await page.evaluate(() => browserHarness.calls.findLast(
@@ -41,8 +90,8 @@ for (const bundled of [false, true]) test(`New routing rules reflect and save th
   expect(saved.action.continue_to_ai).toBe(false);
   expect(saved.action.scope).toBe("conversation");
   await panel.locator("#rule-add").click();
-  await panel.locator("#rule-action-type").selectOption("model_routing");
-  await handoff.check();
+  await behaviour.selectOption("model_routing");
+  await expect(scope).toBeHidden();
   await expect(scope).toHaveValue("request");
   await expectHarnessClean(page, errors);
 });
@@ -126,7 +175,7 @@ async function assertRoutingRuleEditor(panel, {groupId}) {
   await expect(panel.locator("#rule-reasoning")).toHaveValue("medium");
   await expect(panel.locator("#rule-scope")).toHaveValue("request");
   await expect(panel.locator("#rule-reset")).not.toBeChecked();
-  await expect(panel.locator("#rule-continue-to-ai")).toBeChecked();
+  await expect(panel.locator("#rule-ai-input-settings")).toBeVisible();
   await expect(panel.locator("#rule-ai-input-mode")).toHaveValue("original");
   await expect(panel.locator("#rule-matching-behavior")).toHaveValue("defaults");
 }
@@ -181,7 +230,6 @@ test("Request Rule editor round-trips local and routing forms through reopen and
   await expect.poll(() => panel.locator("#rule-reasoning option").allTextContents()).toContain("Medium");
   await panel.locator("#rule-reasoning").selectOption("medium");
   await panel.locator("#rule-scope").selectOption("request");
-  await panel.locator("#rule-continue-to-ai").check();
   await panel.locator("#rule-save").click();
 
   await openRule(panel, "Round-trip routing");
@@ -190,15 +238,14 @@ test("Request Rule editor round-trips local and routing forms through reopen and
   // Reset is a distinct routing mode. This browser fixture verifies the editor
   // fields that the UI owns; backend normalization is covered by Python tests.
   await panel.locator("#rule-reset").check();
-  await panel.locator("#rule-continue-to-ai").uncheck();
-  await expect(panel.locator("#rule-scope")).toBeDisabled();
-  await expect(panel.locator("#rule-scope")).toHaveValue("conversation");
+  await panel.locator("#rule-action-type").selectOption("conversation_settings");
+  await expect(panel.locator("#rule-scope")).toBeHidden();
   await panel.locator("#rule-routing-success").fill("Defaults restored");
   await panel.locator("#rule-save").click();
 
   await openRule(panel, "Round-trip routing");
   await expect(panel.locator("#rule-reset")).toBeChecked();
-  await expect(panel.locator("#rule-continue-to-ai")).not.toBeChecked();
+  await expect(panel.locator("#rule-action-type")).toHaveValue("conversation_settings");
   await expect(panel.locator("#rule-scope")).toHaveValue("conversation");
   await expect(panel.locator("#rule-routing-success")).toHaveValue("Defaults restored");
   await panel.locator(".rule-close").first().click();
@@ -211,7 +258,7 @@ test("Request Rule editor round-trips local and routing forms through reopen and
 
   await openRule(panel, "Round-trip routing");
   await expect(panel.locator("#rule-reset")).toBeChecked();
-  await expect(panel.locator("#rule-continue-to-ai")).not.toBeChecked();
+  await expect(panel.locator("#rule-action-type")).toHaveValue("conversation_settings");
   await expect(panel.locator("#rule-scope")).toHaveValue("conversation");
   await expect(panel.locator("#rule-routing-success")).toHaveValue("Defaults restored");
   await panel.locator(".rule-close").first().click();
@@ -239,7 +286,6 @@ for (const bundled of [false, true]) {
     await panel.locator("#rule-name").fill("Think hard");
     await panel.locator("#rule-phrases").fill("think hard");
     await panel.locator("#rule-action-type").selectOption("model_routing");
-    await panel.locator("#rule-continue-to-ai").check();
     await panel.locator("#rule-advanced summary").click();
     await panel.locator("#rule-reasoning").selectOption("high");
     await panel.locator("#rule-save").click();
@@ -269,25 +315,35 @@ for (const bundled of [false, true]) {
     await panel.locator("#rule-name").fill("Shared routing controls");
     await panel.locator("#rule-phrases").fill("route command");
     await panel.locator("#rule-action-type").selectOption("model_routing");
+    await panel.locator("#rule-model").fill("gpt-5.6");
     await panel.locator("#rule-advanced summary").click();
     for (const match of ["equals", "starts_with", "ends_with", "contains", "sentence_pattern"]) {
       await panel.locator("#rule-match").selectOption(match);
       for (const ai of [false, true]) {
-        await panel.locator("#rule-continue-to-ai").check();
-        await panel.locator("#rule-scope").selectOption("request");
-        await panel.locator("#rule-continue-to-ai").setChecked(ai);
-        await expect(panel.locator('#rule-scope option[value="request"]')).toHaveJSProperty("disabled", !ai);
-        await expect(panel.locator("#rule-scope")).toHaveValue(!ai ? "conversation" : "request");
+        await panel.locator("#rule-action-type").selectOption(ai ? "model_routing" : "conversation_settings");
+        if (ai) {
+          await expect(panel.locator("#rule-scope")).toBeVisible();
+          await panel.locator("#rule-scope").selectOption("request");
+        } else {
+          await expect(panel.locator("#rule-scope")).toBeHidden();
+          await expect(panel.locator("#rule-routing-response")).toBeVisible();
+        }
       }
     }
     await panel.locator("#rule-model").fill("gpt-5.6");
     await expect(panel.locator('#rule-reasoning option[value="high"]')).toHaveCount(1);
     await panel.locator("#rule-reasoning").selectOption("high");
+    await panel.locator("#rule-reset").check();
+    await expect(panel.locator("#rule-model")).toBeDisabled();
+    await expect(panel.locator("#rule-reasoning")).toHaveValue("high");
+    await panel.locator("#rule-reset").uncheck();
+    await expect(panel.locator("#rule-model")).toHaveValue("gpt-5.6");
+    await expect(panel.locator("#rule-reasoning")).toHaveValue("high");
     await panel.locator("#rule-model").fill("gpt-4o");
     await expect(panel.locator("#rule-reasoning")).toHaveValue("");
     await expect(panel.locator("#rule-reasoning option")).toHaveCount(1);
     await panel.locator("#rule-match").selectOption("contains");
-    await panel.locator("#rule-continue-to-ai").uncheck();
+    await panel.locator("#rule-action-type").selectOption("conversation_settings");
     await panel.locator("#rule-save").click();
     await expect(panel.locator("#rule-dialog")).not.toHaveJSProperty("open", true);
     const saved = await page.evaluate(() => browserHarness.getState().requestRules.rules.find(rule => rule.name === "Shared routing controls"));
@@ -330,6 +386,7 @@ for (const bundled of [false, true]) {
     await panel.locator("#rule-save").click();
     await openRule(panel, "Azure preserved route");
     await expect(panel.locator("#rule-reasoning")).toHaveValue("high");
+    await expect(panel.locator("#rule-model")).toHaveAccessibleName("Deployment name");
     // An unrelated input refresh used to look up the deployment and clear High.
     await panel.locator("#rule-phrases").fill("switch to another deployment");
     await panel.locator("#rule-model").fill("another-deployment");
@@ -398,7 +455,6 @@ for (const bundled of [false, true]) test(`Routing rules use fixed choices with 
   await panel.locator("#rule-match").selectOption("sentence_pattern");
   await panel.locator("#rule-action-type").selectOption("model_routing");
   await panel.locator("#rule-phrases").fill("deep think about {question}");
-  await panel.locator("#rule-continue-to-ai").check();
   await panel.locator("#rule-ai-input-mode").selectOption("capture");
   await expect(panel.locator("#rule-ai-input-capture")).toHaveValue("question");
   await expect(panel.locator('#rule-reasoning option[value="{question}"]')).toHaveCount(0);

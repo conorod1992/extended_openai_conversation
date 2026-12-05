@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from .action_timing import ACTION_TIMING_OPTION
 from .resource_limits import MAX_NATIVE_SERVICE_ACTIONS
 from .safety_hardening import MAX_HISTORY_ENTITY_IDS, MAX_STATISTIC_SPAN_BY_PERIOD
 
@@ -35,6 +36,7 @@ def _preset(
     required: list[str] | None = None,
     *,
     strict: bool | None = None,
+    action_timing: bool = False,
 ) -> dict[str, Any]:
     parameters: dict[str, Any] = {
         "type": "object",
@@ -55,6 +57,7 @@ def _preset(
         "tool": {
             "spec": spec,
             "function": {"type": "native", "name": implementation},
+            **({ACTION_TIMING_OPTION: True} if action_timing else {}),
         },
     }
 
@@ -76,10 +79,10 @@ BUILT_IN_FUNCTION_PRESETS: tuple[dict[str, Any], ...] = (
         "Send broadcast",
         "send_broadcast",
         (
-            "Send a spoken Broadcast announcement to an Assist Satellite destination "
-            "or the whole home. Use a natural Home Assistant area, device, floor, "
-            "label, or satellite name as destination. Busy satellites are queued "
-            "rather than interrupted."
+            "Queue a spoken Broadcast announcement for an Assist Satellite destination "
+            "or the whole home. Use a Home Assistant area, device, floor, label, or "
+            "satellite name as destination. Busy satellites wait for idle. "
+            "A successful call confirms queue admission. Report delivery separately."
         ),
         {
             "message": {
@@ -114,6 +117,7 @@ BUILT_IN_FUNCTION_PRESETS: tuple[dict[str, Any], ...] = (
         {
             "list": {
                 "type": "array",
+                "minItems": 1,
                 "maxItems": MAX_NATIVE_SERVICE_ACTIONS,
                 "items": {
                     "type": "object",
@@ -138,29 +142,7 @@ BUILT_IN_FUNCTION_PRESETS: tuple[dict[str, Any], ...] = (
         },
         ["list"],
         strict=False,
-    ),
-    _preset(
-        "Execute one service",
-        "execute_service_single",
-        (
-            "Execute one Home Assistant service on an exposed target. Supply "
-            "service-specific fields inside service_data when the requested action "
-            "needs them."
-        ),
-        {
-            "domain": {
-                "type": "string",
-                "description": "The Home Assistant service domain.",
-            },
-            "service": {"type": "string", "description": "The service name to call."},
-            "service_data": {
-                "type": "object",
-                "description": _SERVICE_DATA_DESCRIPTION,
-                "additionalProperties": True,
-            },
-        },
-        ["domain", "service", "service_data"],
-        strict=False,
+        action_timing=True,
     ),
     _preset(
         "Get entity history",

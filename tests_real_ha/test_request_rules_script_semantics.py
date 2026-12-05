@@ -50,6 +50,103 @@ def _record_action(message):
     return {"action": "rule_probe.record", "data": {"message": message}}
 
 
+async def test_captured_selector_text_cannot_redirect_a_native_condition(hass, monkeypatch):
+    agent = await _agent(hass)
+    sent = _provider(monkeypatch, agent, [])
+    received = []
+    hass.services.async_register("rule_probe", "record", lambda call: received.append(call.data["message"]))
+    hass.states.async_set("light.kitchen", "on")
+    await agent._request_rules.async_create(_local(
+        [
+            {"condition": "state", "entity_id": "light.{room}", "state": "on"},
+            _record_action("{{ request.slots.other | upper }}: {room}"),
+        ],
+        phrase="check {room} using {other}", match_type="sentence_pattern",
+    ))
+    result = await _say(hass, agent, "check {{ other }} using kitchen")
+    assert _speech(result, successful=False) == "Failed safely"
+    assert received == []
+    assert _speech(await _say(hass, agent, "check kitchen using kitchen")) == "Done"
+    assert received == ["KITCHEN: kitchen"]
+    assert sent == []
+
+
+async def test_exhausted_matching_stops_before_lower_rule_and_provider(hass, monkeypatch):
+    import inspect
+
+    agent = await _agent(hass)
+    rr = inspect.getmodule(type(agent._request_rules))
+    assert rr is not None
+    sent = _provider(monkeypatch, agent, ["Ordinary provider reply"])
+    effects = []
+    hass.services.async_register("rule_probe", "record", lambda call: effects.append(call.data["message"]))
+    await agent._request_rules.async_create(_local(
+        [_record_action("first")], phrase="do {task} now", match_type="sentence_pattern",
+    ))
+    await agent._request_rules.async_create({
+        **_local([_record_action("second")], phrase="do this now but later"),
+        "order": 1,
+    })
+    budget_type = rr.MatchBudget
+    monkeypatch.setattr(rr, "MatchBudget", lambda: budget_type(maximum=0))
+    result = await _say(hass, agent, "do this now but later")
+    assert "safe work limit" in result.response.speech.get("plain", {}).get("speech", "")
+    assert result.response.error_code is not None
+    assert not effects and not sent
+    assert _speech(await _say(hass, agent, "a" * 2049)) == "Ordinary provider reply"
+    assert not effects and len(sent) == 1
+
+
+async def test_custom_ai_only_uses_retained_model_and_preserves_original_archive(hass, hass_admin_user, monkeypatch):
+    from custom_components.extended_openai_conversation_responses.request_context import _ACTIVE_INVOCATION
+
+    agent = await _agent(hass, archive_enabled=True)
+    retained = await agent._request_rules.async_create(_rule(
+        "model_routing", {"model": "gpt-4o", "scope": "conversation", "continue_to_ai": False},
+        phrase="switch model",
+    ))
+    await agent._request_rules.async_create({
+        **_rule("model_routing", {"continue_to_ai": True}, phrase="morning briefing"),
+        "order": 1, "ai_input_mode": "custom", "ai_input_custom": "Summarise the household.",
+    })
+    await agent._request_rules.async_create({
+        **_local([{"stop": "unreachable"}], phrase="Summarise the household.", success="Wrong rule"),
+        "order": 2,
+    })
+    sent = _provider(monkeypatch, agent, ["Briefing answer", "Follow-up answer"])
+    create = agent._client.chat.completions.create
+    sources = []
+
+    async def observe_create(**kwargs):
+        state = _ACTIVE_INVOCATION.get()
+        sources.append((state.routing_rule, state.retained_routing_rules))
+        return await create(**kwargs)
+
+    monkeypatch.setattr(agent._client.chat.completions, "create", observe_create)
+    retrieve = AsyncMock(wraps=agent._async_retrieve_memories)
+    monkeypatch.setattr(agent, "_async_retrieve_memories", retrieve)
+
+    async def say(text, conversation_id=None):
+        return await conversation.async_converse(
+            hass=hass, text=text, conversation_id=conversation_id,
+            context=Context(user_id=hass_admin_user.id), language="en",
+            agent_id=agent.entry.entry_id,
+        )
+
+    first = await say("switch model")
+    assert _speech(first) == "Updated"
+    result = await say("morning briefing", first.conversation_id)
+    assert _speech(result) == "Briefing answer"
+    assert sent[0]["model"] == "gpt-4o"
+    assert sent[0]["messages"][-1]["content"] == "Summarise the household."
+    assert retrieve.await_args.args[1] == "Summarise the household."
+    assert sources == [(None, (retained["id"],))]
+    assert _speech(await say("what next", result.conversation_id)) == "Follow-up answer"
+    assert any(item.get("content") == "Summarise the household." for item in sent[1]["messages"])
+    saved = await agent._archive.async_backup_data()
+    assert [turn["user_text"] for turn in saved["turns"]] == ["switch model", "morning briefing", "what next"]
+
+
 async def test_rule_script_cannot_wait_for_its_own_embedding_rebuild(hass, monkeypatch):
     from contextlib import asynccontextmanager
     from custom_components.extended_openai_conversation_responses.agent_maintenance import (
@@ -1338,8 +1435,6 @@ async def test_script_cleanup_does_not_mask_public_cancellation(
         if fail_cleanup and route == "function":
             with pytest.raises(SanitizedUnexpectedBackendError):
                 await task
-        elif fail_cleanup:
-            assert _speech(await task, successful=False) == "Failed safely"
         else:
             assert _speech(await task) == "Healthy"
     assert len(effects) == 1

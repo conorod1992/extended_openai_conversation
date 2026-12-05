@@ -26,8 +26,7 @@ async def test_agent_initialization_failure_returns_not_ready_result() -> None:
     ready.set()
     expected = object()
     entity = SimpleNamespace(
-        _agent_ready=ready,
-        _agent_initialization_failed=True,
+        _agent_registration=conversation.AgentRegistration(ready=ready, failed=True),
         _agent_not_ready_result=Mock(return_value=expected),
     )
     user_input = SimpleNamespace(text="hello", language="en", conversation_id="conv")
@@ -296,6 +295,10 @@ async def test_quiet_hours_pending_volume_restore_releases_ownership(
     manager._async_set_volume.assert_awaited_once_with(
         "media_player.kitchen", 0.7, context_id=ANY
     )
+    assert manager._active["controls"]["media_player.kitchen"]["restoration_awaiting_feedback"]
+    monkeypatch.setattr(quiet, "_current_volume", Mock(return_value=0.7))
+    hass.states.get.return_value.context = None
+    await manager._async_restore_locked(pending_only=True)
     assert manager._active["controls"] == {}
     assert manager._active["observed_controls"] == []
 
@@ -329,6 +332,10 @@ async def test_quiet_hours_pending_switch_restore_releases_ownership(
     manager._async_set_switch.assert_awaited_once_with(
         "switch.kitchen_wake_sound", True, context_id=ANY
     )
+    assert manager._active["controls"]["switch.kitchen_wake_sound"]["restoration_awaiting_feedback"]
+    monkeypatch.setattr(quiet, "_current_switch", Mock(return_value=True))
+    hass.states.get.return_value.context = None
+    await manager._async_restore_locked(pending_only=True)
     assert manager._active["controls"] == {}
 
 
@@ -581,7 +588,8 @@ def test_restore_runtime_rebinds_live_agent_and_clears_transient_state(
     hass.data[request_rules._RUNTIMES] = {key: registry_rules}
     hass.data[function_groups._RUNTIMES] = {key: registry_groups}
     hass.data[usage._VOLATILE_USAGE_MANAGERS] = {key: fallback_usage}
-    hass.data[restore_recovery.SUBSYSTEM_STATUS_KEY] = {key: {"x": 1}}
+    status = {"knowledge": {"configured": True, "status": "failed"}}
+    hass.data[restore_recovery.SUBSYSTEM_STATUS_KEY] = {key: status}
     managers = participants(
         memory=None, temporary=None, knowledge=None, archive=None, usage=durable_usage
     )
@@ -608,7 +616,9 @@ def test_restore_runtime_rebinds_live_agent_and_clears_transient_state(
     assert hass.data[function_groups._RUNTIMES][key] is agent_groups
     assert agent._usage is durable_usage
     assert key not in hass.data[usage._VOLATILE_USAGE_MANAGERS]
-    assert key not in hass.data[restore_recovery.SUBSYSTEM_STATUS_KEY]
+    assert hass.data[restore_recovery.SUBSYSTEM_STATUS_KEY][key] == {
+        "knowledge": {"configured": True, "status": "failed"}
+    }
     rebind.assert_called_once_with(
         hass, "agent", fallback_usage, durable_usage
     )

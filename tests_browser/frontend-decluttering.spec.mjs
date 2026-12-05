@@ -11,6 +11,33 @@ async function seed(page, route, update) {
   return host(page);
 }
 
+test("Request Rule group filters distinguish stored IDs from special choices", async ({page}) => {
+  const errors = trackPageErrors(page);
+  const panel = await seed(page, "capabilities/request-rules", () => {
+    const state = browserHarness.getState();
+    const first = state.requestRules.rules[0];
+    first.group_id = "all";
+    state.requestRules.groups = [{id:"all",name:"All rooms"}, {id:"ungrouped",name:"Other rooms"}];
+    state.requestRules.rules.push(
+      {...structuredClone(first), id:"rule-2", name:"Other group rule", order:1, group_id:"ungrouped"},
+      {...structuredClone(first), id:"rule-3", name:"Without group", order:2, group_id:null},
+    );
+    localStorage.setItem("extended-openai-browser-harness-state-v3", JSON.stringify(state));
+  });
+  const filter = panel.getByLabel("Group filter");
+  const visible = panel.locator(".request-rule-card:visible");
+  await expect(visible).toHaveCount(3);
+  for (const [label, id] of [["All rooms", "rule-1"], ["Other rooms", "rule-2"], ["Ungrouped", "rule-3"]]) {
+    await filter.selectOption({label});
+    await expect(visible).toHaveCount(1);
+    await expect(visible).toHaveAttribute("data-rule-key", id);
+    await expect(visible).toHaveAttribute("draggable", "false");
+  }
+  await filter.selectOption({label:"All"});
+  await expect(visible).toHaveCount(3);
+  await expectHarnessClean(page, errors);
+});
+
 test("rule movement is compact, keyboard-accessible, dismissible, and disabled when filtered", async ({page}) => {
   const errors = trackPageErrors(page);
   const panel = await seed(page, "capabilities/request-rules", () => {
@@ -97,24 +124,23 @@ test("rule conditions preserve values, reveal validation errors, and reset visib
   await expectHarnessClean(page, errors);
 });
 
-test("pattern and substitution reference stays reachable without hiding response precedence", async ({page}) => {
+test("pattern help and field-specific capture guidance stay reachable", async ({page}) => {
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("capabilities/request-rules"));
   const panel = host(page);
   await panel.locator("#rule-add").click();
   await panel.locator("#rule-match").selectOption("sentence_pattern");
-  await expect(panel.locator("#sentence-pattern-help > .help")).toContainText("[please]");
+  await panel.locator("#rule-phrases").fill("ask {topic}");
   const pattern = panel.locator("#sentence-pattern-help details");
   await expect(pattern).toHaveJSProperty("open", false);
   await pattern.locator("summary").focus();
   await page.keyboard.press("Enter");
-  await expect(pattern.locator("p")).toContainText("named expansions and permutations are not supported");
-  await expect(panel.locator("#rule-local-responses")).toContainText("Set conversation response overrides it");
-  const response = panel.locator("#rule-response-reference");
-  await expect(response).toHaveJSProperty("open", false);
-  await response.locator("summary").click();
-  await expect(response.locator("p")).toContainText("{{ battery.result.level }}");
-  await expect(response.locator("p")).toContainText("Set conversation response");
+  await expect(pattern.locator("p")).toContainText("[optional words]");
+  await expect(panel.locator("#rule-local-config")).toContainText("Set conversation response");
+  await expect(panel.locator("#rule-local-responses")).toContainText("Available captures: {topic}");
+  await panel.locator("#rule-local-continue-to-ai").check();
+  await expect(panel.locator("#rule-success")).toBeVisible();
+  await expect(panel.locator("#rule-response-reference")).toHaveCount(0);
   await expectHarnessClean(page, errors);
 });
 
@@ -156,6 +182,25 @@ for (const admin of [true,false]) {
       await toggle.check();
       await expect(panel.locator("#knowledge-status")).toContainText("Needs sources");
     }
+    await expect(panel.locator("#add-source")).toBeVisible();
+    await panel.evaluate(p => {
+      const original = p._call.bind(p);
+      p._call = (section, action, ...args) => window.knowledgeUnavailable && section === "knowledge" && action === "list"
+        ? Promise.resolve({sources_unavailable: true}) : original(section, action, ...args);
+      window.knowledgeUnavailable = true;
+      p._sectionCache.delete(p._sectionCacheKey());
+      return p._loadSection(true);
+    });
+    await expect(panel.locator("main")).toContainText("Knowledge sources are unavailable");
+    await expect(panel.locator("main")).not.toContainText("No Knowledge sources yet");
+    await expect(panel.locator("#add-source")).toHaveCount(0);
+    await panel.evaluate(p => {
+      window.knowledgeUnavailable = false;
+      p._sectionCache.delete(p._sectionCacheKey());
+      return p._loadSection(true);
+    });
+    await expect(panel.locator("#add-source")).toBeVisible();
+    await expect(panel.locator("main")).not.toContainText("Knowledge sources are unavailable");
     await expectHarnessClean(page, errors);
   });
 }
@@ -166,7 +211,7 @@ test("Memory settings heading retains one working cross-link and no global tagli
   const panel = host(page);
   const manage = panel.getByRole("button",{name:"Manage stored memories",exact:true});
   await expect(manage).toHaveCount(1);
-  await expect(panel.locator(".page-intro")).toContainText("Manage stored memories");
+  await expect(panel.locator(".memory-settings-intro")).toContainText("Manage stored memories");
   await expect(panel).not.toContainText("Looking for stored memories?");
   await expect(panel.locator("header")).not.toContainText("Configure your assistant, capabilities, retained data, and maintenance");
   await manage.click();
@@ -219,10 +264,26 @@ test("Voice policies retain native picker identity and saved inactive choices ac
   await panel.locator('.settings-result[data-target="config-voice_default_user_id"]').click();
   await expect(inactive).toHaveJSProperty("open",true);
   await expect(picker).toHaveJSProperty("disabled",true);
+  await expect(picker).toHaveJSProperty("inert",true);
+  await picker.evaluate(node => {
+    node.value="another-user";
+    node.dispatchEvent(new CustomEvent("value-changed",{detail:{value:"another-user"},bubbles:true,composed:true}));
+  });
   expect(await picker.evaluate(node => node===window.savedVoicePicker)).toBe(true);
   await expect(panel.locator("#config-voice_default_user_id")).toHaveValue("test-user");
   await panel.locator("#config-voice_scope_policy").selectOption("default_user");
   await expect(picker).toHaveJSProperty("disabled",false);
+  await expect(picker).toHaveJSProperty("inert",false);
+  await panel.evaluate(p => {
+    const hass=p.hass || p._hass;
+    p._voiceUsersConnection=hass.connection || hass;
+    p._voiceUsers=[{id:"test-user",name:"Test User",is_active:true}];
+  });
+  await picker.evaluate(node => {
+    node.value="removed-user";
+    node.dispatchEvent(new CustomEvent("value-changed",{detail:{value:"removed-user"},bubbles:true,composed:true}));
+  });
+  await expect(picker).toHaveJSProperty("value","test-user");
   expect(await panel.evaluate(p=>({policy:p._draft.voice_scope_policy,fallback:p._draft.voice_unmapped_policy,user:p._draft.voice_default_user_id}))).toEqual({policy:"default_user",fallback:"default_user",user:"test-user"});
   await expectHarnessClean(page, errors);
 });

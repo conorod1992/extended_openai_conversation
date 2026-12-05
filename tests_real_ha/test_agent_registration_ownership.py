@@ -86,7 +86,7 @@ async def test_unload_during_rename_initialization_cannot_publish_after_removal(
         er.async_get(hass).async_update_entity(agent.entity_id, new_entity_id=renamed)
         await asyncio.wait_for(entered.wait(), timeout=10)
         assert agent.entity_id == renamed
-        assert not agent._agent_ready.is_set()
+        assert not agent._agent_registration.ready.is_set()
 
         unload = asyncio.create_task(hass.config_entries.async_unload(entry.entry_id))
         await asyncio.wait_for(removing.wait(), timeout=10)
@@ -158,15 +158,14 @@ async def test_request_waiting_on_retired_readiness_cannot_enter_new_registratio
             return await super().wait()
 
     old_ready = ObservedReady()
-    agent._agent_ready = old_ready
+    agent._agent_registration = product_conversation.AgentRegistration(ready=old_ready)
     stale = asyncio.create_task(_converse(hass, agent.entry.entry_id))
     try:
         await asyncio.wait_for(entered.wait(), timeout=10)
         assert not wire.requests
 
         new_ready = asyncio.Event()
-        agent._agent_ready = new_ready
-        agent._agent_initialization_failed = False
+        agent._agent_registration = product_conversation.AgentRegistration(ready=new_ready)
         old_ready.set()
         rejected = await asyncio.wait_for(stale, timeout=10)
         assert rejected.response.error_code is not None
@@ -180,7 +179,7 @@ async def test_request_waiting_on_retired_readiness_cannot_enter_new_registratio
         assert len(wire.requests) == 1
     finally:
         old_ready.set()
-        agent._agent_ready.set()
+        agent._agent_registration.ready.set()
         if not stale.done():
             stale.cancel()
         await asyncio.gather(stale, return_exceptions=True)
@@ -234,7 +233,7 @@ async def test_owned_reload_settles_after_cancellation_and_keeps_new_registratio
         renamed = f"conversation.owned_{mode}_reload"
         er.async_get(hass).async_update_entity(agent.entity_id, new_entity_id=renamed)
         await asyncio.wait_for(entered.wait(), timeout=10)
-        assert not agent._agent_ready.is_set()
+        assert not agent._agent_registration.ready.is_set()
         if mode == "restore":
             pending.add(entry.entry_id)
             operation = async_finish_restore_reload(hass, entry, agent.subentry)
@@ -266,8 +265,8 @@ async def test_owned_reload_settles_after_cancellation_and_keeps_new_registratio
         current = conversation.async_get_agent(hass, entry.entry_id)
         assert current is not None and current is not agent
         assert current.entity_id == renamed
-        assert current._agent_ready.is_set()
-        assert not current._agent_initialization_failed
+        assert current._agent_registration.ready.is_set()
+        assert not current._agent_registration.failed
         assert publications == [current]
         assert archive_cancellations == [cancel]
         cancel.assert_not_called()

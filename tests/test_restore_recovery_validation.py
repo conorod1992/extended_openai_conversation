@@ -4,12 +4,19 @@ from __future__ import annotations
 
 from copy import deepcopy
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from custom_components.extended_openai_conversation_responses import (
     backup,
     restore_recovery,
+)
+from custom_components.extended_openai_conversation_responses.agent_maintenance import (
+    get_agent_maintenance_gate,
+)
+from custom_components.extended_openai_conversation_responses.provider_credentials import (
+    PROVIDER_RESTORE_OWNERS,
 )
 from tests.test_backup import _document
 
@@ -38,7 +45,9 @@ def _journal():
         lambda value: {**value, "entry_id": "wrong-entry"},
         lambda value: {**value, "subentry_id": "wrong-agent"},
         lambda value: {**value, "phase": "unknown"},
+        lambda value: {**value, "phase": []},
         lambda value: {**value, "created_at": "not-a-timestamp"},
+        lambda value: {**value, "created_at": "2026-02-30T10:00:00+00:00"},
     ],
 )
 async def test_load_journal_rejects_corrupt_envelope(mutate) -> None:
@@ -46,6 +55,83 @@ async def test_load_journal_rejects_corrupt_envelope(mutate) -> None:
         backup.BackupError, match="Pending restore transaction is corrupted"
     ):
         await restore_recovery._async_load_journal(mutate(_journal()), "entry-1", "agent-new")
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "message"),
+    [
+        ("replaces_usage", "false", "Usage replacement intent is corrupted"),
+        ("data_sections", "memories", "sections are corrupted"),
+        ("data_sections", ["memories", "memories"], "sections are corrupted"),
+        ("data_sections", ["unknown"], "sections are corrupted"),
+        ("retains_configuration", "false", "configuration intent is corrupted"),
+        ("provider_connections", {"target": {}}, "provider connection is corrupted"),
+        (
+            "provider_connections",
+            {"target": "not a provider", "rollback": {}},
+            "provider connection is corrupted",
+        ),
+    ],
+)
+async def test_journal_never_uses_inconsistent_restore_intent(key, value, message):
+    journal = {**_journal(), key: value}
+    snapshot = deepcopy(journal)
+    with pytest.raises(backup.BackupError, match=message):
+        await restore_recovery._async_load_journal(journal, "entry-1", "agent-new")
+    assert journal == snapshot
+
+
+async def test_restore_journal_requires_the_same_sections_as_its_backup_snapshots():
+    journal = {**_journal(), "data_sections": ["memories"]}
+    with pytest.raises(backup.BackupError, match="transaction is corrupted") as error:
+        await restore_recovery._async_load_journal(journal, "entry-1", "agent-new")
+    assert "sections do not match" in str(error.value.__cause__)
+
+
+def test_shared_provider_restore_rejects_competing_owner(hass):
+    restore_recovery._claim_provider_restore(hass, "entry", "original")
+    restore_recovery._claim_provider_restore(hass, "entry", "original")
+    with pytest.raises(
+        backup.BackupError, match="Another assistant has a pending restore"
+    ):
+        restore_recovery._claim_provider_restore(hass, "entry", "different")
+    assert hass.data[PROVIDER_RESTORE_OWNERS] == {"entry": "original"}
+
+
+async def test_live_provider_owner_is_recovered_by_the_normal_path_under_lease(
+    hass, monkeypatch
+):
+    agent = SimpleNamespace(subentry_id="agent")
+    entry = SimpleNamespace(entry_id="entry", subentries={"agent": agent})
+    hass.data[PROVIDER_RESTORE_OWNERS] = {"entry": "agent"}
+    gate = get_agent_maintenance_gate(hass, "entry", "agent")
+    recover = AsyncMock()
+    settle_deleted = AsyncMock()
+    monkeypatch.setattr(restore_recovery, "async_recover_pending_restore", recover)
+    monkeypatch.setattr(
+        restore_recovery, "async_settle_deleted_agent_provider", settle_deleted
+    )
+    async with gate.exclusive():
+        await restore_recovery._async_recover_deleted_provider_owner(
+            hass, entry, "agent"
+        )
+    recover.assert_awaited_once_with(hass, entry, agent)
+    settle_deleted.assert_not_awaited()
+    assert hass.data[PROVIDER_RESTORE_OWNERS] == {"entry": "agent"}
+
+
+async def test_restore_participant_discovery_requires_exclusive_ownership(hass):
+    target, _ = _states()
+    with pytest.raises(RuntimeError, match="require exclusive maintenance"):
+        await restore_recovery._recovery_managers(hass, "entry", "agent", target)
+
+
+async def test_usage_restore_requires_a_durable_participant():
+    target, _ = _states()
+    target.journaled_sections = frozenset({"usage"})
+    assert target.restores("usage")
+    with pytest.raises(RuntimeError, match="Usage restore requires a durable manager"):
+        await restore_recovery._apply_prepared(SimpleNamespace(usage=None), target)
 
 
 async def test_load_journal_allows_valid_rollback_for_invalid_uncommitted_target() -> None:

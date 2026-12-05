@@ -337,9 +337,11 @@ async def test_hybrid_provider_change_and_wrong_vector_count_fall_back(
     assert await manager.async_prepare_hybrid(["alice"], "breed") is None
 
     async def provider_disappears(
-        _: list[str], *, category_filter=None, batch_budget=None
+        _: list[str], *, category_filter=None, batch_budget=None, deadline=None,
+        on_progress=None,
     ) -> bool:
-        assert category_filter is None and batch_budget is not None
+        assert category_filter is None and batch_budget is not None and deadline is not None
+        assert callable(on_progress)
         manager.set_embedding_provider(None)
         return True
 
@@ -429,7 +431,7 @@ async def test_embedding_refresh_ignores_stale_record(monkeypatch) -> None:
 
 async def test_async_get_memory_caches_and_initializes_manager(monkeypatch) -> None:
     initialized = AsyncMock()
-    manager = SimpleNamespace(async_initialize=initialized)
+    manager = SimpleNamespace(async_initialize=initialized, needs_storage_repair=False)
     constructor = Mock(return_value=manager)
     monkeypatch.setattr(memory_module, "PersistentMemory", constructor)
     monkeypatch.setattr(

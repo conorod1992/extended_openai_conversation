@@ -1,6 +1,6 @@
 """Focused tests for backend-enforced Guest Mode."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import NoReturn
 from unittest.mock import AsyncMock
@@ -80,6 +80,64 @@ def _manager(hass) -> GuestModeManager:
     manager._store = SimpleNamespace(async_save=AsyncMock(), async_load=AsyncMock())
     manager._initialized = True
     return manager
+
+
+@pytest.mark.parametrize("timestamp", ["invalid", "2026-10-25T02:00:00"])
+def test_internal_guest_timestamp_without_a_clock_requires_an_offset(timestamp):
+    with pytest.raises(ValueError, match="active_from is invalid"):
+        guest_mode._parse_timestamp(None, timestamp, "active_from")
+
+
+@pytest.mark.parametrize(
+    ("wall", "error"),
+    [
+        ("2026-03-29T01:15:00", "does not exist"),
+        ("2026-10-25T01:15:00", "occurs twice"),
+    ],
+)
+def test_guest_schedule_demands_unambiguous_authored_local_time(hass, wall, error):
+    hass.config.time_zone = "Europe/Dublin"
+    with pytest.raises(ValueError, match=error):
+        guest_mode._parse_timestamp(hass, wall, "active_from", authored=True)
+
+
+def test_guest_schedule_reports_unavailable_timezone_and_out_of_range_time(
+    hass, monkeypatch
+):
+    hass.config.time_zone = "Unknown/Zone"
+    with pytest.raises(ValueError, match="timezone is unavailable"):
+        guest_mode._parse_timestamp(
+            hass, "2026-10-25T05:30", "active_from", authored=True
+        )
+
+    from custom_components.extended_openai_conversation_responses import local_time
+
+    def out_of_range(*_):
+        raise OverflowError("clock boundary")
+
+    hass.config.time_zone = "UTC"
+    monkeypatch.setattr(local_time, "wall_time_instants", out_of_range)
+    with pytest.raises(ValueError, match="outside the supported range"):
+        guest_mode._parse_timestamp(
+            hass, "0001-01-01T00:00", "active_from", authored=True
+        )
+
+
+async def test_guest_continuity_identity_vanishes_when_schedule_becomes_unavailable(
+    hass, monkeypatch,
+):
+    manager = _manager(hass)
+    now = _time("2026-08-21T12:00:00")
+    monkeypatch.setattr(guest_mode.dt_util, "utcnow", lambda: now)
+    assert manager.continuity_activation is None
+    await manager.async_update_trusted(
+        active_from="2026-08-21T11:00:00+00:00",
+        active_until="2026-08-21T13:00:00+00:00",
+        now=now,
+    )
+    assert manager.continuity_activation is not None
+    manager._persistence_unavailable = True
+    assert manager.continuity_activation is None
 
 
 async def test_trusted_interval_states_and_disable(hass) -> None:
@@ -193,6 +251,11 @@ def test_resolved_policy_intersects_read_and_control(hass, monkeypatch) -> None:
         SimpleNamespace(entity_id="lock.private"),
     ]
     monkeypatch.setattr(
+        guest_mode,
+        "get_exposed_entities",
+        lambda _hass: [{"entity_id": "light.guest"}],
+    )
+    monkeypatch.setattr(
         er,
         "async_get",
         lambda _hass: SimpleNamespace(async_get=lambda _entity_id: None),
@@ -203,7 +266,7 @@ def test_resolved_policy_intersects_read_and_control(hass, monkeypatch) -> None:
         lambda _hass: SimpleNamespace(async_get=lambda _device_id: None),
     )
     options = {
-        CONF_GUEST_READABLE_DOMAINS: ["light"],
+        CONF_GUEST_READABLE_DOMAINS: ["light", "lock"],
         CONF_GUEST_CONTROLLABLE_DOMAINS: ["light", "lock"],
         CONF_GUEST_SHARED_MEMORY_READ: True,
         CONF_GUEST_SHARED_MEMORY_WRITE: False,
@@ -610,6 +673,9 @@ def test_v2_function_on_still_denies_unsafe_native(hass, monkeypatch) -> None:
             "function_groups": [
                 {
                     "id": "safe_group",
+                    "name": "Safe group",
+                    "description": "Guest functions",
+                    "loading_mode": "always",
                     "functions": ["safe", "energy"],
                 }
             ],
@@ -653,6 +719,7 @@ async def test_custom_knowledge_filters_catalog_and_direct_ids() -> None:
     entity.subentry = SimpleNamespace(data={CONF_KNOWLEDGE_ENABLED: True})
     entity._knowledge = SimpleNamespace(
         source_count=2,
+        has_enabled_sources=lambda allowed: "allowed" in allowed,
         resolve_source_filter=lambda source_ids: (None, list(source_ids or [])),
         async_search=AsyncMock(return_value=[{"private": True}]),
         async_catalog=AsyncMock(return_value={"sources": []}),
@@ -995,9 +1062,154 @@ async def test_start_now_conflict_and_expired_schedule(hass):
     assert status["state"] == "active_indefinitely"
 
 
-async def test_guest_tool_dispatch_passes_start_now_without_coercion():
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ({"start_now": "true"}, "start_now must be a boolean"),
+        ({"make_indefinite": 1}, "make_indefinite must be a boolean"),
+        ({"active_from": None}, "active_from must be a string"),
+        ({"active_until": 0}, "active_until must be a string"),
+        ({"disable": True}, "Unknown Guest Mode activation arguments"),
+    ],
+)
+async def test_guest_tool_dispatch_rejects_malformed_arguments(arguments, message):
+    from homeassistant.helpers import llm
+
+    from custom_components.extended_openai_conversation_responses.function_tool_recovery import (
+        CorrectableToolFailure,
+        ToolRecoveryState,
+    )
+    from custom_components.extended_openai_conversation_responses.tool_exchange import (
+        _async_validate_recoverable_call,
+    )
+
     entity = object.__new__(ExtendedOpenAIAgentEntity)
     entity.subentry = SimpleNamespace(data={CONF_GUEST_MODE_ENABLED: True})
     entity._guest_mode = SimpleNamespace(async_restrict=AsyncMock(return_value={"state": "active"}))
-    await entity._async_execute_guest_mode_tool({"start_now": "invalid"})
-    assert entity._guest_mode.async_restrict.call_args.kwargs["start_now"] == "invalid"
+    with pytest.raises(ValueError, match=message):
+        await entity._async_execute_guest_mode_tool(arguments)
+    entity._guest_mode.async_restrict.assert_not_awaited()
+
+    tool = guest_mode.guest_mode_restrict_tool()
+    parsed = await _async_validate_recoverable_call(
+        entity,
+        tool,
+        llm.ToolInput(id="call", tool_name=tool["spec"]["name"], tool_args=arguments),
+        ToolRecoveryState(enabled=True),
+        timing_specs={},
+        timing_zone=None,
+    )
+    assert isinstance(parsed, CorrectableToolFailure)
+    assert message in parsed.message
+    assert await entity._async_execute_guest_mode_tool({}) == {"state": "active"}
+    entity._guest_mode.async_restrict.assert_awaited_once_with()
+
+
+async def test_expired_or_date_only_model_activation_leaves_durable_interval_unchanged(hass):
+    manager = _manager(hass)
+    now = _time("2026-08-21T12:00:00")
+    start = now - timedelta(hours=2)
+    end = now - timedelta(hours=1)
+
+    trusted = await manager.async_update_trusted(
+        active_from=start.isoformat(), active_until=end.isoformat(), now=now
+    )
+    assert trusted["state"] == "inactive"
+    assert GuestModeManager.validate_backup_data(await manager.async_backup_data()) == manager.schedule
+    manager._store.async_save.reset_mock()
+    with pytest.raises(ValueError, match="in the future"):
+        await manager.async_restrict(
+            active_from=start.isoformat(), active_until=end.isoformat(), now=now
+        )
+    with pytest.raises(ValueError, match="time of day"):
+        await manager.async_restrict(active_from="2026-08-21", now=now)
+    manager._store.async_save.assert_not_awaited()
+    assert manager.status(now) == trusted
+
+
+@pytest.mark.parametrize("initial_start", [-2, 2])
+@pytest.mark.parametrize("initial_end", [4, None])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"start_now": True},
+        {"active_from": "2026-08-21T11:00:00+00:00", "active_until": "2026-08-21T13:00:00+00:00"},
+        {"active_from": "2026-08-21T15:00:00+00:00", "active_until": "2026-08-21T18:00:00+00:00"},
+        {"make_indefinite": True},
+    ],
+)
+async def test_every_accepted_model_change_contains_the_previous_interval(
+    hass, initial_start, initial_end, change
+):
+    manager = _manager(hass)
+    now = _time("2026-08-21T12:00:00")
+    before = await manager.async_update_trusted(
+        active_from=(now + timedelta(hours=initial_start)).isoformat(),
+        active_until=(now + timedelta(hours=initial_end)).isoformat() if initial_end else None,
+        now=now,
+    )
+    after = await manager.async_restrict(now=now, **change)
+    assert datetime.fromisoformat(after["active_from"]) <= datetime.fromisoformat(before["active_from"])
+    if before["active_until"] is None:
+        assert after["active_until"] is None
+    elif after["active_until"] is not None:
+        assert datetime.fromisoformat(after["active_until"]) >= datetime.fromisoformat(before["active_until"])
+
+
+def test_malformed_guest_group_membership_is_quarantined(hass):
+    from tests.test_function_groups import _tool
+
+    tool = _tool("get_history")
+    tool["function"]["name"] = "get_history"
+    manager = SimpleNamespace(is_active=lambda: True)
+    options = {
+        "guest_policy_version": 2,
+        "guest_function_policy": "custom",
+        "guest_allowed_function_names": ["get_history"],
+        "guest_allowed_group_ids": ["unsafe"],
+        "function_groups": [{"id": ["unsafe"], "functions": None}],
+    }
+    assert resolve_guest_policy(hass, options, manager, [tool]).configured_tool_names == frozenset()
+
+
+def test_guest_rename_preserves_both_individual_restrictions(hass):
+    from custom_components.extended_openai_conversation_responses.guest_mode import (
+        async_setup_guest_entity_renames,
+    )
+    from homeassistant.core import Event
+    from homeassistant.helpers import entity_registry
+
+    subentry = SimpleNamespace(data={
+        CONF_GUEST_EXCLUDED_ENTITIES: ["light.old"],
+        CONF_GUEST_CONTROL_EXCLUDED_ENTITIES: ["light.other", "light.old"],
+    })
+    entry = SimpleNamespace(subentries={"assistant": subentry})
+    hass.config_entries.async_entries.return_value = [entry]
+    async_setup_guest_entity_renames(hass)
+    handler = next(
+        call.args[1] for call in hass.bus.async_listen.call_args_list
+        if call.args[0] == entity_registry.EVENT_ENTITY_REGISTRY_UPDATED
+    )
+    handler(Event(entity_registry.EVENT_ENTITY_REGISTRY_UPDATED, {
+        "action": "update", "entity_id": "light.new",
+        "changes": {"entity_id": "light.old"},
+    }))
+    saved = hass.config_entries.async_update_subentry.call_args.kwargs["data"]
+    assert saved[CONF_GUEST_EXCLUDED_ENTITIES] == ["light.new"]
+    assert saved[CONF_GUEST_CONTROL_EXCLUDED_ENTITIES] == ["light.other", "light.new"]
+
+
+def test_guest_shared_memory_switch_applies_even_to_personal_scope():
+    from custom_components.extended_openai_conversation_responses.capabilities import (
+        resolve_effective_capabilities,
+    )
+    from custom_components.extended_openai_conversation_responses.const import (
+        CONF_SHARED_MEMORY_MODE, SHARED_MEMORY_DISABLED,
+    )
+
+    policy = GuestCapabilityPolicy(True, shared_memory_read=True, shared_memory_write=True)
+    options = {"memory_mode": "manual", CONF_SHARED_MEMORY_MODE: SHARED_MEMORY_DISABLED}
+    assert not resolve_effective_capabilities(
+        options, memory_scope_available=True, guest_policy=policy
+    ).persistent_memory

@@ -162,7 +162,7 @@ async def test_seeded_multi_entry_lifecycle_contract(
 
     for entry in entries:
         assert await hass.config_entries.async_unload(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     # EOAI registers the shared process service once per HA instance. It remains
     # registered after the last entry unloads, but its count must not grow.
     assert (

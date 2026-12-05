@@ -112,7 +112,7 @@ test("dynamic success and validation failures expose screen-reader announcement 
     panel._hass.callWS = message => {
       if (fail && message.section === "knowledge" && message.action === "create") {
         fail = false;
-        return Promise.reject(new Error("Screen reader validation probe"));
+        return Promise.reject(Object.assign(new Error("Screen reader validation probe"), {code:"invalid_request"}));
       }
       return original(message);
     };

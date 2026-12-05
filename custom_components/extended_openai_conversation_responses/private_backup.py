@@ -10,7 +10,7 @@ import yaml
 
 from .bounded_json import check_redaction_budget
 from .strict_json import check_document_unicode
-from .yaml_serialization import YamlLimits, load_unicode_yaml, validate_yaml_structure
+from .yaml_serialization import YamlLimits, load_unicode_yaml
 
 PRIVATE_BACKUP_VERSION = 6
 PRIVATE_TRANSFER_VERSION = 3
@@ -33,8 +33,11 @@ def encode_field(value: Any) -> dict[str, Any]:
     check_redaction_budget(value, _LIMIT)
     # Escape Unicode line separators: YAML otherwise folds NEL into spaces.
     content = yaml.safe_dump(value, sort_keys=False, allow_unicode=False)
-    validate_yaml_structure(content, limits=_FIELD_LIMITS)
-    return {"encoding": _ENCODING, "content": content}
+    field = {"encoding": _ENCODING, "content": content}
+    # Validate only this encoded field using the same constructor as import.
+    # Bulk stores use JSON and never need to be parsed to verify this codec.
+    decode_field(field)
+    return field
 
 
 def decode_field(value: Any) -> Any:
@@ -49,28 +52,33 @@ def decode_field(value: Any) -> Any:
 
 
 def is_private_document(value: Any) -> bool:
-    return isinstance(value, dict) and (
-        (
-            value.get("format") == "extended_openai_conversation_backup"
-            and value.get("version") == PRIVATE_BACKUP_VERSION
-        )
-        or (
-            value.get("format") == "extended_openai_conversation_transfer"
-            and value.get("version") == PRIVATE_TRANSFER_VERSION
-            and value.get("mode") == "custom"
-        )
+    if not isinstance(value, dict) or type(value.get("version")) is not int:
+        return False
+    return (
+        value.get("format") == "extended_openai_conversation_backup"
+        and value.get("version") == PRIVATE_BACKUP_VERSION
+    ) or (
+        value.get("format") == "extended_openai_conversation_transfer"
+        and value.get("version") == PRIVATE_TRANSFER_VERSION
+        and value.get("mode") == "custom"
     )
 
 
 def encode_document(snapshot: dict[str, Any]) -> dict[str, Any]:
     # Wire documents must never retain the internal already-decoded subtype.
-    result = deepcopy(dict(snapshot))
+    result = dict(snapshot)
     if result["format"] == "extended_openai_conversation_backup":
-        result["agent"]["config"] = encode_field(result["agent"]["config"])
+        agent = result["agent"]
+        result["agent"] = {**agent, "config": encode_field(agent["config"])}
         result["request_rules"] = encode_field(result["request_rules"])
     else:
-        for key in {"configuration", "request_rules"} & result["sections"].keys():
-            result["sections"][key] = encode_field(result["sections"][key])
+        sections = result["sections"]
+        result["sections"] = {
+            key: encode_field(value)
+            if key in {"configuration", "request_rules"}
+            else value
+            for key, value in sections.items()
+        }
     if "provider_connection" in result:
         result["provider_connection"] = encode_field(result["provider_connection"])
     return result

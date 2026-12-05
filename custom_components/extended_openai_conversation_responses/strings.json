@@ -502,6 +502,10 @@
       "name": "Query image",
       "description": "Take in images and answer questions about them",
       "fields": {
+        "azure_model": {
+          "name": "Azure underlying model",
+          "description": "For a custom Azure deployment name, enter the underlying model ID to select the API format and default output token limit."
+        },
         "config_entry": {
           "name": "Config Entry",
           "description": "The config entry to use for this service"
@@ -647,9 +651,13 @@
     }
   },
   "issues": {
+    "assistant_storage_repair": {
+      "title": "Extended OpenAI assistant storage needs attention",
+      "description": "**{store}** for **{assistant}** needs recovery. Preserve the existing files and backups. If a restore is pending, restart Home Assistant to resume it. Otherwise review Backup & Restore and recover into a clean assistant when needed."
+    },
     "retired_model": {
-      "title": "Extended OpenAI assistant uses a retired model",
-      "description": "The assistant **{assistant}** requested **{model}**. OpenAI scheduled this model for shutdown on **{shutdown_at}**, and the provider has now rejected it as unavailable. Review Model & responses and Request Rule model overrides in Extended OpenAI Conversation."
+      "title": "Retired model choices for an Extended OpenAI assistant",
+      "description": "OpenAI rejected the model choices **{model}** for **{assistant}** after their scheduled shutdown dates (**{shutdown_at}**). Review Model & responses and Request Rule model overrides in Extended OpenAI Conversation."
     }
   }
 }

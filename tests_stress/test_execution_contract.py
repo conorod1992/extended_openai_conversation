@@ -348,7 +348,12 @@ def test_only_stable_adds_native_browser_engines():
         for step in public_steps
         if step["name"] == "Run reviewed HA feature compatibility contract"
     )
-    for key in ["STRESS_CAMPAIGN", "ENHANCED_EXECUTION_EVIDENCE", "PYTEST_PLUGINS"]:
+    assert run["env"]["STRESS_CAMPAIGN"] == (
+        "${{ matrix.ha-version == 'oldest' && 'minimum-ha-features' || 'public-version-journeys' }}"
+    )
+    assert 'selection=$(python ci/compatibility_evidence.py select)' in run["run"]
+    assert 'test "${#TEST_PATHS[@]}" -gt 0' in run["run"]
+    for key in ["ENHANCED_EXECUTION_EVIDENCE", "PYTEST_PLUGINS"]:
         assert "github.event_name == 'schedule'" in run["env"][key]
         assert "github.event_name == 'workflow_dispatch'" in run["env"][key]
     for step in public_steps:

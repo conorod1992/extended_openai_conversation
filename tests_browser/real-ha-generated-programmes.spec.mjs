@@ -87,7 +87,7 @@ test("generated multilingual programmes retain semantics through native editor r
       await panel.locator("#rule-match").selectOption("equals");
       await panel.locator("#rule-action-type").selectOption("model_routing");
       await panel.locator("#rule-model").fill("gpt-5.6");
-      await panel.locator("#rule-continue-to-ai").uncheck();
+      await panel.locator("#rule-action-type").selectOption("conversation_settings");
       await panel.locator("#rule-routing-success").fill("Routed " + item.caption);
       await panel.locator("#rule-add-conditions").click();
       // Native HA selector input, followed by a real YAML edit and visual return.

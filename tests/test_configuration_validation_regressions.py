@@ -1,7 +1,7 @@
 """Saved-request validation and catalogue generation regressions."""
 
 from copy import deepcopy
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -105,6 +105,9 @@ async def test_ai_task_native_flow_rejects_invalid_candidate(
         async_show_form=Mock(side_effect=lambda **kwargs: kwargs),
         add_suggested_values_to_schema=lambda schema, values: schema,
     )
+    handler.async_step_init = MethodType(
+        config_flow.ExtendedOpenAIAITaskSubentryFlowHandler.async_step_init, handler
+    )
     if advanced:
         result = await config_flow.ExtendedOpenAIAITaskSubentryFlowHandler.async_step_advanced(
             handler, {}
@@ -117,6 +120,8 @@ async def test_ai_task_native_flow_rejects_invalid_candidate(
         )
     assert result["errors"] == {"base": "invalid_request"}
     assert result["description_placeholders"]["reason"]
+    if not advanced or not provider:
+        assert result["step_id"] == "init"
     handler.async_create_entry.assert_not_called()
     handler.async_update_and_abort.assert_not_called()
 

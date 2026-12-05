@@ -58,24 +58,44 @@ jobs:
           echo "current_version=$CURRENT_VERSION" >> "$GITHUB_OUTPUT"
           echo "version=$TARGET_VERSION" >> "$GITHUB_OUTPUT"
 
+      - name: Capture checked-out source commit
+        id: source
+        run: |
+          SOURCE_SHA="$(git rev-parse HEAD)"
+          test "$SOURCE_SHA" = "${{ github.sha }}"
+          echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+
       - name: Verify release does not already exist
         id: release_guard
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_REPOSITORY: ${{ github.repository }}
           CURRENT_VERSION: ${{ steps.version.outputs.current_version }}
           VERSION: ${{ steps.version.outputs.version }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
         run: |
-          if gh release view "$VERSION" >/dev/null 2>&1; then
-            echo "Release $VERSION already exists"
-            exit 1
+          set -euo pipefail
+          TAG_REF="refs/tags/$VERSION"
+          if TAG_ROW="$(git ls-remote --exit-code --tags origin "$TAG_REF")"; then
+            if [[ "$TAG_ROW" != "$SOURCE_SHA"$'\t'"$TAG_REF" ]]; then
+              echo "Tag $VERSION already exists at a different source commit" >&2
+              exit 1
+            fi
+          else
+            tag_status=$?
+            if [[ "$tag_status" -ne 2 ]]; then
+              echo "Could not verify whether tag $VERSION exists (git ls-remote exit $tag_status)" >&2
+              exit 1
+            fi
           fi
-          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null 2>&1; then
-            echo "Tag $VERSION already exists"
+
+          RELEASE_TAGS="$(gh api --paginate "repos/$RELEASE_REPOSITORY/releases?per_page=100" --jq '.[] | .tag_name')"
+          if grep -Fxq -- "$VERSION" <<< "$RELEASE_TAGS"; then
+            echo "Release $VERSION already exists" >&2
             exit 1
           fi
 
-          LATEST_RELEASE="$(gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name 2>/dev/null || true)"
-          echo "latest_release=$LATEST_RELEASE" >> "$GITHUB_OUTPUT"
+          LATEST_RELEASE="$(python -m ci.release_history --repository "$RELEASE_REPOSITORY")"
           if [[ -n "$LATEST_RELEASE" ]]; then
             python - "$LATEST_RELEASE" "$CURRENT_VERSION" "$VERSION" <<'PY'
           import re
@@ -97,13 +117,7 @@ jobs:
               )
           PY
           fi
-
-      - name: Capture checked-out source commit
-        id: source
-        run: |
-          SOURCE_SHA="$(git rev-parse HEAD)"
-          test "$SOURCE_SHA" = "${{ github.sha }}"
-          echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+          echo "latest_release=$LATEST_RELEASE" >> "$GITHUB_OUTPUT"
 
       - name: Verify exact-source certification
         env:
@@ -122,72 +136,34 @@ jobs:
         run: npm install --no-save --package-lock=false --no-audit --no-fund @playwright/test@1.63.0
 
       - name: Install Firefox and WebKit
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/release-browsers
         run: npx playwright install --with-deps firefox webkit
 
       - name: Verify Firefox and WebKit critical browser paths
-        run: npx playwright test --config=playwright.cross-browser-smoke.config.mjs
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/release-browsers
+        run: npx playwright test --config=playwright.cross-browser-smoke.config.mjs --project=firefox --project=webkit
 
       - name: Install stable Home Assistant test harness
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements_test.txt
-          pip install homeassistant
+          set -euo pipefail
+          VERSION="$(python -c 'import json; from urllib.request import urlopen; print(json.load(urlopen("https://pypi.org/pypi/homeassistant/json", timeout=30))["info"]["version"])')"
+          PLUGIN_VERSION="$(python ci/resolve_ha_test_plugin.py "$VERSION")"
+          python ci/install_ha_test_plugin.py "$VERSION" "$PLUGIN_VERSION"
+          CONSTRAINTS="$RUNNER_TEMP/release-fixtures.txt"
+          printf 'homeassistant==%s\npytest-homeassistant-custom-component==%s\n' \
+            "$VERSION" "$PLUGIN_VERSION" > "$CONSTRAINTS"
+          python -m pip install --constraint "$CONSTRAINTS" -r requirements_test.txt
+          echo "EOAI_EXPECTED_HA_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "EOAI_EXPECTED_HA_TEST_PLUGIN_VERSION=$PLUGIN_VERSION" >> "$GITHUB_ENV"
 
       - name: Install integration dependency requirements
         run: |
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          import subprocess
-          import sys
-
-          import homeassistant
-
-          components = Path(next(iter(homeassistant.__path__))) / "components"
-          custom_manifest = json.loads(
-              Path(
-                  "custom_components/extended_openai_conversation_responses/manifest.json"
-              ).read_text()
-          )
-
-          requirements = set(custom_manifest.get("requirements", []))
-          pending = [
-              *custom_manifest.get("dependencies", []),
-              *custom_manifest.get("after_dependencies", []),
-          ]
-          visited = set()
-
-          while pending:
-              domain = pending.pop()
-              if domain in visited:
-                  continue
-              visited.add(domain)
-
-              manifest_path = components / domain / "manifest.json"
-              if not manifest_path.exists():
-                  raise RuntimeError(
-                      f"Home Assistant dependency manifest not found: {domain}"
-                  )
-
-              manifest = json.loads(manifest_path.read_text())
-              requirements.update(manifest.get("requirements", []))
-              pending.extend(manifest.get("dependencies", []))
-              pending.extend(manifest.get("after_dependencies", []))
-
-          # Home Assistant imports these entity integrations while setting up the
-          # declared dependency graph, but they are not themselves reachable via
-          # manifest dependencies. The child process must still have their Python
-          # requirements because it intentionally exercises a real clean HA boot.
-          for domain in ("infrared", "radio_frequency"):
-              manifest_path = components / domain / "manifest.json"
-              manifest = json.loads(manifest_path.read_text())
-              requirements.update(manifest.get("requirements", []))
-
-          if requirements:
-              subprocess.check_call(
-                  [sys.executable, "-m", "pip", "install", *sorted(requirements)]
-              )
-          PY
+          # A clean HA boot imports these entity integrations outside the manifest graph.
+          python ci/install_ha_dependencies.py \
+            --manifest custom_components/extended_openai_conversation_responses/manifest.json \
+            --integration infrared --integration radio_frequency
 
       - name: Build staged tracked release payload
         id: payload
@@ -229,21 +205,43 @@ jobs:
           fi
 
           echo "has_previous=true" >> "$GITHUB_OUTPUT"
+          HISTORICAL_HA="$(python -c 'import json,sys; data=json.load(open(sys.argv[1])); print("2026.9.4" if "openai==2.45.0" in data["requirements"] else "")' "$PREVIOUS_COMPONENT/manifest.json")"
+          echo "historical_ha=$HISTORICAL_HA" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse "refs/tags/${LATEST_RELEASE}^{commit}")" >> "$GITHUB_OUTPUT"
           echo "version=$LATEST_RELEASE" >> "$GITHUB_OUTPUT"
           echo "component=$PREVIOUS_COMPONENT" >> "$GITHUB_OUTPUT"
 
       - name: Install requirements for previous and candidate payloads
-        if: steps.previous_release.outputs.has_previous == 'true'
+        if: steps.previous_release.outputs.has_previous == 'true' && steps.previous_release.outputs.historical_ha == ''
         env:
           FROM_COMPONENT: ${{ steps.previous_release.outputs.component }}
           TO_COMPONENT: ${{ steps.payload.outputs.root }}/custom_components/extended_openai_conversation_responses
         run: |
-          python scripts/upgrade_acceptance_requirements.py \
-            "$FROM_COMPONENT" "$TO_COMPONENT" \
-            > "${RUNNER_TEMP}/upgrade-requirements.txt"
-          if [[ -s "${RUNNER_TEMP}/upgrade-requirements.txt" ]]; then
-            python -m pip install -r "${RUNNER_TEMP}/upgrade-requirements.txt"
-          fi
+          python ci/install_ha_dependencies.py \
+            --manifest "$FROM_COMPONENT/manifest.json" \
+            --manifest "$TO_COMPONENT/manifest.json" \
+            --integration infrared --integration radio_frequency
+
+      - name: Prepare the compatible runtime for the published source
+        if: steps.previous_release.outputs.historical_ha != ''
+        env:
+          HISTORICAL_RUNTIME_DIR: ${{ runner.temp }}/release-upgrade-source-runtime
+          HISTORICAL_MANIFEST: ${{ steps.previous_release.outputs.component }}/manifest.json
+          HISTORICAL_RELEASE_TAG: ${{ steps.previous_release.outputs.version }}
+          HISTORICAL_RELEASE_SHA: ${{ steps.previous_release.outputs.sha }}
+          HISTORICAL_HA_VERSION: ${{ steps.previous_release.outputs.historical_ha }}
+          HISTORICAL_BASE_IMAGE: ubuntu-latest
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential ffmpeg libturbojpeg0
+          bash ci/prepare_historical_runtime.sh
+          echo "UPGRADE_RELEASED_PYTHON=$HISTORICAL_RUNTIME_DIR/bin/python" >> "$GITHUB_ENV"
+
+      - name: Verify resolved Home Assistant environment
+        run: |
+          python -m pip check
+          python -m ci.verify_release_ha_environment \
+            "$EOAI_EXPECTED_HA_VERSION" "$EOAI_EXPECTED_HA_TEST_PLUGIN_VERSION"
 
       - name: Verify latest published release upgrades to staged candidate
         if: steps.previous_release.outputs.has_previous == 'true'
@@ -290,7 +288,16 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           RELEASE_SHA: ${{ steps.source.outputs.sha }}
         run: |
+          set -euo pipefail
+          TAG_REF="refs/tags/$VERSION"
+          # A non-forced push cannot replace a tag created after preflight.
+          git push origin "$RELEASE_SHA:$TAG_REF"
+          TAG_ROW="$(git ls-remote --exit-code --tags origin "$TAG_REF")"
+          if [[ "$TAG_ROW" != "$RELEASE_SHA"$'\t'"$TAG_REF" ]]; then
+            echo "Release tag $VERSION does not point to the certified release commit" >&2
+            exit 1
+          fi
           gh release create "$VERSION" \
-            --target "$RELEASE_SHA" \
+            --verify-tag \
             --title "$VERSION" \
             --generate-notes

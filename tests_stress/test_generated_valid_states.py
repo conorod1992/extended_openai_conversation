@@ -105,6 +105,7 @@ def test_every_persistent_field_and_enum_is_classified() -> None:
         const.CONVERSATION_CONTINUITY_OPTIONS
     )
     assert set(DIMENSIONS["voice_scope_policy"]) == set(const.VOICE_POLICIES)
+    assert set(DIMENSIONS["voice_unmapped_policy"]) == set(const.VOICE_UNMAPPED_POLICIES)
     assert set(DIMENSIONS["chat_model"]) == set(BUNDLED_CATALOG.resolved)
     assert contract["reviewed_choice_values"] == {
         name: list(getattr(const, name)) for name in REVIEWED_CHOICES

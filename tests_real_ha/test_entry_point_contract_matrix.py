@@ -40,8 +40,9 @@ from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError
 from tests.test_function_groups import _group, _tool
 from tests_real_ha.device_info_compat import device_info_field
-from tests_real_ha.test_cross_feature_acceptance import _agent, _rule, _say, _speech
+from tests_real_ha.test_cross_feature_acceptance import _agent, _rule, _speech
 from tests_real_ha.test_management_backend_acceptance import (
+    ADMIN_ID,
     _admin_client,
     _management_call,
 )
@@ -182,9 +183,15 @@ async def test_guest_mode_tool_matches_saved_request_preview(
     )
     wire = _install_wire(monkeypatch, agent, [reply])
     preview = await preview_sections()
-    assert _speech(await _say(hass, agent, "Give me the provider response")) == (
-        "Provider replied"
+    result = await conversation.async_converse(
+        hass=hass,
+        text="Give me the provider response",
+        conversation_id=None,
+        context=Context(user_id=ADMIN_ID),
+        language="en",
+        agent_id=agent.entry.entry_id,
     )
+    assert _speech(result) == "Provider replied"
     [request] = wire.requests
     assert request["body"]["tools"] == [
         *preview["provider_tools"],
@@ -192,6 +199,9 @@ async def test_guest_mode_tool_matches_saved_request_preview(
         *preview["function_group_loader"],
         *preview["integration_tools"],
     ]
+    assert {"list_scheduled_actions", "cancel_scheduled_action"} <= {
+        tool.get("function", tool)["name"] for tool in preview["integration_tools"]
+    }
     assert request["body"]["tool_choice"] == preview["request_settings"]["tool_choice"]
     assert (guest_tool(preview["integration_tools"]) is not None) is enabled
 
@@ -433,13 +443,15 @@ async def test_action_routes_share_actual_user_control_boundary(hass, route, all
 async def test_broadcast_routes_cannot_queue_denied_targets(
     hass, monkeypatch, route, allowed
 ):
-    user = _restricted_user()
+    allowed_target = "assist_satellite.permission_allowed"
+    denied_target = "assist_satellite.permission_denied"
+    user = _restricted_user(allowed_target, denied_target)
     user.add_to_hass(hass)
-    target = _ALLOWED_ENTITY if allowed else _DENIED_ENTITY
+    target = allowed_target if allowed else denied_target
     context = Context(user_id=user.id)
     manager = _broadcast_queue(hass, monkeypatch, [target])
     monkeypatch.setattr(
-        manager, "resolve_named_target", lambda name: {"entity_id": target}
+        manager, "resolve_named_target", lambda name, **_: {"entity_ids": [target]}
     )
     for module in (intercom_services, intercom_panel, broadcast_command, native):
         monkeypatch.setattr(
@@ -502,7 +514,7 @@ async def test_broadcast_routes_cannot_queue_denied_targets(
     if allowed:
         assert manager.history()[0]["targets"] == [target]
         assert len(manager._queues[target]) == 1
-        assert manager._history[0].context.user_id == user.id
+        assert next(iter(manager._active.values())).context.user_id == user.id
     else:
         assert manager._queues == {}
         assert manager._expiry_by_message == {}
@@ -536,13 +548,8 @@ async def test_ai_task_final_flow_paths_share_invalid_request_contract(
                 **changes,
             },
         )
-        if advanced:
-            assert flow["step_id"] == "advanced"
-            flow = await hass.config_entries.subentries.async_configure(
-                flow["flow_id"],
-                {},
-            )
         assert flow["type"] is FlowResultType.FORM
+        assert flow["step_id"] == "init"
         assert flow["errors"] == {"base": "invalid_request"}
         assert flow["description_placeholders"]["reason"]
         assert {

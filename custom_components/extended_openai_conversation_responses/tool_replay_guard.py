@@ -19,15 +19,18 @@ from homeassistant.components import conversation
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 
+from .action_timing import model_timing_spec, parse_action_timing
 from .const import DOMAIN
 from .exceptions import EffectReplayBlocked, FunctionValidationInfrastructureError
-from .execution_arguments import execution_identity
+from .execution_arguments import _ResponseIdentity, execution_identity
 from .function_execution import (
     _schema_without_patterns,
+    prepared_action_timing,
     retained_function_input,
     validate_function_arguments,
 )
 from .function_tool_policy import is_integration_owned_read_only_tool
+from .function_tool_recovery import MalformedToolArguments
 from .ha_tool_result_compat import is_tool_result_content
 from .schema_errors import SCHEMA_ERRORS
 
@@ -231,24 +234,35 @@ def effect_signature(kind: str, prepared: Any) -> str:
                     value.template,
                 ]
             }
+        if isinstance(value, _ResponseIdentity):
+            return {"response_path": value.path}
+        if isinstance(value, MalformedToolArguments):
+            return {
+                "malformed_arguments": hashlib.sha256(
+                    value.raw.encode("utf-8", "surrogatepass")
+                ).hexdigest()
+            }
         # HA/template preparation can produce mappings with non-string keys.
         # Preserve their types rather than failing sort_keys or conflating 1 and
         # "1". All mappings get a tagged representation, avoiding marker clashes.
-        if isinstance(value, Mapping):
+        if type(value) is dict:
             pairs = [
                 [
                     json.dumps(
                         [type(key).__module__, type(key).__qualname__, canonical(key)],
                         sort_keys=True,
+                        ensure_ascii=False,
+                        allow_nan=False,
                     ),
                     canonical(item),
                 ]
                 for key, item in value.items()
             ]
             return {"mapping": sorted(pairs, key=lambda pair: pair[0])}
-        if isinstance(value, tuple):
+        # A handler can observe container subclasses and their extra state.
+        if type(value) is tuple:
             return {"tuple": [canonical(item) for item in value]}
-        if isinstance(value, list):
+        if type(value) is list:
             return [canonical(item) for item in value]
         if type(value) in (set, frozenset):
             items = [canonical(item) for item in value]
@@ -266,11 +280,18 @@ def effect_signature(kind: str, prepared: Any) -> str:
             return [type(value).__name__, value]
         raise UnidentifiableEffect(type(value).__qualname__)
 
-    encoded = json.dumps(
-        [kind, canonical(prepared)],
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
+    try:
+        encoded = json.dumps(
+            [kind, canonical(prepared)],
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError, RecursionError, OverflowError) as err:
+        raise UnidentifiableEffect(
+            "Prepared operation has no reliable identity"
+        ) from err
     return hashlib.sha256(encoded).hexdigest()
 
 
@@ -346,6 +367,7 @@ def record_dispatch(
         and is_integration_owned_read_only_tool(function_tool)
         # Scheduling even a read creates a durable side effect.
         and "delay" not in tool_input.tool_args
+        and prepared_action_timing(tool_input) is None
     )
     retained = dispatch_inputs(tool_input)
     owners = getattr(entity, "_dispatched_tool_conversations", None)
@@ -355,6 +377,18 @@ def record_dispatch(
     if not isinstance(canonical, dict):
         canonical = entity._dispatched_tool_signatures = {}
     spec = deepcopy(function_tool.get("spec", {})) if function_tool is not None else {}
+    if timing := prepared_action_timing(tool_input):
+        spec = model_timing_spec(spec)
+        spec["_timing_time_zone"] = timing.time_zone
+        # Preserve the actual envelope only for call comparison. The executor,
+        # its authorization, and the persisted job receive authored arguments.
+        if prepared_arguments is not None and (
+            origin := retained_function_input(tool_input)
+        ):
+            prepared_arguments = {
+                **prepared_arguments,
+                "timing": origin.tool_args["timing"],
+            }
     # Regex validation already belongs to the bounded execution validator. Only
     # repeat its context-free canonicalization here, never configured regex work.
     spec["parameters"] = _schema_without_patterns(spec.get("parameters", {}))
@@ -438,6 +472,10 @@ def dispatch_inputs(tool_input: llm.ToolInput) -> list[llm.ToolInput]:
     return retained
 
 
+def _call_signature_text(name: str, identity: str | None) -> str:
+    return json.dumps([name, identity], separators=(",", ":"))
+
+
 def _signature(
     tool_input: llm.ToolInput,
     spec: Mapping[str, Any] | None = None,
@@ -445,11 +483,19 @@ def _signature(
     prepared: bool = False,
 ) -> str:
     arguments = tool_input.tool_args
-    if spec is not None:
+    if spec is not None and not isinstance(arguments, MalformedToolArguments):
         # Invalid/externally owned arguments retain exact replay checks.
-        with suppress(HomeAssistantError, TypeError, ValueError, *SCHEMA_ERRORS):
+        with suppress(
+            HomeAssistantError, TypeError, ValueError, RecursionError, *SCHEMA_ERRORS
+        ):
+            normalized = arguments
+            timing = (
+                parse_action_timing(arguments, spec, spec["_timing_time_zone"])
+                if "_timing_time_zone" in spec
+                else None
+            )
             if not prepared:
-                arguments = (
+                normalized = (
                     spec["_ha_parameters"](deepcopy(arguments))
                     if "_ha_parameters" in spec
                     else validate_function_arguments(spec, arguments)
@@ -457,22 +503,36 @@ def _signature(
             from .delayed_tools import _delay_as_timedelta
             from .function_execution import split_legacy_execution_delay
 
-            if "_ha_parameters" not in spec:
-                arguments, delay = split_legacy_execution_delay(spec, arguments)
-            else:
-                delay = None
-            arguments = execution_identity(spec.get("_execution_config", {}), arguments)
-            if delay is not None:
-                arguments = {
-                    "execution": arguments,
-                    "delay_seconds": _delay_as_timedelta(delay).total_seconds(),
+            delay_seconds = None
+            if timing is not None:
+                normalized = {
+                    key: value for key, value in normalized.items() if key != "timing"
                 }
-    return json.dumps(
-        [tool_input.tool_name, arguments],
-        sort_keys=True,
-        separators=(",", ":"),
-        default=str,
-    )
+                if timing.delay is not None:
+                    delay_seconds = timing.delay.total_seconds()
+            elif "_ha_parameters" not in spec:
+                normalized, delay = split_legacy_execution_delay(spec, normalized)
+                if delay is not None:
+                    delay_seconds = _delay_as_timedelta(delay).total_seconds()
+            normalized = execution_identity(
+                spec.get("_execution_config", {}), normalized
+            )
+            if timing is not None and timing.due_at is not None:
+                normalized = {
+                    "execution": normalized,
+                    "due_at": timing.due_at.isoformat(),
+                }
+            elif delay_seconds is not None:
+                normalized = {
+                    "execution": normalized,
+                    "delay_seconds": delay_seconds,
+                }
+            arguments = normalized
+    try:
+        identity = effect_signature("call_arguments", arguments)
+    except UnidentifiableEffect:
+        identity = None
+    return _call_signature_text(tool_input.tool_name, identity)
 
 
 def _needs_tool_wide_guard(entity: Any, call: llm.ToolInput) -> bool:
@@ -601,6 +661,8 @@ def _patterned_replay_signature(
     Unlike the old synchronous caller, unavailable regex proof is not silently
     treated as evidence that a retry is different.
     """
+    if isinstance(tool_input.tool_args, MalformedToolArguments):
+        return _signature(tool_input)
     try:
         arguments = validate_function_arguments(spec, tool_input.tool_args)
     except FunctionValidationInfrastructureError:
@@ -644,11 +706,14 @@ async def async_was_unacknowledged_equivalent(
     # [tool_name, arguments] with compact JSON separators. Checking this
     # deterministic prefix avoids introducing another JSON parser boundary.
     name_prefix = "[" + json.dumps(tool_input.tool_name) + ","
+    unknown_signature = _call_signature_text(tool_input.tool_name, None)
     for recorded, spec in records.items():
         # A different tool can never be an equivalent replay; do not start
         # patterned-key validation for an unrelated retained schema.
         if not recorded.startswith(name_prefix):
             continue
+        if unknown_signature in (recorded, raw_signature):
+            return True
         if _replay_spec_needs_executor(spec):
             # Copy only plain integration-owned JSON data. A live HA validator
             # is never executed in the worker; the caller's arguments and the
@@ -669,7 +734,7 @@ async def async_was_unacknowledged_equivalent(
                 ) from err
         else:
             actual = _signature(tool_input, spec)
-        if actual == recorded:
+        if actual in (recorded, unknown_signature):
             return True
     return False
 

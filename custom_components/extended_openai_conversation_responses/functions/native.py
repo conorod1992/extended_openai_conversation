@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Mapping
 from copy import deepcopy
 from io import StringIO
 import logging
@@ -20,24 +20,41 @@ import yaml
 from homeassistant.components import automation, energy, recorder
 from homeassistant.config import AUTOMATION_CONFIG_PATH
 from homeassistant.const import SERVICE_RELOAD
-from homeassistant.core import HomeAssistant, State
+from homeassistant.core import Context, HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
 from homeassistant.helpers import llm, target as target_helpers
 from homeassistant.util.yaml import Secrets, parse_yaml
 
+from ..broadcast_input import validate_native_broadcast
 from ..const import DOMAIN, EVENT_AUTOMATION_REGISTERED
 from ..exceptions import CallServiceError, NativeNotFound
 from ..execution_arguments import SERVICE_TARGET_KEYS, prepare_service_target
 from ..execution_outcomes import owns_execution_receipts
 from ..function_execution import backend_failure
 from ..ha_actions import (
+    _async_call_ha_action_unchecked,
     _service_participants,
     action_requires_available_entities,
+    async_authorize_ha_action,
     async_call_ha_action,
+    resolve_action_entity_ids,
 )
-from ..ha_permissions import entity_access_error, get_active_ha_context
+from ..ha_permissions import (
+    bind_active_ha_context,
+    entity_access_error,
+    get_active_ha_context,
+)
+from ..ha_service_compat import validate_scheduled_service_data
+from ..helpers import get_exposed_entities
 from ..indirect_targets import validate_indirect_targets
 from ..intercom import async_get_intercom
+from ..native_action_plan import (
+    NativePreparationRefusal,
+    PreparedNativeAction,
+    PreparedNativePlan,
+    async_authorize_prepared_action,
+    prepared_dispatch_plan,
+)
 from ..native_read_scope import current_native_read_entities
 from ..operational_errors import log_handled_failure
 from ..recorder_budget import bounded_history, bounded_statistics
@@ -281,8 +298,11 @@ async def _async_validate_automation_with_secrets(
 
 
 def _read_optional_text(path: Path) -> str | None:
-    """Read a text file, distinguishing a missing file from an empty one."""
-    return path.read_text(encoding="utf-8") if path.exists() else None
+    """Read UTF-8 verbatim so rollback preserves the original line endings."""
+    if not path.exists():
+        return None
+    with path.open(encoding="utf-8", newline="") as handle:
+        return handle.read()
 
 
 def _assert_automation_file_unchanged(path: Path, expected: str | None) -> None:
@@ -304,7 +324,7 @@ def _atomic_write_text(
     mode = path.stat().st_mode if path.exists() else None
     temp_path = path.with_name(f".{path.name}.tmp-{uuid4().hex}")
     try:
-        with temp_path.open("w", encoding="utf-8") as handle:
+        with temp_path.open("w", encoding="utf-8", newline="") as handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
@@ -321,14 +341,14 @@ def _atomic_write_text(
 
 
 def _append_yaml_block(prefix: str, body: str) -> str:
-    if prefix and not prefix.endswith("\n"):
+    if prefix and not prefix.endswith(("\n", "\r")):
         prefix += "\n"
     return prefix + body
 
 
 def _preserve_yaml_eof_scalar(prefix: str, tokens: list[yaml.Token]) -> str:
     """Keep an existing block scalar's value when its EOF becomes a line break."""
-    if prefix.endswith("\n"):
+    if prefix.endswith(("\n", "\r")):
         return prefix
     scalar = next(
         (token for token in reversed(tokens) if isinstance(token, yaml.ScalarToken)),
@@ -514,14 +534,29 @@ class NativeFunction(Function):
         llm_context: llm.LLMContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> Any:
-        from ..execution_arguments import prepare_execution_arguments
-
-        arguments = prepare_execution_arguments(function_config, arguments)
+        if not isinstance(arguments, Mapping):
+            raise HomeAssistantError("Native Function Tool input must be an object")
         name = function_config["name"]
         from ..function_tool_policy import NATIVE_FUNCTION_IMPLEMENTATIONS
 
         if name not in NATIVE_FUNCTION_IMPLEMENTATIONS:
             raise NativeNotFound(name)
+        if isinstance(
+            preparation := prepared_dispatch_plan(arguments), NativePreparationRefusal
+        ):
+            if name != preparation.implementation:
+                raise HomeAssistantError(
+                    "Prepared native action implementation changed"
+                )
+            return self._refuse_native_plan(name, preparation.error)
+        if preparation is not None:
+            if name != preparation.plan.implementation:
+                raise HomeAssistantError(
+                    "Prepared native action implementation changed"
+                )
+            return await self._async_execute_native_plan(
+                hass, preparation, llm_context, exposed_entities
+            )
         if name == "execute_service":
             return await self.execute_service(
                 hass, function_config, arguments, llm_context, exposed_entities
@@ -566,26 +601,8 @@ class NativeFunction(Function):
         exposed_entities: list[dict[str, Any]],
     ) -> dict[str, Any]:
         """Send a targeted or whole-home Assist Satellite announcement."""
+        request = validate_native_broadcast(arguments)
         manager = await async_get_intercom(hass)
-        destination = arguments.get("destination")
-        whole_home = bool(arguments.get("whole_home", False))
-        if whole_home and destination:
-            raise HomeAssistantError(
-                "Choose either whole_home or a Broadcast destination"
-            )
-        target: dict[str, Any] = {"whole_home": whole_home}
-        if destination:
-            resolved = manager.resolve_named_target(str(destination))
-            if resolved is None:
-                raise HomeAssistantError(
-                    f"Unknown Broadcast destination: {destination}"
-                )
-            resolved.pop("name", None)
-            if "entity_id" in resolved:
-                resolved["entity_ids"] = [resolved.pop("entity_id")]
-            target.update(resolved)
-        if not whole_home and not destination:
-            raise HomeAssistantError("Choose a Broadcast destination or whole_home")
         origin_device_id = (
             getattr(llm_context, "device_id", None) if llm_context is not None else None
         )
@@ -594,13 +611,25 @@ class NativeFunction(Function):
         # authenticated HA user retain the existing trusted behavior.
         origin_entity_id = get_request_satellite()
         context = get_active_ha_context() or getattr(llm_context, "context", None)
+        from ..broadcast_command import require_broadcast_non_guest
+        from ..delayed_tools import DelayedExecutionContext
+
+        def validate_admission() -> None:
+            require_broadcast_non_guest()
+            if isinstance(llm_context, DelayedExecutionContext) and (
+                llm_context.function_type == "native"
+            ):
+                llm_context.require_due()
+
         result = await manager.async_send(
-            str(arguments.get("message", "")),
-            **target,
+            request.message,
+            whole_home=request.whole_home,
+            destination=request.destination,
             origin_entity_id=origin_entity_id,
             origin_device_id=origin_device_id,
             source="llm_tool",
             context=context,
+            _admission_started=validate_admission,
         )
         return {
             "success": True,
@@ -636,18 +665,18 @@ class NativeFunction(Function):
                 "Native service execution requires a nonempty target"
             )
 
+        # Check the positive selectors in their original shape. Only the
+        # registered service can establish whether "exclude" is a target selector.
         referenced = target_helpers.async_extract_referenced_entity_ids(
             hass, target_helpers.TargetSelection(selection)
         )
-        entity_ids = sorted(referenced.referenced | referenced.indirectly_referenced)
+        entity_ids = referenced.referenced | referenced.indirectly_referenced
         if not entity_ids:
             raise HomeAssistantError(
                 "Service target does not resolve to any Home Assistant entities"
             )
-        participating = set(entity_ids)
+        participating = entity_ids
         if domain is not None and service is not None:
-            from ..ha_actions import resolve_action_entity_ids
-
             participating = resolve_action_entity_ids(
                 hass, domain, service, service_data, participants=_service_participants
             )
@@ -662,20 +691,18 @@ class NativeFunction(Function):
             require_available=action_requires_available_entities(domain, service),
         )
 
-    async def execute_service_single(
+    def _prepare_native_service(
         self,
         hass: HomeAssistant,
-        function_config: dict[str, Any],
         service_argument: dict[str, Any],
-        llm_context: llm.LLMContext | None,
         exposed_entities: list[dict[str, Any]],
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], str, str, dict[str, Any]]:
         from ..execution_arguments import prepare_service_arguments
 
         service_argument = prepare_service_arguments(service_argument)
-        domain = service_argument["domain"]
-        service = service_argument["service"]
-        service_data = dict(service_argument["service_data"])
+        domain: str = service_argument["domain"]
+        service: str = service_argument["service"]
+        service_data: dict[str, Any] = service_argument["service_data"]
         validate_indirect_targets(service_data)
         if not any(
             prepare_service_target(service_data.get(key)) for key in SERVICE_TARGET_KEYS
@@ -689,20 +716,157 @@ class NativeFunction(Function):
         self.validate_service_targets(
             hass, service_data, exposed_entities, domain=domain, service=service
         )
+        return service_argument, domain, service, service_data
+
+    async def async_authorize_scheduled_services(
+        self,
+        hass: HomeAssistant,
+        arguments: dict[str, Any],
+        context: Context | None,
+        exposed_entities: list[dict[str, Any]] | None,
+        *,
+        single: bool = False,
+    ) -> None:
+        """Check native targets, HA access and schema before accepting a delayed action."""
+        actions = (
+            (arguments,) if single else _validate_execute_service_request(arguments)
+        )
+        with bind_active_ha_context(context):
+            exposed = (
+                get_exposed_entities(hass)
+                if exposed_entities is None
+                else exposed_entities
+            )
+            for action in actions:
+                _, domain, service, data = self._prepare_native_service(
+                    hass, action, exposed
+                )
+                await async_authorize_ha_action(
+                    hass, domain, service, data=data, context=context
+                )
+                validate_scheduled_service_data(hass, domain, service, data)
+
+    async def execute_service_single(
+        self,
+        hass: HomeAssistant,
+        function_config: dict[str, Any],
+        service_argument: dict[str, Any],
+        llm_context: llm.LLMContext | None,
+        exposed_entities: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        from ..timing_dispatch import check_materialized_native_timing
+
+        check_materialized_native_timing(service_argument)
+        service_argument, domain, service, service_data = self._prepare_native_service(
+            hass, service_argument, exposed_entities
+        )
+        return await self._async_execute_service_record(
+            hass,
+            service_argument,
+            domain,
+            service,
+            service_data,
+            getattr(llm_context, "context", None),
+            exposed_entities,
+        )
+
+    async def _async_execute_native_plan(
+        self,
+        hass: HomeAssistant,
+        plan: PreparedNativePlan,
+        llm_context: llm.LLMContext | None,
+        exposed_entities: list[dict[str, Any]],
+    ) -> list[dict[str, Any]] | dict[str, Any]:
+        from ..execution_outcomes import execution_child
+
+        context = getattr(llm_context, "context", None) or get_active_ha_context()
+        if getattr(context, "user_id", None) != plan.user_id:
+            raise HomeAssistantError("Native action caller changed after preparation")
+        try:
+            for item in plan.actions:
+                await async_authorize_prepared_action(
+                    hass, item, context, exposed_entities
+                )
+        except HomeAssistantError as err:
+            return self._refuse_native_plan(plan.plan.implementation, err)
+
+        async def execute(item: PreparedNativeAction) -> dict[str, Any]:
+            action = item.action
+            return await self._async_execute_service_record(
+                hass,
+                {
+                    "domain": action.domain,
+                    "service": action.service,
+                    "service_data": action.service_data,
+                },
+                action.domain,
+                action.service,
+                action.service_data,
+                context,
+                exposed_entities,
+                native_action=item,
+            )
+
+        if plan.plan.implementation == "execute_service_single":
+            return await execute(plan.actions[0])
+        results = []
+        for index, item in enumerate(plan.actions):
+            with execution_child(index):
+                results.append(await execute(item))
+        return results
+
+    @staticmethod
+    def _refuse_native_plan(
+        implementation: str, err: HomeAssistantError
+    ) -> list[dict[str, Any]] | dict[str, Any]:
+        from ..execution_outcomes import execution_refused
+
+        execution_refused()
+        log_handled_failure(_LOGGER, "Native Function Tool preparation refused", err)
+        failure = backend_failure(str(err), err)
+        return [failure] if implementation == "execute_service" else failure
+
+    async def _async_execute_service_record(
+        self,
+        hass: HomeAssistant,
+        service_argument: dict[str, Any],
+        domain: str,
+        service: str,
+        service_data: dict[str, Any],
+        context: Context | None,
+        exposed_entities: list[dict[str, Any]],
+        *,
+        native_action: PreparedNativeAction | None = None,
+    ) -> dict[str, Any]:
 
         from ..execution_outcomes import execution_operation, execution_refused
 
         with execution_operation("ha_service", service_argument) as operation:
             try:
-                action_result = await async_call_ha_action(
-                    hass,
-                    domain,
-                    service,
-                    data=service_data,
-                    blocking=True,
-                    context=getattr(llm_context, "context", None),
-                    include_response=True,
-                )
+                if native_action is None:
+                    action_result = await async_call_ha_action(
+                        hass,
+                        domain,
+                        service,
+                        data=service_data,
+                        blocking=True,
+                        context=context,
+                        include_response=True,
+                    )
+                else:
+                    await async_authorize_prepared_action(
+                        hass, native_action, context, exposed_entities
+                    )
+                    action_result = await _async_call_ha_action_unchecked(
+                        hass,
+                        domain,
+                        service,
+                        data=native_action.service_data.processed,
+                        blocking=True,
+                        context=context,
+                        include_response=True,
+                        native_action=native_action,
+                    )
                 result: dict[str, Any] = {"success": True}
                 if action_result:
                     result.update(action_result)
@@ -723,11 +887,15 @@ class NativeFunction(Function):
         llm_context: llm.LLMContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        _validate_execute_service_request(arguments)
+        actions = _validate_execute_service_request(arguments)
+        from ..timing_dispatch import check_materialized_native_timing
+
+        check_materialized_native_timing(arguments, actions)
         result = []
         from ..execution_outcomes import execution_child
 
-        for index, service_argument in enumerate(arguments.get("list", [])):
+        # Validate each action at its own position in the sequential batch.
+        for index, service_argument in enumerate(actions):
             with execution_child(index):
                 result.append(
                     await self.execute_service_single(
@@ -829,6 +997,13 @@ class NativeFunction(Function):
             # the configured symlink would detach HA from its shared file;
             # resolving again during rollback could target a different file.
             automation_path = await hass.async_add_executor_job(automation_path.resolve)
+            from ..delayed_tools import DelayedExecutionContext
+
+            if isinstance(llm_context, DelayedExecutionContext):
+                # YAML validation and the write lock may both outlast this grant.
+                await _async_require_admin(hass, llm_context)
+                if llm_context.function_type == "native":
+                    llm_context.require_due()
             definition = {key: value for key, value in config.items() if key != "id"}
             receipt = execution_started(
                 kind="automation_update",

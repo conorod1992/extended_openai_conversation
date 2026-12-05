@@ -229,7 +229,11 @@ async def test_live_memory_gate_and_embedding_provider(runtime_agent):
     }
     await agent._async_retrieve_memories(None, "query")
     agent._memory.set_embedding_provider.assert_called_with(
-        MemoryEmbeddingProvider(agent._async_create_embeddings, "changed"), "changed", space_id=agent._memory.set_embedding_provider.call_args.kwargs["space_id"], retry_identity=ANY
+        MemoryEmbeddingProvider(agent._async_create_embeddings, "changed"),
+        "changed",
+        space_id=agent._memory.set_embedding_provider.call_args.kwargs["space_id"],
+        owner=agent,
+        retry_identity=ANY,
     )
 
 
@@ -320,7 +324,7 @@ async def test_validation_once_and_results_in_provider_order(
             },
             "function": {
                 "type": "native",
-                "name": "get_history" if read_only else "execute_service_single",
+                "name": "get_history" if read_only else "send_broadcast",
             },
         }
         for index in range(2)
@@ -409,7 +413,7 @@ async def test_owned_executor_failure_closes_every_retained_call(
             "spec": {"name": str(index), "parameters": {"type": "object"}},
             "function": {
                 "type": "native",
-                "name": "get_history" if read_only else "execute_service_single",
+                "name": "get_history" if read_only else "send_broadcast",
             },
         }
         for index in range(3)
@@ -482,7 +486,7 @@ async def test_prefetch_uses_resolved_owner_and_records_each_retrieval_once(
         async_active=AsyncMock(side_effect=active)
     )
     agent._async_select_memories = select
-    trace = SimpleNamespace(phases_ms={}, memory={})
+    trace = SimpleNamespace(phases_ms={}, memory={}, completed_at=None)
     token = debug._ACTIVE_DEBUG_TRACE.set(trace)
     try:
         assert await agent._async_retrieve_memories(None, "query") == []

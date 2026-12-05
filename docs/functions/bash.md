@@ -20,6 +20,8 @@ function:
 
 Commands run through the host shell, so available programs depend on the Home Assistant installation. The default timeout is 300 seconds; a numeric `timeout` argument may lower it but cannot raise that maximum. Standard output and standard error are each truncated to 10,000 characters. Installing a Skill does not install its command-line or Python dependencies.
 
+A completed command returns `exit_code`, `stdout`, and `stderr` when present. A nonzero exit code remains available to callers and is logged as a partial outcome for Scheduled Actions. If a timeout or transport failure leaves the command's completion uncertain, check any effects before rerunning it.
+
 These checks reduce risk; they do not create an operating-system sandbox. Shell syntax, interpreters, and dynamically constructed paths can bypass lexical checks. Do not claim that Bash is safely confined to the workspace. Grant it only to trusted agents, keep its commands narrow, and avoid secrets in prompts or output.
 
 Use `read_file`, `write_file`, or `edit_file` when a task only needs file access; those tools have path containment checks without arbitrary shell execution. See [File Function Tools](file-tools.md).

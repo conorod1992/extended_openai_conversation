@@ -24,6 +24,10 @@ from custom_components.extended_openai_conversation_responses.const import (
 )
 from custom_components.extended_openai_conversation_responses.delayed_tools import (
     DATA_DELAYED_TOOL_MANAGER,
+    scheduled_action_local_time,
+)
+from custom_components.extended_openai_conversation_responses.exceptions import (
+    EffectOutcomeUnknown,
 )
 from custom_components.extended_openai_conversation_responses.functions import (
     BashFunction,
@@ -78,7 +82,10 @@ def _bash_step(directory, code):
 def _bash_workflow(directory, outcome):
     first = _bash_step(directory, "print('prepared')")
     if outcome == "timeout":
-        first = _bash_step(directory, "import time; time.sleep(5)")
+        first = _bash_step(
+            directory,
+            "from pathlib import Path; Path('first.txt').write_text('applied'); import time; time.sleep(5)",
+        )
     elif outcome == "launch":
         first["cwd"] = str(directory / "missing-directory")
     elif outcome == "nonzero":
@@ -155,13 +162,18 @@ async def test_saved_bash_composite_stops_later_step_only_on_execution_failure(
     else:
         replies = [
             _chat_sse_tool_call("bash-workflow-call", "bash_workflow", {"timeout": 1}),
-            _chat_sse_text("Stopped" if failed else "Published"),
         ]
+        if outcome != "timeout":
+            replies.append(_chat_sse_text("Stopped" if failed else "Published"))
     async with _transport(agent.entry, replies) as wire:
         result = await _authenticated_say(hass, agent, "run workflow", is_admin=True)
         wire.assert_complete(len(replies))
     assert (tmp_path / "later.txt").exists() is (not failed)
-    if route == "rule":
+    if outcome == "timeout":
+        assert (tmp_path / "first.txt").read_text() == "applied"
+        assert "may have taken effect" in _speech(result, successful=False)
+        assert not agent._usage.runs[-1].successful
+    elif route == "rule":
         assert _speech(result, successful=not failed) == (
             "Preparation failed" if failed else "Published"
         )
@@ -190,11 +202,13 @@ async def test_direct_bash_execution_failure_keeps_legacy_error_response(
 ):
     function = BashFunction()
     config = function.validate_schema(_bash_workflow(tmp_path, outcome)["sequence"][0])
-    result = await function.execute(hass, config, {"timeout": 1}, None, [])
-    assert set(result) == {"error"}
     if outcome == "timeout":
-        assert result["error"] == "Command timed out after 1 seconds"
+        with pytest.raises(EffectOutcomeUnknown, match="may have taken effect"):
+            await function.execute(hass, config, {"timeout": 1}, None, [])
+        assert (tmp_path / "first.txt").read_text() == "applied"
     else:
+        result = await function.execute(hass, config, {"timeout": 1}, None, [])
+        assert set(result) == {"error"}
         assert "missing-directory" in result["error"]
 
 
@@ -321,7 +335,9 @@ async def _authenticated_say(hass, agent, text, *, is_admin=False):
 
 @pytest.mark.usefixtures("real_store_io")
 @pytest.mark.parametrize("api_mode", ["chat_completions", "responses"])
-@pytest.mark.parametrize("effect", ["service", "memory", "schedule"])
+@pytest.mark.parametrize(
+    "effect", ["service", "memory", "schedule", "schedule_uncertain"]
+)
 async def test_assist_reports_lost_effect_acknowledgements(
     hass, monkeypatch, api_mode, effect
 ):
@@ -361,6 +377,7 @@ async def test_assist_reports_lost_effect_acknowledgements(
         "Acknowledgement owner", group_ids=[GROUP_ID_ADMIN]
     )
     scheduler = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    scheduled = effect in {"schedule", "schedule_uncertain"}
     tool_name = "ack_probe"
     arguments = {"domain": "light", "service": "toggle", "entity_id": "light.ack_probe"}
     if effect == "memory":
@@ -371,16 +388,20 @@ async def test_assist_reports_lost_effect_acknowledgements(
             "source": "explicit",
             "intent": "user_request",
         }
-    elif effect == "schedule":
+    elif scheduled:
         arguments["delay"] = {"seconds": 900}
 
-    if effect in {"memory", "schedule"}:
+    writes = 0
+    if scheduled or effect == "memory":
         store = agent._memory._storage if effect == "memory" else scheduler._store
         save = store.async_save
 
         async def commit_then_lose_ack(data):
+            nonlocal writes
+            writes += 1
             await save(data)
-            raise OSError("Private Store acknowledgement failed")
+            if effect != "schedule" or writes == 1:
+                raise OSError("Private Store acknowledgement failed")
 
         monkeypatch.setattr(store, "async_save", commit_then_lose_ack)
 
@@ -400,6 +421,13 @@ async def test_assist_reports_lost_effect_acknowledgements(
             language="en",
         )
         wire.assert_complete(len(replies))
+        if scheduled:
+            assert writes == 2
+            stored = await scheduler._store.async_load()
+            assert len(stored["calls"]) == 1
+            assert [
+                record.as_dict() for record in scheduler._records.values()
+            ] == stored["calls"]
         if effect == "schedule":
             assert _speech(result) == "Scheduled the action"
             body = wire.requests[1]["body"]
@@ -416,12 +444,14 @@ async def test_assist_reports_lost_effect_acknowledgements(
                     for item in body["messages"]
                     if item.get("tool_call_id") == "effect-ack"
                 )
-            assert json.loads(result_payload) == {"result": "Scheduled"}
-            stored = await scheduler._store.async_load()
-            assert len(stored["calls"]) == 1
-            assert [
-                record.as_dict() for record in scheduler._records.values()
-            ] == stored["calls"]
+            assert json.loads(result_payload) == {
+                "result": "Scheduled",
+                "action_id": stored["calls"][0]["call_id"],
+                "scheduled_at": stored["calls"][0]["due_at"],
+                "scheduled_at_local": scheduled_action_local_time(
+                    hass, stored["calls"][0]["due_at"]
+                ),
+            }
         else:
             assert "may have taken effect" in _speech(result, successful=False)
 
@@ -699,3 +729,236 @@ async def test_public_rest_default_retry_does_not_repeat_completed_post(hass, mo
         spec=wire.requests[0]["body"]["tools"][0]["function"]
         assert spec["strict"] is False
         wire.assert_complete(3)
+
+
+@pytest.mark.parametrize("api_mode", ["chat_completions", "responses"])
+async def test_extreme_delay_is_correctable_on_the_provider_wire(hass, api_mode):
+    """The failed validation yields model feedback and a corrected call can save."""
+    tool = {
+        "spec": {
+            "name": "delayed_probe",
+            "description": "Run a delayed acceptance probe.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "delay": {
+                        "type": "object",
+                        "properties": {"seconds": {"type": "number"}},
+                    }
+                },
+            },
+        },
+        "function": {"type": "template", "value_template": "{{ 'done' }}"},
+    }
+    agent = await _contract_agent(
+        hass, api_mode=api_mode, functions=[tool], function_tool_error_recovery=True
+    )
+    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    responses = api_mode == "responses"
+    tool_frame = _responses_sse_tool_call if responses else _chat_sse_tool_call
+    text_frame = _responses_sse_text if responses else _chat_sse_text
+    async with _transport(
+        agent.entry,
+        [
+            tool_frame(
+                "extreme",
+                "delayed_probe",
+                {"delay": {"seconds": "1e-9999999999999999999999999999999"}},
+            ),
+            tool_frame("corrected", "delayed_probe", {"delay": {"seconds": 900}}),
+            text_frame("Scheduled the probe."),
+        ],
+    ) as wire:
+        result = await conversation.async_converse(
+            hass=hass,
+            text="Schedule the probe.",
+            conversation_id=None,
+            context=Context(),
+            language="en",
+            agent_id=agent.entry.entry_id,
+        )
+        assert _speech(result) == "Scheduled the probe."
+        wire.assert_complete(3)
+
+    def payload(index, call_id):
+        body = wire.requests[index]["body"]
+        return next(
+            json.loads(item["output" if responses else "content"])
+            for item in body["input" if responses else "messages"]
+            if item.get("call_id" if responses else "tool_call_id") == call_id
+            and (not responses or item["type"] == "function_call_output")
+        )
+
+    feedback = payload(1, "extreme")["result"]
+    assert feedback["code"] == "invalid_arguments"
+    assert feedback["stage"] == "pre_dispatch_validation"
+    assert feedback["error"].startswith("Invalid Function Tool delay")
+    [record] = manager._records.values()
+    assert record.arguments == {"delay": {"seconds": 900}}
+    assert payload(2, "corrected") == {
+        "result": "Scheduled",
+        "action_id": record.call_id,
+        "scheduled_at": record.due_at,
+        "scheduled_at_local": scheduled_action_local_time(hass, record.due_at),
+    }
+
+
+@pytest.mark.parametrize(
+    ("api_mode", "streaming", "provider_fails_after_cancel"),
+    [
+        ("chat_completions", True, False),
+        ("chat_completions", False, False),
+        ("responses", True, False),
+        ("responses", False, False),
+        ("responses", True, True),
+    ],
+)
+async def test_scheduled_action_followup_through_real_ha_and_provider_wire(
+    hass, monkeypatch, api_mode, streaming, provider_fails_after_cancel
+):
+    """List a pending job, then cancel the listed ID on a follow-up."""
+    from dataclasses import replace
+
+    from homeassistant.helpers import llm
+
+    from custom_components.extended_openai_conversation_responses import entity
+
+    agent = await _contract_agent(hass, api_mode=api_mode, functions=[])
+    user = await hass.auth.async_create_user(
+        "Scheduled Actions owner", group_ids=[GROUP_ID_ADMIN]
+    )
+    context = Context(user_id=user.id)
+    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    # Pending work remains manageable without a configured delay-capable tool.
+    record = await manager.async_schedule(
+        agent,
+        "retired_function",
+        {"private": "do not send"},
+        llm.LLMContext(
+            platform=DOMAIN,
+            context=context,
+            language=hass.config.language,
+            assistant="conversation",
+            device_id=None,
+        ),
+        execution_delay={"seconds": 900},
+    )
+    build = entity.build_provider_request_snapshot
+
+    def with_streaming(*args, **kwargs):
+        snapshot = build(*args, **kwargs)
+        return replace(
+            snapshot, api_kwargs={**snapshot.api_kwargs, "stream": streaming}
+        )
+
+    monkeypatch.setattr(entity, "build_provider_request_snapshot", with_streaming)
+    responses = api_mode == "responses"
+    tool_frame = _responses_sse_tool_call if responses else _chat_sse_tool_call
+    text_frame = _responses_sse_text if responses else _chat_sse_text
+
+    def wire_result(stream):
+        if streaming or isinstance(stream, tuple):
+            return stream
+        frames = [
+            json.loads(line.removeprefix(b"data: "))
+            for line in stream.splitlines()
+            if line.startswith(b"data: ") and line != b"data: [DONE]"
+        ]
+        if responses:
+            return 200, next(
+                frame["response"]
+                for frame in frames
+                if frame["type"] == "response.completed"
+            )
+        completion = frames[0]
+        completion["object"] = "chat.completion"
+        for choice in completion["choices"]:
+            message = choice.pop("delta")
+            for call in message.get("tool_calls", []):
+                call.pop("index")
+            choice["message"] = message
+        return 200, completion
+
+    async def ask(text, cid, frames):
+        async with _transport(
+            agent.entry, [wire_result(frame) for frame in frames]
+        ) as wire:
+            result = await conversation.async_converse(
+                hass=hass,
+                text=text,
+                conversation_id=cid,
+                context=context,
+                language="en",
+                agent_id=agent.entry.entry_id,
+            )
+            wire.assert_complete(2)
+            for attempt in wire.requests:
+                assert attempt["body"]["stream"] is streaming
+            return result, wire.requests
+
+    listed, requests = await ask(
+        "What actions are scheduled?",
+        None,
+        [
+            tool_frame("list-pending", "list_scheduled_actions", {}),
+            text_frame("There is one action."),
+        ],
+    )
+    assert _speech(listed) == "There is one action."
+    schemas = requests[0]["body"]["tools"]
+    names = {
+        tool["name"] if responses else tool["function"]["name"] for tool in schemas
+    }
+    assert {"list_scheduled_actions", "cancel_scheduled_action"} <= names
+
+    def result_from(request_list, call_id):
+        body = request_list[1]["body"]
+        text = next(
+            item["output" if responses else "content"]
+            for item in body["input" if responses else "messages"]
+            if item.get("call_id" if responses else "tool_call_id") == call_id
+            and (not responses or item["type"] == "function_call_output")
+        )
+        return json.loads(json.loads(text)["result"])
+
+    listed_actions = result_from(requests, "list-pending")
+    assert listed_actions == {
+        "status": "ok",
+        "actions": [
+            {
+                "action_id": record.call_id,
+                "scheduled_at": record.due_at,
+                "reference": record.call_id[:12],
+                "scheduled_at_local": scheduled_action_local_time(hass, record.due_at),
+                "created_at": record.created_at,
+                "created_at_local": scheduled_action_local_time(hass, record.created_at),
+                "description": "Function Tool: retired_function",
+            }
+        ],
+    }
+
+    cancelled, requests = await ask(
+        "Cancel that action.",
+        listed.conversation_id,
+        [
+            tool_frame(
+                "cancel-pending",
+                "cancel_scheduled_action",
+                {"action_id": record.call_id},
+            ),
+            (
+                (503, {"error": {"message": "provider unavailable", "type": "server_error"}})
+                if provider_fails_after_cancel
+                else text_frame("Cancelled.")
+            ),
+        ],
+    )
+    if provider_fails_after_cancel:
+        assert cancelled.response.error_code is not None
+    else:
+        assert _speech(cancelled) == "Cancelled."
+    assert result_from(requests, "cancel-pending") == {
+        "status": "cancelled",
+        "action_id": record.call_id,
+    }
+    assert (await manager._store.async_load())["calls"] == []

@@ -260,11 +260,11 @@ test("Knowledge warns before a separate submission creates an exact copy", async
       : {status:"duplicate"};
   };
   await panel._saveKnowledge();
-  assert.match(panel.visibleError, /identical Knowledge source already exists/);
+  assert.match(panel.visibleError, /Another Knowledge source has the same content/);
   assert.equal(panel._knowledgeMode, "create");
   await panel._saveKnowledge();
   assert.equal(requests.length, 2);
-  assert.equal(requests[0].confirm_duplicate, undefined);
+  assert.equal(requests[0].confirm_duplicate, false);
   assert.equal(requests[1].confirm_duplicate, true);
   assert.equal(requests[0].create_token, requests[1].create_token);
   assert.equal(panel._editingSource.source_id, "copy");
@@ -318,7 +318,7 @@ for (const operation of ["_deleteSource", "_deleteMemory", "_disableGuestMode", 
       panel._hass.callWS = async request => {
         writes.push(request.subentry_id);
         records[request.subentry_id] = [];
-        return operation === "_disableGuestMode" ? {status:{active:false}}
+        return operation === "_disableGuestMode" ? {status:{state:"inactive"}}
           : operation === "_clearUsageDetails" ? {deleted_requests:1, deleted_runs:1} : {deleted:1};
       };
       panel._refreshGuestModeMutation = async () => {};
@@ -365,7 +365,7 @@ for (const operation of ["_updateGuestMode", "_disableGuestMode", "_saveReassign
       writes++;
       return operation === "_saveReassign" ? {reassigned:1}
         : operation === "_clearUsageDetails" ? {deleted_requests:0, deleted_runs:1}
-        : operation === "_deleteSession" ? {deleted_sessions:1} : {status:{active:true}};
+        : operation === "_deleteSession" ? {deleted_sessions:1} : {status:{state:operation === "_disableGuestMode" ? "inactive" : "active"}};
     };
     panel._contentData = {sessions:{sessions:[{session_id:"session"}]}};
     panel._refreshGuestModeMutation = async () => { throw Error("status render failed"); };
@@ -428,6 +428,39 @@ test("duplicate's lost response remains uncertain without an automatic second cr
   assert.match(panel.toasts.at(-1)[0], /Unable to duplicate agent: .*outcome is unknown/);
   assert.equal(panel._eocRequestDiagnostics.at(-1).status, "uncertain");
   assert.equal(button.disabled, false);
+});
+
+test("debug capture can be disabled while an acknowledged enable is still refreshing", async () => {
+  const panel = new DebugPanel();
+  panel._status = {enabled:false, limit:10, count:0};
+  panel._agent = {entry_id:"entry-1", subentry_id:"agent-1"};
+  panel._render = () => {};
+  panel._toast = () => {};
+  const writes = [];
+  panel._hass = {callWS:async message => {
+    writes.push(message.enabled);
+    return {enabled:message.enabled, limit:10};
+  }};
+  let releaseRefresh, refreshStarted;
+  const heldRefresh = new Promise(resolve => { releaseRefresh = resolve; });
+  const began = new Promise(resolve => { refreshStarted = resolve; });
+  let refreshes = 0;
+  panel._fetchRuns = async () => {
+    if (++refreshes === 1) {
+      refreshStarted();
+      await heldRefresh;
+    }
+  };
+  const first = panel._configure({enabled:true});
+  await began;
+  try {
+    await panel._configure({enabled:false});
+    assert.deepEqual(writes, [true, false]);
+    assert.equal(panel._status.enabled, false);
+  } finally {
+    releaseRefresh();
+    await first;
+  }
 });
 
 for (const shape of ["nested", "bare"]) {
@@ -611,7 +644,7 @@ for (const mode of ["current", "new"]) {
     panel._importRevision = "r1";
     panel._configData = {revision:"r1"};
     let writes = 0, discarded = 0;
-    panel._call = async () => { writes++; return {status:mode === "current" ? "updated" : "created", subentry_id:"imported"}; };
+    panel._call = async () => { writes++; return {status:mode === "current" ? "updated" : "created", subentry_id:mode === "current" ? panel._agentId : "imported"}; };
     panel._clearConfigDraft = () => { discarded++; };
     await applyConfigurationImport(panel, panel.shadowRoot);
     assert.equal(panel._importDocument, null);
@@ -689,8 +722,9 @@ test("sensitivity: duplicate witness detects a bypassed request acknowledgement 
 });
 
 test("sensitivity: a retired authentication confirmation cannot dispatch a deletion", async () => {
-  const guarded = 'if (!sourceId || !await this._confirm("Delete Knowledge source?", "This permanently removes the selected source from this agent\'s local Knowledge Library.", "Delete")) return;\n    if (!configurationSubmissionIsCurrent(this, submission) || !this._ownsRetainedMutation(owner)) return;';
-  const mutant = await mutantModule("management-panel.js", guarded, guarded.slice(0, guarded.indexOf("\n")));
+  const readOnlyGuard = "if (knowledgeSourcesReadOnly(this._result)) return;";
+  const guarded = "if (!configurationSubmissionIsCurrent(this, submission) || !this._ownsRetainedMutation(owner)) return;\n    " + readOnlyGuard;
+  const mutant = await mutantModule("management-panel.js", guarded, readOnlyGuard);
   async function witness(PanelType) {
     const {panel} = host("knowledge", PanelType);
     let deleted = 0;
@@ -702,6 +736,35 @@ test("sensitivity: a retired authentication confirmation cannot dispatch a delet
   await witness(Panel);
   await assert.rejects(() => witness(mutant.ExtendedOpenAIManagementPanel), /retired authentication confirmation must not delete/);
 });
+
+for (const newer of [false, true]) {
+  test(`a deleted Knowledge creation acknowledges history while preserving newer drafts (${newer})`, async () => {
+    const {panel, dialog} = host();
+    const original = panel._knowledgeValues();
+    let values = original, reads = 0;
+    const requests = [];
+    panel._knowledgeValues = () => values;
+    panel._revalidateAcknowledgedCollection = () => { reads++; };
+    panel._call = async (_section, action, payload) => {
+      requests.push({action, ...payload});
+      if (requests.length === 1) throw Object.assign(new Error("Lost response"), {mutationOutcome:"uncertain"});
+      return {status:"deleted_after_create", creation_receipt:{source_id:"deleted", created_at:"2026-01-01"}};
+    };
+    await panel._saveKnowledge();
+    if (newer) values = {...original, content:"Later draft"};
+    await panel._saveKnowledge();
+    assert.deepEqual(requests[0], requests[1]);
+    assert.equal(dialog.__eocKnowledgeCreate, undefined);
+    assert.equal(panel._editingSource ?? null, null);
+    assert.equal(dialog.open, newer);
+    assert.deepEqual(panel._result.sources, []);
+    assert.equal(reads, 1);
+    if (newer) {
+      assert.match(panel.visibleError, /newer draft is still here/);
+      assert.equal(panel._knowledgeValues().content, "Later draft");
+    }
+  });
+}
 
 test("sensitivity: primitive reply processing cannot replace the uncertain mutation outcome", async () => {
   const file = new URL("mutation-response.js", frontend);
@@ -779,7 +842,7 @@ test("Guest Mode reports a saved timer failure and reloads without replaying the
   control("#guest-end");
   control("#guest-indefinite").checked = true;
   const actions = [];
-  const saved = {active_from:"2026-11-04T12:00:00Z", active_until:null, indefinite:true};
+  const saved = {state:"active_indefinitely", active_from:"2026-11-04T12:00:00Z", active_until:null, indefinite:true};
   panel._hass.callWS = async request => {
     actions.push(request.action);
     if (request.action === "update") {
@@ -795,7 +858,7 @@ test("Guest Mode reports a saved timer failure and reloads without replaying the
 });
 
 
-for (const transition of ["none", "agent", "user", "auth-round-trip", "detached", "refresh-fails", "invalid-ack"]) {
+for (const transition of ["none", "agent", "draft", "user", "auth-round-trip", "detached", "refresh-fails", "invalid-ack"]) {
   test(`Built-in Broadcast setting owns its acknowledgement: ${transition}`, async () => {
     const {panel, control} = host();
     panel._viewKey = () => "overview"; panel._e = String; panel._titleCase = String;
@@ -815,6 +878,7 @@ for (const transition of ["none", "agent", "user", "auth-round-trip", "detached"
       assert.equal(request.enabled, false);
       writes++; state.builtin_voice_command = false;
       if (transition === "agent") panel._agentId = "other-agent";
+      if (transition === "draft") panel._eocDraftGeneration = (panel._eocDraftGeneration || 0) + 1;
       if (transition === "user") panel._hass = {...panel._hass, user:{id:"other-user"}};
       if (transition === "auth-round-trip") authenticationRoundTrip(panel);
       if (transition === "detached") Object.defineProperty(panel, "isConnected", {value:false});
@@ -830,7 +894,7 @@ for (const transition of ["none", "agent", "user", "auth-round-trip", "detached"
     assert.equal(panel._broadcastMessage, "Retained composer");
     assert.equal(panel._broadcastAttempt, attempt);
     assert.deepEqual([...panel._broadcastSelected], ["assist_satellite.kitchen"]);
-    if (["agent", "user", "auth-round-trip", "detached"].includes(transition)) {
+    if (["user", "auth-round-trip", "detached"].includes(transition)) {
       assert.equal(reads, 0);
       assert.deepEqual(panel.toasts, []);
     } else if (transition === "refresh-fails") {
@@ -883,6 +947,7 @@ for (const [selector, action, field] of [
     assert.equal(toggle.disabled, false, "the original owner's retained switch is usable again");
     assert.equal(writes, 1, "settlement never replays the setting write");
     assert.equal(reads, 0, "the retired operation cannot refresh the returned session");
+    assert.equal(panel._eocBroadcastSettingsRevision, undefined, "the retired acknowledgement cannot invalidate a new session's snapshot");
     assert.deepEqual(panel.toasts, []);
   });
 }

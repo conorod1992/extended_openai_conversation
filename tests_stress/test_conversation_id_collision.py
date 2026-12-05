@@ -23,6 +23,9 @@ from homeassistant.components import conversation
 from homeassistant.components.conversation.chat_log import DATA_CHAT_LOGS
 from homeassistant.core import Context, HomeAssistant
 from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
+from tests_real_ha.test_cross_feature_acceptance import (
+    _converse_across_core_owner_boundary,
+)
 from tests_real_ha.test_provider_wire_e2e import (
     _chat_sse_text,
     _install_wire,
@@ -79,8 +82,9 @@ async def test_device_continuity_owner_transition_isolated_on_provider_wire(
         if core_expired:
             hass.data.get(DATA_CHAT_LOGS, {}).clear()
         marker = markers[index] if index < 4 else "ALICE_RETURN_MARKER"
-        result = await conversation.async_converse(
-            hass=hass,
+        result = await _converse_across_core_owner_boundary(
+            hass,
+            wire.requests,
             text=marker,
             conversation_id=ids[-1] if ids else None,
             context=Context(user_id=user_id),
@@ -277,8 +281,9 @@ async def test_same_conversation_id_cannot_cross_user_or_agent_boundaries(
     results = []
     for agent_index, user in ((0, users[0]), (0, users[1]), (1, users[0])):
         marker = private_markers[(agent_index, user.id)]
-        result = await conversation.async_converse(
-            hass=hass,
+        result = await _converse_across_core_owner_boundary(
+            hass,
+            observed,
             text=f"Keep this turn private: {marker}",
             conversation_id=collision_id,
             context=Context(user_id=user.id),

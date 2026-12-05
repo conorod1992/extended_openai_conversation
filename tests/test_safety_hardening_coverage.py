@@ -106,6 +106,8 @@ def test_execute_service_validation_rejects_invalid_and_oversized_batches() -> N
     """Native service execution is bounded before Home Assistant actions begin."""
     with pytest.raises(HomeAssistantError, match="list must be an array"):
         safety_hardening._validate_execute_service_request({"list": "not-a-list"})
+    with pytest.raises(HomeAssistantError, match="at least one action"):
+        safety_hardening._validate_execute_service_request({"list": []})
 
     with pytest.raises(HomeAssistantError, match="may contain at most"):
         safety_hardening._validate_execute_service_request(
@@ -225,31 +227,27 @@ async def test_expire_pending_broadcasts_preserves_only_in_flight_delivery(
 ) -> None:
     """Disabling Broadcast expires queued work but never rewrites terminal/in-flight work."""
     entity_id = "assist_satellite.kitchen"
-    pending = _Delivery("pending")
-    delivering = _Delivery("delivering")
-    delivered = _Delivery("delivered")
-    missing = SimpleNamespace(deliveries={})
-    pending_item = SimpleNamespace(id="pending", deliveries={entity_id: pending})
-    delivering_item = SimpleNamespace(
-        id="delivering", deliveries={entity_id: delivering}
-    )
-    delivered_item = SimpleNamespace(id="delivered", deliveries={entity_id: delivered})
     from custom_components.extended_openai_conversation_responses.intercom import (
         IntercomManager,
     )
+    from tests.test_intercom import _coverage_message
 
+    pending = _coverage_message(entity_id, status="pending")
+    delivering = _coverage_message(entity_id, status="delivering")
+    delivered = _coverage_message(entity_id, status="delivered")
+    pending.id, delivering.id, delivered.id = "pending", "delivering", "delivered"
     manager = IntercomManager(hass)
-    manager._queues = {
-        entity_id: deque([missing, pending_item, delivering_item, delivered_item]),
-        "assist_satellite.empty": deque(),
-    }
+    manager._active = {item.id: item for item in (pending, delivering)}
+    manager._history.appendleft(delivered)
+    manager._queues[entity_id] = deque([delivering, pending])
     manager._store = SimpleNamespace(async_save=AsyncMock())
     await IntercomManager.async_set_enabled(manager, False)
 
-    assert pending.status == "expired"
-    assert delivered.status == "delivered"
+    assert pending.deliveries[entity_id].status == "expired"
+    assert delivered.deliveries[entity_id].status == "delivered"
     assert list(manager._queues) == [entity_id]
-    assert list(manager._queues[entity_id]) == [delivering_item]
+    assert list(manager._queues[entity_id]) == [delivering]
+    assert [item["id"] for item in manager.pending()] == [delivering.id]
 
 
 @pytest.mark.asyncio

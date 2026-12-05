@@ -89,7 +89,9 @@ DIMENSIONS: dict[str, tuple[Any, ...]] = {
     "local_intent_delayed_commands_to_ai": (False, True),
     "conversation_continuity": ("ha_default", "user", "device"),
     "voice_scope_policy": ("unretained", "shared", "default_user", "device_mapping"),
-    "voice_unmapped_policy": tuple(const.VOICE_POLICIES),
+    # Generated states are newly authored. Legacy unmapped device mapping is
+    # covered separately as saved configuration, where it stays unretained.
+    "voice_unmapped_policy": tuple(const.VOICE_UNMAPPED_POLICIES),
     "voice_device_mappings": ("none", "mapped"),
     "exposed_entities_enabled": (False, True),
     "speech_processing_enabled": (False, True),
@@ -386,7 +388,9 @@ def generate(seed: int, *, heavy: bool, budget: int | None = None) -> CoveringSu
     capability_by_model = tuple(capability_index[("chat_model",)].values())
     diverse = 0
     for attempt in range(6000):
-        if diverse >= 1200:
+        # Give the expanded catalogue enough cross-feature candidates to keep
+        # the final covering suite within its existing case budget.
+        if diverse >= 3600:
             break
         capability = rng.choice(capability_by_model[attempt % len(capability_by_model)])
         state = {

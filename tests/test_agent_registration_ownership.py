@@ -8,8 +8,10 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from custom_components.extended_openai_conversation_responses import (
+    agent_configuration,
     conversation,
     conversation_archive,
+    guest_mode,
 )
 from tests.test_agent_configuration_lifecycle import startup as startup
 
@@ -36,15 +38,15 @@ async def test_removed_initialization_cannot_publish_resources(startup, stage):
     getter.side_effect = initialize
     task = asyncio.create_task(startup.agent.async_added_to_hass())
     await entered.wait()
-    ready = startup.agent._agent_ready
+    ready = startup.agent._agent_registration.ready
     _remove(startup)
-    retired_while_initializing = startup.agent._agent_initialization_failed
+    retired_while_initializing = startup.agent._agent_registration.retired
     assert not ready.is_set()
     release.set()
     await task
     try:
         assert retired_while_initializing
-        assert startup.agent._agent_initialization_failed
+        assert startup.agent._agent_registration.retired
         assert startup.scheduled == []
         conversation.conversation.async_set_agent.assert_not_called()
     finally:
@@ -83,12 +85,12 @@ async def test_old_initialization_cannot_settle_new_registration(
     )
     old = asyncio.create_task(startup.agent.async_added_to_hass())
     await entered[0].wait()
-    old_ready = startup.agent._agent_ready
+    old_ready = startup.agent._agent_registration.ready
     old_callbacks = startup.removals[:]
     _remove(startup)
     new = asyncio.create_task(startup.agent.async_added_to_hass())
     await entered[1].wait()
-    new_ready = startup.agent._agent_ready
+    new_ready = startup.agent._agent_registration.ready
     release[0].set()
     old_result = await asyncio.gather(old, return_exceptions=True)
     try:
@@ -99,12 +101,12 @@ async def test_old_initialization_cannot_settle_new_registration(
         else:
             assert old_result == [None]
         assert old_ready.is_set()
-        assert startup.agent._agent_ready is new_ready
+        assert startup.agent._agent_registration.ready is new_ready
         assert not new_ready.is_set()
-        assert not startup.agent._agent_initialization_failed
+        assert not startup.agent._agent_registration.failed
         for callback in old_callbacks:
             callback()
-        assert not startup.agent._agent_initialization_failed
+        assert not startup.agent._agent_registration.failed
         assert not new_ready.is_set()
         conversation.conversation.async_set_agent.assert_not_called()
         assert len(startup.scheduled) == 1
@@ -114,7 +116,7 @@ async def test_old_initialization_cannot_settle_new_registration(
         await new
     try:
         assert new_ready.is_set()
-        assert not startup.agent._agent_initialization_failed
+        assert not startup.agent._agent_registration.failed
         conversation.conversation.async_set_agent.assert_called_once()
         assert len(startup.scheduled) == 1
     finally:
@@ -139,14 +141,14 @@ async def test_waiter_cannot_cross_registration_identity(startup, replacements):
             entered.set()
             return await super().wait()
 
-    first = startup.agent._agent_ready = ObservedReady()
+    first = ObservedReady()
+    startup.agent._agent_registration = conversation.AgentRegistration(ready=first)
     request = SimpleNamespace(text="", language="en", conversation_id=None)
     old = asyncio.create_task(startup.agent._async_process(request))
     await entered.wait()
     for _ in range(replacements):
-        startup.agent._agent_ready = asyncio.Event()
-    startup.agent._agent_ready.set()
-    startup.agent._agent_initialization_failed = False
+        startup.agent._agent_registration = conversation.AgentRegistration(ready=asyncio.Event())
+    startup.agent._agent_registration.ready.set()
     first.set()
     stale = await old
     assert stale.response.error_code is not None
@@ -175,8 +177,148 @@ async def test_retirement_during_maintenance_admission_skips_initialization(
     for getter in startup.getters.values():
         getter.assert_not_awaited()
     assert startup.scheduled == []
-    assert startup.agent._agent_ready.is_set()
-    assert startup.agent._agent_initialization_failed
+    assert startup.agent._agent_registration.ready.is_set()
+    assert startup.agent._agent_registration.retired
+
+
+async def test_retired_optional_load_cannot_publish_into_replacement(startup):
+    entered, release = asyncio.Event(), asyncio.Event()
+    previous, replacement = object(), object()
+    getter = startup.getters["knowledge"]
+
+    async def old_load(*_args):
+        entered.set()
+        await release.wait()
+        return previous
+
+    getter.side_effect = old_load
+    retired = startup.agent._agent_registration = conversation.AgentRegistration()
+    old = asyncio.create_task(
+        conversation.async_ensure_optional_manager(
+            startup.agent,
+            attribute="_knowledge",
+            subsystem="knowledge",
+            loader=getter,
+            failure_message="Unable to load Knowledge",
+        )
+    )
+    await entered.wait()
+    retired.retire()
+
+    getter.side_effect = None
+    getter.return_value = replacement
+    try:
+        await startup.agent.async_added_to_hass()
+        current = startup.agent._agent_registration
+        assert current is not retired and current.ready.is_set()
+        assert startup.agent._knowledge is replacement
+        assert retired.optional_loads["_knowledge"] is not None
+        assert current.optional_loads == {}
+    finally:
+        release.set()
+        with pytest.raises(conversation.AgentRegistrationRetired):
+            await old
+    assert startup.agent._knowledge is replacement
+    assert current.optional_loads == {}
+    conversation.conversation.async_set_agent.assert_called_once()
+    _remove(startup)
+
+
+async def test_timed_out_optional_load_is_reused_and_can_recover(startup, monkeypatch):
+    agent = startup.agent
+    registration = agent._agent_registration = conversation.AgentRegistration()
+    monkeypatch.setattr(agent_configuration, "_OPTIONAL_LOAD_TIMEOUT", 0)
+    entered, release = asyncio.Event(), asyncio.Event()
+    manager = object()
+
+    async def load():
+        entered.set()
+        await release.wait()
+        return manager
+
+    loader = AsyncMock(side_effect=load)
+    try:
+        with pytest.raises(TimeoutError, match="still loading"):
+            await agent_configuration.async_load_optional(agent, "knowledge", loader)
+        await entered.wait()
+        running = registration.optional_loads["knowledge"]
+        with pytest.raises(TimeoutError, match="still loading"):
+            await agent_configuration.async_load_optional(agent, "knowledge", loader)
+        assert registration.optional_loads["knowledge"] is running
+        loader.assert_awaited_once()
+        release.set()
+        assert await running is manager
+        assert (
+            await agent_configuration.async_load_optional(agent, "knowledge", loader)
+            is manager
+        )
+        assert not registration.optional_loads
+        loader.assert_awaited_once()
+    finally:
+        release.set()
+        await asyncio.gather(*registration.optional_loads.values(), return_exceptions=True)
+
+
+async def test_retired_reconciliation_waiter_leaves_replacement_settings_alone(
+    startup, monkeypatch
+):
+    agent = startup.agent
+    registration = agent._agent_registration = conversation.AgentRegistration()
+    lock = asyncio.Lock()
+    setattr(agent, agent_configuration._RUNTIME_CONFIG_LOCK, lock)
+    refresh = Mock()
+    monkeypatch.setattr(agent_configuration, "_refresh_non_manager_state", refresh)
+    async with lock:
+        reconcile = asyncio.create_task(
+            agent_configuration.async_reconcile_runtime_configuration(agent, force=True)
+        )
+        await asyncio.sleep(0)
+        assert not reconcile.done()
+        registration.retire()
+        replacement = agent._agent_registration = conversation.AgentRegistration()
+    with pytest.raises(conversation.AgentRegistrationRetired):
+        await reconcile
+    assert agent._agent_registration is replacement
+    refresh.assert_not_called()
+
+
+async def test_retired_guest_recovery_cannot_replace_new_registrations_manager(
+    startup, monkeypatch
+):
+    agent = startup.agent
+    await agent.async_added_to_hass()
+    old_manager = agent._guest_mode = SimpleNamespace(initialized=False)
+    old_registration = agent._agent_registration
+    entered, release = asyncio.Event(), asyncio.Event()
+    stale_result = object()
+
+    async def recover(*_args):
+        entered.set()
+        await release.wait()
+        return stale_result
+
+    monkeypatch.setattr(guest_mode, "async_get_guest_mode", recover)
+    task = asyncio.create_task(
+        agent_configuration.async_reconcile_runtime_configuration(agent, force=True)
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        assert agent._guest_mode is old_manager
+        _remove(startup)
+        replacement = object()
+        startup.getters["guest_mode"].return_value = replacement
+        await agent.async_added_to_hass()
+        assert old_registration.retired
+        assert agent._agent_registration is not old_registration
+        assert agent._guest_mode is replacement
+        release.set()
+        with pytest.raises(conversation.AgentRegistrationRetired):
+            await task
+        assert agent._guest_mode is replacement
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        _remove(startup)
 
 
 @pytest.mark.parametrize("cancellations", [0, 2])
@@ -198,7 +340,7 @@ async def test_removal_drains_startup_before_cleanup_and_cancellation(
     startup.getters["usage"].side_effect = load_usage
     initializing_task = asyncio.create_task(startup.agent.async_added_to_hass())
     await initializing.wait()
-    ready = startup.agent._agent_ready
+    ready = startup.agent._agent_registration.ready
     original_wait = ready.wait
 
     async def wait():

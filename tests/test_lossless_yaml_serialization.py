@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import date
 import json
+import math
 
 from hypothesis import given, settings, strategies as st
 import pytest
@@ -28,6 +29,22 @@ from custom_components.extended_openai_conversation_responses.yaml_serialization
 )
 
 
+@pytest.mark.parametrize(
+    "load", [load_authored_config, load_unicode_yaml, load_yaml_or_json]
+)
+def test_authored_configuration_rejects_lone_surrogate_before_decoding(load):
+    with pytest.raises(InvalidSerializedUnicode, match="malformed Unicode"):
+        load("title: \ud800")
+
+
+def test_yaml_composer_rejects_nesting_before_creating_a_document():
+    limits = replace(yaml_serialization._AUTHORED_LIMITS, max_depth=3)
+    with pytest.raises(SerializedDocumentLimit, match="nesting limit"):
+        load_unicode_yaml(
+            "outer:\n  inner:\n    deepest:\n      value: text", limits=limits
+        )
+
+
 def test_function_documents_keep_their_format_scalar_semantics():
     document = {"number": 0.000001, "large": 1e20, "literal": "1e-06"}
     assert load_yaml_or_json(json.dumps(document)) == document
@@ -39,6 +56,26 @@ def test_function_documents_keep_their_format_scalar_semantics():
     }
     with pytest.raises(yaml.YAMLError):
         load_yaml_or_json("!!python/object/apply:os.system ['false']")
+
+
+@pytest.mark.parametrize("load", [load_authored_config, load_yaml_or_json])
+def test_nonstandard_json_constants_use_safe_yaml_scalar_semantics(load):
+    expected = ["NaN", "Infinity", "-Infinity"]
+    for value in expected:
+        assert load(value) == value
+    literals = load('{"value": [NaN, Infinity, -Infinity]}')
+    assert literals == {"value": expected}
+    assert authored_function_configuration_equal(
+        literals, load(dump_authored_function_configuration(literals))
+    )
+    assert load('{"value": 1e-06, "text": "Infinity"}') == {
+        "value": 1e-6,
+        "text": "Infinity",
+    }
+    nan, positive, negative = load("[.nan, .inf, -.inf]")
+    assert math.isnan(nan)
+    assert positive == math.inf
+    assert negative == -math.inf
 
 
 @given(st.text(alphabet=st.characters(codec="utf-8"), max_size=256))

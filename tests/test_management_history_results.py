@@ -76,7 +76,9 @@ class _TrackedRuns:
 class _Usage:
     request_retention_days = run_retention_days = 30
     detail_is_current = UsageManager.detail_is_current
+    async_count_local_runs = UsageManager.async_count_local_runs
     def __init__(self, *, runs=None, daily=None, details=None):
+        self._local_run_count = None
         self.runs = runs if runs is not None else []
         self.requests = []
         self.daily = daily or {}
@@ -203,7 +205,7 @@ async def test_usage_run_page_consumes_only_offset_page_and_sentinel() -> None:
     }
 
 
-def test_usage_daily_and_breakdown_dimensions_are_explicitly_bounded() -> None:
+async def test_usage_daily_and_breakdown_dimensions_are_explicitly_bounded() -> None:
     providers = {f"provider-{index}": index + 1 for index in range(105)}
     days = {
         "2025-12-31": _day("2025-12-31"),
@@ -215,7 +217,7 @@ def test_usage_daily_and_breakdown_dimensions_are_explicitly_bounded() -> None:
     }
     usage = _Usage(daily=days, details=providers)
 
-    daily = usage_daily_page(
+    daily = await usage_daily_page(
         usage,
         start_date="2026-01-01",
         end_date="2026-01-04",
@@ -808,7 +810,7 @@ async def test_search_hit_opens_its_actual_later_transcript_page():
     assert direct["results"][0]["turn_index"] == 25
 
 
-def test_local_run_summary_counts_selected_period_beyond_latest_thirty(monkeypatch):
+async def test_local_run_summary_counts_selected_period_beyond_latest_thirty(monkeypatch):
     from dataclasses import replace
     now = datetime(2026, 10, 10, 12, tzinfo=UTC)
     with monkeypatch.context() as clock_patch:
@@ -824,13 +826,13 @@ def test_local_run_summary_counts_selected_period_beyond_latest_thirty(monkeypat
                  run(102, "2026-10-09T12:00:00Z", request_count=1),
                  run(103, "2026-10-08T23:30:00Z", accounting_date="2026-10-09")]
         manager = _Usage(runs=runs)
-        selected = usage_daily_page(manager, start_date="2026-10-09", end_date="2026-10-09")
+        selected = await usage_daily_page(manager, start_date="2026-10-09", end_date="2026-10-09")
         assert selected["local_run_summary"]["count"] == 46  # includes local midnight crossover
-        wider = usage_daily_page(manager, start_date="2026-09-01", end_date="2026-10-10")
+        wider = await usage_daily_page(manager, start_date="2026-09-01", end_date="2026-10-10")
         assert wider["local_run_summary"]["count"] == 47  # expired details excluded
         assert wider["local_run_summary"]["retention_days"] == 30
         manager.run_retention_days = 0
-        assert usage_daily_page(manager, start_date="0000-01-01", end_date="9999-12-31")["local_run_summary"]["count"] == 0
+        assert (await usage_daily_page(manager, start_date="0000-01-01", end_date="9999-12-31"))["local_run_summary"]["count"] == 0
 
 
 @pytest.mark.parametrize(
@@ -842,7 +844,7 @@ def test_local_run_summary_counts_selected_period_beyond_latest_thirty(monkeypat
         ("0000-01-01", "2026-10-16", 2),
     ],
 )
-def test_local_run_summary_only_uses_legacy_details_with_known_period_membership(
+async def test_local_run_summary_only_uses_legacy_details_with_known_period_membership(
     monkeypatch, start_date, end_date, count
 ):
     from dataclasses import replace
@@ -858,9 +860,9 @@ def test_local_run_summary_only_uses_legacy_details_with_known_period_membership
             _run(3), started_at=new, completed_at=new, accounting_date="2026-10-15"
         ),
     ]
-    summary = usage_daily_page(
+    summary = (await usage_daily_page(
         _Usage(runs=runs), start_date=start_date, end_date=end_date,
-    )["local_run_summary"]
+    ))["local_run_summary"]
     if count is None:
         assert summary is None
     else:

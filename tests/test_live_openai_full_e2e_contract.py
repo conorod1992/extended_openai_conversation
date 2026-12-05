@@ -4,10 +4,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "live-openai-full-e2e.yml"
+RELEASE_WORKFLOW = WORKFLOW.with_name("live-openai-release-models.yml")
 JOURNEY = ROOT / "tests_real_ha" / "test_live_openai_full_e2e.py"
 
 
-def test_full_live_openai_workflow_is_dispatch_only() -> None:
+def test_full_live_openai_workflow_has_no_automatic_triggers() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     trigger_block = text.split("permissions:", 1)[0]
 
@@ -19,6 +20,20 @@ def test_full_live_openai_workflow_is_dispatch_only() -> None:
     assert "github.actor == 'conorod1992'" in text
     assert "OPENAI_API_KEY" in text
     assert "ref: ${{ github.sha }}" in text
+
+
+def test_release_models_reuse_the_exact_candidate_journey() -> None:
+    text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    trigger_block = text.split("permissions:", 1)[0]
+    assert trigger_block.split("on:", 1)[1].strip() == "workflow_dispatch:"
+    assert "model: [gpt-6.2-sol, gpt-6.2-astra]" in text
+    assert "fail-fast: false" in text
+    assert "uses: ./.github/workflows/live-openai-full-e2e.yml" in text
+    assert "OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}" in text
+    assert "ref: ${{ github.sha }}" in WORKFLOW.read_text(encoding="utf-8")
+    assert "live-openai-full-e2e-${{ github.sha }}-${{ inputs.model }}" in (
+        WORKFLOW.read_text(encoding="utf-8")
+    )
 
 
 def test_full_live_openai_journey_crosses_real_ha_and_provider_boundaries() -> None:

@@ -368,8 +368,12 @@ async def test_public_script_function_cleanup_abort_and_repeat(hass, monkeypatch
         effects.append(call.data["marker"])
 
     hass.services.async_register("script_probe", "record", record)
+    assistant = next(iter(entry.subentries.values()))
+    assert "chat_model" not in assistant.data
     await _setup_entry(hass, entry)
     agent = conversation.async_get_agent(hass, entry.entry_id)
+    assert agent.subentry.data["chat_model"] == "gpt-5.2"
+    assert agent.subentry.data[CONF_API_MODE] == "chat_completions"
     wire = _install_wire(
         monkeypatch,
         agent,
@@ -391,6 +395,12 @@ async def test_public_script_function_cleanup_abort_and_repeat(hass, monkeypatch
     assert _speech(await _say(hass, entry, "first")) == "First done"
     assert _speech(await _say(hass, entry, "abort")) == "Stopped"
     assert _speech(await _say(hass, entry, "healthy")) == "Healthy done"
+    assert len(wire.requests) == 6
+    assert all(
+        request["path"] == "/v1/chat/completions"
+        and request["body"]["model"] == "gpt-5.2"
+        for request in wire.requests
+    )
 
     def outcome(index, call_id):
         message = next(

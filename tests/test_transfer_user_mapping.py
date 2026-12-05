@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from custom_components.extended_openai_conversation_responses import backup, transfer
+from custom_components.extended_openai_conversation_responses.agent_config import AgentConfigError
 from custom_components.extended_openai_conversation_responses.conversation_archive import (
     ArchiveSession,
 )
@@ -22,6 +24,35 @@ class _Auth:
 
     async def async_get_users(self):
         return list(self._users)
+
+
+def test_malformed_voice_owner_values_are_never_rebound_during_restore():
+    configuration = {
+        "voice_default_user_id": " user:alice",
+        "voice_device_mappings": {
+            "padded-owner": "alice ",
+            "padded-prefix": "user: alice",
+            "double-prefix": "user:user:alice",
+            "": "alice",
+            "valid": "alice",
+            "shared-device": "shared",
+        },
+    }
+    assert transfer._configured_voice_owner_ids(configuration) == {"alice"}
+    mapped = transfer._map_configuration_users(configuration, {"alice": "shared"})
+    assert mapped["voice_default_user_id"] == " user:alice"
+    assert mapped["voice_device_mappings"] == {
+        **configuration["voice_device_mappings"],
+        "valid": "user:shared",
+    }
+
+
+def test_restore_preserves_legacy_voice_fallback_and_rejects_invalid_default_types():
+    legacy = {"voice_unmapped_policy": "device_mapping", "voice_default_user_id": " user:alice "}
+    snapshot = backup.recoverable_configuration_snapshot(legacy)
+    assert {key: snapshot[key] for key in legacy} == legacy
+    with pytest.raises(AgentConfigError, match="voice_default_user_id"):
+        backup.recoverable_configuration_snapshot({**legacy, "voice_default_user_id": True})
 
 
 def _prepared() -> transfer.PreparedTransfer:
@@ -98,7 +129,9 @@ def _prepared() -> transfer.PreparedTransfer:
     )
 
 
-async def test_restore_requires_mapping_for_source_user_missing_on_destination() -> None:
+async def test_restore_requires_mapping_for_source_user_missing_on_destination() -> (
+    None
+):
     hass = SimpleNamespace(
         auth=_Auth([SimpleNamespace(id="destination-a", name="Destination user")])
     )
@@ -116,7 +149,9 @@ async def test_restore_requires_mapping_for_source_user_missing_on_destination()
 
 
 async def test_restore_uses_same_user_id_without_prompting_for_mapping() -> None:
-    hass = SimpleNamespace(auth=_Auth([SimpleNamespace(id="source-a", name="Same user")]))
+    hass = SimpleNamespace(
+        auth=_Auth([SimpleNamespace(id="source-a", name="Same user")])
+    )
 
     plan = await transfer.async_user_scope_mapping_plan(
         hass, _prepared(), _prepared().available_sections
@@ -124,6 +159,31 @@ async def test_restore_uses_same_user_id_without_prompting_for_mapping() -> None
 
     assert plan["required_source_user_ids"] == []
     assert plan["missing_source_user_ids"] == []
+    assert plan["resolved"] == {"source-a": "source-a"}
+
+
+async def test_system_account_is_not_a_configured_voice_owner() -> None:
+    hass = SimpleNamespace(
+        auth=_Auth(
+            [
+                SimpleNamespace(id="source-a", name="System", system_generated=True),
+                SimpleNamespace(id="destination-a", name="Person"),
+            ]
+        )
+    )
+    prepared = _prepared()
+    plan = await transfer.async_user_scope_mapping_plan(
+        hass, prepared, prepared.available_sections
+    )
+    assert plan["missing_source_user_ids"] == ["source-a"]
+    assert plan["ineligible_voice_destination_user_ids"] == ["source-a"]
+    with pytest.raises(backup.BackupError, match="unavailable for Voice Identity"):
+        await transfer.async_user_scope_mapping_plan(
+            hass, prepared, prepared.available_sections, {"source-a": "source-a"}
+        )
+    plan = await transfer.async_user_scope_mapping_plan(
+        hass, prepared, [transfer.SECTION_PERSISTENT_MEMORY]
+    )
     assert plan["resolved"] == {"source-a": "source-a"}
 
 
@@ -162,3 +222,54 @@ async def test_restore_mapping_rejects_unknown_destination_user() -> None:
             _prepared().available_sections,
             {"source-a": "missing-user"},
         )
+
+
+@pytest.mark.parametrize(
+    "ineligible", [{"is_active": False}, {"system_generated": True}]
+)
+async def test_personal_data_cannot_be_explicitly_mapped_to_ineligible_account(
+    ineligible,
+):
+    hass = SimpleNamespace(
+        auth=_Auth(
+            [
+                SimpleNamespace(id="blocked", name="Blocked", **ineligible),
+                SimpleNamespace(id="active", name="Active"),
+            ]
+        )
+    )
+    selected = [transfer.SECTION_PERSISTENT_MEMORY]
+    plan = await transfer.async_user_scope_mapping_plan(hass, _prepared(), selected)
+    assert plan["destination_users"] == [{"user_id": "active", "name": "Active"}]
+    with pytest.raises(
+        backup.BackupError, match="unavailable for personal data ownership"
+    ):
+        await transfer.async_user_scope_mapping_plan(
+            hass, _prepared(), selected, {"source-a": "blocked"}
+        )
+
+
+async def test_ownership_merge_counts_distinct_personal_data_sources_even_with_same_id_destination():
+    hass = SimpleNamespace(
+        auth=_Auth([SimpleNamespace(id="source-a", name="Existing owner")])
+    )
+    prepared = _prepared()
+    prepared.temporary_memories = [
+        replace(
+            prepared.temporary_memories[0],
+            owner_scope_id="user:source-b",
+            scope_id="user:source-b",
+        )
+    ]
+    plan = await transfer.async_user_scope_mapping_plan(
+        hass, prepared, prepared.available_sections, {"source-b": "source-a"}
+    )
+    assert plan["resolved"] == {"source-a": "source-a", "source-b": "source-a"}
+    assert plan["merged_personal_data_destinations"] == 1
+    no_merge = await transfer.async_user_scope_mapping_plan(
+        hass,
+        prepared,
+        [transfer.SECTION_CONFIGURATION, transfer.SECTION_TEMPORARY_MEMORY],
+        {"source-b": "source-a"},
+    )
+    assert "merged_personal_data_destinations" not in no_merge

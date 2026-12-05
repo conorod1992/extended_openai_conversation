@@ -117,7 +117,8 @@ async def test_setup_treats_normalized_timeout_as_retryable(hass, monkeypatch) -
     ):
         await async_setup_entry(hass, entry)
 
-    assert caught.value.__cause__ is error
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
 
 
 async def test_config_flow_reports_normalized_timeout_as_cannot_connect() -> None:
@@ -185,6 +186,7 @@ async def test_conversation_returns_retryable_provider_error_for_timeout() -> No
         _async_retrieve_memories=AsyncMock(return_value=[]),
         _async_retrieve_temporary_memories=AsyncMock(return_value=[]),
         _build_system_prompt=lambda *_args: "system",
+        _require_guest_continuity_access=lambda: None,
         _async_handle_chat_log=AsyncMock(side_effect=error),
         _fire_conversation_finished=MagicMock(),
     )

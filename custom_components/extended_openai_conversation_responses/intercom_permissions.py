@@ -3,43 +3,35 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any
 
+from homeassistant.auth.models import User
+from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from .ha_permissions import async_require_control_permission
+NO_BROADCAST_TARGETS = (
+    "No matching announcement-capable Assist satellites found, or the caller "
+    "does not have permission to read and control all Broadcast destinations"
+)
 
 
-async def async_authorized_broadcast_targets(
-    hass: HomeAssistant,
-    manager: Any,
-    *,
-    context: Context | None,
-    whole_home: bool = False,
-    entity_ids: Iterable[str] | None = None,
-    device_ids: Iterable[str] | None = None,
-    area_ids: Iterable[str] | None = None,
-    floor_ids: Iterable[str] | None = None,
-    label_ids: Iterable[str] | None = None,
-    origin_entity_id: str | None = None,
-    origin_device_id: str | None = None,
-) -> list[str]:
-    """Resolve selectors once and require CONTROL permission for every target."""
-    resolved = manager.resolve_targets(
-        whole_home=whole_home,
-        entity_ids=list(entity_ids or []),
-        device_ids=list(device_ids or []),
-        area_ids=list(area_ids or []),
-        floor_ids=list(floor_ids or []),
-        label_ids=list(label_ids or []),
-        origin_entity_id=origin_entity_id,
-        origin_device_id=origin_device_id,
-    )
-    targets = [str(entity_id) for entity_id in resolved]
-    if not targets:
-        raise HomeAssistantError(
-            "No matching announcement-capable Assist satellites found"
-        )
-    await async_require_control_permission(hass, targets, context=context)
-    return targets
+async def async_broadcast_user(
+    hass: HomeAssistant, context: Context | None
+) -> User | None:
+    """Look up the effective authenticated caller, if there is one."""
+    if context is None or not context.user_id:
+        return None
+    user = await hass.auth.async_get_user(context.user_id)
+    if user is None or not getattr(user, "is_active", True):
+        raise HomeAssistantError("Home Assistant user is unavailable or inactive")
+    return user
+
+
+def require_broadcast_targets(user: User | None, targets: Iterable[str]) -> None:
+    """Require permission for the entire set without naming denied recipients."""
+    if user is not None and any(
+        not user.permissions.check_entity(entity_id, POLICY_CONTROL)
+        or not user.permissions.check_entity(entity_id, POLICY_READ)
+        for entity_id in targets
+    ):
+        raise HomeAssistantError(NO_BROADCAST_TARGETS)

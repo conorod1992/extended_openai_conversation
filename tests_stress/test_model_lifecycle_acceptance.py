@@ -192,7 +192,7 @@ async def test_provider_confirmed_lifecycle_tracks_actual_request_and_assistant(
     agent = agent_for(original)
     install(agent)
     rules = await async_get_request_rules(hass, entry.entry_id, original.subentry_id)
-    await rules.async_create(
+    route = await rules.async_create(
         {
             "name": "Legacy model request",
             "phrases": ["legacy probe"],
@@ -229,7 +229,9 @@ async def test_provider_confirmed_lifecycle_tracks_actual_request_and_assistant(
     gated = False
     await save_model("gpt-5.1")
     await save_model("gpt-5.6")
-    assert issue() is None
+    assert issue().translation_placeholders["model"] == "gpt-5.1"
+    rules = await async_get_request_rules(hass, entry.entry_id, original.subentry_id)
+    assert await rules.async_delete(route["id"])
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     assert issue() is None

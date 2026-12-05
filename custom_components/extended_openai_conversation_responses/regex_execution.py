@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from functools import partial
 from itertools import pairwise
@@ -13,14 +13,17 @@ import re
 import subprocess
 import sys
 from typing import Any
+from weakref import WeakValueDictionary
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import (
+    CONF_SPEECH_PROCESSING_ENABLED,
     CONF_SPEECH_REGEX_REPLACEMENTS,
     CONF_SPEECH_STRIP_MARKDOWN,
     CONF_SPEECH_STRIP_URLS,
+    DEFAULT_SPEECH_PROCESSING_ENABLED,
     DEFAULT_SPEECH_REGEX_REPLACEMENTS,
     DEFAULT_SPEECH_STRIP_MARKDOWN,
     DEFAULT_SPEECH_STRIP_URLS,
@@ -28,15 +31,22 @@ from .const import (
     MAX_SPEECH_REGEX_REPLACEMENT_LENGTH,
     MAX_SPEECH_REGEX_RULES,
 )
+from .operation_settlement import async_wait_owned_cleanup
 from .speech import (
     _built_in_cleanup,
     _final_whitespace_cleanup,
     _LiteralSpan,
     _SpeechText,
 )
+from .strict_json import has_surrogate
 
 _LOGGER = logging.getLogger(__name__)
 _CONFIGURED_REGEX_TIMEOUT_SECONDS = 1.0
+_SPEECH_REGEX_WORKERS = 4
+_SPEECH_REGEX_SLOT_TIMEOUT_SECONDS = 0.1
+_SPEECH_REGEX_SLOTS: WeakValueDictionary[
+    asyncio.AbstractEventLoop, asyncio.BoundedSemaphore
+] = WeakValueDictionary()
 # This exact integration-owned revision expression has bounded work: the start
 # anchor and fixed 64-character class cannot backtrack catastrophically. Never
 # compile caller-supplied expressions in the parent. Matching the exact spelling
@@ -46,6 +56,11 @@ MAX_SPEECH_REPLACEMENT_INPUT_CHARS = 32_768
 MAX_SPEECH_REPLACEMENT_OUTPUT_CHARS = 65_536
 MAX_SPEECH_REPLACEMENT_EXPANSION = 4
 MIN_SPEECH_REPLACEMENT_OUTPUT_ALLOWANCE = 4_096
+
+
+class _SpeechRegexWorkerBusy(HomeAssistantError):
+    """Speech replacement capacity was unavailable within its wait budget."""
+
 
 # Keep the child interpreter deliberately tiny: it imports only stdlib modules and
 # receives data over stdin. A catastrophic Python ``re`` match can therefore hold
@@ -153,6 +168,113 @@ elif op == "match_keys":
                               for key in keys], "invalid": []}
     except re.error as err:
         output = {"results": [False] * len(keys), "invalid": [[0, str(err)]]}
+elif op == "schema_keys":
+    from jsonschema import Draft202012Validator
+    from jsonschema._utils import find_evaluated_property_keys_by_schema
+    from referencing import Registry
+
+    def explicit_contract(schema):
+        if not isinstance(schema, dict):
+            return schema
+        projected = dict(schema)
+        # A permissive default does not establish that the tool consumes a key.
+        for key in ("additionalProperties", "unevaluatedProperties"):
+            if projected.get(key) is True:
+                del projected[key]
+        for key in ("properties", "patternProperties", "dependentSchemas", "$defs", "definitions"):
+            if isinstance(projected.get(key), dict):
+                projected[key] = {name: explicit_contract(child) for name, child in projected[key].items()}
+        for key in ("allOf", "anyOf", "oneOf", "prefixItems"):
+            if isinstance(projected.get(key), list):
+                projected[key] = [explicit_contract(child) for child in projected[key]]
+        for key in ("if", "then", "else", "not", "items", "contains", "additionalProperties", "unevaluatedProperties"):
+            if isinstance(projected.get(key), dict):
+                projected[key] = explicit_contract(projected[key])
+        return projected
+
+    schema, instance, keys = payload["schema"], payload["instance"], payload["keys"]
+    registry = Registry()  # No network retrieval for authored references.
+    evaluated = set()
+    if Draft202012Validator(schema, registry=registry).is_valid(instance):
+        explicit = explicit_contract(schema)
+        evaluated.update(find_evaluated_property_keys_by_schema(
+            Draft202012Validator(explicit, registry=registry), instance, explicit
+        ))
+    output = {"results": [key in evaluated for key in keys], "invalid": []}
+elif op == "native_schema_keys":
+    from jsonschema import Draft202012Validator
+    from referencing import Registry
+    from referencing.jsonschema import DRAFT202012
+
+    queries = {tuple(path): set(keys) for path, keys in payload["queries"]}
+    children = {}
+    for path in queries:
+        for index, key in enumerate(path):
+            children.setdefault(path[:index], set()).add(key)
+    declared = {path: set() for path in queries}
+    seen = set()
+
+    def subschema(validator, schema):
+        return validator.evolve(
+            schema=schema,
+            _resolver=validator._resolver.in_subresource(DRAFT202012.create_resource(schema)),
+        )
+
+    def visit(validator, value, path):
+        schema = validator.schema
+        if not isinstance(schema, dict) or (id(schema), path) in seen:
+            return
+        seen.add((id(schema), path))
+        if "$ref" in schema:
+            resolved = validator._resolver.lookup(schema["$ref"])
+            visit(validator.evolve(schema=resolved.contents, _resolver=resolved.resolver), value, path)
+        for keyword in ("allOf", "anyOf", "oneOf"):
+            for branch in schema.get(keyword, ()):
+                child = subschema(validator, branch)
+                if child.is_valid(value):
+                    visit(child, value, path)
+        if "if" in schema:
+            condition = subschema(validator, schema["if"])
+            matches = condition.is_valid(value)
+            if matches:
+                visit(condition, value, path)
+            selected = schema.get("then" if matches else "else")
+            if selected is not None:
+                visit(subschema(validator, selected), value, path)
+        if isinstance(value, dict):
+            properties = schema.get("properties", {})
+            patterns = schema.get("patternProperties", {})
+            if path in queries:
+                declared[path].update(set(properties) & queries[path])
+                declared[path].update(set(schema.get("required", ())) & queries[path])
+                declared[path].update(
+                    key for key in queries[path] if any(re.search(pattern, key) for pattern in patterns)
+                )
+            for key, branch in schema.get("dependentSchemas", {}).items():
+                if key in value:
+                    visit(subschema(validator, branch), value, path)
+            for key in children.get(path, ()):
+                if key in properties:
+                    visit(subschema(validator, properties[key]), value[key], (*path, key))
+                for pattern, branch in patterns.items():
+                    if re.search(pattern, key):
+                        visit(subschema(validator, branch), value[key], (*path, key))
+        elif isinstance(value, list):
+            prefix = schema.get("prefixItems", ())
+            for index in children.get(path, ()):
+                branch = prefix[index] if index < len(prefix) else schema.get("items")
+                if branch is not None:
+                    visit(subschema(validator, branch), value[index], (*path, index))
+
+    schema, instance = payload["schema"], payload["instance"]
+    validator = Draft202012Validator(schema, registry=Registry())
+    valid = validator.is_valid(instance)
+    if valid and queries:
+        visit(validator, instance, ())
+    # Wildcard additionalProperties alone does not declare any business fields.
+    output = {"valid": valid, "results": [
+        key in declared[tuple(path)] for path, keys in payload["queries"] for key in keys
+    ], "invalid": []}
 elif op == "sub_many":
     original = payload.get("text", "")
     text = original
@@ -218,7 +340,8 @@ def _run_regex_worker(payload: dict[str, Any]) -> dict[str, Any]:
     try:
         completed = subprocess.run(
             [sys.executable, "-I", "-c", _REGEX_WORKER],
-            input=json.dumps(payload, ensure_ascii=False),
+            # ASCII JSON preserves Unicode across an isolated worker's locale.
+            input=json.dumps(payload),
             capture_output=True,
             text=True,
             timeout=_CONFIGURED_REGEX_TIMEOUT_SECONDS,
@@ -242,7 +365,29 @@ async def _async_stop_regex_worker(process: asyncio.subprocess.Process) -> None:
 
 
 async def _async_run_regex_worker(payload: dict[str, Any]) -> dict[str, Any]:
+    """Bound concurrent speech replacements without delaying unconfigured speech."""
+    loop = asyncio.get_running_loop()
+    slots = _SPEECH_REGEX_SLOTS.get(loop)
+    if slots is None:
+        slots = _SPEECH_REGEX_SLOTS[loop] = asyncio.BoundedSemaphore(
+            _SPEECH_REGEX_WORKERS
+        )
+    try:
+        async with asyncio.timeout(_SPEECH_REGEX_SLOT_TIMEOUT_SECONDS):
+            await slots.acquire()
+    except TimeoutError as err:
+        raise _SpeechRegexWorkerBusy("No speech regex worker became available") from err
+    try:
+        return await _async_communicate_with_regex_worker(payload)
+    finally:
+        slots.release()
+
+
+async def _async_communicate_with_regex_worker(
+    payload: dict[str, Any],
+) -> dict[str, Any]:
     """Run a killable regex worker whose lifetime follows async cancellation."""
+    encoded = json.dumps(payload).encode()
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-I",
@@ -252,18 +397,31 @@ async def _async_run_regex_worker(payload: dict[str, Any]) -> dict[str, Any]:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    encoded = json.dumps(payload, ensure_ascii=False).encode()
+    communication = asyncio.create_task(process.communicate(encoded))
+
+    async def stop_and_drain() -> None:
+        try:
+            # Keep the pipe readers alive until the killed process is reaped.
+            # Waiting after cancelling communicate can leave a paused pipe full.
+            await _async_stop_regex_worker(process)
+        finally:
+            communication.cancel()
+            await asyncio.gather(communication, return_exceptions=True)
+
     try:
-        stdout, stderr = await asyncio.wait_for(
-            process.communicate(encoded), timeout=_CONFIGURED_REGEX_TIMEOUT_SECONDS
-        )
-    except TimeoutError as err:
-        await _async_stop_regex_worker(process)
-        raise HomeAssistantError(
-            "Configured regular expression exceeded the 1 second execution limit"
-        ) from err
-    except BaseException:
-        await _async_stop_regex_worker(process)
+        async with asyncio.timeout(_CONFIGURED_REGEX_TIMEOUT_SECONDS):
+            stdout, stderr = await asyncio.shield(communication)
+    except BaseException as err:
+        cleanup = asyncio.create_task(stop_and_drain())
+        cancellation = await async_wait_owned_cleanup(cleanup)
+        with suppress(Exception, asyncio.CancelledError):
+            cleanup.result()
+        if cancellation is not None:
+            raise cancellation from None
+        if isinstance(err, TimeoutError):
+            raise HomeAssistantError(
+                "Configured regular expression exceeded the 1 second execution limit"
+            ) from err
         raise
     return _decode_regex_worker_result(
         stdout.decode(errors="replace"),
@@ -308,6 +466,48 @@ def match_configured_property_keys(keys: list[str], patterns: list[str]) -> list
         return []
     result = _run_regex_worker({"op": "match_keys", "keys": keys, "patterns": patterns})
     return _checked_search_results(result, len(keys))
+
+
+def match_authored_schema_keys(
+    schema: Mapping[str, Any], instance: Mapping[str, Any], keys: list[str]
+) -> set[str]:
+    """Use JSON Schema in the killable worker for active property declarations."""
+    result = _run_regex_worker(
+        {"op": "schema_keys", "schema": schema, "instance": instance, "keys": keys}
+    )
+    return {
+        key
+        for key, matched in zip(
+            keys, _checked_search_results(result, len(keys)), strict=True
+        )
+        if matched
+    }
+
+
+def match_native_schema_keys(
+    schema: Mapping[str, Any],
+    instance: Mapping[str, Any],
+    queries: dict[tuple[str | int, ...], set[str]],
+) -> dict[tuple[str | int, ...], set[str]] | None:
+    """Validate the call and find declarations for fields outside the native wrapper."""
+    ordered = [(path, sorted(keys)) for path, keys in queries.items()]
+    result = _run_regex_worker(
+        {
+            "op": "native_schema_keys",
+            "schema": schema,
+            "instance": instance,
+            "queries": ordered,
+        }
+    )
+    matches = _checked_search_results(result, sum(len(keys) for _, keys in ordered))
+    if (valid := result.get("valid")) is False:
+        return None
+    if valid is not True:
+        raise HomeAssistantError(
+            "Native Function Tool schema worker returned invalid data"
+        )
+    projected = iter(matches)
+    return {path: {key for key in keys if next(projected)} for path, keys in ordered}
 
 
 def _checked_search_results(result: dict[str, Any], count: int) -> list[bool]:
@@ -376,20 +576,30 @@ def _speech_output_limit(input_chars: int) -> int:
     )
 
 
-async def _async_apply_speech_replacements(text: str, rules: object) -> str:
+async def _async_apply_speech_replacements(
+    text: str,
+    rules: object,
+    *,
+    warnings: list[str] | None = None,
+    assistant: str | None = None,
+) -> str:
     """Apply all custom substitutions atomically or fail open to the input text."""
+
+    def report(reason: str) -> None:
+        message = f"{reason}, preserving spoken text. Use Speech Preview to review the replacements."
+        if warnings is not None:
+            warnings.append(message)
+        _LOGGER.warning("%s%s", f"assistant={assistant} " if assistant else "", message)
+
     items = _speech_replacement_items(rules)
     if items == []:
         return text
     if items is None:
-        _LOGGER.warning(
-            "Ignoring malformed speech regex replacements and preserving spoken text"
-        )
+        report("Speech regex replacements have invalid settings")
         return text
     if len(text) > MAX_SPEECH_REPLACEMENT_INPUT_CHARS:
-        _LOGGER.warning(
-            ("Skipping speech regex replacements because input exceeds %d characters"),
-            MAX_SPEECH_REPLACEMENT_INPUT_CHARS,
+        report(
+            f"Speech regex input exceeds {MAX_SPEECH_REPLACEMENT_INPUT_CHARS} characters"
         )
         return text
     try:
@@ -402,50 +612,46 @@ async def _async_apply_speech_replacements(text: str, rules: object) -> str:
                 "max_output_chars": _speech_output_limit(len(text)),
             }
         )
+    except _SpeechRegexWorkerBusy:
+        report("Speech regex workers are busy")
+        return text
     except HomeAssistantError as err:
-        _LOGGER.warning(
-            "Speech regex replacement failed; preserving spoken text: %s", err
+        report(
+            "Speech regex replacements exceeded the execution time limit"
+            if isinstance(err.__cause__, TimeoutError)
+            else "Speech regex worker failed"
         )
         return text
-    except Exception as err:
+    except Exception:
         # Cancellation is a BaseException in supported Python versions and therefore
         # still propagates. Ordinary worker/serialization failures remain fail-open.
-        _LOGGER.warning(
-            "Speech regex worker failed; preserving spoken text: %s", type(err).__name__
-        )
+        report("Speech regex worker failed")
         return text
 
     invalid = result.get("invalid")
     if not isinstance(invalid, list):
-        _LOGGER.warning(
-            "Speech regex worker returned invalid diagnostics; preserving spoken text"
-        )
+        report("Speech regex worker returned invalid diagnostics")
         return text
     if invalid:
         first = invalid[0]
-        invalid_index = first[0] if isinstance(first, list) and first else "unknown"
-        _LOGGER.warning(
-            "Speech regex replacement %s is invalid; preserving spoken text",
-            invalid_index,
+        index = first[0] if isinstance(first, list) and first else None
+        report(
+            f"Speech regex replacement {index + 1} is invalid"
+            if type(index) is int and 0 <= index < len(items)
+            else "A speech regex replacement is invalid"
         )
         return text
     if result.get("overflow") is True:
-        _LOGGER.warning(
-            "Speech regex replacements exceeded the output growth limit; preserving spoken text"
-        )
+        report("Speech regex replacements exceeded the output growth limit")
         return text
     value = result.get("text")
-    if not isinstance(value, str):
-        _LOGGER.warning(
-            "Speech regex worker returned invalid text; preserving spoken text"
-        )
+    if not isinstance(value, str) or has_surrogate(value):
+        report("Speech regex worker returned invalid text")
         return text
     if len(value) > _speech_output_limit(len(text)):
-        _LOGGER.warning(
-            "Speech regex worker exceeded the output limit; preserving spoken text"
-        )
+        report("Speech regex worker exceeded the output limit")
         return text
-    return _speech_replacement_text(text, value, result)
+    return _speech_replacement_text(text, value, result, report=report)
 
 
 def _speech_span_payload(text: str) -> list[tuple[int, int, str]]:
@@ -456,7 +662,13 @@ def _speech_span_payload(text: str) -> list[tuple[int, int, str]]:
     )
 
 
-def _speech_replacement_text(original: str, value: str, result: dict[str, Any]) -> str:
+def _speech_replacement_text(
+    original: str,
+    value: str,
+    result: dict[str, Any],
+    *,
+    report: Callable[[str], None] | None = None,
+) -> str:
     """Validate the worker's mapping of literal speech ranges to the new text."""
     if not isinstance(original, _SpeechText):
         return value
@@ -482,7 +694,12 @@ def _speech_replacement_text(original: str, value: str, result: dict[str, Any]) 
         and all(left[1] <= right[0] for left, right in pairwise(spans))
     ):
         return _SpeechText(value, tuple(_LiteralSpan(*span) for span in spans))
-    _LOGGER.warning("Speech regex worker lost literal spans; preserving spoken text")
+    if report is not None:
+        report("Speech regex worker lost literal spans")
+    else:
+        _LOGGER.warning(
+            "Speech regex worker lost literal spans; preserving spoken text"
+        )
     return original
 
 
@@ -490,25 +707,43 @@ async def async_process_speech_text(
     hass: HomeAssistant,
     original_text: str,
     agent_config: Mapping[str, Any],
+    *,
+    warnings: list[str] | None = None,
+    assistant: str | None = None,
 ) -> str:
     """Run the bounded completed-response speech pipeline used by live and Preview."""
-    text = await hass.async_add_executor_job(
-        partial(
-            _built_in_cleanup,
-            original_text,
-            markdown=agent_config.get(
-                CONF_SPEECH_STRIP_MARKDOWN, DEFAULT_SPEECH_STRIP_MARKDOWN
+    if not agent_config.get(
+        CONF_SPEECH_PROCESSING_ENABLED, DEFAULT_SPEECH_PROCESSING_ENABLED
+    ):
+        return original_text
+    try:
+        text = await hass.async_add_executor_job(
+            partial(
+                _built_in_cleanup,
+                original_text,
+                markdown=agent_config.get(
+                    CONF_SPEECH_STRIP_MARKDOWN, DEFAULT_SPEECH_STRIP_MARKDOWN
+                ),
+                urls=agent_config.get(
+                    CONF_SPEECH_STRIP_URLS, DEFAULT_SPEECH_STRIP_URLS
+                ),
             ),
-            urls=agent_config.get(CONF_SPEECH_STRIP_URLS, DEFAULT_SPEECH_STRIP_URLS),
         )
-    )
-    text = await _async_apply_speech_replacements(
-        text,
-        agent_config.get(
-            CONF_SPEECH_REGEX_REPLACEMENTS, DEFAULT_SPEECH_REGEX_REPLACEMENTS
-        ),
-    )
-    return await hass.async_add_executor_job(_final_whitespace_cleanup, text)
+        text = await _async_apply_speech_replacements(
+            text,
+            agent_config.get(
+                CONF_SPEECH_REGEX_REPLACEMENTS, DEFAULT_SPEECH_REGEX_REPLACEMENTS
+            ),
+            warnings=warnings,
+            assistant=assistant,
+        )
+        return await hass.async_add_executor_job(_final_whitespace_cleanup, text)
+    except Exception as err:
+        message = "Speech cleanup failed, preserving the original reply."
+        if warnings is not None:
+            warnings.append(message)
+        _LOGGER.warning("%s (%s)", message, type(err).__name__)
+        return original_text
 
 
 def apply_speech_replacements(text: str, rules: object) -> str:
@@ -549,6 +784,10 @@ def apply_speech_replacements(text: str, rules: object) -> str:
     for invalid in result.get("invalid", []):
         _LOGGER.warning("Skipping invalid speech regex replacement %s", invalid[0])
     value = result.get("text")
-    if not isinstance(value, str) or len(value) > _speech_output_limit(len(text)):
+    if (
+        not isinstance(value, str)
+        or len(value) > _speech_output_limit(len(text))
+        or has_surrogate(value)
+    ):
         return text
     return _speech_replacement_text(text, value, result)

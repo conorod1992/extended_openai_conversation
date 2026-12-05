@@ -68,6 +68,21 @@ async def _say(hass, agent, text, conversation_id=None, *, device_id=None):
     )
 
 
+async def _converse_across_core_owner_boundary(hass, provider_requests, **kwargs):
+    """Prove Core denied any foreign ID before retrying as a fresh native turn."""
+    before = len(provider_requests)
+    result = await conversation.async_converse(hass=hass, **kwargs)
+    if result.response.error_code is not None:
+        assert kwargs["conversation_id"] is not None
+        assert result.response.as_dict()["speech"]["plain"]["speech"] == "Unauthorized"
+        assert len(provider_requests) == before
+        result = await conversation.async_converse(
+            hass=hass, **{**kwargs, "conversation_id": None}
+        )
+    assert result.response.error_code is None
+    return result
+
+
 def _speech(result, *, successful=True):
     assert (result.response.error_code is None) == successful
     return result.response.as_dict()["speech"]["plain"]["speech"]
@@ -440,14 +455,18 @@ async def test_guest_service_casing_cannot_dispatch_indirect_actions(
     from custom_components.extended_openai_conversation_responses.const import (
         CONF_GUEST_FUNCTION_POLICY,
     )
+    from tests.helpers import get_function_tool_from_yaml
 
-    name = "execute_service" if batch else "execute_service_single"
-    tool = deepcopy(
-        next(
-            item["tool"]
-            for item in BUILT_IN_FUNCTION_PRESETS
-            if item["tool"]["function"]["name"] == name
+    tool = (
+        deepcopy(
+            next(
+                item["tool"]
+                for item in BUILT_IN_FUNCTION_PRESETS
+                if item["implementation"] == "execute_service"
+            )
         )
+        if batch
+        else get_function_tool_from_yaml("legacy_execute_service_single.yaml")
     )
     effects = []
 
@@ -482,7 +501,9 @@ async def test_guest_service_casing_cannot_dispatch_indirect_actions(
                 "type": "function",
                 "function": {
                     "name": tool["spec"]["name"],
-                    "arguments": json.dumps({"list": [args]} if batch else args),
+                    "arguments": json.dumps(
+                        {"list": [args], "timing": {"mode": "now"}} if batch else args
+                    ),
                 },
             },
             "Denied safely.",

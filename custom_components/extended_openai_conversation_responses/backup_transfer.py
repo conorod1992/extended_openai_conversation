@@ -9,7 +9,6 @@ from contextlib import suppress
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import datetime
-from decimal import Decimal
 import hashlib
 import io
 import json
@@ -52,8 +51,12 @@ from .bounded_json import JSONBudgetExceeded, check_redaction_budget, iter_bound
 from .const import DOMAIN
 from .ha_schema import websocket_command as ha_websocket_command
 from .operation_settlement import async_settle_owned_operation, async_wait_owned_cleanup
-from .strict_json import has_surrogate
-from .yaml_serialization import SerializedDocumentLimit
+from .strict_json import (
+    finite_json_loads,
+    has_surrogate,
+    strict_json_events,
+    unique_json_object,
+)
 
 WS_BACKUP_TRANSFER = f"{DOMAIN}/management/backup_transfer"
 ARCHIVE_FORMAT = "extended_openai_conversation_backup_archive"
@@ -161,6 +164,9 @@ class ImportSession:
     preview_archive_retention_at: datetime | None = None
     preview_provider_data: dict[str, Any] | None = None
     preview_restore_provider: bool = False
+    preview_requires_retention_confirmation: bool = False
+    preview_destination_reference_revision: str | None = None
+    preview_requires_reference_acknowledgement: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     inspection_tasks: set[asyncio.Task[Any]] = field(default_factory=set, repr=False)
     inspection: asyncio.Task[dict[str, Any]] | None = field(default=None, repr=False)
@@ -193,15 +199,15 @@ def _snapshot_revision(
 ) -> str:
     """Hash selected destination data and conservative review dependencies off-loop."""
     selected = set(transfer.SECTION_ORDER if sections is None else sections)
-    # Raw setup and rules affect secret preservation, routing and Function
-    # dependencies even when they are not selected for replacement. Never expose
-    # this private projection (including provider credentials) in diagnostics.
+    # Keep the destination setup and provider in the private preview revision.
+    # Hash Request Rules when setup validation depends on them.
     snapshot = {
         "title": value.title,
         "config": value.config,
-        "request_rules": value.request_rules,
         "provider": provider_data,
     }
+    if "request_rules" in transfer._restore_snapshot_sections(selected):
+        snapshot["request_rules"] = value.request_rules
     category_fields = {
         transfer.SECTION_PERSISTENT_MEMORY: ("memories",),
         transfer.SECTION_TEMPORARY_MEMORY: ("temporary_memories",),
@@ -479,15 +485,10 @@ def _resolve_agent(
 
 
 def _redacted_document(snapshot: dict[str, Any]) -> dict[str, Any]:
-    from .private_backup import encode_document, is_private_document
+    from .private_backup import is_private_document
 
     if is_private_document(snapshot):
-        try:
-            return encode_document(snapshot)
-        except SerializedDocumentLimit:
-            raise backup.BackupError(
-                "The backup configuration or Request Rules exceed the YAML safety limit"
-            ) from None
+        return backup._encode_private_export(snapshot)
     if snapshot.get("format") == transfer.TRANSFER_FORMAT:
         return transfer.redact_transfer_document(snapshot)
     return {
@@ -512,12 +513,14 @@ def _safe_export_filename(document: dict[str, Any]) -> str:
     return f"{safe_title or 'conversation-agent'}-{label}-{date}.zip"
 
 
-def _hash_file(path: str) -> str:
+def _file_checksums(path: str) -> tuple[str, int]:
     digest = hashlib.sha256()
+    checksum = 0
     with open(path, "rb") as file_handle:
         while chunk := file_handle.read(1024 * 1024):
             digest.update(chunk)
-    return digest.hexdigest()
+            checksum = zlib.crc32(chunk, checksum)
+    return digest.hexdigest(), checksum
 
 
 class _BoundedArchiveFile(io.BufferedRandom):
@@ -542,7 +545,9 @@ def _build_archive_file(
             "This backup exceeds the uncompressed safety limit"
         ) from err
     document = _redacted_document(snapshot)
-    backup._validate_import_structure(document)
+    backup._validate_export_wire(document)
+    if not transfer.is_private_document(snapshot):
+        transfer._validate_transfer_configuration_unicode(document)
     fd, path = tempfile.mkstemp(
         prefix="extended-openai-backup-", suffix=".zip", dir=staging_dir
     )
@@ -583,11 +588,13 @@ def _build_archive_file(
             size = archive_file.tell()
         if size > MAX_BACKUP_ARCHIVE_BYTES:
             raise backup.BackupError("This backup exceeds the compressed safety limit")
+        sha256, crc32 = _file_checksums(path)
         return {
             "path": path,
             "filename": _safe_export_filename(document),
             "size": size,
-            "sha256": _hash_file(path),
+            "sha256": sha256,
+            "crc32": crc32,
             "uncompressed_size": payload_bytes,
         }
     except JSONBudgetExceeded as err:
@@ -847,15 +854,10 @@ def _load_archive_payload(
         with archive.open(PAYLOAD_NAME) as member:
             reader = _ArchivePayloadReader(member)
             try:
-                for event, value in ijson.basic_parse(reader, use_float=False):
-                    if event in {"map_key", "string"} and has_surrogate(value):
-                        raise ValueError("Malformed Unicode")
-                    # Keep exact integers (including >64 bits) while preserving
-                    # the stdlib decoder's float representation for fractions.
-                    builder.event(
-                        event, float(value) if isinstance(value, Decimal) else value
-                    )
-            except JSONError, UnicodeError, ValueError, OverflowError:
+                events = ijson.basic_parse(reader, use_float=False)
+                for event, value in strict_json_events(events):
+                    builder.event(event, value)
+            except JSONError, ValueError, ArithmeticError:
                 invalid = True
                 # Finish checking the wire even if a malformed token stopped parsing.
                 while reader.read(64 * 1024):
@@ -983,7 +985,7 @@ def _load_open_archive_document(archive: zipfile.ZipFile) -> dict[str, Any]:
     )
     try:
         check_json_structure(manifest_payload)
-        manifest = json.loads(manifest_payload)
+        manifest = json.loads(manifest_payload, object_pairs_hook=unique_json_object)
     except ValueError, RecursionError:
         raise backup.BackupError("The backup archive manifest is invalid") from None
     if not isinstance(manifest, dict) or set(manifest) != {
@@ -997,9 +999,11 @@ def _load_open_archive_document(archive: zipfile.ZipFile) -> dict[str, Any]:
     backup._validate_import_unicode(manifest)
     payload_bytes = manifest.get("payload_bytes")
     payload_sha256 = manifest.get("payload_sha256")
+    manifest_version = manifest.get("version")
     if (
         manifest.get("format") != ARCHIVE_FORMAT
-        or manifest.get("version") != ARCHIVE_VERSION
+        or type(manifest_version) is not int
+        or manifest_version != ARCHIVE_VERSION
         or manifest.get("payload") != PAYLOAD_NAME
         or isinstance(payload_bytes, bool)
         or not isinstance(payload_bytes, int)
@@ -1036,7 +1040,7 @@ def _load_legacy_json_document(path: str) -> dict[str, Any]:
     try:
         text = bounded_legacy_json_text(payload, MAX_LEGACY_JSON_IMPORT_BYTES)
         del payload
-        document = json.loads(text)
+        document = finite_json_loads(text, reject_duplicate_keys=True)
         del text
     except BackupInputLimit as err:
         raise backup.BackupError(str(err)) from None
@@ -1186,7 +1190,7 @@ async def _start_export(
             _ensure_session_capacity(hass, MAX_BACKUP_ARCHIVE_BYTES)
 
         mode = data.get("mode", "full")
-        if mode not in {"full", "custom"}:
+        if not isinstance(mode, str) or mode not in {"full", "custom"}:
             raise backup.BackupError("Export mode must be full or custom")
         gate = get_agent_maintenance_gate(hass, entry.entry_id, subentry.subentry_id)
         async with gate.exclusive():
@@ -1201,6 +1205,9 @@ async def _start_export(
                 )
             )
         try:
+            await transfer.async_validate_export_snapshot(
+                snapshot, subentry.subentry_id
+            )
             result = await _async_build_archive_file(hass, snapshot)
         except backup.BackupError:
             raise
@@ -1237,6 +1244,7 @@ async def _start_export(
         "content_type": "application/zip",
         "size": session.size,
         "sha256": session.sha256,
+        "crc32": result["crc32"],
         "chunk_size": BACKUP_CHUNK_BYTES,
         "chunk_count": math.ceil(session.size / BACKUP_CHUNK_BYTES),
         "uncompressed_size": result["uncompressed_size"],
@@ -1552,12 +1560,23 @@ async def _inspect_import_admitted(
                 subentry,
                 include_usage=transfer.SECTION_USAGE in selected,
                 capture_usage_revision=True,
+                sections=transfer._restore_snapshot_sections(
+                    selected, restore_provider=restore_provider
+                ),
             )
         )
-        archive_retention_at = None
+        archive_retention_at = (
+            dt_util.utcnow()
+            if selected
+            & {
+                transfer.SECTION_CONVERSATION_ARCHIVE,
+                transfer.SECTION_USAGE,
+                transfer.SECTION_CONFIGURATION,
+            }
+            else None
+        )
         archive_config = None
         if transfer.SECTION_CONVERSATION_ARCHIVE in selected:
-            archive_retention_at = dt_util.utcnow()
             archive_config = (
                 (prepared.config or {})
                 if transfer.SECTION_CONFIGURATION in selected
@@ -1573,13 +1592,14 @@ async def _inspect_import_admitted(
                 archive_retention_at=archive_retention_at,
             )
         )
+        preview: dict[str, Any]
         if mapping_plan["missing_source_user_ids"]:
             preview = {
-                **prepared.summary(),
                 "selected_sections": [
                     section for section in transfer.SECTION_ORDER if section in selected
                 ],
                 "user_scope_mapping": mapping_plan,
+                "validation_complete": False,
             }
             async with _registry_lock(hass):
                 if _imports(hass).get(session.session_id) is not session:
@@ -1601,6 +1621,11 @@ async def _inspect_import_admitted(
                     prepared, selected, mapping_plan["resolved"]
                 )
             )
+            provider_options: dict[str, Any] = (
+                {"provider_connection": prepared.provider_connection}
+                if restore_provider
+                else {}
+            )
             _target, preview = await async_settle_owned_operation(
                 transfer.async_materialize_restore(
                     hass,
@@ -1610,14 +1635,11 @@ async def _inspect_import_admitted(
                     sections=selected,
                     current_snapshot=current,
                     archive_retention_at=archive_retention_at,
-                    **(
-                        {"provider_connection": prepared.provider_connection}
-                        if restore_provider
-                        else {}
-                    ),
+                    **provider_options,
                 )
             )
             preview["user_scope_mapping"] = mapping_plan
+            preview["validation_complete"] = True
             token = uuid4().hex
             revision = await async_settle_owned_operation(
                 asyncio.to_thread(
@@ -1636,6 +1658,16 @@ async def _inspect_import_admitted(
                 session.preview_token = token
                 session.preview_revision = revision
                 session.preview_restore_provider = restore_provider
+                session.preview_requires_retention_confirmation = bool(
+                    preview.get("shortened_usage_retention")
+                )
+                references = preview.get("destination_references", {})
+                session.preview_destination_reference_revision = references.get(
+                    "revision", ""
+                )
+                session.preview_requires_reference_acknowledgement = bool(
+                    references.get("requires_acknowledgement")
+                )
                 session.preview_provider_data = deepcopy(
                     dict(getattr(entry, "data", {}))
                 )
@@ -1705,6 +1737,7 @@ async def _restore_import_admitted(
         selected_sections = tuple(session.preview_sections or ())
         archive_retention_at = session.preview_archive_retention_at
         resolved_user_mappings = dict(session.preview_user_scope_mappings or ())
+        destination_reference_revision = session.preview_destination_reference_revision
     prepared = await _async_prepare_import(
         hass, session, selected_sections, inspect_only=False, permit=permit
     )
@@ -1745,17 +1778,30 @@ async def _restore_import_admitted(
                 != (session.session_id, token)
             ):
                 raise backup.BackupError("The backup preview is stale; preview again")
+            if (
+                session.preview_requires_retention_confirmation
+                and data.get("confirm_retention") is not True
+            ):
+                raise backup.BackupError(transfer.CONFIRM_SHORTER_USAGE_RETENTION)
+            if (
+                session.preview_requires_reference_acknowledgement
+                and data.get("confirm_references") is not True
+            ):
+                raise backup.BackupError(transfer.CONFIRM_DESTINATION_REFERENCES)
         current = await transfer._current_snapshot(
             hass,
             entry,
             subentry,
-            include_usage=transfer.SECTION_USAGE in (session.preview_sections or ()),
+            include_usage=transfer.SECTION_USAGE in selected_sections,
             capture_usage_revision=True,
+            sections=transfer._restore_snapshot_sections(
+                selected_sections, restore_provider=session.preview_restore_provider
+            ),
         )
         revision = await asyncio.to_thread(
             _snapshot_revision,
             current,
-            session.preview_sections,
+            selected_sections,
             dict(getattr(entry, "data", {})),
         )
         if revision != session.preview_revision:
@@ -1796,6 +1842,9 @@ async def _restore_import_admitted(
             else session.preview_sections,
             precondition=validate_preview,
             confirm_retention=data.get("confirm_retention") is True,
+            confirm_destination_references=data.get("confirm_references") is True,
+            expected_destination_reference_revision=destination_reference_revision,
+            require_existing_owners=True,
             archive_retention_at=archive_retention_at,
             provider_connection=prepared.provider_connection
             if restore_provider

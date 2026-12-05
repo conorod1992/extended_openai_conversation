@@ -8,6 +8,7 @@ from threading import Event
 from types import SimpleNamespace
 
 import pytest
+from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.extended_openai_conversation_responses.request_rule_patterns import (
     SentenceMatchLimitError,
@@ -159,14 +160,10 @@ async def test_match_limit_failure_runs_no_local_action(
         unexpected_validate,
     )
 
-    result = await async_evaluate_rule(
-        hass,
-        manager,
-        RequestRuleRuntime(),
-        "dangerous command",
-        "conversation:test",
-    )
-    assert result is None
+    with pytest.raises(HomeAssistantError, match="safe work limit"):
+        await async_evaluate_rule(
+            hass, manager, RequestRuleRuntime(), "dangerous command", "conversation:test"
+        )
     assert action_started is False
 
 
@@ -393,6 +390,70 @@ async def test_aggregate_work_budget_spans_nonmatching_patterns(monkeypatch) -> 
     with pytest.raises(SentenceMatchLimitError, match="work limit"):
         manager.match(text)
     assert budget.used == budget.maximum + 1
+
+
+async def test_exhaustion_after_skipped_condition_blocks_lower_rule(hass, monkeypatch):
+    from custom_components.extended_openai_conversation_responses import request_rules as rr
+
+    text = "do something end nope"
+    first = _rule(0, text, match_type="equals")
+    second = _rule(1, "do {first} end")
+    last = _rule(2, text, match_type="equals")
+    manager = RequestRules(MemoryStore({"rules": [first, second, last]}))
+    await manager.async_initialize()
+
+    async def conditions_pass(_hass, match):
+        return match.rule["id"] != "rule-0"
+
+    monkeypatch.setattr(manager, "_async_conditions_pass", conditions_pass)
+    runtime = RequestRuleRuntime()
+    assert (await manager.async_match(hass, text)).rule["id"] == "rule-2"
+    budget_type = rr.MatchBudget
+    monkeypatch.setattr(rr, "MatchBudget", lambda: budget_type(maximum=0))
+    with pytest.raises(HomeAssistantError, match="safe work limit"):
+        await async_evaluate_rule(hass, manager, runtime, text, "session")
+    assert await async_evaluate_rule(hass, manager, runtime, "different text", "session") is None
+    assert await async_evaluate_rule(hass, manager, runtime, "a" * 2049, "session") is None
+
+
+async def test_retained_invalid_native_action_blocks_then_can_disable_and_repair(hass, monkeypatch):
+    from custom_components.extended_openai_conversation_responses import request_rules as rr
+
+    primary = _rule(0, "activate {room}")
+    primary["action"]["actions"] = [{"scene": "{{ request.slots.missing }}"}]
+    lower = _rule(1, "activate kitchen", match_type="equals")
+    store = MemoryStore({"rules": [primary, lower]})
+    manager = RequestRules(store)
+    await manager.async_initialize()
+    assert manager.diagnostic_snapshot()["matching_diagnostic_ids"] == ["rule-0"]
+    result = await async_evaluate_rule(hass, manager, rr.RequestRuleRuntime(), "activate kitchen", "session")
+    assert result.consume and result.terminal and not result.successful
+    assert "needs repair" in result.response and "action sequence" in result.response
+    assert "capture" in manager.snapshot()["diagnostics"]["rule-0"]
+    save = store.async_save
+
+    async def fail_before_write(_data):
+        raise OSError("write failed")
+
+    monkeypatch.setattr(store, "async_save", fail_before_write)
+    with pytest.raises(OSError, match="write failed"):
+        await manager.async_move("rule-1", "top")
+    assert manager.match("activate kitchen").rule["id"] == "rule-0"
+    monkeypatch.setattr(store, "async_save", save)
+    await manager.async_move("rule-1", "top")
+    assert manager.match("activate kitchen").rule["id"] == "rule-1"
+    await manager.async_move("rule-0", "top")
+    await manager.async_update("rule-0", {"enabled": False})
+    assert manager.match("activate kitchen").rule["id"] == "rule-1"
+    restored = RequestRules(MemoryStore())
+    await restored.async_initialize()
+    await restored.async_replace_backup(await manager.async_backup_data())
+    with pytest.raises(ValueError, match="capture"):
+        await restored.async_update("rule-0", {"enabled": True})
+    fixed = {**primary, "action": {**primary["action"], "actions": [{"scene": "scene.kitchen"}]}}
+    await restored.async_update("rule-0", fixed)
+    assert restored.match("activate kitchen").rule["id"] == "rule-0"
+    assert restored.diagnostic_snapshot()["matching_diagnostic_ids"] == []
 
 
 async def test_in_flight_match_keeps_its_original_configuration(monkeypatch) -> None:

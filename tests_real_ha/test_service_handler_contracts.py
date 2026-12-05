@@ -213,13 +213,16 @@ async def test_process_service_translates_unexpected_agent_failure(
 
     with pytest.raises(
         HomeAssistantError,
-        match="Extended OpenAI could not process the request: pipeline failed",
-    ):
+        match=r"Extended OpenAI could not process the request.*Check the Home Assistant logs",
+    ) as raised:
         await _response_service_call(
             hass,
             SERVICE_PROCESS,
             {"text": "Hello", "agent_id": entity_id},
         )
+    assert "pipeline failed" not in str(raised.value)
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
 
 
 @pytest.mark.asyncio

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 import importlib
 import json
 import os
-from datetime import timedelta
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,13 +14,18 @@ import sys
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
-import homeassistant  # Initialize Core HTTP aliases before the child process imports the SDK.
+# Install Core HTTP aliases before importing httpx in the child process.
+# isort: off
+import homeassistant  # noqa: F401
 import httpx
+
+# isort: on
 import pytest
 
 DOMAIN = "extended_openai_conversation_responses"
 _CHILD_PHASE = "PACKAGED_PROCESS_ACCEPTANCE_PHASE"
 _ENTRY_MARKER = "packaged-process-entry.json"
+_DEVICE_STATE = "quiet-hours-device.json"
 _QH_SATELLITE_ID = "assist_satellite.packaged_process_voice"
 _QH_MEDIA_PLAYER_ID = "media_player.packaged_process_voice"
 _QH_WAKE_SOUND_ID = "switch.packaged_process_voice_wake_sound"
@@ -148,15 +153,16 @@ class _TextWire:
         )
 
 
+def _read_device(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
 
-def _install_quiet_hours_controls(
-    hass: Any,
-    *,
-    volume: float,
-    wake: str,
-    calls: list[tuple[str, str]] | None = None,
-) -> None:
-    """Install registry-backed controls for verified restart ownership coverage."""
+
+def _write_device(path: Path, device: dict[str, Any]) -> None:
+    path.write_text(json.dumps(device), encoding="utf-8")
+
+
+async def _install_quiet_hours_controls(hass: Any, path: Path) -> None:
+    """Connect HA to a device whose settings and commands outlive HA."""
     from homeassistant.core import ServiceCall
     from homeassistant.helpers import entity_registry as er
 
@@ -164,11 +170,14 @@ def _install_quiet_hours_controls(
     for entity_id in (_QH_SATELLITE_ID, _QH_MEDIA_PLAYER_ID, _QH_WAKE_SOUND_ID):
         domain, object_id = entity_id.split(".", 1)
         control = registry.async_get_or_create(
-            domain, "test", f"packaged-quiet-hours-{entity_id}",
+            domain,
+            "test",
+            f"packaged-quiet-hours-{entity_id}",
             suggested_object_id=object_id,
         )
         assert control.entity_id == entity_id
 
+    device = await hass.async_add_executor_job(_read_device, path)
     hass.states.async_set(
         _QH_SATELLITE_ID,
         "idle",
@@ -179,44 +188,37 @@ def _install_quiet_hours_controls(
         "idle",
         {
             "friendly_name": "Packaged Process Voice",
-            "volume_level": volume,
+            "volume_level": device["volume"],
         },
     )
     hass.states.async_set(
         _QH_WAKE_SOUND_ID,
-        wake,
+        device["wake"],
         {"friendly_name": "Packaged Process Voice Wake sound"},
     )
 
-    async def volume_set(call: ServiceCall) -> None:
+    async def apply(call: ServiceCall) -> None:
         entity_id = call.data["entity_id"]
-        if calls is not None:
-            calls.append(("volume_set", entity_id))
         state = hass.states.get(entity_id)
         assert state is not None
         attributes = dict(state.attributes)
-        attributes["volume_level"] = call.data["volume_level"]
-        hass.states.async_set(entity_id, state.state, attributes)
+        if call.service == "volume_set":
+            assert entity_id == _QH_MEDIA_PLAYER_ID
+            device["volume"] = value = call.data["volume_level"]
+            attributes["volume_level"] = value
+            state_value = state.state
+        else:
+            assert entity_id == _QH_WAKE_SOUND_ID
+            device["wake"] = value = "on" if call.service == "turn_on" else "off"
+            state_value = value
+        device["commands"].append([call.service, entity_id, value])
+        await hass.async_add_executor_job(_write_device, path, device)
+        hass.states.async_set(entity_id, state_value, attributes, context=call.context)
 
-    async def turn_on(call: ServiceCall) -> None:
-        entity_id = call.data["entity_id"]
-        if calls is not None:
-            calls.append(("turn_on", entity_id))
-        state = hass.states.get(entity_id)
-        assert state is not None
-        hass.states.async_set(entity_id, "on", dict(state.attributes))
+    hass.services.async_register("media_player", "volume_set", apply)
+    hass.services.async_register("switch", "turn_on", apply)
+    hass.services.async_register("switch", "turn_off", apply)
 
-    async def turn_off(call: ServiceCall) -> None:
-        entity_id = call.data["entity_id"]
-        if calls is not None:
-            calls.append(("turn_off", entity_id))
-        state = hass.states.get(entity_id)
-        assert state is not None
-        hass.states.async_set(entity_id, "off", dict(state.attributes))
-
-    hass.services.async_register("media_player", "volume_set", volume_set)
-    hass.services.async_register("switch", "turn_on", turn_on)
-    hass.services.async_register("switch", "turn_off", turn_off)
 
 def _raw_client(agent: Any) -> Any:
     client = agent._client
@@ -261,7 +263,7 @@ def _assert_packaged_module(config_dir: Path) -> None:
 
 async def _first_boot(config_dir: Path) -> None:
     from homeassistant import bootstrap, runner
-    from homeassistant.config_entries import ConfigEntryState, SOURCE_USER
+    from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
     from homeassistant.const import CONF_API_KEY, CONF_NAME
     from homeassistant.data_entry_flow import FlowResultType
 
@@ -306,13 +308,11 @@ async def _first_boot(config_dir: Path) -> None:
         # The persisted ownership record must keep the true pre-Quiet-Hours values.
         from homeassistant.util import dt as dt_util
 
-        quiet_hours = importlib.import_module(
-            f"custom_components.{DOMAIN}.quiet_hours"
-        )
+        quiet_hours = importlib.import_module(f"custom_components.{DOMAIN}.quiet_hours")
         now = dt_util.now()
-        start = (now - timedelta(minutes=2)).strftime("%H:%M")
-        end = (now + timedelta(minutes=10)).strftime("%H:%M")
-        _install_quiet_hours_controls(hass, volume=0.55, wake="on")
+        start = (now - timedelta(hours=1)).strftime("%H:%M")
+        end = (now + timedelta(hours=1)).strftime("%H:%M")
+        await _install_quiet_hours_controls(hass, config_dir.parent / _DEVICE_STATE)
         manager = await quiet_hours.async_get_quiet_hours(hass)
         await manager.async_update_config(
             {
@@ -380,48 +380,38 @@ async def _second_boot(config_dir: Path) -> None:
 
         await _exercise_conversation(hass, entry.entry_id, "Cold restart is healthy.")
 
-        # Recreate the physical controls in the quiet state a real satellite would
-        # report after HA restarts. The manager was reconstructed from disk during
-        # integration setup and must retain 0.55/on as the owned originals.
+        # A cold attachment reports the settings retained by the device.
         from homeassistant.util import dt as dt_util
 
-        quiet_hours = importlib.import_module(
-            f"custom_components.{DOMAIN}.quiet_hours"
-        )
-        control_calls: list[tuple[str, str]] = []
-        _install_quiet_hours_controls(
-            hass,
-            volume=0.20,
-            wake="off",
-            calls=control_calls,
-        )
+        quiet_hours = importlib.import_module(f"custom_components.{DOMAIN}.quiet_hours")
+        device_path = config_dir.parent / _DEVICE_STATE
+        retained = await hass.async_add_executor_job(_read_device, device_path)
         manager = await quiet_hours.async_get_quiet_hours(hass)
+        assert manager.config.enabled
+        assert (manager.config.start, manager.config.end) == (
+            marker["quiet_start"],
+            marker["quiet_end"],
+        )
+        assert manager.active is not None
+        assert manager.active["controls"][_QH_MEDIA_PLAYER_ID]["original_value"] == 0.55
+        assert manager.active["controls"][_QH_WAKE_SOUND_ID]["original_value"] is True
+        period_end = dt_util.parse_datetime(manager.active["period_ends_at"])
+        assert period_end is not None and dt_util.now() < period_end
+        await _install_quiet_hours_controls(hass, device_path)
         await manager.async_reconcile(now=dt_util.now())
 
         assert manager.active is not None
-        assert manager.active["controls"][_QH_MEDIA_PLAYER_ID][
-            "original_value"
-        ] == pytest.approx(0.55)
+        controls = manager.active["controls"]
+        if retained["volume"] == 0.20:
+            assert controls[_QH_MEDIA_PLAYER_ID]["original_value"] == 0.55
+        else:
+            assert _QH_MEDIA_PLAYER_ID not in controls
         assert manager.active["controls"][_QH_WAKE_SOUND_ID]["original_value"] is True
-        assert hass.states.get(_QH_MEDIA_PLAYER_ID).attributes[
-            "volume_level"
-        ] == pytest.approx(0.20)
-        assert hass.states.get(_QH_WAKE_SOUND_ID).state == "off"
-        assert control_calls == []
+        assert await hass.async_add_executor_job(_read_device, device_path) == retained
 
-        period_end = dt_util.parse_datetime(manager.active["period_ends_at"])
-        assert period_end is not None
         await manager.async_reconcile(now=period_end + timedelta(seconds=1))
-
-        assert hass.states.get(_QH_MEDIA_PLAYER_ID).attributes[
-            "volume_level"
-        ] == pytest.approx(0.55)
-        assert hass.states.get(_QH_WAKE_SOUND_ID).state == "on"
         assert manager.active is None
-        assert control_calls == [
-            ("volume_set", _QH_MEDIA_PLAYER_ID),
-            ("turn_on", _QH_WAKE_SOUND_ID),
-        ]
+        assert hass.states.get(manager._state_entity_id()).state == "off"
     finally:
         await hass.async_stop()
 
@@ -452,7 +442,11 @@ def _run_child(config_dir: Path, phase: str) -> subprocess.CompletedProcess[str]
     )
 
 
-def test_packaged_release_survives_a_true_process_restart(tmp_path: Path) -> None:
+@pytest.mark.usefixtures("socket_enabled")
+@pytest.mark.parametrize("independent_volume", [False, True])
+def test_packaged_release_survives_a_true_process_restart(
+    tmp_path: Path, unused_tcp_port: int, independent_volume: bool
+) -> None:
     """Run a packaged integration through two independent HA Python processes."""
     source = Path(os.environ["RELEASE_COMPONENT_DIR"]).resolve()
     expected_version = os.environ["RELEASE_EXPECTED_VERSION"]
@@ -465,21 +459,47 @@ def test_packaged_release_survives_a_true_process_restart(tmp_path: Path) -> Non
     destination.parent.mkdir(parents=True)
     shutil.copytree(source, destination)
     (config_dir / "configuration.yaml").write_text(
-        "homeassistant:\n  name: Packaged Process Acceptance\nrecorder:\n",
+        "homeassistant:\n  name: Packaged Process Acceptance\n"
+        f"http:\n  server_host: 127.0.0.1\n  server_port: {unused_tcp_port}\n"
+        "recorder:\n",
         encoding="utf-8",
     )
 
+    device_path = tmp_path / _DEVICE_STATE
+    _write_device(device_path, {"volume": 0.55, "wake": "on", "commands": []})
     first = _run_child(config_dir, "first")
     assert first.returncode == 0, (
         "first packaged HA process failed\n"
         f"stdout:\n{first.stdout}\n\nstderr:\n{first.stderr}"
     )
 
+    commands = [
+        ["volume_set", _QH_MEDIA_PLAYER_ID, 0.20],
+        ["turn_off", _QH_WAKE_SOUND_ID, "off"],
+    ]
+    assert _read_device(device_path) == {
+        "volume": 0.20,
+        "wake": "off",
+        "commands": commands,
+    }
+    if independent_volume:
+        # A physical adjustment while HA is offline is reported on reconnect.
+        _write_device(
+            device_path, {"volume": 0.37, "wake": "off", "commands": commands}
+        )
     second = _run_child(config_dir, "second")
     assert second.returncode == 0, (
         "cold-restarted packaged HA process failed\n"
         f"stdout:\n{second.stdout}\n\nstderr:\n{second.stderr}"
     )
+    if not independent_volume:
+        commands.append(["volume_set", _QH_MEDIA_PLAYER_ID, 0.55])
+    commands.append(["turn_on", _QH_WAKE_SOUND_ID, "on"])
+    assert _read_device(device_path) == {
+        "volume": 0.37 if independent_volume else 0.55,
+        "wake": "on",
+        "commands": commands,
+    }
 
 
 if __name__ == "__main__" and os.environ.get(_CHILD_PHASE):

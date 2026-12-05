@@ -2,7 +2,8 @@
   "schema_version": 1,
   "services": {
     "broadcast": [
-      "tests_real_ha/test_intercom_voice_acceptance.py"
+      "tests_real_ha/test_intercom_voice_acceptance.py",
+      "tests_real_ha/test_broadcast_registry_targets.py"
     ],
     "call_function": [
       "tests_real_ha/test_service_handler_contracts.py",
@@ -53,7 +54,8 @@
       "tests/test_process_service.py"
     ],
     "query_image": [
-      "tests_real_ha/test_service_handler_contracts.py"
+      "tests_real_ha/test_service_handler_contracts.py",
+      "tests_real_ha/test_service_registry_acceptance.py"
     ],
     "rebuild_memory_embeddings": [
       "tests_real_ha/test_persistent_memory_runtime_recovery.py",

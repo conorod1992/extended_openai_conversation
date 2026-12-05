@@ -7,6 +7,9 @@ import pytest
 from custom_components.extended_openai_conversation_responses import (
     provider_output_budget as limits,
 )
+from custom_components.extended_openai_conversation_responses.context_usage_hardening import (
+    RequestTokenMeasurements,
+)
 from custom_components.extended_openai_conversation_responses.entity import (
     ExtendedOpenAIBaseLLMEntity,
 )
@@ -20,6 +23,7 @@ from custom_components.extended_openai_conversation_responses.provider_errors im
 from custom_components.extended_openai_conversation_responses.responses_stream_order import (
     ordered_output_events,
 )
+from custom_components.extended_openai_conversation_responses.usage import RequestUsage
 from tests.test_function_tool_error_recovery import _chat_log
 
 
@@ -86,6 +90,209 @@ async def parse(hass, mode, values):
         else entity._transform_responses_stream
     )
     return [value async for value in parser(log, values)]
+
+
+@pytest.mark.parametrize(
+    ("mode", "malformed"),
+    [
+        ("chat", NS(choices={"0": "bad"})),
+        ("chat", NS(choices=[NS(finish_reason=[])])),
+        ("chat", NS(choices=[NS(delta=[])])),
+        ("chat", chunk(content="malformed \ud800")),
+        ("chat", chunk(content=[{"type": "output_text", "text": "\ud800"}])),
+        ("chat", NS(choices=[NS(delta=NS(refusal="\ud800"))])),
+        (
+            "chat",
+            NS(choices=[NS(delta=NS(tool_calls=[NS(index=0, function=NS(arguments={}))]))]),
+        ),
+        (
+            "chat",
+            NS(
+                choices=[
+                    NS(delta=NS(tool_calls=[NS(index=0, id="\ud800", function=NS())]))
+                ]
+            ),
+        ),
+        ("responses", NS(type=[], usage={"output_tokens": 3})),
+        ("responses", NS(type="response.output_item.added", item=NS(type="message", id=[]))),
+        (
+            "responses",
+            NS(type="response.output_text.delta", output_index=0, delta="\ud800"),
+        ),
+        (
+            "responses",
+            NS(type="response.refusal.done", output_index=0, refusal="\ud800"),
+        ),
+        (
+            "responses",
+            NS(
+                type="response.output_item.done",
+                output_index=0,
+                item=NS(type="function_call", call_id="\ud800", name="test", arguments="{}"),
+            ),
+        ),
+        ("responses", NS(type="response.incomplete", response=[])),
+        (
+            "responses",
+            NS(type="response.output_item.done", output_index=0,
+               item=NS(type="function_call", call_id="c", arguments="{}")),
+        ),
+    ],
+)
+async def test_malformed_envelope_keeps_usage_and_raises_provider_error(hass, mode, malformed):
+    entity = ExtendedOpenAIBaseLLMEntity.__new__(ExtendedOpenAIBaseLLMEntity)
+    entity.subentry = NS(data={})
+    measurement = RequestTokenMeasurements()
+    first_usage = {"input_tokens": 12, "output_tokens": 2}
+    tail_usage = {"output_tokens": 5}
+    if mode == "chat":
+        parser = entity._transform_chat_stream
+        first = NS(choices=[], usage=first_usage)
+        tail = NS(choices=[], usage=tail_usage)
+    else:
+        parser = entity._transform_responses_stream
+        first = NS(type="response.usage", usage=first_usage)
+        tail = NS(type="response.usage.updated", usage=tail_usage)
+    result = source([first, malformed, tail])
+    with pytest.raises(ProviderStreamError) as failure:
+        async for event in parser(_chat_log(hass), result, measurement):
+            assert "tool_calls" not in event
+    assert failure.value.type == "invalid_event_sequence"
+    assert measurement.reported == RequestUsage(12, 5, 17)
+
+
+def test_repeated_snapshots_charge_work_without_increasing_retention(monkeypatch):
+    monkeypatch.setattr(limits, "MAX_OUTPUT_WORK", 190)
+    budget = limits.ProviderOutputBudget()
+    snapshot = NS(type="response.output_text.done", output_index=0, text="x" * 100)
+    budget.responses_event(snapshot)
+    assert budget.total == 100
+    with pytest.raises(ProviderStreamError, match="local safety limits"):
+        budget.responses_event(snapshot)
+    assert budget.total == 100
+
+
+@pytest.mark.parametrize("shape", ["depth", "breadth"])
+async def test_unbounded_sdk_annotation_is_rejected_before_being_presented(
+    monkeypatch, shape
+):
+    if shape == "depth":
+        monkeypatch.setattr(limits, "MAX_OUTPUT_DEPTH", 8)
+        annotation = []
+        annotation.append(annotation)
+    else:
+        monkeypatch.setattr(limits, "MAX_OUTPUT_NODES", 16)
+        annotation = {"sources": [None] * 20}
+    piece = NS(
+        type="response.output_text.annotation.added",
+        output_index=0,
+        annotation=annotation,
+    )
+    with pytest.raises(ProviderStreamError) as failure:
+        async for frame in ordered_output_events(source([piece])):
+            pytest.fail(f"unsafe provider annotation was presented as {frame.type}")
+    assert failure.value.type == "output_limit_exceeded"
+
+
+@pytest.mark.parametrize("kind", ["annotation", "argument-snapshot"])
+async def test_inadmissible_stream_snapshot_never_reaches_tool_or_text_consumer(
+    monkeypatch, kind
+):
+    if kind == "annotation":
+        offending = NS(type="response.output_text.annotation.added", output_index=0)
+        reason = "output text annotation missing"
+    else:
+        monkeypatch.setattr(limits, "MAX_ARGUMENT_CHARACTERS", 12)
+        offending = NS(
+            type="response.function_call_arguments.done",
+            output_index=0,
+            arguments='{"filter":"too long"}',
+        )
+        reason = "local safety limits"
+    with pytest.raises(ProviderStreamError, match=reason):
+        async for frame in ordered_output_events(source([offending])):
+            pytest.fail(f"invalid frame was presented as {frame.type}")
+
+
+def test_chat_tool_identity_has_its_own_character_limit(monkeypatch):
+    monkeypatch.setattr(limits, "MAX_OUTPUT_CHARACTERS", 40)
+    budget = limits.ProviderOutputBudget()
+    oversized = NS(index=0, id="c" * 41, function=NS(name="read", arguments="{}"))
+    with pytest.raises(ProviderStreamError, match="local safety limits"):
+        budget.chat_delta(NS(tool_calls=[oversized]))
+    assert not budget.items
+
+
+def test_unnamed_responses_items_cannot_allocate_separate_content_slots_forever(
+    monkeypatch,
+):
+    monkeypatch.setattr(limits, "MAX_OUTPUT_ITEMS", 2)
+    budget = limits.ProviderOutputBudget()
+    for index in (0, 1):
+        budget.reserve_response_item(index)
+    with pytest.raises(ProviderStreamError, match="local safety limits"):
+        budget.reserve_response_item(2)
+    assert len(budget.items) == 2
+
+
+def test_oversized_responses_text_is_rejected_before_unicode_scan(monkeypatch):
+    monkeypatch.setattr(limits, "MAX_OUTPUT_CHARACTERS", 100)
+    monkeypatch.setattr(
+        limits, "has_surrogate", lambda _: pytest.fail("Oversized text was scanned")
+    )
+    budget = limits.ProviderOutputBudget()
+    event = NS(type="response.output_text.delta", output_index=0, delta="é" * 101)
+    with pytest.raises(ProviderStreamError, match="local safety limits"):
+        budget.responses_event(event)
+
+
+async def test_terminal_metadata_is_admitted_before_reconciling_streamed_items(monkeypatch):
+    monkeypatch.setattr(limits, "MAX_OUTPUT_CHARACTERS", 1024)
+    original = NS(type="output_text", text="hello", annotations=[])
+    streamed = NS(type="message", id="message", role="assistant", content=[original])
+    terminal = NS(
+        type="message", id="message", role="assistant",
+        content=[NS(type="output_text", text="hello", annotations=["x" * 2000])],
+    )
+    values = source([
+        NS(type="response.output_item.added", output_index=0, item=streamed),
+        NS(type="response.output_item.done", output_index=0, item=streamed),
+        NS(type="response.completed", response=NS(output=[terminal])),
+    ])
+    with pytest.raises(ProviderStreamError, match="local safety limits"):
+        _ = [event async for event in ordered_output_events(values)]
+    assert original.annotations == []
+
+
+def test_empty_chat_tool_fragments_still_consume_the_normalization_budget(monkeypatch):
+    monkeypatch.setattr(limits, "MAX_OUTPUT_NODES", 2)
+    fragments = [NS(index=0, id=None, function=NS(name=None, arguments=None))] * 3
+    budget = limits.ProviderOutputBudget()
+    with pytest.raises(ProviderStreamError, match="safety limits"):
+        budget.chat_delta(NS(content=None, refusal=None, tool_calls=fragments))
+    assert not budget.items
+
+
+def test_distinct_responses_content_parts_cannot_bypass_item_budget(monkeypatch):
+    monkeypatch.setattr(limits, "MAX_OUTPUT_ITEMS", 2)
+    budget = limits.ProviderOutputBudget()
+    for part in (0, 1):
+        budget.responses_event(
+            NS(type="response.output_text.delta", output_index=0, content_index=part, delta="a")
+        )
+    with pytest.raises(ProviderStreamError, match="safety limits"):
+        budget.responses_event(
+            NS(type="response.output_text.delta", output_index=0, content_index=2, delta="a")
+        )
+    assert budget.total == 2
+
+
+def test_streaming_message_accepts_a_content_placeholder_only_at_opening():
+    budget = limits.ProviderOutputBudget()
+    item = NS(type="message", id="item-1", content=None)
+    budget.responses_event(NS(type="response.output_item.added", output_index=0, item=item))
+    with pytest.raises(ProviderStreamError, match="message content must be an array"):
+        budget.responses_event(NS(type="response.output_item.done", output_index=0, item=item))
 
 
 @pytest.mark.parametrize("mode", ["chat", "responses"])
@@ -333,12 +540,13 @@ async def test_native_empty_scalar_flood_is_not_zero_cost(hass, monkeypatch):
         )
 
 
-@pytest.mark.parametrize("identity", [None, "reused"])
-async def test_unindexed_starts_cannot_bypass_item_ceiling(monkeypatch, identity):
+@pytest.mark.parametrize("has_identity", [False, True])
+async def test_unindexed_starts_cannot_bypass_item_ceiling(monkeypatch, has_identity):
     monkeypatch.setattr(limits, "MAX_OUTPUT_ITEMS", 4)
     values = [
-        NS(type="response.output_item.added", item=NS(type="message", id=identity))
-        for _ in range(5)
+        NS(type=kind, item=NS(type="message", id=str(index) if has_identity else None))
+        for index in range(5)
+        for kind in ("response.output_item.added", "response.output_item.done")
     ]
     with pytest.raises(ProviderStreamError, match="local safety limits"):
         _ = [event async for event in ordered_output_events(source(values))]

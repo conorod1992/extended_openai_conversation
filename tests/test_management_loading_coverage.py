@@ -76,7 +76,7 @@ async def test_overview_usage_detail_keeps_latest_for_admin(hass, monkeypatch) -
         kind="usage",
     )
 
-    assert result["agent"]["tokens_today"] == 0
+    assert result["agent"]["tokens_today"] is None
     assert result["usage"]["latest"] == {"request_id": "visible"}
 
 
@@ -88,7 +88,7 @@ async def test_overview_memory_detail_projects_count_and_health(
     monkeypatch.setattr(
         loading,
         "async_get_memory",
-        AsyncMock(return_value=SimpleNamespace(memory_count=7)),
+        AsyncMock(return_value=SimpleNamespace(memory_count=7, needs_storage_repair=False)),
     )
 
     result = await loading.async_overview_detail(
@@ -100,10 +100,9 @@ async def test_overview_memory_detail_projects_count_and_health(
     )
 
     assert result["agent"]["memory_count"] == 7
-    assert result["setup_health"]["memory"] == {
-        "available": True,
-        "loading": False,
-    }
+    health = result["setup_health"]["memory"]
+    assert health["available"] is True and health["loading"] is False
+    assert health["repair_required"] is False
 
 
 @pytest.mark.asyncio
@@ -114,7 +113,7 @@ async def test_overview_knowledge_detail_projects_feature_status(
     monkeypatch.setattr(
         loading,
         "async_get_knowledge",
-        AsyncMock(return_value=SimpleNamespace(source_count=3, total_source_count=3)),
+        AsyncMock(return_value=SimpleNamespace(source_count=3, total_source_count=3, needs_storage_repair=False)),
     )
     feature = Mock(return_value={"knowledge": "ready"})
     monkeypatch.setattr(loading, "management_feature_status", feature)
@@ -154,6 +153,7 @@ async def test_overview_guest_mode_detail_uses_loaded_status(hass, monkeypatch) 
     assert result["agent"]["guest_mode"] == {
         "active": True,
         "has_home_assistant_exclusions": False,
+        "has_home_assistant_restrictions": True,
     }
     guest.status.assert_called_once()
 
@@ -246,7 +246,7 @@ async def test_overview_primary_falls_back_when_health_projection_fails(
         lambda _options: {"timeout": 30},
     )
     monkeypatch.setattr(
-        loading,
+        management_setup_health,
         "build_setup_health_facts",
         Mock(side_effect=RuntimeError("health unavailable")),
     )

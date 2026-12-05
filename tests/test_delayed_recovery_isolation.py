@@ -12,6 +12,10 @@ from custom_components.extended_openai_conversation_responses.built_in_functions
 from custom_components.extended_openai_conversation_responses.conversation import (
     ExtendedOpenAIAgentEntity,
 )
+from custom_components.extended_openai_conversation_responses.execution_outcomes import (
+    execution_completed,
+    execution_started,
+)
 from custom_components.extended_openai_conversation_responses.function_tool_recovery import (
     ToolRecoveryState,
     bind_tool_recovery_state,
@@ -75,7 +79,9 @@ async def test_delayed_batch_has_same_semantics_with_or_without_request_context(
         entity_id = kwargs["data"]["entity_id"][0]
         if entity_id == "light.unresponsive":
             raise HomeAssistantError("First device failed")
+        receipt = execution_started(kind="ha_service")
         executed.append(entity_id)
+        execution_completed(receipt)
         return {}
 
     monkeypatch.setattr(native, "async_call_ha_action", call)
@@ -134,5 +140,6 @@ async def test_delayed_batch_has_same_semantics_with_or_without_request_context(
     assert observed_in_process == observed_recovered
     assert observed_in_process == ["light.working"]
     assert not in_process._records and not recovered._records
-    assert caplog.messages.count("Delayed Function Tool `batch` reported 1 failed result(s) out of 2") == 2
-    assert "Executed delayed Function Tool `batch`" not in caplog.messages
+    outcomes = [message for message in caplog.messages if " outcome=" in message]
+    assert len(outcomes) == 2 and all("outcome=partial" in message for message in outcomes)
+    assert not getattr(agent, "_execution_effect_receipts", {})

@@ -256,8 +256,7 @@ function bindGuidanceRoutes(panel) {
   root.addEventListener("click", async (event) => {
     const button = event.target?.closest?.(".eoc-guidance-route");
     if (!button) return;
-    panel._pendingSettingFocus = button.dataset.target || "";
-    await panel._navigate(button.dataset.page, button.dataset.subsection);
+    await panel._navigate(button.dataset.page, button.dataset.subsection, {focus:button.dataset.target});
   });
 }
 

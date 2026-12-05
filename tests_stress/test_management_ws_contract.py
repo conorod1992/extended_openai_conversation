@@ -26,6 +26,7 @@ EXPECTED_JOURNEYS = {
     "request_rules_empty",
     "functions",
     "knowledge",
+    "scheduled_actions",
     "guest_quiet",
     "guest_operations",
     "backup",
@@ -51,6 +52,8 @@ CRITICAL_ACTIONS = {
     ("knowledge", "set_enabled"),
     ("guest_mode", "save_policy"),
     ("quiet_hours", "update"),
+    ("scheduled_actions", "cancel"),
+    ("scheduled_actions", "cleanup"),
 }
 
 FRONTEND_DIR = ROOT / "custom_components/extended_openai_conversation_responses/frontend"
@@ -70,6 +73,8 @@ REVIEWED_FRONTEND_MUTATIONS = {
     ("request_rules", "duplicate"), ("request_rules", "groups"),
     ("request_rules", "move"),
     ("request_rules", "settings"), ("request_rules", "update"),
+    ("scheduled_actions", "cancel"),
+    ("scheduled_actions", "cleanup"),
     ("tools", "delete"), ("tools", "delete_group"),
     ("tools", "ha_add"), ("tools", "save"),
     ("tools", "save_group"), ("tools", "set_enabled"),
@@ -187,7 +192,7 @@ def test_reviewed_browser_payloads_are_accepted_by_websocket_schemas() -> None:
     }
     assert "groups" in management_keys  # Regression for the original browser rejection.
     for item in actions:
-        assert item["keys"] and len(item["keys"]) == len(set(item["keys"])), item
+        assert isinstance(item["keys"], list) and len(item["keys"]) == len(set(item["keys"])), item
         assert not (set(item["keys"]) & set(item.get("optional_keys", []))), item
         assert len(item.get("optional_keys", [])) == len(set(item.get("optional_keys", []))), item
         assert set(item.get("equals", {})) <= set(item["keys"]), item

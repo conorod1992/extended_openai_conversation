@@ -173,6 +173,53 @@ async def test_native_add_automation_validates_reloads_and_triggers_once(
     assert calls == ["existing", "new", "existing", "new", "new", "existing"]
 
 
+@pytest.mark.parametrize("line_endings", ["crlf", "mixed"])
+async def test_failed_native_automation_reload_restores_original_bytes(hass, monkeypatch, line_endings):
+    from pathlib import Path
+    from custom_components.extended_openai_conversation_responses.function_execution import (
+        propagate_function_execution_errors,
+    )
+    from homeassistant.exceptions import HomeAssistantError
+
+    original = _automation("Original", "audit_original", "original")
+    lines = yaml.safe_dump([original]).encode().splitlines()
+    before = b"".join(
+        line + (b"\r\n" if line_endings == "crlf" or index % 2 == 0 else b"\n")
+        for index, line in enumerate(lines)
+    )
+    path = Path(hass.config.path("automations.yaml"))
+    path.write_bytes(before)
+    Path(hass.config.path("configuration.yaml")).write_text(
+        "automation: !include automations.yaml\n", encoding="utf-8"
+    )
+    hass.services.async_register("acceptance_probe", "record", lambda call: None)
+    assert await async_setup_component(hass, "automation", {"automation": [original]})
+    entry = _make_entry(
+        include_ai_task=False,
+        conversation_options={CONF_FUNCTION_TOOLS: yaml.safe_dump([_TOOL])},
+    )
+    await _setup_entry(hass, entry)
+    agent = conversation.async_get_agent(hass, entry.entry_id)
+    user = MockUser(is_owner=True).add_to_hass(hass)
+    real_call = type(hass.services).async_call
+    reloads = 0
+
+    async def fail_first_reload(registry, domain, service, *args, **kwargs):
+        nonlocal reloads
+        if domain == "automation" and service == "reload":
+            reloads += 1
+            if reloads == 1:
+                assert b"New automation" in path.read_bytes()
+                raise HomeAssistantError("controlled reload failure")
+        return await real_call(registry, domain, service, *args, **kwargs)
+
+    monkeypatch.setattr(type(hass.services), "async_call", fail_first_reload)
+    with propagate_function_execution_errors(), pytest.raises(HomeAssistantError, match="Function execution failed"):
+        await _call_tool(hass, agent, user, yaml.safe_dump(_automation("New automation", "audit_new", "new")))
+    assert reloads == 2
+    assert path.read_bytes() == before
+
+
 @pytest.mark.parametrize("phase", ["replace", "reload", "rollback"])
 async def test_cancelled_native_automation_retains_ownership_until_settled(
     hass, monkeypatch, phase

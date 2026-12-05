@@ -1,11 +1,13 @@
 import {same, clone, saveBarMarkup} from "./unsaved-state.js";
 import {reconcileSavedConfiguration} from "./configuration-save-dom.js";
-import {requireMutationAcknowledgement, captureConfigurationDraftOwner, captureConfigurationOwner, captureConfigurationSubmission, configurationSubmissionIsCurrent, completeConfigurationAcknowledgement, reconcileConfigurationAcknowledgement, discardConfigurationDraft, recoverCommittedRetention, USAGE_RETENTION_FIELDS} from "./configuration-acknowledgement.js";
+import {isConfigurationSnapshot, isConfigurationRevisionConflict} from "./configuration-response.js";
+import {requireMutationAcknowledgement, captureConfigurationDraftOwner, captureConfigurationOwner, captureConfigurationSubmission, configurationSubmissionIsCurrent, completeConfigurationAcknowledgement, reconcileConfigurationAcknowledgement, discardConfigurationDraft, recoverCommittedRetention, USAGE_RETENTION_FIELDS, markConfigurationSaveRecovery, uncertainConfigurationSave} from "./configuration-acknowledgement.js";
 import {CONFIG_OWNER_BY_KEY} from "./management-config-owners.js";
 import {SETTING_LOOKUP} from "./management-setting-lookup.js";
 import {focusManagementSetting} from "./frontend-navigation.js";
-import {voiceMappingDraftError} from "./voice-mapping-draft.js";
-import {configKeyForControl, isTimeoutKey, validTimeout} from "./configuration-controls.js";
+import {captureVoiceMappingDraft, knownVoiceMappingDeviceKey, voiceMappingDraftDirty, voiceMappingDraftError} from "./voice-mapping-draft.js";
+import {broadensPersonalVoiceAccess, unavailableVoiceUser} from "./voice-identity-policy.js";
+import {configKeyForControl, configurationControlValue, isOptionalSamplingKey, isTimeoutKey, validTimeout} from "./configuration-controls.js";
 import {pendingRetentionFields} from "./management-state-safety.js";
 import {resumeSecondaryReads} from "./management-secondary-reads.js";
 import {updateAgentPicker} from "./management-renderer.js";
@@ -137,27 +139,21 @@ async function runFrontendMutation(panel, control, label, operation) {
   }
 }
 
-export async function saveConfigurationAcrossRestart(panel, payload, submitted, submittedTitle) {
-  const baseline = panel._configData;
-  const owner = captureConfigurationOwner(panel);
-  try {
-    return await panel._call("configuration", "save", payload);
-  } catch (error) {
-    if (!configurationSubmissionIsCurrent(panel, owner) || !String(error?.message || error).includes("Configuration changed in another tab") ||
-        !baseline?.server_epoch || panel._configData !== baseline) throw error;
-    const latest = await panel._call("configuration", "get");
-    if (latest?.server_epoch === baseline.server_epoch || !latest?.server_epoch ||
-        latest.title !== baseline.title || !same(latest.config, baseline.config) ||
-        !configurationSubmissionIsCurrent(panel, owner) || !same(panel._draft, submitted) ||
-        panel._draftTitle !== submittedTitle) throw error;
-    // A new HA process lost the in-memory revision lineage. The persisted
-    // baseline is unchanged, so the draft can safely use its fresh revision.
-    return panel._call("configuration", "save", {...payload, revision: latest.revision});
-  }
-}
-
 async function saveConfiguration(panel, button) {
-  if (!panel._draft || !panel._selectedAgent?.() || panel._configurationSaving) return;
+  if (!panel._draft || !panel._selectedAgent?.() || panel._configurationSaving || panel._data?.is_admin === false) return;
+  if (uncertainConfigurationSave(panel)) {
+    const owner = captureConfigurationOwner(panel);
+    try {
+      await panel._loadConfigDraft({preserveResult:true, full:true});
+      if (configurationSubmissionIsCurrent(panel, owner) && !uncertainConfigurationSave(panel)) {
+        panel._render();
+        panel._toast("Configuration refreshed. Review your changes before saving.");
+      }
+    } catch (error) {
+      if (configurationSubmissionIsCurrent(panel, owner)) panel._toast(`Refresh configuration before saving again: ${error.message || String(error)}`, true);
+    }
+    return;
+  }
   const shared = Boolean(button?.closest?.("#eoc-shared-configuration-bar"));
   for (const control of panel.shadowRoot?.querySelectorAll?.('input[data-type=number]') || []) {
     if (control.disabled) continue;
@@ -168,15 +164,16 @@ async function saveConfiguration(panel, button) {
       return;
     }
     if (timeout
-      ? (value || panel._draft[key] != null) && !validTimeout(Number(value))
-      : !value && panel._eocDirtyConfigKeys?.has(key)) {
+      ? (value || panel._draft[key] != null) && !validTimeout(configurationControlValue(control))
+      : !value && !isOptionalSamplingKey(key) && panel._eocDirtyConfigKeys?.has(key)) {
       showErrors(panel, {[key]: value ? "Use 1 to 1440 minutes." : "Enter a number."});
       focusManagementSetting(control);
       return;
     }
   }
   const mappingError = voiceMappingDraftError(panel);
-  if (mappingError && panel._draft.voice_scope_policy === "device_mapping") {
+  if (mappingError && panel._draft.voice_scope_policy === "device_mapping"
+      && (voiceMappingDraftDirty(panel) || panel._eocDirtyConfigKeys?.has("voice_scope_policy"))) {
     showErrors(panel, {voice_device_mappings:mappingError});
     panel._toast?.(mappingError, true);
     return;
@@ -235,21 +232,55 @@ async function saveConfiguration(panel, button) {
   syncSharedConfigurationBar(panel);
   try {
     const destructive = [["usage_request_retention_days", "request details"], ["usage_run_retention_days", "run details"]]
-      .filter(([key]) => Object.hasOwn(changed, key) && Number(changed[key]) === 0 && Number(submission.baseline[key]) > 0)
-      .map(([, label]) => label);
+      .flatMap(([key, label]) => {
+        if (!Object.hasOwn(changed, key)) return [];
+        const days = changed[key], saved = submission.baseline[key];
+        const choices = panel._configData?.options?.[key];
+        const suspended = Object.hasOwn(submission.baseline, key) && (Array.isArray(choices)
+          ? !choices.some(option => (option?.value ?? option) === saved)
+          : !Number.isSafeInteger(saved) || saved < 0);
+        if (!Number.isSafeInteger(days) || days < 0 || !suspended && !(days === 0 && Number.isSafeInteger(saved) && saved > 0)) return [];
+        return [days === 0 ? `all ${label}` : `${label} older than ${days} days`];
+      });
+    const conflicts = (panel._eocConfigurationConflictFields || []).filter(key => dirty.has(key)
+      || key === "model_settings" && ["chat_model", "azure_model", "reasoning_effort"].some(field => dirty.has(field)));
+    if (conflicts.length) {
+      if (!await panel._confirm("Save over newer settings?", `The saved values changed for ${conflicts.join(", ")}. Choose Save my changes to use the values in your draft.`, "Save my changes")) return;
+      if (!configurationSubmissionIsCurrent(panel, submission) || panel._configData?.revision !== submission.revision
+          || !same(panel._draft, submitted) || panel._draftTitle !== submittedTitle) return;
+    }
     if (destructive.length) {
-      if (!await panel._confirm("Delete stored usage details?", `Saving Disabled retention deletes existing ${destructive.join(" and ")} for this assistant. Overall usage totals are kept.`, "Save and delete details")) return;
+      if (!await panel._confirm("Delete stored usage details?", `Saving these retention choices deletes ${destructive.join(" and ")} for this assistant. Overall usage totals are kept.`, "Save and delete details")) return;
       if (!configurationSubmissionIsCurrent(panel, submission)) return;
       if (!same(panel._draft, submitted) || panel._draftTitle !== submittedTitle) {
         panel._toast("Settings changed while confirmation was open. Review your changes and save again.");
         return;
       }
     }
-    const result = await saveConfigurationAcrossRestart(panel, {
+    if (submission.fields.some(key => key.startsWith("voice_")) &&
+        broadensPersonalVoiceAccess(
+          submission.baseline, {...submission.baseline, ...changed},
+          source => knownVoiceMappingDeviceKey(panel, source),
+          user => unavailableVoiceUser(panel, user),
+        )) {
+      if (!await panel._confirm(
+        "Allow voice requests to use personal retained data?",
+        "These changes allow affected voice requests to use a Home Assistant user's saved memories and conversation history. A device assignment applies to anyone speaking through that device.",
+        "Save Voice Identity changes",
+      )) return;
+      if (!configurationSubmissionIsCurrent(panel, submission)) return;
+      if (!same(panel._draft, submitted) || panel._draftTitle !== submittedTitle
+          || panel._configData?.revision !== submission.revision
+          || !same(captureVoiceMappingDraft(panel), submission.voiceMappingRows)) {
+        panel._toast("Settings changed while confirmation was open. Review your changes and save again.");
+        return;
+      }
+    }
+    const result = await panel._call("configuration", "save", {
       config: changed,
       ...(dirty.has("__title") ? {title: submittedTitle} : {}),
       revision: submission.revision,
-    }, submitted, submittedTitle);
+    });
     if (!configurationSubmissionIsCurrent(panel, submission)) return;
     if (result?.valid === false) {
       showErrors(panel, result?.errors || {}, submission);
@@ -260,7 +291,10 @@ async function saveConfiguration(panel, button) {
       return;
     }
 
-    requireMutationAcknowledgement(result?.valid === true && result?.config && typeof result.config === "object", "saving configuration");
+    requireMutationAcknowledgement(result?.valid === true && isConfigurationSnapshot(result, "full", {
+      baseline: submission.baseline, submitted: submission.fields, recovery: true,
+    }), "saving configuration");
+    panel._eocConfigurationConflictFields = null;
     panel._eocPendingRetention = null;
     await completeConfigurationAcknowledgement(panel, result, submission, {
       message:mappingError ? "Changes saved. The unfinished Voice assignment remains a draft." : "Changes saved",
@@ -283,8 +317,14 @@ async function saveConfiguration(panel, button) {
       },
     });
   } catch (err) {
+    if (isConfigurationRevisionConflict(err)) {
+      markConfigurationSaveRecovery(panel, submission, false, {config: submission.baseline, title: submission.baselineTitle});
+      if (configurationSubmissionIsCurrent(panel, submission)) panel._toast("The saved configuration changed. Select Save again to load the latest settings for review.", true);
+      return;
+    }
     const retention = submission.fields.filter(key => USAGE_RETENTION_FIELDS.includes(key));
     const committed = err.mutationOutcome === "committed" || err.code === "eoai_mutation_committed";
+    if (committed || err.mutationOutcome === "uncertain") markConfigurationSaveRecovery(panel, submission, committed);
     if (configurationSubmissionIsCurrent(panel, submission) && retention.length && committed) {
       await recoverCommittedRetention(panel, submission, retention);
     }
@@ -321,12 +361,7 @@ export function bindSingleRequestSave(panel) {
     const route = CONFIG_OWNER_BY_KEY[key];
     if (!route) return;
     const [page, section] = route.split("/");
-    panel._pendingSettingFocus = `config-${key}`;
-    await panel._navigate(page, section);
-    if (panel._viewKey?.() === route && panel._pendingSettingFocus) {
-      const control = root.getElementById(`config-${key}`);
-      if (control) { panel._pendingSettingFocus = null; focusManagementSetting(control); }
-    }
+    await panel._navigate(page, section, {focus:`config-${key}`});
   });
   root.addEventListener("click", (event) => {
     if (event.target?.closest?.("#revert-config")) {

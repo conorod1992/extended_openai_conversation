@@ -107,6 +107,47 @@ async def test_initialize_preserves_invalid_sections_and_duplicate_rule_ids() ->
     assert store.data["rules"] == [first, duplicate]
 
 
+async def test_malformed_wording_blocks_routing_until_restore(hass) -> None:
+    rule = {**local_rule(), "phrases": ["turn on lamps"]}
+    damaged = {
+        "wording_groups": [{"canonical": "turn on", "alternatives": "activate"}],
+        "rules": [rule],
+    }
+    store = MemoryStore(damaged)
+    rules = rr.RequestRules(store)
+    await rules.async_initialize()
+    assert not rules.routing_available
+    assert rules.snapshot()["storage_repair_required"] is True
+    assert rules.snapshot()["routing_unavailable"] is True
+    assert rules.snapshot()["rules"][0]["id"] == rule["id"]
+    with pytest.raises(HomeAssistantError, match=rr.REQUEST_RULES_UNAVAILABLE):
+        await rr.async_evaluate_rule(
+            hass, rules, rr.RequestRuleRuntime(), "switch on lamps", "session"
+        )
+    assert store.data == damaged and store.saves == 0
+    await rules.async_replace_backup({"rules": [rule], "wording_groups": []})
+    assert rules.routing_available and store.saves == 1
+    assert "storage_repair_required" not in rules.snapshot()
+    assert "routing_unavailable" not in rules.snapshot()
+    assert rules.match("switch on lamps") is None
+    assert rules.match("turn on lamps") is not None
+
+
+@pytest.mark.parametrize(
+    "version", [True, None, "1", 1.0, [], 0, -1, rr.STORAGE_VERSION + 1]
+)
+def test_backup_rejects_invalid_request_rule_section_version(version):
+    with pytest.raises(ValueError, match="storage_version"):
+        rr.RequestRules.validate_backup_data({"storage_version": version, "rules": []})
+
+
+@pytest.mark.parametrize("version", range(1, rr.STORAGE_VERSION + 1))
+def test_backup_accepts_supported_request_rule_section_versions(version):
+    assert rr.RequestRules.validate_backup_data({"storage_version": version}) == (
+        rr.RequestRules.validate_backup_data({})
+    )
+
+
 async def test_initialize_migrates_complete_legacy_request_route_once() -> None:
     store = MemoryStore(
         {
@@ -1078,3 +1119,90 @@ async def test_function_reference_rename_rejects_stale_revision() -> None:
     ]
     assert manager.function_references("new_tool") == []
     store.async_save.assert_not_awaited()
+
+
+async def test_management_uses_normalized_conditions_and_can_disable_missing_dependency(
+    hass,
+    monkeypatch,
+):
+    from homeassistant.helpers import condition
+    from custom_components.extended_openai_conversation_responses import management_ui
+
+    rules = RequestRules(MemoryStore())
+    await rules.async_initialize()
+    subentry = SimpleNamespace(
+        subentry_id="agent", subentry_type="conversation", data={}
+    )
+    entry = SimpleNamespace(domain=DOMAIN, subentries={"agent": subentry})
+    hass.config_entries.async_get_entry.return_value = entry
+    monkeypatch.setattr(
+        management_ui, "async_get_request_rules", AsyncMock(return_value=rules)
+    )
+    validate = AsyncMock()
+    monkeypatch.setattr(condition, "async_validate_condition_config", validate)
+    raw = local_rule()
+    raw["conditions"] = ["{{ true }}"]
+
+    async def command(action, **payload):
+        return await async_management_command(
+            hass,
+            "admin",
+            True,
+            {
+                "section": "request_rules",
+                "action": action,
+                "entry_id": "entry",
+                "subentry_id": "agent",
+                **payload,
+            },
+        )
+
+    created = (await command("create", rule=raw))["rule"]
+    assert created["conditions"] == raw["conditions"]
+    assert validate.await_args.args[1]["condition"] == "template"
+    validate.side_effect = HomeAssistantError("Referenced entity was removed")
+    with pytest.raises(HomeAssistantError, match="Referenced entity was removed"):
+        await command(
+            "update", rule_id=created["id"], rule={**created, "name": "Changed"}
+        )
+    disabled = await command(
+        "update", rule_id=created["id"], rule={**created, "enabled": False}
+    )
+    assert not disabled["rule"]["enabled"]
+    assert disabled["rule"]["conditions"] == raw["conditions"]
+
+
+async def test_group_acknowledgement_retains_sensitive_matching_warning(
+    hass, monkeypatch
+):
+    from custom_components.extended_openai_conversation_responses import management_ui
+
+    rules = RequestRules(MemoryStore())
+    await rules.async_initialize()
+    rule = local_rule()
+    rule["action"]["actions"] = [
+        {"action": "lock.unlock", "target": {"entity_id": "lock.front"}}
+    ]
+    await rules.async_create(rule)
+    subentry = SimpleNamespace(
+        subentry_id="agent", subentry_type="conversation", data={}
+    )
+    entry = SimpleNamespace(domain=DOMAIN, subentries={"agent": subentry})
+    hass.config_entries.async_get_entry.return_value = entry
+    monkeypatch.setattr(
+        management_ui, "async_get_request_rules", AsyncMock(return_value=rules)
+    )
+
+    result = await async_management_command(
+        hass,
+        "admin",
+        True,
+        {
+            "section": "request_rules",
+            "action": "groups",
+            "entry_id": "entry",
+            "subentry_id": "agent",
+            "groups": [{"name": "Locks"}],
+        },
+    )
+    assert result["rules"][0]["sensitive_matching_warning"] is True

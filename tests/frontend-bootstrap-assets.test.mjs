@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import {gunzipSync} from "node:zlib";
 import {fileURLToPath} from "node:url";
 
 const COMPONENT = fileURLToPath(new URL(
@@ -21,7 +22,11 @@ function manifestSource(suffix) {
 
 function assertOutputExists(file) {
   assert.equal(typeof file, "string");
-  assert.ok(fs.existsSync(path.join(DIST, file)), `missing built asset ${file}`);
+  assert.match(file, /^assets\/[A-Za-z0-9._-]+$/);
+  const local = path.join(DIST, file);
+  assert.ok(fs.statSync(local).isFile(), `missing built asset ${file}`);
+  const root = fs.realpathSync(path.join(DIST, "assets"));
+  assert.equal(path.dirname(fs.realpathSync(local)), root, `asset escapes its directory ${file}`);
 }
 
 test("production manifest exposes one hashed management entry and lazy route chunks", () => {
@@ -47,9 +52,26 @@ test("production manifest exposes one hashed management entry and lazy route chu
 test("every manifest import and emitted file resolves", () => {
   for (const [source, entry] of Object.entries(manifest)) {
     assertOutputExists(entry.file);
+    for (const file of [...(entry.css || []), ...(entry.assets || [])]) assertOutputExists(file);
     for (const dependency of [...(entry.imports || []), ...(entry.dynamicImports || [])]) {
       assert.ok(manifest[dependency], `${source} references missing manifest dependency ${dependency}`);
       assertOutputExists(manifest[dependency].file);
+    }
+  }
+});
+
+
+test("every served JavaScript and stylesheet has a matching compressed asset", () => {
+  const assets = path.join(DIST, "assets");
+  const files = fs.readdirSync(assets);
+  for (const file of files) {
+    if (file.endsWith(".gz")) {
+      assert.ok(files.includes(file.slice(0, -3)), `orphaned gzip asset ${file}`);
+    } else if (/\.(?:js|css)$/.test(file)) {
+      const source = fs.readFileSync(path.join(assets, file));
+      assert.ok(source.byteLength > 0, `empty built asset ${file}`);
+      assert.deepEqual(gunzipSync(fs.readFileSync(path.join(assets, `${file}.gz`))), source,
+        `gzip content does not match ${file}`);
     }
   }
 });

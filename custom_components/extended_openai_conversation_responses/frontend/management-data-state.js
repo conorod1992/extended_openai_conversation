@@ -1,8 +1,16 @@
-export function formatManagementTimestamp(value, timeZone) {
+// The backend interprets legacy timestamps without an offset as UTC.
+export function normalizeManagementTimestamp(value) {
+  const timestamp = String(value).replace(",", ".");
+  if (!/^\d{4}-\d{2}-\d{2}[T ]/.test(timestamp)) return timestamp;
+  const iso = timestamp.replace(" ", "T").replace(/([+-]\d{2})$/, "$1:00");
+  return /(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : `${iso}Z`;
+}
+
+export function formatManagementTimestamp(value, timeZone, timeZoneName = undefined) {
   if (!value) return "Unknown date";
-  const date = new Date(value);
+  const date = new Date(typeof value === "string" ? normalizeManagementTimestamp(value) : value);
   if (Number.isNaN(date.getTime())) return String(value);
-  try { return date.toLocaleString(undefined, timeZone ? {timeZone} : undefined); }
+  try { return date.toLocaleString(undefined, {timeZone, timeZoneName}); }
   catch (_) { return date.toLocaleString(); }
 }
 
@@ -14,7 +22,6 @@ export function browserState(panel) {
       memoryQuery: "",
       memorySearchTimer: null,
       memorySearchSequence: 0,
-      projections: new Map(),
     };
   }
   return panel._managementBrowserState;

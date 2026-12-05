@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 import re
 from typing import Any
 
@@ -14,6 +16,29 @@ from homeassistant.helpers import intent as ha_intent
 from .guest_mode import GUEST_MODE_UNAVAILABLE
 from .intercom import async_get_intercom
 from .local_intents import CONF_LOCAL_INTENT_EXCLUSIONS, LocalIntentResult
+
+_LIVE_GUEST_ACTIVE: ContextVar[Callable[[], bool] | None] = ContextVar(
+    "eoai_broadcast_live_guest_active", default=None
+)
+
+
+@contextmanager
+def broadcast_guest_scope(live_guest_active: Callable[[], bool]) -> Iterator[None]:
+    """Carry the request's live Guest policy to native queue admission."""
+    token = _LIVE_GUEST_ACTIVE.set(live_guest_active)
+    try:
+        yield
+    finally:
+        _LIVE_GUEST_ACTIVE.reset(token)
+
+
+def require_broadcast_non_guest(
+    live_guest_active: Callable[[], bool] | None = None,
+) -> None:
+    if live_guest_active is None:
+        live_guest_active = _LIVE_GUEST_ACTIVE.get()
+    if live_guest_active is not None and live_guest_active():
+        raise HomeAssistantError(GUEST_MODE_UNAVAILABLE)
 
 
 def broadcast_message(text: Any) -> str | None:
@@ -63,20 +88,14 @@ async def async_try_broadcast_command(
     if message is None:
         return None
 
-    def require_non_guest() -> None:
-        # Request policy can tighten after routing, storage loading or caller
-        # authorization yields. Use the caller's existing live/pinned policy.
-        if live_guest_active is not None and live_guest_active():
-            raise HomeAssistantError(GUEST_MODE_UNAVAILABLE)
-
-    require_non_guest()
+    require_broadcast_non_guest(live_guest_active)
     manager = await async_get_intercom(hass)
-    require_non_guest()
+    require_broadcast_non_guest(live_guest_active)
     if not manager.enabled or not manager.builtin_voice_command:
         return None
 
     def validate_admission() -> None:
-        require_non_guest()
+        require_broadcast_non_guest(live_guest_active)
         if not manager.builtin_voice_command:
             raise HomeAssistantError(
                 "The built-in Broadcast voice command was disabled before queue admission."

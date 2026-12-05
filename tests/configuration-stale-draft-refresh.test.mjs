@@ -278,9 +278,9 @@ test("a background restore cannot discard another agent's pending Overview", asy
   host._invalidateAfterMutation("a", "backup", "restore");
   assert.equal(host._sectionCache.has("a|overview"), false);
   assert.equal(host._eocLiveMetadataPending.get("exposed_attribute_catalog").agentId, "b");
-  read.resolve({agent:{subentry_id:"b"}, title:"Agent B overview", usage:{}});
+  read.resolve({agent:{entry_id:"e",subentry_id:"b",title:"Agent B overview",model:"m",provider:"openai"}, conversations:{archive_enabled:true}, setup_health:{prompt_state:"starter"}});
   await loading;
-  assert.equal(host._result?.title, "Agent B overview");
+  assert.equal(host._result?.agent.title, "Agent B overview");
   assert.equal(host._busy, false);
 });
 
@@ -296,9 +296,9 @@ test("a mutation that supersedes the current Overview automatically retries its 
   const loading = host._loadSectionData();
   host._invalidateAfterMutation("a", "backup", "restore");
   first.resolve({obsolete:true}); await loading; await retried.promise;
-  second.resolve({title:"Fresh Overview", usage:{}});
+  second.resolve({agent:{...host._selectedAgent(),title:"Fresh Overview",model:"m",provider:"openai"}, conversations:{archive_enabled:true}, setup_health:{prompt_state:"starter"}});
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(host._result?.title, "Fresh Overview");
+  assert.equal(host._result?.agent.title, "Fresh Overview");
   assert.equal(host._busy, false);
   assert.equal(reads, 2);
 });
@@ -373,6 +373,7 @@ for (const change of ["agent", "entry", "route", "token", "generation", "revisio
 
 test("refresh merges presence and a revert to baseline using the latest draft", async () => {
   const {host, edit} = panel();
+  host._configData.config.reasoning_effort = host._draft.reasoning_effort = "low";
   edit("prompt", "Local prompt");
   host._configDataStale = true;
   const read = deferred();
@@ -385,13 +386,13 @@ test("refresh merges presence and a revert to baseline using the latest draft", 
   saved.revision = "r2";
   saved.config.prompt = "Remote prompt";
   saved.config.temperature = 0.5;
-  delete saved.config.top_p;
+  delete saved.config.reasoning_effort;
   saved.config.remote_added = null;
   read.resolve(saved);
   await loading;
   assert.equal(host._draft.prompt, "Remote prompt", "a value reverted to baseline has no local delta");
   assert.equal(Object.hasOwn(host._draft, "temperature"), false, "keep a local deletion");
-  assert.equal(Object.hasOwn(host._draft, "top_p"), false, "adopt a remote deletion");
+  assert.equal(Object.hasOwn(host._draft, "reasoning_effort"), false, "adopt an intentional remote omission");
   assert.equal(host._draft.local_added, false);
   assert.equal(host._draft.remote_added, null);
 });
@@ -509,3 +510,44 @@ test("clearing a configuration draft retires its model work before the next owne
   assert.equal(host._draftAgentId, null);
   assert.equal(host._configData, null);
 });
+
+
+for (const failure of ["uncertain", "committed", "malformed"]) {
+  test(`a ${failure} ordinary save requires a fresh read and preserves later edits`, async () => {
+    const {host, edit} = panel();
+    const submitted = deferred(), reply = deferred();
+    const calls = [];
+    const prior = structuredClone(host._configData);
+    const saved = {...prior, revision:"r2", config:{...prior.config, prompt:"Submitted prompt"}};
+    host._call = async (section, action, extra) => {
+      assert.equal(section, "configuration");
+      calls.push(action);
+      if (action === "get") return saved;
+      if (calls.length === 1) {
+        assert.equal(extra.revision, "r1");
+        submitted.resolve();
+        return reply.promise;
+      }
+      assert.equal(extra.revision, "r2");
+      assert.deepEqual(extra.config, {prompt:"Saved prompt", temperature:0.5});
+      return {...saved, valid:true, revision:"r3", config:{...saved.config, ...extra.config}};
+    };
+    edit("prompt", "Submitted prompt");
+    const save = saveConfiguration(host, {});
+    await submitted.promise;
+    edit("prompt", "Saved prompt");
+    edit("temperature", 0.5);
+    if (failure === "malformed") reply.resolve({valid:true, config:saved.config});
+    else reply.reject(Object.assign(new Error("Save acknowledgement interrupted"), {mutationOutcome:failure}));
+    await save;
+    assert.deepEqual(calls, ["save"]);
+
+    await saveConfiguration(host, {});
+    assert.deepEqual(calls, ["save", "get"]);
+    assert.equal(host._configData.revision, "r2");
+    assert.equal(host._draft.prompt, "Saved prompt");
+    assert.equal(host._draft.temperature, 0.5);
+    await saveConfiguration(host, {});
+    assert.deepEqual(calls, ["save", "get", "save"]);
+  });
+}

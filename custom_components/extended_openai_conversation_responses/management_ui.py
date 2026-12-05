@@ -13,6 +13,7 @@ from time import perf_counter
 from types import MappingProxyType
 from typing import Any, Final, cast
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 import voluptuous as vol
 import yaml
@@ -21,13 +22,14 @@ from homeassistant.components import panel_custom, websocket_api
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import service as service_helper
+from homeassistant.helpers import entity_registry as er, service as service_helper
 
 from .agent_config import (
     AGENT_CONFIG_FIELDS,
     GUEST_V2_FIELDS,
     MAX_AGENT_TITLE_LENGTH,
     MAX_FUNCTION_GROUPS,
+    REPAIRABLE_CONFIGURATION_FIELDS,
     AgentConfigError,
     agent_config_defaults,
     agent_config_model_repair_snapshot,
@@ -36,6 +38,8 @@ from .agent_config import (
     function_tool_editor_payload,
     function_tool_enabled,
     function_tool_yaml,
+    guest_policy_repair_fields,
+    has_current_guest_policy,
     merge_agent_config,
     model_capabilities,
     normalize_agent_config,
@@ -43,6 +47,7 @@ from .agent_config import (
     normalized_agent_integer,
     parse_configured_function_tools,
     preserve_agent_model_setting_omissions,
+    preserve_legacy_guest_policy,
     preserve_unselected_archive_retention,
     project_agent_config_transfer,
     project_agent_config_updates,
@@ -50,43 +55,54 @@ from .agent_config import (
     starter_function_tool_yaml,
     validate_agent_title,
     validate_function_tools,
+    validate_guest_policy_migration,
     validate_single_function_tool,
+    validate_voice_identity_config,
 )
+from .agent_configuration import optional_manager_ready
 from .agent_maintenance import management_command_lease
 from .backup import (
     async_backup_import_admission,
     async_create_backup,
-    async_inspect_backup,
     async_restore_backup,
 )
 from .built_in_functions import built_in_function_catalog
 from .const import (
     AGENT_CONFIG_EXPORT_VERSION,
-    CONF_API_PROVIDER,
     CONF_CHAT_MODEL,
     CONF_CONVERSATION_TIMEOUT_MINUTES,
     CONF_FUNCTION_GROUPS,
     CONF_FUNCTION_TOOLS,
     CONF_GUEST_ALLOWED_FUNCTION_NAMES,
     CONF_GUEST_ALLOWED_GROUP_IDS,
+    CONF_GUEST_CONTROL_EXCLUDED_DOMAINS,
+    CONF_GUEST_EXCLUDED_DOMAINS,
     CONF_GUEST_MODE_ENABLED,
     CONF_GUEST_POLICY_VERSION,
     CONF_KNOWLEDGE_ENABLED,
+    CONF_REASONING_EFFORT,
     CONF_SHARED_MEMORY_MODE,
+    CONF_SPEECH_PROCESSING_ENABLED,
+    CONF_SPEECH_REGEX_REPLACEMENTS,
+    CONF_SPEECH_STRIP_MARKDOWN,
+    CONF_SPEECH_STRIP_URLS,
     CONF_USAGE_REQUEST_RETENTION_DAYS,
     CONF_USAGE_RUN_RETENTION_DAYS,
+    CONF_VOICE_UNMAPPED_POLICY,
     DEFAULT_CHAT_MODEL,
     DEFAULT_CONVERSATION_TIMEOUT_MINUTES,
+    DEFAULT_FUNCTION_GROUPS,
     DEFAULT_SHARED_MEMORY_MODE,
     DOMAIN,
-    GUEST_POLICY_VERSION,
     LEGACY_SHARING_EXPORT_VERSION,
     MANAGEMENT_PANEL_TITLE,
     MANAGEMENT_PANEL_URL,
     SHARED_MEMORY_DISABLED,
+    VOICE_IDENTITY_FIELDS,
 )
 from .continuity import async_get_continuity
 from .conversation_archive import async_get_archive
+from .exceptions import DuplicateMemoryEdit
 from .exposed_attributes import exposed_attribute_catalog
 from .frontend_assets import async_register_frontend_assets, frontend_entry_url
 from .function_configuration_repair import (
@@ -99,35 +115,58 @@ from .function_dependency_integrity import (
     group_reference_updates,
 )
 from .function_groups import get_function_group_runtime
-from .function_reference_inspection import inspect_function_references
+from .function_reference_inspection import (
+    FunctionReference,
+    inspect_function_references,
+)
+from .function_tool_quarantine import (
+    _runtime_configured_function_tools,
+    _runtime_validate_function_groups,
+)
+from .function_tool_resolution import require_enabled_function_group
 from .functions import FUNCTIONS
 from .functions.security import FunctionSecurity, classify_tool
 from .guest_mode import (
     async_get_guest_mode,
     guest_policy_editor_snapshot,
     resolve_guest_policy,
+    resolve_saved_guest_policy,
+    unresolved_guest_exclusions,
 )
 from .ha_llm_tools import (
     ToolSnapshot,
     async_discover,
     is_ha_tool,
     new_reference_tool,
+    preview_context,
     reference_key,
     validate_reference,
 )
 from .ha_schema import websocket_command as ha_websocket_command
-from .helpers import entry_api_provider, get_exposed_entities
+from .helpers import (
+    entry_api_provider,
+    get_exposed_entities,
+    is_native_openai_connection,
+)
 from .knowledge import (
+    DeletedKnowledgeCreation,
     DuplicateKnowledgeSource,
     async_get_knowledge,
+    get_loaded_knowledge,
     knowledge_source_as_dict,
+    validate_source_id,
 )
-from .live_subentry_updates import update_configuration_subentry, update_live_subentry
+from .live_subentry_updates import (
+    update_configuration_subentry,
+    update_live_subentry,
+    write_configuration_subentry,
+)
 from .local_intents import (
     CONF_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI,
     CONF_LOCAL_INTENT_EXCLUSIONS,
     CONF_LOCAL_INTENTS_ENABLED,
     _conversation_entity_id,
+    conflicting_assist_pipelines,
     local_handling_snapshot,
 )
 from .management_browser import async_browse_memories
@@ -172,7 +211,11 @@ from .management_permissions import (
     async_quiet_hours_command,
     require_management_permission,
 )
-from .management_projections import settings_snapshot
+from .management_projections import (
+    conversation_settings_projection,
+    overview_projection,
+    settings_snapshot,
+)
 from .management_request_preview import (
     async_preview_effective_request as _async_preview_effective_request,
     entry_and_agent,
@@ -186,6 +229,8 @@ from .mutation_outcomes import (
     mutation_failure,
 )
 from .operation_settlement import async_settle_owned_operation
+from .operational_errors import log_handled_failure
+from .persistence_hardening import StorageRepairRequired
 from .regex_execution import async_process_speech_text
 from .request import (
     async_capacity_ha_snapshot as _async_capacity_ha_snapshot,
@@ -204,7 +249,9 @@ from .script_payload import set_effective_service_field
 from .secret_redaction import is_redacted_secret
 from .strict_json import check_document_unicode
 from .temporary_memory import async_get_temporary_memory, temporary_memory_as_dict
+from .transfer import async_inspect_legacy_management_backup
 from .usage import async_finish_usage_retention_write, async_get_usage
+from .voice_identity_runtime import async_validate_voice_identity_changes
 from .yaml_serialization import (
     InvalidSerializedUnicode,
     dump_yaml,
@@ -357,6 +404,31 @@ def _validated_model_request(
     return config
 
 
+def _inactive_reasoning_metadata(
+    source: Mapping[str, Any], config: Mapping[str, Any]
+) -> dict[str, str]:
+    """Show a stale authored effort separately from the effective request setting."""
+    effort = source.get(CONF_REASONING_EFFORT)
+    if CONF_REASONING_EFFORT not in config and isinstance(effort, str):
+        return {"inactive_reasoning_effort": effort}
+    return {}
+
+
+# Speech presentation and retained-data ownership do not change provider
+# settings or the set of configured Request Rule routes.
+_RULE_INDEPENDENT_CONFIGURATION_FIELDS = (
+    frozenset(
+        {
+            CONF_SPEECH_PROCESSING_ENABLED,
+            CONF_SPEECH_STRIP_MARKDOWN,
+            CONF_SPEECH_STRIP_URLS,
+            CONF_SPEECH_REGEX_REPLACEMENTS,
+        }
+    )
+    | VOICE_IDENTITY_FIELDS
+)
+
+
 async def _async_validate_configuration_request(
     hass: HomeAssistant,
     entry: Any,
@@ -365,22 +437,38 @@ async def _async_validate_configuration_request(
     user_id: str | None = None,
 ) -> dict[str, Any]:
     """Validate proposed defaults and every retained route at one shared boundary."""
-    from .request_rules import validate_saved_model_routes
+    from .request_rules import REQUEST_RULES_UNAVAILABLE, validate_saved_model_routes
 
     ha_snapshot = await _async_capacity_ha_snapshot(hass, config, user_id)
     _validated_model_request(config, entry.data, subentry.data, ha_snapshot=ha_snapshot)
     rules = await async_get_request_rules(hass, entry.entry_id, subentry.subentry_id)
+    if not getattr(rules, "routing_available", True):
+        raise HomeAssistantError(REQUEST_RULES_UNAVAILABLE)
     validate_saved_model_routes(
         rules.snapshot().get("rules", []), config, entry.data, ha_snapshot=ha_snapshot
     )
     return config
 
 
+def _require_guest_policy_repair(
+    request: _ManagementRequest, updates: Mapping[str, Any]
+) -> None:
+    damaged_fields = guest_policy_repair_fields(request.subentry.data)
+    if damaged_fields and (
+        request.message.get("confirm") is not True
+        or not updates.keys() >= set(damaged_fields)
+    ):
+        raise HomeAssistantError(
+            "Review the Guest policy repair and confirm a replacement for every "
+            "damaged field before saving"
+        )
+
+
 async def _async_validate_capability_activation(
     request: _ManagementRequest, config: dict[str, Any], field: str
 ) -> None:
     """Admit a newly enabled tool without blocking restrictive-only writes."""
-    if not config.get(field) or request.subentry.data.get(field):
+    if config.get(field) is not True or request.subentry.data.get(field) is True:
         return
     revision = persisted_config_projection(request.subentry).revision
     model_generation = catalog_generation()
@@ -533,7 +621,8 @@ def _parse_import_document(
             raise AgentConfigError("document", str(err)) from None
     if value.get("schema") != "extended_openai_conversation.agent":
         raise AgentConfigError("schema", "unsupported or missing export schema")
-    if value.get("version") not in {
+    version = value.get("version")
+    if type(version) is not int or version not in {
         AGENT_CONFIG_EXPORT_VERSION,
         LEGACY_SHARING_EXPORT_VERSION,
     }:
@@ -569,7 +658,14 @@ def _parse_import_document(
     if not isinstance(config, dict):
         raise AgentConfigError("config", "must be an object")
     normalized = project_agent_config_transfer(
-        config, normalize_agent_config(config, provider=provider)
+        config,
+        normalize_agent_config(
+            config,
+            previous_voice_config={
+                CONF_VOICE_UNMAPPED_POLICY: config.get(CONF_VOICE_UNMAPPED_POLICY)
+            },
+            provider=provider,
+        ),
     )
     return {
         "title": validate_agent_title(
@@ -597,7 +693,9 @@ def _request_rule_function_tools(
     from .function_dependency_integrity import _rule_script_actions
 
     names = set()
-    for reference in inspect_function_references(_rule_script_actions(rule)):
+    for reference in inspect_function_references(
+        _rule_script_actions(rule, skip_disabled=True)
+    ):
         if reference.operation != "call":
             continue
         call = reference.payload
@@ -627,11 +725,81 @@ def _request_rule_function_tools(
     return validate_function_tools(selected)
 
 
+def _validate_request_rule_group_dependencies(
+    hass: HomeAssistant,
+    rule: Mapping[str, Any],
+    groups: list[dict[str, Any]],
+    entry_id: str,
+    subentry_id: str,
+) -> None:
+    """Credit only an earlier unconditional, local group enable."""
+    groups = [group for group in groups if group.get("enabled", True) is not True]
+    if not groups:
+        return
+
+    from .script_structure import iter_script_actions
+    from .services import FUNCTION_GROUP_STATE_SCHEMA, resolve_memory_agent
+
+    def local_groups(reference: FunctionReference) -> set[str] | None:
+        # Only known service data can prove which assistant and groups are affected.
+        if reference.payload is None:
+            return None
+        try:
+            target = FUNCTION_GROUP_STATE_SCHEMA(reference.payload)
+            owner = resolve_memory_agent(
+                hass, target["config_entry"], target["agent_id"]
+            )
+        except vol.Invalid, HomeAssistantError:
+            return None
+        if owner != (entry_id, subentry_id):
+            return set()
+        return set(target["function_groups"])
+
+    actions = rule["action"]["actions"]
+    enabled_here: set[str] = set()
+    for step in actions:
+        references = tuple(
+            inspect_function_references(iter_script_actions([step], skip_disabled=True))
+        )
+        for reference in references:
+            if (
+                reference.field == "function_groups"
+                and reference.operation == "disable"
+            ):
+                # A nested disable can take effect in a branch or repeat. Forget
+                # that group's credit for the whole step and for later steps.
+                affected = local_groups(reference)
+                if affected is None:
+                    enabled_here.clear()
+                else:
+                    enabled_here.difference_update(affected)
+
+        available_groups = (
+            [group for group in groups if group["id"] not in enabled_here]
+            if enabled_here
+            else groups
+        )
+        for reference in references:
+            if reference.operation == "call" and reference.payload is not None:
+                require_enabled_function_group(
+                    reference.payload["function"], available_groups
+                )
+            if (
+                reference.action is step
+                and reference.field == "function_groups"
+                and reference.operation == "enable"
+                and step.get("enabled", True) is True
+                and step.get("continue_on_error", False) is False
+            ):
+                enabled_here.update(local_groups(reference) or ())
+
+
 async def _validate_request_rule_conditions(
     hass: HomeAssistant,
     rule: Mapping[str, Any],
     *,
     require_available: bool | None = None,
+    validate_dependencies: bool = True,
 ) -> list[str]:
     """Reject malformed conditions; report known missing dependencies when inactive."""
     from homeassistant.components.device_automation import (
@@ -648,9 +816,12 @@ async def _validate_request_rule_conditions(
     conditions = rule.get("conditions", [])
     # This validates every branch, even if an earlier live dependency is absent.
     try:
-        cv.CONDITIONS_SCHEMA(deepcopy(conditions))
+        conditions = cv.CONDITIONS_SCHEMA(deepcopy(conditions))
     except Exception as err:
         raise HomeAssistantError(f"Invalid Only when condition: {err}") from err
+
+    if not validate_dependencies:
+        return []
 
     def leaves(config: Any) -> Iterator[Any]:
         if isinstance(config, Mapping) and config.get("condition") in {
@@ -682,8 +853,8 @@ async def _validate_request_rule_conditions(
                 # HA checks device existence before this platform schema. Check
                 # it separately so a missing device cannot hide malformed input.
                 if schema := getattr(platform, "CONDITION_SCHEMA", None):
-                    schema(deepcopy(config))
-            await ha_condition.async_validate_condition_config(hass, deepcopy(config))
+                    schema(dict(config))
+            await ha_condition.async_validate_condition_config(hass, config)
         except InvalidDeviceAutomationConfig as err:
             if require_available:
                 raise HomeAssistantError(f"Invalid Only when condition: {err}") from err
@@ -734,21 +905,33 @@ def _request_rule_mutation_result(rules: Any, rule: dict[str, Any]) -> dict[str,
 
 
 async def _async_validate_request_rule_mutation(
-    hass: HomeAssistant,
+    request: _ManagementRequest,
     rule: Mapping[str, Any],
-    entry: Any,
-    subentry: Any,
-    user_id: str | None = None,
+    *,
+    retained_conditions: bool = False,
 ) -> Callable[[], None]:
     """Validate dependencies and retain their configuration owner for admission."""
     from .request_rules import request_rule_repair, validate_rule_model_request
 
+    hass, subentry = request.hass, request.subentry
     source = subentry.data
     if not (rule.get("enabled") is False and request_rule_repair(rule)):
-        await _validate_request_rule_conditions(hass, rule)
-        await async_validate_request_rule_functions(
-            hass, rule, _request_rule_function_tools(rule, source)
+        await _validate_request_rule_conditions(
+            hass, rule, validate_dependencies=not retained_conditions
         )
+        referenced_tools = _request_rule_function_tools(rule, source)
+        await async_validate_request_rule_functions(
+            hass, rule, referenced_tools, skip_disabled_actions=True
+        )
+        if referenced_tools and rule.get("enabled", True):
+            groups = _runtime_validate_function_groups(
+                source.get(CONF_FUNCTION_GROUPS, list(DEFAULT_FUNCTION_GROUPS)),
+                _runtime_configured_function_tools(source),
+                options=source,
+            )
+            _validate_request_rule_group_dependencies(
+                hass, rule, groups, request.entry_id, request.subentry_id
+            )
 
     def check_configuration() -> None:
         # HA replaces this immutable mapping on each configuration change. Check
@@ -767,10 +950,10 @@ async def _async_validate_request_rule_mutation(
         and not action.get("reset")
         and (action.get("model") or action.get("azure_model"))
     ):
-        ha_snapshot = await _async_capacity_ha_snapshot(hass, source, user_id)
+        ha_snapshot = await _async_capacity_ha_snapshot(hass, source, request.user_id)
         check_configuration()
         validate_rule_model_request(
-            rule, source, getattr(entry, "data", {}), ha_snapshot=ha_snapshot
+            rule, source, getattr(request.entry, "data", {}), ha_snapshot=ha_snapshot
         )
     else:
         check_configuration()
@@ -809,7 +992,9 @@ async def async_request_rules_command(request: _ManagementRequest) -> dict[str, 
             )
             return dict(result or {})
         rules = await async_get_request_rules(hass, entry_id, subentry_id)
-        return await async_request_rule_match_preview(hass, rules, text)
+        return await async_request_rule_match_preview(
+            hass, rules, text, request_options=getattr(subentry, "data", None)
+        )
     rules = await async_get_request_rules(hass, entry_id, subentry_id)
     if action == "list":
         snapshot = rules.snapshot()
@@ -831,13 +1016,11 @@ async def async_request_rules_command(request: _ManagementRequest) -> dict[str, 
             for tool in configured_tools
             if function_tool_enabled(tool) and not is_ha_tool(tool)
         ]
-        from .helpers import effective_api_provider
+        from .helpers import api_provider_from_data
         from .request import capability_model_identity
 
         entry_data = getattr(request.entry, "data", {})
-        snapshot["api_provider"] = effective_api_provider(
-            entry_data.get(CONF_API_PROVIDER), entry_data.get("base_url")
-        )
+        snapshot["api_provider"] = api_provider_from_data(entry_data)
         snapshot["configured_model"] = subentry.data.get(
             CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL
         )
@@ -866,18 +1049,24 @@ async def async_request_rules_command(request: _ManagementRequest) -> dict[str, 
         )
         return {"wording_groups": wording_groups, "revision": rules.revision()}
     if action == "groups":
-        return await rules.async_set_groups(
+        group_result = await rules.async_set_groups(
             message.get("groups"), expected_revision=message.get("revision")
         )
+        if "rules" in group_result:
+            group_result["rules"] = [
+                {**rule, "sensitive_matching_warning": rule_has_sensitive_actions(rule)}
+                for rule in group_result["rules"]
+            ]
+        return group_result
     if action == "create":
         candidate = _prepare_request_rule(message.get("rule"))
-        check_configuration = await _async_validate_request_rule_mutation(
-            hass, candidate, request.entry, subentry, request.user_id
+        check_create_configuration = await _async_validate_request_rule_mutation(
+            request, candidate
         )
         rule = await rules.async_create(
             candidate,
             expected_revision=message.get("revision"),
-            check_configuration=check_configuration,
+            check_configuration=check_create_configuration,
         )
         return _request_rule_mutation_result(rules, rule)
     rule_id = message.get("rule_id")
@@ -898,9 +1087,18 @@ async def async_request_rules_command(request: _ManagementRequest) -> dict[str, 
             raw,
             confirm_function_response_change=confirm_function_response_change,
         )
-        check_configuration = await _async_validate_request_rule_mutation(
-            hass, candidate, request.entry, subentry, request.user_id
-        )
+        check_configuration: Callable[[], None] | None = None
+        if not (set(raw) == {"enabled"} and raw["enabled"] is False):
+            previous = rules.rule_snapshot(rule_id)
+            check_configuration = await _async_validate_request_rule_mutation(
+                request,
+                candidate,
+                retained_conditions=(
+                    candidate.get("enabled") is False
+                    and candidate.get("conditions", [])
+                    == previous.get("conditions", [])
+                ),
+            )
         rule = await rules.async_update(
             rule_id,
             raw,
@@ -921,8 +1119,21 @@ async def async_request_rules_command(request: _ManagementRequest) -> dict[str, 
             **rules.diagnostic_snapshot(),
         }
     if action == "duplicate":
+        from .request_rules import request_rule_repair
+
+        duplicate_revision = message.get("revision")
+        if duplicate_revision is None:
+            duplicate_revision = rules.revision()
+        source = rules.rule_snapshot(rule_id)
+        check_configuration = None
+        if source["enabled"] and not request_rule_repair(source):
+            check_configuration = await _async_validate_request_rule_mutation(
+                request, source
+            )
         rule = await rules.async_duplicate(
-            rule_id, expected_revision=message.get("revision")
+            rule_id,
+            expected_revision=duplicate_revision,
+            check_configuration=check_configuration,
         )
         return _request_rule_mutation_result(rules, rule)
     if action == "move":
@@ -952,9 +1163,7 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
     guest_manager = await async_get_guest_mode(hass, entry_id, subentry_id)
 
     if action == "get":
-        legacy_policy = (
-            subentry.data.get(CONF_GUEST_POLICY_VERSION) != GUEST_POLICY_VERSION
-        )
+        legacy_policy = not has_current_guest_policy(subentry.data)
         configured_tools: list[dict[str, Any]] = []
         exposed_entities = None
         if legacy_policy and is_admin:
@@ -978,13 +1187,25 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
             ),
             "legacy_policy": legacy_policy,
             "migration_notice": (
-                "This agent still uses the legacy Guest allow-list. Review the "
-                "conservative exclusion draft below; the legacy policy remains "
-                "enforced until you save."
-                if legacy_policy
+                (
+                    "The saved policy version is unsupported. Guest access is "
+                    "blocked during active intervals until a replacement is saved."
+                    if CONF_GUEST_POLICY_VERSION in subentry.data
+                    else "The old allow-list grants access only to matching entities. "
+                    "The new policy allows Assist-exposed entities unless excluded, "
+                    "including entities exposed in the future. Review the converted "
+                    "draft before saving."
+                )
+                if is_admin and legacy_policy
                 else None
             ),
         }
+        if is_admin:
+            primary_result["pipeline_conflicts"] = conflicting_assist_pipelines(
+                hass, entry_id, subentry_id
+            )
+            if damaged_fields := guest_policy_repair_fields(subentry.data):
+                primary_result["policy_repair"] = list(damaged_fields)
         return primary_result
 
     if action in {"details", "policy"}:
@@ -1000,10 +1221,9 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
 
         phase = perf_counter()
         policy = (
-            resolve_guest_policy(
+            resolve_saved_guest_policy(
                 hass,
                 subentry.data,
-                guest_manager,
                 configured_tools,
                 exposed_entities=exposed_entities,
             )
@@ -1017,6 +1237,13 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
         details_result: dict[str, Any] = {
             "policy": policy.as_diagnostics(),
         }
+        if is_admin:
+            active = guest_manager.is_active()
+            details_result["policy"]["active"] = active
+            details_result.update(
+                policy_preview=not active,
+                unresolved_exclusions=unresolved_guest_exclusions(hass, subentry.data),
+            )
         timings = {
             "configured_tools_ms": configured_tools_ms,
             "exposed_entities_ms": exposed_entities_ms,
@@ -1028,10 +1255,22 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
                 **details_result,
                 "revision": persisted_config_projection(subentry).revision,
             }
+        details_result["policy_revision"] = persisted_config_projection(
+            subentry
+        ).revision
 
         if is_admin:
             phase = perf_counter()
-            library = await async_get_knowledge(hass, entry_id, subentry_id)
+            library = None
+            details_result.update(
+                knowledge_catalogue_unavailable=False,
+                knowledge_sources=[],
+                function_repair=None,
+            )
+            try:
+                library = await async_get_knowledge(hass, entry_id, subentry_id)
+            except HomeAssistantError, OSError, ValueError:
+                details_result["knowledge_catalogue_unavailable"] = True
             knowledge_manager_ms = _elapsed_ms(phase)
 
             phase = perf_counter()
@@ -1050,12 +1289,19 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
                 }
 
             phase = perf_counter()
-            knowledge_sources = await library.async_list()
+            if library is not None:
+                try:
+                    details_result["knowledge_sources"] = await library.async_list()
+                except HomeAssistantError, OSError, ValueError:
+                    details_result["knowledge_catalogue_unavailable"] = True
             knowledge_list_ms = _elapsed_ms(phase)
 
+            registry = hass.data.get(er.DATA_REGISTRY)
+            registered_entities = (
+                registry.entities.values() if registry is not None else ()
+            )
             details_result.update(
                 {
-                    "knowledge_sources": knowledge_sources,
                     "functions": [
                         {
                             "name": tool["spec"]["name"],
@@ -1080,6 +1326,17 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
                             item["entity_id"].partition(".")[0]
                             for item in exposed_entities or ()
                             if isinstance(item.get("entity_id"), str)
+                        }
+                        | {entity.domain for entity in registered_entities}
+                        | {
+                            domain
+                            for key in (
+                                CONF_GUEST_EXCLUDED_DOMAINS,
+                                CONF_GUEST_CONTROL_EXCLUDED_DOMAINS,
+                            )
+                            if isinstance(values := subentry.data.get(key), list)
+                            for domain in values
+                            if isinstance(domain, str)
                         }
                     ),
                 }
@@ -1107,7 +1364,12 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
         guest_fields = GUEST_V2_FIELDS | {CONF_GUEST_MODE_ENABLED}
         if set(updates) - guest_fields:
             raise HomeAssistantError("Guest policy contains unknown fields")
-        updates[CONF_GUEST_POLICY_VERSION] = GUEST_POLICY_VERSION
+        _require_guest_policy_repair(request, updates)
+        if (
+            updates.keys() & GUEST_V2_FIELDS
+            and CONF_GUEST_POLICY_VERSION not in updates
+        ):
+            validate_guest_policy_migration(subentry.data, updates)
         normalized, snapshot = merge_unchanged_function_configuration(
             subentry, updates, provider=entry_api_provider(entry)
         )
@@ -1122,12 +1384,17 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
         )
         policy_config = guest_policy_editor_snapshot(hass, normalized, configured_tools)
         update_live_subentry(hass, entry, subentry, data=normalized)
-        revision = saved_agent_config_revision(subentry, normalized, subentry.title)
-        try:
-            seed_persisted_config_projection(entry, subentry, snapshot, revision)
-        except Exception:
-            _LOGGER.warning("Committed Guest policy could not seed its optional cache")
-        return {"revision": revision, "config": policy_config}
+        with after_confirmed_mutation(
+            "Guest policy was saved. Reload the latest policy before editing again."
+        ):
+            revision = saved_agent_config_revision(subentry, normalized, subentry.title)
+            try:
+                seed_persisted_config_projection(entry, subentry, snapshot, revision)
+            except Exception:
+                _LOGGER.debug(
+                    "Committed Guest policy could not seed its optional cache"
+                )
+            return {"revision": revision, "config": policy_config}
     if action == "update":
         return {
             "status": await guest_manager.async_update_trusted(
@@ -1154,21 +1421,53 @@ async def async_backup_command(request: _ManagementRequest) -> dict[str, Any]:
     if action == "create":
         return await async_create_backup(hass, entry, subentry)
     if action == "inspect":
+        from .restore_references import (
+            async_restore_compatibility_warnings,
+            async_restore_destination_references,
+        )
+
         async with async_backup_import_admission(hass):
             prepared = await async_settle_owned_operation(
-                async_inspect_backup(message.get("document"), subentry.subentry_id)
+                async_inspect_legacy_management_backup(
+                    message.get("document"), subentry.subentry_id
+                )
+            )
+            references = await async_settle_owned_operation(
+                async_restore_destination_references(hass, prepared.config or {})
+            )
+            compatibility = await async_settle_owned_operation(
+                async_restore_compatibility_warnings(
+                    hass,
+                    prepared.config,
+                    prepared.request_rules,
+                    user_id=request.user_id,
+                    subentry_id=subentry.subentry_id,
+                )
             )
             return {
                 "valid": True,
+                "destination_validated": False,
                 "title": prepared.title,
                 "summary": prepared.summary(),
+                **({"destination_references": references} if references else {}),
+                **({"compatibility_warnings": compatibility} if compatibility else {}),
             }
     if action == "restore":
         if message.get("confirm") is not True:
             raise HomeAssistantError("Explicit confirmation is required")
+        reference_confirmation = (
+            {"confirm_destination_references": True}
+            if message.get("confirm_references") is True
+            else {}
+        )
         async with async_backup_import_admission(hass):
             return await async_restore_backup(
-                hass, entry, subentry, message.get("document")
+                hass,
+                entry,
+                subentry,
+                message.get("document"),
+                require_existing_owners=True,
+                **reference_confirmation,
             )
 
     return _unknown_management_action(request)
@@ -1180,6 +1479,7 @@ class _PreparedConfigurationWrite:
     persisted: dict[str, Any]
     repair_state: FunctionConfigurationRepairState | None
     cached_tools: list[dict[str, Any]] | None
+    repair_issues: dict[str, str]
 
 
 async def _async_prepare_configuration_write(
@@ -1220,10 +1520,13 @@ async def _async_prepare_configuration_write(
     if editor_timings is not None:
         editor_timings["function_state_lookup_ms"] = _elapsed_ms(phase)
     phase = perf_counter()
+    repair_issues: dict[str, str] = {}
     try:
+        if updates.keys() & (GUEST_V2_FIELDS | {CONF_GUEST_MODE_ENABLED}):
+            _require_guest_policy_repair(request, updates)
         if field_only:
             _, normalized = merge_unchanged_function_configuration(
-                subentry, updates, provider=provider
+                subentry, updates, provider=provider, repair_issues=repair_issues
             )
         else:
             normalized = merge_agent_config(
@@ -1247,9 +1550,14 @@ async def _async_prepare_configuration_write(
             )
             editor_timings["merge_validation_ms"] = _elapsed_ms(phase)
         phase = perf_counter()
-        await _async_validate_configuration_request(
-            hass, entry, subentry, normalized, request.user_id
-        )
+        if updates.keys() - _RULE_INDEPENDENT_CONFIGURATION_FIELDS:
+            await _async_validate_configuration_request(
+                hass, entry, subentry, normalized, request.user_id
+            )
+        if updates.keys() & VOICE_IDENTITY_FIELDS:
+            await async_validate_voice_identity_changes(
+                hass, subentry.data, {**subentry.data, **updates}
+            )
     except AgentConfigError as err:
         if editor_timings is None:
             raise
@@ -1272,7 +1580,7 @@ async def _async_prepare_configuration_write(
     if editor_timings is not None:
         editor_timings["persistence_preparation_ms"] = _elapsed_ms(phase)
     return _PreparedConfigurationWrite(
-        normalized, persisted, repair_state, cached_tools
+        normalized, persisted, repair_state, cached_tools, repair_issues
     )
 
 
@@ -1338,8 +1646,12 @@ async def _async_save_configuration(request: _ManagementRequest) -> dict[str, An
     elif prepared.cached_tools is not None:
         response_data = dict(normalized)
         response_data[CONF_FUNCTION_TOOLS] = prepared.cached_tools
-    snapshot = _snapshot_normalized_configuration(
-        response_data, validated=True, provider=provider
+    snapshot = (
+        response_data
+        if prepared.repair_issues
+        else _snapshot_normalized_configuration(
+            response_data, validated=True, provider=provider
+        )
     )
     timings["response_snapshot_ms"] = _elapsed_ms(phase)
     phase = perf_counter()
@@ -1357,6 +1669,8 @@ async def _async_save_configuration(request: _ManagementRequest) -> dict[str, An
         "config": snapshot,
         "revision": None,
         "model_capabilities": capabilities,
+        "configuration_repair": prepared.repair_issues,
+        **_inactive_reasoning_metadata(persisted, snapshot),
     }
     if repair_state is not None:
         saved["function_repair"] = {
@@ -1409,14 +1723,25 @@ async def _async_save_configuration(request: _ManagementRequest) -> dict[str, An
 
         phase = perf_counter()
         try:
-            seed_persisted_config_projection(entry, subentry, snapshot, revision)
+            if not prepared.repair_issues:
+                seed_persisted_config_projection(entry, subentry, snapshot, revision)
         except Exception:
-            _LOGGER.warning("Committed configuration could not seed its optional cache")
+            _LOGGER.debug("Committed configuration could not seed its optional cache")
         timings["projection_seed_ms"] = _elapsed_ms(phase)
         timings["total_ms"] = _elapsed_ms(started)
     finally:
         await _finish_saved_usage_retention(request, updates)
     return result
+
+
+_CONFIGURATION_SAVE_LOCKS: WeakValueDictionary[tuple[int, str, str], asyncio.Lock] = (
+    WeakValueDictionary()
+)
+
+
+def _configuration_save_lock(request: _ManagementRequest) -> asyncio.Lock:
+    key = (id(request.hass), request.entry_id, request.subentry_id)
+    return _CONFIGURATION_SAVE_LOCKS.setdefault(key, asyncio.Lock())
 
 
 async def async_configuration_command(request: _ManagementRequest) -> dict[str, Any]:
@@ -1432,8 +1757,27 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
     subentry_id = request.subentry_id
     action = request.message["action"]
     _require_admin(is_admin)
+    if action in {"skills_catalogue", "skills_reload"}:
+        from .management_configuration_guidance import configuration_skill_loader_status
+        from .skills import SkillManager
+
+        try:
+            manager = await SkillManager.async_get_instance(hass)
+            if action == "skills_reload":
+                await manager.async_load_skills()
+        except (HomeAssistantError, OSError, ValueError) as err:
+            log_handled_failure(_LOGGER, "Unable to load the Skill catalogue", err)
+            return {"available": False}
+        return {
+            "available": True,
+            "installed": sorted(skill.name for skill in manager.get_all_skills()),
+            "loader_available": configuration_skill_loader_status(
+                subentry.data
+            ).available,
+        }
     if action == "save":
-        return await _async_save_configuration(request)
+        async with _configuration_save_lock(request):
+            return await _async_save_configuration(request)
     if action == "retention_get":
         started = perf_counter()
         projection_diagnostics: dict[str, Any] = {}
@@ -1452,6 +1796,9 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
             },
         }
     if action == "get":
+        # An authoritative recovery read must follow any admitted editor save.
+        async with _configuration_save_lock(request):
+            pass
         started = perf_counter()
         phase = perf_counter()
         projection_diagnostics = {}
@@ -1512,6 +1859,7 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
                 )
         repair_preflight_ms = _elapsed_ms(preflight_started)
         phase = perf_counter()
+        configuration_repair: dict[str, str] = {}
         try:
             snapshot_diagnostics: dict[str, Any] = {}
             config, snapshot_cache_hit = normalized_persisted_config_snapshot(
@@ -1528,11 +1876,13 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
             validation_started = perf_counter()
             state, state_cache_hit = repair_state_for_projection(projection)
             if state is None:
-                if err.field not in {"temperature", "top_p", "service_tier"}:
+                if err.field.split("[", 1)[0] not in REPAIRABLE_CONFIGURATION_FIELDS:
                     raise
                 # This projection is for repairing saved values in the editor.
                 config = agent_config_model_repair_snapshot(
-                    dict(projection.data), provider=provider
+                    dict(projection.data),
+                    provider=provider,
+                    issues=configuration_repair,
                 )
                 snapshot_cache_hit = False
             else:
@@ -1580,9 +1930,15 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
             "revision": revision,
             "server_epoch": _MANAGEMENT_SERVER_EPOCH,
             "config": config,
+            "configuration_repair": configuration_repair,
             "defaults": defaults,
             "options": options,
             "model_capabilities": capabilities,
+            **_inactive_reasoning_metadata(projection.data, config),
+            "hosted_web_search_provider_supported": provider != "azure"
+            and is_native_openai_connection(
+                entry.data, client=getattr(entry, "runtime_data", None)
+            ),
             "function_types": sorted(FUNCTIONS),
             "_performance": timings,
         }
@@ -1618,20 +1974,31 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
         if not isinstance(updates, dict):
             raise HomeAssistantError("config must be an object")
         field_only = is_field_only_configuration_update(updates)
+        repair_issues: dict[str, str] = {}
 
         def validation_candidate() -> dict[str, Any]:
             if field_only:
                 return merge_unchanged_function_configuration(
-                    subentry, updates, provider=provider
+                    subentry, updates, provider=provider, repair_issues=repair_issues
                 )[1]
             return merge_agent_config(subentry.data, updates, provider=provider)
 
         result = _validation_result(validation_candidate)
         if result["valid"]:
             try:
-                await _async_validate_configuration_request(
-                    hass, entry, subentry, result["config"], user_id
-                )
+                if updates.keys() & VOICE_IDENTITY_FIELDS:
+                    await async_validate_voice_identity_changes(
+                        hass, subentry.data, {**subentry.data, **updates}
+                    )
+                if updates.keys() - _RULE_INDEPENDENT_CONFIGURATION_FIELDS:
+                    await _async_validate_configuration_request(
+                        hass, entry, subentry, result["config"], user_id
+                    )
+            except AgentConfigError as err:
+                return {
+                    "valid": False,
+                    "errors": {err.field: str(err).split(": ", 1)[-1]},
+                }
             except HomeAssistantError as err:
                 return {"valid": False, "errors": {"api_mode": str(err)}}
             if not field_only:
@@ -1645,6 +2012,7 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
                 result["config"] = agent_config_snapshot(
                     result["config"], provider=provider
                 )
+            result["configuration_repair"] = repair_issues
             result["model_capabilities"] = model_capabilities(
                 str(
                     result["config"].get("azure_model")
@@ -1674,14 +2042,19 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
         )
         from .management_loading_performance import _snapshot_normalized_configuration
 
-        snapshot = _snapshot_normalized_configuration(
-            prepared.normalized, validated=True, provider=provider
+        snapshot = (
+            prepared.normalized
+            if prepared.repair_issues
+            else _snapshot_normalized_configuration(
+                prepared.normalized, validated=True, provider=provider
+            )
         )
         result = {
             "valid": True,
             "errors": {},
             "title": saved_title,
             "config": snapshot,
+            "configuration_repair": prepared.repair_issues,
             "model_capabilities": model_capabilities(
                 str(snapshot.get("azure_model") or snapshot[CONF_CHAT_MODEL]),
                 provider=provider,
@@ -1708,11 +2081,12 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
                         subentry, persisted, saved_title
                     )
             try:
-                seed_persisted_config_projection(
-                    entry, subentry, snapshot, result["revision"]
-                )
+                if not prepared.repair_issues:
+                    seed_persisted_config_projection(
+                        entry, subentry, snapshot, result["revision"]
+                    )
             except Exception:
-                _LOGGER.warning(
+                _LOGGER.debug(
                     "Committed configuration update could not seed its optional cache"
                 )
         finally:
@@ -1761,14 +2135,16 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
             "title": duplicate.title,
         }
     if action == "import_preview":
-        if message.get("mode", "current") not in {"current", "new"}:
+        mode = message.get("mode", "current")
+        if mode not in {"current", "new"}:
             raise HomeAssistantError("mode must be current or new")
         parsed = _parse_import_document(
             message.get("document"),
             provider=provider,
-            destination=subentry
-            if message.get("mode", "current") == "current"
-            else None,
+            destination=subentry if mode == "current" else None,
+        )
+        await async_validate_voice_identity_changes(
+            hass, subentry.data if mode == "current" else {}, parsed["config"]
         )
         ha_snapshot = await _async_capacity_ha_snapshot(
             hass, parsed["config"], request.user_id
@@ -1807,19 +2183,22 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
         }
     if action == "import":
         _require_admin(is_admin)
+        mode = message.get("mode", "current")
+        if mode not in {"current", "new"}:
+            raise HomeAssistantError("mode must be current or new")
         model_generation = catalog_generation()
         parsed = _parse_import_document(
             message.get("document"),
             provider=provider,
-            destination=subentry
-            if message.get("mode", "current") == "current"
-            else None,
+            destination=subentry if mode == "current" else None,
+        )
+        await async_validate_voice_identity_changes(
+            hass, subentry.data if mode == "current" else {}, parsed["config"]
         )
         ha_snapshot = await _async_capacity_ha_snapshot(
             hass, parsed["config"], request.user_id
         )
         _validated_model_request(parsed["config"], entry.data, ha_snapshot=ha_snapshot)
-        mode = message.get("mode", "current")
         if mode == "current":
             parsed["config"] = preserve_unselected_archive_retention(
                 subentry.data, parsed["config"]
@@ -1838,8 +2217,8 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
                     "Confirm applying shorter Usage detail retention before overwriting configuration"
                 )
             require_current_configuration_catalogue(hass, model_generation)
-            hass.config_entries.async_update_subentry(
-                entry, subentry, data=parsed["config"], title=parsed["title"]
+            write_configuration_subentry(
+                hass, entry, subentry, data=parsed["config"], title=parsed["title"]
             )
             revision = saved_agent_config_revision(
                 subentry, parsed["config"], parsed["title"]
@@ -1854,7 +2233,7 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
                 )
                 seed_persisted_config_projection(entry, subentry, snapshot, revision)
             except Exception:
-                _LOGGER.warning(
+                _LOGGER.debug(
                     "Committed configuration import could not seed its optional cache"
                 )
             await _finish_saved_usage_retention(request, None)
@@ -1863,8 +2242,6 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
                 "subentry_id": subentry.subentry_id,
                 "revision": revision,
             }
-        if mode != "new":
-            raise HomeAssistantError("mode must be current or new")
         require_current_configuration_catalogue(hass, model_generation)
         imported = ConfigSubentry(
             data=MappingProxyType(parsed["config"]),
@@ -1880,14 +2257,25 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
         if not isinstance(sample, str) or not isinstance(updates, dict):
             raise HomeAssistantError("sample_text and config are invalid")
         normalized = merge_agent_config(subentry.data, updates, provider=provider)
+        warnings: list[str] = []
         return {
-            "speech_text": await async_process_speech_text(hass, sample, normalized)
+            "speech_text": await async_process_speech_text(
+                hass,
+                sample,
+                normalized,
+                warnings=warnings,
+                assistant=subentry.subentry_id,
+            ),
+            **({"warning": warnings[0]} if warnings else {}),
         }
     if action in {"prompt_preview", "request_preview"}:
         updates = message.get("config", {})
         if not isinstance(updates, dict):
             raise HomeAssistantError("config must be an object")
         normalized = merge_agent_config(subentry.data, updates, provider=provider)
+        normalized = preserve_legacy_guest_policy(
+            {**subentry.data, **updates}, normalized
+        )
         return await _async_preview_effective_request(
             hass, entry, subentry, normalized, user_id
         )
@@ -1973,7 +2361,7 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
     action = request.message["action"]
     _require_admin(is_admin)
     if action in {"ha_catalog", "ha_add"}:
-        from homeassistant.helpers import entity_registry as er, llm
+        from homeassistant.helpers import entity_registry as er
 
         preview_devices: dict[str, str] = {}
         satellites = hass.states.async_all("assist_satellite")
@@ -2014,12 +2402,11 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
             ]
         ha_catalog_snapshot = await async_discover(
             hass,
-            llm.LLMContext(
-                platform=DOMAIN,
-                context=Context(user_id=user_id),
-                language=hass.config.language,
-                assistant="conversation",
+            preview_context(
+                hass,
+                user_id,
                 device_id=device_id,
+                subentry_id=subentry_id,
             ),
             discovery_references,
         )
@@ -2030,6 +2417,9 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
             raise HomeAssistantError("Agent no longer exists")
         entry = latest_entry
         subentry = entry.subentries[subentry_id]
+        ha_catalog_snapshot = ha_catalog_snapshot.with_delayed_action_preference(
+            subentry.data
+        )
         tools = inspect_function_tools(subentry.data)
         ha_existing = {
             reference_key(tool["function"]): tool for tool in tools if is_ha_tool(tool)
@@ -2047,7 +2437,7 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
                     {
                         "reference": live.reference,
                         "name": live.tool.name,
-                        "description": live.tool.description or "",
+                        "description": live.spec.get("description", ""),
                         "source": live.source_label,
                         "already_added": key in ha_existing,
                     }
@@ -2060,8 +2450,9 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
                         "source": ha_catalog_snapshot.tools[key].source_label
                         if key in ha_catalog_snapshot.tools
                         else tool["function"]["source_id"],
-                        "description": ha_catalog_snapshot.tools[key].tool.description
-                        or ""
+                        "description": ha_catalog_snapshot.tools[key].spec.get(
+                            "description", ""
+                        )
                         if key in ha_catalog_snapshot.tools
                         else "Unavailable in this preview context",
                     }
@@ -2110,7 +2501,9 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
                 "available": True,
                 "name": tool["function"]["tool_name"],
                 "source": ha_catalog_snapshot.tools[key].source_label,
-                "description": ha_catalog_snapshot.tools[key].tool.description or "",
+                "description": ha_catalog_snapshot.tools[key].spec.get(
+                    "description", ""
+                ),
             }
             for key, tool in ha_existing.items()
             if key in selected_keys
@@ -2159,6 +2552,8 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
             ]
         }
     if action == "validate_yaml":
+        from .composite_scheduling import composite_scheduling_preview
+
         result = _validation_result(
             lambda: validate_single_function_tool(message.get("yaml"))
         )
@@ -2172,6 +2567,8 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
                     "description": tool["spec"].get("description", ""),
                 }
             )
+            if preview := composite_scheduling_preview(tool):
+                result["scheduling_preview"] = preview
         return result
     if action == "validate_current":
         state, _ = repair_state_for_projection(persisted_config_projection(subentry))
@@ -2580,7 +2977,7 @@ async def async_usage_command(request: _ManagementRequest) -> dict[str, Any]:
             result["latest"] = None
         return result
     if action == "daily":
-        return usage_daily_page(
+        return await usage_daily_page(
             usage,
             start_date=str(message.get("start_date", "0000-01-01")),
             end_date=str(message.get("end_date", "9999-12-31")),
@@ -2619,7 +3016,10 @@ async def async_usage_command(request: _ManagementRequest) -> dict[str, Any]:
         }
     if action == "clear_details":
         _require_admin(is_admin)
-        return await usage.async_clear_details(confirm=message.get("confirm") is True)
+        cleared = await usage.async_clear_details(
+            confirm=message.get("confirm") is True
+        )
+        return {**cleared, "storage_warning": usage.dashboard_storage_warning}
 
     return _unknown_management_action(request)
 
@@ -2713,9 +3113,21 @@ async def async_conversations_command(request: _ManagementRequest) -> dict[str, 
             confirm=message.get("confirm") is True,
         )
     if action == "settings":
-        return settings_snapshot(subentry.data)
+        return conversation_settings_projection(
+            settings_snapshot(subentry.data), is_admin=is_admin
+        )
 
     return _unknown_management_action(request)
+
+
+def _temporary_memory_mutation_result(
+    manager: Any, owner: str, result: dict[str, Any]
+) -> dict[str, Any]:
+    try:
+        result["memory_order"] = manager.management_memory_order(owner)
+    except Exception:
+        _LOGGER.debug("Committed Temporary Memory mutation omitted optional ordering")
+    return result
 
 
 async def _async_temporary_memories_command(
@@ -2759,7 +3171,11 @@ async def _async_temporary_memories_command(
                 for record in records
             ],
             "scope_id": owner,
-            "stats": manager.stats(),
+            "stats": (
+                manager.stats()
+                if is_admin
+                else {"active_temporary_memory_count": len(records)}
+            ),
         }
     if action == "temporary_add":
         target = owner
@@ -2775,11 +3191,16 @@ async def _async_temporary_memories_command(
             )
         except ValueError as err:
             raise HomeAssistantError(str(err)) from err
-        return {
-            "status": result["status"],
-            "scope_id": target,
-            "memory": result["memory"] | {"scope_id": target, "owner_scope_id": target},
-        }
+        return _temporary_memory_mutation_result(
+            manager,
+            target,
+            {
+                "status": result["status"],
+                "scope_id": target,
+                "memory": result["memory"]
+                | {"scope_id": target, "owner_scope_id": target},
+            },
+        )
     if action == "temporary_clear":
         if message.get("confirm") is not True:
             raise HomeAssistantError("Explicit confirmation is required")
@@ -2805,14 +3226,29 @@ async def _async_temporary_memories_command(
         raise HomeAssistantError("at least one Temporary Memory field is required")
     try:
         record = await manager_any.async_update_owned(
-            owner, memory_id, content, expires_at, category
+            owner,
+            memory_id,
+            content,
+            expires_at,
+            category,
+            **{
+                key: message[key]
+                for key in ("expected_revision", "confirm_duplicate")
+                if key in message
+            },
         )
+    except DuplicateMemoryEdit:
+        return {"status": "duplicate"}
     except ValueError as err:
         raise HomeAssistantError(str(err)) from err
-    return {
-        "memory": temporary_memory_as_dict(record, include_scope=True)
-        | {"owner_scope_id": record.owner_scope_id}
-    }
+    return _temporary_memory_mutation_result(
+        manager,
+        owner,
+        {
+            "memory": temporary_memory_as_dict(record, include_scope=True)
+            | {"owner_scope_id": record.owner_scope_id}
+        },
+    )
 
 
 async def async_memories_command(request: _ManagementRequest) -> dict[str, Any]:
@@ -2855,7 +3291,7 @@ async def async_memories_command(request: _ManagementRequest) -> dict[str, Any]:
         target = scope_id
         if "target_scope_id" in message:
             target = _selected_scope(user_id, is_admin, message["target_scope_id"])
-            if target != scope_id:
+            if action == "update" and target != scope_id:
                 await _require_existing_user_destination(hass, target)
                 if not (
                     (
@@ -2900,17 +3336,21 @@ async def async_memories_command(request: _ManagementRequest) -> dict[str, Any]:
                     "scope_id": target,
                     "memory": memory_mutation_result(record, include_scope=is_admin),
                 }
-        record = await memory.async_update(
-            owner,
-            str(message.get("memory_id", "")),
-            message.get("content"),
-            message.get("category"),
-            **metadata,
-            target_user_id=_memory_scope(target),
-            expected_revision=message.get("expected_revision"),
-            clear_fields=message.get("clear_fields"),
-            source="explicit",
-        )
+        try:
+            record = await memory.async_update(
+                owner,
+                str(message.get("memory_id", "")),
+                message.get("content"),
+                message.get("category"),
+                **metadata,
+                target_user_id=_memory_scope(target),
+                expected_revision=message.get("expected_revision"),
+                clear_fields=message.get("clear_fields"),
+                source="explicit",
+                confirm_duplicate=message.get("confirm_duplicate", True),
+            )
+        except DuplicateMemoryEdit:
+            return {"status": "duplicate"}
         with after_confirmed_mutation(
             "Memory was saved. Reload Memories before editing it again."
         ):
@@ -2946,7 +3386,7 @@ async def async_memories_command(request: _ManagementRequest) -> dict[str, Any]:
 
 
 def _knowledge_availability(
-    options: Mapping[str, Any], enabled_count: int, total_count: int
+    options: Mapping[str, Any], enabled_count: int | None, total_count: int | None
 ) -> dict[str, Any]:
     from .feature_status import management_feature_status
 
@@ -2984,7 +3424,7 @@ def _knowledge_mutation_result(
         try:
             result[name] = build()
         except Exception:
-            _LOGGER.warning("Committed Knowledge mutation omitted optional %s", name)
+            _LOGGER.debug("Committed Knowledge mutation omitted optional %s", name)
     return result
 
 
@@ -2996,9 +3436,13 @@ async def async_knowledge_command(request: _ManagementRequest) -> dict[str, Any]
     subentry_id = request.subentry_id
     action = request.message["action"]
     _selected_scope(request.user_id, request.is_admin, request.message.get("scope_id"))
-    library = await async_get_knowledge(hass, entry_id, subentry_id)
     if action == "list":
-        sources = await library.async_list()
+        try:
+            library = await async_get_knowledge(hass, entry_id, subentry_id)
+            sources = await library.async_list()
+            stats = library.stats()
+        except HomeAssistantError, OSError, ValueError:
+            return {"sources_unavailable": True}
         # The list includes disabled sources even when diagnostics are malformed.
         listed = sources if isinstance(sources, list) else []
         enabled_count = sum(
@@ -3007,7 +3451,9 @@ async def async_knowledge_command(request: _ManagementRequest) -> dict[str, Any]
         )
         return {
             "sources": sources,
-            "stats": library.stats(),
+            "sources_read_only": getattr(library, "needs_storage_repair", False)
+            is True,
+            "stats": stats,
             "feature_status": _knowledge_availability(
                 request.subentry.data, enabled_count, len(listed)
             ),
@@ -3017,6 +3463,13 @@ async def async_knowledge_command(request: _ManagementRequest) -> dict[str, Any]
         enabled = message.get("enabled")
         if not isinstance(enabled, bool):
             raise HomeAssistantError("enabled must be a boolean")
+        loaded_library = (
+            await async_get_knowledge(hass, entry_id, subentry_id)
+            if enabled
+            else get_loaded_knowledge(hass, entry_id, subentry_id)
+        )
+        if enabled and getattr(loaded_library, "needs_storage_repair", False) is True:
+            raise StorageRepairRequired("Knowledge Library")
         normalized, snapshot = merge_unchanged_function_configuration(
             request.subentry,
             {CONF_KNOWLEDGE_ENABLED: enabled},
@@ -3034,16 +3487,24 @@ async def async_knowledge_command(request: _ManagementRequest) -> dict[str, Any]
         await _async_validate_capability_activation(
             request, persisted, CONF_KNOWLEDGE_ENABLED
         )
+        update_live_subentry(
+            request.hass, request.entry, request.subentry, data=persisted
+        )
+        source_count = total_source_count = None
+        try:
+            if optional_manager_ready(loaded_library):
+                total_source_count = int(loaded_library.total_source_count)
+                source_count = int(loaded_library.source_count)
+        except HomeAssistantError, OSError, RuntimeError, TypeError, ValueError:
+            total_source_count = source_count = None
+            _LOGGER.debug("Knowledge setting saved without stored source counts")
         result: dict[str, Any] = {
             "revision": None,
             "knowledge_enabled": bool(persisted.get(CONF_KNOWLEDGE_ENABLED, False)),
             "feature_status": _knowledge_availability(
-                persisted, library.source_count, library.total_source_count
+                persisted, source_count, total_source_count
             ),
         }
-        update_live_subentry(
-            request.hass, request.entry, request.subentry, data=persisted
-        )
         revision = saved_agent_config_revision(
             request.subentry, persisted, request.subentry.title
         )
@@ -3053,16 +3514,28 @@ async def async_knowledge_command(request: _ManagementRequest) -> dict[str, Any]
                 request.entry, request.subentry, snapshot, revision
             )
         except Exception:
-            _LOGGER.warning(
+            _LOGGER.debug(
                 "Committed Knowledge setting could not seed its optional cache"
             )
         return result
+    source_id = (
+        validate_source_id(message.get("source_id"))
+        if action in {"get", "update", "delete"}
+        else ""
+    )
+    if (
+        action in {"create", "update"}
+        and "confirm_duplicate" in message
+        and not isinstance(message["confirm_duplicate"], bool)
+    ):
+        raise ValueError("confirm_duplicate must be a boolean")
+    library = await async_get_knowledge(hass, entry_id, subentry_id)
     if action == "get":
-        return {
-            "source": knowledge_source_as_dict(
-                await library.async_get(str(message.get("source_id", "")))
-            )
-        }
+        source = await library.async_get(source_id)
+        source_result: dict[str, Any] = {"source": knowledge_source_as_dict(source)}
+        if getattr(library, "needs_storage_repair", False) is True:
+            source_result["sources_read_only"] = True
+        return source_result
     if action == "create":
         create_options = {
             key: message[key]
@@ -3079,6 +3552,14 @@ async def async_knowledge_command(request: _ManagementRequest) -> dict[str, Any]
             )
         except DuplicateKnowledgeSource:
             return {"status": "duplicate"}
+        if isinstance(knowledge_source, DeletedKnowledgeCreation):
+            return {
+                "status": "deleted_after_create",
+                "creation_receipt": {
+                    "source_id": knowledge_source.source_id,
+                    "created_at": knowledge_source.created_at,
+                },
+            }
         with after_confirmed_mutation(
             "Knowledge source was saved. Reload Knowledge to read it."
         ):
@@ -3086,14 +3567,19 @@ async def async_knowledge_command(request: _ManagementRequest) -> dict[str, Any]
                 request, library, {"status": "created"}, knowledge_source
             )
     if action == "update":
-        knowledge_source = await library.async_update(
-            str(message.get("source_id", "")),
-            message.get("title"),
-            message.get("description"),
-            message.get("content"),
-            message.get("enabled"),
-            expected_revision=message.get("expected_revision"),
-        )
+        try:
+            knowledge_source = await library.async_update(
+                source_id,
+                message.get("title"),
+                message.get("description"),
+                message.get("content"),
+                message.get("enabled"),
+                expected_revision=message.get("expected_revision"),
+                # Editors that predate edit confirmation expect a saved source.
+                confirm_duplicate=message.get("confirm_duplicate", True),
+            )
+        except DuplicateKnowledgeSource:
+            return {"status": "duplicate"}
         with after_confirmed_mutation(
             "Knowledge source was saved. Reload Knowledge to read it."
         ):
@@ -3103,7 +3589,7 @@ async def async_knowledge_command(request: _ManagementRequest) -> dict[str, Any]
     if action == "delete":
         if message.get("confirm") is not True:
             raise HomeAssistantError("Explicit confirmation is required")
-        deleted = int(await library.async_delete(str(message.get("source_id", ""))))
+        deleted = int(await library.async_delete(source_id))
         return _knowledge_mutation_result(request, library, {"deleted": deleted})
 
     return _unknown_management_action(request)
@@ -3123,18 +3609,21 @@ async def async_settings_command(request: _ManagementRequest) -> dict[str, Any]:
         updates = message.get("settings")
         if not isinstance(updates, dict):
             raise HomeAssistantError("settings must be an object")
-        normalized = _validate_settings(updates)
+        normalized = _validate_settings(updates, subentry.data)
         if not isinstance(message.get("revision"), str):
             raise HomeAssistantError(
                 "Configuration revision is required; reload the latest saved settings"
             )
         _require_agent_config_revision(subentry, message["revision"])
         candidate, _snapshot = merge_unchanged_function_configuration(
-            subentry, normalized, provider=entry_api_provider(entry)
+            subentry, normalized, provider=entry_api_provider(entry), repair_issues={}
         )
-        await _async_validate_configuration_request(
-            hass, entry, subentry, candidate, request.user_id
-        )
+        if updates.keys() - _RULE_INDEPENDENT_CONFIGURATION_FIELDS:
+            await _async_validate_configuration_request(
+                hass, entry, subentry, candidate, request.user_id
+            )
+        if updates.keys() & VOICE_IDENTITY_FIELDS:
+            await async_validate_voice_identity_changes(hass, subentry.data, candidate)
         _require_agent_config_revision(subentry, message["revision"])
         snapshot = settings_snapshot(candidate)
         update_configuration_subentry(hass, entry, subentry, data=candidate)
@@ -3163,26 +3652,45 @@ async def async_overview_command(request: _ManagementRequest) -> dict[str, Any]:
     )
 
     action = request.message["action"]
-    if action == "summary":
-        return await async_overview_summary(
-            request.hass, request.entry, request.subentry, is_admin=request.is_admin
-        )
-    if action == "primary":
-        return await async_overview_primary(
-            request.hass, request.entry, request.subentry, is_admin=request.is_admin
-        )
+    if action not in {"summary", "primary", "detail"}:
+        return _unknown_management_action(request)
+    kind = ""
     if action == "detail":
-        kind = request.message.get("kind")
-        if not isinstance(kind, str):
+        detail_kind = request.message.get("kind")
+        if not isinstance(detail_kind, str):
             raise HomeAssistantError("kind is required")
-        return await async_overview_detail(
-            request.hass,
-            request.entry,
-            request.subentry,
-            is_admin=request.is_admin,
-            kind=kind,
+        kind = detail_kind
+        if kind not in {"usage", "memory", "knowledge", "guest_mode", "setup_health"}:
+            raise ValueError(
+                "kind must be usage, memory, knowledge, guest_mode, or setup_health"
+            )
+    try:
+        if action == "summary":
+            result = await async_overview_summary(
+                request.hass, request.entry, request.subentry, is_admin=request.is_admin
+            )
+        elif action == "primary":
+            result = await async_overview_primary(
+                request.hass, request.entry, request.subentry, is_admin=request.is_admin
+            )
+        else:
+            result = await async_overview_detail(
+                request.hass,
+                request.entry,
+                request.subentry,
+                is_admin=request.is_admin,
+                kind=kind,
+            )
+        return overview_projection(result, is_admin=request.is_admin)
+    except (HomeAssistantError, RuntimeError, ValueError, OSError) as err:
+        if request.is_admin:
+            raise
+        log_handled_failure(
+            _LOGGER, f"Overview status unavailable ({kind or action})", err
         )
-    return _unknown_management_action(request)
+    raise HomeAssistantError(
+        "Overview status is unavailable. Try again later."
+    ) from None
 
 
 async def async_function_repair_command(request: _ManagementRequest) -> dict[str, Any]:
@@ -3191,6 +3699,42 @@ async def async_function_repair_command(request: _ManagementRequest) -> dict[str
 
     return await async_function_repair(
         request.hass, request.user_id, request.is_admin, request.message
+    )
+
+
+async def async_scheduled_actions_command(
+    request: _ManagementRequest,
+) -> dict[str, Any]:
+    """Manage the selected assistant's queue without resolving its entity."""
+    from .delayed_tools import ScheduledActionOwner, delayed_tool_manager
+
+    _require_admin(request.is_admin)
+    action = request.message["action"]
+    if action not in {"list", "cancel", "cleanup"}:
+        return _unknown_management_action(request)
+    manager = delayed_tool_manager(request.hass)
+    if manager is None:
+        return {"status": "unavailable"}
+    owner = ScheduledActionOwner(
+        request.entry_id, request.subentry_id, administrator=True
+    )
+
+    async def authorized() -> bool:
+        user = await request.hass.auth.async_get_user(request.user_id)
+        _require_admin(bool(user is not None and user.is_active and user.is_admin))
+        return True
+
+    if action == "list":
+        return await manager.async_list_scheduled_actions(owner, authorized=authorized)
+    if action == "cleanup":
+        return await manager.async_cleanup_scheduled_actions(
+            owner, authorized=authorized
+        )
+    action_id = request.message.get("action_id")
+    if not isinstance(action_id, str):
+        raise HomeAssistantError("A complete scheduled action ID is required")
+    return await manager.async_cancel_scheduled_action(
+        owner, action_id, authorized=authorized
     )
 
 
@@ -3210,6 +3754,7 @@ _MANAGEMENT_SECTION_HANDLERS: Final = MappingProxyType(
         "conversations": async_conversations_command,
         "memories": async_memories_command,
         "knowledge": async_knowledge_command,
+        "scheduled_actions": async_scheduled_actions_command,
         "settings": async_settings_command,
     }
 )
@@ -3232,7 +3777,19 @@ async def async_management_command(
     try:
         message = decode_management_function_request(message)
     except yaml.YAMLError as err:
-        raise HomeAssistantError("Invalid typed YAML in Management request") from err
+        log_handled_failure(
+            _LOGGER,
+            "Invalid typed YAML in Management request",
+            err,
+            level=logging.DEBUG,
+        )
+        invalid_yaml = True
+    else:
+        invalid_yaml = False
+    if invalid_yaml:
+        raise HomeAssistantError("Invalid typed YAML in Management request") from None
+    if message.get("section") == "scheduled_actions":
+        _require_admin(is_admin)
     action = message.get("action")
     trace_configuration = is_configuration_timing_operation(
         message.get("section"), action
@@ -3264,16 +3821,24 @@ def _acknowledged_management_write(
             return result.get("valid") is True
         case "configuration", "import":
             return result.get("status") in ("created", "updated")
+        case "scheduled_actions", "cancel":
+            return result.get("status") == "cancelled"
+        case "scheduled_actions", "cleanup":
+            return result.get("status") == "cleaned" and bool(result.get("count"))
         case "settings", "update":
             return isinstance(result.get("revision"), str)
         case "request_rules", "create" | "update" | "duplicate" | "move":
             return isinstance(result.get("rule"), dict)
-        case "knowledge", "create" | "update":
-            return result.get("status") in ("created", "updated")
+        case "knowledge", "create":
+            return result.get("status") in ("created", "deleted_after_create")
+        case "knowledge", "update":
+            return result.get("status") == "updated"
         case "memories", "add" | "update" | "temporary_add" | "temporary_update":
             return result.get("status") in ("created", "updated")
         case "guest_mode", "update" | "disable":
             return isinstance(result.get("status"), dict)
+        case "guest_mode", "save_policy":
+            return isinstance(result.get("revision"), str)
         case _:
             return False
 
@@ -3359,6 +3924,7 @@ async def _async_management_request(
                 result,
                 action=configuration_action,
                 client=getattr(entry, "runtime_data", None),
+                saved_options=subentry.data,
             )
             decoration_ms = _elapsed_ms(decoration_started)
             assert handler_started is not None
@@ -3394,20 +3960,28 @@ async def _async_management_request(
     return result
 
 
-def _validate_settings(settings: dict[str, Any]) -> dict[str, Any]:
+def _validate_settings(
+    settings: dict[str, Any], previous: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
     """Accept only fields in the public Settings projection."""
     unknown = settings.keys() - settings_snapshot({}).keys()
     if unknown:
         raise HomeAssistantError("Unknown settings: " + ", ".join(sorted(unknown)))
+    voice = {
+        key: value for key, value in settings.items() if key in VOICE_IDENTITY_FIELDS
+    }
+    validate_voice_identity_config(voice, previous)
     try:
-        normalized = merge_agent_config({}, settings)
+        normalized = merge_agent_config(
+            {}, {key: value for key, value in settings.items() if key not in voice}
+        )
     except AgentConfigError as err:
         if err.field == "config":
             raise HomeAssistantError(
                 str(err).replace("config: unknown fields", "Unknown settings")
             ) from err
         raise
-    return {key: normalized[key] for key in settings}
+    return {key: voice[key] if key in voice else normalized[key] for key in settings}
 
 
 @ha_websocket_command(
@@ -3435,6 +4009,7 @@ def _validate_settings(settings: dict[str, Any]) -> dict[str, Any]:
         vol.Optional("group_id"): vol.Any(None, str),
         vol.Optional("preview_device_id"): str,
         vol.Optional("rule_id"): str,
+        vol.Optional("action_id"): str,
         vol.Optional("rule"): dict,
         vol.Optional("revision"): str,
         vol.Optional("selection"): str,
@@ -3488,6 +4063,7 @@ def _validate_settings(settings: dict[str, Any]) -> dict[str, Any]:
         vol.Optional("before_text_offset"): int,
         vol.Optional("successful"): bool,
         vol.Optional("confirm"): bool,
+        vol.Optional("confirm_references"): bool,
         vol.Optional("confirm_retention"): bool,
     }
 )

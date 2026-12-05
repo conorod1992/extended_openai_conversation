@@ -18,6 +18,7 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONVERSATION_CONTINUITY_HA_DEFAULT,
     CONVERSATION_CONTINUITY_USER,
 )
+from custom_components.extended_openai_conversation_responses.knowledge import async_get_knowledge
 from homeassistant.components import conversation
 from homeassistant.core import Context
 from homeassistant.helpers.chat_session import (
@@ -584,8 +585,9 @@ async def test_private_followup_after_knowledge_restore(
     assert retained_before.response.error_code is None
     document = transfer._new_transfer_document(agent.entry, agent.subentry)
     document["sections"][transfer.SECTION_KNOWLEDGE] = {"sources": []}
+    knowledge = await async_get_knowledge(hass, agent.entry.entry_id, agent.subentry.subentry_id)
     if rollback:
-        original = agent._knowledge.async_replace_backup
+        original = knowledge.async_replace_backup
         calls = 0
 
         async def fail_first(records):
@@ -595,7 +597,7 @@ async def test_private_followup_after_knowledge_restore(
                 raise RuntimeError("injected Knowledge restore failure")
             await original(records)
 
-        monkeypatch.setattr(agent._knowledge, "async_replace_backup", fail_first)
+        monkeypatch.setattr(knowledge, "async_replace_backup", fail_first)
         with pytest.raises(
             backup.BackupError, match="previous agent state was recovered"
         ):
@@ -632,7 +634,7 @@ async def test_private_followup_after_knowledge_restore(
     assert "Retained history witness" in json.dumps(sent[-1])
     assert "Before restore content" not in json.dumps(sent[-1])
     assert len(sent) == 4
-    assert (await agent._knowledge.async_backup_data())["sources"] == []
+    assert (await knowledge.async_backup_data())["sources"] == []
 
 
 @pytest.mark.parametrize("rollback", [False, True], ids=["restore", "rollback"])
@@ -724,7 +726,8 @@ async def test_ha_default_knowledge_restore_keeps_only_verified_runtime(
     document["sections"][transfer.SECTION_KNOWLEDGE] = {"sources": []}
     before = await archive.async_recovery_data()
     if rollback:
-        replace = agent._knowledge.async_replace_backup
+        knowledge = await async_get_knowledge(hass, agent.entry.entry_id, agent.subentry.subentry_id)
+        replace = knowledge.async_replace_backup
         calls = 0
 
         async def fail_first(records):
@@ -734,7 +737,7 @@ async def test_ha_default_knowledge_restore_keeps_only_verified_runtime(
                 raise OSError("injected Knowledge write failure")
             await replace(records)
 
-        monkeypatch.setattr(agent._knowledge, "async_replace_backup", fail_first)
+        monkeypatch.setattr(knowledge, "async_replace_backup", fail_first)
         with pytest.raises(
             backup.BackupError, match="previous agent state was recovered"
         ):

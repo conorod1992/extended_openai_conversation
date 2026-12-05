@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta
 from inspect import unwrap
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -20,6 +21,47 @@ from custom_components.extended_openai_conversation_responses.intercom import (
     IntercomManager,
 )
 from homeassistant.exceptions import HomeAssistantError
+
+
+@pytest.mark.parametrize(
+    ("clock_jump", "elapsed", "expected_status"),
+    [(timedelta(days=30), 4, "delivered"), (timedelta(days=-30), 6, "expired")],
+)
+async def test_queue_expiry_uses_monotonic_time_despite_wall_clock_jumps(
+    hass, monkeypatch, clock_jump, elapsed, expected_status
+):
+    manager = IntercomManager(hass)
+    manager._enabled = True
+    entity_id = "assist_satellite.kitchen"
+    hass.states.get.return_value = SimpleNamespace(
+        state="idle", attributes={"supported_features": intercom.ANNOUNCE_FEATURE}
+    )
+    monkeypatch.setattr(manager, "resolve_targets", lambda **kw: [entity_id])
+    monkeypatch.setattr(manager, "_schedule_drain", lambda _: None)
+    monkeypatch.setattr(intercom, "async_call_later", lambda *_: lambda: None)
+    monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
+    monotonic = 100
+    offset = timedelta()
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + offset
+
+    monkeypatch.setattr(intercom, "datetime", Clock)
+    monkeypatch.setattr(intercom, "time", SimpleNamespace(monotonic=lambda: monotonic))
+    queued = await manager.async_send(
+        "Dinner", entity_ids=[entity_id], ttl_seconds=5, context=Context()
+    )
+    monotonic += elapsed
+    offset = clock_jump
+    await manager._async_drain(entity_id)
+    terminal = manager.history()[0]
+    assert terminal["id"] == queued["id"]
+    assert terminal["expires_at"] == queued["expires_at"]
+    assert terminal["deliveries"][entity_id]["status"] == expected_status
+    assert hass.services.async_call.await_count == (expected_status == "delivered")
+    assert not manager.pending() and not manager._expiry_by_message
 
 
 @pytest.mark.asyncio
@@ -192,7 +234,7 @@ async def test_unknown_target_is_side_effect_free(hass, monkeypatch) -> None:
 
     assert manager.history() == []
     assert manager._queues == {}
-    assert manager._draining == set()
+    assert not manager._workers
 
 
 @pytest.mark.asyncio
@@ -206,7 +248,7 @@ async def test_announcement_failure_cleans_queue_and_marks_delivery_failed(
         manager, "resolve_targets", lambda **_kwargs: ["assist_satellite.kitchen"]
     )
     monkeypatch.setattr(manager, "_schedule_drain", lambda _entity_id: None)
-    hass.states.get.return_value = SimpleNamespace(state="idle")
+    hass.states.get.return_value = SimpleNamespace(state="idle", attributes={"supported_features": 1})
     hass.services.async_call = AsyncMock(side_effect=RuntimeError("speaker failed"))
     monkeypatch.setattr(intercom.asyncio, "sleep", AsyncMock(return_value=None))
 
@@ -218,9 +260,9 @@ async def test_announcement_failure_cleans_queue_and_marks_delivery_failed(
     delivery = manager.history()[0]["deliveries"]["assist_satellite.kitchen"]
     assert result["id"] == manager.history()[0]["id"]
     assert delivery["status"] == "failed"
-    assert delivery["detail"] == "RuntimeError"
+    assert delivery["detail"] == "announce_failed"
     assert manager._queues == {}
-    assert manager._draining == set()
+    assert not manager._workers
 
 
 @pytest.mark.asyncio
@@ -234,7 +276,7 @@ async def test_same_target_announcements_are_serialized_in_queue_order(
         manager, "resolve_targets", lambda **_kwargs: ["assist_satellite.kitchen"]
     )
     monkeypatch.setattr(manager, "_schedule_drain", lambda _entity_id: None)
-    hass.states.get.return_value = SimpleNamespace(state="idle")
+    hass.states.get.return_value = SimpleNamespace(state="idle", attributes={"supported_features": 1})
     monkeypatch.setattr(intercom.asyncio, "sleep", AsyncMock(return_value=None))
 
     first_started = asyncio.Event()
@@ -267,7 +309,7 @@ async def test_same_target_announcements_are_serialized_in_queue_order(
     assert announced == ["First", "Second"]
     assert maximum_active == 1
     assert manager._queues == {}
-    assert manager._draining == set()
+    assert not manager._workers
     assert [
         item["deliveries"]["assist_satellite.kitchen"]["status"]
         for item in manager.history()
@@ -286,7 +328,7 @@ async def test_stalled_announcement_times_out_and_releases_target_queue(
     )
     monkeypatch.setattr(manager, "_schedule_drain", lambda _entity_id: None)
     monkeypatch.setattr(intercom, "ANNOUNCE_TIMEOUT_SECONDS", 0.01)
-    hass.states.get.return_value = SimpleNamespace(state="idle")
+    hass.states.get.return_value = SimpleNamespace(state="idle", attributes={"supported_features": 1})
     monkeypatch.setattr(intercom.asyncio, "sleep", AsyncMock(return_value=None))
     announced: list[str] = []
 
@@ -305,8 +347,8 @@ async def test_stalled_announcement_times_out_and_releases_target_queue(
         item["deliveries"]["assist_satellite.kitchen"] for item in manager.history()
     ]
     assert announced == ["Stalled", "Next"]
-    assert deliveries[1]["status"] == "failed"
-    assert deliveries[1]["detail"] == "TimeoutError"
+    assert deliveries[1]["status"] == "uncertain"
+    assert deliveries[1]["detail"] == "announce_timeout"
     assert deliveries[0]["status"] == "delivered"
     assert manager._queues == {}
 
@@ -322,7 +364,7 @@ async def test_queued_announcements_keep_each_initiating_context(
         manager, "resolve_targets", lambda **_kwargs: ["assist_satellite.kitchen"]
     )
     monkeypatch.setattr(manager, "_schedule_drain", lambda _entity_id: None)
-    hass.states.get.return_value = SimpleNamespace(state="idle")
+    hass.states.get.return_value = SimpleNamespace(state="idle", attributes={"supported_features": 1})
     monkeypatch.setattr(intercom.asyncio, "sleep", AsyncMock(return_value=None))
     first_context = SimpleNamespace(user_id="first-user")
     second_context = SimpleNamespace(user_id="second-user")

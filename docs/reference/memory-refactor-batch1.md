@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Memory retrieval and semantic resolution: Batch 1 baselines and Batch 2 mutation contract
 
 Batch 1 established documents and fixtures against `develop` at

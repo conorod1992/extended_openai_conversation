@@ -65,7 +65,7 @@ async def test_collection_repair_metadata_survives_each_public_read(
     subentry.data["guest_allowed_group_ids"] = ["duplicate"]
     before = deepcopy(subentry.data)
     monkeypatch.setattr(
-        ui, "async_get_guest_mode", AsyncMock(return_value=SimpleNamespace())
+        ui, "async_get_guest_mode", AsyncMock(return_value=SimpleNamespace(is_active=lambda: False))
     )
     monkeypatch.setattr(ui, "get_exposed_entities", lambda _: [])
     monkeypatch.setattr(

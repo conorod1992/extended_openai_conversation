@@ -2,70 +2,39 @@ import assert from "node:assert/strict";
 
 import {syncRequestRuleRoutingControls} from "../custom_components/extended_openai_conversation_responses/frontend/request-rules-ui.js";
 
-const requestOption = {disabled: false};
 const actionType = {value: "model_routing"};
-const matchType = {value: "equals"};
-const scope = {
-  value: "request",
-  disabled: false,
-  querySelector: (selector) => selector === 'option[value="request"]' ? requestOption : null,
-};
-const continueToAi = {checked: false};
-const help = {textContent: ""};
+const scope = {hidden:false};
+const model = {value:""};
+const reset = {checked:false};
 const elements = new Map([
   ["#rule-action-type", actionType],
-  ["#rule-match", matchType],
-  ["#rule-scope", scope],
-  ["#rule-continue-to-ai", continueToAi],
-  ["#rule-reasoning", null],
-  ["#rule-routing-scope-help", help],
+  ["#rule-routing-scope-label", scope],
+  ["#rule-model", model],
+  ["#rule-reset", reset],
 ]);
 const root = {querySelector: (selector) => elements.get(selector) ?? null};
 
-syncRequestRuleRoutingControls(root);
-assert.equal(scope.disabled, true);
-assert.equal(scope.value, "conversation");
-assert.equal(requestOption.disabled, true);
-assert.match(help.textContent, /acknowledged locally/);
-
-continueToAi.checked = true;
-syncRequestRuleRoutingControls(root);
-assert.equal(scope.disabled, false);
-assert.equal(requestOption.disabled, false);
-assert.match(help.textContent, /original request to the AI/);
-assert.equal(scope.value, "request");
-
-scope.value = "request";
-syncRequestRuleRoutingControls(root);
-assert.equal(scope.value, "request");
-assert.equal(scope.disabled, false);
-
-matchType.value = "sentence_pattern";
-continueToAi.checked = false;
-syncRequestRuleRoutingControls(root);
-assert.equal(scope.disabled, true);
-assert.equal(scope.value, "conversation");
-
-continueToAi.checked = true;
-syncRequestRuleRoutingControls(root);
-assert.equal(scope.disabled, false);
-assert.equal(requestOption.disabled, false);
-
-
 const {syncRequestRuleRoutingControls: actualEditorControls} = await import("../custom_components/extended_openai_conversation_responses/frontend/request-rules-ui-impl.js");
 for (const controls of [actualEditorControls, syncRequestRuleRoutingControls]) {
-  for (const match of ["equals", "starts_with", "ends_with", "contains", "sentence_pattern"]) {
-    for (const ai of [false, true]) {
-      continueToAi.checked = true;
-      controls(root);
-      matchType.value = match;
-      scope.value = "request";
-      continueToAi.checked = ai;
-      controls(root);
-      assert.equal(requestOption.disabled, !ai, match);
-      assert.equal(scope.value, ai ? "request" : "conversation");
-    }
-  }
+  reset.checked = false;
+  actionType.value = "model_routing";
+  model.value = "";
+  controls(root);
+  assert.equal(scope.hidden, true);
+  model.value = "deployment";
+  controls(root);
+  assert.equal(scope.hidden, false);
+  actionType.value = "conversation_settings";
+  controls(root);
+  assert.equal(scope.hidden, true);
+  assert.equal(model.value, "deployment");
+  reset.checked = true;
+  controls(root);
+  assert.equal(model.disabled, true);
+  assert.equal(model.value, "deployment");
+  reset.checked = false;
+  controls(root);
+  assert.equal(model.disabled, false);
   const reasoning = {value: "high", ownerDocument:{createElement:()=>({})}, replaceChildren(...options){this.options=options;}};
   elements.set("#rule-reasoning", reasoning);
   controls(root, []);

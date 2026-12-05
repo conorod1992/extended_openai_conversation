@@ -4,11 +4,35 @@ from http import HTTPStatus
 
 from homeassistant.exceptions import HomeAssistantError, TemplateError
 
+from .const import (
+    CONF_CURRENT_DATETIME_TEMPLATE,
+    CONF_EXPOSED_ENTITIES_TEMPLATE,
+    CONF_PROMPT,
+)
 from .exceptions import (
     EffectOutcomeUnknown,
     EffectReplayBlocked,
+    EffectResultUnavailable,
+    EntityNotExposed,
     FunctionResponseParseError,
+    SQLiteDeadlineExceeded,
+    SQLiteResultLimitExceeded,
+    SQLiteResultValueError,
+    TokenLengthExceededError,
 )
+
+
+class AssistantPromptError(TemplateError):
+    """Source-free failure identifying the assistant setting that needs review."""
+
+    def __init__(self, field: str, *, invalid_type: bool = False) -> None:
+        label = {
+            CONF_PROMPT: "System prompt",
+            CONF_CURRENT_DATETIME_TEMPLATE: "Current date/time format",
+            CONF_EXPOSED_ENTITIES_TEMPLATE: "Device context format",
+        }[field]
+        reason = "must be text" if invalid_type else "could not render"
+        super().__init__(f"{label} {reason}. Review this setting in Management.")
 
 
 class SanitizedTemplateError(HomeAssistantError):
@@ -61,7 +85,99 @@ class SanitizedRequestError(HomeAssistantError):
         super().__init__(message)
 
 
+class CrossOriginRedirectBlocked(HomeAssistantError):
+    """A Function redirect attempted to change its configured HTTP origin."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Remote request redirected to a different origin. Use the final URL in Functions."
+        )
+
+
+class InvalidScrapeSelector(HomeAssistantError):
+    """Report a configuration error without revealing the authored selector."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Invalid Scrape CSS selector. Check the selector in Functions."
+        )
+
+
+def safe_operational_explanation(error: BaseException) -> str | None:
+    """Project only known error contracts, never arbitrary exception messages."""
+    from .action_timing import TimingClarificationRequired
+    from .operational_errors import StorageSerializationFailure
+    from .persistence_hardening import StorageRepairRequired
+    from .skill_resource_limits import MAX_SKILL_METADATA_BYTES, SkillMetadataError
+
+    if type(error) is TimingClarificationRequired:
+        return str(TimingClarificationRequired())
+    if type(error) is StorageSerializationFailure:
+        return "Home Assistant could not encode the storage snapshot. Check the affected configuration before retrying."
+    if type(error) is TokenLengthExceededError:
+        return str(
+            TokenLengthExceededError(error.token if type(error.token) is int else None)
+        )
+    if type(error) is EntityNotExposed and error.reason in {
+        "invalid_target",
+        "permission",
+        "policy",
+    }:
+        return str(EntityNotExposed("", error.reason))
+    if type(error) is InvalidIndirectTarget:
+        return str(InvalidIndirectTarget())
+    if type(error) is InvalidScrapeSelector:
+        return str(InvalidScrapeSelector())
+    if type(error) is CrossOriginRedirectBlocked:
+        return str(CrossOriginRedirectBlocked())
+    if type(error) is EffectResultUnavailable:
+        return "The action was acknowledged, but its result was unavailable. Check the actual result before retrying."
+    if type(error) is SQLiteResultValueError:
+        return "The SQLite result contains a non-finite number. Return a finite number or explicit SQL NULL."
+    if type(error) is FunctionResponseParseError:
+        return (
+            "The REST response could not be parsed. Check the endpoint response format."
+        )
+    if type(error) is SQLiteDeadlineExceeded:
+        return "The SQLite query reached its deadline. Check for database contention or reduce the work performed by the query."
+    if type(error) is SQLiteResultLimitExceeded:
+        return "The SQLite result exceeded its configured limits. Reduce the rows or columns returned."
+    if type(error) is AssistantPromptError:
+        return str(error)
+    if isinstance(error, TemplateError):
+        return str(SanitizedTemplateError())
+    if type(error) is SanitizedTemplateError:
+        return str(SanitizedTemplateError())
+    if type(error) is StorageRepairRequired:
+        return "The store is quarantined. Have an administrator repair it or recover a validated backup into a clean assistant."
+    if type(error) is EffectOutcomeUnknown:
+        return "An action may already have taken effect. Check the actual result before retrying."
+    if type(error) is EffectReplayBlocked:
+        return "A previous effect is unacknowledged. Check the actual result before retrying."
+    if (
+        type(error) is SkillMetadataError
+        and error.args
+        and isinstance(error.args[0], str)
+        and error.args[0]
+        in {
+            "Skill metadata is not a regular file",
+            "Unable to read Skill metadata; check the file and its permissions",
+            f"Skill metadata exceeds the {MAX_SKILL_METADATA_BYTES}-byte limit",
+            "Skill metadata is not valid UTF-8",
+            "SKILL.md is outside its Skill directory",
+        }
+    ):
+        return str(error.args[0])
+    return None
+
+
 def sanitize_backend_error(error: BaseException) -> BaseException:
+    from .action_timing import TimingClarificationRequired
+
+    if isinstance(error, TimingClarificationRequired):
+        return error
+    if isinstance(error, (EffectResultUnavailable, SQLiteResultValueError)):
+        return error
     public = sanitize_template_error(error)
     if public is not error or isinstance(
         error,
@@ -70,7 +186,9 @@ def sanitize_backend_error(error: BaseException) -> BaseException:
             SanitizedBackendError,
             SanitizedUnexpectedBackendError,
             SanitizedRequestError,
+            CrossOriginRedirectBlocked,
             InvalidIndirectTarget,
+            InvalidScrapeSelector,
             EffectOutcomeUnknown,
         ),
     ):
@@ -96,8 +214,10 @@ def sanitize_template_error(error: BaseException) -> BaseException:
     seen: set[int] = set()
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        if isinstance(current, EffectOutcomeUnknown):
+        if isinstance(current, (EffectOutcomeUnknown, EffectResultUnavailable)):
             return error
+        if type(current) is AssistantPromptError:
+            return current
         if isinstance(current, TemplateError):
             return SanitizedTemplateError()
         current = current.__cause__ or current.__context__

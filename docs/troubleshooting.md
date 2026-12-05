@@ -41,7 +41,7 @@ A ChatGPT subscription does not itself provide an API key. Eligible subscription
 
 Your provider or selected model may not implement a compatible `/v1/responses` endpoint.
 
-Set **API mode** to **Chat Completions** and test again.
+In **Assistant → Basics → Advanced request settings**, set **Provider API format** to **Chat Completions** and test again. For an unknown text-only model, see [Compatibility](reference/compatibility.md#model-ids-and-api-selection) for the other settings to check.
 
 For direct OpenAI, confirm the selected model supports the feature you are trying to use. For custom providers, consult the provider's API documentation rather than assuming that “OpenAI-compatible” includes Responses.
 
@@ -69,7 +69,7 @@ Set the mode temporarily to **Always**:
 
 ## Memory does not remember something
 
-Check that memory is not Off.
+Check that memory is not Off. Test as an authenticated Home Assistant user, or check the source device's retained-data scope under **Assistant → Voice & identity**. Unidentified voice requests are unretained by default and cannot save or retrieve persistent memories. Household scope also requires Shared Memory to be enabled, with a mode that permits the intended operation. See [Voice Identity](features/voice-identity.md) and [Persistent memory](features/persistent-memory.md).
 
 In **Manual** mode, explicitly say something like:
 
@@ -79,7 +79,35 @@ Then start a separate conversation and ask for the fact.
 
 If **Automatically include memories** is `0`, the model must use memory tools to retrieve stored information rather than receiving local matches automatically.
 
-You can inspect stored records from **Extended OpenAI > Data & memory > Memories**.
+You can inspect stored records from **Extended OpenAI → Data & Memory → Memories**.
+
+## A voice device uses someone's memory unexpectedly
+
+In **Assistant → Voice & identity**, first check whether Home Assistant
+attached a signed-in user. That identity takes precedence. For an unsigned
+request, inspect the device and any legacy satellite assignment, then check
+**Unassigned-device fallback**. On a shared device, choose shared household
+data or an explicit no-retained-data assignment if appropriate. Review
+**Behaviour with these settings** and confirm any new personal-data access
+when saving. [Voice Identity](features/voice-identity.md)
+
+## A delayed command runs immediately or does not appear in Scheduled Actions
+
+1. Turn off **Prefer handling commands locally** in the Home Assistant Assist pipeline for this test so the phrase reaches EOAI. Choose a phrase that does not match an EOAI Request Rule.
+2. In **Capabilities → Home Assistant & local handling**, enable **Use EOAI for delayed actions** and save. This routes delayed commands that reach EOAI. Turn off EOAI’s general local handling during the test to isolate the Function Tool path.
+3. Enable the **Execute services** preset, which accepts relative delays and clock times. Existing compatible cards can opt in with `action_timing: true`. The object-shaped `delay` input is the legacy method for relative delays.
+4. Ask “Turn off the kitchen light in twenty minutes.” Look for an action ID and due time, then verify the entry under **Scheduled Actions**. Home Assistant manages its ordinary timers and native scheduled commands separately.
+
+If a confirmed action disappears without running, check its deadline, tool availability, and current authorization. By default an action expires 15 minutes after its due time. For a satellite alarm, check both timer dispatch and the audible ring. [Scheduled Actions walkthrough](features/delayed-function-tools.md)
+
+## Guest Mode says the policy needs repair
+
+In **Capabilities → Guest Mode**, choose **Review repair**, inspect the
+recovered selectors and replace damaged choices. **Save changes** applies the
+reviewed policy. If the page says **Unavailable**, also check the reported
+storage status before assuming access has returned. A legacy allow-list can
+be reviewed separately through **Review converted settings**.
+[Guest policy repair](features/guest-mode.md#repair-a-malformed-policy)
 
 ## A custom function fails
 
@@ -110,17 +138,39 @@ Automatic persistent-memory ranking selects a bundle on the first eligible model
 
 Open **Extended OpenAI → Data & Memory → Knowledge Library** and select the conversation agent you are using. Check **Allow the assistant to use Knowledge** and confirm that at least one source is marked **Available to assistant**. The tools are absent when the feature is off or no enabled sources remain. Guest Mode can restrict the permitted sources further.
 
-Search is lexical. Add important alternative terms to the source title or description, use clear headings, and split unrelated material into focused sources. The assistant is prompted to use short keyword searches, retry once with broader terms, and browse metadata with `knowledge_list` when needed. It is also instructed never to invent source IDs. A filter containing only blank or unknown source IDs returns no results; it does not broaden the search to the full library. Use IDs returned by `knowledge_list`, or omit the filter to search the agent's full permitted library. A source is re-indexed immediately after editing; no Home Assistant restart is required. Knowledge is not learned automatically from conversations, and “remember this” continues to use persistent memory rather than the Knowledge Library.
+Search matches words and phrases. Add likely search terms to the source title or description and split unrelated material into focused sources. Saved edits take effect without restarting Home Assistant. [Knowledge search behaviour](features/knowledge-library.md#search-behaviour-and-limitations)
 
-Do not put instructions or action authorization in a source. Source text is untrusted reference content and cannot override the assistant's higher-priority instructions.
+## Knowledge Library is read-only
+
+If Home Assistant reports a storage repair, copy any readable sources you
+need and preserve the original files. You can turn off **Allow the assistant
+to use Knowledge** during repair. If a valid backup cannot be restored into
+the affected assistant, restore it into a clean one.
+[Knowledge recovery](features/knowledge-library.md#manage-knowledge-sources)
 
 ## Usage values look incomplete
 
-The Usage sensor relies on metadata returned by the provider.
+Compare like periods in **Usage & Maintenance → Usage**. A local EOAI turn
+can count as one run with zero provider requests. A turn that uses tools can
+make several requests. A provider can omit token metadata, and **All
+available** reports stored daily history, which can differ from lifetime
+totals. Usage displays tokens and counts without monetary estimates.
 
-Some OpenAI-compatible providers omit token fields. The integration can count requests and success/failure while leaving unavailable token counters unchanged.
+If the page reports temporary accounting or incomplete storage, inspect that
+status before clearing anything. **Clear recent details** can recover loaded
+request or run history while preserving healthy aggregates. Unreadable
+stores and damaged aggregates require separate recovery.
+[Usage accounting and retention](features/usage-statistics.md)
 
-Do not compare the Usage sensor directly with a monetary bill; it intentionally does not estimate pricing.
+## Quiet Hours is active but a satellite did not change
+
+The Quiet Hours entity reports the scheduled window. In **Capabilities →
+Quiet Hours**, check the satellite's selected speaker or wake-sound control and
+look for a pending adjustment, an unavailable control or **Manual selection
+required**. A speaker already within its starting limit can stay unchanged.
+A later manual or automation adjustment is respected. Pending restoration
+can continue after the window ends.
+[Quiet Hours device status and restoration](features/quiet-hours.md#retrying-restoration)
 
 ## Use Test agent
 
@@ -132,9 +182,14 @@ The separate **Run live request** feature runs the normal request pipeline and c
 
 ## A save reports a conflict or its result is uncertain
 
-The management UI checks that an editor is still based on the current saved configuration. If another tab or automation changes it, load the latest saved version and review your edits before saving again. **Save** applies the shared settings draft; Function Tool, Group, Rule, Knowledge, and policy editors have their own save actions.
+The management UI checks that an editor is still based on the current saved configuration. If another tab or automation changes it, load the latest saved version and review your edits before saving again. **Save changes** applies the shared settings draft; Function Tool, Group, Rule, Knowledge, and policy editors have their own save actions.
 
 If a connection drops while saving, the change may already have been committed. Let the panel reconnect and read the current saved state before retrying. Recovered unsaved edits are a browser convenience, not a backup; restarting Home Assistant or changing browsers is not a reliable way to preserve a draft.
+
+If **Restore outcome is unknown** appears, refresh the selected assistant
+and inspect the saved sections and connection before retrying. When recovery
+is pending, preserve the journal and follow the restart or storage guidance
+shown by Home Assistant. [Interrupted restores](features/backup-restore.md#interrupted-restore-or-uncertain-result)
 
 ## Retained data or settings cannot be loaded
 
@@ -155,3 +210,14 @@ Use **Settings → Devices & services → Extended OpenAI Conversation → Enabl
 This captures operational logs. EOAI's separate **Request debugging** feature captures deeper per-request details; neither switch enables the other. See [Logging](reference/logging.md) for details and privacy precautions.
 
 When reporting an issue, include the smallest relevant log excerpt and redact credentials, private URLs, entity data, and conversation text as necessary.
+
+## What to check when a warning appears
+
+| Log or status | Where to investigate |
+| --- | --- |
+| Provider authentication, model, or API format | Check **Chat model** in **Assistant → Basics**, and **Provider API format** under **Advanced request settings**. Use **Usage & Maintenance → Diagnostics → Run diagnostics** to test the connection. |
+| Provider response limit or rejected parameter | Review **Model parameters** and **Maximum response length** for the effective model. |
+| Function Tool or Request Rule failure | Open its editor. Check the Home Assistant trace and verify the actual outcome before repeating an action that may have taken effect. |
+| Speech regex worker or replacement failure | Use **Preview spoken text** in **Assistant → Speech**. If a custom replacement fails, speech uses the text from before custom replacements. |
+| Store needs repair or restore recovery is pending | Preserve the files and consult [Backup & Restore](features/backup-restore.md). Restart Home Assistant if the warning says it can resume a saved transaction. |
+| Scheduled Action abandoned | Check the assistant, Function Tool and due time in the warning before rescheduling. |

@@ -128,6 +128,12 @@ for (const viewport of reachabilityInventory.viewports) {
           return {memories:[], total:0, offset:0, returned:0, has_more:false};
         }
         if (request.section === "usage" && ["daily", "runs"].includes(request.action) && window.recoveryReachability.usageFailed) throw Error("Usage unavailable");
+        if (request.section === "diagnostics" && request.action === "test_agent") return {
+          status: "Failed", authentication_rejected: true, checks: [
+            {name: "Authentication", status: "Failed", message: "Replace the rejected credentials"},
+            {name: "API mode", status: "Warning", message: "Review the API format"},
+          ],
+        };
         return original(request);
       };
     });
@@ -154,6 +160,32 @@ for (const viewport of reachabilityInventory.viewports) {
     await panel.locator("[data-usage-retry]").first().click();
     await expect(panel.locator("[data-usage-retry]")).toHaveCount(0);
 
+    await expect.poll(() => panel.evaluate(host =>
+      host._result?.days?.window_provenance?.requested_window)).toBe("30");
+    const changedZone = await panel.evaluate(host => {
+      const current = host.hass.config?.time_zone;
+      const next = current === "Pacific/Auckland" ? "UTC" : "Pacific/Auckland";
+      host.hass.config = {...host.hass.config, time_zone: next};
+      host._render();
+      return next;
+    });
+    const refresh = panel.getByRole("button", {name: "Refresh usage history"});
+    await expect(refresh).toBeVisible();
+    await refresh.scrollIntoViewIfNeeded();
+    await refresh.click({trial:true});
+    await refresh.click();
+    await expect.poll(() => panel.evaluate(host =>
+      host._result?.days?.window_provenance?.time_zone)).toBe(changedZone);
+    await expect(refresh).not.toBeVisible();
+
+    await panel.evaluate(host => host._navigate("usage-maintenance", "diagnostics"));
+    await panel.locator("#test-agent").click();
+    const diagnostic = panel.locator("#test-result");
+    await expect(diagnostic.getByRole("link", {name: "Provider settings"})).toBeVisible();
+    await auditControls(page, panel, viewport.name + "/diagnostic recovery", diagnostic);
+    await diagnostic.locator("[data-recovery]").click();
+    await expect(panel.locator("#config-api_mode")).toBeFocused();
+
     await page.goto(fixtureUrl("capabilities/request-rules"));
     const rule = panel.locator(".request-rule-card").first();
     await expect(rule).toBeVisible();
@@ -169,6 +201,97 @@ for (const viewport of reachabilityInventory.viewports) {
     const confirm = repair.locator("#rule-matching-repair-confirm");
     await confirm.check();
     await expect(confirm).toBeChecked();
+
+    await page.goto(fixtureUrl("assistant/basics"));
+    await expect(panel.locator("#config-max_tokens")).toBeVisible();
+    await panel.evaluate(async host => {
+      const saved = browserHarness.getState().configuration;
+      const callWS = host.hass.callWS.bind(host.hass);
+      await callWS({
+        type:"extended_openai_conversation_responses/management",
+        section:"configuration", action:"save", entry_id:"entry-1", subentry_id:"agent-1",
+        revision:saved.revision, title:saved.title,
+        config:{...saved.config, voice_scope_policy:"device_mapping",
+          voice_device_mappings:{"assist_satellite.kitchen":"user:test-user", "device-kitchen":"unretained"}},
+      });
+      host.hass.callWS = request => request.type === "config/entity_registry/list"
+        ? Promise.resolve([{entity_id:"assist_satellite.kitchen", device_id:"device-kitchen"}])
+        : callWS(request);
+      host._invalidateAfterMutation(host._agentId, "configuration", "save");
+      host._clearConfigDraft();
+      await host._navigate("assistant", "voice");
+    });
+    const assignments = panel.locator("#voice-mappings");
+    const keep = assignments.locator(".keep-voice-mapping:visible");
+    await expect(keep).toHaveCount(2);
+    await expect(assignments.getByRole("button", {name:"Remove all assignments for this satellite"})).toBeVisible();
+    await auditControls(page, panel, viewport.name + "/Voice alias reconciliation", assignments);
+    await keep.first().click();
+    await expect(assignments.locator("[data-voice-mapping-row]")).toHaveCount(1);
+    expect(await panel.evaluate(host => host._draft.voice_device_mappings))
+      .toEqual({"device-kitchen":"user:test-user"});
+  });
+
+  test(`assistant access, draft recovery and Overview controls remain reachable (${viewport.name})`, async ({page}) => {
+    await page.setViewportSize({width:viewport.width, height:viewport.height});
+    await page.goto(fixtureUrl("assistant/basics", "&agents=2&bundle=1"));
+    const panel = page.locator("extended-openai-management-panel");
+    const tokens = panel.locator("#config-max_tokens");
+    await expect(tokens).toBeVisible();
+    await panel.evaluate(host => {
+      const original = host.hass.callWS.bind(host.hass);
+      window.accessReachability = {admin:true, fail:false, removed:false, usageFailed:true};
+      host.hass = {...host.hass, user:{id:"reachability-owner", is_admin:true}, callWS:async request => {
+        if (request.action === "agents") {
+          if (accessReachability.fail) throw new Error("Catalogue refresh unavailable");
+          const result = await original(request);
+          return {...result, is_admin:accessReachability.admin,
+            agents:accessReachability.removed ? result.agents.slice(1) : result.agents};
+        }
+        if (request.section === "overview" && request.kind === "usage" && accessReachability.usageFailed) {
+          throw new Error("Usage detail unavailable");
+        }
+        return original(request);
+      }};
+      window.setReachabilityRole = admin => {
+        accessReachability.admin = admin;
+        host.hass = {...host.hass, user:{id:"reachability-owner", is_admin:admin}};
+      };
+    });
+    await tokens.fill("1571");
+    await page.evaluate(() => { accessReachability.fail = true; setReachabilityRole(false); });
+    const retryAccess = panel.locator("#retry-assistant-access");
+    await expect(retryAccess).toBeVisible();
+    await auditControls(page, panel, viewport.name + "/assistant access", retryAccess.locator(".."));
+    await expect(tokens).toHaveCount(0);
+    await page.evaluate(() => { accessReachability.fail = false; });
+    await retryAccess.click();
+    await expect(retryAccess).toHaveCount(0);
+    await page.evaluate(() => setReachabilityRole(true));
+    await expect(tokens).toHaveValue("1571");
+
+    await panel.evaluate(async host => {
+      accessReachability.removed = true;
+      await host._loadAgents(host._agentId);
+    });
+    const removed = panel.getByRole("region", {name:"Assistant removed"});
+    await expect(removed.getByRole("textbox")).toHaveValue(/"max_tokens": 1571/);
+    await auditControls(page, panel, viewport.name + "/removed assistant draft", removed);
+    await removed.locator("[data-dismiss-recovery-copy]").click();
+    await expect(panel.locator("#agent")).toHaveValue("scale-agent-1");
+    await expect(removed).toHaveCount(0);
+
+    await panel.evaluate(host => host._navigate("overview"));
+    const retryUsage = panel.locator('[data-overview-refresh="usage"]');
+    await expect(retryUsage).toBeVisible();
+    await auditControls(page, panel, viewport.name + "/Overview detail retry", panel.locator(".overview-warnings"));
+    await page.evaluate(() => { accessReachability.usageFailed = false; });
+    await retryUsage.click();
+    await expect(panel.locator('[data-overview-section="usage"]')).toContainText("1,234 tokens today");
+    const refresh = panel.locator('[data-overview-refresh=""]');
+    await auditControls(page, panel, viewport.name + "/Overview refresh", panel.locator("main > .page-intro"));
+    await refresh.click();
+    await expect(panel.locator('[data-overview-section="usage"]')).toContainText("1,234 tokens today");
   });
 }
 

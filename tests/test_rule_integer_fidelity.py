@@ -236,19 +236,21 @@ async def test_field_only_toggle_retains_administrator_authorization(
     assert manager.snapshot() == before
 
 
-async def test_field_only_toggle_rejects_concurrent_change_during_validation(
+async def test_field_only_toggle_rejects_concurrent_change_before_write(
     hass, monkeypatch, numeric_rules, management_message
 ):
     manager, _store = numeric_rules
     rule_id = manager.snapshot()["rules"][0]["id"]
 
-    async def concurrent_edit(*_args, **_kwargs):
-        current = manager.snapshot()["rules"][0]
-        current["name"] = "Concurrent change"
-        await manager.async_update(rule_id, current)
-        return []
+    update = manager.async_update
 
-    monkeypatch.setattr(ui, "_validate_request_rule_conditions", concurrent_edit)
+    async def concurrent_edit(*args, **kwargs):
+        current = manager.rule_snapshot(rule_id)
+        current["name"] = "Concurrent change"
+        await update(rule_id, current)
+        return await update(*args, **kwargs)
+
+    monkeypatch.setattr(manager, "async_update", concurrent_edit)
     with pytest.raises(ValueError, match="changed in another tab"):
         await ui.async_management_command(
             hass,

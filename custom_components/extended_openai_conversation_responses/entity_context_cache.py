@@ -31,10 +31,22 @@ def normalize_entity_aliases(aliases: Any) -> list[str]:
     return [alias for alias in aliases if isinstance(alias, str)]
 
 
+def resolve_entity_aliases(
+    hass: HomeAssistant, entity: er.RegistryEntry | None
+) -> list[str]:
+    """Resolve Assist aliases using Core's entity naming rules when available."""
+    if entity is None:
+        return []
+    resolver = getattr(er, "async_get_entity_aliases", None)
+    if resolver is not None and isinstance(entity, er.RegistryEntry):
+        return cast(list[str], resolver(hass, entity))
+    return normalize_entity_aliases(entity.aliases)
+
+
 def _build_metadata(hass: HomeAssistant, entity_id: str) -> EntityPromptMetadata:
     entity = er.async_get(hass).async_get(entity_id)
     return EntityPromptMetadata(
-        aliases=tuple(normalize_entity_aliases(entity.aliases if entity else None)),
+        aliases=tuple(resolve_entity_aliases(hass, entity)),
         area_id=resolve_area_id(hass, entity_id),
     )
 

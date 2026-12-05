@@ -117,3 +117,92 @@ def test_provider_schema_preserves_stricter_native_batch_limit() -> None:
     prepared = prepare_model_function_tools([tool])[0]
 
     assert prepared["spec"]["parameters"]["properties"]["list"]["maxItems"] == 5
+
+
+@pytest.mark.parametrize("as_tuple", [False, True])
+async def test_native_service_checks_batch_shape_before_normalizing(
+    hass, exposed_entities, llm_context, as_tuple
+):
+    actions = [_service_action()]
+    if as_tuple:
+        actions = tuple(actions)
+    else:
+        actions = actions * (MAX_NATIVE_SERVICE_ACTIONS + 1)
+        actions[0] = None  # Batch count takes precedence over inspecting a child.
+    with pytest.raises(
+        HomeAssistantError, match="must be an array" if as_tuple else "at most"
+    ):
+        await NativeFunction().execute(
+            hass,
+            {"type": "native", "name": "execute_service"},
+            {"list": actions},
+            llm_context,
+            exposed_entities,
+        )
+    hass.services.async_call.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid", [None, [["domain", "light"]], {1: "not a field"}])
+async def test_native_service_rejects_malformed_action_at_its_slot(
+    hass, exposed_entities, llm_context, invalid
+):
+    with pytest.raises(
+        HomeAssistantError, match="action must be an object with string keys"
+    ):
+        await NativeFunction().execute(
+            hass,
+            {"type": "native", "name": "execute_service"},
+            {"list": [_service_action(), invalid, _service_action()]},
+            llm_context,
+            exposed_entities,
+        )
+    hass.services.async_call.assert_awaited_once()
+
+
+@pytest.mark.parametrize("field", ["service_data", "data"])
+async def test_native_service_rejects_pair_sequences_at_their_action_slot(
+    hass, exposed_entities, llm_context, field
+):
+    invalid = {
+        "domain": "light",
+        "service": "turn_on",
+        field: [["entity_id", ["light.living_room"]]],
+    }
+    with pytest.raises(HomeAssistantError, match=rf"{field} must be an object"):
+        await NativeFunction().execute(
+            hass,
+            {"type": "native", "name": "execute_service"},
+            {"list": [_service_action(), invalid, _service_action()]},
+            llm_context,
+            exposed_entities,
+        )
+    hass.services.async_call.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"message": "Dinner", "whole_home": "false"},
+        {"message": "Dinner", "whole_home": 1},
+        {"message": ["Dinner"], "whole_home": True},
+        {"message": "Dinner", "destination": ["Kitchen"]},
+        {"message": "Dinner", "destination": "  "},
+        {"message": "Dinner", "whole_home": True, "destination": "Kitchen"},
+    ],
+)
+async def test_native_broadcast_rejects_malformed_input_before_manager(
+    hass, monkeypatch, arguments
+):
+    from unittest.mock import AsyncMock
+
+    from custom_components.extended_openai_conversation_responses.functions import (
+        native,
+    )
+
+    manager = AsyncMock()
+    monkeypatch.setattr(native, "async_get_intercom", manager)
+    with pytest.raises(HomeAssistantError, match="Broadcast"):
+        await NativeFunction().execute(
+            hass, {"type": "native", "name": "send_broadcast"}, arguments, None, []
+        )
+    manager.assert_not_awaited()

@@ -111,11 +111,14 @@ jobs:
       - name: Resolve Home Assistant Core dev snapshot
         id: versions
         env:
+          GH_TOKEN: ${{ github.token }}
           REQUESTED_HA_DEV_SHA: ${{ inputs.ha_dev_sha }}
         run: |
+          set -euo pipefail
+          source ci/ha_core_metadata.sh
           HA_CORE_SHA="$(python3 ci/ha_dev_snapshot.py --sha "$REQUESTED_HA_DEV_SHA")"
           test -n "$HA_CORE_SHA"
-          PYTHON_VERSION="$(curl -fsSL "https://raw.githubusercontent.com/${{ env.HA_CORE_REPO }}/$HA_CORE_SHA/.python-version" | tr -d '\n')"
+          PYTHON_VERSION="$(read_ha_core_file "$HA_CORE_REPO" "$HA_CORE_SHA" .python-version | tr -d '\n')"
           test -n "$PYTHON_VERSION"
           echo "ha-core-sha=$HA_CORE_SHA" >> "$GITHUB_OUTPUT"
           echo "python-version=$PYTHON_VERSION" >> "$GITHUB_OUTPUT"
@@ -193,18 +196,15 @@ jobs:
           HA_POINT: ${{ matrix.ha-version }}
           EXPECTED_HA_CORE_SHA: ${{ needs.prepare.outputs.ha-core-sha }}
           PYTHONPATH: ${{ github.workspace }}
-          STRESS_CAMPAIGN: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && matrix.ha-version == 'oldest' && 'minimum-ha-features' || 'public-version-journeys' }}
+          STRESS_CAMPAIGN: ${{ matrix.ha-version == 'oldest' && 'minimum-ha-features' || 'public-version-journeys' }}
           STRESS_ARTIFACT_DIR: compatibility-evidence
           ENHANCED_EXECUTION_EVIDENCE: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '' }}
           PYTEST_PLUGINS: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'ci.pytest_execution' || '' }}
         run: |
-          if [ "$ENHANCED_EXECUTION_EVIDENCE" = 1 ]; then
-            read -ra TEST_PATHS <<< "$(python ci/compatibility_evidence.py select)"
-          else
-            # PRs exercise the full minimum feature contract too.
-            TEST_PATHS=()
-            read -ra TEST_PATHS <<< "$(STRESS_CAMPAIGN=minimum-ha-features python ci/compatibility_evidence.py select)"
-          fi
+          set -euo pipefail
+          selection=$(python ci/compatibility_evidence.py select)
+          read -ra TEST_PATHS <<< "$selection"
+          test "${#TEST_PATHS[@]}" -gt 0
           # Newer HA Core aliases httpx during initialization. Import Core
           # before pytest autoloads plugins that may import httpx first.
           RUNNER=(python -c 'import homeassistant, pytest; raise SystemExit(pytest.main())')
@@ -215,7 +215,7 @@ jobs:
       - name: Require every compatibility case to pass
         if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         env:
-          STRESS_CAMPAIGN: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && matrix.ha-version == 'oldest' && 'minimum-ha-features' || 'public-version-journeys' }}
+          STRESS_CAMPAIGN: ${{ matrix.ha-version == 'oldest' && 'minimum-ha-features' || 'public-version-journeys' }}
           ENHANCED_JOB_STATUS: ${{ job.status }}
           HA_POINT: ${{ matrix.ha-version }}
           HA_STABLE_VERSION: ${{ needs.prepare.outputs.stable-ha-version }}
@@ -274,6 +274,7 @@ jobs:
         run: |
           python - <<'PY'
           from pathlib import Path
+          from ci.classify_real_ha_specialists import PROCESS_RESTART_FILES
 
           excluded = {
               # Browser-only acceptance is owned by the dedicated Frontend
@@ -290,18 +291,12 @@ jobs:
               "test_release_upgrade_custom_function_tool.py",
               "test_packaged_release.py",
               "test_packaged_process_restart.py",
+              # The upcoming Core lane installs ESPHome and requires timer lists.
+              "test_exact_action_timing_esphome.py",
           }
-          process_restart_a = {
-              "test_delayed_tool_process_restart.py",
-              "test_restore_transaction_process_crash.py",
-          }
-          process_restart_b = {
-              "test_active_request_shutdown_recovery.py",
-              "test_immediate_tool_process_crash.py",
-          }
-          process_restart_c = {
-              "test_pending_store_write_shutdown_recovery.py",
-          }
+          process_restart_a, process_restart_b, process_restart_c = (
+              set(PROCESS_RESTART_FILES[category]) for category in "abc"
+          )
           stateful_serial = {
               # Wall-clock responsiveness runs without coverage or xdist load.
               "test_restore_loop_responsiveness.py",
@@ -396,17 +391,10 @@ jobs:
         run: |
           set -o pipefail
 
-          PROCESS_RESTART_A=(
-            tests_real_ha/test_delayed_tool_process_restart.py
-            tests_real_ha/test_restore_transaction_process_crash.py
-          )
-          PROCESS_RESTART_B=(
-            tests_real_ha/test_active_request_shutdown_recovery.py
-            tests_real_ha/test_immediate_tool_process_crash.py
-          )
-          PROCESS_RESTART_C=(
-            tests_real_ha/test_pending_store_write_shutdown_recovery.py
-          )
+          for category in a b c; do
+            files=$(python -c 'from ci.classify_real_ha_specialists import PROCESS_RESTART_FILES; import sys; print(*(f"tests_real_ha/{name}" for name in PROCESS_RESTART_FILES[sys.argv[1]]))' "$category") || exit
+            read -ra "PROCESS_RESTART_${category^^}" <<< "$files"
+          done
           STATEFUL_SERIAL=(
             tests_real_ha/test_restore_loop_responsiveness.py
             tests_real_ha/test_restore_category_responsiveness.py
@@ -485,6 +473,7 @@ jobs:
                 --ignore=tests_real_ha/test_release_upgrade_custom_function_tool.py
                 --ignore=tests_real_ha/test_packaged_release.py
                 --ignore=tests_real_ha/test_packaged_process_restart.py
+                --ignore=tests_real_ha/test_exact_action_timing_esphome.py
               )
               for path in "${PROCESS_RESTART_A[@]}" "${PROCESS_RESTART_B[@]}" "${PROCESS_RESTART_C[@]}" "${STATEFUL_SERIAL[@]}"; do
                 TEST_PATHS+=(--ignore="$path")

@@ -184,3 +184,21 @@ async def test_unavailable_directory_reports_sanitized_error_and_keeps_other_fac
     assert agent["storage_recovery_error"] == "PermissionError"
     assert agent["memory_items"] == 2 and agent["knowledge_items"] == 3
     assert "private/path" not in json.dumps(result)
+
+
+def test_corrupt_store_symlink_does_not_count_as_preserved_regular_file(tmp_path):
+    target = tmp_path / "private-target"
+    target.write_text("unrelated private data", encoding="utf-8")
+    evidence = tmp_path / f"{PREFIX}.memory.entry.agent.corrupt.recovery"
+    try:
+        evidence.symlink_to(target)
+    except OSError:
+        pytest.skip("Creating file symlinks is unavailable on this host")
+    with patch.object(Path, "open", side_effect=AssertionError("must not open data")):
+        report = storage_recovery_snapshot(str(tmp_path), "entry", "agent")
+    assert report["stores"]["persistent_memory"] == {
+        "active_files": 0,
+        "preserved_corrupt_files": 0,
+        "unavailable_stores": 1,
+    }
+    assert evidence.is_symlink()

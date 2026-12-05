@@ -108,9 +108,11 @@ jobs:
       - name: Get versions from Home Assistant core
         id: get-versions
         env:
+          GH_TOKEN: ${{ github.token }}
           REQUESTED_HA_DEV_SHA: ${{ inputs.ha_dev_sha }}
         run: |
           set -euo pipefail
+          source ci/ha_core_metadata.sh
           # Function to extract package version from manifest
           get_package_version() {
             local manifest="$1"
@@ -125,19 +127,19 @@ jobs:
           echo "ha-core-sha=$HA_CORE_SHA" >> $GITHUB_OUTPUT
           echo "Home Assistant Core dev commit: $HA_CORE_SHA"
 
-          PYTHON_VERSION=$(curl -fsSL --retry 3 --retry-delay 5 --retry-max-time 60 --connect-timeout 10 --max-time 30 https://raw.githubusercontent.com/${{ env.HA_CORE_REPO }}/$HA_CORE_SHA/.python-version | tr -d '\n')
+          PYTHON_VERSION=$(read_ha_core_file "${{ env.HA_CORE_REPO }}" "$HA_CORE_SHA" .python-version | tr -d '\n')
           test -n "$PYTHON_VERSION"
           echo "python-version=$PYTHON_VERSION" >> $GITHUB_OUTPUT
           echo "Python version from HA core: $PYTHON_VERSION"
 
           # Get openai_conversation dependencies
-          OPENAI_MANIFEST=$(curl -fsSL --retry 3 --retry-delay 5 --retry-max-time 60 --connect-timeout 10 --max-time 30 https://raw.githubusercontent.com/${{ env.HA_CORE_REPO }}/$HA_CORE_SHA/homeassistant/components/openai_conversation/manifest.json)
+          OPENAI_MANIFEST=$(read_ha_core_file "${{ env.HA_CORE_REPO }}" "$HA_CORE_SHA" homeassistant/components/openai_conversation/manifest.json)
           OPENAI_VERSION=$(get_package_version "$OPENAI_MANIFEST" "openai")
           echo "openai-version=$OPENAI_VERSION" >> $GITHUB_OUTPUT
           echo "openai version from HA core: $OPENAI_VERSION"
 
           # Get conversation dependencies
-          CONVERSATION_MANIFEST=$(curl -fsSL --retry 3 --retry-delay 5 --retry-max-time 60 --connect-timeout 10 --max-time 30 https://raw.githubusercontent.com/${{ env.HA_CORE_REPO }}/$HA_CORE_SHA/homeassistant/components/conversation/manifest.json)
+          CONVERSATION_MANIFEST=$(read_ha_core_file "${{ env.HA_CORE_REPO }}" "$HA_CORE_SHA" homeassistant/components/conversation/manifest.json)
           HASSIL_VERSION=$(get_package_version "$CONVERSATION_MANIFEST" "hassil")
           echo "hassil-version=$HASSIL_VERSION" >> $GITHUB_OUTPUT
           echo "hassil version from HA core: $HASSIL_VERSION"
@@ -147,13 +149,13 @@ jobs:
           echo "home-assistant-intents version from HA core: $HA_INTENTS_VERSION"
 
           # Get rest dependencies
-          REST_MANIFEST=$(curl -fsSL --retry 3 --retry-delay 5 --retry-max-time 60 --connect-timeout 10 --max-time 30 https://raw.githubusercontent.com/${{ env.HA_CORE_REPO }}/$HA_CORE_SHA/homeassistant/components/rest/manifest.json)
+          REST_MANIFEST=$(read_ha_core_file "${{ env.HA_CORE_REPO }}" "$HA_CORE_SHA" homeassistant/components/rest/manifest.json)
           XMLTODICT_VERSION=$(get_package_version "$REST_MANIFEST" "xmltodict")
           echo "xmltodict-version=$XMLTODICT_VERSION" >> $GITHUB_OUTPUT
           echo "xmltodict version from HA core: $XMLTODICT_VERSION"
 
           # Get scrape dependencies
-          SCRAPE_MANIFEST=$(curl -fsSL --retry 3 --retry-delay 5 --retry-max-time 60 --connect-timeout 10 --max-time 30 https://raw.githubusercontent.com/${{ env.HA_CORE_REPO }}/$HA_CORE_SHA/homeassistant/components/scrape/manifest.json)
+          SCRAPE_MANIFEST=$(read_ha_core_file "${{ env.HA_CORE_REPO }}" "$HA_CORE_SHA" homeassistant/components/scrape/manifest.json)
           BS4_VERSION=$(get_package_version "$SCRAPE_MANIFEST" "beautifulsoup4")
           echo "beautifulsoup4-version=$BS4_VERSION" >> $GITHUB_OUTPUT
           echo "beautifulsoup4 version from HA core: $BS4_VERSION"
@@ -193,7 +195,7 @@ jobs:
       - name: Run Ruff linter
         run: ruff check custom_components/
 
-      - name: Guard catalogue schema contract
+      - name: Guard catalogue publication and consumer compatibility
         env:
           CATALOG_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: python ci/catalog_contract_guard.py
@@ -207,6 +209,23 @@ jobs:
             -maxdepth 1 -type f -name '*.js' -print0 \
             | sort -z \
             | xargs -0 -r -n1 node --check
+
+  regex-replacement-parser:
+    name: Regex replacement parser (CPython ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    needs: classify
+    if: needs.classify.outputs.backend == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.14", "3.15", "3.16"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          allow-prereleases: true
+      - run: python tests/test_regex_replacement_parser_contract.py
 
   type-check:
     name: Type Check
@@ -381,42 +400,81 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: |
           pytest tests/ tests_stress/test_management_ws_contract.py \
+            tests_real_ha/test_action_failure_safety.py \
             tests_real_ha/test_agent_private_data_deletion.py \
+            tests_real_ha/test_ai_task_composition_remediation.py \
             tests_real_ha/test_archive_record_integrity.py \
             tests_real_ha/test_archive_private_activity.py \
+            tests_real_ha/test_assist_streaming_speech_processing.py \
+            tests_real_ha/test_audited_runtime_contracts.py \
             tests_real_ha/test_backup_processing_boundary.py \
             tests_real_ha/test_backup_transfer_protocol.py \
             tests_real_ha/test_backup_restore_atomicity.py \
             tests_real_ha/test_backup_restore_delayed_tool_collision.py \
             tests_real_ha/test_backup_restore_live_runtime_refresh.py \
+            tests_real_ha/test_config_flow_lifecycle_contracts.py \
+            tests_real_ha/test_conversation_contract_remediation.py \
+            tests_real_ha/test_delayed_tool_due_reauthorization.py \
             tests_real_ha/test_entry_point_contract_matrix.py \
+            tests_real_ha/test_execution_result_lifecycle_contracts.py \
             tests_real_ha/test_followup_audit_contracts.py \
+            tests_real_ha/test_guest_admission_failure.py \
+            tests_real_ha/test_guest_script_privacy.py \
+            tests_real_ha/test_ha_llm_tool_acceptance.py \
+            tests_real_ha/test_intercom_voice_acceptance.py \
+            tests_real_ha/test_knowledge_provider_wire_e2e.py \
             tests_real_ha/test_live_config_mutation_semantics.py \
+            tests_real_ha/test_local_intent_exclusions.py \
+            tests_real_ha/test_management_typed_yaml.py \
+            tests_real_ha/test_memory_intent_provider_wire.py \
+            tests_real_ha/test_model_catalog.py \
             tests_real_ha/test_native_yaml_management_acceptance.py \
             tests_real_ha/test_optional_startup_ownership.py \
             tests_real_ha/test_persistence_lifecycle_remediation.py \
+            tests_real_ha/test_persistent_memory_runtime_recovery.py \
+            tests_real_ha/test_provider_input_history.py \
             tests_real_ha/test_quiet_hours_generation_recovery.py \
+            tests_real_ha/test_quiet_hours_hardening.py \
             tests_real_ha/test_quiet_hours_identity_shutdown.py \
             tests_real_ha/test_quiet_hours_period_recovery.py \
             tests_real_ha/test_quiet_hours_resilience.py \
             tests_real_ha/test_quiet_hours_scheduling.py \
             tests_real_ha/test_quiet_hours_timezone.py \
+            tests_real_ha/test_receipt_resources_and_unordered_identity.py \
+            tests_real_ha/test_request_rule_ha_compat_dataflow.py \
             tests_real_ha/test_request_rules_live_management.py \
+            tests_real_ha/test_request_rules_script_semantics.py \
+            tests_real_ha/test_review_followup_replays.py \
+            tests_real_ha/test_scoped_configuration_writes.py \
             tests_real_ha/test_unreadable_restore_provider_scope.py \
             tests_real_ha/test_usage_period_statistics.py \
             tests_real_ha/test_usage_accounting_failure_recovery.py \
+            tests_real_ha/test_worker_boundary_followups.py \
             tests_real_ha/test_live_history_regressions.py \
-            tests_real_ha/test_ai_task_provider_wire.py::test_structured_task_returns_selector_normalized_data \
+            tests_real_ha/test_ai_task_provider_wire.py \
             tests_real_ha/test_provider_group_budget.py \
+            tests_real_ha/test_service_effect_identity.py \
+            tests_real_ha/test_service_receipt_compatibility.py \
+            tests_real_ha/test_service_target_exclusions.py \
             -n 2 \
             --dist=loadscope \
-            -v \
+            -q \
             --asyncio-mode=auto \
             --timeout=30 \
             --cov=custom_components/extended_openai_conversation_responses \
             --cov-branch \
             --cov-report=xml \
-            --cov-report=term-missing
+            --cov-report=term-missing \
+            --cov-report=html
+
+      - name: Upload HTML coverage report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: python-coverage-report
+          path: htmlcov/
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Check Composite workflow and resource boundaries
         env:

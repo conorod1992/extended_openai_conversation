@@ -137,7 +137,7 @@ async def test_shared_manager_is_reused_and_loaded_lookup_matches(hass, monkeypa
     assert init.await_count == 2
 
 
-def test_custom_function_policy_expands_selected_groups_and_filters_unknowns(
+def test_custom_function_policy_quarantines_malformed_selected_group(
     hass, monkeypatch
 ) -> None:
     monkeypatch.setattr(
@@ -161,14 +161,74 @@ def test_custom_function_policy_expands_selected_groups_and_filters_unknowns(
         guest_mode.CONF_GUEST_FUNCTION_POLICY: "custom",
         guest_mode.CONF_GUEST_ALLOWED_FUNCTION_NAMES: ["direct", "missing"],
         guest_mode.CONF_GUEST_ALLOWED_GROUP_IDS: ["safe"],
-        guest_mode.CONF_FUNCTION_GROUPS: [
+        "function_groups": [
             {"id": "safe", "functions": ["from_group", 123]},
             {"id": "other", "functions": ["ignored"]},
         ],
     }
 
     policy = guest_mode.resolve_guest_policy(hass, options, manager, tools)
-    assert policy.configured_tool_names == frozenset({"direct", "from_group"})
+    assert policy.configured_tool_names == frozenset({"direct"})
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        {"guest_policy_version": 2.0},
+        {"guest_policy_version": 3},
+        {"guest_policy_version": None},
+        {"guest_excluded_entities": "lock.front"},
+        {"guest_excluded_entities": ["Lock.front"]},
+        {"guest_excluded_domains": ["lock", None]},
+        {"guest_excluded_areas": [" "]},
+        {"guest_control_excluded_labels": [" away"]},
+        {"guest_separate_control_restrictions": "true"},
+    ],
+)
+def test_damaged_exclusion_policies_cannot_grant_access(hass, damaged):
+    policy = guest_mode.resolve_guest_policy(
+        hass,
+        {
+            "guest_policy_version": 2,
+            "guest_knowledge_policy": "on",
+            "guest_shared_memory_policy": "read_write",
+            "guest_web_search": True,
+            **damaged,
+        },
+        SimpleNamespace(is_active=lambda: True),
+        exposed_entities=[{"entity_id": "lock.front"}],
+    )
+    assert policy.guest_active
+    assert not policy.allows_entity_read("lock.front")
+    assert not policy.allows_entity_control("lock.front")
+    assert not policy.allows_configured_tool("history")
+    assert not policy.knowledge_access
+    assert not policy.shared_memory_read
+    assert not policy.shared_memory_write
+    assert not policy.web_search
+
+
+@pytest.mark.parametrize("version", [None, 2])
+def test_invalid_capability_values_do_not_enable_optional_access(hass, version):
+    config = {
+        "guest_shared_memory_read": "false",
+        "guest_shared_memory_write": 1,
+        "guest_knowledge_enabled": "true",
+        "guest_web_search": "false",
+        "guest_shared_memory_policy": "ON",
+        "guest_knowledge_policy": True,
+        "guest_function_policy": ["on"],
+    }
+    if version is not None:
+        config["guest_policy_version"] = version
+    policy = guest_mode.resolve_guest_policy(
+        hass, config, SimpleNamespace(is_active=lambda: True), exposed_entities=[]
+    )
+    assert not policy.shared_memory_read
+    assert not policy.shared_memory_write
+    assert not policy.knowledge_access
+    assert not policy.web_search
+    assert policy.configured_tool_names == frozenset()
 
 
 def test_legacy_editor_snapshot_translates_without_broadening(hass, monkeypatch) -> None:
@@ -184,7 +244,7 @@ def test_legacy_editor_snapshot_translates_without_broadening(hass, monkeypatch)
     monkeypatch.setattr(
         guest_mode,
         "_resolve_legacy_entity_ids",
-        lambda _hass, _options, *, control: (
+        lambda _hass, _options, *, control, entity_ids=None: (
             {"light.one"} if control else {"light.one", "switch.two"}
         ),
     )
@@ -211,6 +271,41 @@ def test_legacy_editor_snapshot_translates_without_broadening(hass, monkeypatch)
     assert snapshot[guest_mode.CONF_GUEST_FUNCTION_POLICY] == "custom"
     assert snapshot[guest_mode.CONF_GUEST_ALLOWED_FUNCTION_NAMES] == ["safe_tool"]
     assert snapshot[guest_mode.CONF_GUEST_SHARED_MEMORY_POLICY] == "off"
+
+
+async def test_legacy_editor_preserves_restrictions_on_exposed_entities_without_state(
+    tmp_path, monkeypatch
+):
+    from homeassistant.core import HomeAssistant
+    from homeassistant.helpers import (
+        area_registry as ar,
+        device_registry as dr,
+        entity_registry as er,
+    )
+    from tests.ha_store_test_helpers import initialize_config_entries
+
+    hass = HomeAssistant(str(tmp_path))
+    try:
+        await initialize_config_entries(hass)
+        await ar.async_load(hass, load_empty=True)
+        dr.async_setup(hass)
+        await dr.async_load(hass, load_empty=True)
+        await er.async_load(hass, load_empty=True)
+        registry = er.async_get(hass)
+        hidden = registry.async_get_or_create("light", "test", "hidden").entity_id
+        read_only = registry.async_get_or_create("light", "test", "reader").entity_id
+        new = registry.async_get_or_create("light", "test", "new").entity_id
+        assert hass.states.get(hidden) is None and hass.states.get(read_only) is None
+        snapshot = guest_mode.guest_policy_editor_snapshot(
+            hass,
+            {guest_mode.CONF_GUEST_READABLE_ENTITIES: [read_only]},
+            (),
+            exposed_entities=[],
+        )
+        assert snapshot[guest_mode.CONF_GUEST_EXCLUDED_ENTITIES] == sorted([hidden, new])
+        assert snapshot[guest_mode.CONF_GUEST_CONTROL_EXCLUDED_ENTITIES] == [read_only]
+    finally:
+        await hass.async_stop(force=True)
 
 
 def test_string_set_and_timestamp_guards(hass, monkeypatch) -> None:

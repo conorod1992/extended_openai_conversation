@@ -67,12 +67,13 @@ test("Restore rejects corrupt input, supports cancel and requires file reselecti
   await expect(panel.locator("#restore-dialog")).toHaveJSProperty("open", true);
   await panel.locator("#restore-transfer-apply").click();
   await acceptConfirmation(panel);
-  await expect(panel.getByText(/Re-select the transfer file to retry/)).toBeVisible();
+  await expect(panel.locator("#restore-transfer-status")).toContainText("Re-select the transfer file to retry");
   expect(await panel.evaluate(host => host._backupTransferSession)).toBeNull();
   await expect(panel.locator("#restore-transfer-apply")).toBeDisabled();
   expect(await page.evaluate(() => window.restoreFailureCalls)).toBe(1);
   const previewsBefore = await page.evaluate(() => browserHarness.calls.filter(call => call.action === "import_inspect").length);
   await panel.locator("#restore-transfer-cancel").click();
+  await panel.locator("#restore-backup-transfer").click();
   await panel.locator("#backup-file-transfer").setInputFiles(path);
   await expect(panel.locator("#restore-dialog")).toHaveJSProperty("open", true);
   await expect.poll(() => page.evaluate(() => browserHarness.calls.filter(call => call.action === "import_inspect").length)).toBeGreaterThan(previewsBefore);

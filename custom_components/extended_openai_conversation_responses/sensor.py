@@ -11,7 +11,7 @@ from homeassistant.components.sensor import SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.const import EVENT_CORE_CONFIG_UPDATE, EntityCategory
 from homeassistant.core import Event, HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, UnsupportedStorageVersionError
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_point_in_utc_time
@@ -50,15 +50,27 @@ async def async_setup_entry(
                 guest_mode = await async_get_guest_mode(
                     hass, config_entry.entry_id, subentry.subentry_id
                 )
-            except (OSError, HomeAssistantError) as err:
-                if not isinstance(err, OSError) and not isinstance(
-                    err.__cause__, OSError
-                ):
+            except (StorageRepairRequired, OSError, HomeAssistantError) as err:
+                if not isinstance(
+                    err,
+                    (StorageRepairRequired, OSError, UnsupportedStorageVersionError),
+                ) and not isinstance(err.__cause__, OSError):
                     raise
-                _LOGGER.error(
-                    "Assistant %s Guest Mode storage is unavailable",
-                    subentry.subentry_id,
-                )
+                if isinstance(err, StorageRepairRequired):
+                    _LOGGER.error(
+                        "Assistant %s Guest Mode storage requires repair",
+                        subentry.subentry_id,
+                    )
+                elif isinstance(err, UnsupportedStorageVersionError):
+                    _LOGGER.error(
+                        "Assistant %s Guest Mode storage uses a newer format",
+                        subentry.subentry_id,
+                    )
+                else:
+                    _LOGGER.error(
+                        "Assistant %s Guest Mode storage is unavailable",
+                        subentry.subentry_id,
+                    )
                 # The getter retains the unavailable manager so recovery can
                 # later notify the same entity. Usage and sibling sensors work.
                 guest_mode = get_loaded_guest_mode(
@@ -195,7 +207,12 @@ class UsageSensor(SensorEntity):
     @property
     def extra_state_attributes(self) -> dict:
         """Expose the distinct conversation, request, and token counters."""
-        return self._usage.as_dict()
+        attributes = self._usage.as_dict()
+        if len(json_bytes(attributes)) > _USAGE_STATE_ATTRIBUTES_BUDGET:
+            # Keep Recorder's lifetime counters even when the optional
+            # provider-defined breakdown exceeds the attribute budget.
+            attributes["details"] = {}
+        return attributes
 
     def _remove_usage_listener(self) -> None:
         """Remove the current manager listener without changing entity lifetime."""

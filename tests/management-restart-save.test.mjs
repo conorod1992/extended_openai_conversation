@@ -1,46 +1,41 @@
 import assert from "node:assert/strict";
-import {saveConfigurationAcrossRestart} from "../custom_components/extended_openai_conversation_responses/frontend/management-actions.js";
+import test from "node:test";
+import {fixture, edit, flushUntil, retire, saveConfiguration} from "./management-ownership-harness.mjs";
 
-const conflict = new Error("Configuration changed in another tab. Reload the latest saved settings before saving.");
-const initial = {revision: "chain", server_epoch: "old", title: "Assistant", config: {temperature: 0.5}};
-const latest = {revision: "content", server_epoch: "new", title: "Assistant", config: {temperature: 0.5}};
-const draft = {temperature: 0.7};
-const payload = {config: draft, revision: initial.revision};
-
-function scenario(next) {
-  const calls = [];
-  const panel = {
-    _agentId: "agent-1", _configData: initial, _draft: draft, _draftTitle: "Assistant",
-    async _call(section, action, data) {
-      calls.push([section, action, data]);
-      if (action === "get") return next;
-      if (calls.filter((call) => call[1] === "save").length === 1) throw conflict;
-      return {valid: true};
-    },
-  };
-  return {panel, calls};
-}
-
-{
-  const {panel, calls} = scenario(latest);
-  assert.deepEqual(await saveConfigurationAcrossRestart(panel, payload, draft, "Assistant"), {valid: true});
-  assert.deepEqual(calls.map((call) => call[1]), ["save", "get", "save"]);
-  assert.equal(calls[2][2].revision, latest.revision);
-}
-
-for (const changed of [
-  {...latest, server_epoch: "old"},
-  {...latest, config: {temperature: 0.6}},
-  {...latest, title: "Other assistant"},
-]) {
-  const {panel, calls} = scenario(changed);
-  await assert.rejects(saveConfigurationAcrossRestart(panel, payload, draft, "Assistant"), conflict);
-  assert.deepEqual(calls.map((call) => call[1]), ["save", "get"]);
-}
-
-{
-  const {panel, calls} = scenario(latest);
-  panel._draft = {temperature: 0.8};
-  await assert.rejects(saveConfigurationAcrossRestart(panel, payload, draft, "Assistant"), conflict);
-  assert.deepEqual(calls.map((call) => call[1]), ["save", "get"]);
+for (const conflicts of [false, true]) {
+  test(`a rejected revision refreshes on explicit action and reviews conflicting values, conflicts=${conflicts}`, async () => {
+    const {state, create, agentA} = fixture(), panel = create();
+    const latest = state.records.get(agentA);
+    latest.revision = "r1";
+    latest.server_epoch = "new-process";
+    Object.assign(latest.config, {chat_model:"gpt-5-mini", api_mode:"responses", max_tokens:200});
+    if (conflicts) latest.config.prompt = "New saved prompt";
+    edit(panel, "prompt", "My draft");
+    const write = state.holdWrite("conflict"), saving = saveConfiguration(panel);
+    await flushUntil(() => write.entered);
+    write.release.resolve();
+    await saving;
+    assert.equal(state.writes.length, 1);
+    assert.equal(panel._configDataStale, true);
+    assert.equal(panel._draft.prompt, "My draft");
+    await saveConfiguration(panel);
+    assert.equal(state.writes.length, 1, "refresh is a read-only action");
+    assert.equal(panel._draft.prompt, "My draft");
+    assert.equal(panel._draft.max_tokens, 200);
+    assert.equal(panel._configData.revision, "r1");
+    let reviews = 0;
+    panel._confirm = async title => {
+      assert.equal(title, "Save over newer settings?");
+      return ++reviews > 1;
+    };
+    if (conflicts) {
+      await saveConfiguration(panel);
+      assert.equal(state.writes.length, 1, "declining review is inert");
+    }
+    await saveConfiguration(panel);
+    assert.equal(reviews, conflicts ? 2 : 0);
+    assert.deepEqual(state.writes.map(request => request.revision), ["r0", "r1"]);
+    assert.equal(state.snapshot(agentA).config.prompt, "My draft");
+    retire(panel);
+  });
 }

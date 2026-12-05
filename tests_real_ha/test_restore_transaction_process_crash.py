@@ -177,20 +177,57 @@ def _pause(config_dir: Path, name: str) -> None:
     (config_dir / name).write_text("reached\n", encoding="utf-8")
 
 
+_AZURE_RESTORE_CUTS = {"azure-committed", "azure-deleted-owner"}
+
+
 async def _provider_boundary(hass, entry, directory, phase, cut):
     from custom_components.extended_openai_conversation_responses import (
         backup,
         restore_recovery,
         transfer,
     )
+    from custom_components.extended_openai_conversation_responses.const import (
+        API_MODE_CHAT_COMPLETIONS,
+        CONF_API_MODE,
+        CONF_CHAT_MODEL,
+    )
     from custom_components.extended_openai_conversation_responses.conversation_archive import (
         async_get_archive,
+    )
+    from custom_components.extended_openai_conversation_responses.request import (
+        validate_runtime_readiness,
     )
     from custom_components.extended_openai_conversation_responses.scope import (
         user_scope,
     )
+    from homeassistant.config_entries import ConfigSubentry
+    from homeassistant.exceptions import HomeAssistantError
 
-    subentry, _, _ = await _state(hass, entry)
+    provider_target = (
+        {
+            **_PROVIDER_TARGET,
+            "base_url": "https://release-restore.openai.azure.com",
+            "api_version": "2025-04-01-preview",
+        }
+        if cut in _AZURE_RESTORE_CUTS
+        else _PROVIDER_TARGET
+    )
+    seed_path = directory / "provider-seed.json"
+    if phase == "provider-verify" and cut in _AZURE_RESTORE_CUTS:
+        seeded = json.loads(seed_path.read_text(encoding="utf-8"))
+        owner_id = seeded["owner"]
+        assert dict(entry.data) == {**provider_target, "api_provider": "azure"}
+        assert entry.runtime_data.base_url.host == "release-restore.openai.azure.com"
+        store = restore_recovery._journal_store(hass, entry.entry_id, owner_id)
+        assert await store.async_load() is None
+        if cut == "azure-deleted-owner":
+            assert owner_id not in entry.subentries
+            assert any(item.title == _SIBLING for item in entry.subentries.values())
+        else:
+            assert dict(entry.subentries[owner_id].data) == seeded["config"]
+        return
+
+    subentry, memory, _ = await _state(hass, entry)
     archive = await async_get_archive(hass, entry.entry_id, subentry.subentry_id)
     native_id = "restore-private-native-id"
     key = "conversation:" + native_id
@@ -201,17 +238,38 @@ async def _provider_boundary(hass, entry, directory, phase, cut):
             shared_archive_enabled=False, inactivity_minutes=30,
         )
 
-    seed_path = directory / "provider-seed.json"
     if phase == "provider-seed":
+        if cut in {"non-runnable-rollback", "azure-deleted-owner"}:
+            sibling = ConfigSubentry(
+                data=subentry.data,
+                subentry_type="conversation",
+                title=_SIBLING,
+                unique_id=None,
+            )
+            assert hass.config_entries.async_add_subentry(entry, sibling)
+            await memory.async_add(_OWNER, _TARGET, "test", "explicit")
         snapshot = await backup.async_collect_backup_snapshot(hass, entry, subentry)
         if cut == "committed":
             private = await begin()
             await archive.async_make_private(private.session_id)
+        if cut == "non-runnable-rollback":
+            for record in await memory.async_list(_OWNER):
+                await memory.async_delete(_OWNER, [record.memory_id])
+            await memory.async_add(_OWNER, _PREVIOUS, "test", "explicit")
+            invalid = dict(subentry.data)
+            invalid.update({CONF_CHAT_MODEL: "gpt-6.1-terra", CONF_API_MODE: API_MODE_CHAT_COMPLETIONS})
+            with pytest.raises(HomeAssistantError):
+                validate_runtime_readiness(invalid, entry.data)
+            assert hass.config_entries.async_update_subentry(entry, subentry, data=invalid)
+            subentry = entry.subentries[subentry.subentry_id]
         original = {"connection": dict(entry.data), "config": dict(subentry.data)}
-        snapshot["provider_connection"] = _PROVIDER_TARGET
+        snapshot["provider_connection"] = provider_target
+        if cut in _AZURE_RESTORE_CUTS:
+            snapshot["agent"]["config"]["azure_model"] = "gpt-4.1-mini"
         if cut != "provider-only":
             snapshot["agent"]["config"]["prompt"] = "Restore the provider and assistant as a pair"
         seed_path.write_text(json.dumps({
+            "owner": subentry.subentry_id,
             "original": original, "config": snapshot["agent"]["config"],
             "artifact": backup.finalize_backup_snapshot(snapshot)["document"],
         }), encoding="utf-8")
@@ -219,12 +277,15 @@ async def _provider_boundary(hass, entry, directory, phase, cut):
 
     seeded = json.loads(seed_path.read_text(encoding="utf-8"))
     if phase == "provider-verify":
-        rollback = cut == "applying"
+        rollback = cut in {"applying", "non-runnable-rollback"}
         assert dict(entry.data) == (seeded["original"]["connection"] if rollback else _PROVIDER_TARGET)
         assert dict(subentry.data) == (seeded["original"]["config"] if rollback else seeded["config"])
         assert (entry.runtime_data.base_url.host == "recovery-gateway.example") is not rollback
         store = restore_recovery._journal_store(hass, entry.entry_id, subentry.subentry_id)
         assert await store.async_load() is None
+        if cut == "non-runnable-rollback":
+            assert [record.content for record in await memory.async_list(_OWNER)] == [_PREVIOUS]
+            await _prove_healthy_sibling_turn(hass, entry)
         if cut == "committed":
             private = await begin()
             assert private.retention_state == "private"
@@ -240,6 +301,13 @@ async def _provider_boundary(hass, entry, directory, phase, cut):
 
     original_write = restore_recovery._async_write_journal_verified
     original_persist = restore_recovery.async_persist_config_entries
+    original_memory = memory.async_replace_backup
+
+    async def boundary_memory(records):
+        await original_memory(records)
+        if cut == "non-runnable-rollback":
+            assert [record.content for record in await memory.async_list(_OWNER)] == [_TARGET]
+            await pause()
 
     async def boundary_journal(store, journal):
         verified = await original_write(store, journal)
@@ -249,20 +317,26 @@ async def _provider_boundary(hass, entry, directory, phase, cut):
 
     async def boundary_config(*args):
         await original_persist(*args)
-        if cut in {"core-written", "provider-only"}:
+        if cut in _AZURE_RESTORE_CUTS:
+            assert dict(entry.data) == provider_target
+            await pause()
+        elif cut in {"core-written", "provider-only"}:
             await pause()
 
     with (
         patch.object(restore_recovery, "_async_write_journal_verified", boundary_journal),
         patch.object(restore_recovery, "async_persist_config_entries", boundary_config),
+        patch.object(memory, "async_replace_backup", boundary_memory),
     ):
         sections = [transfer.SECTION_CONFIGURATION]
         if cut == "committed":
             sections.append(transfer.SECTION_CONVERSATION_ARCHIVE)
+        if cut == "non-runnable-rollback":
+            sections.append(transfer.SECTION_PERSISTENT_MEMORY)
         await transfer.async_restore_transfer(
             hass, entry, subentry, seeded["artifact"],
             sections=sections,
-            provider_connection=_PROVIDER_TARGET,
+            provider_connection=provider_target,
             expected_provider_data=seeded["original"]["connection"],
         )
     raise AssertionError("provider restore returned before process kill")
@@ -683,7 +757,11 @@ def test_restore_transaction_converges_after_process_kills(
     assert config.read_text(encoding="utf-8") == configuration
 
 
-@pytest.mark.parametrize("cut", ["applying", "committed", "core-written", "provider-only"])
+@pytest.mark.parametrize(
+    "cut",
+    ["applying", "committed", "core-written", "provider-only", "non-runnable-rollback",
+     "azure-committed", "azure-deleted-owner"],
+)
 @pytest.mark.usefixtures("socket_enabled")
 def test_provider_restore_pairs_credentials_and_assistant_across_process_kill(tmp_path, cut):
     source = Path(__file__).resolve().parents[1] / "custom_components" / DOMAIN
@@ -693,6 +771,24 @@ def test_provider_restore_pairs_credentials_and_assistant_across_process_kill(tm
     (tmp_path / "configuration.yaml").write_text(_configuration("Provider Pair Recovery"), encoding="utf-8")
     _run(tmp_path, "provider-seed", cut)
     _kill_at(tmp_path, "provider-restore", cut, "provider-restore-paused")
+    if cut in _AZURE_RESTORE_CUTS:
+        owner_id = json.loads(
+            (tmp_path / "provider-seed.json").read_text(encoding="utf-8")
+        )["owner"]
+        config = tmp_path / ".storage" / "core.config_entries"
+        envelope = json.loads(config.read_text(encoding="utf-8"))
+        (entry,) = [
+            item for item in envelope["data"]["entries"] if item["domain"] == DOMAIN
+        ]
+        assert entry["data"]["base_url"] == "https://release-restore.openai.azure.com"
+        assert "api_provider" not in entry["data"]
+        if cut == "azure-deleted-owner":
+            subentries = entry["subentries"]
+            assert any(item["subentry_id"] == owner_id for item in subentries)
+            entry["subentries"] = [
+                item for item in subentries if item["subentry_id"] != owner_id
+            ]
+            config.write_text(json.dumps(envelope), encoding="utf-8")
     _run(tmp_path, "provider-verify", cut)
 
 

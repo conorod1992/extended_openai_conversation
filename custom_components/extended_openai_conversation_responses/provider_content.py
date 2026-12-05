@@ -1,7 +1,7 @@
 """Interpret provider text and reasoning records."""
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -14,24 +14,42 @@ class RoutedReasoning:
     type = "reasoning"
 
 
+@dataclass(frozen=True, slots=True)
+class ChatReasoningReplay:
+    """Keep Chat Completions replay data in private assistant metadata."""
+
+    route: str
+    content: str = field(repr=False)
+
+
 def answer_text(content: Any) -> str:
     """Accept plain text and explicitly typed answer parts; ignore everything else."""
     if isinstance(content, str):
         return content
-    if isinstance(content, Sequence) and not isinstance(
-        content, (str, bytes, bytearray)
-    ):
-        return "".join(answer_text(part) for part in content)
-    kind = (
-        content.get("type")
-        if isinstance(content, Mapping)
-        else getattr(content, "type", None)
-    )
-    if not isinstance(kind, str) or kind not in {"text", "output_text"}:
-        return ""
-    text = (
-        content.get("text")
-        if isinstance(content, Mapping)
-        else getattr(content, "text", None)
-    )
-    return text if isinstance(text, str) else ""
+    parts: list[str] = []
+    stack = [iter((content,))]
+    while stack:
+        try:
+            part = next(stack[-1])
+        except StopIteration:
+            stack.pop()
+            continue
+        if isinstance(part, str):
+            parts.append(part)
+        elif isinstance(part, (list, tuple)):
+            stack.append(iter(part))
+        else:
+            kind = (
+                part.get("type")
+                if isinstance(part, Mapping)
+                else getattr(part, "type", None)
+            )
+            if isinstance(kind, str) and kind in {"text", "output_text"}:
+                text = (
+                    part.get("text")
+                    if isinstance(part, Mapping)
+                    else getattr(part, "text", None)
+                )
+                if isinstance(text, str):
+                    parts.append(text)
+    return "".join(parts)

@@ -60,6 +60,49 @@ test("Leaving the Retention projection loads the full configuration editor", asy
   await expectHarnessClean(page, errors);
 });
 
+for (const replacement of [0, 7]) test(`Suspended Usage retention requires explicit replacement and deletion review (${replacement})`, async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.goto(fixtureUrl("usage-maintenance/usage", "&bundle=1"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.locator("#usage-window")).toBeVisible();
+  await panel.evaluate(async host => {
+    const call = browserHarness.hass.callWS.bind(browserHarness.hass);
+    browserHarness.hass.callWS = async message => {
+      const result = await call(message);
+      if (message.section === "configuration" && message.action === "retention_get") {
+        return {...result, config:{...result.config,
+          usage_request_retention_days:[0], usage_run_retention_days:{toString:null},
+        }};
+      }
+      return result;
+    };
+    await host._navigate("usage-maintenance", "retention");
+  });
+  const request = panel.locator("#config-usage_request_retention_days");
+  const run = panel.locator("#config-usage_run_retention_days");
+  await expect(request.locator("option:checked")).toHaveText(/Suspended/);
+  await expect(run.locator("option:checked")).toHaveText(/Suspended/);
+  await request.dispatchEvent("change");
+  await expect(panel.locator("#save-config")).toHaveCount(0);
+  const writes = () => page.evaluate(() => browserHarness.calls.filter(
+    call => call.section === "configuration" && call.action === "save",
+  ));
+  expect(await writes()).toEqual([]);
+  await request.selectOption(String(replacement));
+  await panel.locator("#save-config").click();
+  const confirmation = panel.locator("#confirm-dialog");
+  await expect(confirmation).toContainText(replacement ? "request details older than 7 days" : "all request details");
+  await panel.locator("#confirm-cancel").click();
+  expect(await writes()).toEqual([]);
+  await expect(request).toHaveValue(String(replacement));
+  await expect(run.locator("option:checked")).toHaveText(/Suspended/);
+  await panel.locator("#save-config").click();
+  await panel.locator("#confirm-accept").click();
+  await expect(panel.locator("#toast")).toContainText("Changes saved");
+  expect((await writes()).map(write => write.config)).toEqual([{usage_request_retention_days:replacement}]);
+  await expectHarnessClean(page, errors);
+});
+
 test("Configuration save sends dirty fields and consumes the normalized response", async ({page}) => {
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("assistant/basics"));
@@ -106,12 +149,10 @@ for (const {route, key, parent, settings, options, disable, disabledValue} of [
     disable: control => control.selectOption("ha_default"), disabledValue:"ha_default",
   },
 ]) {
-  test(`Saving disabled ${parent} preserves the last valid timeout`, async ({page}) => {
-    const errors = trackPageErrors(page);
+  async function openTimeout(page) {
     await page.goto(fixtureUrl(route));
     const panel = page.locator("extended-openai-management-panel");
     const toggle = panel.locator(`[data-config="${parent}"]`);
-    const timeout = panel.locator(`[data-config="${key}"]`);
     await expect(toggle).toBeAttached();
     await panel.evaluate((host, settings) => host._call("configuration", "save", {
       config:settings, revision:host._configData.revision,
@@ -123,6 +164,29 @@ for (const {route, key, parent, settings, options, disable, disabledValue} of [
       host._render();
     }, options);
     if (parent === "conversation_continuity") await panel.locator("#conversation-timeout-preset").selectOption("custom");
+    const timeout = panel.locator(`[data-config="${key}"]`);
+    return {panel, toggle, timeout};
+  }
+
+  test(`Saving ${key} rejects rounded values and preserves exact legacy decimals`, async ({page}) => {
+    const {panel, timeout} = await openTimeout(page);
+    const writes = () => page.evaluate(() => browserHarness.calls.filter(call => call.section === "configuration" && call.action === "save").map(call => call.config));
+    await timeout.fill("47");
+    for (const invalid of ["1e2", "30.0000000000000001"]) {
+      await timeout.fill(invalid);
+      await panel.locator("#save-config").click();
+      await expect(timeout).toBeFocused();
+      await expect(panel.locator(`[data-error="${key}"]`)).toHaveText("Use 1 to 1440 minutes.");
+      expect(await writes()).toEqual([]);
+    }
+    await timeout.fill("90.0");
+    await panel.locator("#save-config").click();
+    await expect.poll(writes).toEqual([{[key]:90}]);
+  });
+
+  test(`Saving disabled ${parent} preserves the last valid timeout`, async ({page}) => {
+    const errors = trackPageErrors(page);
+    const {panel, toggle, timeout} = await openTimeout(page);
     await timeout.fill("47");
     await timeout.fill("");
     await panel.locator("#save-config").click();

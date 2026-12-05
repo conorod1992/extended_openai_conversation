@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 import yaml
+from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.extended_openai_conversation_responses import management_ui as ui
 from custom_components.extended_openai_conversation_responses.request_rules import (
@@ -17,6 +18,62 @@ from tests.test_function_acknowledgement_recovery import (
     send,
 )
 from tests.test_request_rules import local_rule
+
+
+async def test_rule_group_availability_checked_on_create_and_enable(function_agent):
+    hass, entry, subentry, rules, _ = function_agent
+    name = "native_probe"
+    group = {
+        "id": "local-tools",
+        "name": "Local tools",
+        "description": "Tools",
+        "enabled": False,
+        "loading_mode": "on_demand",
+        "functions": [name],
+    }
+    subentry.data = {**subentry.data, "function_groups": [group]}
+    candidate = local_rule("Candidate")
+    candidate["action"]["actions"] = [
+        {
+            "if": [{"condition": "template", "value_template": "{{ false }}"}],
+            "then": [
+                {
+                    "action": "extended_openai_conversation_responses.call_function",
+                    "data": {"function": name, "arguments": {}},
+                }
+            ],
+        }
+    ]
+    command = {
+        "section": "request_rules",
+        "action": "create",
+        "entry_id": entry.entry_id,
+        "subentry_id": subentry.subentry_id,
+        "rule": candidate,
+    }
+    for action in ("create", "update"):
+        command.update(action=action, revision=rules.revision())
+        with pytest.raises(
+            HomeAssistantError, match="Function Group `local-tools` is disabled"
+        ):
+            await ui.async_management_command(hass, "admin", True, command)
+        if action == "create":
+            saved = await ui.async_management_command(
+                hass,
+                "admin",
+                True,
+                {
+                    **command,
+                    "rule": {**candidate, "enabled": False},
+                },
+            )
+            assert saved["rule"]["enabled"] is False
+            command["rule_id"] = saved["rule"]["id"]
+    subentry.data = {**subentry.data, "function_groups": [{**group, "enabled": True}]}
+    command["revision"] = rules.revision()
+    assert (await ui.async_management_command(hass, "admin", True, command))["rule"][
+        "enabled"
+    ]
 
 
 @pytest.mark.parametrize("action", ["create", "update"])
@@ -125,3 +182,58 @@ async def test_rule_rejects_changed_function_baseline_before_write_and_next_save
         reloaded.rule_snapshot(existing["id"])["action"]["actions"]
         == saved["rule"]["action"]["actions"]
     )
+
+
+@pytest.mark.parametrize("operation", ["duplicate", "disable"])
+async def test_duplicate_and_disable_a_rule_with_a_broken_dependency(
+    function_agent, operation
+):
+    hass, entry, subentry, rules, _ = function_agent
+    original = rules.rule_snapshot("invoke-probe")
+
+    async def command(action, **fields):
+        return await ui.async_management_command(
+            hass,
+            "admin",
+            True,
+            {
+                "section": "request_rules",
+                "action": action,
+                "entry_id": entry.entry_id,
+                "subentry_id": subentry.subentry_id,
+                "rule_id": "invoke-probe",
+                "revision": rules.revision(),
+                **fields,
+            },
+        )
+
+    tool = yaml.safe_load(subentry.data["functions"])[0]
+    tool["spec"]["parameters"] = {
+        "type": "object",
+        "properties": {"count": {"type": "integer"}},
+        "required": ["count"],
+    }
+    available = subentry.data
+    subentry.data = {**available, "functions": yaml.safe_dump([tool])}
+    before = await rules.async_backup_data()
+    if operation == "duplicate":
+        with pytest.raises(HomeAssistantError, match="Missing required"):
+            await command("duplicate")
+        assert await rules.async_backup_data() == before
+        return
+
+    with pytest.raises(ValueError, match="changed"):
+        await command("update", rule={"enabled": False}, revision="stale")
+    disabled = (await command("update", rule={"enabled": False}))["rule"]
+    assert disabled == {**original, "enabled": False}
+    duplicate = (await command("duplicate"))["rule"]
+    assert not duplicate["enabled"]
+    assert duplicate["action"] == original["action"]
+    assert [rule["id"] for rule in rules.snapshot()["rules"]] == [
+        original["id"],
+        duplicate["id"],
+    ]
+    with pytest.raises(HomeAssistantError, match="Missing required"):
+        await command("update", rule={"enabled": True})
+    subentry.data = available
+    assert (await command("update", rule={"enabled": True}))["rule"]["enabled"]

@@ -116,6 +116,7 @@ async def test_configured_tool_rejects_changed_function_group_ownership(
     tool = {"spec": {"name": "control_light"}, "function": {"type": "script"}}
     request_groups = [{"id": "lights", "functions": ["control_light"]}]
     live_groups = [{"id": "admin", "functions": ["control_light"]}]
+    live_data = {"live": True}
     agent = SimpleNamespace(
         subentry=SimpleNamespace(data={}),
         _effective_guest_policy=lambda: _policy(),
@@ -125,13 +126,13 @@ async def test_configured_tool_rejects_changed_function_group_ownership(
     monkeypatch.setattr(
         conversation_module,
         "current_configuration_data",
-        lambda _agent: {"live": True},
+        lambda _agent: live_data,
     )
     monkeypatch.setattr(
         conversation_module,
         "validate_function_groups",
-        lambda data, _tools: (
-            request_groups if data == {"id": "lights"} else live_groups
+        lambda _data, _tools, *, options: (
+            live_groups if options is live_data else request_groups
         ),
     )
 

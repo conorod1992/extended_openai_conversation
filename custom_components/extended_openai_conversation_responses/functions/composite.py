@@ -11,15 +11,26 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, llm
 
+from ..composite_scheduling import (
+    DEFERRED,
+    PREPARED,
+    SCHEDULING,
+    composite_scheduling_mode,
+    deferred_composite_arguments,
+)
+from ..delayed_authorization import async_recheck_delayed_origin
 from ..execution_outcomes import owns_execution_receipts
 from ..function_execution import propagate_function_execution_errors
+from ..native_action_plan import PreparedNativePlan, prepared_dispatch_plan
 from .base import Function, _RuntimeFunctionConfig
 
 MAX_COMPOSITE_DEPTH = 32
 MAX_COMPOSITE_FUNCTIONS = 256
 
 
-def _validate_resources(config: dict[str, Any]) -> None:
+def _validate_resources(
+    config: dict[str, Any], *, require_available: bool = False
+) -> None:
     """Bound the tree before recursive schema copying or any side effect."""
     stack: list[tuple[Any, int, frozenset[int]]] = [(config, 0, frozenset())]
     count = 0
@@ -34,7 +45,17 @@ def _validate_resources(config: dict[str, Any]) -> None:
             raise HomeAssistantError(
                 "Composite function contains a recursive configuration"
             )
-        if not isinstance(node, dict) or node.get("type") != "composite":
+        if not isinstance(node, dict):
+            continue
+        if (
+            require_available
+            and node.get("type") == "bash"
+            and node.get("allow_unsafe_shell") is not True
+        ):
+            raise HomeAssistantError(
+                "Composite contains a Bash function without its required acknowledgement"
+            )
+        if node.get("type") != "composite":
             continue
         sequence = node.get("sequence", [])
         sequence = sequence if isinstance(sequence, list) else [sequence]
@@ -48,6 +69,15 @@ def _validate_resources(config: dict[str, Any]) -> None:
             )
 
 
+def composite_backends_available(config: dict[str, Any]) -> bool:
+    """Check deterministic backend availability before a composite is advertised."""
+    try:
+        _validate_resources(config, require_available=True)
+    except HomeAssistantError:
+        return False
+    return True
+
+
 class CompositeFunction(Function):
     def __init__(self) -> None:
         """Initialize composite tool."""
@@ -58,7 +88,8 @@ class CompositeFunction(Function):
                         cv.ensure_list,
                         vol.Length(min=1),
                         [self.function_schema],
-                    )
+                    ),
+                    vol.Optional(SCHEDULING): dict,
                 }
             )
         )
@@ -73,6 +104,8 @@ class CompositeFunction(Function):
 
         if not isinstance(function_config, dict):
             raise vol.Invalid("expected dictionary")
+        if SCHEDULING in function_config and function_config.get("type") == "composite":
+            raise vol.Invalid("Only the top-level Composite can declare scheduling")
 
         function = get_function(function_config["type"])
         nested = deepcopy(function_config)
@@ -104,11 +137,48 @@ class CompositeFunction(Function):
         llm_context: llm.LLMContext | None,
         exposed_entities: list[dict[str, Any]],
     ) -> Any:
+        mode = (
+            None
+            if getattr(llm_context, "legacy_composite", False)
+            else composite_scheduling_mode(function_config)
+        )
+        if mode == PREPARED:
+            from . import get_function
+
+            if not isinstance(prepared_dispatch_plan(arguments), PreparedNativePlan):
+                raise HomeAssistantError(
+                    "Prepared Composite has no validated native plan"
+                )
+            return await get_function("native").execute(
+                hass,
+                function_config["sequence"][-1],
+                arguments,
+                llm_context,
+                exposed_entities,
+            )
+        deferred = mode == DEFERRED or deferred_composite_arguments.get() is arguments
+        shared = arguments.copy()
+        token = deferred_composite_arguments.set(shared if deferred else None)
+        try:
+            return await self._async_execute_sequence(
+                hass, function_config, shared, llm_context, exposed_entities
+            )
+        finally:
+            deferred_composite_arguments.reset(token)
+
+    async def _async_execute_sequence(
+        self,
+        hass: HomeAssistant,
+        function_config: dict[str, Any],
+        new_arguments: dict[str, Any],
+        llm_context: llm.LLMContext | None,
+        exposed_entities: list[dict[str, Any]],
+    ) -> Any:
         from . import get_function
 
         # Preflight every child before allowing any earlier child to execute.
         # Bound the authored tree before deepcopy can recurse into it.
-        _validate_resources(function_config)
+        _validate_resources(function_config, require_available=True)
         function_config = self.validate_schema(deepcopy(function_config))
         sequence = function_config["sequence"]
         if not sequence:
@@ -116,7 +186,6 @@ class CompositeFunction(Function):
                 "Composite function sequence must contain at least one function"
             )
 
-        new_arguments = arguments.copy()
         result: Any = None
 
         for index, next_function_config in enumerate(sequence):
@@ -136,6 +205,7 @@ class CompositeFunction(Function):
                 persisted,
             )
             with propagate_function_execution_errors(), execution_child(index):
+                await async_recheck_delayed_origin(hass)
                 result = await execute_backend(
                     next_function,
                     hass,

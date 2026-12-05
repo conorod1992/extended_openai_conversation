@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from datetime import UTC, datetime, timedelta
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -12,7 +14,7 @@ from homeassistant.core import Context
 
 import pytest
 
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, UnsupportedStorageVersionError
 
 from custom_components.extended_openai_conversation_responses import intercom
 from custom_components.extended_openai_conversation_responses.intercom import (
@@ -21,6 +23,56 @@ from custom_components.extended_openai_conversation_responses.intercom import (
     Delivery,
     IntercomManager,
 )
+
+
+@pytest.mark.parametrize(
+    "saved", [{"enabled": "false"}, {"enabled": True, "builtin_voice_command": 1}, []]
+)
+async def test_malformed_broadcast_preferences_fail_closed(hass, saved):
+    manager = IntercomManager(hass)
+    await manager._store.async_save(saved)
+    with pytest.raises(HomeAssistantError, match="requires repair"):
+        await manager.async_initialize()
+    assert not manager.enabled
+    assert await manager._store.async_load() == saved
+
+
+@pytest.mark.parametrize("version", ["1", 999])
+async def test_broadcast_unreadable_native_version_fails_closed(hass, version):
+    manager = IntercomManager(hass)
+    path = Path(manager._store.path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    evidence = json.dumps(
+        {"version": version, "key": path.name, "data": {"enabled": True}}
+    )
+    path.write_text(evidence, encoding="utf-8")
+    load_error = UnsupportedStorageVersionError if version == 999 else HomeAssistantError
+    with pytest.raises(load_error, match="newer" if version == 999 else "requires repair"):
+        await manager.async_initialize()
+    assert not manager.enabled
+    with pytest.raises(UnsupportedStorageVersionError if version == 999 else ValueError):
+        await manager._store.async_save({"enabled": False})
+    assert path.read_text(encoding="utf-8") == evidence
+    path.write_text(json.dumps({"version": 1, "key": path.name, "data": {"enabled": False}}), encoding="utf-8")
+    await manager.async_initialize()
+    assert not manager.enabled and manager.builtin_voice_command
+
+
+async def test_explicit_null_broadcast_settings_preserve_the_native_envelope(hass):
+    manager = IntercomManager(hass)
+    path = Path(manager._store.path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    await manager._store.async_save(None)
+    evidence = path.read_bytes()
+    with pytest.raises(HomeAssistantError, match="requires repair"):
+        await manager.async_initialize()
+    with pytest.raises(ValueError, match="Broadcast storage needs repair"):
+        await manager._store.async_save({"enabled": True})
+    assert not manager.enabled
+    assert path.read_bytes() == evidence
+    path.unlink()
+    await manager.async_initialize()
+    assert not manager.enabled
 
 
 @pytest.mark.asyncio
@@ -56,7 +108,7 @@ async def test_idle_satellite_delivers_after_stability_check(hass, monkeypatch) 
     manager._enabled = True
     monkeypatch.setattr(manager, "resolve_targets", lambda **kwargs: ["assist_satellite.kitchen"])
     monkeypatch.setattr(manager, "_schedule_drain", lambda _entity_id: None)
-    hass.states.get.return_value = SimpleNamespace(state="idle")
+    hass.states.get.return_value = SimpleNamespace(state="idle", attributes={"supported_features": 1})
     call = AsyncMock()
     monkeypatch.setattr(hass.services, "async_call", call)
 
@@ -83,7 +135,7 @@ async def test_expiry_during_idle_stability_wait_prevents_delivery(
     manager._enabled = True
     monkeypatch.setattr(manager, "resolve_targets", lambda **kwargs: ["assist_satellite.kitchen"])
     monkeypatch.setattr(manager, "_schedule_drain", lambda _entity_id: None)
-    hass.states.get.return_value = SimpleNamespace(state="idle")
+    hass.states.get.return_value = SimpleNamespace(state="idle", attributes={"supported_features": 1})
     call = AsyncMock()
     monkeypatch.setattr(hass.services, "async_call", call)
 
@@ -115,13 +167,14 @@ def test_expire_removes_pending_delivery(hass) -> None:
         message="Test",
         created_at=datetime.now(UTC).isoformat(),
         expires_at=datetime.now(UTC) + timedelta(seconds=30),
+        deadline=intercom.time.monotonic() + 30,
         source="test",
         origin_entity_id=None,
         origin_device_id=None,
         targets=["assist_satellite.kitchen"],
         deliveries={"assist_satellite.kitchen": Delivery("assist_satellite.kitchen", "queued_busy")},
     )
-    manager._history.appendleft(item)
+    manager._active[item.id] = item
     manager._queues["assist_satellite.kitchen"] = deque([item])
 
     manager._expire("message-1")
@@ -139,6 +192,7 @@ def test_expire_preserves_in_flight_delivery(hass) -> None:
         message="Test",
         created_at=datetime.now(UTC).isoformat(),
         expires_at=datetime.now(UTC) + timedelta(seconds=30),
+        deadline=intercom.time.monotonic() + 30,
         source="test",
         origin_entity_id=None,
         origin_device_id=None,
@@ -149,7 +203,7 @@ def test_expire_preserves_in_flight_delivery(hass) -> None:
             )
         },
     )
-    manager._history.appendleft(item)
+    manager._active[item.id] = item
     manager._queues["assist_satellite.kitchen"] = deque([item])
 
     manager._expire("in-flight-message")
@@ -167,6 +221,7 @@ def test_expire_cleans_queued_delivery_missing_from_history(hass) -> None:
         message="Test",
         created_at=datetime.now(UTC).isoformat(),
         expires_at=datetime.now(UTC) + timedelta(seconds=30),
+        deadline=intercom.time.monotonic() + 30,
         source="test",
         origin_entity_id=None,
         origin_device_id=None,
@@ -175,6 +230,7 @@ def test_expire_cleans_queued_delivery_missing_from_history(hass) -> None:
     )
     manager._queues["assist_satellite.kitchen"] = deque([item])
 
+    manager._active[item.id] = item
     manager._expire("evicted-message")
 
     assert item.deliveries["assist_satellite.kitchen"].status == "expired"
@@ -239,6 +295,7 @@ def _coverage_message(entity_id: str, *, status: str = "queued_busy", seconds: i
         message="Hello",
         created_at=datetime.now(UTC).isoformat(),
         expires_at=datetime.now(UTC) + timedelta(seconds=seconds),
+        deadline=intercom.time.monotonic() + seconds,
         source="test",
         origin_entity_id=None,
         origin_device_id=None,
@@ -255,7 +312,7 @@ async def test_announcement_completion_outlives_old_timeout_and_queue_ttl(hass, 
     item = _coverage_message(entity_id)
     item.message = message
     manager._queues[entity_id] = deque([item])
-    hass.states.get.return_value = SimpleNamespace(state="idle")
+    hass.states.get.return_value = SimpleNamespace(state="idle", attributes={"supported_features": 1})
     monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
     timeout = asyncio.timeout
     # Scale seconds to milliseconds without changing production deadline logic.
@@ -281,19 +338,19 @@ async def test_cancelled_announcement_releases_the_queue(hass, monkeypatch) -> N
     second = _coverage_message(entity_id)
     second.id = "next-message"
     manager._queues[entity_id] = deque([first, second])
-    hass.states.get.return_value = SimpleNamespace(state="idle")
+    hass.states.get.return_value = SimpleNamespace(state="idle", attributes={"supported_features": 1})
     hass.async_create_task.side_effect = asyncio.create_task
     hass.services.async_call.side_effect = [asyncio.CancelledError(), None]
     monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
 
     manager._schedule_drain(entity_id)
-    [first_drain] = manager._drain_tasks
+    [first_drain] = manager._workers.values()
     with pytest.raises(asyncio.CancelledError):
         await first_drain
-    [second_drain] = manager._drain_tasks
+    [second_drain] = manager._workers.values()
     await second_drain
 
-    assert first.deliveries[entity_id].status == "failed"
+    assert first.deliveries[entity_id].status == "uncertain"
     assert second.deliveries[entity_id].status == "delivered"
     assert hass.services.async_call.await_count == 2
     assert entity_id not in manager._queues
@@ -311,6 +368,10 @@ async def test_send_rejects_empty_message_and_no_targets(hass, monkeypatch) -> N
 
     with pytest.raises(HomeAssistantError, match="cannot be empty"):
         await manager.async_send("   ", whole_home=True)
+
+    with pytest.raises(HomeAssistantError, match="invalid Unicode"):
+        await manager.async_send("Hello\ud800", whole_home=True)
+    assert manager.history() == []
 
     monkeypatch.setattr(manager, "resolve_targets", lambda **_kwargs: [])
     with pytest.raises(HomeAssistantError, match="No matching"):
@@ -442,7 +503,7 @@ def test_state_change_only_schedules_idle_queued_entity(hass, monkeypatch) -> No
         SimpleNamespace(
             data={
                 "entity_id": "assist_satellite.kitchen",
-                "new_state": SimpleNamespace(state="idle"),
+                "new_state": SimpleNamespace(state="idle", attributes={"supported_features": 1}),
             }
         )
     )
@@ -621,6 +682,7 @@ def _remaining_message(
         message="Hello",
         created_at=datetime.now(UTC).isoformat(),
         expires_at=datetime.now(UTC) + timedelta(seconds=30),
+        deadline=intercom.time.monotonic() + 30,
         source="test",
         origin_entity_id=None,
         origin_device_id=None,
@@ -792,22 +854,24 @@ async def test_send_clamps_ttl_and_handles_missing_state(
         lambda _hass, delay, callback: scheduled.append((delay, callback)),
     )
 
-    result = await manager.async_send(" Hello ", ttl_seconds=ttl_seconds, context=Context())
+    result = await manager.async_send(" Hello ", whole_home=True, ttl_seconds=ttl_seconds, context=Context())
 
     assert result["message"] == "Hello"
     assert result["deliveries"][entity_id]["status"] == "queued_busy"
     assert scheduled[0][0] == expected_ttl
 
 
-def test_expire_cleans_same_message_entries_without_delivery_or_already_terminal(hass) -> None:
+def test_expire_cannot_reactivate_or_rewrite_terminal_delivery(hass) -> None:
     entity_id = "assist_satellite.kitchen"
     manager = IntercomManager(hass)
-    missing = _remaining_message(entity_id, message_id="target", include_delivery=False)
     delivered = _remaining_message(entity_id, message_id="target", status="delivered")
     unrelated = _remaining_message(entity_id, message_id="other", status="queued_busy")
-    manager._queues[entity_id] = deque([missing, delivered, unrelated])
+    manager._history.appendleft(delivered)
+    manager._active[unrelated.id] = unrelated
+    manager._queues[entity_id] = deque([unrelated])
 
     manager._expire("target")
+    delivered.deliveries[entity_id].set("waiting_idle")
 
     assert list(manager._queues[entity_id]) == [unrelated]
     assert delivered.deliveries[entity_id].status == "delivered"

@@ -88,3 +88,149 @@ test("an authoritative reload replaces a stale tracked revision while preserving
   await createRule(panel, "After authoritative reload");
   await expectHarnessClean(page, errors);
 });
+
+
+test("authoritative refresh drops only missing group filters and restores priority controls", async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.goto(fixtureUrl("overview"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect.poll(() => panel.evaluate(host => Boolean(host._selectedAgent()))).toBe(true);
+  await panel.evaluate(async host => {
+    const original = browserHarness.hass.callWS.bind(browserHarness.hass);
+    window.ruleGroupPresent = true;
+    browserHarness.hass.callWS = async message => {
+      const result = await original(message);
+      if (message.section !== "request_rules" || message.action !== "list") return result;
+      return {
+        ...result,
+        groups:window.ruleGroupPresent ? [{id:"all",name:"Restored group"}] : [],
+        rules:[{...result.rules[0],group_id:window.ruleGroupPresent ? "all" : null},
+          {...result.rules[0],id:"second-rule",name:"Other rule",group_id:null}],
+      };
+    };
+    await host._navigate("capabilities", "request-rules");
+  });
+  const filter = panel.getByRole("combobox", {name:"Group filter"});
+  const cards = panel.locator(".request-rule-card:visible");
+  await filter.selectOption("group:all");
+  await expect(cards).toHaveCount(1);
+  await expect(panel.locator(".rule-toolbar .count")).toHaveText("Showing 1 of 2 rules");
+  await panel.evaluate(host => {
+    host._sectionCache.delete(host._sectionCacheKey());
+    return host._loadSection(true);
+  });
+  await expect(filter).toHaveValue("group:all");
+  await panel.evaluate(host => {
+    window.ruleGroupPresent = false;
+    host._sectionCache.delete(host._sectionCacheKey());
+    return host._loadSection(true);
+  });
+  await expect(filter).toHaveValue("all");
+  await expect(cards).toHaveCount(2);
+  await expect(panel.locator(".rule-toolbar .count")).toBeHidden();
+  await expect(cards.first()).toHaveAttribute("draggable", "true");
+  await expectHarnessClean(page, errors);
+});
+
+test("storage repair status distinguishes blocked writes from unavailable matching", async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.goto(fixtureUrl("capabilities/request-rules"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.locator(".request-rule-card")).toBeVisible();
+  await panel.evaluate(async host => {
+    const original = browserHarness.hass.callWS.bind(browserHarness.hass);
+    window.ruleRepair = "writes";
+    browserHarness.hass.callWS = async message => {
+      const result = await original(message);
+      if (message.section !== "request_rules" || message.action !== "list") return result;
+      return {
+        ...result,
+        storage_repair_required: Boolean(window.ruleRepair),
+        routing_unavailable: window.ruleRepair === "matching",
+      };
+    };
+    host._sectionCache.delete(host._sectionCacheKey());
+    await host._loadSection(true);
+  });
+  const repair = panel.getByRole("status").filter({hasText:"Request Rules storage needs repair"});
+  await expect(repair).toContainText("Changes cannot be saved");
+  await expect(repair).toContainText("Backup & Restore");
+  await expect(repair).toContainText("Matching is still available");
+  await expect(panel.getByRole("heading", {name:"Matching defaults"})).toBeHidden();
+  await expect(panel.getByRole("heading", {name:"Equivalent phrases"})).toBeHidden();
+  await panel.evaluate(host => {
+    window.ruleRepair = "matching";
+    host._sectionCache.delete(host._sectionCacheKey());
+    return host._loadSection(true);
+  });
+  await expect(repair).toContainText("Request Rule matching is unavailable");
+  await panel.evaluate(host => {
+    window.ruleRepair = null;
+    host._sectionCache.delete(host._sectionCacheKey());
+    return host._loadSection(true);
+  });
+  await expect(repair).toHaveCount(0);
+  await expect(panel.getByRole("heading", {name:"Matching defaults"})).toBeVisible();
+  await expectHarnessClean(page, errors);
+});
+
+test("deep and oversized patterns keep the draft and recover capture guidance", async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.goto(fixtureUrl("capabilities/request-rules"));
+  const panel = page.locator("extended-openai-management-panel");
+  await panel.locator("#rule-add").click();
+  await panel.locator("#rule-name").fill("Bounded draft");
+  await panel.locator("#rule-match").selectOption("sentence_pattern");
+  const phrases = panel.locator("#rule-phrases");
+  for (const [invalid, detail] of [
+    ["(".repeat(9) + "ask {topic}" + ")".repeat(9), "8 nesting levels"],
+    ["(".repeat(15000) + "ask {topic}" + ")".repeat(15000), "200 characters per trigger"],
+    ["please ".repeat(30) + "ask {topic}", "200 characters per trigger"],
+    [Array.from({length:26}, (_, index) => "Ask {topic} " + index).join("\n"), "25 triggers"],
+  ]) {
+    await phrases.fill(invalid);
+    await expect(phrases).toHaveValue(invalid);
+    await expect(phrases).toHaveAttribute("aria-invalid", "true");
+    await expect(panel.locator("#rule-slot-help")).toContainText(detail);
+  }
+  for (const valid of [
+    "(".repeat(8) + "Ask {topic}" + ")".repeat(8),
+    "x".repeat(192) + " {topic}",
+  ]) {
+    await phrases.fill(valid);
+    await expect(phrases).not.toHaveAttribute("aria-invalid", "true");
+    await expect(panel.locator("#rule-slot-help")).toContainText("Captured values: topic");
+  }
+  await expect(panel.locator("#rule-name")).toHaveValue("Bounded draft");
+  await expectHarnessClean(page, errors);
+});
+
+test("AI handoff preserves the inactive acknowledgement while editing its trigger", async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.goto(fixtureUrl("capabilities/request-rules"));
+  const panel = page.locator("extended-openai-management-panel");
+  await panel.locator("#rule-add").click();
+  await panel.locator("#rule-name").fill("Switch behaviour");
+  await panel.locator("#rule-match").selectOption("sentence_pattern");
+  const phrases = panel.locator("#rule-phrases");
+  const behaviour = panel.locator("#rule-action-type");
+  const acknowledgement = panel.locator("#rule-routing-success");
+  await phrases.fill("Use {topic}");
+  await behaviour.selectOption("conversation_settings");
+  await panel.locator("#rule-reset").check();
+  await acknowledgement.fill("Updated {topic}");
+  await behaviour.selectOption("model_routing");
+  await phrases.fill("Use defaults");
+  await expect(acknowledgement).toBeHidden();
+  await behaviour.selectOption("conversation_settings");
+  await expect(acknowledgement).toHaveValue("Updated {topic}");
+  await behaviour.selectOption("model_routing");
+  await panel.locator("#rule-save").click();
+  await expect(panel.locator(".request-rule-card").filter({hasText:"Switch behaviour"})).toBeVisible();
+  const saved = await page.evaluate(() => browserHarness.calls.findLast(
+    call => call.section === "request_rules" && call.action === "create",
+  ).rule);
+  expect(saved.action).toMatchObject({continue_to_ai:true,reset:true,success_response:"Updated {topic}"});
+  expect(saved.phrases).toEqual(["Use defaults"]);
+  await expectHarnessClean(page, errors);
+});

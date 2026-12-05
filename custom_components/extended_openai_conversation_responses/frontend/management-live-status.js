@@ -1,6 +1,6 @@
 import {captureAuthentication} from "./authentication-presentation.js";
 import {capturePageRead, acceptPageRead, completePolicyResponse} from "./page-save-acknowledgement.js";
-import {initializePageDraft} from "./management-page-drafts.js";
+import {emptyGuestMetrics, initializePageDraft} from "./management-page-drafts.js";
 import {same} from "./unsaved-state.js";
 
 const watches = new WeakMap();
@@ -72,7 +72,7 @@ export function watchLiveStatus(panel, key, {view, delay, refresh, maxRefreshes 
   schedule();
 }
 
-function boundaryDelay(value) {
+export function boundaryDelay(value) {
   const boundary = Date.parse(value || "");
   return Number.isFinite(boundary) && boundary > Date.now()
     ? Math.min(60000, boundary - Date.now() + 200) : 60000;
@@ -107,10 +107,43 @@ export function watchTimedFeatureStatus(panel, feature) {
       const previous = panel._result, read = capturePageRead(panel, view);
       const pending = () => panel._guestOperation || panel._unsavedState?.scopes.get(view)?.pending;
       if (pending()) return;
-      const fresh = await panel._call(guest ? "guest_mode" : "quiet_hours", "get");
+      const publishGuestUnavailable = () => {
+        const mounted = panel._result;
+        if (!current() || pending() || panel._loadToken !== read.visit || mounted?.status !== previous?.status) return;
+        const status = {...previous?.status, state:"unavailable", currently_active:null};
+        panel._result = {...mounted, status, ...emptyGuestMetrics};
+        const agent = panel._selectedAgent?.();
+        if (agent) agent.guest_mode = status;
+        feature?.refreshTimedStatus(panel);
+      };
+      let fresh;
+      try {
+        fresh = await panel._call(guest ? "guest_mode" : "quiet_hours", "get");
+      } catch (error) {
+        if (!guest) {
+          if (current() && !pending() && panel._result === previous) {
+            panel._result = {...previous, live_status_unavailable:true};
+            feature?.refreshTimedStatus(panel);
+          }
+          return;
+        }
+        publishGuestUnavailable();
+        return;
+      }
       if (!current() || pending() || panel._result !== previous) return;
-      if (guest && !completePolicyResponse(fresh, true)) return;
-      const result = guest ? {...previous, ...fresh} : fresh;
+      if (guest && (!completePolicyResponse(fresh, true) || typeof fresh?.status?.state !== "string"
+          || fresh.status.state === "unavailable")) {
+        publishGuestUnavailable();
+        return;
+      }
+      let policy = null;
+      if (guest && (panel._data?.is_admin || fresh.status?.currently_active || fresh.status?.state?.startsWith("active"))) {
+        const detail = await panel._call("guest_mode", "policy").catch(() => null);
+        if (!current() || pending() || panel._result !== previous) return;
+        if (detail?.revision === fresh.revision) policy = detail;
+      }
+      const result = guest ? {...previous, policy_repair:[], ...fresh,
+        ...emptyGuestMetrics, ...policy, revision:fresh.revision} : fresh;
       if (!acceptPageRead(panel, result, read, {publish:true})) return;
       if (guest) {
         const agent = panel._selectedAgent?.();
@@ -122,7 +155,8 @@ export function watchTimedFeatureStatus(panel, feature) {
       feature?.refreshTimedStatus(panel);
       const remount = feature?.timedStructure
         ? !same(feature.timedStructure(previous), feature.timedStructure(result))
-        : !same(before, panel[draft]) || previous?.legacy_policy !== result.legacy_policy;
+        : !same(before, panel[draft]) || previous?.legacy_policy !== result.legacy_policy
+          || !same(previous?.policy_repair || [], result.policy_repair || []);
       if (remount && result.available === false) panel._render();
       else if (remount) {
         refreshEditor(panel, () => current() && panel._loadToken === read.visit

@@ -256,6 +256,10 @@ def test_default_prompt_segmentation_is_byte_identical(
         assert result.text.startswith(
             "## Skills\n"
             "Use load_skill with a skill name when one of these skills is relevant:\n"
+            "Read SKILL.md first. If the result has has_more, pass next_offset as "
+            "offset on the next call with the same name and file.\n"
+            "Resolve relative script paths from the Skill directory listed below, "
+            "rather than from the current working directory.\n"
             "- lighting: Lighting guidance\n"
         )
         assert result.text.endswith(legacy_rendered)
@@ -395,6 +399,7 @@ def test_effective_prompt_keeps_user_block_whole_and_moves_volatile_context_last
     expected_keys = [
         "persistent_memory_instructions",
         "temporary_memory_instructions",
+        "temporary_memory_search_instructions",
         "knowledge_instructions",
         "archive_instructions",
         "conditional_continuation_instructions",
@@ -486,11 +491,12 @@ def test_live_persistent_memory_guidance_and_tools_require_manager(hass, loaded)
     assert ("memory_search" in tools) is loaded
 
 
-def test_zero_budget_omits_tool_guidance_but_keeps_memory_context(hass):
+@pytest.mark.parametrize("admitted_tool_names", [None, frozenset()], ids=["configured-budget", "round-admission"])
+def test_zero_budget_omits_tool_guidance_but_keeps_memory_context(hass, admitted_tool_names):
     result = render_effective_prompt(
         hass, {
             CONF_PROMPT: "BASE",
-            CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION: 0,
+            CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION: 0 if admitted_tool_names is None else 5,
             CONF_MEMORY_MODE: MEMORY_MODE_AUTOMATIC,
             CONF_TEMPORARY_MEMORY: TEMPORARY_MEMORY_BALANCED,
             CONF_ARCHIVE_ENABLED: True,
@@ -499,6 +505,7 @@ def test_zero_budget_omits_tool_guidance_but_keeps_memory_context(hass):
         },
         exposed_entities=[], current_device_id=None, user_input=None, skills=[],
         memories=[_memory()], temporary_memories=[_temporary()], knowledge_available=True,
+        admitted_tool_names=admitted_tool_names,
     )
     keys = {section.key for section in result.sections}
     assert {"persistent_memory_context", "temporary_memory_context"} <= keys

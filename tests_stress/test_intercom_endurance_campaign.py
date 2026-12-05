@@ -14,8 +14,42 @@ from custom_components.extended_openai_conversation_responses.intercom import (
 )
 from homeassistant.const import ATTR_SUPPORTED_FEATURES
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
 from tests_stress.conftest import record
+
+
+async def test_broadcast_registry_churn_does_not_retain_idle_generations(
+    hass, monkeypatch, stress_scale
+):
+    monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
+    manager = await async_get_intercom(hass)
+    await manager.async_set_enabled(True)
+    registry = er.async_get(hass)
+    attributes = {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE}
+    calls = []
+
+    async def announce(call):
+        calls.append((call.data["entity_id"], call.data["message"]))
+
+    hass.services.async_register("assist_satellite", "announce", announce)
+    for index in range(16 * stress_scale):
+        entry = registry.async_get_or_create(
+            "assist_satellite", "intercom_endurance", str(index),
+            suggested_object_id=f"churn_{index}",
+        )
+        entity_id = entry.entity_id
+        hass.states.async_set(entity_id, "responding", attributes)
+        await manager.async_send(f"Send {index}", entity_ids=[entity_id])
+        hass.states.async_set(entity_id, "idle", attributes)
+        await hass.async_block_till_done()
+        hass.states.async_remove(entity_id)
+        registry.async_remove(entity_id)
+        await hass.async_block_till_done()
+    assert [message for _, message in calls] == [f"Send {index}" for index in range(16 * stress_scale)]
+    assert not manager.pending() and not manager._state_generations
+    assert not manager._workers and not manager._expiry_by_message
+    await manager.async_shutdown()
 
 
 @pytest.mark.asyncio
@@ -252,7 +286,8 @@ async def test_native_intercom_real_stability_expiry_and_playback_acknowledgemen
     )
     assert status(held["id"]) == status(healthy["id"]) == "delivered"
     assert satellite.state == AssistSatelliteState.IDLE
-    assert manager._queues == {} and not manager._draining
+    await hass.async_block_till_done()
+    assert manager._queues == {} and not manager._workers
     await manager.async_set_enabled(False)
     record(
         stress_trace,
@@ -338,9 +373,12 @@ async def test_replacement_queue_survives_old_native_worker(
         await asyncio.sleep(seconds)
 
     monkeypatch.setattr(
-        intercom,
-        "asyncio",
-        SimpleNamespace(sleep=hold_first_wait, timeout=asyncio.timeout),
+        intercom, "asyncio",
+        SimpleNamespace(
+            sleep=hold_first_wait, timeout=asyncio.timeout,
+            current_task=asyncio.current_task, gather=asyncio.gather,
+            CancelledError=asyncio.CancelledError,
+        ),
     )
     monkeypatch.setattr(intercom, "async_call_later", timer)
 
@@ -365,7 +403,7 @@ async def test_replacement_queue_survives_old_native_worker(
         assert satellite.entity_id not in manager._queues
         newer = await send("Newer acknowledged message")
         assert manager._queues[satellite.entity_id] is not old_queue
-        assert satellite.entity_id in manager._draining
+        assert satellite.entity_id in manager._workers
         release.set()
         await hass.async_block_till_done()
         assert [item.message for item in satellite.announcements] == [newer["message"]]
@@ -378,7 +416,7 @@ async def test_replacement_queue_survives_old_native_worker(
             history[newer["id"]]["deliveries"][satellite.entity_id]["status"]
             == "delivered"
         )
-        assert not manager._queues and not manager._draining
+        assert not manager._queues and not manager._workers
         record(
             stress_trace, "summary", replacement_queue_handoffs=1, intercom_deliveries=1
         )

@@ -42,21 +42,23 @@ function ensureRouteStyle(panel) {
 
 import {GUIDE_TOPICS, MEMORY_COMPARISON} from "./guide-content.js";
 
-const GUIDE_QUICK_TASKS = [
-  {title: "Keep a conversation going", text: "Make follow-up questions remember what you were just discussing.", topic: "continuity", icon: "mdi:message-text-clock-outline"},
+export const GUIDE_QUICK_TASKS = [
+  {title: "Connect devices to Assist", text: "Expose a few devices and check what the assistant can access.", topic: "home-assistant", icon: "mdi:home-assistant"},
+  {title: "Schedule an action", text: "Set up a delayed Function Tool and review the pending queue.", topic: "scheduled-actions", icon: "mdi:calendar-clock"},
+  {title: "Keep a conversation going", text: "Keep the previous turn in context for a follow-up question.", topic: "continuity", icon: "mdi:message-text-clock-outline"},
   {title: "Broadcast a message", text: "Send a one-way spoken message to selected Assist satellites or the whole home.", topic: "broadcast", icon: "mdi:bullhorn-outline"},
   {title: "Remember facts and preferences", text: "Store useful information so you do not have to repeat it in later conversations.", topic: "persistent-memory", icon: "mdi:brain"},
   {title: "Give it reference material", text: "Add manuals, notes, policies or other larger information to the Knowledge Library.", topic: "knowledge", icon: "mdi:bookshelf"},
-  {title: "Make satellites quieter at night", text: "Use Quiet Hours to lower Assist satellite volume and optionally suppress wake-word sounds.", topic: "quiet-hours", icon: "mdi:volume-low"},
+  {title: "Make satellites quieter at night", text: "Set a daily Quiet Hours schedule for Assist satellites.", topic: "quiet-hours", icon: "mdi:volume-low"},
   {title: "Let visitors use it safely", text: "Use Guest Mode to limit what visitors can see, control and remember.", topic: "guest-mode", icon: "mdi:account-lock-outline"},
 ];
 
-const GUIDE_GROUPS = [
+export const GUIDE_GROUPS = [
   {
     id: "getting-started",
     title: "Getting started",
     description: "Set up the assistant and choose the core model and provider behaviour.",
-    topicIds: ["getting-started", "models"],
+    topicIds: ["getting-started", "models", "model-data"],
   },
   {
     id: "conversation-memory",
@@ -68,13 +70,13 @@ const GUIDE_GROUPS = [
     id: "capabilities",
     title: "Capabilities & Home Assistant",
     description: "Control what the assistant can do, what stays local, and how extra capabilities are exposed.",
-    topicIds: ["home-assistant", "functions", "skills", "request-rules", "local-handling", "broadcast"],
+    topicIds: ["home-assistant", "local-handling", "request-rules", "functions", "scheduled-actions", "broadcast", "web-search", "skills", "ai-task"],
   },
   {
     id: "voice-speech",
     title: "Voice & speech",
     description: "Control voice identity, spoken-output cleanup, and how voice devices behave.",
-    topicIds: ["quiet-hours", "voice", "speech-processing"],
+    topicIds: ["voice-followups", "voice", "speech-processing", "quiet-hours"],
   },
   {
     id: "privacy-access",
@@ -85,8 +87,8 @@ const GUIDE_GROUPS = [
   {
     id: "operations",
     title: "Operations & troubleshooting",
-    description: "Understand diagnostics, request debugging, backups, model data, and maintenance behaviour.",
-    topicIds: ["backup-restore", "request-debugging", "recovery", "model-data", "usage"],
+    description: "Review token usage, investigate a request and recover saved data.",
+    topicIds: ["usage", "request-debugging", "backup-restore", "recovery"],
   },
 ];
 
@@ -111,31 +113,10 @@ const GUIDE_TOPIC_SEARCH = new Map(
 
 
 function groupGuideTopics(topics) {
-  const assigned = new Set();
-  const groups = GUIDE_GROUPS.map((group) => {
-    const matching = group.topicIds.map((id) => topics.find((topic) => topic.id === id)).filter(Boolean);
-    matching.forEach((topic) => assigned.add(topic.id));
-    const fallback = group.id === "operations" && !matching.some((topic) => topic.id === "usage")
-      ? "Inspect requests, backups, model data, diagnostics, and maintenance when you need them."
-      : group.id === "voice-speech" && !matching.some((topic) => ["voice", "speech-processing"].includes(topic.id))
-        ? "Control voice identity, spoken-output cleanup, Quiet Hours, and how voice devices behave."
-        : null;
-    return {...group, description: fallback || group.description, topics: matching, fallback: Boolean(fallback)};
-  }).filter((group) => group.topics.length);
-  // Search historically appended a destination group when none of its original
-  // topics matched. Keep that order and copy, but decide it before rendering.
-  groups.sort((a, b) => Number(a.fallback) - Number(b.fallback)
-    || (a.fallback && b.fallback ? Number(a.id === "voice-speech") - Number(b.id === "voice-speech") : 0));
-  const remaining = topics.filter((topic) => !assigned.has(topic.id));
-  if (remaining.length) {
-    groups.push({
-      id: "more-features",
-      title: "More features",
-      description: "Other settings and features available in Extended OpenAI.",
-      topics: remaining,
-    });
-  }
-  return groups;
+  return GUIDE_GROUPS.map((group) => ({
+    ...group,
+    topics: group.topicIds.map((id) => topics.find((topic) => topic.id === id)).filter(Boolean),
+  })).filter((group) => group.topics.length);
 }
 
 function renderGuideBlock(panel, block) {
@@ -158,7 +139,12 @@ function renderGuideBlock(panel, block) {
 }
 
 function renderGuideTopic(panel, topic) {
-  return `<details class="content-card guide-topic eoc-details-base" id="guide-${topic.id}" ${panel._guideTopic === topic.id ? "open" : ""}><summary><span><strong>${panel._e(topic.title)}</strong><small>${panel._e(topic.summary)}</small></span></summary><div class="guide-topic-body">${(topic.body?.length ? topic.body : [{type:"p", text:topic.summary}]).map((block) => renderGuideBlock(panel, block)).join("")}<button type="button" class="secondary guide-action" data-page="${topic.action.page}" data-subsection="${topic.action.section}">${panel._e(topic.action.label)}</button></div></details>`;
+  const {action} = topic;
+  const label = panel._e(action.label);
+  const control = action.href
+    ? `<p><a href="${panel._e(action.href)}">${label}</a></p>`
+    : `<button type="button" class="secondary guide-action" data-page="${action.page}" data-subsection="${action.section}">${label}</button>`;
+  return `<details class="content-card guide-topic eoc-details-base" id="guide-${topic.id}" ${panel._guideTopic === topic.id ? "open" : ""}><summary><span><strong>${panel._e(topic.title)}</strong><small>${panel._e(topic.summary)}</small></span></summary><div class="guide-topic-body">${(topic.body?.length ? topic.body : [{type:"p", text:topic.summary}]).map((block) => renderGuideBlock(panel, block)).join("")}${control}</div></details>`;
 }
 
 function openGuideTopic(panel, topicId) {
@@ -181,9 +167,8 @@ function openGuideTopic(panel, topicId) {
 
 function applyGuideSearch(panel, value = "") {
   const root = panel.shadowRoot;
-  const host = root.querySelector(".guide-groups");
   const noResults = root.querySelector(".guide-no-results");
-  if (!host || !noResults) return;
+  if (!noResults) return;
   const query = String(value || "").trim().toLowerCase();
   const topics = GUIDE_TOPICS.filter((topic) =>
     !query || GUIDE_TOPIC_SEARCH.get(topic.id)?.includes(query)
@@ -194,17 +179,9 @@ function applyGuideSearch(panel, value = "") {
     if (node) node.hidden = !matchingIds.has(topic.id);
   }
 
-  const groups = groupGuideTopics(topics);
-  const visibleGroups = new Set(groups.map((group) => group.id));
-  root.querySelectorAll(".guide-group").forEach((group) => {
-    group.hidden = !visibleGroups.has(group.dataset.guideGroup);
-  });
-  for (const group of groups) {
+  for (const group of GUIDE_GROUPS) {
     const node = root.querySelector(`[data-guide-group="${CSS.escape(group.id)}"]`);
-    if (!node) continue;
-    const description = node.querySelector(".guide-group-heading p");
-    if (description) description.textContent = group.description;
-    host.insertBefore(node, noResults);
+    if (node) node.hidden = !group.topicIds.some((id) => matchingIds.has(id));
   }
   noResults.hidden = topics.length > 0;
 }

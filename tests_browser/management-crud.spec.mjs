@@ -127,7 +127,6 @@ test("Captured AI input keeps an invalid selection visible for repair", async ({
   await panel.locator("#rule-phrases").fill("deep think {question}\nthink {question}");
   await panel.locator("#rule-match").selectOption("sentence_pattern");
   await panel.locator("#rule-action-type").selectOption("model_routing");
-  await panel.locator("#rule-continue-to-ai").check();
   await panel.locator("#rule-ai-input-mode").selectOption("capture");
   await expect(panel.locator("#rule-ai-input-capture option")).toHaveCount(1);
   await expect(panel.locator("#rule-ai-input-capture")).toHaveValue("question");
@@ -158,7 +157,7 @@ test("Request Rule condition selector, local continuation, and group survive rel
   await panel.locator("#rule-phrases").fill("good kitchen");
   await panel.locator("#rule-group").selectOption({label:"Kitchen"});
   await panel.locator("#rule-local-continue-to-ai").check();
-  await expect(panel.locator("#rule-response-reference")).toBeVisible();
+  await expect(panel.locator("#rule-success")).toBeVisible();
   await panel.locator("#rule-success").fill("Stopped successfully");
   await panel.locator("#rule-failure").fill("Could not run the action");
   await panel.locator("#rule-advanced summary").click();

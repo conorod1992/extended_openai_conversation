@@ -27,7 +27,7 @@ const baseConfig = {
   overrides: {},
 };
 
-test("replacement accepts a clean draft after override key order changes", async () => {
+for (const committedFailure of [false, true]) test(`replacement accepts a clean draft and reconciles committed failure=${committedFailure}`, async () => {
   const first = "assist_satellite.first", second = "assist_satellite.second";
   const firstSpeaker = {media_player_entity_id:"media_player.first"};
   const secondSpeaker = {media_player_entity_id:"media_player.second"};
@@ -45,9 +45,12 @@ test("replacement accepts a clean draft after override key order changes", async
     _loadToken:0, _cacheGeneration:0,
     _call:async (...args) => {
       calls.push(args);
-      if (args[1] !== "rebind") throw new Error("Quiet Hours read unavailable");
+      if (committedFailure && args[1] === "rebind") {
+        throw Object.assign(new Error("Device reconciliation failed"), {mutationOutcome:"committed"});
+      }
       return result;
     },
+    _invalidateAfterMutation() {this._cacheGeneration++;},
     _render() {},
     _toast(message) {toasts.push(message);},
     shadowRoot:{
@@ -65,9 +68,9 @@ test("replacement accepts a clean draft after override key order changes", async
   click();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls[0], ["quiet_hours", "rebind", {selection:second, revision:"before", review_token:"reviewed"}]);
-  assert.equal(calls.length, 1);
+  assert.deepEqual(calls.map(call => call[1]), committedFailure ? ["rebind", "get"] : ["rebind"]);
   assert.equal(p._result.revision, "after");
-  assert.deepEqual(toasts, ["Replacement saved."]);
+  assert.deepEqual(toasts, [committedFailure ? "Replacement saved. Device reconciliation failed" : "Replacement saved."]);
 });
 
 test("renders orphaned bindings independently of temporarily unavailable controls", () => {
@@ -113,13 +116,39 @@ test("renders schedule semantics and automation hooks in plain language", () => 
   assert.match(html, /Satellites appearing later may also be adjusted/);
   assert.match(html, /Later volume changes by you or automations are respected/);
   assert.match(html, /restored only if it was not independently changed/);
-  assert.match(html, /mid-period may briefly restore previous volumes/);
+  assert.match(html, /adjusts retained speakers directly, up to their original volume/);
   assert.match(html, /Other audio played on the satellite is affected too/);
   assert.match(html, /chime played when a satellite hears its wake word/);
   assert.match(html, /binary_sensor\.extended_openai_quiet_hours/);
   assert.match(html, /enable_quiet_hours/);
   assert.match(html, /disable_quiet_hours/);
   assert.match(html, /keep checking and will pick them up/);
+});
+
+test("shows device recovery independently of the schedule and sensor", () => {
+  const html = renderQuietHours(panel({
+    active: true,
+    config: {...baseConfig, max_volume: 0},
+    state_entity_enabled: false,
+    control_status: [
+      {entity_id: "media_player.quiet", status: "applied", available: true},
+      {entity_id: "switch.waiting", status: "awaiting_feedback", available: true},
+      {entity_id: "media_player.missing", status: "pending_restoration", available: false},
+      {entity_id: "media_player.independent", status: "unowned", available: true},
+      {entity_id: "media_player.old_target", status: "pending_retarget", available: true},
+    ],
+    detached_restore_count: 2,
+  }));
+  assert.match(html, /Quiet Hours active now/);
+  assert.match(html, /Quiet Hours binary sensor is disabled/);
+  assert.match(html, /media_player\.quiet<\/code> · Quiet effect applied/);
+  assert.match(html, /switch\.waiting<\/code> · Awaiting device confirmation/);
+  assert.match(html, /Restoration pending · Device unavailable/);
+  assert.match(html, /Already quiet or independently adjusted/);
+  assert.match(html, /media_player\.old_target<\/code> · Quiet Hours adjustment pending/);
+  assert.match(html, /Restoration is pending for 2 missing controls/);
+  assert.match(html, /id="qh-volume"[^>]+min="0"[^>]+value="0"/);
+  assert.match(html, /id="qh-zero-volume" *>At 0%, voice responses/);
 });
 
 test("status describes saved state rather than unsaved draft changes", () => {

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
 from datetime import datetime
+from functools import partial
 import logging
 import math
 from pathlib import Path
@@ -12,6 +14,7 @@ import time
 from typing import Any
 from urllib import parse
 
+import orjson
 from sqlalchemy.dialects.sqlite import dialect as sqlite_dialect
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -22,6 +25,11 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, llm, recorder
 from homeassistant.helpers.template import Template
 
+from ..exceptions import (
+    SQLiteDeadlineExceeded,
+    SQLiteResultLimitExceeded,
+    SQLiteResultValueError,
+)
 from ..execution_outcomes import owns_read_only_execution_receipts
 from .base import Function
 from .exact_text import ExactTextTemplate, render_exact_text
@@ -169,16 +177,18 @@ def _unique_column_names(names: list[str]) -> list[str]:
     return result
 
 
-def _estimated_row_bytes(row: dict[str, Any]) -> int:
-    """Return a conservative encoded-size estimate for one SQLite result row."""
-    return len(repr(row).encode("utf-8", errors="replace"))
-
-
 def _json_safe_sqlite_value(value: Any) -> Any:
-    """Represent SQLite BLOBs as explicitly tagged Base64 JSON values."""
+    """Convert BLOBs and reject numbers the JSON encoder would turn into null."""
+    if isinstance(value, float) and not math.isfinite(value):
+        raise SQLiteResultValueError()
     if isinstance(value, bytes):
         return {"type": "base64", "data": base64.b64encode(value).decode("ascii")}
     return value
+
+
+def _serialized_row_bytes(row: dict[str, Any]) -> int:
+    """Measure a row with the compact UTF-8 encoder used for tool results."""
+    return len(orjson.dumps(row))
 
 
 def _set_sqlite_result_limit(conn: sqlite3.Connection, max_result_bytes: int) -> None:
@@ -187,7 +197,7 @@ def _set_sqlite_result_limit(conn: sqlite3.Connection, max_result_bytes: int) ->
 
 
 def _execute_sqlite_query(
-    db_url: str,
+    db_url: str | Callable[[], str],
     query: str,
     single: bool,
     max_rows: int,
@@ -196,12 +206,14 @@ def _execute_sqlite_query(
     parameters: dict[str, Any] | None = None,
 ) -> dict[str, Any] | list[dict[str, Any]]:
     """Execute a time-, row-, and byte-bounded read-only SQLite query."""
+    if callable(db_url):
+        db_url = db_url()
     deadline = time.monotonic() + timeout_seconds
     timed_out = False
 
     def check_deadline() -> None:
         if time.monotonic() >= deadline:
-            raise HomeAssistantError(
+            raise SQLiteDeadlineExceeded(
                 "SQLite query exceeded the configured execution deadline of "
                 f"{timeout_seconds:g} seconds"
             )
@@ -252,9 +264,9 @@ def _execute_sqlite_query(
                     name: _json_safe_sqlite_value(val)
                     for name, val in zip(names, row, strict=False)
                 }
-                result_bytes = _estimated_row_bytes(result)
+                result_bytes = _serialized_row_bytes(result)
                 if result_bytes > max_result_bytes:
-                    raise HomeAssistantError(
+                    raise SQLiteResultLimitExceeded(
                         "SQLite query result exceeded the configured result-size "
                         f"limit of {max_result_bytes} bytes"
                     )
@@ -262,11 +274,11 @@ def _execute_sqlite_query(
                 return result
 
             results: list[dict[str, Any]] = []
-            result_bytes = 2
+            result_bytes = 2  # Opening and closing brackets.
             for row_number, row in enumerate(cursor, start=1):
                 check_deadline()
                 if row_number > max_rows:
-                    raise HomeAssistantError(
+                    raise SQLiteResultLimitExceeded(
                         f"SQLite query returned more than {max_rows} rows; "
                         "add a LIMIT clause or increase max_rows"
                     )
@@ -274,9 +286,9 @@ def _execute_sqlite_query(
                     name: _json_safe_sqlite_value(val)
                     for name, val in zip(names, row, strict=False)
                 }
-                result_bytes += _estimated_row_bytes(item) + 1
+                result_bytes += _serialized_row_bytes(item) + (1 if results else 0)
                 if result_bytes > max_result_bytes:
-                    raise HomeAssistantError(
+                    raise SQLiteResultLimitExceeded(
                         "SQLite query result exceeded the configured result-size "
                         f"limit of {max_result_bytes} bytes"
                     )
@@ -285,14 +297,14 @@ def _execute_sqlite_query(
             return results
         except sqlite3.DataError as err:
             if "too big" in str(err).lower():
-                raise HomeAssistantError(
+                raise SQLiteResultLimitExceeded(
                     "SQLite query result exceeded the configured result-size "
                     f"limit of {max_result_bytes} bytes"
                 ) from err
             raise
         except sqlite3.OperationalError as err:
             if timed_out or time.monotonic() >= deadline:
-                raise HomeAssistantError(
+                raise SQLiteDeadlineExceeded(
                     "SQLite query exceeded the configured execution deadline of "
                     f"{timeout_seconds:g} seconds"
                 ) from err
@@ -319,6 +331,44 @@ def _parameter_template(value: Any) -> Template:
     return _ParameterTemplate(source, validated.hass)
 
 
+def _resource_limit(
+    value: Any, *, minimum: int | float, maximum: int | float, integer: bool = False
+) -> int | float:
+    """Accept historical numeric strings and exact integral floats."""
+    try:
+        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            raise ValueError
+        number: int | float
+        if integer:
+            number = int(value)
+            if isinstance(value, float) and value != number:
+                raise ValueError
+        else:
+            number = float(value)
+        if not minimum <= number <= maximum:
+            raise ValueError
+    except ValueError, OverflowError:
+        kind = "an integer" if integer else "a finite number"
+        raise vol.Invalid(
+            f"must be {kind} between {minimum:g} and {maximum:g}"
+        ) from None
+    return number
+
+
+_RESOURCE_LIMITS = {
+    vol.Optional("max_rows", default=_DEFAULT_MAX_ROWS): partial(
+        _resource_limit, minimum=1, maximum=_MAX_MAX_ROWS, integer=True
+    ),
+    vol.Optional("timeout", default=_DEFAULT_QUERY_TIMEOUT_SECONDS): partial(
+        _resource_limit, minimum=0.1, maximum=_MAX_QUERY_TIMEOUT_SECONDS
+    ),
+    vol.Optional("max_result_bytes", default=_DEFAULT_MAX_RESULT_BYTES): partial(
+        _resource_limit, minimum=1024, maximum=_MAX_MAX_RESULT_BYTES, integer=True
+    ),
+}
+_RESOURCE_LIMIT_SCHEMA = vol.Schema(_RESOURCE_LIMITS)
+
+
 class SqliteFunction(Function):
     def __init__(self) -> None:
         """Initialize sqlite tool."""
@@ -330,21 +380,7 @@ class SqliteFunction(Function):
                     vol.Optional("string_parameters"): [str],
                     vol.Optional("db_url"): str,
                     vol.Optional("single"): bool,
-                    vol.Optional("max_rows", default=_DEFAULT_MAX_ROWS): vol.All(
-                        vol.Coerce(int), vol.Range(min=1, max=_MAX_MAX_ROWS)
-                    ),
-                    vol.Optional(
-                        "timeout", default=_DEFAULT_QUERY_TIMEOUT_SECONDS
-                    ): vol.All(
-                        vol.Coerce(float),
-                        vol.Range(min=0.1, max=_MAX_QUERY_TIMEOUT_SECONDS),
-                    ),
-                    vol.Optional(
-                        "max_result_bytes", default=_DEFAULT_MAX_RESULT_BYTES
-                    ): vol.All(
-                        vol.Coerce(int),
-                        vol.Range(min=1024, max=_MAX_MAX_RESULT_BYTES),
-                    ),
+                    **_RESOURCE_LIMITS,
                 }
             )
         )
@@ -394,11 +430,16 @@ class SqliteFunction(Function):
         exposed_entities: list[dict[str, Any]],
     ) -> dict[str, Any] | list[dict[str, Any]]:
         # This implementation enforces read-only I/O and has no effect to receipt.
-        db_url = (
-            self.set_url_read_only(function_config["db_url"])
-            if "db_url" in function_config
-            else self.get_default_db_url(hass)
-        )
+        try:
+            limits = _RESOURCE_LIMIT_SCHEMA(
+                {
+                    field.schema: function_config[field.schema]
+                    for field in _RESOURCE_LIMITS
+                    if field.schema in function_config
+                }
+            )
+        except vol.Invalid as err:
+            raise HomeAssistantError(f"Invalid SQLite resource limit: {err}") from err
         query = function_config.get("query", "{{query}}")
 
         template_arguments = {
@@ -447,32 +488,21 @@ class SqliteFunction(Function):
             parameters[name] = rendered
         _LOGGER.debug("SQLite query rendered characters=%d", len(q))
 
+        prepare_db_url = (
+            partial(self.set_url_read_only, function_config["db_url"])
+            if "db_url" in function_config
+            else partial(self.get_default_db_url, hass)
+        )
         try:
-            if "parameters" in function_config:
-                return await hass.async_add_executor_job(
-                    _execute_sqlite_query,
-                    db_url,
-                    q,
-                    function_config.get("single") is True,
-                    int(function_config.get("max_rows", _DEFAULT_MAX_ROWS)),
-                    float(
-                        function_config.get("timeout", _DEFAULT_QUERY_TIMEOUT_SECONDS)
-                    ),
-                    int(
-                        function_config.get(
-                            "max_result_bytes", _DEFAULT_MAX_RESULT_BYTES
-                        )
-                    ),
-                    parameters,
-                )
             return await hass.async_add_executor_job(
                 _execute_sqlite_query,
-                db_url,
+                prepare_db_url,
                 q,
                 function_config.get("single") is True,
-                int(function_config.get("max_rows", _DEFAULT_MAX_ROWS)),
-                float(function_config.get("timeout", _DEFAULT_QUERY_TIMEOUT_SECONDS)),
-                int(function_config.get("max_result_bytes", _DEFAULT_MAX_RESULT_BYTES)),
+                limits["max_rows"],
+                limits["timeout"],
+                limits["max_result_bytes"],
+                *((parameters,) if "parameters" in function_config else ()),
             )
         except sqlite3.Error as err:
             raise HomeAssistantError(f"SQLite query failed: {err}") from err

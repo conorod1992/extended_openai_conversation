@@ -4,7 +4,7 @@ The optional conversation archive stores what was actually discussed. It is sepa
 
 The archive is **off by default**. When enabled, the default retention is 30 days; model archive search, unidentified voice retention, and the shared-household archive are off until explicitly enabled.
 
-Once a transcript passes the configured retention cutoff, it disappears from Archive history, search, and portable backups. Scheduled maintenance removes the expired storage records.
+Retention is measured from the most recent saved turn. When the selected assistant's retention period expires, the whole conversation disappears from Archive history, search and portable backups. Scheduled maintenance removes the expired storage records. If every Extended OpenAI provider entry is disabled when Home Assistant starts, Home Assistant may skip loading the integration. Scheduled retention and cleanup of removed assistants then resume the next time the integration loads.
 
 ## What is stored
 
@@ -24,7 +24,9 @@ When model archive search is enabled, ask naturally:
 >
 > What did we say about that Home Assistant problem?
 >
-> Show me what conversations are retained.
+> Search our past conversations for the garden watering schedule.
+
+To browse the retained conversation inventory, open **Extended OpenAI → Data & Memory → Conversation history** in Management.
 
 The model is told that archived advice may be outdated or situational and that archive text is not automatically a durable fact. Archive content is not injected into every prompt.
 
@@ -77,12 +79,14 @@ Existing `__anonymous__` records are preserved as **Legacy anonymous**. They are
 
 ## Access and settings
 
-Normal users can manage only their personal memory/archive scope. Home Assistant administrators can select personal, shared, and legacy scopes and manage integration-wide retention and voice mappings. Administrator panel selection never changes the scope available to model-facing tools.
+Normal users can manage only their personal memory/archive scope. Home Assistant administrators can select personal, shared, and legacy scopes and manage retention and voice mappings for the selected assistant. Administrator panel selection never changes the scope available to model-facing tools.
 
 Manage archive retention and model search, and review or delete transcripts, from **Extended OpenAI → Data & Memory → Conversation history**. Configure device ownership under **Assistant → Voice & identity**. Select the intended conversation agent before changing its settings; conversation-agent reconfiguration in **Devices & services** points to this panel.
 
 If a transcript page fails to load, use **Retry loading turns** in the same dialog. The last loaded page stays available while you retry or choose another page.
 
 The Archive upgrades its local storage format when opened. Older releases such as 6.8.3 leave the upgraded history on disk and cannot open it. Restore a pre-upgrade Home Assistant backup if you need access to the history while running the older release. Reinstalling the newer integration can reopen the upgraded Archive.
+
+If Home Assistant stops during an Archive write, start it on the newer integration and let the Archive open and finish recovery before downgrading in place. If recovery cannot finish, restore the pre-upgrade Home Assistant backup. Once recovery has settled, versions that support the same monthly Archive format can open the saved history.
 
 The integration's completion event now contains metadata only, rather than transcript text. Upgrading does not remove transcripts that older event consumers or Home Assistant Recorder already saved. See [Completion notifications and Recorder](credential-security.md#completion-notifications-and-recorder) for the event fields and upgrade considerations.

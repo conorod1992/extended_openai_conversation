@@ -6,9 +6,13 @@ import asyncio
 from copy import deepcopy
 import errno
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
+from custom_components.extended_openai_conversation_responses import (
+    memory as memory_module,
+)
 from custom_components.extended_openai_conversation_responses.conversation import (
     ExtendedOpenAIAgentEntity,
 )
@@ -58,6 +62,101 @@ async def _memory(cache=None) -> PersistentMemory:
     memory = PersistentMemory(FakeStorage(), cache or FakeStorage())
     await memory.async_initialize()
     return memory
+
+
+async def test_elapsed_preparation_deadline_does_not_dispatch_provider():
+    provider = AsyncMock()
+    with pytest.raises(memory_module._EmbeddingPreparationTimedOut):
+        await memory_module._async_embed_until(
+            provider, ["check"], asyncio.get_running_loop().time()
+        )
+    provider.assert_not_awaited()
+
+
+async def test_provider_timeout_before_local_deadline_remains_a_provider_failure():
+    timeout = TimeoutError("provider timed out")
+    provider = AsyncMock(side_effect=timeout)
+    with pytest.raises(TimeoutError) as caught:
+        await memory_module._async_embed_until(
+            provider, ["check"], asyncio.get_running_loop().time() + 10
+        )
+    assert caught.value is timeout
+    provider.assert_awaited_once_with(["check"])
+
+
+@pytest.mark.parametrize("change_during", ["documents", "query", "refresh"])
+async def test_inflight_preparation_can_never_reinstall_a_disabled_embedding_binding(
+    change_during,
+):
+    memory = await _memory()
+    await memory.async_add("alice", "Oscar is a Cavachon.", "pets", "explicit")
+    count = 0
+
+    async def provider(inputs):
+        nonlocal count
+        count += 1
+        if change_during == (
+            "query" if inputs == ["breed"] else "documents" if count == 1 else "refresh"
+        ):
+            memory.set_embedding_provider(None)
+        # A query with a different width prompts a scoped document refresh.
+        return EmbeddingBatch(
+            [[1.0, 0.0] if count == 1 else [1.0, 0.0, 0.0] for _ in inputs],
+            None,
+        )
+
+    memory.set_embedding_provider(provider, "alias")
+    assert (
+        await memory.async_prepare_hybrid(["alice"], "breed", category="pets") is None
+    )
+    assert count == {"documents": 1, "query": 2, "refresh": 3}[change_during]
+    assert memory.hybrid_status()["reason"] == "provider_changed"
+    assert memory._embedding_provider is None
+
+
+async def test_hybrid_search_drops_last_document_if_removed_during_query():
+    memory = await _memory()
+    await memory.async_add("alice", "Oscar is a Cavachon.", "pets", "explicit")
+
+    async def provider(inputs):
+        if inputs == ["breed"]:
+            assert await memory.async_clear("alice", category="pets") == 1
+        return [[1.0, 0.0] for _ in inputs]
+
+    memory.set_embedding_provider(provider, "alias")
+    assert (
+        await memory.async_prepare_hybrid(["alice"], "breed", category="pets") is None
+    )
+    assert memory.hybrid_status()["reason"] == "no_document_embeddings"
+    assert await memory.async_search(["alice"], "Oscar") == []
+
+
+async def test_refill_rejects_document_vectors_incompatible_with_query_width():
+    memory = await _memory()
+    await memory.async_add("alice", "Oscar is a Cavachon.", "pets", "explicit")
+    calls = []
+
+    async def provider(inputs):
+        calls.append(inputs)
+        return [[1.0, 0.0, 0.0] if inputs == ["breed"] else [1.0, 0.0] for _ in inputs]
+
+    memory.set_embedding_provider(provider, "alias")
+    assert (
+        await memory.async_prepare_hybrid(["alice"], "breed", category="pets") is None
+    )
+    assert calls == [
+        ["pets | Oscar is a Cavachon."],
+        ["breed"],
+        ["pets | Oscar is a Cavachon."],
+    ]
+    assert memory.hybrid_status()["status"] == "lexical_fallback"
+    assert memory._query_embedding_model is None
+
+
+def test_embedding_conversion_rejects_integers_too_large_for_floats():
+    with pytest.raises(ValueError, match="embedding is invalid") as caught:
+        memory_module.clean_embedding_vectors([[1 << 2048]])
+    assert isinstance(caught.value.__cause__, OverflowError)
 
 
 async def test_category_scopes_hybrid_cold_preparation_and_alias_refill():
@@ -133,7 +232,6 @@ async def test_repointed_alias_refreshes_only_readable_vectors_after_restart(
     assert await memory.async_prepare_hybrid(["alice"], "second") == vector
     assert calls == ["second", "preferences | Alice likes tea."]
     assert {entry.provider_model for entry in memory._embedding_cache.values()} == {
-        previous_model,
         "backend-b",
     }
     saved_facts = deepcopy(facts.data)
@@ -553,11 +651,11 @@ async def test_interactive_backfill_and_model_migration_share_allowance(monkeypa
     calls.clear()
     assert await memory.async_prepare_hybrid(["alice"], "tea") is None
     assert calls == ["general | Green tea", "general | White tea", "tea"]
-    assert len(cache.data["embeddings"]) == 3
+    assert len(cache.data["embeddings"]) == 2
     assert len(await memory.async_search("alice", "tea")) == 3
     calls.clear()
     assert await memory.async_prepare_hybrid(["alice"], "tea")
-    assert calls == ["tea", "general | Black tea"]
+    assert calls == ["general | Black tea", "tea"]
 
 
 @pytest.mark.parametrize("error_number", [errno.EACCES, errno.ENOSPC])
@@ -606,3 +704,247 @@ async def test_native_cache_write_failure_retries_on_demand(
     assert attempts == 2
     assert not memory._embedding_cache_dirty
     assert (await cache.async_load())["embeddings"]
+
+
+async def test_full_embedding_cache_reserves_each_owner_and_admits_later_facts(monkeypatch):
+    from custom_components.extended_openai_conversation_responses import memory as memory_module
+
+    monkeypatch.setattr(memory_module, "MAX_CACHED_EMBEDDING_VALUES", 4)
+    facts, cache = FakeStorage(), FakeStorage()
+    memory = PersistentMemory(facts, cache)
+    await memory.async_initialize()
+    old = await memory.async_add("alice", "An old fact about tea.", "preferences", "explicit")
+    await memory.async_add("alice", "Tea every morning.", "preferences", "explicit")
+    bob = await memory.async_add("bob", "Bread every morning.", "preferences", "explicit")
+    calls = []
+
+    async def provider(texts):
+        calls.extend(texts)
+        return [[1.0, 0.0] for _ in texts]
+
+    memory.set_embedding_provider(provider, "old")
+    assert await memory.async_prepare_hybrid(["alice"], "tea")
+    assert memory.hybrid_status()["capacity_limited"]
+    assert not any("Bread" in call for call in calls)
+    assert old["memory"]["memory_id"] not in memory._embedding_cache
+
+    calls.clear()
+    assert await memory.async_prepare_hybrid(["bob"], "bread")
+    assert calls == ["preferences | Bread every morning.", "bread"]
+    new = await memory.async_add("alice", "A new fact about tea.", "preferences", "explicit")
+    calls.clear()
+    assert await memory.async_prepare_hybrid(["alice"], "tea")
+    assert calls == ["preferences | A new fact about tea.", "tea"]
+    assert set(memory._embedding_cache) == {row["memory"]["memory_id"] for row in (bob, new)}
+
+    memory = PersistentMemory(facts, cache)
+    await memory.async_initialize()
+    memory.set_embedding_provider(provider, "old")
+    calls.clear()
+    assert await memory.async_prepare_hybrid(["alice"], "tea")
+    assert await memory.async_prepare_hybrid(["bob"], "bread")
+    assert calls == ["tea", "bread"]
+
+    calls.clear()
+    memory.set_embedding_provider(provider, "new")
+    assert await memory.async_prepare_hybrid(["bob"], "bread")
+    assert calls == ["preferences | Bread every morning.", "bread"]
+    assert {entry.model for entry in memory._embedding_cache.values()} == {"new"}
+
+
+async def test_legacy_anonymous_facts_and_cached_vectors_do_not_reserve_embedding_slots(monkeypatch):
+    from custom_components.extended_openai_conversation_responses import memory as module
+
+    monkeypatch.setattr(module, "MAX_CACHED_EMBEDDING_VALUES", 4)
+    facts, cache = FakeStorage(), FakeStorage()
+    memory = PersistentMemory(facts, cache)
+    await memory.async_initialize()
+    for owner in ("alice", "bob", module.ANONYMOUS_USER_ID):
+        await memory.async_add(owner, f"Fact for {owner}", "general", "explicit")
+    (legacy,) = await memory.async_list(module.ANONYMOUS_USER_ID)
+    cache.data = {"embeddings": {legacy.memory_id: {
+        "model": "model", "fingerprint": module._embedding_fingerprint(legacy),
+        "vector": [1.0, 0.0],
+    }}}
+    memory = PersistentMemory(facts, cache)
+    await memory.async_initialize()
+    assert cache.data == {"embeddings": {}}
+    calls = []
+
+    async def provider(inputs):
+        calls.extend(inputs)
+        return [[1.0, 0.0] for _ in inputs]
+
+    memory.set_embedding_provider(provider, "model")
+    assert await memory.async_prepare_hybrid([module.ANONYMOUS_USER_ID], "legacy") is None
+    assert calls == []
+    assert await memory.async_prepare_hybrid(
+        ["alice", "bob", module.ANONYMOUS_USER_ID], "fact"
+    ) == [1.0, 0.0]
+    assert calls == ["general | Fact for bob", "general | Fact for alice", "fact"]
+    assert len(cache.data["embeddings"]) == 2
+    assert "capacity_limited" not in memory.hybrid_status()
+    assert await memory.async_list(module.ANONYMOUS_USER_ID) == [legacy]
+    assert len((await memory.async_backup_data())["memories"]) == 3
+
+
+@pytest.mark.parametrize("automatic", [True, False])
+@pytest.mark.parametrize("warm", [True, False])
+async def test_repeated_deadlines_without_progress_cool_only_the_affected_mode(
+    monkeypatch, automatic, warm
+):
+    from custom_components.extended_openai_conversation_responses import memory as module
+
+    monkeypatch.setattr(module, "AUTO_RECALL_EMBEDDING_SECONDS", 0.03)
+    monkeypatch.setattr(module, "INTERACTIVE_SEARCH_EMBEDDING_SECONDS", 0.03)
+    now = 100.0
+    monkeypatch.setattr(module, "monotonic", lambda: now)
+    memory = await _memory()
+    await memory.async_add("alice", "Keep this fact", "general", "explicit")
+    calls = []
+    stalled = not warm
+
+    async def provider(inputs):
+        calls.append(inputs)
+        if stalled:
+            await asyncio.Future()
+        return [[1.0, 0.0] for _ in inputs]
+
+    memory.set_embedding_provider(provider, "model")
+    if warm:
+        assert await memory.async_prepare_hybrid(["alice"], "prime")
+    calls.clear()
+    stalled = True
+    key = f"{'automatic' if automatic else 'interactive'}_preparation_retry_after_seconds"
+    for _ in range(2):
+        assert await memory.async_prepare_hybrid(["alice"], "fact", automatic_recall=automatic) is None
+    assert len(calls) == 2
+    assert memory.hybrid_status()[key] == module.HYBRID_RETRY_INITIAL_SECONDS
+    assert await memory.async_prepare_hybrid(["alice"], "fact", automatic_recall=automatic) is None
+    assert len(calls) == 2
+
+    stalled = False
+    assert await memory.async_prepare_hybrid(["alice"], "fact", automatic_recall=not automatic)
+    before = len(calls)
+    assert await memory.async_prepare_hybrid(["alice"], "fact", automatic_recall=automatic) is None
+    assert len(calls) == before
+    now += module.HYBRID_RETRY_INITIAL_SECONDS
+    assert await memory.async_prepare_hybrid(["alice"], "fact", automatic_recall=automatic)
+    assert key not in memory.hybrid_status()
+
+
+async def test_repeated_deadlines_with_new_vectors_keep_warming_without_cooldown(monkeypatch):
+    from custom_components.extended_openai_conversation_responses import memory as module
+
+    monkeypatch.setattr(module, "EMBEDDING_CACHE_BATCH_SIZE", 1)
+    monkeypatch.setattr(module, "AUTO_RECALL_EMBEDDING_SECONDS", 0.03)
+    cache = CountingCacheStorage()
+    memory = await _memory(cache)
+    for number in range(3):
+        await memory.async_add("alice", f"Fact {number}", "general", "explicit")
+    calls = []
+    attempt_calls = 0
+
+    async def provider(inputs):
+        nonlocal attempt_calls
+        attempt_calls += 1
+        calls.extend(inputs)
+        if attempt_calls > 1:
+            await asyncio.Future()
+        return [[1.0, 0.0] for _ in inputs]
+
+    memory.set_embedding_provider(provider, "model")
+    for count in range(1, 4):
+        attempt_calls = 0
+        assert await memory.async_prepare_hybrid(["alice"], "fact", automatic_recall=True) is None
+        assert len(cache.data["embeddings"]) == count
+        assert "automatic_preparation_retry_after_seconds" not in memory.hybrid_status()
+    attempt_calls = 0
+    assert await memory.async_prepare_hybrid(["alice"], "fact", automatic_recall=True)
+    assert calls[-1] == "fact"
+
+
+async def test_preparation_deadline_preserves_completed_batch(monkeypatch):
+    from custom_components.extended_openai_conversation_responses import memory as module
+
+    monkeypatch.setattr(module, "EMBEDDING_CACHE_BATCH_SIZE", 1)
+    monkeypatch.setattr(module, "AUTO_RECALL_EMBEDDING_SECONDS", 0.05)
+    cache = CountingCacheStorage()
+    memory = await _memory(cache)
+    for content in ("First fact about tea", "Second fact about tea"):
+        await memory.async_add("alice", content, "general", "explicit")
+    calls = []
+    cancelled = asyncio.Event()
+
+    async def provider(inputs):
+        calls.extend(inputs)
+        if len(calls) == 2:
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+        return [[1.0, 0.0] for _ in inputs]
+
+    memory.set_embedding_provider(provider, "model")
+    assert await memory.async_prepare_hybrid(["alice"], "tea", automatic_recall=True) is None
+    assert cancelled.is_set()
+    assert memory.hybrid_status()["reason"] == "embedding_preparation_timeout"
+    assert len(cache.data["embeddings"]) == 1
+    assert await memory.async_prepare_hybrid(["alice"], "tea") == [1.0, 0.0]
+    assert len(cache.data["embeddings"]) == 2
+    assert calls.count("general | First fact about tea") == 1
+
+
+@pytest.mark.parametrize(
+    "vectors",
+    [[[True, 1.0], [1.0, 0.0]], [["1", 1.0], [1.0, 0.0]],
+     [[1.0, 0.0], [1.0, 0.0, 0.0]], {0: [1.0, 0.0], 1: [1.0, 0.0]}],
+)
+async def test_malformed_provider_batch_never_changes_facts_or_cache(vectors):
+    memory = await _memory()
+    for content in ("First fact about tea", "Second fact about tea"):
+        await memory.async_add("alice", content, "general", "explicit")
+    facts = await memory.async_backup_data()
+
+    async def provider(_inputs):
+        return vectors
+
+    memory.set_embedding_provider(provider, "model")
+    assert await memory.async_prepare_hybrid(["alice"], "tea") is None
+    assert memory.hybrid_status()["status"] == "lexical_fallback"
+    assert not memory._embedding_cache
+    assert await memory.async_backup_data() == facts
+
+
+async def test_unknown_query_identity_cannot_use_known_document_vectors():
+    memory = await _memory()
+    await memory.async_add("alice", "Tea every morning.", "preferences", "explicit")
+    backend = "known"
+
+    async def provider(texts):
+        return EmbeddingBatch([[1.0, 0.0] for _ in texts], backend)
+
+    memory.set_embedding_provider(provider, "alias")
+    assert await memory.async_prepare_hybrid(["alice"], "tea")
+    backend = None
+    assert await memory.async_prepare_hybrid(["alice"], "tea") is None
+    assert {entry.provider_model for entry in memory._embedding_cache.values()} == {"known"}
+
+
+async def test_partial_coverage_preserves_lexical_and_semantic_matches(monkeypatch):
+    from custom_components.extended_openai_conversation_responses import memory as module
+
+    monkeypatch.setattr(module, "MAX_CACHED_EMBEDDING_VALUES", 4)
+    memory = await _memory()
+    for content in ("basement heating", "Laundry detergent", "Boiler schedule"):
+        await memory.async_add("alice", content, "general", "explicit")
+    query = "basement heating"
+
+    async def provider(texts):
+        return [[0.0, 1.0] if "Laundry" in text else [1.0, 0.0] for text in texts]
+
+    memory.set_embedding_provider(provider, "model")
+    vector = await memory.async_prepare_hybrid(["alice"], query)
+    assert [row.content for row in await memory.async_search(
+        "alice", query, query_embedding=vector, hybrid=True,
+    )] == ["basement heating", "Boiler schedule"]

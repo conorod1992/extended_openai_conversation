@@ -1,6 +1,19 @@
 import {test, expect} from "@playwright/test";
 import {fixtureUrl,trackPageErrors,expectHarnessClean} from "./browser-helpers.mjs";
 
+for (const [label, key] of [["Current date/time format", "current_datetime_template"], ["Device context format", "exposed_entities_template"]]) {
+  test(`Settings Search focuses ${label}`, async ({page}) => {
+    const errors = trackPageErrors(page);
+    await page.goto(fixtureUrl("overview"));
+    const panel = page.locator("extended-openai-management-panel");
+    await panel.locator("#settings-search").fill(label);
+    await panel.getByRole("option").filter({hasText: label}).click();
+    await expect(panel.locator("details.advanced-context-formatting")).toHaveJSProperty("open", true);
+    await expect(panel.locator(`textarea[data-config="${key}"]`)).toBeFocused();
+    await expectHarnessClean(page, errors);
+  });
+}
+
 for(const bundled of [false,true]) for(const mixed of [false,true]) for(const action of ["current_datetime_template","exposed_entities_template","preview","edit"]) {
   test(`context bytes survive ${action} mixed=${mixed} bundle=${bundled}`,async ({page})=>{
     const errors=trackPageErrors(page), url=fixtureUrl("assistant/prompt-context",bundled?"&bundle=1":"");

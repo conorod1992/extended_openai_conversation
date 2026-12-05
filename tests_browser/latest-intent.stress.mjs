@@ -49,7 +49,11 @@ for (const section of ["memories", "knowledge", "conversations"]) {
           await waitForIntents(page, 2);
           await settleIntent(page, 1, newFailure, "New intent");
           await page.evaluate(() => intentOperations[1]);
-          const observe = () => panel.evaluate(host => { const data = host._contentData || host._result; return host._error ? {error: host._error} : {marker: data?.intentMarker || data?.sessions?.intentMarker}; });
+          const observe = () => panel.evaluate(host => {
+            const data = host._contentData || host._result;
+            const error = data?.load_errors?.find(issue => issue.key === "sessions")?.message || host._error;
+            return error ? {error} : {marker: data?.intentMarker || data?.sessions?.intentMarker};
+          });
           await expect.poll(observe).toEqual(newFailure ? {error: "New intent"} : {marker: "New intent"});
           await settleIntent(page, 0, oldFailure, "Old intent");
           await page.evaluate(() => Promise.all(intentOperations));

@@ -1,49 +1,41 @@
 # Model data catalogue
 
-Extended OpenAI ships a JSON catalogue for OpenAI conversational and reasoning models and the provider capabilities this integration uses. Configuration, Request Rules, previews, and live requests use the same active capabilities. Catalogue apply/reset safeguards also resolve Azure deployments with each route’s fixed underlying model and provider profile. Request Rules use fixed model, underlying-model and reasoning choices; older captured routing choices [require repair before execution](request-rules.md#repair-rules-that-captured-a-routing-choice). This catalogue is deliberately narrower than OpenAI's full model and product directory.
+## Check, apply or reset model data {#updating-and-resetting}
 
-## Updating and resetting
+In **Assistant → Model & responses → Model parameters**, administrators can manage the shared catalogue for this Home Assistant installation.
 
-In **Assistant → Model & responses → Model parameters**, administrators can use **Check for updates**, review a compatible available revision and select **Apply vN update** to activate it. Checking alone does **not** change active capabilities. Under **Recovery options**, **Restore bundled data** makes the version shipped with the installed integration active again, subject to compatibility checks. These shared controls affect every agent in this Home Assistant installation. They do not change saved agent settings, send an OpenAI request, or require an API key. Loaded agents use newly applied capabilities without reloading the integration.
+1. Select **Check for updates** to fetch and review a compatible revision. The active catalogue stays in use during the check.
+2. Select **Apply vN update** to activate the revision for loaded agents. Saved settings carry over and agents can use the changes without a reload.
+3. To return to the catalogue shipped with your installed version, open **Recovery options → Restore bundled data**. This may leave a compatible downloaded revision available to apply later.
 
-An hourly background timer checks whether 24 hours have elapsed since the last attempt. The first automatic check runs within an hour of integration setup; startup never waits for a network request. Attempt time is persisted, including after failures, to avoid repeated checks across restarts. A manual **Check for updates** bypasses the interval, but does not apply the result. **Restore bundled data** does not reset the existing check timer or necessarily discard a newer downloaded candidate and its ETag: a compatible revision can remain available to apply later. Automatic checks continue on their existing cadence.
+Automatic catalogue checks run in the background. They look for updates about once a day. The status shows the last attempt and any error. A manual check is available at any time.
 
 If returning to bundled model data would invalidate a saved agent request or Request Rule, including API, tools, Web Search, output limits or reasoning choices, reset is blocked and the downloaded data remains active. This includes an Azure route that implicitly identifies its model using a downloaded-only catalogue entry: reset must preserve recognition for a fresh conversation. An explicit route binding can keep a custom deployment usable when its request settings are compatible with bundled data. Safeguards check fixed routing choices together with their effective request settings, including the processing tier. Model-only routes also preserve explicit reasoning inherited from the assistant or an enabled conversation-scoped rule when that combination is currently usable. Request-scoped routes are checked for compatibility with the settings they can use on a single request. Change the affected saved setting/rule first, or install a newer integration whose bundled catalogue supports it. This prevents an administrative reset from making durable configuration invalid.
 
-The fixed HTTPS source is this repository's `develop` branch:
+A failed check keeps the active metadata. Downloaded data is shared across assistants and survives a restart.
 
-`custom_components/extended_openai_conversation_responses/model_catalog.json`
+## Upcoming OpenAI model retirements
 
-Updates are independent of an installed integration release: maintainers can publish a validated catalogue change to `develop` without users reinstalling the integration. A failed download (including a missing file) keeps the current metadata.
+Deprecated models are hidden from new model suggestions and retained for existing saved configurations. EOAI warns when a direct OpenAI assistant uses a deprecated model, including an inherited legacy default or an enabled Request Rule override. The integration also checks the model used when creating a new direct OpenAI assistant. A structured `shutdown_at` date drives warnings without blocking requests. After that date, a model-unavailable or model-not-found response from OpenAI produces an actionable Assist error and Home Assistant Repair. A successful request, a configuration change, or corrected catalogue metadata can clear the Repair.
 
-Downloaded data is stored in HA's `.storage/extended_openai_conversation_responses.model_catalog`. Files under `custom_components` are never overwritten. The bundled catalogue remains the fallback. Reloading an entry retains the shared catalogue; restarting HA validates and restores the stored override. An older downloaded version cannot override a newer bundled catalogue after an integration upgrade.
+### December 2026 and April 2027
 
-## Data contract
+Check the saved model for each Conversation and AI Task assistant and the models selected by enabled Request Rule routes. The catalogue includes the aliases and exact IDs below. Azure deployment availability follows Azure’s own schedule.
 
-The root has `schema_version`, `catalog_version`, `compatibility`, `defaults`, and `models`:
+| Shutdown | Model and exact snapshot | OpenAI guidance |
+| --- | --- | --- |
+| 11 December 2026 | `gpt-5`, `gpt-5-2025-08-07` | GPT-6.2 Sol |
+| 11 December 2026 | `gpt-5-mini`, `gpt-5-mini-2025-08-07` | GPT-6.1 Terra |
+| 11 December 2026 | `gpt-5-nano`, `gpt-5-nano-2025-08-07` | GPT-6 Luna |
+| 11 December 2026 | `gpt-5-pro`, `gpt-5-pro-2025-10-06` | GPT-6.2 Sol Pro configuration |
+| 11 December 2026 | `o3`, `o3-2025-04-16` | GPT-6.2 Sol |
+| 11 December 2026 | `o3-pro`, `o3-pro-2025-06-10` | GPT-6.2 Sol Pro configuration |
+| 1 April 2027 | `gpt-5.4-nano`, `gpt-5.4-nano-2026-03-17` | GPT-6 Luna |
+| 1 April 2027 | `gpt-5.1`, `gpt-5.1-2025-11-13` | GPT-6.2 Sol |
 
-- `schema_version` is currently **8**. Increment it for any field or semantic change that needs new EOAI code. The validator also accepts schemas 5, 6, and 7 and migrates older persisted schemas where supported.
-- `catalog_version` is a monotonically increasing factual revision. Increment it for a capability-data change within an already supported schema. Older versions and changed content with the same version are rejected.
-- `compatibility.minimum_eoai_version` is the earliest integration release that understands this catalogue. A newer schema or minimum release is shown as an incompatible update; active and saved catalogues remain usable. Rejected data is never cached with an ETag, so a later compatible update can be discovered.
-- `defaults` gives conservative metadata for unknown exact IDs.
-- Each model has `id`, `display_name`, and `kind` (`alias` or `snapshot`). Full records declare the capability fields below. A snapshot with `alias_of` can instead declare only its actual overrides. Its parent must be an explicit catalogue ID; there is no family-name or date-pattern inference. Nested capability objects can override individual fields. The effective record is validated when the catalogue is loaded or applied.
+OpenAI recommends GPT-6.2 Sol in **Responses** with `reasoning.mode: pro` for GPT-5 Pro and o3-pro users. EOAI supports standard Sol in this release. Selecting it does not reproduce the provider’s Pro configuration. [OpenAI deprecations](https://developers.openai.com/api/docs/deprecations)
 
-Metadata fields:
-
-| Field | Meaning |
-| --- | --- |
-| `api`, `function_calling` | API support and tool support, including effort-limited Chat tool calling |
-| `reasoning`, `temperature`, `top_p` | Reasoning choices and effort-dependent sampling support |
-| `limits`, `output_tokens`, `streaming` | Token ceilings, output-token parameters, and streaming support |
-| `structured_outputs`, `responses_web_search` | Provider features EOAI currently uses |
-| `service_tiers` | Provider-accepted request values; account entitlement is separate |
-| `recommended_profile`, `auto_api` | EOAI application policy, rather than provider facts |
-| `status`, `deprecated_at`, `shutdown_at`, `lifecycle_note` | Model lifecycle metadata. Dates are ISO `YYYY-MM-DD`; deprecated models remain usable until the provider rejects them. |
-| `explicit_prompt_cache` | Whether EOAI uses its explicit cache-breakpoint optimization; `false` does not imply a lack of implicit provider caching |
-
-The catalogue is compatibility knowledge for EOAI's current request paths, not an account-access guarantee. It does not mirror unrelated hosted tools or specialized audio, image, embedding, and moderation products.
-
-Deprecated models are hidden from new model suggestions but retained for existing saved configurations. A structured `shutdown_at` date drives Overview warnings but never blocks a request by itself. After that date, EOAI only treats a model as retired when the provider also returns a model-unavailable/not-found failure; that confirmed failure produces an actionable Assist error and Home Assistant Repair until the model is changed or a later request succeeds.
+GPT-6.2 Sol and Astra need **Responses** for Function Tools, Web Search, and Ultrafast processing. Both models support streaming and Structured Outputs. OpenAI lists a 1,050,000-token context window, up to 922,000 input tokens, and up to 128,000 output tokens. Use **Low** or higher reasoning. EOAI omits temperature and top-p for these models. Standard and Fast processing are available subject to your provider account. OpenAI does not offer Flex for these models. [OpenAI GPT-6.2 migration guide](https://developers.openai.com/api/docs/guides/latest-model)
 
 ### GPT-4 retirement on 14 January 2027
 
@@ -62,24 +54,15 @@ The four newly documented snapshot IDs keep Responses as their no-tool Auto path
 
 Newly catalogued snapshots use the documented `max_completion_tokens` field for explicit Chat Completions requests. OpenAI and Azure already used that field for these IDs. Third-party endpoints exposing these exact OpenAI IDs must support it; custom unknown IDs keep their existing `max_tokens` fallback.
 
-New Conversation and AI Task assistants on the direct OpenAI endpoint use [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) with the existing 500-token output cap. OpenAI lists standard rates of $1 per million uncached input tokens and $5 per million output tokens as of November 18, 2026. For a different model, open **Assistant → Basics** for the Conversation assistant or reconfigure the AI Task in **Devices & services**. Use a model your OpenAI project can access. Existing assistants keep their saved settings, and the legacy fallback for an omitted model remains `gpt-5-mini`. A provider-confirmed retirement asks you to select an available model.
-
 Follow the [GPT-6 migration guide](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6-astra): use **Responses** for function tools with reasoning. Luna's **Chat Completions** function calling requires `reasoning_effort: none`. Temperature and `top_p` are supported only with `none`; otherwise omit them. Luna supports a 1,050,000-token context and up to 128,000 output tokens, with `medium` as the provider's default reasoning effort. EOAI's existing Luna record already describes these constraints. Review the reasoning and sampling settings when changing models; this is not a drop-in rename for every saved request.
 
 Similar names do not imply the same schedule. The [separate notices](https://developers.openai.com/api/docs/deprecations) retire `gpt-4o-2024-05-13` and `gpt-4.1-nano` (including its 2025-04-14 snapshot) on **23 October 2026**, with `gpt-5.6-sol` and `gpt-5.6-luna` as the respective replacements. Audio/realtime, transcription and TTS variants have their own notices and dates. They do not inherit the January 14 metadata. The older May GPT-4o snapshot is not added by inheriting the newer alias's capabilities: [Structured Outputs support](https://developers.openai.com/api/docs/guides/structured-outputs) differs. This update adds only the verified January 14 snapshots.
 
-Exact IDs take precedence. Only snapshots that explicitly name a parent inherit capabilities. Unspecified IDs receive conservative unknown metadata. Parent chains are resolved once into an exact-ID index at catalogue activation; runtime requests never search or merge a family tree. Remote data cannot supply regexes, matching expressions, request templates, executable code, endpoints, tool/security rules, Guest Mode policy, or request-building instructions. Adding a new kind of capability requires a code/schema change.
+## Default model for new assistants
 
-Data-only catalogue updates cannot silently narrow previously accepted durable request choices. Transition checks compare effective inherited capabilities, including API paths, function calling, reasoning choices, sampling, service tiers, streaming, and output ceilings. Narrowing requires an integration release with an explicit compatibility/migration decision.
+New Conversation and AI Task assistants on the direct OpenAI endpoint use [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) with the existing 500-token output cap. OpenAI lists standard rates of $1 per million uncached input tokens and $5 per million output tokens as of November 18, 2026. For a different model, open **Assistant → Basics** for the Conversation assistant or reconfigure the AI Task in **Devices & services**. Use a model your OpenAI project can access. On upgrade, direct OpenAI assistants that inherited the retiring default receive Terra only if it supports their saved request. Tool-enabled Chat Completions can use GPT-5.2 when it preserves the saved settings. Diagnostics prompts for manual model selection when the upgrade cannot find a compatible replacement. [Inherited OpenAI models](../migration.md#inherited-openai-models)
 
-## Failure handling and maintenance
-
-Downloads have a 15-second timeout and a 256 KiB limit, use ETag/If-None-Match, and reject redirects. Validation rejects duplicate JSON keys, duplicate model IDs, unknown fields, invalid types, unsupported schemas, unsupported reasoning choices, and hot updates that would invalidate a previously accepted reasoning choice/capability. Updates and resets are serialized. HA Store persists the complete candidate before a single in-memory publication; HTTP, parsing, validation, and storage failures leave the previous catalogue active. No network request is made from synchronous model helpers or the conversation request path.
-
-When publishing metadata, edit the single JSON feed and increment `catalog_version`. If consumer code must change, increment `schema_version`, update the supported validator declaration, and register the new semantic fingerprint in `ci/catalog_schema_contracts.json`. Ordinary CI runs `ci/catalog_contract_guard.py` to detect unversioned changes to key shapes and enum sets. Run `tests/test_model_catalog.py` and `tests/test_model_catalog_transitions.py`, and review any intended differences from `tests/fixtures/model_capability_parity.json`. That fixture was captured from the pre-migration helpers and must not be regenerated merely to hide a regression. Frontend tests exercise backend-supplied reasoning choices, and `tests_real_ha/test_model_catalog.py` covers the registered admin update/reset boundary and real HA storage.
-
-Classify every catalogue capability leaf and tool-condition dimension in `ci/catalog_capability_consumers.json` as backend, frontend, both, or informational. Ordinary CI compares this registry with the complete bundled catalogue and the validator's accepted condition dimensions. The generated SDK wire matrix checks the current models against UI projection, backend validation, and actual OpenAI SDK JSON serialization. The small live canary selects six supported claims; its weekly schedule runs in plan-only mode. An authorized manual run with plan-only disabled can call OpenAI production. Its report contains case identities and failure classes, never prompts, responses, or credentials. The weekly SDK compatibility job runs the focused wire suite against selected versions across the manifest's supported 2.x/3.x range, plus a newer 3.x early-warning lane. That experimental lane does not expand the manifest's supported range.
-
+## Advanced request settings
 
 ### Output token limits for custom providers
 
@@ -94,6 +77,6 @@ with `legacy_max_tokens: chat_completions_only`. Older schema catalogs remain re
 Reasoning-token consumption is separate from an adjustable reasoning-effort parameter. Both OpenAI and Azure o3-pro use the reasoning summary budget, including the documented `o3-pro-2025-06-10` snapshot. Azure offers its documented `low`, `medium`, and `high` choices. OpenAI’s model-specific documentation does not establish that same adjustable enumeration, so EOAI retains its conservative effort controls for OpenAI while budgeting for implicit reasoning. These provider projections do not change the downloadable catalogue schema.
 
 
-The catalogue also records the [June 11 deprecation notice](https://developers.openai.com/api/docs/deprecations) for `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5-pro`, `o3` and `o3-pro`: OpenAI shutdown is December 11, 2026. `gpt-4-turbo` shut down October 23, 2026 following the April 22 notice. Recognized snapshots retain their existing inheritance behavior; Azure deployment retirement still depends on the provider's deployment, not just an OpenAI alias date.
+The `gpt-4-turbo` shutdown was 23 October 2026. [OpenAI deprecations](https://developers.openai.com/api/docs/deprecations)
 
-The official model pages list Standard input/output prices per million tokens of [$0.10/$0.50 for Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) and [$2/$10 for GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol), checked November 12, 2026. These are rates, not measured task costs. Mocked SDK tests verify requests, tool continuations and structured output, not real-world quality or latency. No live model comparison was available for this change. Reasoning consumes the same 500-token fresh cap; installations needing more headroom must choose a budget explicitly. Saved budgets are not increased.
+See the [maintainer reference](../development/model-catalogue-maintenance.md) for the catalogue schema, publication safeguards and CI checks.

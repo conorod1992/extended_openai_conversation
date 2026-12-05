@@ -2,7 +2,7 @@ import {requestRuleMutationNeedsRecovery, requireRequestRuleAcknowledgement} fro
 import {localRuleActionSummary} from "./request-rule-response-summary.js";
 import {formatWordingAlternatives} from "./wording-alternatives.js";
 import {adoptKeyedElements, elementFromMarkup, keyedElement, placeChildren, pruneKeys} from "./keyed-collection.js";
-import {requestRuleEmptyContent, updateRequestRuleEmptyState} from "./request-rule-empty-state.js";
+import {requestRuleEmptyContent, requestRuleGroupFilterValue, requestRuleGroupMatches, updateRequestRuleEmptyState} from "./request-rule-empty-state.js";
 import {captureConfigurationOwner, configurationSubmissionIsCurrent, presentAcknowledgedMutation} from "./configuration-acknowledgement.js";
 import {beginOperation, invalidateOperation} from "./operation-ownership.js";
 import {bindOwnedEvent} from "./management-owned-events.js";
@@ -16,7 +16,7 @@ export function requestRuleSummary(rule = {}, defaults = {}) {
   const phraseLabel = `${phrases.length} trigger phrase${phrases.length === 1 ? "" : "s"}`;
   let matching;
   if (rule.match_type === "sentence_pattern") {
-    matching = `${phraseLabel} · ExtendedOpenAI sentence pattern`;
+    matching = `${phraseLabel} · Sentence pattern`;
   } else {
     const source = rule.matching_behavior === "defaults" ? "Default matching" : "Custom matching";
     matching = `${phraseLabel} · ${match} · ${source}`;
@@ -33,6 +33,7 @@ export function requestRuleSummary(rule = {}, defaults = {}) {
     matching,
     hiddenPhrases: Math.max(0, phrases.length - 4),
   };
+  if (rule.action?.continue_to_ai && !rule.action.model && !rule.action.reasoning_effort) return {action:"Sends to AI using current settings",matching,hiddenPhrases:Math.max(0,phrases.length-4)};
   const model = rule.action?.model ? `Model: ${rule.action.model}` : "Keep current model";
   const reasoning = rule.action?.reasoning_effort ? `${titleCase(rule.action.reasoning_effort)} reasoning` : "Keep current reasoning";
   const scope = rule.action?.scope === "conversation" ? "rest of conversation" : "this request only";
@@ -117,11 +118,11 @@ function acknowledgeRuleGroupControls(panel, dialog, submitted) {
   if (newName.value === submitted.newName) newName.value = "";
 }
 
-export const matchingControls = (prefix, values, hidden = false) => `<div id="${prefix}-matching-controls" class="matching-settings" ${hidden ? "hidden" : ""}><label class="matching-setting"><span class="matching-copy"><span class="matching-title">Normalize word forms</span><small>Treats simple variations such as “light” and “lights” as the same.</small></span><span class="switch-control"><input id="${prefix}-word-forms" type="checkbox" ${values.word_forms ? "checked" : ""} role="switch"><span class="switch-track" aria-hidden="true"></span></span></label><label class="matching-setting"><span class="matching-copy"><span class="matching-title">Wording alternatives</span><small>Uses your saved alternative phrases, such as “switch on” matching “turn on”.</small></span><span class="switch-control"><input id="${prefix}-wording" type="checkbox" ${values.wording_alternatives ? "checked" : ""} role="switch"><span class="switch-track" aria-hidden="true"></span></span></label></div>`;
+export const matchingControls = (prefix, values, hidden = false) => `<div id="${prefix}-matching-controls" class="matching-settings" ${hidden ? "hidden" : ""}><label class="matching-setting"><span class="matching-copy"><span class="matching-title">Match singular and plural words</span><small>Matches “light” and “lights”.</small></span><span class="switch-control"><input id="${prefix}-word-forms" type="checkbox" ${values.word_forms ? "checked" : ""} role="switch"><span class="switch-track" aria-hidden="true"></span></span></label><label class="matching-setting"><span class="matching-copy"><span class="matching-title">Recognise equivalent phrases</span><small>Matches “switch on” and “turn on” when saved as equivalents.</small></span><span class="switch-control"><input id="${prefix}-wording" type="checkbox" ${values.wording_alternatives ? "checked" : ""} role="switch"><span class="switch-track" aria-hidden="true"></span></span></label></div>`;
 
-const wordingEditor = (panel, groups) => `<details class="wording-editor eoc-details-base"><summary>Edit wording alternatives</summary><p class="help">Add different ways of saying the same thing. Separate alternatives with commas; put phrases containing commas inside double quotes.</p><div id="wording-groups">${groups.map((group) => `<div class="wording-group"><label>Main phrase<textarea class="wording-canonical" rows="2" maxlength="100">
+const wordingEditor = (panel, groups) => `<details class="wording-editor eoc-details-base"><summary>Edit equivalent phrases</summary><p class="help">Add different ways of saying the same thing. Separate alternatives with commas; put phrases containing commas inside double quotes.</p><div id="wording-groups">${groups.map((group) => `<div class="wording-group"><label>Main phrase<textarea class="wording-canonical" rows="2" maxlength="100">
 ${panel._e(group.canonical)}</textarea></label><label>Other ways to say it<textarea class="wording-alternatives" rows="2" placeholder="Comma-separated alternatives">
-${panel._e(group.alternatives_raw ?? formatWordingAlternatives(group.alternatives))}</textarea>${group.validation_error ? `<small class="wording-error" role="alert">${panel._e(group.validation_error)}</small>` : ""}</label><button type="button" class="icon wording-remove" aria-label="Remove wording alternative">×</button></div>`).join("")}</div><div class="section-actions"><button type="button" class="secondary" id="wording-add">Add wording alternative</button></div></details>`;
+${panel._e(group.alternatives_raw ?? formatWordingAlternatives(group.alternatives))}</textarea>${group.validation_error ? `<small class="wording-error" role="alert">${panel._e(group.validation_error)}</small>` : ""}</label><button type="button" class="icon wording-remove" aria-label="Remove equivalent phrase">×</button></div>`).join("")}</div><div class="section-actions"><button type="button" class="secondary" id="wording-add">Add equivalent phrase</button></div></details>`;
 const groupManagerRows = (panel, groups, rules = []) => groups.map((group) => {
   const count = rules.filter((rule) => rule.group_id === group.id).length;
   return `<div class="rule-group-row" data-group-id="${panel._e(group.id)}"><label><span class="sr-only">Group name</span><input class="rule-group-name" value="${panel._e(group.name)}" aria-label="Group name"></label><span class="rule-group-count">${count} rule${count === 1 ? "" : "s"}</span><button type="button" class="secondary rule-group-rename" data-id="${panel._e(group.id)}">Rename</button><button type="button" class="danger secondary-danger rule-group-delete" data-id="${panel._e(group.id)}">Delete</button></div>`;
@@ -130,13 +131,15 @@ const groupManager = (panel, result) => `<dialog id="rule-groups-dialog" class="
 
 function requestRuleCard(panel, rule, index) {
   const result = panel._result || {}, rules = result.rules || [], summary = requestRuleSummary(rule, result.defaults || {}), canReorder = !panel._query && (!panel._ruleGroupFilter || panel._ruleGroupFilter === "all");
+  const matching = (rule.matching_behavior === "custom" ? rule.matching : result.defaults) || {};
+  const permissive = rule.match_type !== "equals" || matching.word_forms !== false || matching.wording_alternatives !== false;
   const diagnostic = result.diagnostics?.[rule.id];
   const stopsForRepair = rule.enabled && result.matching_diagnostic_ids?.includes(rule.id);
   const diagnosticMarkup = diagnostic ? `<p class="sensitive-warning"><strong>${stopsForRepair ? "Needs repair" : "Rule inactive"}:</strong> ${panel._e(diagnostic)} ${stopsForRepair ? "Requests stop here when this rule’s trigger matches and its conditions pass. Disable the rule to let matching continue. " : ""}Edit and save this rule to resolve the issue.</p>` : "";
-  return `<article data-rule-key="${panel._e(rule.id)}" draggable="${canReorder}" class="request-rule-card ${rule.enabled ? "" : "disabled"}"><div class="rule-card-heading"><div><span class="type-badge ${rule.action_type === "local_action" ? "local" : "routing"}">${rule.action_type === "local_action" ? "Local command" : "AI routing"}</span><h3>${panel._e(rule.name)}</h3><span class="meta">#${index + 1} <span class="rule-group-chip">${panel._e((result.groups || []).find((group) => group.id === rule.group_id)?.name || "Ungrouped")}</span></span></div><label class="tool-enabled-control"><span>Enabled</span><span class="switch-control"><input class="rule-enabled" data-id="${panel._e(rule.id)}" type="checkbox" role="switch" aria-label="Enable ${panel._e(rule.name)}" ${rule.enabled ? "checked" : ""}><span class="switch-track" aria-hidden="true"></span></span></label></div><div class="phrase-chips">${rule.phrases.slice(0,4).map((phrase) => `<span>${panel._e(phrase)}</span>`).join("")}${summary.hiddenPhrases ? `<span class="eoc-more-phrases">+${summary.hiddenPhrases} more</span>` : ""}</div><p>${panel._e(summary.action)}</p><p class="meta">${panel._e(summary.matching)}</p>${rule.sensitive_matching_warning && rule.match_type !== "sentence_pattern" ? '<p class="sensitive-warning">Review tolerant matching carefully: this rule controls a potentially sensitive Home Assistant domain.</p>' : ""}<div class="actions">${diagnosticMarkup}<details class="rule-move-menu"><summary aria-label="Move ${panel._e(rule.name)}">Move</summary><div class="rule-move-options"><button type="button" class="secondary rule-move" data-id="${panel._e(rule.id)}" data-direction="up" ${!canReorder || index === 0 ? "disabled" : ""}>Move up</button><button type="button" class="secondary rule-move" data-id="${panel._e(rule.id)}" data-direction="down" ${!canReorder || index === rules.length - 1 ? "disabled" : ""}>Move down</button><button type="button" class="secondary rule-move" data-id="${panel._e(rule.id)}" data-direction="top" ${!canReorder || index === 0 ? "disabled" : ""}>Move to top</button><button type="button" class="secondary rule-move" data-id="${panel._e(rule.id)}" data-direction="bottom" ${!canReorder || index === rules.length - 1 ? "disabled" : ""}>Move to bottom</button></div></details><button type="button" class="secondary rule-edit" data-id="${panel._e(rule.id)}">Edit</button><button type="button" class="secondary rule-duplicate" data-id="${panel._e(rule.id)}">Duplicate</button><button type="button" class="danger secondary-danger rule-delete" data-id="${panel._e(rule.id)}">Delete</button></div></article>`;
+  return `<article data-rule-key="${panel._e(rule.id)}" draggable="${canReorder}" class="request-rule-card ${rule.enabled ? "" : "disabled"}"><div class="rule-card-heading"><div><span class="type-badge ${rule.action_type === "local_action" ? "local" : "routing"}">${rule.action_type === "local_action" ? "Local command" : "AI routing"}</span><h3>${panel._e(rule.name)}</h3><span class="meta">#${index + 1} <span class="rule-group-chip">${panel._e((result.groups || []).find((group) => group.id === rule.group_id)?.name || "Ungrouped")}</span></span></div><label class="tool-enabled-control"><span>Enabled</span><span class="switch-control"><input class="rule-enabled" data-id="${panel._e(rule.id)}" type="checkbox" role="switch" aria-label="Enable ${panel._e(rule.name)}" ${rule.enabled ? "checked" : ""}><span class="switch-track" aria-hidden="true"></span></span></label></div><div class="phrase-chips">${rule.phrases.slice(0,4).map((phrase) => `<span>${panel._e(phrase)}</span>`).join("")}${summary.hiddenPhrases ? `<span class="eoc-more-phrases">+${summary.hiddenPhrases} more</span>` : ""}</div><p>${panel._e(summary.action)}</p><p class="meta">${panel._e(summary.matching)}</p>${rule.sensitive_matching_warning && permissive ? '<p class="sensitive-warning">Review which requests can trigger this sensitive action.</p>' : ""}<div class="actions">${diagnosticMarkup}<details class="rule-move-menu"><summary aria-label="Move ${panel._e(rule.name)}">Move</summary><div class="rule-move-options"><button type="button" class="secondary rule-move" data-id="${panel._e(rule.id)}" data-direction="up" ${!canReorder || index === 0 ? "disabled" : ""}>Move up</button><button type="button" class="secondary rule-move" data-id="${panel._e(rule.id)}" data-direction="down" ${!canReorder || index === rules.length - 1 ? "disabled" : ""}>Move down</button><button type="button" class="secondary rule-move" data-id="${panel._e(rule.id)}" data-direction="top" ${!canReorder || index === 0 ? "disabled" : ""}>Move to top</button><button type="button" class="secondary rule-move" data-id="${panel._e(rule.id)}" data-direction="bottom" ${!canReorder || index === rules.length - 1 ? "disabled" : ""}>Move to bottom</button></div></details><button type="button" class="secondary rule-edit" data-id="${panel._e(rule.id)}">Edit</button><button type="button" class="secondary rule-duplicate" data-id="${panel._e(rule.id)}">Duplicate</button><button type="button" class="danger secondary-danger rule-delete" data-id="${panel._e(rule.id)}">Delete</button></div></article>`;
 }
 const EMPTY_RULES_MARKUP = '<section class="content-card empty-state"><h2>Create your first Request Rule</h2><p>Add a fast local command such as “good night”.</p><button type="button" id="rule-empty-add">Create rule</button></section>';
-const SAFE_TESTER = '<div id="rule-match-tester" class="rule-preview-panel"><h3>Preview match <span class="rule-safe-label">Safe preview</span></h3><p class="help">See the first eligible rule and its possible outcome. No Home Assistant action executes, conversation routing changes, or AI provider call occurs.</p><div class="search-row"><input id="rule-match-test-text" type="text" maxlength="2048" placeholder="Turn off the kitchen light" aria-label="Request text to test against Request Rules"><button type="button" id="rule-match-test">Preview match</button></div><p class="help">Preview and live Request Rule matching inspect at most 2048 characters (and 256 words).</p><div id="rule-match-test-result" aria-live="polite"></div></div>';
+const SAFE_TESTER = '<div id="rule-match-tester" class="rule-preview-panel"><h3>Preview match <span class="rule-safe-label">Safe preview</span></h3><p class="help">Shows the first eligible rule and its possible outcome. Nothing runs.</p><div class="search-row"><input id="rule-match-test-text" type="text" maxlength="2048" placeholder="Turn off the kitchen light" aria-label="Request text to test against Request Rules"><button type="button" id="rule-match-test">Preview match</button></div><p class="help">Request Rules match up to 2048 characters and 256 words.</p><div id="rule-match-test-result" aria-live="polite"></div></div>';
 const LIVE_TESTER = '<details id="eoc-rule-live-test" class="eoc-live-request-test"><summary><span>Run live request</span><span class="eoc-live-label">Live · real effects possible</span></summary><div class="eoc-live-request-body"><p>Runs text through the same full processing path as a real request to this assistant.</p><div class="notice warning"><strong>This can have real effects</strong><p>Unlike the safe preview above, this may execute Home Assistant actions, change conversation routing, or call the AI provider. A confirmation is shown before it runs.</p></div><div class="search-row"><input id="eoc-rule-live-text" type="text" placeholder="Turn off the kitchen light" aria-label="Live request text"><button type="button" id="eoc-rule-live-run">Run live request</button></div><pre id="eoc-rule-live-result" class="eoc-live-request-result" aria-live="polite"></pre></div></details>';
 
 function globalRuleMarkup(panel, filtered) {
@@ -144,11 +147,20 @@ function globalRuleMarkup(panel, filtered) {
 }
 
 function groupFilterOptions(panel, groups) {
-  return [{id:"all",name:"All"},{id:"ungrouped",name:"Ungrouped"},...groups].map((group) => `<option value="${panel._e(group.id)}" ${panel._ruleGroupFilter === group.id ? "selected" : ""}>${panel._e(group.name)}</option>`).join("");
+  const options = [{value:"all",name:"All"},{value:"ungrouped",name:"Ungrouped"},
+    ...groups.map(({id,name}) => ({value:requestRuleGroupFilterValue(id),name}))];
+  return options.map(({value,name}) => `<option value="${panel._e(value)}" ${panel._ruleGroupFilter === value ? "selected" : ""}>${panel._e(name)}</option>`).join("");
+}
+
+function currentGroupFilter(panel, groups) {
+  const filter = panel._ruleGroupFilter || "all";
+  if (filter === "all" || filter === "ungrouped" ||
+      groups.some(group => requestRuleGroupFilterValue(group.id) === filter)) return filter;
+  return panel._ruleGroupFilter = "all";
 }
 
 function ruleVisible(rule, groupFilter, search) {
-  const groupMatches = groupFilter === "all" || !groupFilter || (groupFilter === "ungrouped" ? !rule.group_id : rule.group_id === groupFilter);
+  const groupMatches = requestRuleGroupMatches(groupFilter, rule.group_id);
   return groupMatches && (!search || `${rule.name} ${rule.phrases.join(" ")} ${rule.action_type}`.toLowerCase().includes(search));
 }
 
@@ -156,18 +168,20 @@ function renderRulesPage(panel, {query = panel._query || "", inPlaceSearch = fal
   const result = panel._result || {}, rules = result.rules || [];
   const defaults = {...{word_forms:true,wording_alternatives:true}, ...((panel._rulesSettingsDraft || result).defaults || {})};
   const search = inPlaceSearch ? "" : String(query).trim().toLowerCase();
-  const groupFilter = panel._ruleGroupFilter || "all";
+  const groupFilter = currentGroupFilter(panel, result.groups || []);
+  const repair = result.storage_repair_required;
   const scoped = groupFilter !== "all" || Boolean(String(query).trim());
   const filtered = rules.map((rule,index)=>({rule,index})).filter(({rule}) => ruleVisible(rule,groupFilter,search));
   return `<section class="page-intro rule-page-intro"><h1>Request Rules</h1><p>Create fast local commands that skip the AI call, or route AI requests by phrase before they reach the AI provider. <button type="button" class="guide-topic-link guide-link" data-guide-topic="request-rules">Learn how routing works</button></p></section>
+    ${repair ? `<section class="content-card" role="status"><strong>Request Rules storage needs repair</strong><p>Changes cannot be saved. ${result.routing_unavailable ? "Request Rule matching is unavailable." : "Matching is still available for readable rules."} Restore a valid Request Rules backup through Backup &amp; Restore, then reload this page.</p></section>` : ""}
     <section class="rule-collection" aria-labelledby="rules-title">
       <div class="rule-list-heading"><div><h2 id="rules-title">Rules (${rules.length})</h2><p class="help">Evaluated in the order shown. Drag to change priority.</p></div><div class="rule-heading-actions"><label class="rule-show-filter">Group: <select id="rule-group-filter" aria-label="Group filter">${groupFilterOptions(panel,result.groups || [])}</select></label><button type="button" class="secondary" id="rule-groups-manage">Manage groups</button><button type="button" id="rule-add">Create rule</button></div></div>
       <div class="rule-toolbar" ${rules.length ? "" : "hidden"}><input id="rule-search" type="search" value="${panel._e(query)}" placeholder="Search rules" aria-label="Search Request Rules"><span class="count" aria-live="polite" ${groupFilter === "all" && !query ? "hidden" : ""}>Showing ${filtered.length} of ${rules.length} rules</span></div>
-      <p class="help rule-filter-help" ${groupFilter === "all" && !search ? "hidden" : ""}>Switch to All rules to change priority.</p>
+      <p class="help rule-filter-help" ${groupFilter === "all" && !search ? "hidden" : ""}>Set Group to All and clear Search rules to change priority.</p>
       <section class="rule-list">${globalRuleMarkup(panel,filtered)} ${rules.length || scoped ? "" : EMPTY_RULES_MARKUP}<section class="content-card empty-state" data-eoc-rule-search-empty ${inPlaceSearch || filtered.length || !rules.length && !scoped ? "hidden" : ""}>${requestRuleEmptyContent(query, groupFilter)}</section></section>
     </section>
-    <section class="content-card rule-settings" aria-labelledby="rule-matching-title"><div class="section-heading"><div><h2 id="rule-matching-title">Matching defaults</h2><p>Used by rules that have not chosen custom matching.</p></div></div><details class="eoc-details-base"><summary>Show default settings</summary><p class="help">Matching uses normalized text and explicitly authored alternatives.</p>${matchingControls("rules-default",defaults)}</details></section>
-    <section class="content-card rule-wording" aria-labelledby="rule-wording-title"><div class="section-heading"><div><h2 id="rule-wording-title">Wording alternatives</h2><p>Manage different ways of saying the same thing.</p></div></div>${wordingEditor(panel,(panel._rulesSettingsDraft || result).wording_groups || [])}</section>
+    <section class="content-card rule-settings" aria-labelledby="rule-matching-title" ${repair ? "hidden" : ""}><div class="section-heading"><div><h2 id="rule-matching-title">Matching defaults</h2><p>Used by rules that have not chosen custom matching.</p></div></div><details class="eoc-details-base"><summary>Show default settings</summary><p class="help">Defaults apply to text matching.</p>${matchingControls("rules-default",defaults)}</details></section>
+    <section class="content-card rule-wording" aria-labelledby="rule-wording-title" ${repair ? "hidden" : ""}><div class="section-heading"><div><h2 id="rule-wording-title">Equivalent phrases</h2><p>Manage phrases that mean the same thing.</p></div></div>${wordingEditor(panel,(panel._rulesSettingsDraft || result).wording_groups || [])}</section>
     <section class="content-card rule-test-tools" aria-labelledby="rule-test-title"><div class="section-heading"><div><h2 id="rule-test-title">Test rules</h2><p>Preview a match safely before choosing to run a live request.</p></div></div>${SAFE_TESTER}${LIVE_TESTER}</section>
     ${groupManager(panel,result)}`;
 }
@@ -176,18 +190,28 @@ export function renderRequestRules(panel, presentation = {query:panel._query || 
 const ruleCollections = new WeakMap();
 const pendingRuleButtons = new WeakSet();
 const moveDisabled = (index,length,direction) => index < 0 || (["up", "top"].includes(direction) ? index === 0 : index === length - 1);
-const ruleSettingsSignature = panel => JSON.stringify([(panel._rulesSettingsDraft || panel._result)?.defaults,(panel._rulesSettingsDraft || panel._result)?.wording_groups]);
+const ruleSettingsSignature = panel => JSON.stringify([
+  (panel._rulesSettingsDraft || panel._result)?.defaults,
+  (panel._rulesSettingsDraft || panel._result)?.wording_groups,
+  panel._result?.storage_repair_required, panel._result?.routing_unavailable,
+]);
 function prepareRequestRulesCollection(panel) {
   const list = panel.shadowRoot.querySelector(".rule-list");
   if (!list || ruleCollections.has(list)) return;
-  ruleCollections.set(list,{cards:adoptKeyedElements(list,"[data-rule-key]","ruleKey"),settings:ruleSettingsSignature(panel),empty:list.querySelector(":scope > .empty-state:not([data-eoc-rule-search-empty])")});
+  ruleCollections.set(list,{cards:adoptKeyedElements(list,"[data-rule-key]","ruleKey"),settings:ruleSettingsSignature(panel),groups:JSON.stringify(panel._result?.groups || []),empty:list.querySelector(":scope > .empty-state:not([data-eoc-rule-search-empty])")});
   reconcileRequestRules(panel);
 }
 export function reconcileRequestRules(panel) {
   const list=panel.shadowRoot.querySelector(".rule-list"), state=ruleCollections.get(list);
   if (!state || state.settings !== ruleSettingsSignature(panel)) return false;
-  const result=panel._result || {}, rules=result.rules || [], filter=panel._ruleGroupFilter || "all", query=String(panel._query || "").trim().toLowerCase();
-  const groupNames=new Map((result.groups || []).map((group)=>[group.id,group.name]));
+  const result=panel._result || {}, rules=result.rules || [], groups=result.groups || [];
+  const filter=currentGroupFilter(panel,groups), query=String(panel._query || "").trim().toLowerCase();
+  const select=panel.shadowRoot.querySelector("#rule-group-filter");
+  const groupsSignature=JSON.stringify(groups);
+  if(select && state.groups !== groupsSignature) select.innerHTML=groupFilterOptions(panel,groups);
+  if(select && select.value !== filter) select.value=filter;
+  state.groups=groupsSignature;
+  const groupNames=new Map(groups.map((group)=>[group.id,group.name]));
   const canReorder=filter === "all" && !query;
   const matchingDiagnostics=new Set(result.matching_diagnostic_ids || []);
   const nodes=rules.map((rule,index)=>{
@@ -276,7 +300,7 @@ function bindWordingEditor(panel){
   const bindRemove=()=>root.querySelectorAll(".wording-remove").forEach(button=>bindOwnedEvent(button,"click","wording-remove",()=>button.closest(".wording-group")?.remove()));
   bindRemove();
   const add=root.querySelector("#wording-add");
-  bindOwnedEvent(add,"click","wording-add",()=>{const wrapper=document.createElement("div");wrapper.className="wording-group";wrapper.innerHTML='<label>Main phrase<textarea class="wording-canonical" rows="2" maxlength="100"></textarea></label><label>Other ways to say it<textarea class="wording-alternatives" rows="2" placeholder="Comma-separated alternatives"></textarea></label><button type="button" class="icon wording-remove" aria-label="Remove wording alternative">×</button>';root.querySelector("#wording-groups")?.append(wrapper);bindRemove();});
+  bindOwnedEvent(add,"click","wording-add",()=>{const wrapper=document.createElement("div");wrapper.className="wording-group";wrapper.innerHTML='<label>Main phrase<textarea class="wording-canonical" rows="2" maxlength="100"></textarea></label><label>Other ways to say it<textarea class="wording-alternatives" rows="2" placeholder="Comma-separated alternatives"></textarea></label><button type="button" class="icon wording-remove" aria-label="Remove equivalent phrase">×</button>';root.querySelector("#wording-groups")?.append(wrapper);bindRemove();});
 }
 
 export function bindRequestRulesCore(panel,{openEditor,activateSafeTester,activateLiveTester}={}) {
@@ -330,7 +354,6 @@ export function bindRequestRulesCore(panel,{openEditor,activateSafeTester,activa
         const cacheKey=panel._sectionCacheKey?.();if(cacheKey)panel._sectionCache?.delete(cacheKey);
         syncScopeRevision(panel,result);
         acknowledgeRuleGroupControls(panel,groupManager,submitted);
-        const filter=root.querySelector("#rule-group-filter");if(filter){filter.innerHTML=groupFilterOptions(panel,result.groups);if(!["all","ungrouped"].includes(panel._ruleGroupFilter)&&!result.groups.some(group=>group.id===panel._ruleGroupFilter))panel._ruleGroupFilter="all";filter.value=panel._ruleGroupFilter;}
         if (!reconcileRequestRules(panel)) panel._render();
         panel._toast("Groups saved");
         },"Unable to save groups");

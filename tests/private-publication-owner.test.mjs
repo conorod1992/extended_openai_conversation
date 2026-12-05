@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {crc32} from "node:zlib";
 import {downloadFullBackup, downloadCustomBackup} from "../custom_components/extended_openai_conversation_responses/frontend/backup-transfer-ui.js";
 for (const aba of [false,true]) for (const mode of ["full", "custom"]) test(`private export retires across account transition mode=${mode} aba=${aba}`,async()=>{
   let release; const held=new Promise(resolve=>{release=resolve;});
   const calls=[], saved=[];
   const connection={user:{id:"owner"},callWS:async request=>{
     calls.push(request);
-    if(request.action==="export_start")return {session_id:"original",chunk_count:1,size:1,filename:"private.zip"};
+    if(request.action==="export_start")return {session_id:"original",chunk_count:1,size:1,filename:"private.zip",crc32:0};
     if(request.action==="export_chunk")return held;
     return {cancelled:true};
   }};
@@ -24,7 +25,7 @@ for (const aba of [false,true]) for (const mode of ["full", "custom"]) test(`pri
 });
 test("same-user agent navigation preserves explicitly requested backup",async()=>{
  const saved=[],calls=[];let selected="original";
- const connection={user:{id:"owner"},callWS:async request=>{calls.push(request);if(request.action==="export_start"){selected="new";return {session_id:"s",chunk_count:1,size:1,filename:"p.zip"};}if(request.action==="export_chunk")return {session_id:"s",index:0,offset:0,bytes:1,data:"YQ=="};return {};}};
+ const connection={user:{id:"owner"},callWS:async request=>{calls.push(request);if(request.action==="export_start"){selected="new";return {session_id:"s",chunk_count:1,size:1,filename:"p.zip",crc32:crc32("a")};}if(request.action==="export_chunk")return {session_id:"s",index:0,offset:0,bytes:1,data:"YQ=="};return {};}};
  const panel={hass:connection,_hass:connection,_selectedAgent:()=>({entry_id:"e",subentry_id:selected})};
  await downloadFullBackup(panel,(blob)=>saved.push(blob));assert.equal(saved.length,1);assert.ok(calls.every(c=>c.subentry_id==="original"));
 });

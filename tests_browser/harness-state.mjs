@@ -1,6 +1,8 @@
 const KEY = "extended-openai-browser-harness-state-v3";
 const clone = (value) => structuredClone(value);
 const now = () => new Date().toISOString();
+const retentionChoices = () => [0, 7, 30, 90, 180, 365].map(value =>
+  ({value, label:value ? `${value} days` : "Disabled"}));
 
 function freshState() {
   return {
@@ -14,7 +16,7 @@ function freshState() {
     configuration: {
       title: "Jarvis", revision: "fixture-7",
       config: {
-        chat_model: "gpt-5-mini", api_mode: "responses", max_tokens: 1200, temporary_memory: "off",
+        chat_model: "gpt-5-mini", api_mode: "responses", prompt: "", max_tokens: 1200, temporary_memory: "off",
         web_search_context: "medium",
         max_function_calls_per_conversation: 8, function_tool_error_recovery: true,
         continue_conversation: "never",
@@ -28,8 +30,8 @@ function freshState() {
         reasoning_effort: [{value: "low", label: "Low"}, {value: "medium", label: "Medium"}, {value: "high", label: "High"}],
         web_search_context: [{value: "low", label: "Low"}, {value: "medium", label: "Medium"}, {value: "high", label: "High"}],
         memory_retrieval_mode: [{value: "lexical", label: "Lightweight lexical"}, {value: "hybrid", label: "Hybrid semantic"}],
-        usage_request_retention_days: [{value: 0, label: "Disabled"}, {value: 7, label: "7 days"}, {value: 30, label: "30 days"}],
-        usage_run_retention_days: [{value: 0, label: "Disabled"}, {value: 7, label: "7 days"}, {value: 30, label: "30 days"}],
+        usage_request_retention_days: retentionChoices(),
+        usage_run_retention_days: retentionChoices(),
       },
       defaults: {}, model_capabilities: {}, local_handling: {supported: true, intents: [], pipeline_conflicts: []},
     },
@@ -114,7 +116,7 @@ export function createStateBackend({partialOverview = false, failConfigurationOn
     }
     if (key === "overview/summary") {
       return {
-        usage: {today: {total_tokens: 1234}, month: {total_tokens: 5678}, lifetime: {total_tokens: 9999}},
+        usage: {today: {total_tokens: 1234}, month: {total_tokens: 5678}, lifetime: {total_tokens: 9999, api_request_count: 15, conversation_count: 8}},
         conversations: {archive_enabled: true, archive_retention_days: 30},
         load_errors: partialOverview ? [{key: "knowledge", label: "Knowledge", message: "Knowledge fixture unavailable"}] : [],
       };
@@ -132,7 +134,7 @@ export function createStateBackend({partialOverview = false, failConfigurationOn
         loading: {usage: true, memory: true, knowledge: true, guest_mode: true, setup_health: true},
         setup_health: {
           provider_runtime: {client_loaded: true, provider: state.agent.provider, model: state.agent.model},
-          function_tools: {usable_count: state.agent.function_count || 0, invalid_count: 0},
+          function_tools: {usable_count: state.agent.function_count || 0, enabled_count: state.agent.function_count || 0, invalid_count: 0},
           prompt_state: "custom",
           exposed_entity_count: 2,
           memory: {mode: state.agent.memory_mode || "manual", available: false, loading: true},
@@ -145,22 +147,22 @@ export function createStateBackend({partialOverview = false, failConfigurationOn
     }
     if (key === "overview/detail") {
       if (message.kind === "usage") {
-        return {kind: "usage", usage: {today: {total_tokens: 1234}, month: {total_tokens: 5678}, lifetime: {total_tokens: 9999}}, agent: {tokens_today: 1234}};
+        return {kind: "usage", usage: {today: {total_tokens: 1234}, month: {total_tokens: 5678}, lifetime: {total_tokens: 9999, api_request_count: 15, conversation_count: 8}}, agent: {tokens_today: 1234}};
       }
       if (message.kind === "memory") {
-        return {kind: "memory", agent: {memory_count: state.memories.length}, setup_health: {memory: {available: true, loading: false}}};
+        return {kind: "memory", agent: {memory_count: state.memories.length}, setup_health: {memory: {mode: state.configuration.config.memory_mode || "manual", available: true, loading: false}}};
       }
       if (message.kind === "knowledge") {
         if (partialOverview) throw new Error("Knowledge fixture unavailable");
         const sourceCount = state.knowledgeSources?.length || 0;
-        return {kind: "knowledge", agent: {knowledge_source_count: sourceCount}, setup_health: {knowledge: {source_count: sourceCount, available: true, loading: false}}};
+        return {kind: "knowledge", agent: {knowledge_source_count: sourceCount}, setup_health: {knowledge: {enabled: true, source_count: sourceCount, available: true, loading: false}}};
       }
       if (message.kind === "guest_mode") {
         return {kind: "guest_mode", agent: {guest_mode: {state: "inactive", currently_active: false}}};
       }
       if (message.kind === "setup_health") {
         return {kind:"setup_health", setup_health:{
-          function_tools:{usable_count:state.agent.function_count || 0, invalid_count:0},
+          function_tools:{usable_count:state.agent.function_count || 0, enabled_count:state.agent.function_count || 0, invalid_count:0},
           exposed_entity_count:2, exposed_entity_count_loading:false,
         }};
       }
@@ -168,7 +170,7 @@ export function createStateBackend({partialOverview = false, failConfigurationOn
     }
     if (key === "usage/summary") return seedUsageBoundary
       ? {today: {date: "2026-03-30", total_tokens: 42}, month: {total_tokens: 42}, lifetime: {total_tokens: 42}}
-      : {today: {total_tokens: 1234}, month: {total_tokens: 5678}, lifetime: {total_tokens: 9999}};
+      : {today: {total_tokens: 1234}, month: {total_tokens: 5678}, lifetime: {total_tokens: 9999, api_request_count: 15, conversation_count: 8}};
     if (key === "diagnostics/test_agent") return {status: "passed", checks: [{name: "Model access", status: "passed", message: "Selected model is available"}]};
     if (key === "conversations/settings") return {archive_enabled: true, archive_retention_days: 30, archive_model_search_enabled: false};
     if (key === "knowledge/list") {
@@ -236,6 +238,7 @@ export function createStateBackend({partialOverview = false, failConfigurationOn
       state.guest.config = clone(message.config); state.guest.revision += "x"; save(); return clone(state.guest);
     }
     if (key === "guest_mode/update" || key === "guest_mode/disable") return {status: {state: key.endsWith("disable") ? "inactive" : "active"}};
+    if (key === "scheduled_actions/list") return {status: "ok", actions: []};
     if (key === "quiet_hours/get") return clone(state.quiet);
     if (key === "quiet_hours/update") { state.quiet.config = clone(message.config); save(); return clone(state.quiet); }
     if (key === "service_catalog/get") return {services: {}};

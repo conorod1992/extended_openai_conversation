@@ -18,7 +18,7 @@ async function createSimpleRule(panel, name, phrase) {
   await panel.locator("#rule-match").selectOption("equals");
   await panel.locator("#rule-action-type").selectOption("model_routing");
   await panel.locator("#rule-model").fill("gpt-5-mini");
-  await panel.locator("#rule-continue-to-ai").uncheck();
+  await panel.locator("#rule-action-type").selectOption("conversation_settings");
   await panel.locator("#rule-routing-success").fill("Cross-agent pack executed");
   await panel.locator("#rule-save").click();
   await expect(panel.locator(".request-rule-card").filter({hasText:name})).toBeVisible();
@@ -118,7 +118,7 @@ test("nested Request Rule conditions can be authored through visible HA controls
   await panel.locator("#rule-phrases").fill("visible nested condition phrase");
   await panel.locator("#rule-action-type").selectOption("model_routing");
   await panel.locator("#rule-model").fill("gpt-5-mini");
-  await panel.locator("#rule-continue-to-ai").uncheck();
+  await panel.locator("#rule-action-type").selectOption("conversation_settings");
   await panel.locator("#rule-routing-success").fill("Visible nested condition matched");
   await panel.locator("#rule-add-conditions").click();
 

@@ -18,6 +18,7 @@ theme:
     - search.highlight
 
 plugins:
+  - meta
   - search
 
 markdown_extensions:
@@ -53,7 +54,7 @@ nav:
       - Broadcast: features/broadcast.md
       - Request Rules: features/request-rules.md
       - Function Groups: features/function-groups.md
-      - Delayed Function Tools: features/delayed-function-tools.md
+      - Scheduled Actions and delayed Function Tools: features/delayed-function-tools.md
       - Skills: features/skills.md
       - Voice Identity: features/voice-identity.md
       - Quiet Hours: features/quiet-hours.md
@@ -86,8 +87,8 @@ nav:
       - Upcoming 7.0.0 release notes: release-notes.md
       - Compatibility: reference/compatibility.md
       - Credentials and privacy: features/credential-security.md
-      - Request context ownership: development/request-context-ownership.md
-      - Optional subsystem ownership: development/optional-subsystem-ownership.md
+      - Maintainer reference — Request context ownership: development/request-context-ownership.md
+      - Maintainer reference — Optional subsystem ownership: development/optional-subsystem-ownership.md
       - Logging: reference/logging.md
       - Migration: migration.md
   - Help:

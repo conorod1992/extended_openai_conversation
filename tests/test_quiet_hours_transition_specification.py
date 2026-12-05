@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from hypothesis import HealthCheck, given, settings, strategies as st
 
 from custom_components.extended_openai_conversation_responses import (
     quiet_hours_runtime as runtime,
@@ -14,7 +15,9 @@ from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError
 from tests.quiet_hours_transition_histories import (
     HISTORIES,
+    Step,
     VOLUME_RETARGET_HISTORIES,
+    check,
     exercise_history,
     restore_while_suspended,
     retire_without_restoration,
@@ -42,7 +45,8 @@ class MemoryTransitionDriver:
         self.command_contexts = []
         self.lose_ack = self.reject = False
         self.contextless = self.hold_feedback = False
-        _install_registry(monkeypatch, "bedroom")
+        _install_registry(monkeypatch, "bedroom", aliases={"bedroom_alias": "bedroom"})
+        self.satellites = ("assist_satellite.bedroom", "assist_satellite.bedroom_alias")
         self.manager = _stateful_public_manager(hass)
         _seed_room(hass, "bedroom", volume=0.8)
         self.manager._config = _config(
@@ -133,6 +137,15 @@ class MemoryTransitionDriver:
         self.departed = False
         del self.manager._discover_capabilities
 
+    def associate(self, mode):
+        for satellite in self.satellites if mode == "shared" else self.satellites[1:]:
+            self.hass.states.async_set(satellite, "idle")
+        if mode == "second":
+            self.hass.states.async_remove(self.satellites[0])
+
+    def block_dispatch(self, blocked):
+        self.hass.services.has_service.return_value = not blocked
+
     def replace_manager(self):
         retire_without_restoration(self.manager)
         self.manager = type(self.manager)(self.hass)
@@ -165,3 +178,32 @@ async def test_transition_specification(hass, monkeypatch, history, kind, deferr
 async def test_contextless_retarget_history(hass, monkeypatch, history, deferred):
     driver = MemoryTransitionDriver(hass, monkeypatch, "volume", deferred)
     await exercise_history(driver, VOLUME_RETARGET_HISTORIES[history])
+
+
+@settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(
+    operations=st.lists(
+        st.sampled_from(["satellite_missing", "satellite_returns", "suspend", "crash"]),
+        max_size=9,
+    ),
+    independently_adjusted=st.booleans(),
+    deferred=st.booleans(),
+)
+async def test_interruption_sequences_preserve_original_or_independent_volume(
+    hass, monkeypatch, operations, independently_adjusted, deferred
+):
+    with monkeypatch.context() as scoped:
+        scoped.setitem(hass.data, "_quiet_hours_test_states", {})
+        scoped.setattr(hass.services, "async_call", hass.services.async_call)
+        driver = MemoryTransitionDriver(hass, scoped, "volume", deferred)
+        history = [check(0, "quiet", "quiet")]
+        for index, action in enumerate(operations, 1):
+            history.extend((Step(action, state="quiet"), check(index / 10, "quiet")))
+        if independently_adjusted:
+            history.extend((Step("report", "alternate"), check(1, "alternate"), check(10, "alternate")))
+        else:
+            history.append(check(10, "baseline", "baseline"))
+        try:
+            await exercise_history(driver, history)
+        finally:
+            await driver.manager.async_shutdown()

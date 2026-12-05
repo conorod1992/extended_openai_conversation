@@ -135,6 +135,54 @@ async def test_backwards_clock_republishes_expired_schedule(env):
     assert not env.timers.pending
 
 
+@pytest.mark.parametrize("failure", ["boundary", "watchdog"])
+async def test_first_listener_registration_failure_still_allows_teardown(
+    env, monkeypatch, caplog, failure
+):
+    manager = env.manager
+    await manager.async_initialize()
+    await manager.async_replace_backup(env.schedule(10, 20))
+    observed = []
+
+    def fail(*args):
+        raise RuntimeError("timer registration failed")
+
+    with monkeypatch.context() as fault:
+        if failure == "boundary":
+            fault.setattr(guest_mode, "async_track_point_in_utc_time", fail)
+        else:
+            fault.setattr(manager.hass.loop.call_later, "side_effect", fail)
+        remove = manager.async_add_listener(lambda: observed.append(manager.status()["state"]))
+    assert "Could not register Guest Mode transition notifications" in caplog.text
+    assert manager.status()["state"] == "scheduled"
+    assert not env.timers.pending
+    if failure == "boundary":
+        watchdog = manager._clock_check
+        queued = manager.hass.loop.call_later.call_args.args[1]
+        queued()
+        watchdog.cancel.assert_called_once()
+        env.next_at(10)
+        assert observed == ["scheduled"]
+
+    remove()
+    assert not env.timers.pending
+    assert manager._clock_check is None
+    if failure == "boundary":
+        queued()
+        assert not env.timers.pending
+
+    reloaded = []
+    remove = manager.async_add_listener(lambda: reloaded.append(manager.status()["state"]))
+    start = env.next_at(10)
+    env.clock[0] = start.when
+    assert manager.is_active()
+    env.timers.fire(start)
+    assert reloaded == ["active"]
+    assert observed == (["scheduled"] if failure == "boundary" else [])
+    remove()
+    assert not env.timers.pending
+
+
 @pytest.mark.parametrize(
     "start,end,state,next_minutes",
     [
@@ -239,6 +287,37 @@ async def test_one_timer_is_shared_and_last_listener_teardown_cancels_it(env):
     assert calls == ["second"]
     await env.manager.async_replace_backup(env.schedule(10, 20))
     assert not env.timers.pending
+
+
+async def test_storage_recovery_succeeds_when_transition_registration_fails(
+    env, monkeypatch, caplog
+):
+    manager = env.manager
+    env.store.fail_load = True
+    with pytest.raises(OSError):
+        await manager.async_initialize()
+    observed = []
+    remove = manager.async_add_listener(lambda: observed.append(manager.status()["state"]))
+    env.store.data = {"schedule": asdict(env.schedule(10, 20))}
+    env.store.fail_load = False
+
+    def fail_registration(*args):
+        raise RuntimeError("timer unavailable")
+
+    monkeypatch.setattr(guest_mode, "async_track_point_in_utc_time", fail_registration)
+    await manager.async_initialize()
+    assert manager.authoritative_available
+    assert observed == ["scheduled"]
+    assert "transition notifications could not be scheduled" in caplog.text
+
+    monkeypatch.setattr(guest_mode, "async_track_point_in_utc_time", env.timers.track)
+    check_clock = manager.hass.loop.call_later.call_args.args[1]
+    check_clock()
+    timer = env.next_at(10)
+    env.clock[0] = timer.when
+    env.timers.fire(timer)
+    assert observed[-1] == "active"
+    remove()
 
 
 @pytest.mark.parametrize("late", [False, True])
@@ -385,3 +464,104 @@ async def test_boundary_observer_failure_does_not_starve_other_listeners_or_expi
     assert not env.timers.pending
     remove_broken()
     remove_good()
+
+
+async def test_guest_continuity_rotates_even_without_an_inactive_turn(env):
+    from custom_components.extended_openai_conversation_responses.continuity import (
+        ConversationContinuity,
+    )
+
+    manager = env.manager
+    await manager.async_initialize()
+    start = env.clock[0].isoformat()
+    await manager.async_update_trusted(active_from=start, indefinite=True)
+    continuity = ConversationContinuity("agent")
+    first = continuity.guest_namespace(("same policy", manager.continuity_activation))
+    await manager.async_disable_trusted()
+    await manager.async_update_trusted(active_from=start, indefinite=True)
+    second = continuity.guest_namespace(("same policy", manager.continuity_activation))
+    assert first and second and first != second
+
+
+async def test_guest_renewal_preserves_continuity_until_a_genuine_schedule_gap(env):
+    from custom_components.extended_openai_conversation_responses.continuity import (
+        ConversationContinuity,
+    )
+
+    manager = env.manager
+    await manager.async_initialize()
+    await manager.async_update_trusted(indefinite=True)
+    continuity = ConversationContinuity("agent")
+    first = continuity.guest_namespace(("policy", manager.continuity_activation))
+    env.clock[0] += timedelta(minutes=1)
+    await manager.async_update_trusted(indefinite=True)
+    assert manager.is_active()
+    assert (
+        continuity.guest_namespace(("policy", manager.continuity_activation)) == first
+    )
+
+    future = env.clock[0] + timedelta(minutes=5)
+    await manager.async_update_trusted(active_from=future.isoformat(), indefinite=True)
+    assert not manager.is_active()
+    # No request asks for a namespace in between the two activations.
+    env.clock[0] = future
+    assert manager.is_active()
+    assert (
+        continuity.guest_namespace(("policy", manager.continuity_activation)) != first
+    )
+
+
+@pytest.mark.parametrize("observer", ["status", "timer"])
+@pytest.mark.parametrize("via", ["past-end", "before-start"])
+async def test_wall_clock_reactivation_never_reuses_previous_guest_identity(
+    env, observer, via
+):
+    manager = env.manager
+    await manager.async_initialize()
+    await manager.async_replace_backup(env.schedule(-10, 10))
+    remove = manager.async_add_listener(lambda: None) if observer == "timer" else None
+    initial = env.clock[0]
+    original = manager.continuity_activation
+    assert original is not None
+
+    env.clock[0] = initial + timedelta(minutes=10 if via == "past-end" else -11)
+    if observer == "timer":
+        manager.hass.loop.call_later.call_args.args[1]()
+    else:
+        assert not manager.is_active()
+
+    env.clock[0] = initial
+    if observer == "timer":
+        manager.hass.loop.call_later.call_args.args[1]()
+    fresh = manager.continuity_activation
+    assert fresh is not None and fresh is not original
+    assert manager.continuity_activation is fresh
+    if remove:
+        remove()
+
+
+async def test_watchdog_reports_timer_rearm_failure_and_keeps_guest_restriction(
+    env, monkeypatch, caplog
+):
+    manager = env.manager
+    await manager.async_initialize()
+    observed = []
+    remove = manager.async_add_listener(lambda: observed.append(manager.status()["state"]))
+    try:
+        await manager.async_replace_backup(env.schedule(-10, -5))
+        assert observed == ["inactive"]
+        env.clock[0] -= timedelta(minutes=7)
+        watchdog = manager.hass.loop.call_later.call_args.args[1]
+
+        def offline(*_args):
+            raise OSError("timer unavailable")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(guest_mode, "async_track_point_in_utc_time", offline)
+            watchdog()
+        assert "Could not reschedule Guest Mode transition notifications" in caplog.text
+        assert manager.is_active()
+        assert manager.authoritative_available
+        assert env.store.data["schedule"]["active_until"] == manager.schedule.active_until
+    finally:
+        remove()

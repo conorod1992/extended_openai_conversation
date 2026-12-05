@@ -13,15 +13,16 @@ from collections.abc import (
 )
 from contextlib import suppress
 from contextvars import ContextVar
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
 from hashlib import sha256
+from heapq import nsmallest
 import json
 import logging
 import re
 from time import monotonic
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 import unicodedata
 from urllib.parse import quote
 from uuid import uuid4
@@ -46,6 +47,7 @@ from .const import (
     SERVICE_CALL_FUNCTION,
 )
 from .conversation_requests import ConversationRequests, ConversationRequestToken
+from .exceptions import EffectOutcomeUnknown, EffectResultUnavailable
 from .functions.script import _AuthorizedScriptHass
 from .guest_mode import (
     GUEST_MODE_UNAVAILABLE,
@@ -55,11 +57,12 @@ from .guest_mode import (
 )
 from .ha_llm_tools import ToolSnapshot
 from .helpers import (
-    effective_api_provider,
+    api_provider_from_data,
     get_model_config,
     get_reasoning_effort_options,
 )
 from .model_catalog import all_reasoning_efforts
+from .operation_settlement import async_settle_owned_operation
 from .operational_errors import log_handled_failure
 from .persistence_hardening import (
     StorageRepairRequired,
@@ -73,6 +76,7 @@ from .request_rule_patterns import (
     MatchBudget,
     PatternMatch,
     PreparedSentenceText,
+    SentenceMatchInputLimitError,
     SentenceMatchLimitError,
     SentencePatternError,
     compile_sentence_pattern,
@@ -98,7 +102,7 @@ from .template_diagnostics import private_template_diagnostics
 
 _LOGGER = logging.getLogger(__name__)
 
-STORAGE_VERSION = 6
+STORAGE_VERSION = 7
 FUNCTION_RESPONSE_VERSION = 2
 FUNCTION_RESPONSE_VERSION_FIELD = "function_response_version"
 _RETIRED_FUNCTION_RESULT_FIELDS = frozenset({"result_alias", "step_id"})
@@ -110,6 +114,9 @@ MAX_RULES = 500
 MAX_PHRASES = 25
 MAX_ACTIONS = 20
 MAX_RULE_NAME_LENGTH = 120
+MAX_CUSTOM_AI_INPUT_CHARS = 2048
+MAX_EXPANDED_AI_INPUT_CHARS = 4096
+_MAX_INACTIVE_ROUTING_SESSIONS = 512
 MATCH_TYPES = ("equals", "starts_with", "ends_with", "contains", "sentence_pattern")
 ACTION_TYPES = ("local_action", "model_routing")
 SLOT_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
@@ -122,6 +129,12 @@ JINJA_SLOT_REFERENCE = re.compile(
     r"|request\.slots\['([A-Za-z_][A-Za-z0-9_]{0,63})'\]"
     r'|request\.slots\["([A-Za-z_][A-Za-z0-9_]{0,63})"\]'
     r"|([A-Za-z_][A-Za-z0-9_]{0,63}))\s*\}\}"
+)
+DETERMINISTIC_CAPTURE_REFERENCE = re.compile(
+    JINJA_SLOT_REFERENCE.pattern
+    + "|"
+    + SLOT_REFERENCE.pattern
+    + r"|(?P<template_marker>\{\{|\{%|\{#)"
 )
 ROUTING_SCOPES = ("request", "conversation")
 _REQUEST_RESET_SENTINEL = "__request_rule_reset__"
@@ -141,6 +154,19 @@ DEFAULT_WORDING_GROUPS: tuple[dict[str, Any], ...] = (
     {"canonical": "decrease", "alternatives": ["lower", "turn down"]},
 )
 SENSITIVE_DOMAINS = {"lock", "alarm_control_panel"}
+SENSITIVE_SERVICES = frozenset(
+    {
+        "cover.toggle",
+        "cover.set_cover_position",
+        "cover.set_cover_tilt_position",
+        "valve.open_valve",
+        "valve.close_valve",
+        "valve.toggle",
+        "valve.set_valve_position",
+        "homeassistant.restart",
+        "homeassistant.stop",
+    }
+)
 RequestRuleFunctionExecutor = Callable[[str, dict[str, Any]], Awaitable[Any]]
 _GUARD_SERVICE = "request_rule_guard"
 
@@ -153,12 +179,13 @@ class _NativeActionDenied(GuestModeDenied, TemplateError):
     """
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class RuleActionExecution:
     """One native script's callbacks, inherited by its child script tasks."""
 
     function_executor: RequestRuleFunctionExecutor | None = None
     authorize_action: Callable[[Mapping[str, Any]], None] | None = None
+    effect_error: EffectOutcomeUnknown | EffectResultUnavailable | None = None
 
 
 _NO_RULE_ACTION = RuleActionExecution()
@@ -284,6 +311,8 @@ class _MatchCursor:
 class RequestRuleStore(PropagatingWriteStore):
     """Versioned private Home Assistant storage."""
 
+    _null_payload_label = "Request Rules"
+
     def __init__(self, hass: HomeAssistant, version: int, key: str) -> None:
         """Initialize private, atomic Request Rule storage."""
         super().__init__(hass, version, key, private=True, atomic_writes=True)
@@ -292,12 +321,14 @@ class RequestRuleStore(PropagatingWriteStore):
         self, old_major_version: int, old_minor_version: int, old_data: dict[str, Any]
     ) -> dict[str, Any]:
         """Migrate additive Request Rule storage changes."""
+        if old_data is None:
+            self._raise_null_payload_repair()
         if old_major_version == 1:
             return {
                 "wording_groups": _copy_wording_groups(DEFAULT_WORDING_GROUPS),
                 **old_data,
             }
-        if old_major_version in {2, 3, 4, 5}:
+        if old_major_version in {2, 3, 4, 5, 6}:
             return old_data
         raise NotImplementedError
 
@@ -308,7 +339,7 @@ def _normalize_legacy_consumed_request_scope(value: Any) -> tuple[Any, bool]:
         return value, False
     if value.get("action_type", "local_action") != "model_routing":
         return value, False
-    if value.get("match_type", "equals") not in {"equals", "sentence_pattern"}:
+    if value.get("match_type", "equals") not in ("equals", "sentence_pattern"):
         return value, False
     action = value.get("action")
     if (
@@ -343,12 +374,50 @@ class _NativeConditions:
                     hass, checked
                 )
                 conditions._checkers.append(
-                    await ha_condition.async_from_config(hass, checked)
+                    await cls._async_create_checker(hass, checked)
                 )
         except BaseException:
             conditions.async_unload()
             raise
         return conditions
+
+    @classmethod
+    async def _async_create_checker(cls, hass: HomeAssistant, config: dict) -> Any:
+        # Core's object-based compound factories don't own their partially
+        # initialized children if a later child fails. Older callable-based
+        # factories have no checker lifecycle to manage.
+        checker_name = {
+            "and": "AndConditionChecker",
+            "or": "OrConditionChecker",
+            "not": "NotConditionChecker",
+        }.get(config.get("condition", ""))
+        checker_type = (
+            getattr(ha_condition, checker_name, None) if checker_name else None
+        )
+        if checker_type is None:
+            return await ha_condition.async_from_config(hass, config)
+        enabled = config.get("enabled", True)
+        if isinstance(enabled, Template):
+            try:
+                enabled = enabled.async_render(limited=True)
+            except TemplateError as err:
+                raise HomeAssistantError(
+                    f"Error rendering condition enabled template: {err}"
+                ) from err
+        if not enabled:
+            return await ha_condition.async_from_config(
+                hass, {**config, "enabled": False}
+            )
+        children = cls([])
+        try:
+            for child in config["conditions"]:
+                children._checkers.append(await cls._async_create_checker(hass, child))
+            checker = checker_type(hass, children._checkers)
+            await checker.async_setup()
+        except BaseException:
+            children.async_unload()
+            raise
+        return checker
 
     def check(self, hass: HomeAssistant, variables: dict[str, Any]) -> bool:
         for checker in self._checkers:
@@ -376,12 +445,34 @@ class _NativeConditions:
                     )
 
 
+def _has_tracked_duration(condition: Any) -> bool:
+    """Find native duration options, including inside compound conditions."""
+    if not isinstance(condition, Mapping) or condition.get("enabled") is False:
+        return False
+    options = condition.get("options")
+    if isinstance(options, Mapping) and options.get("for"):
+        return True
+    # HA accepts shorthand keys and a list under `condition`, as well as a
+    # single child mapping under the compound keys.
+    children = condition.get(
+        "conditions", condition.get("and", condition.get("or", condition.get("not")))
+    )
+    if children is None and isinstance(condition.get("condition"), list):
+        children = condition["condition"]
+    return any(_has_tracked_duration(child) for child in cv.ensure_list(children))
+
+
 class RequestRules:
     """Concurrency-safe persisted rules with precomputed matcher state."""
 
     def __init__(
-        self, store: RequestRuleStore, on_change: Callable[[], None] | None = None
+        self,
+        store: RequestRuleStore,
+        on_change: Callable[[], None] | None = None,
+        *,
+        hass: HomeAssistant | None = None,
     ) -> None:
+        self._hass = hass
         self._store = store
         self._on_change = on_change
         self._rules: list[dict[str, Any]] = []
@@ -393,9 +484,13 @@ class RequestRules:
         self._matching_snapshot = _MatchingSnapshot((), ())
         self._committed_matching_snapshot = self._matching_snapshot
         self._condition_checkers: dict[str, _NativeConditions] = {}
+        self._condition_lock = asyncio.Lock()
+        self._condition_epoch = 0
         self._unsubscribe_stop: Callable[[], None] | None = None
         self._diagnostics: dict[str, str] = {}
         self._wording_diagnostics: dict[str, int] = {}
+        self._committed_diagnostics = self._diagnostics
+        self._committed_wording_diagnostics = self._wording_diagnostics
         self._lock = asyncio.Lock()
         self._initialized = False
         self._retired = False
@@ -414,6 +509,7 @@ class RequestRules:
 
     def async_unload(self) -> None:
         """Release native subscriptions when this manager generation retires."""
+        self._condition_epoch += 1
         self._discard_condition_checkers()
         if self._unsubscribe_stop is not None:
             self._unsubscribe_stop()
@@ -489,9 +585,9 @@ class RequestRules:
                             "defaults", DEFAULT_MATCHING
                         )
                     except ValueError:
-                        _LOGGER.warning("Ignoring invalid stored Request Rule defaults")
+                        _LOGGER.warning("Stored Request Rule defaults require repair")
                         migrated = True
-                        self._repair_required = True
+                        self._repair_required = self._routing_repair_required = True
                     try:
                         self._wording_groups = validate_wording_groups(
                             stored.get("wording_groups", DEFAULT_WORDING_GROUPS),
@@ -499,10 +595,10 @@ class RequestRules:
                         )
                     except ValueError:
                         _LOGGER.warning(
-                            "Ignoring invalid stored Request Rule wording groups"
+                            "Stored Request Rule wording groups require repair"
                         )
                         migrated = True
-                        self._repair_required = True
+                        self._repair_required = self._routing_repair_required = True
                     stored_rules = stored.get("rules", [])
                     if not isinstance(stored_rules, Sequence) or isinstance(
                         stored_rules, (str, bytes)
@@ -563,17 +659,29 @@ class RequestRules:
                             self._repair_required = True
                         self._rules.append(validated)
                         migrated = migrated or validated != raw
-                    except ValueError as err:
-                        _LOGGER.warning("Ignoring invalid stored Request Rule: %s", err)
+                    except (TypeError, ValueError) as err:
+                        log_handled_failure(
+                            _LOGGER,
+                            f"Ignoring invalid stored Request Rule in store={getattr(self._store, 'key', 'unknown')}",
+                            err,
+                        )
                         migrated = True
                         self._repair_required = True
-                migrated = self._sort_and_compile() or migrated
+                migrated = await self._async_sort_and_compile() or migrated
+                if self._repair_required:
+                    _LOGGER.warning(
+                        "Request Rules store=%s needs repair; %d validated rules kept in memory. Automatic rewrites are suspended",
+                        getattr(self._store, "key", "unknown"),
+                        len(self._rules),
+                    )
                 if persist_migrations and migrated and not self._repair_required:
                     await self._async_save_locked(reconcile_failure=False)
                 self._require_current_owner()
                 self._remember_committed_state()
                 self._initialized = True
+                await self._async_sync_condition_checkers()
             except BaseException:
+                self._discard_condition_checkers()
                 self._defaults = dict(DEFAULT_MATCHING)
                 self._wording_groups = deepcopy(list(DEFAULT_WORDING_GROUPS))
                 self._groups = []
@@ -665,6 +773,7 @@ class RequestRules:
                 else {}
             ),
             **({"storage_repair_required": True} if self._repair_required else {}),
+            **({"routing_unavailable": True} if self._routing_repair_required else {}),
         }
 
     def rule_snapshot(self, rule_id: str) -> dict[str, Any]:
@@ -715,6 +824,9 @@ class RequestRules:
         }
         if unknown:
             raise ValueError("unknown request_rules fields")
+        version = value.get("storage_version", 1)
+        if type(version) is not int or not 1 <= version <= STORAGE_VERSION:
+            raise ValueError("unsupported request_rules.storage_version")
         defaults = validate_matching_settings(value.get("defaults", DEFAULT_MATCHING))
         wording_groups = validate_wording_groups(
             value.get("wording_groups", DEFAULT_WORDING_GROUPS), strict=False
@@ -772,8 +884,7 @@ class RequestRules:
                 )
                 for rule in prepared["rules"]
             ]
-            self._discard_condition_checkers()
-            self._sort_and_compile()
+            await self._async_sort_and_compile()
             await self._async_save_locked(replacing=True)
 
     async def async_set_defaults(
@@ -784,7 +895,7 @@ class RequestRules:
         async with self._lock:
             self._require_revision_locked(expected_revision)
             self._defaults = defaults
-            self._sort_and_compile()
+            await self._async_sort_and_compile()
             await self._async_save_locked()
         return dict(defaults)
 
@@ -796,7 +907,7 @@ class RequestRules:
         async with self._lock:
             self._require_revision_locked(expected_revision)
             self._wording_groups = groups
-            self._sort_and_compile()
+            await self._async_sort_and_compile()
             await self._async_save_locked()
         return _copy_wording_groups(groups)
 
@@ -814,7 +925,7 @@ class RequestRules:
             self._require_revision_locked(expected_revision)
             self._defaults = defaults
             self._wording_groups = groups
-            self._sort_and_compile()
+            await self._async_sort_and_compile()
             await self._async_save_locked()
             revision = self.revision()
         return {
@@ -846,13 +957,17 @@ class RequestRules:
             self._require_group(rule)
             if any(item["id"] == rule["id"] for item in self._rules):
                 raise ValueError("rule id already exists")
-            _validate_total_pattern_states(
-                [*self._rules, rule], inactive_rule_ids=self._inactive_diagnostic_ids()
+            await asyncio.to_thread(
+                _validate_total_pattern_states,
+                [*self._rules, rule],
+                inactive_rule_ids=self._inactive_diagnostic_ids(),
             )
+            if check_configuration is not None:
+                check_configuration()
             self._rules.append(rule)
-            self._sort_and_compile()
+            await self._async_sort_and_compile(check_configuration)
             await self._async_save_locked()
-        return dict(rule)
+        return self.rule_snapshot(rule["id"])
 
     def preserves_inactive_pattern(
         self, rule_id: str, value: Mapping[str, Any]
@@ -889,6 +1004,7 @@ class RequestRules:
                     "conditions",
                     "ai_input_mode",
                     "ai_input_capture",
+                    "ai_input_custom",
                 )
             )
         )
@@ -960,12 +1076,14 @@ class RequestRules:
             self._require_group(rule)
             prospective = deepcopy(self._rules)
             prospective[index] = rule
-            _validate_total_pattern_states(
+            await asyncio.to_thread(
+                _validate_total_pattern_states,
                 prospective,
                 inactive_rule_ids=self._inactive_diagnostic_ids() - {rule_id},
             )
+            if check_configuration is not None:
+                check_configuration()
             self._rules[index] = rule
-            self._discard_condition_checkers(rule_id)
             match_fields = (
                 "enabled",
                 "phrases",
@@ -979,9 +1097,9 @@ class RequestRules:
             ):
                 self._refresh_snapshot_rule(rule_id, rule)
             else:
-                self._sort_and_compile()
+                await self._async_sort_and_compile(check_configuration)
             await self._async_save_locked()
-        return dict(rule)
+        return self.rule_snapshot(rule_id)
 
     async def async_delete(
         self, rule_id: str, *, expected_revision: str | None = None
@@ -991,17 +1109,22 @@ class RequestRules:
             self._require_revision_locked(expected_revision)
             index = self._index(rule_id)
             del self._rules[index]
-            self._discard_condition_checkers(rule_id)
-            self._sort_and_compile()
+            await self._async_sort_and_compile()
             await self._async_save_locked()
         return True
 
     async def async_duplicate(
-        self, rule_id: str, *, expected_revision: str | None = None
+        self,
+        rule_id: str,
+        *,
+        expected_revision: str | None = None,
+        check_configuration: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Duplicate one rule immediately after its source."""
         async with self._lock:
             self._require_revision_locked(expected_revision)
+            if check_configuration is not None:
+                check_configuration()
             if len(self._rules) >= MAX_RULES:
                 raise ValueError("Request Rule limit reached")
             source_index = self._index(rule_id)
@@ -1018,13 +1141,17 @@ class RequestRules:
             prospective.insert(source_index + 1, rule)
             for order, item in enumerate(prospective):
                 item["order"] = order
-            _validate_total_pattern_states(
-                prospective, inactive_rule_ids=self._inactive_diagnostic_ids()
+            await asyncio.to_thread(
+                _validate_total_pattern_states,
+                prospective,
+                inactive_rule_ids=self._inactive_diagnostic_ids(),
             )
+            if check_configuration is not None:
+                check_configuration()
             self._rules = prospective
-            self._sort_and_compile()
+            await self._async_sort_and_compile(check_configuration)
             await self._async_save_locked()
-        return dict(rule)
+        return self.rule_snapshot(rule["id"])
 
     async def async_move(
         self,
@@ -1070,7 +1197,7 @@ class RequestRules:
             # previously admitted subset. Healthy collections keep the
             # zero-recompile fast path and compiled pattern identities.
             if self._diagnostics:
-                self._sort_and_compile()
+                await self._async_sort_and_compile()
             else:
                 self._reorder_matching_snapshot()
             await self._async_save_locked()
@@ -1176,22 +1303,77 @@ class RequestRules:
         conditions = match.rule.get("conditions", [])
         if not conditions:
             return True
+        rule_id = match.rule["id"]
         try:
-            cached = self._condition_checkers.get(match.rule["id"])
-            if cached is None or cached.config != conditions:
-                self._discard_condition_checkers(match.rule["id"])
-                cached = await _NativeConditions.async_create(hass, conditions)
-                if self._retired:
-                    cached.async_unload()
-                    self._require_current_owner()
-                self._condition_checkers[match.rule["id"]] = cached
-            return cached.check(
-                hass, {"request": {"slots": match.slots}, **match.slots}
-            )
+            variables = {"request": {"slots": match.slots}, **match.slots}
+            cached = self._condition_checkers.get(rule_id)
+            if cached is not None and cached.config == conditions:
+                return cached.check(hass, variables)
+            async with self._condition_lock:
+                cached = self._condition_checkers.get(rule_id)
+                if cached is not None and cached.config == conditions:
+                    return cached.check(hass, variables)
+                checker = await self._async_create_condition_checker(hass, conditions)
+                if self._committed_condition_configs().get(rule_id) == conditions:
+                    self._discard_condition_checkers(rule_id)
+                    self._condition_checkers[rule_id] = checker
+                    return checker.check(hass, variables)
+                try:
+                    # A request can still be evaluating an older committed snapshot.
+                    return checker.check(hass, variables)
+                finally:
+                    checker.async_unload()
         except Exception as err:
             raise HomeAssistantError(
                 "Request Rule condition could not be evaluated"
             ) from err
+
+    def _committed_condition_configs(self) -> dict[str, list[Any]]:
+        if not self.routing_available or self._committed_state is None:
+            return {}
+        return {
+            rule["id"]: rule["conditions"]
+            for rule in self._committed_state["rules"]
+            if rule["enabled"] and rule.get("conditions")
+        }
+
+    async def _async_create_condition_checker(
+        self, hass: HomeAssistant, config: list[Any]
+    ) -> _NativeConditions:
+        self._require_current_owner()
+        epoch = self._condition_epoch
+        checker = await _NativeConditions.async_create(hass, config)
+        if self._retired or self._condition_epoch != epoch:
+            checker.async_unload()
+            raise HomeAssistantError("Request Rule condition tracking stopped")
+        return checker
+
+    async def _async_sync_condition_checkers(self) -> None:
+        """Retain unchanged trackers and start live duration tracking at commit."""
+        async with self._condition_lock:
+            configs = self._committed_condition_configs()
+            for rule_id, checker in tuple(self._condition_checkers.items()):
+                if configs.get(rule_id) != checker.config:
+                    self._discard_condition_checkers(rule_id)
+            if self._hass is None:
+                return
+            epoch = self._condition_epoch
+            for rule_id, config in configs.items():
+                if self._retired or self._condition_epoch != epoch:
+                    return
+                if rule_id in self._condition_checkers or not any(
+                    _has_tracked_duration(condition) for condition in config
+                ):
+                    continue
+                try:
+                    self._condition_checkers[
+                        rule_id
+                    ] = await self._async_create_condition_checker(self._hass, config)
+                except Exception as err:
+                    # Keep other rules available; a matching request can retry setup.
+                    log_handled_failure(
+                        _LOGGER, "Request Rule condition setup failed", err
+                    )
 
     async def async_eligible_matches(
         self, hass: HomeAssistant, text: str, skipped: list[dict[str, str]]
@@ -1315,7 +1497,46 @@ class RequestRules:
                 return index
         raise ValueError("Request Rule not found")
 
-    def _sort_and_compile(self) -> bool:
+    async def _async_sort_and_compile(
+        self, check_configuration: Callable[[], None] | None = None
+    ) -> bool:
+        """Compile an owned candidate without touching HA state from the worker."""
+        candidate = copy(self)
+        # Sorting writes order into each rule. Compilation independently copies
+        # authored action and match data before building the immutable snapshot.
+        candidate._rules = [dict(rule) for rule in self._rules]
+        loop = asyncio.get_running_loop()
+
+        def validate_local_action(
+            action: Mapping[str, Any], captures: set[str]
+        ) -> None:
+            async def validate() -> None:
+                _validate_action("local_action", action, capture_names=captures)
+
+            # HA template schema validators require the event-loop thread.
+            asyncio.run_coroutine_threadsafe(validate(), loop).result()
+
+        try:
+            changed = await async_settle_owned_operation(
+                asyncio.to_thread(candidate._sort_and_compile, validate_local_action)
+            )
+            self._require_current_owner()
+            if check_configuration is not None:
+                check_configuration()
+        except BaseException:
+            self._restore_committed_state()
+            raise
+        self._rules = candidate._rules
+        self._matching_snapshot = candidate._matching_snapshot
+        self._diagnostics = candidate._diagnostics
+        self._wording_diagnostics = candidate._wording_diagnostics
+        return changed
+
+    def _sort_and_compile(
+        self,
+        validate_local_action: Callable[[Mapping[str, Any], set[str]], None]
+        | None = None,
+    ) -> bool:
         """Sort, reindex, compile safe rules, and retain diagnostics for unsafe ones."""
         raw_wording = tuple(
             (g["canonical"], tuple(g["alternatives"])) for g in self._wording_groups
@@ -1414,16 +1635,25 @@ class RequestRules:
                 rule[MATCH_REPAIR] = repair_issue
             else:
                 try:
-                    _validate_action(
-                        rule["action_type"],
-                        rule["action"],
-                        capture_names=phrase_slots[0]
+                    captures = (
+                        phrase_slots[0]
                         if rule["match_type"] == "sentence_pattern"
-                        else set(),
+                        else set()
                     )
+                    if (
+                        validate_local_action is not None
+                        and rule["action_type"] == "local_action"
+                    ):
+                        validate_local_action(rule["action"], captures)
+                    else:
+                        _validate_action(
+                            rule["action_type"], rule["action"], capture_names=captures
+                        )
                 except ValueError as err:
-                    diagnostics[rule["id"]] = f"Action is inactive: {err}"
-                    continue
+                    diagnostics[rule["id"]] = f"Invalid Home Assistant action: {err}"
+                    rule[MATCH_REPAIR] = (
+                        "Review the Home Assistant action sequence in Extended OpenAI > Request Rules."
+                    )
             if rule["enabled"]:
                 if rule["match_type"] == "sentence_pattern":
                     total_pattern_states += state_count
@@ -1453,8 +1683,10 @@ class RequestRules:
         def commit() -> None:
             self._remember_committed_state()
             if replacing:
+                self._discard_condition_checkers()
                 self._initialized = not self._retired
                 self._repair_required = self._routing_repair_required = False
+            self._notify_change()
 
         await _async_settle_transactional_save(
             self._store.async_save(
@@ -1471,7 +1703,14 @@ class RequestRules:
             commit,
             self._async_reconcile_failed_save if reconcile_failure else None,
             self._invalidate_after_unreadable_store,
+            reconcile_committed_state=(
+                self._async_sync_condition_checkers
+                if self._initialized or replacing
+                else None
+            ),
         )
+
+    def _notify_change(self) -> None:
         if self._on_change is not None:
             try:
                 self._on_change()
@@ -1483,7 +1722,7 @@ class RequestRules:
     async def _async_reconcile_failed_save(self) -> None:
         """Adopt the validated Store state when a failed acknowledgement followed rename."""
         disk_state = RequestRules(self._store)
-        await disk_state.async_initialize()
+        await disk_state.async_initialize(persist_migrations=False)
         self._repair_required = disk_state._repair_required
         self._routing_repair_required = disk_state._routing_repair_required
         if not disk_state._initialized:
@@ -1505,14 +1744,15 @@ class RequestRules:
             and disk_state._revision_generation == self._committed_revision_generation
             and disk_state._opaque_fields == self._committed_opaque_fields
         )
-        self._discard_condition_checkers()
         self._defaults = deepcopy(disk_state._defaults)
         self._opaque_fields = deepcopy(disk_state._opaque_fields)
         self._wording_groups = deepcopy(disk_state._wording_groups)
         self._groups = deepcopy(disk_state._groups)
         self._rules = deepcopy(disk_state._rules)
         self._revision_generation = disk_state._revision_generation
-        self._sort_and_compile()
+        self._matching_snapshot = disk_state._matching_snapshot
+        self._diagnostics = disk_state._diagnostics
+        self._wording_diagnostics = disk_state._wording_diagnostics
         if matches_committed and not matches_candidate:
             # The failed mutation did not reach disk. Keep its revision unchanged.
             self._committed_state = deepcopy(disk_snapshot)
@@ -1523,6 +1763,10 @@ class RequestRules:
             # manager's committed baseline, including its durable revision.
             self._remember_committed_state()
         self._initialized = not self._retired
+        if self._initialized:
+            if not matches_committed:
+                self._notify_change()
+            await self._async_sync_condition_checkers()
 
     def _invalidate_after_unreadable_store(self) -> None:
         """Fail closed when the authoritative Request Rules file cannot be read."""
@@ -1555,26 +1799,36 @@ class RequestRules:
         # Assist reads one immutable committed generation without waiting behind
         # management I/O. Candidate compilation never grants execution authority.
         self._committed_matching_snapshot = self._matching_snapshot
+        self._committed_diagnostics = self._diagnostics
+        self._committed_wording_diagnostics = self._wording_diagnostics
 
     def _restore_committed_state(self) -> None:
         snapshot = self._committed_state
         if snapshot is None:
             return
-        self._discard_condition_checkers()
         self._defaults = deepcopy(snapshot["defaults"])
         self._opaque_fields = deepcopy(self._committed_opaque_fields)
         self._wording_groups = deepcopy(snapshot["wording_groups"])
         self._groups = deepcopy(snapshot["groups"])
         self._rules = deepcopy(snapshot["rules"])
         self._revision_generation = self._committed_revision_generation
-        self._sort_and_compile()
+        self._matching_snapshot = self._committed_matching_snapshot
+        self._diagnostics = self._committed_diagnostics
+        self._wording_diagnostics = self._committed_wording_diagnostics
+
+
+class _ConversationRoute(NamedTuple):
+    values: dict[str, str]
+    last_used: float
+    timeout: int
+    sources: tuple[tuple[str, str], ...] = ()
 
 
 class RequestRuleRuntime:
     """Per-agent, in-memory conversation routing overrides."""
 
     def __init__(self) -> None:
-        self._conversation_overrides: dict[str, tuple[dict[str, str], float, int]] = {}
+        self._conversation_overrides: dict[str, _ConversationRoute] = {}
         self._requests = ConversationRequests[str]()
 
     def get(
@@ -1583,24 +1837,19 @@ class RequestRuleRuntime:
         timeout_minutes: int = DEFAULT_CONVERSATION_TIMEOUT_MINUTES,
     ) -> dict[str, str]:
         now = monotonic()
-        for key, (_, last_used, stored_timeout) in list(
-            self._conversation_overrides.items()
-        ):
+        for key, route in list(self._conversation_overrides.items()):
             if (
                 not self._requests.active(key)
-                and now - last_used >= max(1, stored_timeout) * 60
+                and now - route.last_used >= max(1, route.timeout) * 60
             ):
                 self._conversation_overrides.pop(key, None)
         entry = self._conversation_overrides.get(session_id)
         if entry is None:
             return {}
-        values, _, _ = entry
-        self._conversation_overrides[session_id] = (
-            values,
-            now,
-            max(1, timeout_minutes),
+        self._conversation_overrides[session_id] = entry._replace(
+            last_used=now, timeout=max(1, timeout_minutes)
         )
-        return dict(values)
+        return dict(entry.values)
 
     def begin_request(self, session_id: str, timeout_minutes: int) -> object:
         """Resolve idle expiration before protecting an active request."""
@@ -1612,13 +1861,12 @@ class RequestRuleRuntime:
         entry = self._conversation_overrides.get(session_id)
         if entry is None:
             return {}
-        values, last_used, timeout = entry
         if (
             not self._requests.active(session_id)
-            and monotonic() - last_used >= timeout * 60
+            and monotonic() - entry.last_used >= entry.timeout * 60
         ):
             return {}
-        return dict(values)
+        return dict(entry.values)
 
     def request_ownership(
         self, session_id: str
@@ -1631,21 +1879,50 @@ class RequestRuleRuntime:
         session_id = self._requests.finish(token, successful=successful)
         entry = self._conversation_overrides.get(session_id) if session_id else None
         if session_id is not None and entry is not None:
-            values, _, timeout = entry
-            self._conversation_overrides[session_id] = (values, monotonic(), timeout)
+            self._conversation_overrides[session_id] = entry._replace(
+                last_used=monotonic()
+            )
+        self._limit_inactive_routes()
 
     def set(
         self,
         session_id: str,
         override: Mapping[str, str],
         timeout_minutes: int = DEFAULT_CONVERSATION_TIMEOUT_MINUTES,
+        *,
+        rule_id: str | None = None,
     ) -> None:
         values = {**self.get(session_id, timeout_minutes), **dict(override)}
-        self._conversation_overrides[session_id] = (
+        previous = self._conversation_overrides.get(session_id)
+        sources = {
+            key: source
+            for key, source in (previous.sources if previous else ())
+            if key not in override
+        }
+        if rule_id:
+            sources.update(dict.fromkeys(override, rule_id))
+        self._conversation_overrides[session_id] = _ConversationRoute(
             values,
             monotonic(),
             max(1, timeout_minutes),
+            tuple(sources.items()),
         )
+        self._limit_inactive_routes(protected=session_id)
+
+    def _limit_inactive_routes(self, *, protected: str | None = None) -> None:
+        """Evict the least recently used idle routes while retaining active owners."""
+        routes = self._conversation_overrides
+        if len(routes) <= _MAX_INACTIVE_ROUTING_SESSIONS:
+            return
+        active = self._requests.owners
+        excess = (
+            len(routes) - len(active & routes.keys()) - _MAX_INACTIVE_ROUTING_SESSIONS
+        )
+        if excess <= 0:
+            return
+        inactive = (key for key in routes if key != protected and key not in active)
+        for key in nsmallest(excess, inactive, key=lambda key: routes[key].last_used):
+            del routes[key]
 
     def reset(self, session_id: str) -> None:
         """Clear routing without ending the request that issued the reset."""
@@ -1660,6 +1937,7 @@ class RequestRuleRuntime:
             for key, override in self._conversation_overrides.items()
             if key in retain
         }
+        self._limit_inactive_routes()
 
     def reset_continuity(self, continuity_key: str) -> None:
         """Invalidate every conversation generation owned by an ended continuity."""
@@ -1690,6 +1968,22 @@ class RequestRuleRuntime:
             **self.get(session_id, timeout_minutes),
             **request_values,
         }
+
+    def effective_routing_sources(
+        self, session_id: str, request_override: Mapping[str, str] | None
+    ) -> tuple[str, ...]:
+        """Report sources still contributing to the resolved conversation route."""
+        if request_override and request_override.get(_REQUEST_RESET_SENTINEL) == "1":
+            return ()
+        route = self._conversation_overrides.get(session_id)
+        if route is None:
+            return ()
+        overrides = request_override or {}
+        return tuple(
+            dict.fromkeys(
+                source for key, source in route.sources if key not in overrides
+            )
+        )
 
 
 def request_rule_session_id(continuity_key: str | None, conversation_id: str) -> str:
@@ -1822,6 +2116,7 @@ def validate_rule(
         "continue_matching",
         "ai_input_mode",
         "ai_input_capture",
+        "ai_input_custom",
         FUNCTION_RESPONSE_VERSION_FIELD,
     }
     unknown = set(value) - allowed
@@ -1902,33 +2197,54 @@ def validate_rule(
     if needs_matching_repair and not allow_legacy_matching:
         raise ValueError(CONTINUE_MATCHING_REPAIR)
     ai_input_mode = value.get("ai_input_mode", "original")
-    if ai_input_mode not in {"original", "capture"}:
-        raise ValueError("AI input must be Original request or Captured value")
+    if not isinstance(ai_input_mode, str) or ai_input_mode not in {
+        "original",
+        "capture",
+        "custom",
+    }:
+        raise ValueError(
+            "AI input must be Original request, Captured value or Custom input"
+        )
     ai_input_capture = value.get("ai_input_capture")
+    ai_input_custom = value.get("ai_input_custom")
+    input_references: set[str] = set()
     if ai_input_mode == "capture":
         if match_type != "sentence_pattern" or not isinstance(ai_input_capture, str):
             raise ValueError("Captured AI input requires a Sentence Pattern capture")
-        if sentence_valid and ai_input_capture not in slot_names:
-            raise ValueError("Captured AI input must exist in every trigger")
+        input_references = {ai_input_capture}
+    elif ai_input_capture is not None:
+        raise ValueError(
+            f"{'Original' if ai_input_mode == 'original' else 'Custom'} AI input cannot select a capture"
+        )
+    if ai_input_mode == "custom":
+        ai_input_custom = _validate_ai_input_text(
+            ai_input_custom, MAX_CUSTOM_AI_INPUT_CHARS, "Custom AI input"
+        )
+        input_references = set(SLOT_REFERENCE.findall(ai_input_custom))
+    elif ai_input_custom is not None:
+        raise ValueError("Only Custom input can include a custom request")
+    input_label = (
+        "Captured AI input" if ai_input_mode == "capture" else "Custom AI input"
+    )
+    if input_references and sentence_valid:
+        if input_references - set(slot_names):
+            raise ValueError(f"{input_label} must exist in every trigger")
         required_phrases = (
             compiled_phrases
             if validate_sentence_pattern
             else [_compile_sentence_pattern(phrase) for phrase in phrases]
-            if sentence_valid
-            else []
         )
         if any(
-            ai_input_capture
-            not in cast(
-                CompiledSentencePattern, item.sentence_pattern
-            ).required_capture_names
+            input_references.difference(
+                cast(
+                    CompiledSentencePattern, item.sentence_pattern
+                ).required_capture_names
+            )
             for item in required_phrases
         ):
-            raise ValueError("Captured AI input must be present on every match")
-        if not action["continue_to_ai"]:
-            raise ValueError("Captured AI input requires Continue to AI")
-    elif ai_input_capture is not None:
-        raise ValueError("Original AI input cannot select a capture")
+            raise ValueError(f"{input_label} must be present on every match")
+    if ai_input_mode != "original" and not action["continue_to_ai"]:
+        raise ValueError(f"{input_label} requires Continue to AI")
     conditions = value.get("conditions", [])
     if not isinstance(conditions, list) or len(conditions) > MAX_ACTIONS:
         raise ValueError("Only when conditions must be a list of at most 20 conditions")
@@ -1941,7 +2257,11 @@ def validate_rule(
     if group_id is not None:
         group_id = _clean(group_id, 64, "group id")
     if action_type == "model_routing":
-        referenced_slots = _referenced_slots(action["success_response"])
+        referenced_slots = (
+            set()
+            if action["continue_to_ai"]
+            else _referenced_slots(action["success_response"])
+        )
     else:
         referenced_slots = _referenced_slots(action) | _legacy_action_slots(raw_action)
     response_version = value.get(FUNCTION_RESPONSE_VERSION_FIELD)
@@ -1975,7 +2295,7 @@ def validate_rule(
             "the rest of the conversation scope"
         )
     behavior = value.get("matching_behavior", "defaults")
-    if behavior not in {"defaults", "custom"}:
+    if not isinstance(behavior, str) or behavior not in {"defaults", "custom"}:
         raise ValueError("matching_behavior must be defaults or custom")
     matching = validate_matching_settings(value.get("matching", DEFAULT_MATCHING))
     order = value.get("order", 0)
@@ -2001,6 +2321,7 @@ def validate_rule(
         **({"continue_matching": True} if needs_matching_repair else {}),
         "ai_input_mode": ai_input_mode,
         "ai_input_capture": ai_input_capture,
+        **({"ai_input_custom": ai_input_custom} if ai_input_mode == "custom" else {}),
         **(
             {FUNCTION_RESPONSE_VERSION_FIELD: response_version}
             if response_version is not None
@@ -2139,7 +2460,12 @@ def _validate_action(
         model = ""
         underlying_model = ""
         effort = ""
-    if not reset and not model and not effort:
+    if (
+        not reset
+        and not model
+        and not effort
+        and (value.get("continue_to_ai") is not True or underlying_model)
+    ):
         raise ValueError("model routing must set a model or reasoning effort")
     if effort and not dynamic and effort not in all_reasoning_efforts():
         raise ValueError("unsupported reasoning effort")
@@ -2171,11 +2497,6 @@ def _validate_ha_action(value: Any) -> dict[str, Any]:
         )
     domain = _clean(value.get("domain"), 64, "domain")
     service = _clean(value.get("service"), 64, "service")
-    result = {
-        "action": f"{domain}.{service}",
-        "target": _migrate_slot_templates(dict(value.get("target") or {})),
-        "data": _migrate_slot_templates(dict(value.get("data") or {})),
-    }
     if not re.fullmatch(r"[a-z0-9_]+", domain) or not re.fullmatch(
         r"[a-z0-9_]+", service
     ):
@@ -2184,7 +2505,11 @@ def _validate_ha_action(value: Any) -> dict[str, Any]:
         value.get("data", {}), Mapping
     ):
         raise ValueError("action target and data must be objects")
-    return result
+    return {
+        "action": f"{domain}.{service}",
+        "target": _migrate_slot_templates(dict(value.get("target", {}))),
+        "data": _migrate_slot_templates(dict(value.get("data", {}))),
+    }
 
 
 def _validate_local_action(value: Any) -> dict[str, Any]:
@@ -2456,6 +2781,7 @@ def _prepare_concrete_captures(
     validation: bool = False,
     concrete: bool = False,
     key: str | None = None,
+    lazy_capture: Callable[[re.Match[str]], str] | None = None,
     _selectors: dict[int, frozenset[str]] | None = None,
 ) -> Any:
     """Resolve concrete HA selectors; leave native lazy fields to HA templates."""
@@ -2470,6 +2796,7 @@ def _prepare_concrete_captures(
                 validation=validation,
                 key=str(name),
                 concrete=name in selector_fields,
+                lazy_capture=lazy_capture,
                 _selectors=_selectors,
             )
             for name, item in value.items()
@@ -2482,6 +2809,7 @@ def _prepare_concrete_captures(
                 validation=validation,
                 concrete=concrete,
                 key=key,
+                lazy_capture=lazy_capture,
                 _selectors=_selectors,
             )
             for item in value
@@ -2491,23 +2819,10 @@ def _prepare_concrete_captures(
     if concrete:
 
         def capture(match: re.Match[str]) -> str:
-            name = match.group(1)
-            if validation:
-                if slots is not None and name not in slots:
-                    raise ValueError(
-                        f"Home Assistant {key} requires a capture available before execution"
-                    )
-                return "request_rule_template"
-            if slots is None or name not in slots:
-                raise ValueError(f"Captured selector {name} is unavailable")
-            return slots[name]
-
-        rendered = SLOT_REFERENCE.sub(capture, value)
-
-        # Deterministic authored slot expressions have the same concrete contract.
-        def concrete_jinja(match: re.Match[str]) -> str:
-            name = next(name for name in match.groups() if name is not None)
-            if match.group(4) is not None and (slots is None or name not in slots):
+            name = next((name for name in match.groups()[:5] if name is not None), None)
+            if name is None or (
+                match.group(4) is not None and (slots is None or name not in slots)
+            ):
                 raise ValueError(
                     f"Home Assistant {key} requires a concrete selector; use a capture"
                 )
@@ -2521,11 +2836,7 @@ def _prepare_concrete_captures(
                 raise ValueError(f"Captured selector {name} is unavailable")
             return slots[name]
 
-        rendered = JINJA_SLOT_REFERENCE.sub(concrete_jinja, rendered)
-        if any(marker in rendered for marker in ("{{", "{%", "{#")):
-            raise ValueError(
-                f"Home Assistant {key} requires a concrete selector; use a capture"
-            )
+        rendered = DETERMINISTIC_CAPTURE_REFERENCE.sub(capture, value)
         if (
             validation
             and key in {"entity_id", "scene", "zone"}
@@ -2540,7 +2851,7 @@ def _prepare_concrete_captures(
         return SLOT_REFERENCE.sub(
             lambda match: "{{ request.slots[" + repr(match.group(1)) + "] }}", value
         )
-    return value
+    return SLOT_REFERENCE.sub(lazy_capture, value) if lazy_capture else value
 
 
 def _validate_script_complexity(value: Any, *, depth: int = 0) -> int:
@@ -2639,25 +2950,43 @@ def rule_has_sensitive_actions(rule: Mapping[str, Any]) -> bool:
         return False
     actions = cast(Mapping[str, Any], rule.get("action", {})).get("actions", [])
     for action in _iter_script_actions(cast(Sequence[Mapping[str, Any]], actions)):
-        service_name = str(action.get("action", action.get("service", "")))
-        domain, _, service = service_name.casefold().partition(".")
-        if domain in SENSITIVE_DOMAINS or (
-            domain == "cover" and any(term in service for term in ("open", "close"))
+        service_name = str(action.get("action", action.get("service", ""))).casefold()
+        domain, _, service = service_name.partition(".")
+        if (
+            domain in SENSITIVE_DOMAINS
+            or service_name in SENSITIVE_SERVICES
+            or (domain == "cover" and service.startswith(("open_", "close_")))
         ):
             return True
     return False
 
 
+def request_rule_function_active() -> bool:
+    """Identify execution that belongs to a configured Request Rule."""
+    return _ACTIVE_RULE_ACTION.get().function_executor is not None
+
+
 async def async_call_active_function(function: str, arguments: Any) -> Any:
     """Execute an integration function in the active Request Rule context."""
-    executor = _ACTIVE_RULE_ACTION.get().function_executor
+    execution = _ACTIVE_RULE_ACTION.get()
+    executor = execution.function_executor
     if executor is None:
         raise HomeAssistantError(
             "This action is only available while a Request Rule is running"
         )
     if not isinstance(arguments, Mapping):
         raise HomeAssistantError("Function arguments must be an object")
-    return await executor(function, dict(arguments))
+    try:
+        return await executor(function, dict(arguments))
+    except (EffectOutcomeUnknown, EffectResultUnavailable) as err:
+        # HA may consume a recoverable service failure. Retain the producer's
+        # outcome in the owning rule even if native execution goes on.
+        if execution.effect_error is None or (
+            isinstance(err, EffectOutcomeUnknown)
+            and not isinstance(execution.effect_error, EffectOutcomeUnknown)
+        ):
+            execution.effect_error = err
+        raise
 
 
 def _require_exact_integer_update(previous: Any, updated: Any) -> None:
@@ -2694,24 +3023,15 @@ def _native_action_sequence(
     """Resolve selectors and pass exact request captures to native templates."""
     slot_lookup_name = f"__eoai_slot_text_{uuid4().hex}"
 
-    def native_templates(value: Any) -> Any:
-        if isinstance(value, str):
-            return SLOT_REFERENCE.sub(
-                lambda match: (
-                    "{{ " + slot_lookup_name + "(" + repr(match.group(1)) + ") }}"
-                    if match.group(1) in slots
-                    else match.group(0)
-                ),
-                value,
-            )
-        if isinstance(value, Mapping):
-            return {key: native_templates(item) for key, item in value.items()}
-        if isinstance(value, list):
-            return [native_templates(item) for item in value]
-        return value
+    def lazy_capture(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name in slots:
+            return "{{ " + slot_lookup_name + "(" + repr(name) + ") }}"
+        return match.group(0)
 
     return [
-        native_templates(_prepare_concrete_captures(step, slots)) for step in actions
+        _prepare_concrete_captures(step, slots, lazy_capture=lazy_capture)
+        for step in actions
     ]
 
 
@@ -2758,27 +3078,39 @@ def _outcome_probes(
     return sequence, completed, stopped
 
 
-def _resolve_guest_slot_templates(value: Any, slots: Mapping[str, str]) -> Any:
+def _resolve_guest_slot_templates(
+    value: Any, slots: Mapping[str, str], *, include_legacy: bool = False
+) -> Any:
     """Resolve only deterministic captured-value templates for Guest preflight."""
 
     def replace_slot(match: re.Match[str]) -> str:
-        name = next(name for name in match.groups() if name is not None)
-        if name not in slots:
+        if match.group(5) is not None and not include_legacy:
+            return match.group(0)
+        name = next((name for name in match.groups()[:5] if name is not None), None)
+        if name is None or name not in slots:
             raise GuestModeDenied(GUEST_MODE_UNAVAILABLE)
         return slots[name]
 
     if isinstance(value, str):
-        rendered = JINJA_SLOT_REFERENCE.sub(replace_slot, value)
-        if "{{" in rendered or "{%" in rendered or "{#" in rendered:
-            raise GuestModeDenied(GUEST_MODE_UNAVAILABLE)
-        return rendered
+        return DETERMINISTIC_CAPTURE_REFERENCE.sub(replace_slot, value)
     if isinstance(value, Mapping):
+        if (
+            include_legacy
+            and set(value) == {"value_from", "slot"}
+            and value.get("value_from") == "slot"
+        ):
+            return slots[str(value["slot"])]
         return {
-            key: _resolve_guest_slot_templates(item, slots)
+            key: _resolve_guest_slot_templates(
+                item, slots, include_legacy=include_legacy
+            )
             for key, item in value.items()
         }
     if isinstance(value, list):
-        return [_resolve_guest_slot_templates(item, slots) for item in value]
+        return [
+            _resolve_guest_slot_templates(item, slots, include_legacy=include_legacy)
+            for item in value
+        ]
     return value
 
 
@@ -2884,9 +3216,10 @@ async def _async_guest_functions_allowed(
         if not is_function_service_action(step):
             continue
         if tools is None:
-            tools = _runtime_configured_function_tools(request_options or {})
+            options = request_options or {}
+            tools = _runtime_configured_function_tools(options)
             groups = _runtime_validate_function_groups(
-                (request_options or {}).get("function_groups", []), tools
+                options.get("function_groups", []), tools, options=options
             )
             disabled = {
                 name
@@ -2899,8 +3232,8 @@ async def _async_guest_functions_allowed(
                 for tool in tools
                 if function_tool_enabled(tool) and tool["spec"]["name"] not in disabled
             ]
-        data = resolve_slot_values(
-            _resolve_guest_slot_templates(effective_service_payload(step), slots), slots
+        data = _resolve_guest_slot_templates(
+            effective_service_payload(step), slots, include_legacy=True
         )
         if not isinstance(data, Mapping):
             return False
@@ -3128,6 +3461,64 @@ def validate_routed_request_options(
     )
 
 
+def request_rule_changes_routing(rule: Mapping[str, Any]) -> bool:
+    """Whether the rule applies or resets an AI setting."""
+    action = rule.get("action", {})
+    return rule.get("action_type") == "model_routing" and any(
+        action.get(key) for key in ("reset", *ROUTING_CHOICE_FIELDS)
+    )
+
+
+def saved_inherited_reasoning_effort(rule: Mapping[str, Any]) -> str | None:
+    """Return the effort from an enabled route that inherits its model."""
+    if (
+        not rule.get("enabled", True)
+        or rule.get("action_type") != "model_routing"
+        or request_rule_repair(rule)
+    ):
+        return None
+    action = rule.get("action", {})
+    if action.get("reset") or action.get("model") or action.get("azure_model"):
+        return None
+    effort = action.get("reasoning_effort")
+    return effort if isinstance(effort, str) and effort else None
+
+
+def incompatible_inherited_model_rule(
+    rules: Sequence[Mapping[str, Any]],
+    current: Mapping[str, Any],
+    candidate: Mapping[str, Any],
+    entry_data: Mapping[str, Any],
+) -> Mapping[str, Any] | None:
+    """Find a working saved route that the proposed default would break."""
+    from .request import capability_model_identity
+
+    provider = api_provider_from_data(entry_data)
+
+    def validate(options: Mapping[str, Any], effort: str) -> None:
+        _validate_effective_reasoning(
+            capability_model_identity(options, entry_data), effort, provider=provider
+        )
+        validate_routed_request_options(
+            {**options, CONF_REASONING_EFFORT: effort},
+            entry_data,
+            reserve_ha_tools=True,
+        )
+
+    for rule in rules:
+        if (effort := saved_inherited_reasoning_effort(rule)) is None:
+            continue
+        try:
+            validate(current, effort)
+        except HomeAssistantError:
+            continue
+        try:
+            validate(candidate, effort)
+        except HomeAssistantError:
+            return rule
+    return None
+
+
 def validate_rule_model_request(
     rule: Mapping[str, Any],
     options: Mapping[str, Any],
@@ -3137,7 +3528,7 @@ def validate_rule_model_request(
     reserve_ha_tools: bool = False,
 ) -> None:
     """Reject statically invalid routes at every Request Rule write boundary."""
-    if rule.get("action_type") != "model_routing" or request_rule_repair(rule):
+    if not request_rule_changes_routing(rule) or request_rule_repair(rule):
         return
     action = rule["action"]
     if action.get("reset"):
@@ -3163,9 +3554,7 @@ def validate_rule_model_request(
         _validate_effective_reasoning(
             capability_model_identity(candidate, entry_data),
             effort,
-            provider=effective_api_provider(
-                entry_data.get("api_provider"), entry_data.get("base_url")
-            ),
+            provider=api_provider_from_data(entry_data),
         )
     validate_routed_request_options(
         candidate,
@@ -3211,10 +3600,40 @@ def _validate_effective_reasoning(
         )
 
 
+def _validate_ai_input_text(value: Any, maximum: int, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field} is required")
+    if len(value) > maximum:
+        raise ValueError(f"{field} is too long (maximum {maximum} characters)")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as err:
+        raise ValueError(f"{field} contains invalid Unicode") from err
+    return value
+
+
 def rule_provider_input(match: RuleMatch, original_text: str) -> str | None:
-    """Resolve only an explicitly selected, validated capture at handoff."""
+    """Resolve selected captures once, before local actions or routing changes."""
     rule = match.rule
-    if rule.get("ai_input_mode", "original") != "capture":
+    mode = rule.get("ai_input_mode", "original")
+    if mode == "custom":
+        try:
+            authored = _validate_ai_input_text(
+                rule.get("ai_input_custom"),
+                MAX_CUSTOM_AI_INPUT_CHARS,
+                "Custom AI input",
+            )
+            expanded = resolve_slot_values(authored, match.slots)
+            return _validate_ai_input_text(
+                expanded, MAX_EXPANDED_AI_INPUT_CHARS, "Expanded custom AI input"
+            )
+        except KeyError as err:
+            raise HomeAssistantError(
+                "A capture used in the custom AI input is unavailable"
+            ) from err
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+    if mode != "capture":
         return None
     capture = rule.get("ai_input_capture")
     if not isinstance(capture, str):
@@ -3294,10 +3713,13 @@ async def async_evaluate_rule(
 
     try:
         match = await rules.async_match(hass, text)
+    except SentenceMatchInputLimitError as err:
+        require_matching_revision()
+        _LOGGER.debug("Skipping Request Rules for unsupported input: %s", err)
+        return None
     except SentenceMatchLimitError as err:
         require_matching_revision()
-        _LOGGER.warning("Skipping Request Rules for bounded matching failure: %s", err)
-        return None
+        raise HomeAssistantError(str(err)) from err
     require_matching_revision()
     if match is None:
         return None
@@ -3358,6 +3780,11 @@ async def _async_evaluate_matched_rule(
             successful=False,
             terminal=True,
         )
+    provider_input = (
+        rule_provider_input(match, original_text)
+        if action.get("continue_to_ai")
+        else None
+    )
     if rule["action_type"] == "local_action":
         policy = guest_policy or GuestCapabilityPolicy.unrestricted()
         executable_actions = action["actions"]
@@ -3467,18 +3894,21 @@ async def _async_evaluate_matched_rule(
                 log_exceptions=False,
             )
 
-            action_token = _ACTIVE_RULE_ACTION.set(
-                RuleActionExecution(function_executor, authorize_prepared)
+            action_execution = RuleActionExecution(
+                function_executor, authorize_prepared
             )
+            action_token = _ACTIVE_RULE_ACTION.set(action_execution)
             execution = StopReason()
             execution_token = script_execution_cv.set(execution)
-            cancelled = False
+            cancelled = failed = completed = False
             try:
                 run_result = await async_run_script(
                     script,
                     {**match.slots, "request": {"slots": dict(match.slots)}},
                     context,
                 )
+                if action_execution.effect_error is not None:
+                    raise action_execution.effect_error
                 variables = run_result.variables if run_result is not None else {}
                 if (
                     execution.script_execution in {"aborted", "error", "cancelled"}
@@ -3487,12 +3917,14 @@ async def _async_evaluate_matched_rule(
                         variables.get(completion_marker) or variables.get(stop_marker)
                     )
                 ):
+                    failed = True
                     return RuleEvaluation(
                         match,
                         True,
                         resolve_slot_values(action["failure_response"], match.slots),
                         successful=False,
                     )
+                completed = True
                 conversation_response = run_result.conversation_response
                 if (
                     conversation_response is not UNDEFINED
@@ -3507,24 +3939,38 @@ async def _async_evaluate_matched_rule(
             except asyncio.CancelledError:
                 cancelled = True
                 raise
+            except BaseException as error:
+                failed = True
+                if (
+                    isinstance(error, Exception)
+                    and action_execution.effect_error is not None
+                    and error is not action_execution.effect_error
+                ):
+                    raise action_execution.effect_error from None
+                raise
             finally:
                 script_execution_cv.reset(execution_token)
                 _ACTIVE_RULE_ACTION.reset(action_token)
                 # Script.async_unload was added after our minimum supported HA.
                 # Older Script releases expose async_stop for the same final
                 # run cleanup; keep using async_unload where it is available.
-                await async_cleanup_script(script, cancelled=cancelled)
+                await async_cleanup_script(
+                    script, cancelled=cancelled, failed=failed, completed=completed
+                )
+        except (EffectOutcomeUnknown, EffectResultUnavailable) as err:
+            return RuleEvaluation(
+                match, True, str(err), successful=False, terminal=True
+            )
         except GuestModeDenied, _GuestTemplateDenied:
             return RuleEvaluation(match, True, GUEST_MODE_UNAVAILABLE, successful=False)
         except Exception as err:
             if require_matching_revision is not None:
                 require_matching_revision()
-            _LOGGER.error(
-                "Request Rule '%s' failed while running its local Home Assistant "
-                "action. Review the rule's actions and referenced entities/services "
-                "in Extended OpenAI > Request Rules (%s)",
-                rule.get("name") or rule["id"],
-                type(err).__name__,
+            log_handled_failure(
+                _LOGGER,
+                f"Request Rule {rule['id']} failed while running local actions. Review the action sequence in Extended OpenAI > Request Rules and the Home Assistant script trace",
+                err,
+                level=logging.ERROR,
             )
             return RuleEvaluation(
                 match,
@@ -3533,9 +3979,7 @@ async def _async_evaluate_matched_rule(
                 successful=False,
             )
         if action["continue_to_ai"] and not stopped:
-            return RuleEvaluation(
-                match, False, provider_input=rule_provider_input(match, original_text)
-            )
+            return RuleEvaluation(match, False, provider_input=provider_input)
         try:
             response = resolve_slot_values(action["success_response"], match.slots)
         except (ValueError, KeyError, TypeError) as err:
@@ -3577,6 +4021,12 @@ async def _async_evaluate_matched_rule(
             )
         return RuleEvaluation(match, True, response, terminal=stopped)
 
+    consume = not action["continue_to_ai"]
+    response = (
+        resolve_slot_values(action["success_response"], match.slots)
+        if consume
+        else None
+    )
     if action["reset"]:
         if action["scope"] == "conversation" and (
             can_retain_conversation_route is None or can_retain_conversation_route()
@@ -3587,15 +4037,14 @@ async def _async_evaluate_matched_rule(
             request_override = {_REQUEST_RESET_SENTINEL: "1"}
         return RuleEvaluation(
             match,
-            not action["continue_to_ai"],
-            resolve_slot_values(action["success_response"], match.slots),
+            consume,
+            response,
             request_override,
-            provider_input=(
-                rule_provider_input(match, original_text)
-                if action["continue_to_ai"]
-                else None
-            ),
+            provider_input=provider_input,
         )
+
+    if not request_rule_changes_routing(rule):
+        return RuleEvaluation(match, False, provider_input=provider_input)
 
     model = action.get("model")
     effort = action.get("reasoning_effort")
@@ -3621,10 +4070,7 @@ async def _async_evaluate_matched_rule(
         _validate_effective_reasoning(
             capability_model,
             effort,
-            provider=effective_api_provider(
-                (entry_data or {}).get("api_provider"),
-                (entry_data or {}).get("base_url"),
-            ),
+            provider=api_provider_from_data(entry_data or {}),
         )
 
     if effort:
@@ -3636,10 +4082,7 @@ async def _async_evaluate_matched_rule(
         _validate_effective_reasoning(
             capability_model,
             combined_effort,
-            provider=effective_api_provider(
-                (entry_data or {}).get("api_provider"),
-                (entry_data or {}).get("base_url"),
-            ),
+            provider=api_provider_from_data(entry_data or {}),
         )
     if request_options is not None:
         validate_routed_request_options(
@@ -3648,23 +4091,19 @@ async def _async_evaluate_matched_rule(
     if action["scope"] == "conversation" and (
         can_retain_conversation_route is None or can_retain_conversation_route()
     ):
-        runtime.set(session_id, override, timeout_minutes)
+        if isinstance(runtime, RequestRuleRuntime):
+            runtime.set(session_id, override, timeout_minutes, rule_id=rule["id"])
+        else:
+            runtime.set(session_id, override, timeout_minutes)
         request_override = None
     else:
         request_override = override
-    consume = not action["continue_to_ai"]
     return RuleEvaluation(
         match,
         consume,
-        (
-            resolve_slot_values(action["success_response"], match.slots)
-            if consume
-            else None
-        ),
+        response,
         request_override,
-        provider_input=(
-            rule_provider_input(match, original_text) if not consume else None
-        ),
+        provider_input=provider_input,
     )
 
 
@@ -4013,6 +4452,7 @@ async def async_get_request_rules(
             managers[key] = RequestRules(
                 _request_rule_store(hass, entry_id, subentry_id),
                 on_change=reconcile_lifecycle,
+                hass=hass,
             )
         manager = cast(RequestRules, managers[key])
         if manager._unsubscribe_stop is None:

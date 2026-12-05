@@ -15,7 +15,18 @@ from custom_components.extended_openai_conversation_responses.agent_config impor
     AgentConfigError,
     validate_function_tools,
 )
+from custom_components.extended_openai_conversation_responses.execution_outcomes import (
+    execute_backend,
+    execution_completed,
+    execution_refused,
+    execution_started,
+    owns_read_only_execution_receipts,
+)
+from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
+    ExecutionFailure,
+)
 from homeassistant.core import CoreState
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 from tests.test_delayed_tools import _entity, _record, _valid_tool
 
@@ -75,6 +86,10 @@ async def test_new_policy_round_trips_and_does_not_change_fingerprint(
     first = delayed_tools.DelayedToolManager(hass)
     first._setup_complete = True
     first._store = Store()
+    monkeypatch.setattr(
+        "custom_components.extended_openai_conversation_responses.functions.native.NativeFunction.async_authorize_scheduled_services",
+        AsyncMock(),
+    )
     record = await first.async_schedule(
         _entity(hass),
         "control_light",
@@ -145,19 +160,257 @@ async def test_legacy_jobs_keep_eventual_execution(hass, monkeypatch):
 async def test_failed_expiry_removal_never_executes_and_reconciles(
     hass, monkeypatch, failure
 ):
-    record = replace(_record(), expires_at=dt_util.utcnow().isoformat())
+    now = dt_util.utcnow()
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    record = replace(_record(), expires_at=now.isoformat())
     manager, execute = _manager(hass, monkeypatch, record)
     manager._store.fail = failure
-    assert await manager._async_execute_due(record.call_id) is (failure == "before")
+    assert await manager._async_execute_due(record.call_id) is True
     execute.assert_not_awaited()
     assert (record.call_id in manager._records) is (failure == "before")
+    assert record.call_id in manager._cleanup
+    assert len(manager._store.writes) == (1 if failure == "before" else 2)
+    # Readback can show removal before it is durable. A later rollback and
+    # backward clock correction must never restore execution eligibility.
+    manager._store.payload = {"calls": [record.as_dict()]}
+    await manager._async_reconcile_failed_save()
+    now -= timedelta(milliseconds=500)
     manager._store.fail = None
     assert await manager._async_execute_due(record.call_id) is False
     assert manager._store.payload == {"calls": []}
+    assert not manager._cleanup
     execute.assert_not_awaited()
 
 
-@pytest.mark.parametrize("phase", ["gate", "auth", "storage"])
+async def test_rejection_remains_terminal_when_originating_user_recovers(hass, monkeypatch):
+    record = _record()
+    manager, execute = _manager(hass, monkeypatch, record)
+    hass.auth.async_get_user.return_value = None
+    manager._store.fail = "before"
+
+    assert await manager._async_execute_due(record.call_id)
+    assert manager._store.payload == {"calls": [record.as_dict()]}
+    assert await manager._async_claim_due(record.call_id) == (False, False)
+
+    hass.auth.async_get_user.return_value = SimpleNamespace(is_active=True)
+    manager._store.fail = None
+    hass.auth.async_get_user.reset_mock()
+    assert not await manager._async_execute_due(record.call_id)
+    assert manager._store.payload == {"calls": []}
+    assert not manager._cleanup
+    hass.auth.async_get_user.assert_not_awaited()
+    execute.assert_not_awaited()
+
+
+@pytest.mark.parametrize("failure", ["before", "after"])
+async def test_failed_finalization_remains_accounted_for_until_assistant_removal(
+    hass, monkeypatch, failure
+):
+    record = _record()
+    manager, execute = _manager(hass, monkeypatch, record)
+
+    async def perform_effect(*_args):
+        manager._store.fail = failure
+
+    execute.side_effect = perform_effect
+    assert await manager._async_execute_due(record.call_id)
+    assert record.call_id in manager._cleanup
+    assert await manager._async_claim_due(record.call_id) == (False, False)
+
+    manager._store.fail = None
+    await manager.async_remove_agent(record.entry_id, record.subentry_id)
+    assert manager._store.payload == {"calls": []}
+    assert not manager._cleanup
+    assert not manager._records
+    execute.assert_awaited_once()
+
+
+async def test_unexpected_claim_failure_exhausts_only_pre_execution_budget(hass, monkeypatch):
+    record = _record()
+    manager, execute = _manager(hass, monkeypatch, record)
+    error = AsyncMock(side_effect=TypeError("unsupported storage API"))
+    monkeypatch.setattr(manager, "_async_claim_due", error)
+    monkeypatch.setattr(delayed_tools, "_AGENT_RETRY_SECONDS", 0)
+    manager._started = True
+    manager._arm(record.call_id)
+    await manager._tasks[record.call_id]
+
+    assert error.await_count == delayed_tools._MAX_UNEXPECTED_DUE_FAILURES
+    execute.assert_not_awaited()
+    assert manager._store.payload == {"calls": []}
+    assert not manager._tasks and not manager._cleanup
+
+
+async def test_unconfirmed_cleanup_debt_cannot_grow_with_new_admissions(hass, monkeypatch):
+    record = _record()
+    manager, execute = _manager(hass, monkeypatch, record)
+    monkeypatch.setattr(delayed_tools, "MAX_DELAYED_CALLS", 1)
+    hass.auth.async_get_user.return_value = None
+    manager._store.fail = "after"
+    assert await manager._async_execute_due(record.call_id)
+    assert not manager._records and record.call_id in manager._cleanup
+
+    with pytest.raises(HomeAssistantError, match="cleanup could not be confirmed"):
+        await manager.async_schedule(
+            _entity(hass), "test", {}, None, execution_delay={"seconds": 1}
+        )
+    assert manager._store.payload == {"calls": []}
+
+    manager._store.fail = None
+    new = await manager.async_schedule(
+        _entity(hass), "test", {}, None, execution_delay={"seconds": 1}
+    )
+    assert not manager._cleanup
+    assert manager._store.payload == {"calls": [new.as_dict()]}
+    execute.assert_not_awaited()
+
+
+@pytest.mark.parametrize("phase", ["waiting", "claim", "confirmation", "execution", "finalization"])
+async def test_stop_settles_workers_without_dispatching_new_effects(hass, monkeypatch, phase):
+    record = _record()
+    if phase == "waiting":
+        record = replace(record, due_at=(dt_util.utcnow() + timedelta(hours=1)).isoformat())
+    manager, execute = _manager(hass, monkeypatch, record)
+    manager._started = True
+    blocked, release = asyncio.Event(), asyncio.Event()
+    real_save = manager._store.async_save
+    claimed_writes = 0
+    effects = []
+
+    async def save(payload):
+        nonlocal claimed_writes
+        if payload["calls"] and payload["calls"][0]["status"] == "executing":
+            claimed_writes += 1
+            if phase == "confirmation" and claimed_writes == 1:
+                await real_save(payload)
+                raise OSError("rename visible before acknowledgement")
+            if phase in {"claim", "confirmation"}:
+                blocked.set()
+                await release.wait()
+        if phase == "finalization" and not payload["calls"]:
+            blocked.set()
+            await release.wait()
+        await real_save(payload)
+
+    async def effect(*_args):
+        if phase == "execution":
+            blocked.set()
+            await release.wait()
+        effects.append("state changed")
+
+    manager._store.async_save = save
+    execute.side_effect = effect
+    manager._arm(record.call_id)
+    waiter = manager._tasks[record.call_id]
+    if phase != "waiting":
+        await blocked.wait()
+    stopping = asyncio.create_task(manager._async_stop(None))
+    await asyncio.sleep(0)
+    if phase != "waiting":
+        assert not stopping.done()
+    release.set()
+    await stopping
+    assert waiter.done() and not manager._tasks and not manager._started
+    assert effects == (["state changed"] if phase in {"execution", "finalization"} else [])
+    saved = manager._store.payload["calls"]
+    if phase == "waiting":
+        assert saved == [record.as_dict()]
+    elif phase == "claim":
+        assert [item["status"] for item in saved] == ["executing"]
+    else:
+        assert not saved
+
+
+async def test_shutdown_window_does_not_cancel_or_wait_indefinitely_for_claimed_work(
+    hass, monkeypatch
+):
+    record = _record()
+    manager, execute = _manager(hass, monkeypatch, record)
+    manager._started = True
+    active, release = asyncio.Event(), asyncio.Event()
+
+    async def effect(*_args):
+        active.set()
+        await release.wait()
+
+    execute.side_effect = effect
+    monkeypatch.setattr(delayed_tools, "_STOP_SETTLEMENT_SECONDS", 0)
+    manager._arm(record.call_id)
+    waiter = manager._tasks[record.call_id]
+    await active.wait()
+    await manager._async_stop(None)
+    assert not waiter.done() and not waiter.cancelling()
+    assert manager._store.payload["calls"][0]["status"] == "executing"
+    release.set()
+    await waiter
+    assert not manager._store.payload["calls"]
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("business-fields", "successful"),
+        ("producer-marker", "rejected"),
+        ("earlier-producer-marker", "partial"),
+        ("refused", "rejected"),
+        ("mixed", "partial"),
+        ("unknown-dispatch", "indeterminate"),
+    ],
+)
+async def test_detached_outcomes_use_owned_evidence_and_sanitize_errors(
+    hass, monkeypatch, caplog, case, expected
+):
+    record = replace(_record(), arguments={"private": "do-not-log-this-payload"})
+    manager, execute = _manager(hass, monkeypatch, record)
+    caplog.set_level("INFO", logger=delayed_tools.__name__)
+    effects = []
+
+    @owns_read_only_execution_receipts
+    async def read_only_failure(*_args):
+        return ExecutionFailure({"error": "do-not-log-this-payload"})
+
+    async def execute_action(*_args):
+        if case == "earlier-producer-marker":
+            await execute_backend(
+                SimpleNamespace(execute=read_only_failure), hass, {}, {}, None, []
+            )
+        if case in {
+            "business-fields",
+            "mixed",
+            "unknown-dispatch",
+            "earlier-producer-marker",
+        }:
+            receipt = execution_started(kind="ha_service")
+            effects.append("service applied")
+            if case == "unknown-dispatch":
+                raise RuntimeError("do-not-log-this-payload")
+            execution_completed(receipt)
+        if case in {"refused", "mixed"}:
+            execution_refused()
+        payload = {
+            "status": "error",
+            "success": False,
+            "error": "do-not-log-this-payload",
+        }
+        if case == "producer-marker":
+            payload = ExecutionFailure(payload)
+        return SimpleNamespace(tool_result={"result": payload})
+
+    execute.side_effect = execute_action
+    assert not await manager._async_execute_due(record.call_id)
+    assert effects == (
+        ["service applied"]
+        if case
+        in {"business-fields", "mixed", "unknown-dispatch", "earlier-producer-marker"}
+        else []
+    )
+    assert f"outcome={expected}" in caplog.text
+    assert "do-not-log-this-payload" not in caplog.text
+    assert not manager._active_executions
+    assert manager._store.payload == {"calls": []}
+
+
+@pytest.mark.parametrize("phase", ["gate", "auth", "storage", "claim_authorization"])
 @pytest.mark.parametrize("jump", ["backward", "expire"])
 async def test_time_rechecked_after_every_authorization_wait(
     hass, monkeypatch, phase, jump
@@ -186,10 +439,11 @@ async def test_time_rechecked_after_every_authorization_wait(
         monkeypatch.setattr(
             delayed_tools, "get_agent_maintenance_gate", lambda *_: Gate()
         )
-    elif phase == "auth":
+    elif phase in {"auth", "claim_authorization"}:
 
         async def user(_):
-            adjust()
+            if phase == "auth" or manager._records[record.call_id].status == "executing":
+                adjust()
             return SimpleNamespace(is_active=True)
 
         hass.auth.async_get_user.side_effect = user

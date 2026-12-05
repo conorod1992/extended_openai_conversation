@@ -15,7 +15,7 @@ async function composer(send) {
     });
     return controls.get(selector);
   };
-  for (const selector of ["#broadcast-card", "#broadcast-message", "#broadcast-send"]) control(selector);
+  for (const selector of ["#broadcast-card", "#broadcast-message", "#broadcast-send", "#broadcast-retry-unchanged"]) control(selector);
   control("#broadcast-message").value = "Dinner";
   const snapshot = {enabled:true, can_manage:true, retry_token:token,
     catalog:{satellites:[{id:target, name:"Kitchen"}]}, history:[], pending:[]};
@@ -28,12 +28,34 @@ async function composer(send) {
     _toast() {}, _confirm:async (...args) => { confirmations.push(args); return false; },
   };
   await bindBroadcast(panel, Promise.resolve(snapshot));
-  const click = async () => {
-    const button = control("#broadcast-send");
+  const click = async (selector = "#broadcast-send") => {
+    const button = control(selector);
     await button.click({currentTarget:button});
   };
   return {panel, click, confirmations, snapshot};
 }
+
+test("an unchanged retry recovers the original admission while Broadcast is off", async () => {
+  const requests = [];
+  const {panel, click, snapshot} = await composer(async request => {
+    requests.push(request);
+    if (requests.length === 1) throw Error("acknowledgement lost");
+    return {id:"admitted", targets:[target]};
+  });
+  await click();
+  snapshot.enabled = false;
+  snapshot.catalog.satellites = [];
+  panel._broadcastMessage = "Edited draft";
+  await bindBroadcast(panel, Promise.resolve(snapshot));
+  const button = panel.shadowRoot.querySelector("#broadcast-retry-unchanged");
+  assert.match(panel.shadowRoot.querySelector("#broadcast-card").innerHTML,
+    /id="broadcast-retry-unchanged"[^>]*>Retry unchanged/);
+  assert.equal(button.disabled, false);
+  await click("#broadcast-retry-unchanged");
+  assert.deepEqual(requests[1], requests[0]);
+  assert.equal(panel._broadcastAttempt, null);
+  assert.equal(panel._broadcastMessage, "Edited draft");
+});
 
 test("an authoritative retry rejection cannot erase an earlier uncertain admission", async () => {
   const requests = [];
@@ -186,4 +208,55 @@ test("a rejected preparation read for a confirmed new send cannot settle its pre
   assert.equal(panel._broadcastAttempt, original);
   assert.equal(original.uncertain, true);
   assert.equal(requests.length, 1, "preparing new intent neither sends it nor certifies the earlier admission");
+});
+
+
+test("a failed Broadcast refresh preserves the composer and leaves recovery available", async () => {
+  const {panel, click, snapshot} = await composer(async () => { throw Error("lost acknowledgement"); });
+  await click();
+  const attempt = panel._broadcastAttempt;
+  const host = panel.shadowRoot.querySelector("#broadcast-card");
+  const notice = {hidden:true};
+  host.querySelector = selector => selector === "[data-broadcast-load-error]" ? notice : null;
+  const previousMarkup = host.innerHTML;
+  await bindBroadcast(panel, Promise.reject(Error("temporarily unavailable")));
+  assert.equal(host.innerHTML, previousMarkup);
+  assert.equal(panel._broadcastMessage, "Dinner");
+  assert.equal(panel._broadcastAttempt, attempt);
+  assert.equal(notice.hidden, false);
+  assert.match(notice.textContent, /temporarily unavailable/);
+  await bindBroadcast(panel, Promise.resolve(snapshot));
+  assert.match(host.innerHTML, /id="broadcast-send"/);
+});
+
+test("pending Broadcasts do not displace completed history", async () => {
+  const {panel, snapshot} = await composer(async () => {});
+  const item = (id, message) => ({id, message, created_at:"2026-01-01T00:00:00Z", deliveries:{}});
+  snapshot.pending = Array.from({length:12}, (_, i) => item(`pending-${i}`, `Pending message ${i}`));
+  snapshot.history = [snapshot.pending[0], item("completed-1", "Completed announcement")];
+  await bindBroadcast(panel, Promise.resolve(snapshot));
+  const markup = panel.shadowRoot.querySelector("#broadcast-card").innerHTML;
+  assert.match(markup, /Pending message 11/);
+  assert.match(markup, /Recent broadcasts[\s\S]*Completed announcement/);
+  assert.equal(markup.match(/Pending message 0</g)?.length, 1);
+});
+
+
+test("the first failed Broadcast read offers a working retry", async () => {
+  const {panel, snapshot} = await composer(async () => {});
+  const host = panel.shadowRoot.querySelector("#broadcast-card");
+  delete panel._eocBroadcastSnapshotIsCurrent;
+  const notice = {};
+  const retry = {addEventListener(name, listener) { this[name] = listener; }};
+  host.querySelector = selector => {
+    if (!host.innerHTML.includes("Refresh Broadcast")) return null;
+    return selector === "#broadcast-refresh" ? retry : notice;
+  };
+  host.innerHTML = "Loading Broadcast";
+  await bindBroadcast(panel, Promise.reject(Error("connection failed")));
+  assert.match(host.innerHTML, /id="broadcast-refresh"/);
+  assert.match(notice.textContent, /connection failed/);
+  assert.equal(await retry.click(), snapshot);
+  assert.match(host.innerHTML, /id="broadcast-message"/);
+  assert.equal(panel._eocBroadcastSnapshot, snapshot);
 });

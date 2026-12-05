@@ -82,3 +82,58 @@ def test_oversized_write_does_not_create_parent_directories(tmp_path: Path) -> N
             path, "x" * (FILE_READ_SIZE_LIMIT + 1), create_parents=True
         )
     assert not path.parent.parent.exists()
+@pytest.mark.parametrize("kind", ["write_file", "edit_file"])
+async def test_restrictive_file_writes_use_only_explicit_directories(
+    hass, tmp_path, kind
+):
+    from custom_components.extended_openai_conversation_responses.functions import (
+        get_function,
+    )
+
+    function = get_function(kind)
+    workspace = tmp_path / "extended_openai_conversation_responses"
+    denied = workspace / "untouched.txt"
+    denied.write_text("before")
+    allowed = tmp_path / "safe" / "permitted.txt"
+    allowed.parent.mkdir()
+    allowed.write_text("before")
+    config = {
+        "type": kind,
+        "path": "{{ target }}",
+        "allow_dir": ["safe"],
+        "restrict_to_allow_dir": True,
+        **(
+            {"content": "after"}
+            if kind == "write_file"
+            else {"old_text": "before", "new_text": "after"}
+        ),
+    }
+    hydrated = function.validate_schema(config)
+    result = await function.execute(hass, hydrated, {"target": str(denied)}, None, [])
+    assert "error" in result
+    assert denied.read_text() == "before"
+    assert (await function.execute(hass, hydrated, {"target": str(allowed)}, None, []))[
+        "success"
+    ]
+    assert allowed.read_text() == "after"
+
+
+@pytest.mark.parametrize("allow_dir", [None, [], [" "]])
+def test_restrictive_write_config_requires_a_usable_directory(hass, allow_dir):
+    from custom_components.extended_openai_conversation_responses.exceptions import (
+        InvalidFunction,
+    )
+    from custom_components.extended_openai_conversation_responses.functions import (
+        WriteFileFunction,
+    )
+
+    config = {
+        "type": "write_file",
+        "path": "file.txt",
+        "content": "new",
+        "restrict_to_allow_dir": True,
+    }
+    if allow_dir is not None:
+        config["allow_dir"] = allow_dir
+    with pytest.raises(InvalidFunction, match="allow_dir"):
+        WriteFileFunction().validate_schema(config)

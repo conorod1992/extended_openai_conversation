@@ -7,9 +7,11 @@ from functools import partial
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from custom_components.extended_openai_conversation_responses import ha_actions
 from custom_components.extended_openai_conversation_responses.functions import native
+from homeassistant.exceptions import HomeAssistantError
 
 
 def _registered(target):
@@ -20,6 +22,65 @@ def _services(hass, target):
     hass.services.async_services_for_domain.return_value = {
         "turn_on": _registered(target)
     }
+
+
+@pytest.mark.parametrize(
+    "data", [None, [], {"energy_sources": "invalid", "device_consumption": False}]
+)
+def test_native_energy_projection_drops_invalid_source_collections(data):
+    projected = native._filtered_energy_preferences(data, {"sensor.allowed"})
+    assert projected == (
+        {"energy_sources": [], "device_consumption": []}
+        if isinstance(data, dict)
+        else {}
+    )
+
+
+def test_secret_reference_must_have_a_scalar_name():
+    with pytest.raises(yaml.constructor.ConstructorError, match="Expected a scalar"):
+        yaml.load("value: !secret [first, second]", Loader=native._AutomationLoader)
+
+
+def test_native_append_renames_anchors_past_all_reserved_prefixes():
+    source = "- shared: &alias original\n  copy: *alias\n- shared: &eoc_alias second\n  copy: *eoc_alias\n"
+    body = "- shared: &alias added\n  copy: *alias\n"
+    result = native._disambiguate_yaml_anchors(body, {"alias", "eoc_alias"})
+    assert "&eoc_eoc_alias" in result and "*eoc_eoc_alias" in result
+    assert yaml.safe_load(source + result) == [
+        {"shared": "original", "copy": "original"},
+        {"shared": "second", "copy": "second"},
+        {"shared": "added", "copy": "added"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "prefix", ["- description: |-\n    trim this", "- description: plain"]
+)
+def test_native_append_preserves_earlier_yaml_scalar_at_eof(tmp_path, prefix):
+    path = tmp_path / "automations.yaml"
+    path.write_text(prefix, encoding="utf-8")
+    previous, _, _ = native._append_automation_atomic(
+        path, {"id": "new", "alias": "test"}
+    )
+    assert previous == prefix
+    assert yaml.safe_load(path.read_text(encoding="utf-8")) == [
+        *yaml.safe_load(prefix),
+        {"id": "new", "alias": "test"},
+    ]
+
+
+async def test_native_dispatch_rejects_non_object_before_using_ha(hass):
+    action = native.NativeFunction()
+    with pytest.raises(HomeAssistantError, match="input must be an object"):
+        await action.execute(hass, {"name": "execute_service"}, [], None, [])
+    hass.services.async_call.assert_not_awaited()
+
+
+def test_empty_service_selection_cannot_resolve_to_an_implicit_target(hass):
+    action = native.NativeFunction()
+    with pytest.raises(HomeAssistantError, match="requires a nonempty target"):
+        action.validate_service_targets(hass, {"color_name": "white"}, [])
+    hass.services.async_call.assert_not_awaited()
 
 
 def test_service_participants_filters_mapping_entities(hass) -> None:

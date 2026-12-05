@@ -14,6 +14,7 @@
     "tests_real_ha/test_backup_restore_live_runtime_refresh.py",
     "tests_real_ha/test_backup_transfer_protocol.py",
     "tests_real_ha/test_bounded_ownership_model.py",
+    "tests_real_ha/test_broadcast_registry_targets.py",
     "tests_real_ha/test_browser_all_surfaces_scale_acceptance.py",
     "tests_real_ha/test_browser_compatibility_acceptance.py",
     "tests_real_ha/test_browser_identity_lifecycle_acceptance.py",
@@ -39,6 +40,7 @@
     "tests_real_ha/test_cross_feature_execution_chains.py",
     "tests_real_ha/test_cross_feature_interaction_matrix.py",
     "tests_real_ha/test_entity_registry_disabled.py",
+    "tests_real_ha/test_exact_action_timing_esphome.py",
     "tests_real_ha/test_exposed_attribute_catalog_acceptance.py",
     "tests_real_ha/test_followup_audit_contracts.py",
     "tests_real_ha/test_frontend_asset_registration.py",
@@ -76,6 +78,7 @@
     "tests_real_ha/test_native_unavailable_target.py",
     "tests_real_ha/test_native_yaml_management_acceptance.py",
     "tests_real_ha/test_nested_same_conversation_lock.py",
+    "tests_real_ha/test_numeric_configuration_repair.py",
     "tests_real_ha/test_packaged_process_restart.py",
     "tests_real_ha/test_paired_world_foreign_history.py",
     "tests_real_ha/test_persisted_startup_migration.py",
@@ -89,6 +92,7 @@
     "tests_real_ha/test_readiness_archive_continuity.py",
     "tests_real_ha/test_release_upgrade_custom_function_tool.py",
     "tests_real_ha/test_request_rule_ha_compat_dataflow.py",
+    "tests_real_ha/test_request_rule_duration_tracking.py",
     "tests_real_ha/test_request_rule_revision_reload.py",
     "tests_real_ha/test_request_rules_live_management.py",
     "tests_real_ha/test_resource_ledger_lifecycle.py",
@@ -102,6 +106,7 @@
     "tests_real_ha/test_script_transformer_migration.py",
     "tests_real_ha/test_service_handler_contracts.py",
     "tests_real_ha/test_service_registry_acceptance.py",
+    "tests_real_ha/test_service_target_exclusions.py",
     "tests_real_ha/test_shared_service_lifecycle.py",
     "tests_real_ha/test_sibling_subentry_inflight_reload.py",
     "tests_real_ha/test_subentry_runtime_policy_isolation.py",
@@ -189,6 +194,12 @@
       "job": "stable",
       "selector": "tests_real_ha/",
       "reason": "test_backup_transfer_protocol runs in genuine HA acceptance; Enhanced retains its separate targeted stress campaigns."
+    },
+    "tests_real_ha/test_broadcast_registry_targets.py": {
+      "workflow": "real-ha.yml",
+      "job": "stable",
+      "selector": "tests_real_ha/",
+      "reason": "Broadcast parent, legacy composite, and computed alias regressions use genuine Home Assistant registries."
     },
     "tests_real_ha/test_browser_all_surfaces_scale_acceptance.py": {
       "workflow": "frontend.yml",
@@ -556,6 +567,12 @@
       "selector": "tests_real_ha/",
       "reason": "test_service_registry_acceptance runs in genuine HA acceptance; Enhanced retains its separate targeted stress campaigns."
     },
+    "tests_real_ha/test_service_target_exclusions.py": {
+      "workflow": "ci.yml",
+      "job": "stable-test",
+      "selector": "tests_real_ha/test_service_target_exclusions.py",
+      "reason": "Stable CI runs the full native target exclusion and Scheduled Action description suite against genuine Home Assistant."
+    },
     "tests_real_ha/test_shared_service_lifecycle.py": {
       "workflow": "real-ha.yml",
       "job": "stable",
@@ -627,6 +644,12 @@
       "job": "stable",
       "selector": "tests_real_ha/",
       "reason": "test_agent_probe_contract runs in genuine HA acceptance; Enhanced retains its separate targeted stress campaigns."
+    },
+    "tests_real_ha/test_exact_action_timing_esphome.py": {
+      "workflow": "real-ha.yml",
+      "job": "upcoming",
+      "selector": "tests_real_ha/test_exact_action_timing_esphome.py",
+      "reason": "The upcoming Core lane installs ESPHome dependencies and requires the native timer-list example to pass. Core timing and correction cases run in the Enhanced functions campaign."
     },
     "tests_real_ha/test_ai_task_composition_remediation.py": {
       "workflow": "real-ha.yml",
@@ -723,6 +746,12 @@
       "job": "stable",
       "selector": "tests_real_ha/",
       "reason": "test_request_rule_ha_compat_dataflow runs in genuine HA acceptance; Enhanced retains its separate targeted stress campaigns."
+    },
+    "tests_real_ha/test_request_rule_duration_tracking.py": {
+      "workflow": "real-ha.yml",
+      "job": "stable",
+      "selector": "tests_real_ha/",
+      "reason": "The condition duration and commit-time tracking regressions run in ordinary genuine HA acceptance."
     },
     "tests_real_ha/test_request_rule_revision_reload.py": {
       "workflow": "real-ha.yml",
@@ -837,6 +866,12 @@
       "job": "stable",
       "selector": "tests_real_ha/",
       "reason": "Native service/SDK regression acceptance runs on each PR; enhanced nightly retains separate stress coverage."
+    },
+    "tests_real_ha/test_numeric_configuration_repair.py": {
+      "workflow": "real-ha.yml",
+      "job": "stable",
+      "selector": "tests_real_ha/",
+      "reason": "Management save and reload of repaired numeric settings run in ordinary genuine HA acceptance."
     },
     "tests_real_ha/test_zero_budget_group_validation.py": {
       "workflow": "real-ha.yml",

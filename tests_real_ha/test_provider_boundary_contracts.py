@@ -366,6 +366,7 @@ async def test_agent_probe_budget_warning_preserves_acceptance_and_usage(
     usage = agent._usage
     before_requests = usage.totals.api_request_count
     before_tokens = usage.totals.total_tokens
+    before_retained = len(usage.requests)
     async with _transport(agent.entry, [(status_code, completion)]) as wire:
         result = await async_test_agent(hass, agent.entry, agent.subentry)
         wire.assert_complete(1)
@@ -374,9 +375,15 @@ async def test_agent_probe_budget_warning_preserves_acceptance_and_usage(
     assert request["tool_choice"] == "none"
     assert request.get("max_output_tokens", request.get("max_completion_tokens")) == 16
     assert usage.totals.api_request_count == before_requests + 1
+    (record,) = list(usage.requests)[before_retained:]
+    assert record.request_stage == "test_assistant"
+    assert record.run_id is None
+    assert record.duration_ms >= 0
+    assert record.total_tokens == (21 if status_code == 200 else 0)
+    assert usage.totals.total_tokens == before_tokens + record.total_tokens
     checks = {check.name: check for check in result.checks}
     if outcome in {"budget", "completed"}:
-        assert usage.totals.total_tokens == before_tokens + 21
+        assert record.successful and record.error_type is None
         assert checks["Function calling"].status == "Passed"
         if web_search:
             assert checks["Web Search"].status == "Passed"
@@ -390,6 +397,15 @@ async def test_agent_probe_budget_warning_preserves_acceptance_and_usage(
             assert "accepted" in checks["Model access"].message
             assert "output limit" in checks["Model access"].message
     else:
+        assert not record.successful
+        assert (
+            record.error_type
+            == {
+                200: "ProviderStreamError",
+                400: "BadRequestError",
+                401: "AuthenticationError",
+            }[status_code]
+        )
         assert result.status == "Failed"
         assert checks["Model access"].status == "Failed"
         assert checks["Function calling"].status == "Failed"

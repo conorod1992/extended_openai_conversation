@@ -20,6 +20,51 @@ from homeassistant.helpers.template import Template
 from tests.test_remote_response_bounds import _FakeResponse, _FakeSession, _rest_config
 
 
+@pytest.mark.parametrize("function", ["rest", "scrape"])
+@pytest.mark.parametrize("status", [302, 307, 308])
+async def test_redirects_are_scoped_to_the_configured_origin(
+    hass, socket_enabled, aiohttp_server, monkeypatch, function, status,
+):
+    requested = []
+    crossed = []
+
+    async def other_origin(request):
+        crossed.append(request.method)
+        return http_web.Response()
+
+    async def finish(request):
+        requested.append((request.method, request.headers["X-Private-Key"], await request.text()))
+        return http_web.Response(text="<p>finished</p>", content_type="text/html")
+
+    other = http_web.Application()
+    other.router.add_route("*", "/finish", other_origin)
+    target = await aiohttp_server(other)
+
+    async def redirect(request):
+        location = str(target.make_url("/finish")) if request.path == "/cross" else "/finish"
+        return http_web.Response(status=status, headers={"Location": location})
+
+    app = http_web.Application()
+    app.router.add_post("/cross", redirect)
+    app.router.add_post("/same", redirect)
+    app.router.add_route("*", "/finish", finish)
+    server = await aiohttp_server(app)
+    handler = web.RestFunction() if function == "rest" else web.ScrapeFunction()
+    config = {**_rest_config(), "method": "POST", "headers": {"X-Private-Key": "canary"},
+              "payload": "private body", "sensor": [{"select": "p"}]}
+
+    async with aiohttp.ClientSession() as session:
+        monkeypatch.setattr(web, "async_get_clientsession", lambda *_a, **_kw: session)
+        with pytest.raises(HomeAssistantError, match="different origin"):
+            await handler.execute(hass, {**config, "resource": str(server.make_url("/cross"))}, {}, None, [])
+        result = await handler.execute(hass, {**config, "resource": str(server.make_url("/same"))}, {}, None, [])
+
+    assert crossed == []
+    method, body = ("GET", "") if status == 302 else ("POST", "private body")
+    assert requested == [(method, "canary", body)]
+    assert result == ("<p>finished</p>" if function == "rest" else "finished")
+
+
 @pytest.fixture
 async def rest_server(hass, socket_enabled, aiohttp_server, monkeypatch):
     """Use an actual local HTTP server and the real HA RestData request path."""
@@ -46,6 +91,49 @@ async def rest_server(hass, socket_enabled, aiohttp_server, monkeypatch):
             "type": "rest",
             "resource": str(server.make_url(f"/{status}/{kind}")),
         }
+
+
+@pytest.mark.parametrize("function", ["rest", "scrape"])
+@pytest.mark.parametrize("advertisement", ["implicit", "request", "session", "disabled"])
+async def test_unbounded_brotli_is_removed_only_from_automatic_advertising(
+    hass, socket_enabled, aiohttp_server, monkeypatch, function, advertisement,
+):
+    encoding = aiohttp.hdrs.ACCEPT_ENCODING
+    monkeypatch.setitem(aiohttp.ClientRequest.DEFAULT_HEADERS, encoding, "gzip, deflate, br")
+    compression = aiohttp.compression_utils
+    monkeypatch.setattr(compression, "HAS_BROTLI", True)
+    monkeypatch.setattr(compression.brotli, "Decompressor", object)
+    received = []
+
+    async def respond(request):
+        received.append(request.headers.get(encoding))
+        return http_web.Response(
+            body=gzip.compress(b"<p>bounded</p>"),
+            headers={"Content-Encoding": "gzip"}, content_type="text/html",
+        )
+
+    app = http_web.Application()
+    app.router.add_get("/", respond)
+    server = await aiohttp_server(app)
+    config = {**_rest_config(), "resource": str(server.make_url("/")), "sensor": [{"select": "p"}]}
+    session_options = {}
+    if advertisement == "request":
+        config["headers"] = {"aCcEpT-eNcOdInG": "gzip, br"}
+    elif advertisement == "session":
+        session_options["headers"] = {"accept-encoding": "deflate, br"}
+    elif advertisement == "disabled":
+        session_options["skip_auto_headers"] = {"accept-encoding"}
+    async with aiohttp.ClientSession(**session_options) as session:
+        monkeypatch.setattr(web, "async_get_clientsession", lambda *_a, **_kw: session)
+        handler = web.RestFunction() if function == "rest" else web.ScrapeFunction()
+        result = await handler.execute(hass, config, {}, None, [])
+    assert result == ("<p>bounded</p>" if function == "rest" else "bounded")
+    assert received == [{
+        "implicit": "gzip, deflate",
+        "request": "gzip, br",
+        "session": "deflate, br",
+        "disabled": None,
+    }[advertisement]]
 
 
 @pytest.mark.parametrize("status", [400, 401, 404, 500, 304])
@@ -498,3 +586,182 @@ async def test_scrape_transport_failure_retains_generic_public_error(hass, monke
         await web.ScrapeFunction().execute(
             hass, {"sensor": [{"select": "p"}]}, {}, None, []
         )
+@pytest.mark.parametrize("failure", ["disconnect", "status", "truncated", "xml"])
+async def test_rest_reports_effect_phase_after_remote_mutation(
+    hass, aiohttp_server, socket_enabled, monkeypatch, failure
+):
+    from types import SimpleNamespace
+
+    from custom_components.extended_openai_conversation_responses.execution_outcomes import (
+        execution_attempt,
+    )
+    from homeassistant.helpers import llm
+
+    remote_effects = []
+
+    async def mutate(request):
+        remote_effects.append(await request.text())
+        if failure == "status":
+            return http_web.Response(status=500)
+        if failure == "xml":
+            return http_web.Response(text="<unclosed>", content_type="application/xml")
+        if failure == "truncated":
+            response = http_web.StreamResponse(headers={"Content-Length": "50"})
+            await response.prepare(request)
+            await response.write(b"incomplete")
+        request.transport.close()
+        return http_web.Response()
+
+    app = http_web.Application()
+    app.router.add_post("/mutate", mutate)
+    server = await aiohttp_server(app)
+    config = {
+        **_rest_config(),
+        "type": "rest",
+        "method": "POST",
+        "resource": str(server.make_url("/mutate")),
+        "payload": "once",
+    }
+    call = llm.ToolInput(id="rest-effect", tool_name="mutate", tool_args={})
+    with execution_attempt(SimpleNamespace(), call, {"function": config}) as attempt:
+        async with aiohttp.ClientSession() as session:
+            monkeypatch.setattr(
+                web, "async_get_clientsession", lambda *_a, **_kw: session
+            )
+            completed = failure in {"truncated", "xml"}
+            with pytest.raises(
+                HomeAssistantError,
+                match="acknowledged the request"
+                if completed
+                else "may have taken effect",
+            ):
+                await web.RestFunction().execute(hass, config, {}, None, [])
+    assert remote_effects == ["once"]
+    assert [receipt.outcome for receipt in attempt.receipts] == [
+        "completed" if completed else "uncertain"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("stage", "receipt_outcome"),
+    [
+        ("pre_dispatch", None),
+        ("disconnect", "uncertain"),
+        ("status", "uncertain"),
+        ("truncated", "completed"),
+        ("extraction", "completed"),
+        ("cancel", "uncertain"),
+    ],
+)
+async def test_scrape_post_owns_one_http_effect_and_blocks_cross_tool_replay(
+    hass, aiohttp_server, socket_enabled, monkeypatch, stage, receipt_outcome
+):
+    from types import SimpleNamespace
+
+    from custom_components.extended_openai_conversation_responses.exceptions import (
+        EffectOutcomeUnknown,
+        EffectReplayBlocked,
+        EffectResultUnavailable,
+    )
+    from custom_components.extended_openai_conversation_responses.execution_outcomes import (
+        execute_backend,
+        execution_attempt,
+    )
+    from custom_components.extended_openai_conversation_responses.tool_replay_guard import (
+        bind_effect_replay_scope,
+        replay_safety,
+    )
+    from homeassistant.helpers import llm
+
+    posted = []
+    received, release = asyncio.Event(), asyncio.Event()
+
+    async def mutate(request):
+        posted.append(await request.text())
+        received.set()
+        if stage == "cancel":
+            await release.wait()
+        if stage == "status":
+            return http_web.Response(status=500, text="private response")
+        if stage == "truncated":
+            response = http_web.StreamResponse(headers={"Content-Length": "50"})
+            await response.prepare(request)
+            await response.write(b"incomplete")
+        if stage in {"disconnect", "truncated"}:
+            request.transport.close()
+        return http_web.Response(text="<p>applied</p>", content_type="text/html")
+
+    app = http_web.Application()
+    app.router.add_post("/mutate", mutate)
+    server = await aiohttp_server(app)
+    url = str(server.make_url("/mutate"))
+    function = web.ScrapeFunction()
+    config = function.validate_schema(
+        {
+            "type": "scrape",
+            "method": "POST",
+            "resource_template": "{{ url }}",
+            "payload": "once",
+            "sensor": [{"select": "[" if stage == "extraction" else "p"}],
+        }
+    )
+    arguments = {
+        "url": url.replace("http://", "ftp://") if stage == "pre_dispatch" else url
+    }
+    tool = {"function": config}
+    entity = SimpleNamespace()
+    call = llm.ToolInput(id="first", tool_name="scrape_one", tool_args=arguments)
+
+    async with aiohttp.ClientSession() as session:
+        monkeypatch.setattr(web, "async_get_clientsession", lambda *_a, **_kw: session)
+        with execution_attempt(entity, call, tool) as attempt:
+            if stage == "cancel":
+                task = asyncio.create_task(
+                    execute_backend(function, hass, config, arguments, None, [])
+                )
+                try:
+                    async with asyncio.timeout(5):
+                        await received.wait()
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                finally:
+                    release.set()
+            else:
+                expected = {
+                    "pre_dispatch": HomeAssistantError,
+                    "disconnect": EffectOutcomeUnknown,
+                    "status": EffectOutcomeUnknown,
+                    "truncated": EffectResultUnavailable,
+                    "extraction": EffectResultUnavailable,
+                }[stage]
+                with pytest.raises(expected) as raised:
+                    await execute_backend(function, hass, config, arguments, None, [])
+                assert "ftp://" not in str(raised.value)
+                if stage == "status":
+                    assert "HTTP 500" in str(raised.value)
+                    assert "private response" not in str(raised.value)
+                if stage == "pre_dispatch":
+                    assert not isinstance(
+                        raised.value, (EffectOutcomeUnknown, EffectResultUnavailable)
+                    )
+
+        dispatched = [receipt for receipt in attempt.receipts if receipt.signature]
+        if stage == "pre_dispatch":
+            assert not dispatched and not posted
+            assert attempt.outcome == "rejected"
+            return
+        assert [(receipt.kind, receipt.outcome) for receipt in dispatched] == [
+            ("rest", receipt_outcome)
+        ]
+        if stage in {"disconnect", "extraction"}:
+            replay_safety(entity).effects["continued"] = {dispatched[0].signature}
+            retry = llm.ToolInput(id="retry", tool_name="scrape_two", tool_args=arguments)
+            with (
+                bind_effect_replay_scope(entity, "continued"),
+                execution_attempt(entity, retry, tool) as blocked,
+                pytest.raises(EffectReplayBlocked),
+            ):
+                await execute_backend(function, hass, config, arguments, None, [])
+            assert all(not receipt.signature for receipt in blocked.receipts)
+        assert posted == ["once"]

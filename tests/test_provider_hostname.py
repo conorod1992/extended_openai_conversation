@@ -1,8 +1,13 @@
 """Provider auto-detection uses only the parsed hostname and domain boundary."""
 
+from types import SimpleNamespace
+
+import httpx
 import pytest
 
 from custom_components.extended_openai_conversation_responses.helpers import (
+    CONF_EXPLICIT_OPENAI_APIM,
+    api_provider_from_data,
     effective_api_provider,
     is_azure_url,
     supports_openai_hosted_tools,
@@ -47,6 +52,12 @@ def test_apim_unified_model_route_respects_explicit_openai_selection():
         effective_api_provider("openai", "https://example.azure-api.net/team/openai/v1/")
         == "azure"
     )
+    azure_v1 = "https://example.azure-api.net/team/openai/v1/"
+    client = SimpleNamespace(base_url=httpx.URL(azure_v1))
+    data = {"api_provider": "openai"}
+    assert api_provider_from_data(data, client=client) == "azure"
+    data.update({"base_url": azure_v1, CONF_EXPLICIT_OPENAI_APIM: True})
+    assert api_provider_from_data(data, client=client) == "openai"
 
 
 def test_hosted_web_search_accepts_documented_openai_residency_hosts():

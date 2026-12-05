@@ -1,7 +1,10 @@
 """Tests for safe context truncation strategies."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+
+import pytest
 
 from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_RESPONSES,
@@ -14,11 +17,13 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONTEXT_TRUNCATE_SUMMARIZE,
 )
 from custom_components.extended_openai_conversation_responses.context import (
+    history_as_summary_text,
     keep_recent_messages,
     partition_history,
 )
 from custom_components.extended_openai_conversation_responses.entity import (
     ExtendedOpenAIBaseLLMEntity,
+    _convert_content_to_param,
     _convert_content_to_responses_param,
 )
 from homeassistant.components import conversation
@@ -143,6 +148,48 @@ async def test_summarize_strategy_keeps_summary_and_recent_turn() -> None:
     assert "Celsius" in chat_log.content[1].content
     assert len(partition_history(chat_log.content).turns) >= 1
     client.responses.create.assert_awaited_once()
+
+
+@pytest.mark.parametrize("summary", ["Bad \ud800", "Bad\x00", "x" * 5000, "x" * 1800])
+async def test_summarize_rejects_invalid_or_non_compacting_results(summary) -> None:
+    entity = ExtendedOpenAIBaseLLMEntity.__new__(ExtendedOpenAIBaseLLMEntity)
+    entity.entry = SimpleNamespace(
+        runtime_data=SimpleNamespace(responses=SimpleNamespace(
+            create=AsyncMock(return_value=SimpleNamespace(output_text=summary))
+        ))
+    )
+    entity.subentry = SimpleNamespace(data={
+        CONF_CONTEXT_TRUNCATE_STRATEGY: CONTEXT_TRUNCATE_SUMMARIZE,
+        CONF_CONTEXT_THRESHOLD: 100,
+    })
+    log = SimpleNamespace(content=_normal_history(2))
+
+    await entity._truncate_message_history(
+        log, observed_input_tokens=1000, model="gpt-4.1", api_mode=API_MODE_RESPONSES
+    )
+    assert len(partition_history(log.content).prefix) == 1
+    assert len(partition_history(log.content).turns) == 1
+
+
+def test_history_projection_omits_drafts_and_commentary_only_from_prose():
+    class NativeMessage(SimpleNamespace):
+        def model_dump(self, **_kwargs):
+            return vars(self)
+
+    draft = NativeMessage(type="message", phase="final_answer", id="draft", content="Draft only")
+    commentary = NativeMessage(type="message", phase="commentary", id="commentary", content="Progress only")
+    history = [
+        conversation.AssistantContent(agent_id="test", native=draft),
+        conversation.AssistantContent(agent_id="test", native=commentary, content="Progress only"),
+        conversation.AssistantContent(agent_id="test", content="Retained answer"),
+    ]
+    assert history_as_summary_text(history) == "assistant: Retained answer"
+    assert _convert_content_to_param(history, False) == [
+        {"role": "assistant", "content": "Retained answer"}
+    ]
+    assert [item.get("id") for item in _convert_content_to_responses_param(history)] == [
+        "draft", "commentary", None
+    ]
 
 
 async def test_summarization_failure_falls_back_to_keep_recent() -> None:

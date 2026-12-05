@@ -16,6 +16,7 @@ import pytest
 from custom_components.extended_openai_conversation_responses import (
     agent_maintenance,
     backup,
+    backup_input,
     backup_transfer,
 )
 from tests.test_backup import _document
@@ -47,6 +48,36 @@ def _write_archive(
         )
         if extra is not None:
             archive.writestr(extra[0], extra[1])
+
+
+@pytest.mark.parametrize(
+    ("limit", "reason"),
+    [
+        ("compressed", "compressed safety limit"),
+        ("decoded", "decoded data safety limit"),
+    ],
+)
+def test_archive_export_removes_partial_output_on_admission_failure(
+    tmp_path, monkeypatch, limit, reason
+):
+    if limit == "compressed":
+        monkeypatch.setattr(backup_transfer, "MAX_BACKUP_ARCHIVE_BYTES", 1)
+    else:
+        monkeypatch.setattr(backup_input, "MAX_DECODED_BYTES", 256)
+    with pytest.raises(backup.BackupError, match=reason):
+        backup_transfer._build_archive_file(_document(), str(tmp_path))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_open_archive_reader_rechecks_exact_member_count(tmp_path):
+    path = tmp_path / "incomplete.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(backup_transfer.PAYLOAD_NAME, "{}")
+    with (
+        zipfile.ZipFile(path) as archive,
+        pytest.raises(backup.BackupError, match="unexpected files"),
+    ):
+        backup_transfer._load_open_archive_document(archive)
 
 
 async def test_archive_round_trip_uses_normal_backup_validation(hass) -> None:
@@ -298,6 +329,7 @@ async def test_export_releases_snapshot_gate_before_compression(
             "filename": "agent.zip",
             "size": archive_path.stat().st_size,
             "sha256": "0" * 64,
+            "crc32": 0,
             "uncompressed_size": 100,
         }
 

@@ -74,13 +74,12 @@ for (const bundled of [false, true]) {
     await page.goto(fixtureUrl("data-memory/conversations", bundled ? "&bundle=1" : ""));
     const panel = page.locator("extended-openai-management-panel");
     await expect(panel.getByRole("heading", {name: "Conversation history", exact: true})).toBeVisible();
-    const order = await panel.evaluate(host => {
+    await expect.poll(() => panel.evaluate(host => {
       const root = host.shadowRoot;
       const selectors = ['h1', '[aria-label="Conversation scope"]', '[data-eoc-active-conversations]', '[data-eoc-history-config]'];
       const nodes = selectors.map(selector => root.querySelector(selector));
       return nodes.every(Boolean) && nodes.every((node, index) => !index || Boolean(nodes[index - 1].compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING));
-    });
-    expect(order).toBe(true);
+    })).toBe(true);
     await page.goto(fixtureUrl("usage-maintenance/backup-restore", bundled ? "&bundle=1" : ""));
     await expect(panel.locator(".page-intro")).toContainText("Back up, restore, or move your assistant setup and saved data.");
     expect(await panel.evaluate(host => {
@@ -142,7 +141,7 @@ for (const bundled of [false, true]) {
     await go("capabilities/quiet-hours");
     await expect(panel.locator("main")).toContainText("Starting volume limit");
     await expect(panel.locator("main")).toContainText("Later volume changes by you or automations are respected");
-    await expect(panel.locator("main")).toContainText("Changing this limit mid-period may briefly restore previous volumes");
+    await expect(panel.locator("main")).toContainText("adjusts retained speakers directly, up to their original volume");
     await go("usage-maintenance/retention");
     await expect(panel.locator("main")).toContainText("Overall usage totals are kept.");
     await expectHarnessClean(page, errors);

@@ -220,7 +220,8 @@ async def test_get_intercom_rejects_removed_integration(hass) -> None:
 
 @pytest.mark.asyncio
 async def test_get_intercom_reuses_existing_manager(hass, monkeypatch) -> None:
-    manager = SimpleNamespace(async_initialize=AsyncMock())
+    manager = intercom.IntercomManager(hass)
+    monkeypatch.setattr(manager, "async_initialize", AsyncMock())
     hass.data[intercom.DATA_KEY] = manager
 
     result = await intercom.async_get_intercom(hass)
@@ -317,15 +318,14 @@ def test_model_lifecycle_override_lookup_handles_unloaded_and_routed_rules(
     subentry = SimpleNamespace(subentry_id="agent")
     hass = SimpleNamespace(data={})
 
-    assert model_lifecycle._override_model_is_still_configured(
-        hass, entry, subentry, "gpt-old"
-    )
+    assert model_lifecycle._configured_rule_routes(hass, entry, subentry) is None
 
     manager = SimpleNamespace(
         _initialized=True,
         snapshot=lambda: {
             "rules": [
                 {
+                    "id": "route",
                     "enabled": True,
                     "action_type": "model_routing",
                     "action": {
@@ -337,9 +337,7 @@ def test_model_lifecycle_override_lookup_handles_unloaded_and_routed_rules(
         },
     )
     hass.data[request_rules._MANAGERS] = {("entry", "agent"): manager}
-    assert model_lifecycle._override_model_is_still_configured(
-        hass, entry, subentry, "gpt-old"
-    )
+    assert model_lifecycle._configured_rule_routes(hass, entry, subentry) == {"route": "gpt-old"}
 
     manager.snapshot = lambda: {
         "rules": [
@@ -350,22 +348,20 @@ def test_model_lifecycle_override_lookup_handles_unloaded_and_routed_rules(
             }
         ]
     }
-    assert not model_lifecycle._override_model_is_still_configured(
-        hass, entry, subentry, "gpt-old"
-    )
+    assert model_lifecycle._configured_rule_routes(hass, entry, subentry) == {}
 
 
 def test_entity_request_model_prefers_current_run_override() -> None:
     entity = SimpleNamespace(
         _usage=SimpleNamespace(
-            current_run=lambda: SimpleNamespace(models=["gpt-base", "gpt-override"])
+            current_primary_request_model=lambda: "gpt-override"
         ),
         subentry=SimpleNamespace(data={CONF_CHAT_MODEL: "gpt-configured"}),
     )
 
     assert model_lifecycle._entity_request_model(entity) == "gpt-override"
 
-    entity._usage.current_run = lambda: None
+    entity._usage.current_primary_request_model = lambda: None
     assert model_lifecycle._entity_request_model(entity) == "gpt-configured"
 
 
@@ -400,7 +396,7 @@ def test_entity_retirement_wrappers_use_active_request_model(monkeypatch) -> Non
         entry=entry,
         subentry=subentry,
         _usage=SimpleNamespace(
-            current_run=lambda: SimpleNamespace(models=["gpt-routed"])
+            current_primary_request_model=lambda: "gpt-routed"
         ),
     )
     record = Mock(return_value="retired")
@@ -429,6 +425,7 @@ def test_entity_retirement_wrappers_use_active_request_model(monkeypatch) -> Non
 def test_sync_all_model_lifecycles_visits_every_entry(monkeypatch) -> None:
     entries = [SimpleNamespace(entry_id="one"), SimpleNamespace(entry_id="two")]
     hass = SimpleNamespace(
+        data={},
         config_entries=SimpleNamespace(async_entries=lambda _domain: entries)
     )
     sync = Mock()

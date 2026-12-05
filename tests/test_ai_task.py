@@ -15,6 +15,7 @@ from custom_components.extended_openai_conversation_responses import (
 from homeassistant.components import ai_task, conversation
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.json import json_bytes
+from tests.malformed_json_corpus import DUPLICATE_JSON_KEYS, NONFINITE_JSON_NUMBERS
 
 
 def _subentry(
@@ -91,17 +92,21 @@ async def test_structured_task_checks_home_assistant_integer_limits(
         assert str(identifier) not in str(error.value)
 
 
-@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity", "1e400"])
+@pytest.mark.parametrize("literal", NONFINITE_JSON_NUMBERS)
 def test_structured_task_rejects_nonfinite_json(literal):
     with pytest.raises(HomeAssistantError, match="Error with structured response"):
         ai_task_platform.parse_ai_task_structured_response(f'{{"value": {literal}}}')
 
 
-def test_structured_task_accepts_unicode_pairs_and_rejects_unpaired_surrogates():
+@pytest.mark.parametrize("payload", (r'{"value":"\ud800"}', *DUPLICATE_JSON_KEYS))
+def test_structured_task_rejects_malformed_json_values(payload):
+    with pytest.raises(HomeAssistantError, match="Error with structured response"):
+        ai_task_platform.parse_ai_task_structured_response(payload)
+
+
+def test_structured_task_accepts_unicode_pairs():
     parse = ai_task_platform.parse_ai_task_structured_response
     assert parse(r'{"value":"\ud83d\ude00"}') == {"value": "😀"}
-    with pytest.raises(HomeAssistantError, match="Error with structured response"):
-        parse(r'{"value":"\ud800"}')
 
 
 @pytest.mark.asyncio
@@ -272,7 +277,8 @@ async def test_generate_provider_error_records_failure_and_reauthentication(
             cast(Any, chat_log),
         )
 
-    assert raised.value.__cause__ is error
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
     assert calls == [("reauth", error), ("record", error), ("log", error)]
 
 
@@ -294,9 +300,68 @@ async def test_generate_rejects_non_assistant_final_content(
 
     with pytest.raises(
         HomeAssistantError,
-        match="Last content in chat log is not an AssistantContent",
+        match="AI Task completed without assistant output",
     ):
         await entity._async_generate_data(
             cast(Any, SimpleNamespace(name="plain", structure=None)),
             cast(Any, chat_log),
         )
+
+
+@pytest.mark.parametrize("debug_enabled", [False, True])
+async def test_nested_ai_task_owns_debug_trace_and_invocation(
+    hass, monkeypatch, debug_enabled
+):
+    from custom_components.extended_openai_conversation_responses import debug
+    from custom_components.extended_openai_conversation_responses.request_context import (
+        _ACTIVE_INVOCATION,
+        RequestInvocation,
+    )
+
+    entity = _entity()
+    entity.entry.entry_id = "entry"
+    entity.hass = hass
+    child = debug.get_debug_manager(hass, "entry", "task-1")
+    child.configure(enabled=debug_enabled)
+    parent = debug.DebugManager().begin(
+        entry_id="entry",
+        subentry_id="assistant",
+        user_input={},
+        incoming_conversation_id="parent",
+    )
+    inherited = RequestInvocation(routing_rule="parent-rule")
+
+    async def fake_handle(log, **kwargs):
+        assert _ACTIVE_INVOCATION.get().routing_rule is None
+        trace = debug.current_debug_trace()
+        if debug_enabled:
+            assert trace is not None and trace is not parent
+            trace.start_provider_request("responses", (), {"input": "child-private"})
+        else:
+            assert trace is None
+        log.content.append(
+            conversation.AssistantContent(agent_id="task", content="Task answer")
+        )
+        log.content.append(
+            conversation.AssistantContent(
+                agent_id="task",
+                native=SimpleNamespace(type="reasoning"),
+            )
+        )
+
+    monkeypatch.setattr(entity, "_async_handle_chat_log", fake_handle)
+    trace_token = debug._ACTIVE_DEBUG_TRACE.set(parent)
+    invocation_token = _ACTIVE_INVOCATION.set(inherited)
+    try:
+        log = SimpleNamespace(llm_api=None, content=[], conversation_id="child")
+        result = await entity._async_generate_data(
+            SimpleNamespace(name="test", structure=None), log
+        )
+        assert result.data == "Task answer"
+        assert debug.current_debug_trace() is parent
+        assert _ACTIVE_INVOCATION.get() is inherited
+    finally:
+        _ACTIVE_INVOCATION.reset(invocation_token)
+        debug._ACTIVE_DEBUG_TRACE.reset(trace_token)
+    assert parent.provider_requests == []
+    assert child.status()["count"] == int(debug_enabled)

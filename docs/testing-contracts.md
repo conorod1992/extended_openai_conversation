@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Testing shared guarantees
 
 Feature regressions remain useful, but this layer compares production entry points against shared guarantees. A new writer or action route should be added to the relevant matrix rather than receiving only a happy-path test.

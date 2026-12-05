@@ -107,6 +107,141 @@ def _tool(name: str) -> dict:
     }
 
 
+# The request double does not supply HA's template schema context. Use the
+# shared fixture before configuration validation inspects the default tools.
+@pytest.mark.usefixtures("hass")
+@pytest.mark.parametrize(
+    ("section", "action", "key"),
+    [
+        ("configuration", "validate", "config"),
+        ("configuration", "save", "config"),
+        ("configuration", "update", "config"),
+        ("settings", "update", "settings"),
+    ],
+)
+async def test_voice_privacy_edits_do_not_require_provider_or_request_rules(
+    monkeypatch, section, action, key
+):
+    entry, subentry = _entry_pair()
+    subentry.data["voice_scope_policy"] = "default_user"
+    hass = _hass(entry)
+    rules = AsyncMock(side_effect=HomeAssistantError("Request Rules unavailable"))
+    monkeypatch.setattr(management_ui, "async_get_request_rules", rules)
+    updates = {"voice_scope_policy": "unretained"}
+    revision = management_ui.persisted_config_projection(subentry).revision
+    result = await management_ui.async_management_command(
+        hass, "admin", True, _message(section, action, revision=revision, **{key: updates})
+    )
+    assert result.get("valid", True) is True
+    assert result.get("config", result.get("settings"))["voice_scope_policy"] == "unretained"
+    rules.assert_not_awaited()
+
+    if key == "config":
+        checked = AsyncMock(side_effect=AgentConfigError("api_mode", "provider unavailable"))
+        monkeypatch.setattr(management_ui, "_async_validate_configuration_request", checked)
+        combined = {**updates, "chat_model": "different-model"}
+        validation = await management_ui.async_management_command(
+            hass, "admin", True, _message("configuration", "validate", config=combined)
+        )
+        assert validation["valid"] is False
+        checked.assert_awaited_once()
+
+
+async def test_request_rule_save_acknowledges_commit_when_optional_diagnostics_fail(
+    retained_rules, monkeypatch, caplog
+):
+    from tests.test_request_rules_management import routing_rule
+
+    entry, _ = _entry_pair()
+    hass = _hass(entry)
+    raw = routing_rule()
+    raw["action"]["scope"] = "conversation"
+    monkeypatch.setattr(
+        management_ui,
+        "rule_has_sensitive_actions",
+        Mock(side_effect=ValueError("diagnostics failed")),
+    )
+    monkeypatch.setattr(
+        retained_rules,
+        "diagnostic_snapshot",
+        Mock(side_effect=OSError("statistics unavailable")),
+    )
+    result = await management_ui.async_management_command(
+        hass, "admin", True, _message("request_rules", "create", rule=raw)
+    )
+    assert result == {
+        "rule": retained_rules.rule_snapshot(raw["id"]),
+        "revision": retained_rules.revision(),
+        "sensitive_matching_warning": True,
+    }
+    assert retained_rules.match("quiet mode").rule["id"] == raw["id"]
+    assert "Saved Request Rule could not calculate its matching warning" in caplog.text
+    assert "Saved Request Rule omitted optional diagnostics" in caplog.text
+
+    with pytest.raises(HomeAssistantError, match="rule must be an object"):
+        await management_ui.async_management_command(
+            hass,
+            "admin",
+            True,
+            _message("request_rules", "update", rule_id=raw["id"], rule=[]),
+        )
+    assert retained_rules.revision() == result["revision"]
+
+
+async def test_knowledge_toggle_still_acknowledges_when_source_counts_and_cache_fail(
+    monkeypatch, caplog
+):
+    class Library:
+        initialized = True
+
+        @property
+        def total_source_count(self):
+            raise OSError("source store temporarily unavailable")
+
+    entry, subentry = _entry_pair()
+    hass = _hass(entry)
+    reflect_live_write = Mock()
+    monkeypatch.setattr(
+        management_ui, "get_loaded_knowledge", Mock(return_value=Library())
+    )
+    monkeypatch.setattr(management_ui, "update_live_subentry", reflect_live_write)
+    seed = Mock(side_effect=RuntimeError("projection cache unavailable"))
+    monkeypatch.setattr(management_ui, "seed_persisted_config_projection", seed)
+    with caplog.at_level("DEBUG"):
+        result = await management_ui.async_management_command(
+            hass, "admin", True, _message("knowledge", "set_enabled", enabled=False)
+        )
+    assert result["knowledge_enabled"] is False
+    assert result["feature_status"]["total_source_count"] is None
+    assert result["feature_status"]["source_count"] is None
+    assert isinstance(result["revision"], str)
+    reflect_live_write.assert_called_once()
+    assert reflect_live_write.call_args.args == (hass, entry, subentry)
+    assert reflect_live_write.call_args.kwargs["data"]["knowledge_enabled"] is False
+    seed.assert_called_once()
+    assert "setting saved without stored source counts" in caplog.text
+    assert "could not seed its optional cache" in caplog.text
+
+
+@pytest.mark.parametrize("action", ["list", "cancel", "unknown"])
+async def test_management_scheduler_validates_operation_before_resolving_manager(
+    action,
+):
+    entry, _ = _entry_pair()
+    hass = _hass(entry)
+    command = _message("scheduled_actions", action, action_id="c" * 32)
+    if action == "unknown":
+        with pytest.raises(
+            HomeAssistantError, match="Unknown scheduled_actions management action"
+        ):
+            await management_ui.async_management_command(hass, "admin", True, command)
+    else:
+        result = await management_ui.async_management_command(
+            hass, "admin", True, command
+        )
+        assert result == {"status": "unavailable"}
+
+
 @pytest.mark.asyncio
 async def test_effective_request_preview_covers_discovery_guest_filters_and_notes(
     monkeypatch: pytest.MonkeyPatch,
@@ -255,6 +390,7 @@ async def test_request_rule_test_defaults_duplicate_move_and_errors(
     rules = SimpleNamespace(
         async_set_defaults=AsyncMock(return_value={"case_sensitive": True}),
         async_duplicate=AsyncMock(return_value={"id": "copy"}),
+        rule_snapshot=lambda _rule_id: {"enabled": False},
         diagnostic_snapshot=lambda: {
             "diagnostics": {"rule": "Use a native response variable."},
             "matching_diagnostic_ids": ["rule"],
@@ -294,6 +430,9 @@ async def test_request_rule_test_defaults_duplicate_move_and_errors(
         _message("request_rules", "move", rule_id="rule", direction="up"),
     )
     assert duplicated["rule"]["id"] == "copy"
+    rules.async_duplicate.assert_awaited_once_with(
+        "rule", expected_revision="revision-2", check_configuration=None
+    )
     assert moved["rule"]["priority"] == 2
     for result in (duplicated, moved):
         assert result["diagnostics"] == {"rule": "Use a native response variable."}
@@ -315,11 +454,11 @@ async def test_backup_preview_and_diagnostics_success_routes(
     entry, subentry = _entry_pair()
     hass = _hass(entry)
     monkeypatch.setattr(management_ui, "entry_and_agent", lambda *_: (entry, subentry))
-    prepared = SimpleNamespace(title="Backup", summary=lambda: {"agents": 1})
+    prepared = SimpleNamespace(title="Backup", config={}, request_rules=None, summary=lambda: {"agents": 1})
     inspect = AsyncMock(return_value=prepared)
     restore = AsyncMock(return_value={"restored": True})
     preview = AsyncMock(return_value={"preview": True})
-    monkeypatch.setattr(management_ui, "async_inspect_backup", inspect)
+    monkeypatch.setattr(management_ui, "async_inspect_legacy_management_backup", inspect)
     monkeypatch.setattr(management_ui, "async_restore_backup", restore)
     monkeypatch.setattr(management_ui, "_async_preview_effective_request", preview)
     monkeypatch.setattr(
@@ -348,6 +487,7 @@ async def test_backup_preview_and_diagnostics_success_routes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("hass")
 @pytest.mark.parametrize("preview_action", ("prompt_preview", "request_preview", "speech_preview"))
 @pytest.mark.parametrize(
     ("entry_data", "updates", "expected_effort"),
@@ -488,10 +628,15 @@ async def test_ha_tool_add_validation_refresh_and_group_assignment(
     reference = {"source_id": "assist", "tool_name": "Light"}
     monkeypatch.setattr(management_ui, "validate_reference", lambda _value: reference)
     monkeypatch.setattr(management_ui, "reference_key", lambda _value: "assist:Light")
-    snapshot = SimpleNamespace(tools={
+    from custom_components.extended_openai_conversation_responses.ha_llm_tools import (
+        ToolSnapshot,
+    )
+
+    snapshot = ToolSnapshot(tools={
         "assist:Light": SimpleNamespace(
             source_label="Assist",
             tool=SimpleNamespace(description="Control lights"),
+            spec={"description": "Control lights"},
         )
     })
     monkeypatch.setattr(
@@ -1034,13 +1179,16 @@ def test_revision_and_reference_helpers_cover_validation_edges() -> None:
         ("config: [", "invalid JSON/YAML"),
         ([], "must be an object"),
         ({"schema": "wrong", "version": 1, "config": {}}, "export schema"),
-        (
-            {
-                "schema": "extended_openai_conversation.agent",
-                "version": 3,
-                "config": {},
-            },
-            "export version",
+        *(
+            (
+                {
+                    "schema": "extended_openai_conversation.agent",
+                    "version": version,
+                    "config": {},
+                },
+                "export version",
+            )
+            for version in (3, [], {}, True, 1.0)
         ),
         (
             {
@@ -1161,8 +1309,8 @@ async def test_agents_overview_skips_non_conversation_subentries(
         hass, "admin", True, {"action": "agents"}
     )
     assert len(result["agents"]) == 1
-    assert result["agents"][0]["tokens_today"] == 0
-    assert result["agents"][0]["memory_count"] == 0
+    assert result["agents"][0]["tokens_today"] is None
+    assert result["agents"][0]["memory_count"] is None
     assert result["is_admin"] is True
 
 
@@ -1222,6 +1370,55 @@ async def test_guest_policy_save_rejects_stale_revision_and_returns_new_baseline
         saved, subentry.title
     )
     assert result["revision"] != revision
+
+
+async def test_guest_policy_migration_requires_complete_explicit_replacement(
+    monkeypatch,
+) -> None:
+    from custom_components.extended_openai_conversation_responses.agent_config import (
+        GUEST_V2_FIELDS,
+    )
+
+    entry, subentry = _residual_entry_pair()
+    subentry.data.pop("guest_policy_version")
+    subentry.data["guest_readable_domains"] = ["light"]
+    hass = _residual_hass(entry)
+    monkeypatch.setattr(management_ui, "entry_and_agent", lambda *_: (entry, subentry))
+    monkeypatch.setattr(
+        management_ui, "async_get_guest_mode", AsyncMock(return_value=object())
+    )
+    monkeypatch.setattr(
+        management_ui, "guest_policy_editor_snapshot", lambda _hass, config, _tools: config
+    )
+    revision = management_ui._agent_config_revision(subentry.data, subentry.title)
+
+    async def save(config):
+        return await management_ui.async_management_command(
+            hass, "admin", True,
+            _residual_message("guest_mode", "save_policy", config=config, revision=revision),
+        )
+
+    complete = {key: value for key, value in agent_config_defaults().items() if key in GUEST_V2_FIELDS}
+    for incomplete in (
+        {"guest_web_search": True},
+        {"guest_policy_version": 2, "guest_excluded_entities": []},
+        {key: value for key, value in complete.items() if key != "guest_policy_version"},
+        {key: value for key, value in complete.items() if key != "guest_control_excluded_labels"},
+    ):
+        with pytest.raises(HomeAssistantError, match="complete version 2 Guest policy"):
+            await save(incomplete)
+        hass.config_entries.async_update_subentry.assert_not_called()
+
+    result = await save({"guest_mode_enabled": False})
+    revision = result["revision"]
+    flag_only = hass.config_entries.async_update_subentry.call_args.kwargs["data"]
+    assert "guest_policy_version" not in flag_only
+    assert flag_only["guest_readable_domains"] == ["light"]
+
+    await save({**complete, "guest_excluded_entities": ["lock.front"]})
+    saved = hass.config_entries.async_update_subentry.call_args.kwargs["data"]
+    assert saved["guest_policy_version"] == 2
+    assert saved["guest_excluded_entities"] == ["lock.front"]
 
 
 async def test_guest_backup_and_service_dispatch_edges(monkeypatch) -> None:
@@ -1411,7 +1608,11 @@ async def test_usage_dispatch_covers_all_read_routes(
         daily={"2026-01-01": {"requests": 1}},
         runs=[],
         requests=[],
-        async_clear_details=AsyncMock(return_value={"cleared": 2}),
+        async_count_local_runs=AsyncMock(return_value=0),
+        dashboard_storage_warning="The legacy compatibility copy is out of date.",
+        async_clear_details=AsyncMock(
+            return_value={"deleted_runs": 2, "deleted_requests": 3}
+        ),
     )
     monkeypatch.setattr(management_ui, "async_get_usage", AsyncMock(return_value=usage))
     summary = await management_ui.async_management_command(
@@ -1427,6 +1628,7 @@ async def test_usage_dispatch_covers_all_read_routes(
         ),
     )
     assert daily["days"][0]["requests"] == 1
+    usage.async_count_local_runs.assert_awaited_once_with("2026-01-01", "2026-01-02")
     for action in ("runs", "requests"):
         page = await management_ui.async_management_command(
             hass,
@@ -1454,7 +1656,11 @@ async def test_usage_dispatch_covers_all_read_routes(
     result = await management_ui.async_management_command(
         hass, "admin", True, _residual_message("usage", "clear_details", confirm=True)
     )
-    assert result == {"cleared": 2}
+    assert result == {
+        "deleted_runs": 2,
+        "deleted_requests": 3,
+        "storage_warning": usage.dashboard_storage_warning,
+    }
     usage.async_clear_details.assert_awaited_once_with(confirm=True)
 
 
@@ -1674,14 +1880,14 @@ async def test_conversation_memory_and_knowledge_dispatch(monkeypatch) -> None:
     )["stats"] == {"source_count": 1}
     for action in ("get", "create", "update"):
         assert "source" in await management_ui.async_management_command(
-            hass, "user", True, _residual_message("knowledge", action)
+            hass, "user", True, _residual_message("knowledge", action, source_id="source-1")
         )
     with pytest.raises(HomeAssistantError, match="Explicit confirmation"):
         await management_ui.async_management_command(
-            hass, "user", True, _residual_message("knowledge", "delete")
+            hass, "user", True, _residual_message("knowledge", "delete", source_id="source-1")
         )
     deleted = await management_ui.async_management_command(
-        hass, "user", True, _residual_message("knowledge", "delete", confirm=True)
+        hass, "user", True, _residual_message("knowledge", "delete", source_id="source-1", confirm=True)
     )
     assert deleted["deleted"] == 1
     assert deleted["feature_status"]["source_count"] == 1
@@ -1747,3 +1953,110 @@ async def test_websocket_and_setup_wiring(monkeypatch) -> None:
     module_url = register_panel.await_args.kwargs["module_url"]
     assert module_url.startswith(f"/{DOMAIN}/frontend/assets/management-")
     assert module_url.endswith(".js")
+
+
+async def test_guest_domains_include_unexposed_registry_entries_and_saved_domains(monkeypatch):
+    from homeassistant.helpers import entity_registry
+
+    entry, subentry = _residual_entry_pair()
+    subentry.data["guest_excluded_domains"] = ["lock"]
+    hass = _residual_hass(entry)
+    monkeypatch.setattr(management_ui, "entry_and_agent", lambda *_: (entry, subentry))
+    monkeypatch.setattr(management_ui, "get_exposed_entities", lambda *_: [])
+    monkeypatch.setattr(management_ui, "resolve_saved_guest_policy", lambda *_a, **_kw:
+        SimpleNamespace(as_diagnostics=lambda: {"guest_active": False}))
+    monkeypatch.setattr(management_ui, "async_get_guest_mode", AsyncMock(
+        return_value=SimpleNamespace(is_active=lambda: False),
+    ))
+    hass.data[entity_registry.DATA_REGISTRY] = SimpleNamespace(
+        entities={"camera.porch": SimpleNamespace(domain="camera")}
+    )
+    monkeypatch.setattr(
+        management_ui,
+        "async_get_knowledge",
+        AsyncMock(return_value=SimpleNamespace(async_list=AsyncMock(return_value=[]))),
+    )
+
+    details = await management_ui.async_management_command(
+        hass, "admin", True, _residual_message("guest_mode", "details")
+    )
+    assert details["domains"] == ["camera", "lock"]
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid"),
+    [
+        ("max_function_calls_per_conversation", None),
+        ("max_function_calls_per_conversation", "bad"),
+        ("max_function_calls_per_conversation", 1.5),
+        ("chat_model", ""),
+        ("chat_model", "  "),
+    ],
+)
+async def test_configuration_read_preserves_values_that_require_repair(
+    monkeypatch, field, invalid
+):
+    entry, subentry = _residual_entry_pair()
+    subentry.data["functions"] = [
+        {
+            "spec": {"name": "who"},
+            "function": {"type": "native", "name": "get_user_from_user_id"},
+        }
+    ]
+    monkeypatch.setattr(management_ui, "_configuration_defaults", agent_config_defaults)
+    subentry.data[field] = invalid
+    hass = _residual_hass(entry)
+    monkeypatch.setattr(management_ui, "entry_and_agent", lambda *_: (entry, subentry))
+
+    result = await management_ui.async_management_command(
+        hass, "admin", True, _residual_message("configuration", "get")
+    )
+    assert result["config"][field] == invalid
+    assert not result["configuration_guidance"]["web_search"]["available"]
+
+    validated = await management_ui.async_management_command(
+        hass,
+        "admin",
+        True,
+        _residual_message("configuration", "validate", config={field: invalid}),
+    )
+    assert validated["valid"] is False
+    hass.config_entries.async_update_subentry.assert_not_called()
+
+
+async def test_voice_privacy_repair_preserves_damaged_general_and_owner_values(monkeypatch):
+    entry, subentry = _residual_entry_pair()
+    subentry.data.update({
+        "context_threshold": "9007199254740993.0",
+        "prompt": "{{ invalid",
+        "voice_default_user_id": {"old": "value"},
+        "voice_device_mappings": {"bad-row": None, "good-row": "unretained"},
+        "voice_scope_policy": "default_user",
+    })
+    hass = _residual_hass(entry)
+    hass.async_add_executor_job = AsyncMock(side_effect=lambda callback, *args: callback(*args))
+    monkeypatch.setattr(management_ui, "entry_and_agent", lambda *_: (entry, subentry))
+    rules = AsyncMock(side_effect=HomeAssistantError("Request Rules unavailable"))
+    monkeypatch.setattr(management_ui, "async_get_request_rules", rules)
+    payload = await management_ui.async_management_command(
+        hass, "admin", True, _residual_message("configuration", "get")
+    )
+    assert set(payload["configuration_repair"]) == {
+        "context_threshold", "prompt", "voice_default_user_id", "voice_device_mappings"
+    }
+    assert payload["config"]["prompt"] == "{{ invalid"
+    assert payload["config"]["context_threshold"] == "9007199254740993.0"
+    assert payload["config"]["voice_device_mappings"] == {
+        "bad-row": "", "good-row": "unretained",
+    }
+    saved = await management_ui.async_management_command(
+        hass, "admin", True, _residual_message(
+            "configuration", "save", config={"voice_scope_policy": "unretained"},
+            revision=payload["revision"],
+        )
+    )
+    assert saved["valid"] is True, saved
+    assert saved["configuration_repair"] == payload["configuration_repair"]
+    persisted = hass.config_entries.async_update_subentry.call_args.kwargs["data"]
+    assert persisted == {**subentry.data, "voice_scope_policy": "unretained"}
+    rules.assert_not_awaited()

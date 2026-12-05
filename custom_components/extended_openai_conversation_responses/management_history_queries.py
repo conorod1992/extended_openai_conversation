@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from datetime import datetime, timedelta
+from datetime import datetime
 from heapq import heappush, heapreplace
 import json
 from typing import Any
@@ -13,6 +13,7 @@ from homeassistant.util import dt as dt_util
 
 from .conversation_archive import (
     MAX_EXCERPT_LENGTH,
+    MAX_SEARCH_OFFSET,
     ArchiveSession,
     ArchiveTurn,
     ConversationArchive,
@@ -36,13 +37,20 @@ from .management_result_limits import (
     page_metadata,
 )
 from .runtime_hardening import MAX_MODEL_TOOL_RESULT_CHARACTERS
-from .usage import UsageRun
+from .usage import (
+    OMITTED_PROVIDER_USAGE_DETAILS,
+    add_usage_counts,
+    is_usage_count,
+    is_usage_day_key,
+    usage_request_fields,
+    usage_run_fields,
+)
 
-MAX_MANAGEMENT_HISTORY_OFFSET = 10_000
+MAX_MANAGEMENT_HISTORY_OFFSET = MAX_SEARCH_OFFSET
 
 
 def _bounded_mapping(
-    value: Any, *, max_keys: int
+    value: Any, *, max_keys: int, omitted_key: str | None = None
 ) -> tuple[dict[str, int], dict[str, Any]]:
     """Project one counter mapping without constructing another unbounded mapping."""
     if not isinstance(value, dict):
@@ -56,19 +64,17 @@ def _bounded_mapping(
     omitted_contributions = 0
     omitted_total = 0
     for raw_key, raw_amount in value.items():
+        if omitted_key is not None and raw_key == omitted_key:
+            continue
         key = str(raw_key)
-        amount = (
-            raw_amount
-            if isinstance(raw_amount, int) and not isinstance(raw_amount, bool)
-            else 0
-        )
+        amount = raw_amount if is_usage_count(raw_amount) else 0
         if key in result:
-            result[key] += max(0, amount)
+            result[key] = add_usage_counts(result[key], amount)
         elif len(result) < max_keys:
-            result[key] = max(0, amount)
+            result[key] = amount
         else:
             omitted_contributions += 1
-            omitted_total += max(0, amount)
+            omitted_total = add_usage_counts(omitted_total, amount)
     return result, {
         "returned": len(result),
         "has_more": omitted_contributions > 0,
@@ -97,6 +103,9 @@ def usage_summary(manager: Any) -> dict[str, Any]:
         lifetime.get("details", {}), max_keys=MANAGEMENT_USAGE_BREAKDOWN_KEYS
     )
     lifetime["details"] = details
+    if getattr(manager, "provider_details_omitted", False) is True:
+        details_meta["has_more"] = True
+        details_meta["collection_omitted"] = True
     lifetime["details_meta"] = details_meta
     latest = manager.latest_run
     return {
@@ -105,6 +114,7 @@ def usage_summary(manager: Any) -> dict[str, Any]:
         "month": _bounded_usage_day(manager.month_summary()),
         "latest": asdict(latest) if latest is not None else None,
         **_usage_storage_warning(manager),
+        **_usage_accounting_generation(manager),
     }
 
 
@@ -113,45 +123,12 @@ def _usage_storage_warning(manager: Any) -> dict[str, str]:
     return {"storage_warning": warning} if isinstance(warning, str) else {}
 
 
-def _legacy_run_in_period(run: UsageRun, start_date: str, end_date: str) -> bool | None:
-    """Determine membership only if every possible original local day agrees."""
-    if run.completed_at is None:
-        return None
-    try:
-        utc_day = dt_util.as_utc(_parse_time(run.completed_at)).date()
-        # UTC offsets are less than 24 hours in either direction.
-        earliest = (utc_day - timedelta(days=1)).isoformat()
-        latest = (utc_day + timedelta(days=1)).isoformat()
-    except OverflowError:
-        return None
-    if end_date < earliest or start_date > latest:
-        return False
-    return True if start_date <= earliest and latest <= end_date else None
+def _usage_accounting_generation(manager: Any) -> dict[str, str]:
+    generation = getattr(manager, "accounting_generation", None)
+    return {"accounting_generation": generation} if isinstance(generation, str) else {}
 
 
-def _local_run_summary(
-    manager: Any, start_date: str, end_date: str
-) -> dict[str, Any] | None:
-    count = 0
-    for run in manager.runs:
-        if run.request_count != 0 or not manager.detail_is_current(run.started_at):
-            continue
-        if run.accounting_date is not None:
-            count += start_date <= run.accounting_date <= end_date
-            continue
-        in_period = _legacy_run_in_period(run, start_date, end_date)
-        if in_period is None:
-            return None
-        count += in_period
-    return {
-        "count": count,
-        "start_date": start_date,
-        "end_date": end_date,
-        "retention_days": manager.run_retention_days,
-    }
-
-
-def usage_daily_page(
+async def usage_daily_page(
     manager: Any,
     *,
     start_date: str,
@@ -160,6 +137,7 @@ def usage_daily_page(
     offset: int = 0,
 ) -> dict[str, Any]:
     """Return one bounded page of daily aggregate history."""
+    _validate_usage_range(start_date, end_date)
     safe_limit = max(1, min(int(limit), MANAGEMENT_DAILY_PAGE_MAX))
     safe_offset = max(0, int(offset))
     matching_dates = iter(
@@ -169,10 +147,11 @@ def usage_daily_page(
         matching_dates, offset=safe_offset, limit=safe_limit
     )
     days = [_bounded_usage_day(manager.daily[date]) for date in page]
-    return {
+    retention = manager.run_retention_days
+    result = {
         "days": days,
-        "local_run_summary": _local_run_summary(manager, start_date, end_date),
         **_usage_storage_warning(manager),
+        **_usage_accounting_generation(manager),
         **page_metadata(
             offset=safe_offset,
             limit=safe_limit,
@@ -180,6 +159,18 @@ def usage_daily_page(
             has_more=has_more,
         ),
     }
+    count = await manager.async_count_local_runs(start_date, end_date)
+    result["local_run_summary"] = (
+        {
+            "count": count,
+            "start_date": start_date,
+            "end_date": end_date,
+            "retention_days": retention,
+        }
+        if count is not None
+        else None
+    )
+    return result
 
 
 def usage_runs_page(
@@ -199,7 +190,7 @@ def usage_runs_page(
         and (successful is None or run.successful == successful)
     )
     page, has_more = page_from_iterable(matching, offset=safe_offset, limit=safe_limit)
-    runs = [asdict(run) for run in page]
+    runs = [usage_run_fields(run) for run in page]
     return {
         "runs": runs,
         **page_metadata(
@@ -232,11 +223,17 @@ def usage_requests_page(
     page, has_more = page_from_iterable(matching, offset=safe_offset, limit=safe_limit)
     requests: list[dict[str, Any]] = []
     for request in page:
-        item = asdict(request)
+        item = usage_request_fields(request)
+        collection_omitted = bool(request.details.get(OMITTED_PROVIDER_USAGE_DETAILS))
         details, details_meta = _bounded_mapping(
-            item.get("details", {}), max_keys=MANAGEMENT_USAGE_BREAKDOWN_KEYS
+            request.details,
+            max_keys=MANAGEMENT_USAGE_BREAKDOWN_KEYS,
+            omitted_key=OMITTED_PROVIDER_USAGE_DETAILS,
         )
         item["details"] = details
+        if collection_omitted:
+            details_meta["has_more"] = True
+            details_meta["collection_omitted"] = True
         item["details_meta"] = details_meta
         requests.append(item)
     return {
@@ -257,6 +254,7 @@ def usage_breakdowns(
     end_date: str | None = None,
 ) -> dict[str, Any]:
     """Aggregate breakdowns with an independent bound on distinct dimensions."""
+    _validate_usage_range(start_date, end_date)
     output_fields = {
         "providers": "provider_breakdown",
         "models": "model_breakdown",
@@ -283,23 +281,27 @@ def usage_breakdowns(
             field_meta = metadata[output_key]
             for raw_key, raw_amount in values.items():
                 key = str(raw_key)
-                amount = (
-                    raw_amount
-                    if isinstance(raw_amount, int) and not isinstance(raw_amount, bool)
-                    else 0
-                )
-                amount = max(0, amount)
+                amount = raw_amount if is_usage_count(raw_amount) else 0
                 if key in bucket:
-                    bucket[key] += amount
+                    bucket[key] = add_usage_counts(bucket[key], amount)
                 elif len(bucket) < MANAGEMENT_USAGE_BREAKDOWN_KEYS:
                     bucket[key] = amount
                 else:
                     field_meta["has_more"] = True
                     field_meta["omitted_contributions"] += 1
-                    field_meta["omitted_total"] += amount
+                    field_meta["omitted_total"] = add_usage_counts(
+                        field_meta["omitted_total"], amount
+                    )
     for key, bucket in result.items():
         metadata[key]["returned"] = len(bucket)
     return {**result, "breakdown_meta": metadata}
+
+
+def _validate_usage_range(start_date: str | None, end_date: str | None) -> None:
+    if start_date and start_date != "0000-01-01" and not is_usage_day_key(start_date):
+        raise HomeAssistantError("Usage start date must be YYYY-MM-DD")
+    if end_date and not is_usage_day_key(end_date):
+        raise HomeAssistantError("Usage end date must be YYYY-MM-DD")
 
 
 def _validate_archive_page(offset: int, limit: int, maximum: int) -> tuple[int, int]:

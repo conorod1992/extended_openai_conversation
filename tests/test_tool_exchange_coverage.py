@@ -218,7 +218,12 @@ async def test_validate_recoverable_call_consumes_malformed_marker_without_valid
     monkeypatch.setattr(tool_exchange, "async_validate_function_arguments", validate)
 
     result = await tool_exchange._async_validate_recoverable_call(
-        SimpleNamespace(hass=object()), _tool(), _call("call"), state
+        SimpleNamespace(hass=object()),
+        _tool(),
+        _call("call"),
+        state,
+        timing_specs={},
+        timing_zone=None,
     )
 
     assert isinstance(result, CorrectableToolFailure)
@@ -235,10 +240,15 @@ async def test_validate_recoverable_call_bypasses_ha_tools(monkeypatch) -> None:
     monkeypatch.setattr(tool_exchange, "async_validate_function_arguments", validate)
 
     result = await tool_exchange._async_validate_recoverable_call(
-        SimpleNamespace(hass=object()), _tool(), call, ToolRecoveryState(enabled=True)
+        SimpleNamespace(hass=object()),
+        _tool(),
+        call,
+        ToolRecoveryState(enabled=True),
+        timing_specs={},
+        timing_zone=None,
     )
 
-    assert result is call
+    assert result == (call, None)
     validate.assert_not_awaited()
 
 
@@ -257,7 +267,12 @@ async def test_validate_recoverable_call_returns_correctable_failure_or_coerced_
         AsyncMock(side_effect=HomeAssistantError("invalid arguments")),
     )
     failure = await tool_exchange._async_validate_recoverable_call(
-        entity, _tool(), call, state
+        entity,
+        _tool(),
+        call,
+        state,
+        timing_specs={},
+        timing_zone=None,
     )
     assert isinstance(failure, CorrectableToolFailure)
     assert failure.code == "invalid_arguments"
@@ -267,9 +282,15 @@ async def test_validate_recoverable_call_returns_correctable_failure_or_coerced_
         "async_validate_function_arguments",
         AsyncMock(return_value={"count": 2}),
     )
-    validated = await tool_exchange._async_validate_recoverable_call(
-        entity, _tool(), call, state
+    validated, timing = await tool_exchange._async_validate_recoverable_call(
+        entity,
+        _tool(),
+        call,
+        state,
+        timing_specs={},
+        timing_zone=None,
     )
+    assert timing is None
     assert validated.id == call.id
     assert validated.tool_name == call.tool_name
     assert validated.tool_args == {"count": 2}
@@ -360,9 +381,9 @@ async def test_delete_recreate_identical_tool_cannot_rebind_outstanding_call(
 async def test_failed_tool_result_remains_ambiguous_with_fresh_call_id(monkeypatch):
     """A FunctionNotFound result alone does not certify that execution never began."""
     from custom_components.extended_openai_conversation_responses.tool_replay_guard import (
+        async_was_unacknowledged_equivalent,
         clear_unacknowledged_calls,
         remember_unacknowledged_calls,
-        async_was_unacknowledged_equivalent,
     )
 
     _patch_content_types(monkeypatch)
@@ -398,11 +419,13 @@ async def test_failed_tool_result_remains_ambiguous_with_fresh_call_id(monkeypat
     assert not await async_was_unacknowledged_equivalent(entity, log, retry)
 
 
-async def test_replay_guard_ignores_unscoped_or_empty_ledger_entries(monkeypatch) -> None:
+async def test_replay_guard_ignores_unscoped_or_empty_ledger_entries(
+    monkeypatch,
+) -> None:
     from custom_components.extended_openai_conversation_responses.tool_replay_guard import (
+        async_was_unacknowledged_equivalent,
         clear_unacknowledged_calls,
         remember_unacknowledged_calls,
-        async_was_unacknowledged_equivalent,
     )
 
     _patch_content_types(monkeypatch)
@@ -507,12 +530,15 @@ async def test_duplicate_id_in_one_provider_batch_never_executes(
 
 @pytest.mark.asyncio
 async def test_serial_exchange_failure_closes_current_and_later_retained_calls(
+    hass,
     monkeypatch,
 ) -> None:
     _patch_content_types(monkeypatch)
     calls = [_call("a", "alpha"), _call("b", "beta")]
     chat_log = FakeChatLog([FakeAssistantContent(calls)])
-    entity = SimpleNamespace(entity_id="agent", _execute_function_tool=AsyncMock())
+    entity = SimpleNamespace(
+        hass=hass, entity_id="agent", _execute_function_tool=AsyncMock()
+    )
 
     with pytest.raises(FunctionNotFound):
         await tool_exchange.async_execute_tool_exchange(
@@ -533,12 +559,13 @@ async def test_serial_exchange_failure_closes_current_and_later_retained_calls(
 
 @pytest.mark.asyncio
 async def test_recovery_validation_exhaustion_closes_exchange(
+    hass,
     monkeypatch,
 ) -> None:
     _patch_content_types(monkeypatch)
     call = _call("a", "alpha")
     chat_log = FakeChatLog([FakeAssistantContent([call])])
-    entity = SimpleNamespace(entity_id="agent")
+    entity = SimpleNamespace(hass=hass, entity_id="agent")
     tool = _tool("alpha")
     failure_error = HomeAssistantError("bad arguments")
     failure = CorrectableToolFailure(
@@ -577,13 +604,14 @@ async def test_recovery_validation_exhaustion_closes_exchange(
 
 @pytest.mark.asyncio
 async def test_recovery_keeps_prior_feedback_and_success_on_later_runtime_failure(
+    hass,
     monkeypatch,
 ) -> None:
     _patch_content_types(monkeypatch)
     calls = [_call(name, name) for name in ("recover", "ok", "bad", "skipped")]
     tools = [_tool(call.tool_name) for call in calls]
     chat_log = FakeChatLog([FakeAssistantContent(calls)])
-    entity = SimpleNamespace(entity_id="agent")
+    entity = SimpleNamespace(hass=hass, entity_id="agent")
     state = ToolRecoveryState(enabled=True, limit=2)
     correctable = CorrectableToolFailure(
         code="invalid_arguments",
@@ -600,8 +628,8 @@ async def test_recovery_keeps_prior_feedback_and_success_on_later_runtime_failur
         lambda _entity, candidate: candidate,
     )
 
-    async def validate(_entity, _tool_value, call, _state):
-        return correctable if call.id == "recover" else call
+    async def validate(_entity, _tool_value, call, _state, *_timing):
+        return correctable if call.id == "recover" else (call, None)
 
     monkeypatch.setattr(tool_exchange, "_async_validate_recoverable_call", validate)
     execute = AsyncMock(side_effect=[success, runtime_error])

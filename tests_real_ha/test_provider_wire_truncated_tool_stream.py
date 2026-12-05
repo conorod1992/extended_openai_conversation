@@ -131,15 +131,49 @@ async def test_truncated_streamed_tool_call_never_executes_and_next_request_reco
         expected_path,
     ]
 
+    assert agent._usage.requests[0].tool_calls_requested == 0
+
+
+@pytest.mark.parametrize("mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+async def test_validated_tool_call_is_accounted_when_stream_later_fails(
+    hass, monkeypatch, mode
+):
+    agent = await _agent(hass, mode)
+    service_calls = await _prepare_service(hass)
+    if mode == API_MODE_CHAT_COMPLETIONS:
+        event = json.loads(_chat_sse_partial_tool_call().split(b"data: ")[1])
+        choice = event["choices"][0]
+        choice["delta"]["tool_calls"][0]["function"]["arguments"] = "{}"
+        choice["finish_reason"] = "tool_calls"
+        reply = f"data: {json.dumps(event)}\n\ndata: invalid-json\n\n".encode()
+    else:
+        event = json.loads(_responses_sse_partial_tool_call().split(b"data: ")[1])
+        event["type"] = "response.output_item.done"
+        event["item"].update(status="completed", arguments="{}")
+        # A completed tool event alone does not complete the provider response.
+        reply = f"data: {json.dumps(event)}\n\n".encode()
+    _install_wire(monkeypatch, agent, [reply])
+
+    failed = await _say(hass, agent)
+
+    assert failed.response.error_code is not None
+    assert service_calls == []
+    manager = agent._usage
+    assert len(manager.requests) == len(manager.runs) == 1
+    request, run = manager.requests[0], manager.runs[0]
+    assert not request.successful and not run.successful
+    assert request.run_id == run.run_id
+    assert request.tool_calls_requested == run.tool_call_count == 1
+
 
 @pytest.mark.parametrize("mode", ["chat_completions", "responses"])
 async def test_duplicate_call_ids_recover_trailing_usage_without_executing(
     hass, monkeypatch, mode
 ):
-    from tests_real_ha.test_provider_wire_e2e import _response_object
     from custom_components.extended_openai_conversation_responses import (
         context_usage_hardening as hardening,
     )
+    from tests_real_ha.test_provider_wire_e2e import _response_object
 
     # This is a wire/accounting test, not a wall-clock benchmark: the real SDK's
     # cold Responses model construction can exceed 200 ms on shared CI runners.
@@ -276,16 +310,16 @@ async def test_duplicate_call_ids_recover_trailing_usage_without_executing(
 async def test_rejected_responses_protocol_keeps_trailing_usage(
     hass, monkeypatch, violation
 ):
+    from custom_components.extended_openai_conversation_responses import (
+        context_usage_hardening as hardening,
+    )
     from tests_real_ha.test_provider_wire_e2e import (
         _agent,
-        _prepare_service,
         _install_wire,
+        _prepare_service,
         _response_object,
         _responses_sse_text,
         _say as say,
-    )
-    from custom_components.extended_openai_conversation_responses import (
-        context_usage_hardening as hardening,
     )
 
     # Accounting/stream ownership probe. Separate repository tests cover the
@@ -559,7 +593,10 @@ async def test_indexed_text_without_add_completes_through_item_done(hass, monkey
 async def test_indexed_delta_of_future_item_waits_for_its_own_entry(
     hass, monkeypatch, late_add
 ):
-    from tests_real_ha.test_provider_wire_e2e import _response_object, _response_text_item
+    from tests_real_ha.test_provider_wire_e2e import (
+        _response_object,
+        _response_text_item,
+    )
 
     first = _response_text_item("First item.")
     second = _response_text_item("Second item.")
@@ -595,7 +632,10 @@ async def test_indexed_delta_of_future_item_waits_for_its_own_entry(
 
 @pytest.mark.parametrize("kind", ["text", "reasoned-text", "refusal", "tool", "conflict"])
 async def test_responses_terminal_output_has_safe_recovery(hass, monkeypatch, kind):
-    from tests_real_ha.test_provider_wire_e2e import _response_object, _response_text_item
+    from tests_real_ha.test_provider_wire_e2e import (
+        _response_object,
+        _response_text_item,
+    )
 
     agent = await _agent(hass, "responses")
     calls = await _prepare_service(hass)

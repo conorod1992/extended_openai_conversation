@@ -28,6 +28,8 @@ from ..const import (
     DOMAIN,
     FILE_READ_SIZE_LIMIT,
 )
+from ..delayed_authorization import async_recheck_delayed_origin
+from ..exceptions import InvalidFunction
 from ..execution_outcomes import (
     execution_completed,
     execution_started,
@@ -194,6 +196,19 @@ def _get_edit_lock(hass: HomeAssistant, path: Path) -> asyncio.Lock:
 class FileFunction(Function):
     """Base class for file-related functions."""
 
+    def validate_schema(self, function_config: dict[str, Any]) -> dict[str, Any]:
+        validated = super().validate_schema(function_config)
+        if validated.get("restrict_to_allow_dir") is True:
+            directories = validated.get("allow_dir", [])
+            if not directories or any(
+                directory.is_static and not directory.template.strip()
+                for directory in directories
+            ):
+                raise InvalidFunction(function_config["type"]) from vol.Invalid(
+                    "restrict_to_allow_dir requires nonempty allow_dir entries"
+                )
+        return validated
+
     def get_working_dir(self, hass: HomeAssistant) -> Path:
         """Get the default working directory for file operations."""
         return Path(hass.config.config_dir) / DEFAULT_WORKING_DIRECTORY
@@ -263,7 +278,18 @@ class FileFunction(Function):
                 template.async_render(template_arguments, parse_result=False)
                 for template in allow_dirs
             ]
-            all_allow_dirs.extend(custom_dirs)
+            all_allow_dirs.extend(
+                directory
+                for directory in custom_dirs
+                if not include_defaults or directory.strip()
+            )
+        if not include_defaults and (
+            not all_allow_dirs
+            or any(not directory.strip() for directory in all_allow_dirs)
+        ):
+            raise HomeAssistantError(
+                "restrict_to_allow_dir requires nonempty allow_dir entries"
+            )
 
         return all_allow_dirs
 
@@ -336,9 +362,11 @@ class ReadFileFunction(FileFunction):
             target_path = await hass.async_add_executor_job(
                 self._resolve_path, hass, path_str, allow_dirs
             )
+            await async_recheck_delayed_origin(hass)
             await async_ensure_workspace(
                 hass, self.get_working_dir(hass), target=target_path
             )
+            await async_recheck_delayed_origin(hass)
             content, file_size = await hass.async_add_executor_job(
                 _read_text_bounded, target_path, path_str
             )
@@ -430,6 +458,7 @@ class WriteFileFunction(FileFunction):
                 vol.Required("path"): cv.template,
                 vol.Required("content"): exact_text_template,
                 vol.Optional("allow_dir"): vol.All(cv.ensure_list, [cv.template]),
+                vol.Optional("restrict_to_allow_dir", default=False): bool,
             }
         )
         super().__init__(schema)
@@ -448,18 +477,24 @@ class WriteFileFunction(FileFunction):
         path_str = path_template.async_render(arguments, parse_result=False)
         content_template = function_config.get("content")
         content = render_exact_text(content_template, arguments, hass=hass)
-        allow_dirs = self._render_allow_dirs(
-            hass, function_config.get("allow_dir", []), arguments
-        )
 
         try:
+            allow_dirs = self._render_allow_dirs(
+                hass,
+                function_config.get("allow_dir", []),
+                arguments,
+                include_defaults=function_config.get("restrict_to_allow_dir")
+                is not True,
+            )
             target_path = await hass.async_add_executor_job(
                 self._resolve_path, hass, path_str, allow_dirs
             )
+            await async_recheck_delayed_origin(hass)
             await async_ensure_workspace(
                 hass, self.get_working_dir(hass), target=target_path
             )
             async with _get_edit_lock(hass, target_path):
+                await async_recheck_delayed_origin(hass)
                 receipt = execution_started(
                     kind="file_write",
                     prepared={
@@ -501,6 +536,7 @@ class EditFileFunction(FileFunction):
                 vol.Required("old_text"): exact_text_template,
                 vol.Required("new_text"): exact_text_template,
                 vol.Optional("allow_dir"): vol.All(cv.ensure_list, [cv.template]),
+                vol.Optional("restrict_to_allow_dir", default=False): bool,
             }
         )
         super().__init__(schema)
@@ -523,14 +559,19 @@ class EditFileFunction(FileFunction):
             return backend_failure("Search text must not be empty")
         new_text_template = function_config.get("new_text")
         new_text = render_exact_text(new_text_template, arguments, hass=hass)
-        allow_dirs = self._render_allow_dirs(
-            hass, function_config.get("allow_dir", []), arguments
-        )
 
         try:
+            allow_dirs = self._render_allow_dirs(
+                hass,
+                function_config.get("allow_dir", []),
+                arguments,
+                include_defaults=function_config.get("restrict_to_allow_dir")
+                is not True,
+            )
             target_path = await hass.async_add_executor_job(
                 self._resolve_path, hass, path_str, allow_dirs
             )
+            await async_recheck_delayed_origin(hass)
             await async_ensure_workspace(
                 hass, self.get_working_dir(hass), target=target_path
             )
@@ -557,6 +598,7 @@ class EditFileFunction(FileFunction):
                     + new_text
                     + content[first_match + len(old_text) :]
                 )
+                await async_recheck_delayed_origin(hass)
                 receipt = execution_started(
                     kind="file_edit",
                     prepared={

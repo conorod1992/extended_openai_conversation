@@ -5,11 +5,12 @@ import asyncio
 import inspect
 import textwrap
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
 from custom_components.extended_openai_conversation_responses import intercom
+from custom_components.extended_openai_conversation_responses.ha_permissions import bind_active_ha_context
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError
 
@@ -49,6 +50,104 @@ def assert_no_admission(manager):
     assert manager.history() == []
     assert manager._queues == {}
     assert manager._expiry_by_message == {}
+
+
+@pytest.mark.parametrize("arguments", [
+    {"whole_home": "false"},
+    {"whole_home": 1},
+    {"entity_ids": "assist_satellite.kitchen"},
+    {"entity_ids": [KITCHEN, 7]},
+    {"entity_ids": [KITCHEN, "assist_satellite.missing"]},
+    {"entity_ids": [KITCHEN], "ttl_seconds": True},
+])
+async def test_invalid_request_cannot_partially_admit(hass, admission, arguments):
+    manager, *_ = admission
+    with pytest.raises(HomeAssistantError):
+        await manager.async_send("Dinner", context=Context(), **arguments)
+    assert_no_admission(manager)
+    hass.services.async_call.assert_not_awaited()
+
+
+async def test_timer_registration_failure_leaves_no_admission(admission, monkeypatch):
+    manager, *_ = admission
+    activate = MagicMock()
+    monkeypatch.setattr(manager, "_schedule_drain", activate)
+    monkeypatch.setattr(intercom, "async_call_later", MagicMock(side_effect=RuntimeError("timer unavailable")))
+    with pytest.raises(RuntimeError, match="timer unavailable"):
+        await manager.async_send("Dinner", context=Context(), whole_home=True)
+    assert_no_admission(manager)
+    activate.assert_not_called()
+
+
+async def test_malformed_capability_isolated_and_unreadable_target_is_generic(
+    hass, admission
+):
+    manager, states, _, check = admission
+    states.append(SimpleNamespace(entity_id=HALL, attributes={"supported_features": "broken"}))
+    result = await manager.async_send("Dinner", context=Context(), whole_home=True)
+    assert result["targets"] == [KITCHEN]
+    check.side_effect = lambda entity, policy: entity != KITCHEN or policy == "control"
+    with pytest.raises(HomeAssistantError, match="permission") as err:
+        await manager.async_send("Private", context=Context(user_id="restricted"), whole_home=True)
+    assert KITCHEN not in str(err.value)
+    assert [item["id"] for item in manager.history()] == [result["id"]]
+    hass.services.async_call.assert_not_awaited()
+
+
+async def test_admission_retains_bound_context_and_complete_membership(admission, monkeypatch):
+    manager, states, _, _ = admission
+    states.append(SimpleNamespace(entity_id=HALL, attributes={"supported_features": intercom.ANNOUNCE_FEATURE}))
+    context = Context(user_id="restricted")
+    observed = []
+
+    def activate(_):
+        observed.append((
+            {entity_id: queue[0].id for entity_id, queue in manager._queues.items()},
+            set(manager._expiry_by_message),
+            [queue[0].context for queue in manager._queues.values()],
+        ))
+
+    activation = MagicMock(side_effect=activate)
+    monkeypatch.setattr(manager, "_schedule_drain", activation)
+    with bind_active_ha_context(context):
+        result = await manager.async_send("Dinner", whole_home=True)
+    assert result["targets"] == [HALL, KITCHEN]
+    assert activation.call_args_list == [call(HALL), call(KITCHEN)]
+    assert observed == [({HALL: result["id"], KITCHEN: result["id"]}, {result["id"]}, [context, context])] * 2
+
+
+async def test_named_resolution_ignores_unreadable_names_and_reports_no_id(admission, monkeypatch):
+    manager, states, _, check = admission
+    states.append(SimpleNamespace(entity_id=HALL, attributes={"supported_features": intercom.ANNOUNCE_FEATURE}))
+    private = {"id": HALL, "name": "Private", "aliases": ["Kitchen"]}
+    kitchen = {"id": KITCHEN, "name": "Kitchen", "aliases": []}
+    monkeypatch.setattr(manager, "catalog", lambda *, entity_ids=None: {
+        "satellites": [item for item in (private, kitchen) if entity_ids is None or item["id"] in entity_ids],
+        "areas": [], "devices": [], "labels": [], "floors": [],
+    })
+    check.side_effect = lambda entity, policy: entity != HALL or policy == "control"
+    caller = Context(user_id="restricted")
+
+    with pytest.raises(HomeAssistantError, match="Unknown Broadcast destination") as err:
+        await manager.async_send("Dinner", destination="Private", context=caller)
+    assert HALL not in str(err.value)
+    assert_no_admission(manager)
+    result = await manager.async_send("Dinner", destination="Kitchen", context=caller)
+    assert result["targets"] == [KITCHEN]
+
+
+async def test_admission_veto_cancels_prepared_timer(admission, monkeypatch):
+    manager, *_ = admission
+    cancel = MagicMock()
+    monkeypatch.setattr(intercom, "async_call_later", MagicMock(return_value=cancel))
+
+    def veto():
+        raise HomeAssistantError("permission changed")
+
+    with pytest.raises(HomeAssistantError, match="permission changed"):
+        await manager.async_send("Dinner", context=Context(), whole_home=True, _admission_started=veto)
+    assert_no_admission(manager)
+    cancel.assert_called_once_with()
 
 
 @pytest.mark.parametrize("message", ["...", "!!!", "…"])
@@ -130,8 +229,8 @@ async def test_permission_await_rechecks_admission_without_expanding_targets(
         ):
             await send
         assert_no_admission(manager)
-    check.assert_not_called() if change == "cancelled" else check.assert_called_once_with(
-        KITCHEN, "control"
+    assert check.call_args_list == (
+        [] if change == "cancelled" else [call(KITCHEN, "control"), call(KITCHEN, "read")]
     )
 
 
@@ -142,24 +241,13 @@ async def test_authorization_oracle_detects_removed_manager_boundary(
         textwrap.dedent(inspect.getsource(intercom.IntercomManager.async_send))
     )
     function = tree.body[0]
-    assignment = next(
+    permission_check = next(
         node
         for node in function.body
-        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Await)
+        if isinstance(node, ast.Expr)
+        and ast.unparse(node.value) == "require_broadcast_targets(user, authorized)"
     )
-    assignment.value = ast.Call(
-        func=ast.Attribute(
-            value=ast.Name(id="self", ctx=ast.Load()),
-            attr="resolve_targets",
-            ctx=ast.Load(),
-        ),
-        args=[],
-        keywords=[
-            ast.keyword(
-                arg="whole_home", value=ast.Name(id="whole_home", ctx=ast.Load())
-            )
-        ],
-    )
+    function.body.remove(permission_check)
     namespace = dict(vars(intercom))
     exec(
         compile(

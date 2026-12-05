@@ -1,17 +1,53 @@
+import {captureOverviewFocus, restoreOverviewFocus} from "./overview-focus.js";
 import {updateDialogs} from "./management-dialogs.js";
 import {NAVIGATION, pageMetadata} from "./frontend-navigation.js";
 import {writeOptionalStorage} from "./browser-storage.js";
 import {retireAssistantDraft} from "./management-catalog-ownership.js";
+import {bindAssistantActions} from "./assistant-actions-menu.js";
 
 export const ASSISTANT_INTRO_MARKUP = '<section class="page-intro assistant-parent-intro"><h1>Assistant settings</h1><p>Configure how this assistant responds, handles conversations, uses context, and works with voice.</p></section>';
 
+export function renderMemoriesIntro(panel) {
+  return panel._viewKey() === "data-memory/memories" ? '<section class="page-intro memories-intro"><h1>Memories</h1><p>Review and manage saved long-term and short-term memories for the selected scope.</p></section>' : "";
+}
+
 export function renderManagementRoute(panel, agent) {
+  const access = panel._eocAssistantAccess;
+  const notice = access && access.userId === panel.hass?.user?.id
+    ? access.failed
+      ? '<section class="notice warning" role="alert"><p>Assistant access could not be refreshed.</p><button type="button" class="secondary" id="retry-assistant-access">Retry assistant access</button></section>'
+      : '<p class="notice" role="status">Refreshing assistant access…</p>'
+    : "";
+  const copies = (panel._visibleRecoveryCopies?.() || []).filter(copy => copy !== panel._eocRemovedAssistant);
+  return notice + copies.map(copy => renderRecoveryCopy(panel, copy)).join("") + renderRouteContent(panel, agent);
+}
+
+function renderRouteContent(panel, agent) {
+  if (panel._eocRemovedAssistant) {
+    const recovery = panel._eocRemovedAssistant;
+    const mayReview = !recovery.isAdmin || panel._data?.is_admin === true;
+    return `<section class="content-card" aria-label="Assistant removed"><h1>Assistant removed</h1><p>The selected assistant is no longer available. Choose an available assistant to continue.</p>${mayReview ? recoveryValues(panel, recovery) : ""}</section>`;
+  }
+  if (panel._canAccessView?.(panel._page, panel._subsection) === false && panel._data?.is_admin === false) {
+    return panel._empty("Administrator permission is required for this section.");
+  }
   if (panel._error) return panel._routeError(panel._error);
   if (!agent && !["overview", "guide", "capabilities/quiet-hours"].includes(panel._viewKey())) {
     return panel._empty("No conversation agents configured.");
   }
   if (panel._busy) return panel._loadingContent?.(agent) || panel._loading();
   return panel._content(agent);
+}
+
+function recoveryValues(panel, copy) {
+  const title = panel._e(copy.title || "the original assistant");
+  const permission = copy.kind === "permission";
+  return `<label class="field"><span>${permission ? `Unsaved values from before the permission change for ${title}` : `Unsaved values for ${title}`}</span><textarea rows="8" readonly>${panel._e(JSON.stringify(copy.values, null, 2))}</textarea></label><button type="button" class="secondary" data-dismiss-recovery-copy="${copy.id || ""}">Dismiss recovered values</button>`;
+}
+
+function renderRecoveryCopy(panel, copy) {
+  const title = panel._e(copy.title || "the removed assistant");
+  return `<details class="content-card" data-recovery-copy><summary>${copy.kind === "permission" ? "Recovered editor values" : `Recovered values for ${title}`}</summary>${recoveryValues(panel, copy)}</details>`;
 }
 
 function navigationFor(panel) {
@@ -102,6 +138,7 @@ function bindDynamicBase(panel) {
   const root = panel.shadowRoot;
   if (root.__eocRouteControlsBound) return;
   root.__eocRouteControlsBound = true;
+  bindAssistantActions(panel);
 
   // WebKit can wrap Tab focus to a control above the current scroll position
   // without scrolling the shadow-root page. Keep keyboard focus in view.
@@ -135,6 +172,19 @@ function bindDynamicBase(panel) {
 
   root.addEventListener("click", (event) => {
     const target = event.target;
+    const dismissal = target?.closest?.("[data-dismiss-recovery-copy]");
+    if (dismissal) {
+      const id = Number(dismissal.dataset.dismissRecoveryCopy);
+      const removed = panel._eocRemovedAssistant;
+      if (id && !panel._dismissRecoveryCopy(id)) return;
+      if (removed && (removed.id || 0) === id && (!removed.isAdmin || panel._data?.is_admin === true)) {
+        panel._eocRemovedAssistant = null;
+        retireAssistantDraft(panel, panel._data?.agents[0]?.subentry_id);
+        panel._applyScopes(panel._baseScopes);
+        void panel._loadSection();
+      } else panel._render();
+      return;
+    }
     const pageButton = target?.closest?.(".top-nav button[data-page]");
     if (pageButton) {
       void panel._navigate(pageButton.dataset.page);
@@ -170,7 +220,12 @@ function bindDynamicBase(panel) {
     if (control?.id === "agent") {
       const nextAgent = control.value;
       control.value = panel._agentId;
-      if (!await panel._confirmUnsavedNavigation(null)) return;
+      if (!panel._data?.agents.some(agent => agent.subentry_id === nextAgent)) return;
+      if (panel._eocRemovedAssistant) {
+        if ((!panel._eocRemovedAssistant.isAdmin || panel._data?.is_admin === true)
+            && !await panel._confirm("Leave recovered draft?", "Your unsaved values stay tied to the original assistant for review.", "Choose assistant")) return;
+        panel._eocRemovedAssistant = null;
+      } else if (!await panel._confirmUnsavedNavigation(null)) return;
       control.value = nextAgent;
       // Editor protection belongs to the panel, not the selected assistant.
       // The confirmed transition closed its old dialogs; future editors still
@@ -211,9 +266,7 @@ function updateRegion(host, markup) {
 function updateAgentActions(panel) {
   const host = panel.shadowRoot.querySelector("#eoc-agent-actions-host");
   if (!host) return;
-  const markup = panel._selectedAgent() && !panel._busy && !panel._error
-    ? panel._configurationActions?.() || ""
-    : "";
+  const markup = panel._configurationActions?.() || "";
   updateRegion(host, markup);
   host.hidden = !markup;
 }
@@ -252,6 +305,7 @@ function renderDynamicRegions(panel) {
   updateNavigation(panel, navigationFor(panel));
   updateAgentActions(panel);
 
+  updateRegion(root.querySelector("#eoc-memories-intro-host"), renderMemoriesIntro(panel));
   const scopeHost = root.querySelector("#eoc-scope-host");
   updateRegion(scopeHost, ["data-memory/conversations", "data-memory/memories"].includes(panel._viewKey()) ? panel._scopePicker() : "");
 
@@ -270,7 +324,8 @@ function renderDynamicRegions(panel) {
   if (main) main.toggleAttribute("data-eoc-guide-layout", panel._page === "guide");
   const dialogs = panel._dialogs();
   const route = `${panel._agentId}|${panel._viewKey()}`;
-  if (agent && !panel._busy && !panel._error && route === panel._eocRenderedRoute
+  if (agent && !panel._eocAssistantAccess && !root.querySelector("[data-recovery-copy]")
+      && !panel._visibleRecoveryCopies?.().length && panel._canAccessView(panel._page, panel._subsection) && !panel._busy && !panel._error && route === panel._eocRenderedRoute
       && !root.querySelector("dialog[open]") && panel._reconcileCollectionView?.()) {
     panel._eocDeferredEditorRender = false;
     if (dialogs !== panel._eocDialogMarkup) {
@@ -288,8 +343,10 @@ function renderDynamicRegions(panel) {
   }
   panel._eocDeferredEditorRender = false;
   if (main && changed) {
-    const preserveBroadcast = panel._viewKey() === "overview" && route === panel._eocRenderedRoute
-      && updateOverviewAroundBroadcast(main, markup);
+    const updateOverview = panel._viewKey() === "overview" && route === panel._eocRenderedRoute;
+    if (updateOverview) captureOverviewFocus(panel, main);
+    else panel._eocOverviewFocus = null;
+    const preserveBroadcast = updateOverview && updateOverviewAroundBroadcast(main, markup);
     if (!preserveBroadcast) main.innerHTML = markup;
     delete main.dataset.eocInitialLoading;
     panel._eocMainRevision = (panel._eocMainRevision || 0) + 1;
@@ -299,6 +356,10 @@ function renderDynamicRegions(panel) {
     updateDialogs(panel, dialogs, {preserveEditors: preserveBroadcast});
     panel._eocDialogMarkup = dialogs;
     panel._bindActions();
+    if (updateOverview) {
+      const key = panel._eocOverviewFocus?.key || "";
+      restoreOverviewFocus(panel, main, !key.startsWith("onboarding:") && !key.startsWith("model-data:"));
+    }
   }
 
   if (!changed && dialogsChanged) {

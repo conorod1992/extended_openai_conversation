@@ -14,7 +14,7 @@ The built-in cleanup can remove content that is useful on screen but awkward whe
 
 It works with Responses, Chat Completions and compatible providers. Cleanup follows links across streamed chunks. When a recognized URL exceeds the streaming buffer, cleanup keeps skipping the URL even if its closing delimiter never arrives.
 
-Link labels such as `Sources`, `References`, and `1` remain spoken. With bare-URL removal enabled, URLs inside a readable label are removed and the remaining words are spoken. Empty labels and address-only citations are suppressed.
+Link labels such as `Sources`, `References`, and `1` remain spoken. With bare-URL removal enabled, URLs inside a readable label are removed and the remaining words are spoken. Empty labels and address-only citations are suppressed. When adjacent citations are removed during streaming, cleanup reuses any word separator already sent to Assist.
 
 An unspaced em dash in a bare URL path can belong to either the address or the surrounding sentence. When it is followed by a short word and whitespace, cleanup keeps that word as prose. Internal en dashes and em dashes in query strings and fragments stay with the URL. Use an explicit Markdown destination, angle brackets, or separating whitespace to make the boundary clear.
 
@@ -69,8 +69,12 @@ Because a custom regular expression may depend on text that has not arrived yet,
 
 Custom processing has safety limits. If a saved rule is invalid, takes too long, fails, receives too much input, or produces excessive output, Extended OpenAI falls back to the cleaned speech text from before the custom replacements. It will not speak a partially modified result.
 
-Use **Preview spoken text** in the Speech section to check the completed-response pipeline without making a provider request.
+Up to four asynchronous replacement workers can run at once. When all are busy, a reply waits up to 100 milliseconds for a slot before using the cleaned text. If completed speech cleanup itself fails, the original reply is preserved. A failed or cancelled provider stream discards any text still buffered by the speech cleaner.
+
+Use **Preview spoken text** in the Speech section to check the same completed-response pipeline without making a provider request. When speech processing is off, Preview returns the sample unchanged.
 
 ## What speech processing does not change
 
-Speech cleanup does not rewrite the assistant's original response for future model context. It only changes the version intended to be spoken aloud.
+Future model context and any enabled Archive use the original response, subject
+to conversation and Archive limits. Home Assistant's live text can display the
+cleaned version because it shares the stream used for speech.

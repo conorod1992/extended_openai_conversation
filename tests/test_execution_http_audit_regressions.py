@@ -1,9 +1,11 @@
 """Regression coverage for audited execution and HTTP boundaries."""
 from copy import deepcopy
+import gzip
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import zlib
 
+from aiohttp import ClientPayloadError
 import pytest
 
 from custom_components.extended_openai_conversation_responses import ha_actions
@@ -194,9 +196,13 @@ def test_raw_deflate_can_have_a_complete_valid_zlib_header():
 
 
 async def test_nullable_delay_survives_real_store_restart(hass, monkeypatch):
-    from tests.test_delayed_tool_recovery_round_trip import _setup_without_waiters, _entity
     from custom_components.extended_openai_conversation_responses.function_execution import (
-        validate_function_arguments, split_legacy_execution_delay,
+        split_legacy_execution_delay,
+        validate_function_arguments,
+    )
+    from tests.test_delayed_tool_recovery_round_trip import (
+        _entity,
+        _setup_without_waiters,
     )
     first, _ = await _setup_without_waiters(hass, monkeypatch)
     args = {"delay": {"hours": None, "minutes": 5, "seconds": None}}
@@ -223,8 +229,16 @@ async def test_nullable_delay_survives_real_store_restart(hass, monkeypatch):
 async def test_rest_recovery_matches_rendered_operation(hass, monkeypatch, retry, blocked):
     """Completed HTTP effects survive changed argument spelling after lost acknowledgement."""
     from contextlib import asynccontextmanager
-    from custom_components.extended_openai_conversation_responses.execution_outcomes import execute_backend, execution_attempt, execution_prepared
-    from custom_components.extended_openai_conversation_responses.tool_replay_guard import bind_effect_replay_scope, clear_unacknowledged_calls
+
+    from custom_components.extended_openai_conversation_responses.execution_outcomes import (
+        execute_backend,
+        execution_attempt,
+        execution_prepared,
+    )
+    from custom_components.extended_openai_conversation_responses.tool_replay_guard import (
+        bind_effect_replay_scope,
+        clear_unacknowledged_calls,
+    )
 
     sent=[]
     class Session:
@@ -262,3 +276,17 @@ async def test_rest_recovery_matches_rendered_operation(hass, monkeypatch, retry
     clear_unacknowledged_calls(entity, log.conversation_id)
     await exchange(_call("acknowledged-repeat", "dispense", {"amount":1}))
     assert sent[-1][2]=="1" and len(sent)==(2 if blocked else 3)
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "deflate", "zstd"])
+def test_compressed_members_are_bounded_across_input_chunks(monkeypatch, encoding):
+    from compression import zstd
+
+    compress = {"gzip": gzip.compress, "deflate": zlib.compress, "zstd": zstd.compress}[encoding]
+    monkeypatch.setattr(web, "_MAX_COMPRESSED_MEMBERS", 3)
+    monkeypatch.setattr(web, "_DECODE_CHUNK_BYTES", 7)
+    member = compress(b"")
+    body = member * 2 + compress(b"ok")
+    assert web._decode_compressed_body(body, encoding, 2) == b"ok"
+    with pytest.raises(ClientPayloadError, match="Too many compressed response members"):
+        web._decode_compressed_body(member + body, encoding, 2)

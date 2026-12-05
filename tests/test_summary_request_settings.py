@@ -8,6 +8,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from custom_components.extended_openai_conversation_responses import (
+    entity as entity_module,
+)
 from custom_components.extended_openai_conversation_responses.context_summary_performance import (
     context_summary_request,
 )
@@ -251,6 +254,111 @@ async def test_transport_failure_and_cancellation_do_not_retry(mode, cancelled):
 
 
 @pytest.mark.parametrize("mode", ["responses", "chat_completions"])
+@pytest.mark.parametrize("caller_cancelled", [False, True])
+async def test_synchronous_summary_retry_shares_deadline_and_preserves_cancellation(
+    monkeypatch, mode, caller_cancelled
+):
+    monkeypatch.setattr(entity_module, "CONTEXT_SUMMARY_TIMEOUT", 10 if caller_cancelled else 0.2)
+    entity, create = _entity(mode, _response(mode))
+    entered_retry = asyncio.Event()
+    attempts = 0
+
+    async def reply(**_kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return _response(mode, exhausted=True)
+        entered_retry.set()
+        await asyncio.Future()
+
+    async def record(**kwargs):
+        if kwargs["error_type"] == "CancelledError":
+            # Usage persistence can be waiting for its storage lock.
+            await asyncio.Future()
+
+    create.side_effect = reply
+    entity._usage.async_record_request.side_effect = record
+    original = _normal_history()
+    log = SimpleNamespace(content=list(original))
+    async with asyncio.timeout(2):
+        task = asyncio.create_task(entity._truncate_message_history(
+            log, observed_input_tokens=1000, model="gpt-4.1", api_mode=mode
+        ))
+        await entered_retry.wait()
+        if caller_cancelled:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert log.content == original
+        else:
+            await task
+            assert log.content == [original[0], *original[-2:]]
+    assert attempts == 2
+
+
+@pytest.mark.parametrize(
+    "mode,field", [("responses", "output"), ("chat_completions", "choices")]
+)
+async def test_summary_accounts_reported_usage_before_parsing_malformed_output(
+    mode, field
+):
+    response = _response(mode)
+    setattr(response, field, 1)
+    entity, create = _entity(mode, response)
+
+    assert (
+        await entity._async_summarize_history(_normal_history(), "gpt-4.1", mode)
+        is None
+    )
+
+    create.assert_awaited_once()
+    usage = entity._usage.async_record_request
+    usage.assert_awaited_once()
+    record = usage.await_args.kwargs
+    assert not record["successful"]
+    assert record["error_type"] == "ProviderStreamError"
+    assert record["request_stage"] == "context_summary"
+    assert record["usage"].total_tokens == 10
+
+
+async def test_summary_response_error_with_budget_status_is_not_retried():
+    mode = "responses"
+    response = _response(mode, exhausted=True)
+    response.error = SimpleNamespace(code="server_error", message="Rejected")
+    entity, create = _entity(mode, response)
+
+    assert (
+        await entity._async_summarize_history(_normal_history(), "gpt-5", mode) is None
+    )
+
+    create.assert_awaited_once()
+    usage = entity._usage.async_record_request
+    usage.assert_awaited_once()
+    assert not usage.await_args.kwargs["successful"]
+    assert usage.await_args.kwargs["usage"].total_tokens == 10
+
+
+async def test_summary_preparation_failure_does_not_count_as_provider_request(
+    monkeypatch,
+):
+    entity, create = _entity("responses", _response("responses"))
+
+    def invalid_settings(*args, **kwargs):
+        raise ValueError("Summary settings are invalid")
+
+    monkeypatch.setattr(
+        entity_module, "context_summary_request_settings", invalid_settings
+    )
+    assert (
+        await entity._async_summarize_history(_normal_history(), "gpt-4.1", "responses")
+        is None
+    )
+
+    create.assert_not_awaited()
+    entity._usage.async_record_request.assert_not_awaited()
+
+
+@pytest.mark.parametrize("mode", ["responses", "chat_completions"])
 @pytest.mark.parametrize("deferred", [False, True])
 async def test_live_provider_loop_hands_effective_options_to_compaction(
     hass, mode, deferred
@@ -279,7 +387,7 @@ async def test_live_provider_loop_hands_effective_options_to_compaction(
         "chat_model": "gpt-5",
         "reasoning_effort": "minimal",
         "context_truncate_strategy": "summarize",
-        "context_threshold": 1000 if deferred else 100,
+        "context_threshold": "1000.0" if deferred else "100.0",
     }
     log = fixture._chat_log(hass)
     log.content[1:1] = _normal_history(3)[1:]
@@ -292,6 +400,25 @@ async def test_live_provider_loop_hands_effective_options_to_compaction(
     assert call.args[1:] == ("gpt-5", mode)
     assert call.kwargs["request_options"]["reasoning_effort"] == "minimal"
     assert entity.subentry.data["chat_model"] != "gpt-5"
+
+
+@pytest.mark.parametrize("threshold", [True, "100.5", 0])
+async def test_history_trimming_rejects_invalid_threshold_without_changing_history(
+    hass, threshold
+):
+    from custom_components.extended_openai_conversation_responses.agent_config import (
+        AgentConfigError,
+    )
+    from tests import test_provider_tool_protocol as chat
+
+    entity = chat._entity(hass, [])
+    log = chat._chat_log(hass)
+    original = list(log.content)
+    with pytest.raises(AgentConfigError, match="context_threshold"):
+        await entity._truncate_message_history(
+            log, request_options={"context_threshold": threshold}
+        )
+    assert log.content == original
 
 
 @pytest.mark.parametrize("mode", ["responses", "chat_completions"])

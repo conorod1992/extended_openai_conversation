@@ -1,7 +1,7 @@
 """Quiet Hours restores survive temporary unavailability and save failures."""
 
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock
 
@@ -29,6 +29,62 @@ def _active(entity_id, kind):
         },
         "observed_controls": [entity_id],
     }
+
+
+@pytest.mark.parametrize(
+    ("field", "damaged", "error"),
+    [
+        ("detached_controls", [], "detached controls"),
+        ("detached_controls", {"wrong-identity": {}}, "detached controls"),
+        (
+            "detached_controls",
+            {
+                "wrong-identity": {
+                    "kind": "volume",
+                    "satellite_entity_id": "assist_satellite.bedroom",
+                    "original_value": 0.8,
+                    "quiet_value": 0.2,
+                    "registry_identity": ["media_player", "test", "original-device"],
+                }
+            },
+            "detached control identity",
+        ),
+        ("detached_observations", [], "detached observations"),
+        (
+            "detached_observations",
+            {"wrong-identity": ["media_player", "test", "original-device"]},
+            "detached observation identity",
+        ),
+    ],
+)
+def test_damaged_detached_ownership_cannot_be_used_for_restoration(
+    hass, field, damaged, error
+):
+    manager = _stateful_public_manager(hass)
+    active = {**_active("media_player.bedroom", "volume"), field: damaged}
+    original = deepcopy(active)
+    with pytest.raises(ValueError, match=error):
+        manager._normalize_active(active)
+    assert active == original
+    assert manager.active is None
+    hass.services.async_call.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "label"),
+    [
+        ("attained_context_id", 123, "attained context"),
+        ("restoration_context_id", "", "restoration context"),
+    ],
+)
+def test_unusable_saved_context_cannot_establish_device_ownership(hass, field, value, label):
+    manager = _stateful_public_manager(hass)
+    active = _active("media_player.bedroom", "volume")
+    active["controls"]["media_player.bedroom"][field] = value
+    with pytest.raises(ValueError, match=label):
+        manager._normalize_active(active)
+    assert manager.active is None
+    hass.services.async_call.assert_not_awaited()
 
 
 @pytest.mark.parametrize("manager_type", ["base", "public"])
@@ -68,8 +124,103 @@ async def test_unavailable_control_retains_baseline_until_return(
     method.assert_awaited_once_with(
         entity_id, 0.8 if kind == "volume" else True, context_id=ANY
     )
+    assert manager.active["controls"][entity_id]["restoration_awaiting_feedback"]
+    state.state = "idle" if kind == "volume" else "on"
+    state.attributes["volume_level"] = 0.8
+    await manager._async_restore_locked()
     assert manager.active is None
     manager._store.async_save.assert_awaited()
+
+
+async def test_legacy_pending_restore_persists_grace_and_accepts_late_feedback(
+    hass, monkeypatch
+):
+    manager = _stateful_public_manager(hass)
+    entity_id = "media_player.bedroom"
+    active = _active(entity_id, "volume")
+    active["controls"][entity_id].update(
+        restoration_context_id="pending-restore",
+        restoration_awaiting_feedback=True,
+        restoration_pending=True,
+    )
+    manager._active = manager._normalize_active(active)
+    manager._async_set_volume = AsyncMock()
+    now = datetime(2026, 10, 4, 7, tzinfo=UTC)
+    monkeypatch.setattr(runtime.dt_util, "utcnow", lambda: now)
+    state = SimpleNamespace(
+        state="idle",
+        attributes={"volume_level": 0.2},
+        context=SimpleNamespace(id="previous-quiet", user_id=None),
+    )
+    hass.states.get.side_effect = lambda _: state
+
+    await manager._async_restore_locked()
+    persisted = deepcopy(manager._store.async_save.call_args.args[0]["active"])
+    deadline = datetime.fromisoformat(
+        persisted["controls"][entity_id]["restoration_feedback_until"]
+    )
+    assert deadline > now
+    assert persisted["controls"][entity_id]["restoration_context_id"] == "pending-restore"
+    manager._active = manager._normalize_active(persisted)
+    now = deadline - timedelta(milliseconds=1)
+    await manager._async_restore_locked()
+    assert manager.active["controls"][entity_id]["restoration_feedback_until"] == (
+        deadline.isoformat()
+    )
+    state.attributes["volume_level"] = 0.8
+    state.context.id = "pending-restore"
+    await manager._async_restore_locked()
+    assert manager.active is None
+    manager._async_set_volume.assert_not_awaited()
+
+
+async def test_pending_restore_does_not_reapply_after_user_confirms_same_volume(hass):
+    manager = _stateful_public_manager(hass)
+    entity_id = "media_player.bedroom"
+    manager._active = _active(entity_id, "volume")
+    manager._active["controls"][entity_id].update(
+        restoration_awaiting_feedback=True,
+        restoration_context_id="prior-restoration",
+        restore_before_apply=True,
+    )
+    hass.states.get.side_effect = lambda _: SimpleNamespace(
+        state="idle",
+        attributes={"volume_level": 0.2},
+        context=SimpleNamespace(id="manual-operation", user_id="manual-user"),
+    )
+    manager._async_set_volume = AsyncMock()
+    desired = {
+        entity_id: runtime._DesiredControl(
+            "volume", 0.1, {"assist_satellite.bedroom"}
+        )
+    }
+    await manager._async_reconcile_controls_locked([], desired)
+    assert manager.active["controls"][entity_id]["restoration_pending"] is True
+    manager._async_set_volume.assert_not_awaited()
+    await manager._async_restore_locked()
+    assert manager.active is None
+    manager._async_set_volume.assert_not_awaited()
+
+
+def test_retarget_receipts_keep_only_usable_contexts_across_restart(hass):
+    manager = _stateful_public_manager(hass)
+    entity_id = "media_player.bedroom"
+    active = _active(entity_id, "volume")
+    expires = "2026-10-04T07:00:05+00:00"
+    active["controls"][entity_id].update(
+        retarget_reapply=True,
+        retarget_awaiting_feedback=True,
+        retarget_feedback_until=expires,
+        prior_retarget_receipts={"earlier-command": expires, "": expires, "bad": 42},
+    )
+
+    normalized = manager._normalize_active(active)
+    control = normalized["controls"][entity_id]
+    assert control["prior_retarget_receipts"] == {"earlier-command": expires}
+    assert control["retarget_reapply"] is True
+    assert control["retarget_awaiting_feedback"] is True
+    assert control["retarget_feedback_until"] == expires
+    assert manager._normalize_active(normalized) == normalized
 
 
 @pytest.mark.parametrize("enabled", [True, False])
@@ -80,6 +231,7 @@ async def test_quiet_hours_services_translate_only_expected_value_errors(hass, m
     name = quiet_hours.SERVICE_ENABLE_QUIET_HOURS if enabled else quiet_hours.SERVICE_DISABLE_QUIET_HOURS
     manager = SimpleNamespace(async_set_enabled=AsyncMock())
     hass.services.has_service.return_value = False
+    hass.async_run_hass_job = lambda job, call: job.target(call)
     monkeypatch.setattr(quiet_hours, "async_get_quiet_hours", AsyncMock(return_value=manager))
     quiet_hours._register_quiet_hours_actions(hass)
     handler = next(call.args[2] for call in hass.services.async_register.call_args_list if call.args[:2] == (DOMAIN, name))
@@ -161,3 +313,54 @@ async def test_old_period_pending_baseline_survives_next_period(hass, monkeypatc
     control = manager.active["controls"]["media_player.bedroom"]
     assert control["original_value"] == 0.8
     assert control["restoration_pending"]
+
+
+@pytest.mark.parametrize("kind", ["volume", "switch"])
+@pytest.mark.parametrize("failed_ack", [False, True])
+async def test_initial_application_keeps_baseline_until_delayed_feedback(
+    hass, kind, failed_ack
+):
+    manager = _runtime_manager(hass)
+    entity_id = "media_player.bedroom" if kind == "volume" else "switch.wake_sound"
+    state = SimpleNamespace(
+        state="idle" if kind == "volume" else "on",
+        attributes={"volume_level": 0.8},
+        context=SimpleNamespace(id="baseline", user_id=None),
+    )
+    hass.states.get.side_effect = lambda _: state
+    manager._active = _active(entity_id, kind)
+    controls = manager._active["controls"]
+    control = controls[entity_id]
+    control.update(
+        application_state="prepared",
+        baseline_context_id="baseline",
+        application_context_id="dispatch",
+    )
+    error = OSError("missing acknowledgement") if failed_ack else None
+    manager._async_set_volume = AsyncMock(side_effect=error if kind == "volume" else None)
+    manager._async_set_switch = AsyncMock(side_effect=error if kind == "switch" else None)
+    await manager._async_dispatch_initial_control_locked(entity_id, controls, control)
+    assert control["application_state"] == "awaiting_feedback"
+    await manager._async_restore_locked(period_ended=True)
+    assert manager.active["controls"][entity_id]["restoration_pending"]
+    persisted = deepcopy(manager._store.async_save.call_args.args[0]["active"])
+    manager._active = manager._normalize_active(persisted)
+
+    state.state = "idle" if kind == "volume" else "off"
+    state.attributes = {"volume_level": 0.2}
+    state.context.id = "delayed"
+    manager._async_set_volume.side_effect = None
+    manager._async_set_switch.side_effect = None
+    await manager._async_restore_locked(period_ended=True)
+    method = manager._async_set_volume if kind == "volume" else manager._async_set_switch
+    assert method.await_count == 2
+    assert method.await_args.args[:2] == (entity_id, 0.8 if kind == "volume" else True)
+
+
+async def test_recovering_generation_publishes_unavailable_without_revision(hass):
+    manager = _runtime_manager(hass)
+    manager._invalidate_generation()
+    assert manager.snapshot()["recovery_pending"]
+    assert "revision" not in manager.snapshot()
+    assert "config" not in manager.snapshot()
+    assert hass.states.async_set.call_args.args[1] == "unavailable"

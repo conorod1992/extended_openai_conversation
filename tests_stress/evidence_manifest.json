@@ -3,13 +3,13 @@
   "layers": ["model", "real_ha", "provider_wire", "browser", "browser_real_ha", "process"],
   "features": {
     "initial_setup": {"real_ha": ["tests_real_ha/test_config_flow.py"]},
-    "ai_task": {"real_ha": ["tests_stress/test_ai_task_continuity.py", "tests_stress/test_ai_task_mixed_campaign.py", "tests_real_ha/test_ai_task_runtime.py", "tests_real_ha/test_ai_task_lifecycle.py", "tests_real_ha/test_ai_task_provider_wire.py"], "provider_wire": ["tests_stress/test_ai_task_continuity.py", "tests_real_ha/test_ai_task_provider_wire.py"]},
+    "ai_task": {"model": ["tests/test_azure_form_save_reaudit.py"], "real_ha": ["tests_stress/test_ai_task_continuity.py", "tests_stress/test_ai_task_mixed_campaign.py", "tests_real_ha/test_ai_task_runtime.py", "tests_real_ha/test_ai_task_lifecycle.py", "tests_real_ha/test_ai_task_provider_wire.py"], "provider_wire": ["tests_stress/test_ai_task_continuity.py", "tests_real_ha/test_ai_task_provider_wire.py"]},
     "voice_identity": {"real_ha": ["tests_stress/test_voice_household_campaign.py", "tests_real_ha/test_assist_voice_identity_precedence.py"], "provider_wire": ["tests_stress/test_voice_household_campaign.py", "tests_stress/test_browser_backend_resilience.py"], "browser_real_ha": ["tests_browser/real-ha-shell.spec.mjs"]},
     "intercom": {"real_ha": ["tests_stress/test_intercom_endurance_campaign.py", "tests_real_ha/test_intercom_voice_acceptance.py"]},
     "conversation_archive": {"real_ha": ["tests_stress/test_archive_living_campaign.py", "tests_stress/test_voice_household_campaign.py"]},
     "skills": {"model": ["tests/test_skill_availability.py"], "real_ha": ["tests_stress/test_skill_lifecycle_campaign.py", "tests/test_skill_filesystem_concurrency.py"]},
     "local_intents": {"real_ha": ["tests_stress/test_local_intent_mixed_campaign.py", "tests_real_ha/test_local_intent_exclusions.py"]},
-    "streamed_speech": {"real_ha": ["tests_real_ha/test_assist_streaming_speech_processing.py"]},
+    "streamed_speech": {"model": ["tests/test_speech_literal_fence_continuations.py"], "real_ha": ["tests_real_ha/test_assist_streaming_speech_processing.py"]},
     "usage_retention": {"model": ["tests/test_usage_accounting_recovery.py"], "real_ha": ["tests_real_ha/test_usage_accounting_failure_recovery.py"]},
     "model_catalog": {"model": ["tests/test_model_catalog_transitions.py"], "real_ha": ["tests_stress/test_model_catalog_refresh_endurance.py", "tests_real_ha/test_model_catalog_live_refresh.py"], "provider_wire": ["tests_stress/test_model_catalog_refresh_endurance.py"]},
     "entity_exposure": {"real_ha": ["tests_real_ha/test_entity_attribute_runtime_integrity.py", "tests_real_ha/test_entity_registry_customization.py"]},
@@ -30,7 +30,7 @@
     "function:write_file": {"model": ["tests/functions/test_write_file.py"], "provider_wire": ["tests_stress/test_function_provider_wire_remaining.py"]},
     "function:edit_file": {"model": ["tests/functions/test_edit_file.py"], "provider_wire": ["tests_stress/test_function_provider_wire_remaining.py"]},
     "function_groups": {"model": ["tests_stress/test_function_groups_state_machine.py"], "provider_wire": ["tests_stress/test_function_provider_wire.py"], "browser": ["tests_browser/function-group-card-assignment.spec.mjs"], "browser_real_ha": ["tests_browser/real-ha-backend.spec.mjs"]},
-    "delayed_functions": {"real_ha": ["tests_stress/test_delayed_mutation_matrix.py"], "process": ["tests_real_ha/test_delayed_tool_process_restart.py", "tests_stress/test_delayed_backlog.py"]},
+    "delayed_functions": {"real_ha": ["tests_real_ha/test_exact_action_timing.py", "tests_stress/test_delayed_mutation_matrix.py"], "process": ["tests_real_ha/test_delayed_tool_process_restart.py", "tests_stress/test_delayed_backlog.py"]},
     "store:agent": {"real_ha": ["tests_stress/test_backup_fault_matrix.py"], "browser": ["tests_browser/management-panel.spec.mjs"], "browser_real_ha": ["tests_browser/real-ha-backend.spec.mjs"]},
     "store:provider_connection": {"model": ["tests/test_private_backup_fidelity.py"], "real_ha": ["tests_stress/test_backup_fault_matrix.py"]},
     "store:memories": {"real_ha": ["tests_stress/test_pending_retrieval_publication.py", "tests_stress/test_memory_knowledge_scale.py"], "provider_wire": ["tests_stress/test_pending_retrieval_publication.py", "tests_stress/test_provider_wire_privacy.py"], "browser": ["tests_browser/enhanced-endurance.stress.mjs"], "browser_real_ha": ["tests_browser/real-ha-backend.spec.mjs"]},
@@ -239,6 +239,13 @@
     "evidence": [
       "tests_stress/test_request_rules_provider_wire.py::test_matcher_route_scope_reaches_wire_and_next_turn"
     ]
+  },
+  "capabilities/scheduled-actions::list_refresh": {
+    "controls": [
+      "refresh-scheduled-actions"
+    ],
+    "classification": "read_only_filter",
+    "reason": "Refresh retrieves pending Scheduled Actions for the selected assistant through the read-only list action."
   },
   "capabilities/quiet-hours::schedule_controls": {
     "controls": [

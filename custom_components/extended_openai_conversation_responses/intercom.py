@@ -5,17 +5,28 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
+from hmac import compare_digest, digest
+import json
+import logging
 import math
 import re
+from secrets import token_bytes
 import time
 from typing import Any, TypedDict, cast
 from uuid import uuid4
 
-from homeassistant.const import ATTR_FRIENDLY_NAME, ATTR_SUPPORTED_FEATURES
+from homeassistant.auth.permissions.const import POLICY_READ
+from homeassistant.const import (
+    ATTR_FRIENDLY_NAME,
+    ATTR_SUPPORTED_FEATURES,
+    EVENT_HOMEASSISTANT_STOP,
+)
 from homeassistant.core import Context, Event, HomeAssistant, State, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
 from homeassistant.helpers import (
     area_registry as ar,
     device_registry as dr,
@@ -26,22 +37,36 @@ from homeassistant.helpers import (
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.storage import Store
 
+from .broadcast_input import (
+    DEFAULT_TTL_SECONDS,
+    MAX_BROADCAST_MESSAGE_CHARACTERS as MAX_BROADCAST_MESSAGE_CHARACTERS,
+    MAX_BROADCAST_TARGETS,
+    BroadcastSelectors,
+    validate_broadcast_input,
+)
+from .entity_context_cache import resolve_entity_aliases
 from .global_runtime import global_runtime_available, require_global_runtime
-from .intercom_permissions import async_authorized_broadcast_targets
+from .ha_permissions import require_active_ha_context
+from .intercom_permissions import (
+    NO_BROADCAST_TARGETS,
+    async_broadcast_user,
+    require_broadcast_targets,
+)
 from .operation_settlement import async_settle_owned_operation
-from .strict_store import PropagatingWriteStore
+from .persistence_hardening import (
+    StorageRepairRequired,
+    _async_settle_transactional_save,
+)
+from .strict_store import STORE_ENVELOPE_ERRORS, PropagatingWriteStore
 
 DOMAIN = "extended_openai_conversation_responses"
 DATA_KEY = f"{DOMAIN}.intercom"
 STORAGE_KEY = f"{DOMAIN}.broadcast"
 STORAGE_VERSION = 1
 HISTORY_LIMIT = 50
-MAX_BROADCAST_MESSAGE_CHARACTERS = 4096
-MAX_BROADCAST_TARGETS = 32
 MAX_BROADCAST_MESSAGES = 100
 MAX_BROADCAST_DELIVERIES = 256
 MAX_BROADCAST_QUEUE_PER_TARGET = 16
-DEFAULT_TTL_SECONDS = 120
 IDLE_STABILITY_SECONDS = 0.5
 ANNOUNCE_TIMEOUT_SECONDS = 120
 MAX_ANNOUNCE_TIMEOUT_SECONDS = 900
@@ -50,6 +75,16 @@ MAX_RETRY_ADMISSIONS = 512
 # Matches Home Assistant's AssistSatelliteEntityFeature.ANNOUNCE without importing
 # the Assist Satellite entity module (which eagerly imports the TTS/media stack).
 ANNOUNCE_FEATURE = 1
+_LOGGER = logging.getLogger(__name__)
+_WHOLE_HOME_ALIASES = {
+    "everyone",
+    "everywhere",
+    "whole home",
+    "the whole house",
+    "all devices",
+    "all speakers",
+}
+_TERMINAL = frozenset({"delivered", "failed", "expired", "uncertain"})
 
 
 def _announcement_timeout_seconds(message: str) -> float:
@@ -87,7 +122,7 @@ class BroadcastRetryCapacity(BroadcastRetryError):
 @dataclass(slots=True)
 class _RetryAdmission:
     deadline: int
-    payload: tuple[str, bool, tuple[str, ...]]
+    payload_digest: bytes
     admission: BroadcastAdmission | None = None
     started: bool = False
 
@@ -116,6 +151,8 @@ class Delivery:
     updated_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     def set(self, status: str, detail: str | None = None) -> None:
+        if self.status in _TERMINAL:
+            return
         self.status = status
         self.detail = detail
         self.updated_at = datetime.now(UTC).isoformat()
@@ -132,7 +169,9 @@ class BroadcastMessage:
     origin_device_id: str | None
     targets: list[str]
     deliveries: dict[str, Delivery]
+    deadline: float = field(repr=False, compare=False)
     context: Context | None = field(default=None, repr=False, compare=False)
+    activity: int = field(default=0, repr=False, compare=False)
 
     def as_dict(self) -> BroadcastMessageSnapshot:
         return {
@@ -157,7 +196,10 @@ class BroadcastMessage:
 
 def _aliases(value: Any) -> list[str]:
     """Return normalized Home Assistant aliases from registry entries."""
-    aliases = getattr(value, "aliases", ()) or ()
+    return _sorted_aliases(getattr(value, "aliases", ()) or ())
+
+
+def _sorted_aliases(aliases: Any) -> list[str]:
     return sorted(
         {
             alias.strip()
@@ -168,46 +210,90 @@ def _aliases(value: Any) -> list[str]:
     )
 
 
+def _target_device_ids(
+    devices: dr.DeviceRegistry, device_id: str | None
+) -> tuple[str, ...]:
+    """The device and its parent are both selectors for a child device."""
+    if not device_id:
+        return ()
+    device = devices.async_get(device_id)
+    # Older Core versions lack child devices. A via-device link is independent.
+    parent_id = getattr(device, "parent_device_id", None)
+    return (device_id, parent_id) if isinstance(parent_id, str) else (device_id,)
+
+
+class _BroadcastStore(PropagatingWriteStore):
+    """Preserve malformed native Broadcast envelopes for repair."""
+
+    _null_payload_label = "Broadcast"
+
+
 class IntercomManager:
     """Resolve destinations and serialize announcements per Assist satellite."""
 
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
         self._history: deque[BroadcastMessage] = deque(maxlen=HISTORY_LIMIT)
+        self._active: dict[str, BroadcastMessage] = {}
+        self._activity = 0
         self._queues: dict[str, deque[BroadcastMessage]] = {}
-        self._draining: set[str] = set()
+        self._workers: dict[str, asyncio.Task[None]] = {}
         self._state_generations: dict[str, int] = {}
         self._tracked_entities: set[str] = set()
-        self._unsub_state: Any = None
-        self._store: Store[dict[str, Any]] = PropagatingWriteStore(
-            hass, STORAGE_VERSION, STORAGE_KEY
+        self._unsub_state: Callable[[], None] | None = None
+        self._store: Store[dict[str, Any]] = _BroadcastStore(
+            hass, STORAGE_VERSION, STORAGE_KEY, atomic_writes=True
         )
         self._enabled = False
         self._builtin_voice_command = True
         self._settings: dict[str, Any] = {}
         self._closed = False
-        self._drain_tasks: set[asyncio.Task[Any]] = set()
-        self._expiry_unsubscribers: set[Any] = set()
-        self._expiry_by_message: dict[str, Any] = {}
+        self._expiry_by_message: dict[str, Callable[[], None]] = {}
         self._loaded = False
+        self._settings_recovery_pending = False
         self._state_lock = asyncio.Lock()
         self._retry_epoch = uuid4().hex
+        self._retry_digest_key = token_bytes(32)
         self._retry_lock = asyncio.Lock()
         self._retry_admissions: dict[tuple[str, str], _RetryAdmission] = {}
+        self._warned_reserved_alias = False
         self._refresh_state_listener()
+        self._unsub_stop: Callable[[], None] | None = self.hass.bus.async_listen_once(
+            EVENT_HOMEASSISTANT_STOP, self._async_on_stop
+        )
+
+    def _require_open(self) -> None:
+        if self._closed or self.hass.is_stopping is True:
+            raise HomeAssistantError("Broadcast is unavailable")
 
     async def async_initialize(self) -> None:
         """Load persisted broadcast settings once."""
         async with self._state_lock:
+            self._require_open()
             if self._loaded:
                 return
+            await self._async_reload_settings()
+
+    async def _async_reload_settings(self) -> None:
+        try:
             stored = await self._store.async_load()
-            self._settings = dict(stored or {})
-            self._enabled = bool(self._settings.get("enabled", False))
-            self._builtin_voice_command = bool(
-                self._settings.get("builtin_voice_command", True)
-            )
-            self._loaded = True
+        except (*STORE_ENVELOPE_ERRORS, StorageRepairRequired) as err:
+            raise HomeAssistantError(
+                "Broadcast settings storage requires repair"
+            ) from err
+        if stored is None:
+            stored = {}
+        if not isinstance(stored, dict) or any(
+            key in stored and not isinstance(stored[key], bool)
+            for key in ("enabled", "builtin_voice_command")
+        ):
+            raise HomeAssistantError("Broadcast settings storage requires repair")
+        self._publish_settings(stored.copy())
+
+    def _invalidate_settings(self) -> None:
+        self._loaded = False
+        self._settings_recovery_pending = True
+        self._enabled = False
 
     @property
     def enabled(self) -> bool:
@@ -221,75 +307,115 @@ class IntercomManager:
 
     async def async_set_builtin_voice_command(self, enabled: bool) -> None:
         """Commit both preferences without abandoning a write on cancellation."""
+        if not isinstance(enabled, bool):
+            raise HomeAssistantError("enabled must be true or false")
         async with self._state_lock:
+            self._require_open()
+            if self._settings_recovery_pending:
+                await self._async_reload_settings()
             settings = {
                 **self._settings,
                 "enabled": self._enabled,
-                "builtin_voice_command": bool(enabled),
+                "builtin_voice_command": enabled,
             }
-            await async_settle_owned_operation(self._async_commit_settings(settings))
+            await self._async_commit_settings(settings)
 
     async def async_set_enabled(self, enabled: bool) -> None:
         """Persist the master switch and stop pending deliveries when off."""
+        if not isinstance(enabled, bool):
+            raise HomeAssistantError("enabled must be true or false")
         async with self._state_lock:
+            self._require_open()
+            if self._settings_recovery_pending:
+                await self._async_reload_settings()
             settings = {
                 **self._settings,
-                "enabled": bool(enabled),
+                "enabled": enabled,
                 "builtin_voice_command": self._builtin_voice_command,
             }
-            await async_settle_owned_operation(
-                self._async_commit_settings(settings, stop_pending=not bool(enabled))
-            )
+            await self._async_commit_settings(settings)
 
-    async def _async_commit_settings(
-        self, settings: dict[str, Any], *, stop_pending: bool = False
-    ) -> None:
+    async def _async_commit_settings(self, settings: dict[str, Any]) -> None:
         """Publish only after save; the caller holds the state lock until settled."""
-        await self._store.async_save(settings)
+        try:
+            await _async_settle_transactional_save(
+                self._store.async_save(settings),
+                lambda: None,
+                lambda: self._publish_settings(settings),
+                self._async_reload_settings,
+                self._invalidate_settings,
+                record_execution=False,
+            )
+        except asyncio.CancelledError as err:
+            if isinstance(err.__cause__, Exception):
+                raise err.__cause__ from None
+            raise
+
+    def _publish_settings(self, settings: dict[str, Any]) -> None:
         self._settings = settings
-        self._enabled = settings["enabled"]
-        self._builtin_voice_command = settings["builtin_voice_command"]
+        self._enabled = not self._closed and settings.get("enabled", False)
+        self._builtin_voice_command = settings.get("builtin_voice_command", True)
         self._loaded = True
-        if stop_pending:
+        self._settings_recovery_pending = False
+        if not self._enabled:
             for entity_id, queue in list(self._queues.items()):
-                retained: deque[BroadcastMessage] = deque()
-                for item in queue:
-                    delivery = item.deliveries.get(entity_id)
-                    if delivery is None:
-                        continue
-                    if delivery.status == "delivering":
-                        retained.append(item)
-                        continue
-                    if delivery.status not in {"delivered", "failed", "expired"}:
-                        delivery.set("expired", "broadcast_disabled")
-                    self._release_completed_message(item)
-                queue.clear()
-                queue.extend(retained)
-                if not queue:
-                    self._queues.pop(entity_id, None)
+                for item in tuple(queue):
+                    if (
+                        delivery := item.deliveries.get(entity_id)
+                    ) is None or delivery.status != "delivering":
+                        self._finish_delivery(
+                            item, entity_id, "expired", "broadcast_disabled"
+                        )
+        else:
+            for entity_id in tuple(self._queues):
+                self._schedule_drain(entity_id)
+
+    async def _async_on_stop(self, _event: Event[Any]) -> None:
+        self._unsub_stop = None
+        await self.async_shutdown()
 
     async def async_shutdown(self) -> None:
         """Stop listeners, timers and every queued delivery without changing settings."""
-        self._closed = True
-        self._enabled = False
-        if self._unsub_state is not None:
-            self._unsub_state()
-            self._unsub_state = None
-        for unsubscribe in self._expiry_unsubscribers:
-            unsubscribe()
-        self._expiry_unsubscribers.clear()
-        self._expiry_by_message.clear()
-        for entity_id, queue in self._queues.items():
-            for item in queue:
-                item.deliveries[entity_id].set("expired", "integration_removed")
-        self._queues.clear()
-        tasks = tuple(self._drain_tasks)
-        for task in tasks:
-            task.cancel()
+        current = asyncio.current_task()
+        tasks = tuple(task for task in self._workers.values() if task is not current)
+        if not self._closed:
+            self._closed = True
+            self._enabled = False
+            if self._unsub_stop is not None:
+                self._unsub_stop()
+                self._unsub_stop = None
+            if self._unsub_state is not None:
+                self._unsub_state()
+                self._unsub_state = None
+            self._tracked_entities.clear()
+            self._state_generations.clear()
+            self._retry_admissions.clear()
+            for entity_id, queue in list(self._queues.items()):
+                for item in tuple(queue):
+                    delivery = item.deliveries.get(entity_id)
+                    if delivery is not None and delivery.status == "delivering":
+                        self._finish_delivery(
+                            item, entity_id, "uncertain", "delivery_interrupted"
+                        )
+                    else:
+                        self._finish_delivery(
+                            item, entity_id, "expired", "integration_removed"
+                        )
+            for message_id in tuple(self._expiry_by_message):
+                self._cancel_expiry(message_id)
+            for task in tasks:
+                task.cancel()
+        await async_settle_owned_operation(self._async_wait_for_shutdown(tasks))
+
+    async def _async_wait_for_shutdown(
+        self, tasks: tuple[asyncio.Task[None], ...]
+    ) -> None:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        self._drain_tasks.clear()
-        self._draining.clear()
+        # Unload must settle an already-owned settings write before a replacement
+        # manager can load the same store.
+        async with self._state_lock:
+            pass
 
     def _satellite_entity_ids(self) -> list[str]:
         return [
@@ -300,12 +426,10 @@ class IntercomManager:
     def _refresh_state_listener(self) -> None:
         if self._closed:
             return
-        entity_ids = set(self._satellite_entity_ids())
+        entity_ids = set(self._satellite_entity_ids()) | self._queues.keys()
         if entity_ids == self._tracked_entities:
             return
-        if self._unsub_state is not None:
-            self._unsub_state()
-        self._tracked_entities = entity_ids
+        previous = self._unsub_state
         self._unsub_state = (
             async_track_state_change_event(
                 self.hass, sorted(entity_ids), self._async_state_changed
@@ -313,12 +437,20 @@ class IntercomManager:
             if entity_ids
             else None
         )
+        self._tracked_entities = entity_ids
+        if previous is not None:
+            previous()
 
     def _state_announce_capable(self, state: State | None) -> bool:
         if state is None:
             return False
-        features = int(state.attributes.get(ATTR_SUPPORTED_FEATURES, 0) or 0)
-        return bool(features & ANNOUNCE_FEATURE)
+        features = state.attributes.get(ATTR_SUPPORTED_FEATURES, 0)
+        return (
+            isinstance(features, int)
+            and not isinstance(features, bool)
+            and features >= 0
+            and bool(features & ANNOUNCE_FEATURE)
+        )
 
     def _entity_area_id(self, entity_id: str) -> str | None:
         entity = er.async_get(self.hass).async_get(entity_id)
@@ -350,8 +482,11 @@ class IntercomManager:
             return True
         if entity is None:
             return False
-        if entity.device_id and entity.device_id in device_ids:
-            return True
+        if entity.device_id:
+            devices = dr.async_get(self.hass)
+            member_devices = _target_device_ids(devices, entity.device_id)
+            if device_ids.intersection(member_devices):
+                return True
         area_id = self._entity_area_id(entity_id)
         if area_id and area_id in area_ids:
             return True
@@ -362,9 +497,9 @@ class IntercomManager:
         if area:
             labels.update(area.labels)
         if entity.device_id:
-            device = dr.async_get(self.hass).async_get(entity.device_id)
-            if device:
-                labels.update(device.labels)
+            for device_id in member_devices:
+                if device := devices.async_get(device_id):
+                    labels.update(device.labels)
         return bool(labels & label_ids)
 
     def resolve_targets(
@@ -378,6 +513,7 @@ class IntercomManager:
         label_ids: list[str] | None = None,
         origin_entity_id: str | None = None,
         origin_device_id: str | None = None,
+        strict_entity_ids: bool = True,
     ) -> list[str]:
         if whole_home and any((entity_ids, device_ids, area_ids, floor_ids, label_ids)):
             raise HomeAssistantError(
@@ -386,10 +522,41 @@ class IntercomManager:
         self._refresh_state_listener()
         entities = set(entity_ids or [])
         devices = set(device_ids or [])
+        if (
+            devices
+            and (
+                expand := getattr(
+                    dr.async_get(self.hass),
+                    "async_get_devices_for_composite_device_id",
+                    None,
+                )
+            )
+            is not None
+        ):
+            resolved_devices: set[str] = set()
+            for device_id in devices:
+                split = expand(device_id)
+                if split:
+                    resolved_devices.update(device.id for device in split)
+                else:
+                    resolved_devices.add(device_id)
+            devices = resolved_devices
         areas = set(area_ids or [])
         floors = set(floor_ids or [])
         labels = set(label_ids or [])
         registry = er.async_get(self.hass)
+        # An explicitly selected origin is deliberately excluded, even if it
+        # currently has no state or has lost its announce capability.
+        explicit = {
+            entity_id
+            for entity_id in entities
+            if entity_id != origin_entity_id
+            and not (
+                origin_device_id
+                and (entry := registry.async_get(entity_id)) is not None
+                and entry.device_id == origin_device_id
+            )
+        }
         result = []
         for state in self.hass.states.async_all("assist_satellite"):
             if state.entity_id == origin_entity_id:
@@ -412,11 +579,22 @@ class IntercomManager:
                 label_ids=labels,
             ):
                 result.append(state.entity_id)
+        if strict_entity_ids and not explicit.issubset(result):
+            raise HomeAssistantError(NO_BROADCAST_TARGETS)
         return sorted(set(result))
 
     def retry_token(self) -> str:
         """Issue server-clock freshness; browser clocks never authorize retries."""
-        return f"{self._retry_epoch}:{int(time.monotonic()) + RETRY_WINDOW_SECONDS}"
+        now = time.monotonic()
+        self._prune_retry_admissions(now)
+        return f"{self._retry_epoch}:{int(now) + RETRY_WINDOW_SECONDS}"
+
+    def _prune_retry_admissions(self, now: float) -> None:
+        self._retry_admissions = {
+            key: record
+            for key, record in self._retry_admissions.items()
+            if record.deadline > now
+        }
 
     async def async_send_once(
         self,
@@ -433,8 +611,7 @@ class IntercomManager:
         Never evict a live receipt to make room: that would make retry unsafe.
         """
         require_global_runtime(self.hass)
-        if self._closed:
-            raise HomeAssistantError("Broadcast is unavailable")
+        self._require_open()
         match = re.fullmatch(
             r"([0-9a-f]{32}):([0-9]{1,12}):([0-9a-f]{32})", operation_id
         )
@@ -456,26 +633,30 @@ class IntercomManager:
             raise HomeAssistantError("Invalid Broadcast retry window")
         if not context.user_id:
             raise HomeAssistantError("Broadcast retry requires an authenticated user")
-        if len(entity_ids) > MAX_BROADCAST_TARGETS or any(
-            len(entity_id) > 255 for entity_id in entity_ids
-        ):
-            raise HomeAssistantError("Broadcast retry destination limit reached")
-        payload = (message.strip(), whole_home, tuple(sorted(set(entity_ids))))
+        request = validate_broadcast_input(
+            message, whole_home=whole_home, entity_ids=entity_ids
+        )
+        payload = json.dumps(
+            (
+                request.message,
+                request.whole_home,
+                sorted(request.selectors.get("entity_ids", ())),
+            ),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        payload_digest = digest(self._retry_digest_key, payload, "sha256")
         key = (context.user_id, operation_id)
         async with self._retry_lock:
             now = time.monotonic()
-            if deadline <= now or self._closed:
+            if deadline <= now or self._closed or self.hass.is_stopping is True:
                 raise BroadcastRetryExpired(
                     "The Broadcast retry window is no longer available"
                 )
-            self._retry_admissions = {
-                key: record
-                for key, record in self._retry_admissions.items()
-                if record.deadline > now
-            }
+            self._prune_retry_admissions(now)
             record = self._retry_admissions.get(key)
             if record is not None:
-                if record.payload != payload:
+                if not compare_digest(record.payload_digest, payload_digest):
                     raise HomeAssistantError(
                         "Broadcast operation identifier was reused with different content or destinations"
                     )
@@ -483,11 +664,19 @@ class IntercomManager:
                     raise BroadcastRetryError(
                         "The earlier Broadcast outcome is uncertain. Check delivery history before intentionally sending again."
                     )
-                from .ha_permissions import async_require_control_permission
-
-                await async_require_control_permission(
-                    self.hass, record.admission["targets"], context=context
+                require_broadcast_targets(
+                    await async_broadcast_user(self.hass, context),
+                    record.admission["targets"],
                 )
+                require_global_runtime(self.hass)
+                if (
+                    self._closed
+                    or self.hass.is_stopping is True
+                    or deadline <= time.monotonic()
+                ):
+                    raise BroadcastRetryExpired(
+                        "The Broadcast retry window is no longer available"
+                    )
                 return {
                     "id": record.admission["id"],
                     "targets": list(record.admission["targets"]),
@@ -505,7 +694,7 @@ class IntercomManager:
                     f"Retry in {wait} second{'s' if wait != 1 else ''}; "
                     "earlier attempts remain protected."
                 )
-            record = _RetryAdmission(deadline, payload)
+            record = _RetryAdmission(deadline, payload_digest)
             self._retry_admissions[key] = record
 
             def started() -> None:
@@ -517,9 +706,9 @@ class IntercomManager:
 
             try:
                 result = await self.async_send(
-                    message,
-                    whole_home=whole_home,
-                    entity_ids=entity_ids,
+                    request.message,
+                    whole_home=request.whole_home,
+                    **request.selectors,
                     context=context,
                     source="frontend",
                     _admission_started=started,
@@ -541,6 +730,7 @@ class IntercomManager:
         message: str,
         *,
         whole_home: bool = False,
+        destination: str | None = None,
         entity_ids: list[str] | None = None,
         device_ids: list[str] | None = None,
         area_ids: list[str] | None = None,
@@ -554,62 +744,83 @@ class IntercomManager:
         _admission_started: Callable[[], None] | None = None,
     ) -> BroadcastMessageSnapshot:
         require_global_runtime(self.hass)
+        self._require_open()
         if not self._enabled:
             raise HomeAssistantError(
                 "Broadcast is disabled. Enable it from the Extended OpenAI Overview."
             )
-        if self._closed:
-            raise HomeAssistantError("Broadcast is unavailable")
-        if len(message) > MAX_BROADCAST_MESSAGE_CHARACTERS:
-            raise HomeAssistantError(
-                f"Broadcast message exceeds {MAX_BROADCAST_MESSAGE_CHARACTERS} characters"
-            )
-        text = message.strip()
-        if not text:
-            raise HomeAssistantError("Broadcast message cannot be empty")
-        if not any(character.isalnum() for character in text):
-            raise HomeAssistantError(
-                "Broadcast message must contain a letter or number"
-            )
-        authorized = await async_authorized_broadcast_targets(
-            self.hass,
-            self,
-            context=context,
+        request = validate_broadcast_input(
+            message,
             whole_home=whole_home,
+            **({"destination": destination} if destination is not None else {}),
             entity_ids=entity_ids,
             device_ids=device_ids,
             area_ids=area_ids,
             floor_ids=floor_ids,
             label_ids=label_ids,
-            origin_entity_id=origin_entity_id,
-            origin_device_id=origin_device_id,
+            ttl_seconds=ttl_seconds,
         )
+        context = context if context is not None else require_active_ha_context()
+        selection = request.selectors
+        resolved_whole_home = request.whole_home
+        if request.destination is None:
+            authorized = self.resolve_targets(
+                whole_home=resolved_whole_home,
+                **selection,
+                origin_entity_id=origin_entity_id,
+                origin_device_id=origin_device_id,
+            )
+            user = await async_broadcast_user(self.hass, context)
+        else:
+            user = await async_broadcast_user(self.hass, context)
+            readable = (
+                None
+                if user is None
+                else {
+                    entity_id
+                    for entity_id in self._satellite_entity_ids()
+                    if user.permissions.check_entity(entity_id, POLICY_READ)
+                }
+            )
+            named = self.resolve_named_target(
+                request.destination,
+                catalog=self.catalog(entity_ids=readable),
+                check_full_membership=readable is not None,
+            )
+            if named is None:
+                raise HomeAssistantError("Unknown Broadcast destination")
+            resolved_whole_home = named.pop("whole_home", False)
+            named.pop("name", None)
+            selection = cast(BroadcastSelectors, named)
+            authorized = self.resolve_targets(
+                whole_home=resolved_whole_home,
+                **selection,
+                origin_entity_id=origin_entity_id,
+                origin_device_id=origin_device_id,
+            )
+        if not authorized:
+            raise HomeAssistantError(NO_BROADCAST_TARGETS)
+        require_broadcast_targets(user, authorized)
         # Permission lookup may yield. Never expand selectors after authorization.
         # Current eligibility/origin changes may only remove authorized identities.
         require_global_runtime(self.hass)
+        self._require_open()
         if not self._enabled:
             raise HomeAssistantError(
                 "Broadcast is disabled. Enable it from the Extended OpenAI Overview."
             )
-        if self._closed:
-            raise HomeAssistantError("Broadcast is unavailable")
         targets = self.resolve_targets(
             entity_ids=authorized,
             origin_entity_id=origin_entity_id,
             origin_device_id=origin_device_id,
+            strict_entity_ids=bool(selection.get("entity_ids")),
         )
         if not targets:
-            raise HomeAssistantError(
-                "No matching announcement-capable Assist satellites found"
-            )
+            raise HomeAssistantError(NO_BROADCAST_TARGETS)
         # No awaits between admission and insertion: a multi-target send is atomic.
         if len(targets) > MAX_BROADCAST_TARGETS:
             raise HomeAssistantError("Broadcast target limit reached")
-        active_messages = set(self._expiry_by_message)
-        active_messages.update(
-            item.id for queue in self._queues.values() for item in queue
-        )
-        if len(active_messages) >= MAX_BROADCAST_MESSAGES:
+        if len(self._active) >= MAX_BROADCAST_MESSAGES:
             raise HomeAssistantError("Broadcast message capacity reached")
         if (
             sum(map(len, self._queues.values())) + len(targets)
@@ -622,10 +833,10 @@ class IntercomManager:
         ):
             raise HomeAssistantError("Broadcast satellite queue capacity reached")
         now = datetime.now(UTC)
-        bounded_ttl = max(5, min(ttl_seconds, 3600))
+        bounded_ttl = request.ttl_seconds
         item = BroadcastMessage(
             id=uuid4().hex,
-            message=text,
+            message=request.message,
             created_at=now.isoformat(),
             expires_at=now + timedelta(seconds=bounded_ttl),
             source=source,
@@ -633,154 +844,267 @@ class IntercomManager:
             origin_device_id=origin_device_id,
             targets=targets,
             deliveries={entity_id: Delivery(entity_id) for entity_id in targets},
+            deadline=time.monotonic() + bounded_ttl,
             context=context,
         )
-        from .execution_outcomes import execution_completed, execution_started
-
-        # This receipt describes queue admission, not eventual announcement.
-        # Route, caller context and origin are metadata: the resolved recipients
-        # already encode origin exclusion, regardless of how this send arrived.
-        # No await separates these validated inputs from the first mutation.
-        receipt = execution_started(
-            kind="broadcast",
-            prepared={
-                "message": text,
-                "targets": targets,
-                "ttl_seconds": bounded_ttl,
-            },
-        )
-        if _admission_started is not None:
-            _admission_started()
-        self._history.appendleft(item)
         for entity_id in targets:
             state = self.hass.states.get(entity_id)
-            if state is not None and state.state == "idle":
-                item.deliveries[entity_id].set("queued_idle")
-            else:
-                item.deliveries[entity_id].set("queued_busy")
-            self._queues.setdefault(entity_id, deque()).append(item)
-            self._schedule_drain(entity_id)
+            item.deliveries[entity_id].set(
+                "queued_idle"
+                if state is not None and state.state == "idle"
+                else "queued_busy"
+            )
+        snapshot = item.as_dict()
 
         @callback
         def expire_message(_now: datetime) -> None:
-            self._expiry_unsubscribers.discard(unsubscribe)
             self._expiry_by_message.pop(item.id, None)
             self._expire(item.id)
 
+        from .execution_outcomes import (
+            execution_completed,
+            execution_rejected,
+            execution_started,
+        )
+
         unsubscribe = async_call_later(self.hass, bounded_ttl, expire_message)
-        self._expiry_unsubscribers.add(unsubscribe)
+        receipt = None
+        try:
+            # Replay protection describes admission of these resolved recipients.
+            receipt = execution_started(
+                kind="broadcast",
+                prepared={
+                    "message": item.message,
+                    "targets": targets,
+                    "ttl_seconds": bounded_ttl,
+                },
+            )
+            if _admission_started is not None:
+                _admission_started()
+        except BaseException:
+            if unsubscribe is not None:
+                unsubscribe()
+            execution_rejected(receipt)
+            raise
+
+        # Commit synchronously before any worker can run, including eager tasks.
         self._expiry_by_message[item.id] = unsubscribe
-        execution_completed(receipt)
-        return item.as_dict()
+        self._update_activity(item)
+        self._active[item.id] = item
+        for entity_id in targets:
+            self._queues.setdefault(entity_id, deque()).append(item)
+        try:
+            execution_completed(receipt)
+        finally:
+            interrupted = None
+            for entity_id in targets:
+                try:
+                    self._schedule_drain(entity_id)
+                except asyncio.CancelledError as err:
+                    interrupted = err
+                except Exception:
+                    _LOGGER.warning("Could not activate a Broadcast delivery worker")
+            if interrupted is not None:
+                raise interrupted
+        return snapshot
 
     @callback
     def _schedule_drain(self, entity_id: str) -> None:
         if (
             self._closed
+            or self.hass.is_stopping is True
+            or not self._enabled
             or not global_runtime_available(self.hass)
-            or entity_id in self._draining
+            or entity_id in self._workers
         ):
             return
-        self._draining.add(entity_id)
-        task = self.hass.async_create_task(self._async_drain(entity_id))
-        self._drain_tasks.add(task)
-        task.add_done_callback(self._drain_tasks.discard)
+        while queue := self._queues.get(entity_id):
+            first = queue[0]
+            work = self._async_drain(entity_id)
+            try:
+                # Publish ownership before the coroutine can observe the queue.
+                task = self.hass.async_create_task(work, eager_start=False)
+            except (Exception, asyncio.CancelledError) as err:
+                work.close()
+                self._finish_delivery(first, entity_id, "failed", "worker_unavailable")
+                _LOGGER.warning("Could not start a Broadcast delivery worker")
+                if isinstance(err, asyncio.CancelledError):
+                    raise
+            else:
+                self._workers[entity_id] = task
+                task.add_done_callback(partial(self._worker_done, entity_id, first))
+                return
+
+    @callback
+    def _worker_done(
+        self, entity_id: str, first: BroadcastMessage, task: asyncio.Task[None]
+    ) -> None:
+        if self._workers.get(entity_id) is not task:
+            return
+        del self._workers[entity_id]
+        self._state_generations.pop(entity_id, None)
+        if not task.cancelled() and task.exception() is not None:
+            delivery = first.deliveries[entity_id]
+            self._finish_delivery(
+                first,
+                entity_id,
+                "uncertain" if delivery.status == "delivering" else "failed",
+                "delivery_interrupted"
+                if delivery.status == "delivering"
+                else "worker_failed",
+            )
+            _LOGGER.warning("A Broadcast delivery worker stopped unexpectedly")
+        if not self._closed and self._enabled and entity_id in self._queues:
+            try:
+                state = self.hass.states.get(entity_id)
+            except Exception:
+                # Let the worker classify a failure if state lookup remains broken.
+                self._schedule_drain(entity_id)
+            else:
+                if state is not None and state.state == "idle":
+                    self._schedule_drain(entity_id)
+
+    def _idle_state(self, item: BroadcastMessage, entity_id: str) -> State | None:
+        """Check runtime ownership, queue deadline and the current idle state."""
+        if self._settings_recovery_pending:
+            return None
+        if self._closed or self.hass.is_stopping is True:
+            self._finish_delivery(item, entity_id, "expired", "integration_removed")
+            return None
+        if not self._enabled or not global_runtime_available(self.hass):
+            self._finish_delivery(item, entity_id, "expired", "broadcast_disabled")
+            return None
+        if time.monotonic() >= item.deadline:
+            self._finish_delivery(item, entity_id, "expired", "queue_expired")
+            return None
+        state = self.hass.states.get(entity_id)
+        if state is None or state.state != "idle":
+            item.deliveries[entity_id].set("queued_busy")
+            return None
+        return state
 
     async def _async_drain(self, entity_id: str) -> None:
-        try:
-            queue = self._queues.get(entity_id)
-            while queue:
-                item = queue[0]
-                delivery = item.deliveries[entity_id]
-                if not self._enabled or not global_runtime_available(self.hass):
-                    delivery.set("expired", "broadcast_disabled")
-                    self._release_completed_message(item)
-                    queue.popleft()
+        while queue := self._queues.get(entity_id):
+            item = queue[0]
+            delivery = item.deliveries[entity_id]
+            try:
+                if delivery.status in _TERMINAL:
+                    self._finish_delivery(item, entity_id, delivery.status)
                     continue
-                if datetime.now(UTC) >= item.expires_at:
-                    delivery.set("expired")
-                    self._release_completed_message(item)
-                    queue.popleft()
+                if delivery.status == "delivering":
+                    self._finish_delivery(
+                        item, entity_id, "uncertain", "delivery_interrupted"
+                    )
                     continue
-                state = self.hass.states.get(entity_id)
-                if state is None or state.state != "idle":
-                    delivery.set("queued_busy")
+                if self._idle_state(item, entity_id) is None:
+                    if delivery.status in _TERMINAL:
+                        continue
                     return
                 delivery.set("waiting_idle")
                 generation = self._state_generations.get(entity_id, 0)
                 await asyncio.sleep(IDLE_STABILITY_SECONDS)
-                if not queue or queue[0] is not item:
+                if (
+                    self._queues.get(entity_id) is not queue
+                    or not queue
+                    or queue[0] is not item
+                ):
                     continue
-                if delivery.status == "expired":
-                    queue.popleft()
+                if delivery.status in _TERMINAL:
+                    self._finish_delivery(item, entity_id, delivery.status)
                     continue
-                if not self._enabled or not global_runtime_available(self.hass):
-                    delivery.set("expired", "broadcast_disabled")
-                    self._release_completed_message(item)
-                    queue.popleft()
+                authorized = True
+                if item.context is not None and item.context.user_id:
+                    try:
+                        user = await async_broadcast_user(self.hass, item.context)
+                        require_broadcast_targets(user, (entity_id,))
+                    except HomeAssistantError:
+                        authorized = False
+                    if (
+                        self._queues.get(entity_id) is not queue
+                        or not queue
+                        or queue[0] is not item
+                        or delivery.status in _TERMINAL
+                    ):
+                        continue
+                state = self._idle_state(item, entity_id)
+                if delivery.status in _TERMINAL:
                     continue
-                if datetime.now(UTC) >= item.expires_at:
-                    delivery.set("expired")
-                    self._release_completed_message(item)
-                    queue.popleft()
+                if not authorized:
+                    self._finish_delivery(
+                        item, entity_id, "failed", "authorization_refused"
+                    )
                     continue
-                state = self.hass.states.get(entity_id)
-                if state is None or state.state != "idle":
-                    delivery.set("queued_busy")
+                if state is None:
                     return
-                # A brief busy/idle transition must restart the full interval.
-                # Attribute-only publications do not change the generation.
+                # Keep the continuous idle wait across permission lookup.
                 if self._state_generations.get(entity_id, 0) != generation:
                     continue
-                delivery.set("delivering")
-                try:
-                    async with asyncio.timeout(
-                        _announcement_timeout_seconds(item.message)
-                    ):
-                        await self.hass.services.async_call(
-                            "assist_satellite",
-                            "announce",
-                            {"message": item.message},
-                            target={"entity_id": entity_id},
-                            blocking=True,
-                            context=item.context,
-                        )
-                except asyncio.CancelledError:
-                    if delivery.status == "delivering":
-                        delivery.set("failed", "CancelledError")
-                    raise
-                except Exception as err:
-                    delivery.set("failed", type(err).__name__)
-                else:
-                    delivery.set("delivered")
-                finally:
-                    self._release_completed_message(item)
-                    if queue and queue[0] is item:
-                        queue.popleft()
-        finally:
-            self._draining.discard(entity_id)
-            queue = self._queues.get(entity_id)
-            if queue is not None and not queue:
-                self._queues.pop(entity_id, None)
-            elif queue:
-                queued_delivery = queue[0].deliveries.get(entity_id)
-                state = self.hass.states.get(entity_id)
-                if (
-                    self._enabled
-                    and queued_delivery is not None
-                    and queued_delivery.status
-                    in {"pending", "queued_idle", "queued_busy", "waiting_idle"}
-                    and state is not None
-                    and state.state == "idle"
-                ):
-                    self._schedule_drain(entity_id)
+                if not self._state_announce_capable(state):
+                    self._finish_delivery(
+                        item, entity_id, "failed", "satellite_unavailable"
+                    )
+                    continue
+                await self._async_announce(item, delivery)
+            except asyncio.CancelledError:
+                # Before dispatch the next worker can safely restart the idle wait.
+                if delivery.status == "delivering":
+                    self._finish_delivery(
+                        item, entity_id, "uncertain", "delivery_interrupted"
+                    )
+                raise
+            except Exception:
+                self._finish_delivery(
+                    item,
+                    entity_id,
+                    "uncertain" if delivery.status == "delivering" else "failed",
+                    "delivery_interrupted"
+                    if delivery.status == "delivering"
+                    else "worker_failed",
+                )
+                _LOGGER.warning(
+                    "A Broadcast delivery worker could not finish an announcement"
+                )
+
+    async def _async_announce(self, item: BroadcastMessage, delivery: Delivery) -> None:
+        entity_id = delivery.entity_id
+        delivery.set("delivering")
+        try:
+            async with asyncio.timeout(_announcement_timeout_seconds(item.message)):
+                await self.hass.services.async_call(
+                    "assist_satellite",
+                    "announce",
+                    {"message": item.message},
+                    target={"entity_id": entity_id},
+                    blocking=True,
+                    context=item.context,
+                )
+        except ServiceNotFound:
+            self._finish_delivery(
+                item, entity_id, "failed", "announce_service_unavailable"
+            )
+        except TimeoutError:
+            self._finish_delivery(item, entity_id, "uncertain", "announce_timeout")
+        except Exception:
+            self._finish_delivery(item, entity_id, "failed", "announce_failed")
+        else:
+            # A blocking HA call only acknowledges the service dispatch. It can
+            # return without a matching platform entity or physical playback.
+            state = self.hass.states.get(entity_id)
+            if (
+                state is None
+                or state.state == "unavailable"
+                or not self._state_announce_capable(state)
+            ):
+                self._finish_delivery(item, entity_id, "uncertain", "satellite_lost")
+            else:
+                self._finish_delivery(item, entity_id, "delivered", "service_completed")
 
     @callback
     def _async_state_changed(self, event: Event[Any]) -> None:
         entity_id = event.data.get("entity_id")
         new_state = event.data.get("new_state")
         old_state = event.data.get("old_state")
-        if entity_id is not None and (
+        if entity_id in self._workers and (
             getattr(old_state, "state", None) != getattr(new_state, "state", None)
         ):
             self._state_generations[entity_id] = (
@@ -793,67 +1117,66 @@ class IntercomManager:
         ):
             self._schedule_drain(entity_id)
 
-    def _release_completed_message(self, item: BroadcastMessage) -> None:
-        if all(
-            delivery.status in {"delivered", "failed", "expired"}
-            for delivery in item.deliveries.values()
+    def _update_activity(self, item: BroadcastMessage) -> None:
+        self._activity += 1
+        item.activity = self._activity
+
+    def _finish_delivery(
+        self,
+        item: BroadcastMessage,
+        entity_id: str,
+        status: str,
+        detail: str | None = None,
+    ) -> None:
+        if (delivery := item.deliveries.get(entity_id)) is not None:
+            delivery.set(status, detail)
+        if (queue := self._queues.get(entity_id)) is not None:
+            if queue and queue[0] is item:
+                queue.popleft()
+            else:
+                with suppress(ValueError):
+                    queue.remove(item)
+            if not queue:
+                del self._queues[entity_id]
+        if self._active.get(item.id) is item and all(
+            current.status in _TERMINAL for current in item.deliveries.values()
         ):
-            unsubscribe = self._expiry_by_message.pop(item.id, None)
-            if unsubscribe is not None:
-                self._expiry_unsubscribers.discard(unsubscribe)
+            del self._active[item.id]
+            self._update_activity(item)
+            self._history.appendleft(item)
+            self._cancel_expiry(item.id)
+
+    def _cancel_expiry(self, message_id: str) -> None:
+        if (unsubscribe := self._expiry_by_message.pop(message_id, None)) is not None:
+            try:
                 unsubscribe()
+            except Exception:
+                _LOGGER.warning("Could not detach a Broadcast expiry timer")
 
     @callback
     def _expire(self, message_id: str) -> None:
-        unsubscribe = self._expiry_by_message.pop(message_id, None)
-        if unsubscribe is not None:
-            self._expiry_unsubscribers.discard(unsubscribe)
-            unsubscribe()
-        history_item = next(
-            (item for item in self._history if item.id == message_id), None
-        )
-        if history_item is not None:
-            for delivery in history_item.deliveries.values():
-                if delivery.status not in {
-                    "delivered",
-                    "delivering",
-                    "failed",
-                    "expired",
-                }:
-                    delivery.set("expired")
-
-        for entity_id, queue in list(self._queues.items()):
-            retained: deque[BroadcastMessage] = deque()
-            for item in queue:
-                if item.id != message_id:
-                    retained.append(item)
-                    continue
-                queued_delivery = item.deliveries.get(entity_id)
-                if queued_delivery is None:
-                    continue
-                if queued_delivery.status == "delivering":
-                    retained.append(item)
-                    continue
-                if queued_delivery.status not in {"delivered", "failed", "expired"}:
-                    queued_delivery.set("expired")
-            queue.clear()
-            queue.extend(retained)
-            if not queue:
-                self._queues.pop(entity_id, None)
+        self._cancel_expiry(message_id)
+        if (item := self._active.get(message_id)) is not None:
+            for entity_id, delivery in item.deliveries.items():
+                if delivery.status not in _TERMINAL and delivery.status != "delivering":
+                    self._finish_delivery(item, entity_id, "expired", "queue_expired")
 
     def history(self) -> list[BroadcastMessageSnapshot]:
+        """Return a bounded recent view, including recently admitted work."""
+        recent = sorted(
+            (*self._active.values(), *self._history),
+            key=lambda item: item.activity,
+            reverse=True,
+        )
+        return [item.as_dict() for item in recent[:HISTORY_LIMIT]]
+
+    def terminal_history(self) -> list[BroadcastMessageSnapshot]:
+        """Return recent terminal outcomes independently of pending admissions."""
         return [item.as_dict() for item in self._history]
 
     def pending(self) -> list[BroadcastMessageSnapshot]:
-        """Return active deliveries independently of the bounded recent history."""
-        messages = {
-            item.id: item
-            for entity_id, queue in self._queues.items()
-            for item in queue
-            if item.deliveries[entity_id].status
-            not in {"delivered", "failed", "expired"}
-        }
-        return [item.as_dict() for item in messages.values()]
+        """Return all active messages independently of recent history."""
+        return [item.as_dict() for item in self._active.values()]
 
     def catalog(self, *, entity_ids: set[str] | None = None) -> dict[str, Any]:
         areas = ar.async_get(self.hass)
@@ -877,21 +1200,23 @@ class IntercomManager:
             area = areas.async_get_area(area_id) if area_id else None
             if area_id:
                 relevant_area_ids.add(area_id)
-            if device_id:
-                relevant_device_ids.add(device_id)
             if area and area.floor_id:
                 relevant_floor_ids.add(area.floor_id)
             if entity:
                 relevant_label_ids.update(entity.labels)
             if area:
                 relevant_label_ids.update(area.labels)
-            if device_id and (device := devices.async_get(device_id)):
-                relevant_label_ids.update(device.labels)
+            for member_id in _target_device_ids(devices, device_id):
+                relevant_device_ids.add(member_id)
+                if device := devices.async_get(member_id):
+                    relevant_label_ids.update(device.labels)
             satellites.append(
                 {
                     "id": state.entity_id,
                     "name": state.attributes.get(ATTR_FRIENDLY_NAME, state.entity_id),
-                    "aliases": _aliases(entity),
+                    "aliases": _sorted_aliases(
+                        resolve_entity_aliases(self.hass, entity)
+                    ),
                     "state": state.state,
                     "area_id": area_id,
                     "device_id": device_id,
@@ -951,20 +1276,14 @@ class IntercomManager:
         }
 
     def resolve_named_target(
-        self, name: str, *, catalog: dict[str, Any] | None = None
+        self,
+        name: str,
+        *,
+        catalog: dict[str, Any] | None = None,
+        check_full_membership: bool = False,
     ) -> dict[str, Any] | None:
         wanted = re.sub(r"\s+", " ", name.strip().casefold())
         catalog = self.catalog() if catalog is None else catalog
-        whole_home_aliases = {
-            "everyone",
-            "everywhere",
-            "whole home",
-            "the whole house",
-            "all devices",
-            "all speakers",
-        }
-        if wanted in whole_home_aliases:
-            return {"whole_home": True, "name": name.strip()}
         singular = {
             "satellites": "entity_ids",
             "devices": "device_ids",
@@ -986,6 +1305,13 @@ class IntercomManager:
                 }
                 if wanted in accepted:
                     matches.append((target_field, item))
+        if wanted in _WHOLE_HOME_ALIASES:
+            if matches and not self._warned_reserved_alias:
+                self._warned_reserved_alias = True
+                _LOGGER.warning(
+                    "A Broadcast destination name or alias conflicts with a reserved whole-home phrase"
+                )
+            return {"whole_home": True, "name": name.strip()}
         if not matches:
             # New whole-home phrases must not steal an existing destination's
             # name or alias. Keep the historical aliases' precedence above.
@@ -999,19 +1325,25 @@ class IntercomManager:
             entities = er.async_get(self.hass)
             devices = dr.async_get(self.hass)
             areas = ar.async_get(self.hass)
-            for satellite in catalog["satellites"]:
+            # Resolve names only in the readable catalog. Two visible aliases
+            # are equivalent only if their full delivery scopes are equal.
+            satellites = (
+                self.catalog()["satellites"]
+                if check_full_membership
+                else catalog["satellites"]
+            )
+            for satellite in satellites:
                 entity_id = satellite["id"]
                 memberships = [("entity_ids", entity_id)]
                 area_id = satellite.get("area_id")
                 device_id = satellite.get("device_id")
                 entity = entities.async_get(entity_id)
-                device = devices.async_get(device_id) if device_id else None
                 area = areas.async_get_area(area_id) if area_id else None
                 labels = set(entity.labels) if entity else set()
-                if device_id:
-                    memberships.append(("device_ids", device_id))
-                if device:
-                    labels.update(device.labels)
+                for member_id in _target_device_ids(devices, device_id):
+                    memberships.append(("device_ids", member_id))
+                    if device := devices.async_get(member_id):
+                        labels.update(device.labels)
                 if area_id:
                     memberships.append(("area_ids", area_id))
                 if area:
@@ -1027,13 +1359,15 @@ class IntercomManager:
             }
             if len(effective) != 1 or not next(iter(effective)):
                 raise HomeAssistantError(
-                    f"Ambiguous Broadcast destination: {name}. Choose a more specific name or alias."
+                    "Ambiguous Broadcast destination. Choose a more specific name or alias."
                 )
         target_field, item = matches[0]
         return {target_field: [item["id"]], "name": item["name"]}
 
 
 async def async_get_intercom(hass: HomeAssistant) -> IntercomManager:
+    if hass.is_stopping is True:
+        raise HomeAssistantError("Broadcast is unavailable")
     if hass.data.get(f"{DOMAIN}.removed") is True:
         raise HomeAssistantError("Extended OpenAI has been removed")
     require_global_runtime(hass)
@@ -1043,4 +1377,5 @@ async def async_get_intercom(hass: HomeAssistant) -> IntercomManager:
         hass.data[DATA_KEY] = manager
     await manager.async_initialize()
     require_global_runtime(hass)
+    manager._require_open()
     return manager

@@ -869,7 +869,7 @@ def test_summary_diagnostics_is_best_effort_when_trace_is_malformed() -> None:
     data = {"kept": True}
 
     assert request_diagnostics.summary_diagnostics(BrokenTrace(), data) is data
-    assert data == {"kept": True}
+    assert data == {"kept": True, "diagnostics_error": "summary_diagnostics_failed"}
 
 
 def test_record_tool_assembly_records_function_group_runtime(monkeypatch) -> None:
@@ -1245,7 +1245,7 @@ def test_transfer_configuration_mapping_handles_non_mapping_and_devices() -> Non
     assert mapped[transfer.CONF_VOICE_DEFAULT_USER_ID] == "bob"
     assert mapped[transfer.CONF_VOICE_DEVICE_MAPPINGS] == {
         "phone": "user:bob",
-        "7": "shared",
+        7: "shared",
     }
     assert config[transfer.CONF_VOICE_DEFAULT_USER_ID] == "alice"
 

@@ -99,5 +99,11 @@ tests/
 - Ruff rules: E, W, F, I, UP, RUF, B, SIM (E501 and B008 ignored)
 - Import aliases enforced: `voluptuous` → `vol`, `homeassistant.helpers.config_validation` → `cv`
 - All I/O is async; use `async_add_executor_job()` for sync code
+- Validate complete Memory generations before persisting a format upgrade.
+  Temporary Memory housekeeping does not create model mutation receipts. Local
+  Temporary Memory search uses the verified request owner and checks expiry.
+- Persistent Memory embedding requests use the active provider binding, readable
+  scopes and preparation deadline. The embedding cache is derived and cannot
+  authorize a fact read or change the authoritative generation.
 - Custom exceptions in `exceptions.py` (EntityNotFound, CallServiceError, TokenLengthExceededError, etc.)
 - System prompt uses Jinja2 templates with context: `ha_name`, `exposed_entities`, `current_device_id`, `user_input`, `skills`

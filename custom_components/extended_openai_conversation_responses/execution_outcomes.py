@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
+import hashlib
 import logging
 from typing import Any, Literal
 from uuid import uuid4
@@ -19,6 +20,17 @@ _MAX_EFFECT_RECEIPTS = 4096
 _MAX_RETAINED_EFFECT_RECEIPTS = 4096
 _RECEIPT_OWNER_ATTRIBUTE = "_eoai_owns_execution_receipts"
 _READ_ONLY_OWNER_ATTRIBUTE = "_eoai_read_only_receipt_owner"
+_BACKEND_GUIDANCE = {
+    "native": "Check service availability, entity exposure and Home Assistant permissions.",
+    "script": "Review the failed Home Assistant script action and its trace.",
+    "composite": "Review the child Function Tools and any actions that already completed.",
+    "rest": "Check endpoint connectivity, HTTP status and response format.",
+    "scrape": "Check page availability and the extraction selector.",
+    "sqlite": "Check the query deadline, database availability and result limits.",
+    "read_file": "Check the permitted directory, file permissions and file size.",
+    "bash": "Check the command's configured deadline and exit status.",
+    "template": "Check the template and argument types.",
+}
 
 
 @dataclass(slots=True)
@@ -56,6 +68,9 @@ class ExecutionAttempt:
     invocation_id: str = field(default_factory=lambda: uuid4().hex)
     receipts: list[EffectReceipt] = field(default_factory=list)
     dispatch_recorded: bool = False
+    # Opt-in observation for scheduled execution, including a composite child
+    # whose result is replaced by a later child.
+    producer_failed: bool | None = None
 
     @property
     def outcome(self) -> str:
@@ -82,6 +97,16 @@ def execution_is_detached() -> bool:
     return _DETACHED.get()
 
 
+def native_service_effect_pending() -> bool:
+    """Return whether the next dispatch belongs to the active native service tool."""
+    operation = _OPERATION.get()
+    return (
+        operation is not None
+        and operation.kind == "ha_service"
+        and operation.receipt is None
+    )
+
+
 @contextmanager
 def execution_child(index: int) -> Iterator[None]:
     """Retain ordered nesting without changing execution arguments."""
@@ -104,7 +129,13 @@ def execution_operation(kind: str, prepared: Any) -> Iterator[EffectOperation]:
 
 
 @contextmanager
-def execution_attempt(entity: Any, call: Any, tool: dict[str, Any]) -> Iterator[None]:
+def execution_attempt(
+    entity: Any,
+    call: Any,
+    tool: dict[str, Any],
+    *,
+    observe_producer_failures: bool = False,
+) -> Iterator[ExecutionAttempt]:
     current = _ATTEMPT.get()
     if (
         current is not None
@@ -113,14 +144,16 @@ def execution_attempt(entity: Any, call: Any, tool: dict[str, Any]) -> Iterator[
         and current.call is call
     ):
         # Conversation and shared entity seams may wrap the same invocation.
-        yield
+        yield current
         return
-    attempt = ExecutionAttempt(entity, call, tool)
+    attempt = ExecutionAttempt(
+        entity, call, tool, producer_failed=False if observe_producer_failures else None
+    )
     token = _ATTEMPT.set(attempt)
     path_token = _CHILD_PATH.set(())
     operation_token = _OPERATION.set(None)
     try:
-        yield
+        yield attempt
     finally:
         attempt.active = False
         _retain_execution_attempt(entity, call, attempt)
@@ -287,9 +320,6 @@ def execution_started(
             signature,
             recovery_alias=recovery_alias,
         )
-        attempt.receipts.append(receipt)
-        if operation is not None:
-            operation.receipt = receipt
         if not attempt.dispatch_recorded:
             record_dispatch(
                 attempt.entity,
@@ -299,11 +329,16 @@ def execution_started(
                 ha_parameters=attempt.ha_parameters,
             )
             attempt.dispatch_recorded = True
+        attempt.receipts.append(receipt)
+        if operation is not None:
+            operation.receipt = receipt
         return receipt
     return None
 
 
-def execution_completed(receipt: EffectReceipt | None) -> None:
+def execution_completed(
+    receipt: EffectReceipt | None, *, producer_failed: bool = False
+) -> None:
     if (
         (attempt := _ATTEMPT.get())
         and attempt.active
@@ -312,6 +347,8 @@ def execution_completed(receipt: EffectReceipt | None) -> None:
         and receipt.outcome == "uncertain"
     ):
         receipt.outcome = "completed"
+        if producer_failed and attempt.producer_failed is not None:
+            attempt.producer_failed = True
 
 
 def execution_rejected(receipt: EffectReceipt | None) -> None:
@@ -409,11 +446,39 @@ async def execute_backend(
             if public_error is not error:
                 from .operational_errors import log_handled_failure
 
-                log_handled_failure(
-                    logging.getLogger(__name__), "Function backend failed", error
-                )
+                diagnostic = "Function backend failed"
+                if attempt is not None:
+                    spec = attempt.tool.get("spec", {})
+                    backend = str(config.get("type") or "unknown")
+                    entity = attempt.entity
+                    assistant = getattr(
+                        getattr(entity, "subentry", None), "subentry_id", "unknown"
+                    )
+                    current_run = getattr(
+                        getattr(entity, "_usage", None), "current_run", None
+                    )
+                    run = current_run() if callable(current_run) else None
+                    run_id = getattr(run, "run_id", None)
+                    if not isinstance(run_id, str) or not run_id:
+                        run_id = attempt.invocation_id
+                    operation = hashlib.sha256(
+                        run_id.encode(errors="surrogatepass")
+                    ).hexdigest()[:12]
+                    diagnostic += (
+                        f" assistant={assistant} tool={spec.get('name', 'unknown')} "
+                        f"backend={backend} operation={operation} outcome={attempt.outcome}"
+                    )
+                    if attempt.outcome in {"uncertain", "partial", "completed"}:
+                        diagnostic += ". An action may already have taken effect. Check the actual result before retrying."
+                    if guidance := _BACKEND_GUIDANCE.get(backend):
+                        diagnostic += f" {guidance}"
+                log_handled_failure(logging.getLogger(__name__), diagnostic, error)
                 raise public_error from None
             raise
         if not owns_receipts:
             execution_completed(receipt)
+        if attempt is not None and attempt.producer_failed is False:
+            from .ha_tool_result_compat import is_execution_failure
+
+            attempt.producer_failed = is_execution_failure(result)
         return result

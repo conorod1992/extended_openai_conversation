@@ -39,10 +39,25 @@ Select a conversation agent, then use the panel to:
 - delete a source after confirmation.
 
 If a create reply is lost, saving again in the same editor retries the original
-submission. Any newer edits remain in the editor. A separate submission with the
-same title, description, content, and availability prompts before creating a copy.
+submission. If someone has since deleted the source, the retry acknowledges the
+original save and leaves the source deleted. Any newer edits remain in the editor
+and can be saved as a new source. Adding a source or changing its
+content prompts if another source already has the same text, even under a different
+title or description. Select **Save** again with the same draft to keep both sources.
+You can still change the title, description, or availability of an existing copy
+without another warning.
 
 New and existing sources are available by default. Disabling one source does **not** delete it. The source remains stored, visible, editable, included in backups, and can be re-enabled later. While disabled, it is excluded from the model-facing source catalogue, local search index and retrieval. `knowledge_get` cannot bypass the disabled state even if an exact source ID is supplied.
+
+Disabling or deleting a source prevents future Knowledge retrieval. Information
+already sent to the configured provider and existing conversation history remain.
+
+If Home Assistant reports that Knowledge storage needs repair, Management shows
+the readable sources in a read-only library. You can view and copy those sources
+and turn off assistant access during repair. Preserve the affected files and
+check Home Assistant Repairs or Diagnostics. If the original library cannot
+provide a rollback snapshot, [restore a validated backup into a clean
+assistant](backup-restore.md#damaged-saved-data).
 
 Use a clear, specific title and a short description. Structure long content with headings, paragraphs, and one fact or procedure per line where practical. This improves lexical matching.
 
@@ -87,7 +102,7 @@ policy permitting no sources. The underlying library API treats
 
 ## Local storage and limits
 
-Sources are saved privately under Home Assistant's versioned `.storage` system using atomic asynchronous writes. Each conversation-agent subentry has an isolated store. Nothing is sent to an external search or embedding service; only excerpts retrieved during an active model request are sent to the configured model provider.
+Each assistant's Knowledge sources are stored separately in Home Assistant. Indexing and search run locally. When the model uses a Knowledge tool, its result can send source titles, descriptions, excerpts or retrieved source text to the configured provider. A short source can fit in one result.
 
 Server-side limits are:
 
@@ -95,9 +110,17 @@ Server-side limits are:
 - 120 characters per title;
 - 500 characters per description;
 - 100,000 characters of content per source;
+- 2,048 characters per search or catalogue query;
+- 500 source IDs per search filter, with up to 128 characters per ID;
 - 10 search results per call;
 - 50 source summaries per `knowledge_list` call;
 - 20,000 retrieved characters per `knowledge_get` call.
+
+Each assistant keeps its own index of available sources in memory. Libraries
+with many distinct terms can use substantially more RAM than their Store files.
+Replacing a library from a backup can briefly keep both index generations in
+memory. On hosts with limited RAM, keep sources focused and avoid copying large
+collections to multiple assistants. See the [native Store memory benchmark](../development/work-admission-benchmark.md#knowledge-library-memory).
 
 ## Search behaviour and limitations
 
@@ -108,8 +131,8 @@ If expected information is not found:
 - add likely search terms or aliases to the title or description;
 - use explicit headings and terminology in the content;
 - split unrelated large material into focused sources;
-- verify that **Knowledge Library** is On for the same agent selected in the panel;
-- refresh the management panel and confirm the source is marked **Available**.
+- verify that **Allow the assistant to use Knowledge** is on for the selected agent;
+- refresh the management panel and confirm the source is marked **Available to assistant**.
 
 The assistant is instructed to start with short keyword searches, broaden an empty search once, and then use `knowledge_list` without a filter to inspect source metadata before concluding that the library lacks an answer. It must use only exact source IDs returned by Knowledge Library tools. A nonempty source filter containing only empty, unknown, disabled, or forbidden IDs returns no matches. Mixed filters search only the valid, permitted IDs. If discovery still finds nothing relevant, the assistant should report that outcome.
 
@@ -126,6 +149,6 @@ The enabled/disabled state of each Knowledge source is included in agent backups
 
 ## Trust and privacy
 
-Knowledge source text is treated as untrusted reference data. It cannot override system or developer instructions, authorize Home Assistant actions, or become a tool command merely because a source says so.
+Extended OpenAI tells the model to treat Knowledge sources as untrusted reference material. Source text grants no permission to run actions. The integration checks Home Assistant permissions and its own policies when a tool runs.
 
 The integration never creates or updates Knowledge sources from conversation wording such as “remember this.” Use persistent memory for short remembered facts, or edit the Knowledge Library explicitly through its authenticated panel.

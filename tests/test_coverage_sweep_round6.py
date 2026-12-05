@@ -106,8 +106,10 @@ def test_model_catalog_transition_rejects_capability_removal(
         if item[field] is True
     )
     target[field] = value
+    if field == "responses_web_search":
+        target["tools"]["web_search"]["responses"] = {"support": "never"}
 
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match="Web Search" if field == "responses_web_search" else message):
         model_catalog.validate_catalog_transition(current, candidate)
 
 

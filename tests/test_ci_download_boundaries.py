@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tarfile
+from unittest.mock import Mock
 from urllib.error import HTTPError, URLError
 
 import pytest
@@ -15,7 +16,7 @@ import yaml
 from ci import install_ha_test_plugin as installer
 
 
-@pytest.mark.parametrize("status", [429, 503, "dns"])
+@pytest.mark.parametrize("status", [429, 503, "dns", "persistent-429"])
 def test_source_download_retries_same_pin_then_extracts(tmp_path, monkeypatch, status):
     sha = "a" * 40
     payload = io.BytesIO()
@@ -27,6 +28,8 @@ def test_source_download_retries_same_pin_then_extracts(tmp_path, monkeypatch, s
 
     def download(url, *, timeout):
         calls.append((url, timeout))
+        if status == "persistent-429":
+            raise HTTPError(url, 429, "rate limited", {}, io.BytesIO())
         if len(calls) < 3:
             if status == "dns":
                 raise URLError("No address associated with hostname")
@@ -35,14 +38,39 @@ def test_source_download_retries_same_pin_then_extracts(tmp_path, monkeypatch, s
 
     monkeypatch.setattr(installer, "urlopen", download)
     monkeypatch.setattr(installer, "sleep", sleeps.append)
+    git_calls = []
+
+    def run_git(command, **_kwargs):
+        git_calls.append(command[3:])
+        if command[3] == "rev-parse":
+            return subprocess.CompletedProcess(command, 0, stdout=sha + "\n")
+        if command[3] == "archive":
+            target = Path(command[-2].removeprefix("--output="))
+            target.write_bytes(payload.getvalue())
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(installer.subprocess, "run", run_git)
     destination = tmp_path / "core"
     installer.extract_source("home-assistant/core", sha, destination)
     assert (destination / "identity.txt").read_text(encoding="utf-8") == sha
+    attempts = 4 if status == "persistent-429" else 3
     assert (
         calls
-        == [(f"https://codeload.github.com/home-assistant/core/tar.gz/{sha}", 120)] * 3
+        == [(f"https://codeload.github.com/home-assistant/core/tar.gz/{sha}", 120)]
+        * attempts
     )
-    assert sleeps == [5, 10]
+    assert sleeps == [5, 10, 20][: attempts - 1]
+    if status == "persistent-429":
+        assert [command[0] for command in git_calls] == [
+            "init",
+            "fetch",
+            "rev-parse",
+            "archive",
+        ]
+        assert git_calls[1][-2:] == ["https://github.com/home-assistant/core.git", sha]
+        assert git_calls[-1][-1] == sha
+    else:
+        assert git_calls == []
 
 
 @pytest.mark.parametrize("status,attempts", [(404, 1), (429, 4), ("dns", 4)])
@@ -59,20 +87,32 @@ def test_source_download_failure_is_bounded_and_does_not_extract(
 
     monkeypatch.setattr(installer, "urlopen", download)
     monkeypatch.setattr(installer, "sleep", sleeps.append)
+    git = Mock(side_effect=subprocess.CalledProcessError(128, ["git", "fetch"]))
+    monkeypatch.setattr(installer, "_archive_from_git", git)
     destination = tmp_path / "core"
-    with pytest.raises(URLError) as error:
+    failure = subprocess.CalledProcessError if status == 429 else URLError
+    with pytest.raises(failure) as error:
         installer.extract_source("home-assistant/core", "b" * 40, destination)
     if isinstance(error.value, HTTPError):
         assert error.value.code == status
-    else:
+    elif isinstance(error.value, URLError):
         assert status == "dns"
+    if status == 429:
+        git.assert_called_once_with(
+            "home-assistant/core", "b" * 40, tmp_path / ("b" * 40 + ".tar.gz")
+        )
+    else:
+        git.assert_not_called()
     assert len(calls) == attempts
     assert sleeps == [5, 10, 20][: attempts - 1]
     assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize("python_reply", ["failed", "empty", "healthy"])
-def test_prepare_step_never_publishes_an_empty_python_version(tmp_path, python_reply):
+@pytest.mark.parametrize("source", ["api", "cdn"])
+def test_prepare_step_never_publishes_an_empty_python_version(
+    tmp_path, python_reply, source
+):
     root = Path(__file__).resolve().parents[1]
     workflow = yaml.safe_load(
         (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
@@ -113,20 +153,32 @@ def test_prepare_step_never_publishes_an_empty_python_version(tmp_path, python_r
         else shutil.which("bash")
     )
     assert bash and Path(bash).is_file()
-    stubs = (
-        "python3() { printf '" + "a" * 40 + "'; }\n"
-        'curl() { case "${@: -1}" in */.python-version) ' + python_result + ";; "
+    body = (
+        'case "$1" in */.python-version) ' + python_result + ";; "
         "*) printf '%s' '" + manifest + "';; esac; }\n"
     )
+    stubs = "python3() { printf '" + "a" * 40 + "'; }\n"
+    if source == "api":
+        stubs += (
+            'gh() { local request="${@: -1}"; '
+            '[[ "$request" == repos/home-assistant/core/contents/*"?ref=$REQUESTED_HA_DEV_SHA" ]] '
+            '|| return 22; set -- "${request%%[?]*}"; '
+            + body
+            + "curl() { return 22; }\n"
+        )
+    else:
+        stubs += "gh() { return 22; }\n" + 'curl() { set -- "${@: -1}"; ' + body
     output = tmp_path / "outputs"
     result = subprocess.run(
         [bash, "--noprofile", "--norc", "-c", stubs + script],
         env={
             **os.environ,
+            "GH_TOKEN": "fixture",
             "REQUESTED_HA_DEV_SHA": "a" * 40,
             "GITHUB_OUTPUT": output.as_posix(),
         },
         capture_output=True,
+        cwd=root,
         text=True,
         timeout=15,
         check=False,
@@ -150,7 +202,7 @@ def test_prepare_step_never_publishes_an_empty_python_version(tmp_path, python_r
         (
             "openai-sdk-compatibility.yml",
             "sdk-contract",
-            "Select SDK version for early warning",
+            "Verify the selected SDK under Home Assistant constraints",
         ),
     ],
 )
@@ -211,7 +263,7 @@ bash() {
 """
     output, receipt = tmp_path / "outputs", tmp_path / "receipt"
     result = subprocess.run(
-        [bash, "--noprofile", "--norc", "-c", stubs + step["run"].replace("${{ matrix.ha }}", "stable")],
+        [bash, "--noprofile", "--norc", "-c", stubs + step["run"].replace("${{ matrix.ha }}", "2026.11.0")],
         env={
             **os.environ,
             "GITHUB_ENV": output.as_posix(),
@@ -228,9 +280,10 @@ bash() {
     assert receipt.read_text(encoding="utf-8") == "reconciled\n"
     if reconciliation_succeeds:
         assert result.returncode == 0, result.stderr
-        assert (
-            output.read_text(encoding="utf-8") == "EOAI_EXPECTED_HA_VERSION=2026.11.0\n"
-        )
+        expected = "EOAI_EXPECTED_HA_VERSION=2026.11.0\n"
+        if filename == "upgrade-acceptance.yml":
+            expected += "EOAI_EXPECTED_HA_TEST_PLUGIN_VERSION=compatible-fixtures\n"
+        assert output.read_text(encoding="utf-8") == expected
     else:
         assert result.returncode == 42
         assert not output.exists()

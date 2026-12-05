@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -311,30 +312,83 @@ async def test_failed_optional_manager_initialization_retries_next_request(monke
 
 
 @pytest.mark.asyncio
-async def test_knowledge_initialization_failure_is_retryable(monkeypatch) -> None:
+async def test_knowledge_initialization_failure_is_retryable(monkeypatch, caplog) -> None:
     entity = RuntimeEntity(
         {
             **_disabled_runtime_config(),
             CONF_KNOWLEDGE_ENABLED: True,
         }
     )
+    entity.hass.data = {}
     knowledge = object()
     calls = 0
+    release = asyncio.Event()
+    now = 100.0
+    monkeypatch.setattr(hardening, "monotonic", lambda: now, raising=False)
 
     async def get_knowledge(_hass, _entry_id, _subentry_id):
         nonlocal calls
         calls += 1
-        if calls == 1:
-            raise OSError("transient store failure")
+        if not release.is_set():
+            await asyncio.sleep(0)
+            raise OSError("slow transient store failure")
         return knowledge
 
     monkeypatch.setattr(knowledge_module, "async_get_knowledge", get_knowledge)
 
     await async_reconcile_runtime_configuration(entity)
     await async_reconcile_runtime_configuration(entity)
+    await async_reconcile_runtime_configuration(entity)
+    assert entity._knowledge is None
+    assert calls == 1
+    now += 10
+    await async_reconcile_runtime_configuration(entity)
+    assert calls == 2
+    failures = [
+        record for record in caplog.records
+        if record.levelname == "WARNING"
+        and record.getMessage().startswith("Unable to initialize Knowledge Library")
+    ]
+    assert len(failures) == 1
+
+    release.set()
+    now += 10
+    await async_reconcile_runtime_configuration(entity)
 
     assert entity._knowledge is knowledge
-    assert calls == 2
+    assert calls == 3
+
+
+@pytest.mark.parametrize("retained", [False, True])
+async def test_knowledge_pending_initialization_keeps_its_owner(monkeypatch, retained) -> None:
+    entity = RuntimeEntity({**_disabled_runtime_config(), CONF_KNOWLEDGE_ENABLED: True})
+    started, release = asyncio.Event(), asyncio.Event()
+    manager = SimpleNamespace(initialized=False)
+    if retained:
+        entity._knowledge = manager
+
+    async def get_knowledge(*_args):
+        started.set()
+        await release.wait()
+        manager.initialized = True
+        return manager
+
+    loader = AsyncMock(side_effect=get_knowledge)
+    monkeypatch.setattr(knowledge_module, "async_get_knowledge", loader)
+    monkeypatch.setattr(hardening, "_OPTIONAL_LOAD_TIMEOUT", 0)
+    await async_reconcile_runtime_configuration(entity)
+    assert started.is_set()
+    registration = hardening.current_agent_registration(entity)
+    pending = registration.optional_loads["_knowledge"]
+    await async_reconcile_runtime_configuration(entity)
+    assert registration.optional_loads["_knowledge"] is pending
+    assert registration.knowledge_retry_after == 0
+    release.set()
+    await pending
+    await async_reconcile_runtime_configuration(entity)
+    assert entity._knowledge is manager
+    assert "_knowledge" not in registration.optional_loads
+    loader.assert_awaited_once()
 
 
 @pytest.mark.parametrize("kind", ["persistent", "temporary"])

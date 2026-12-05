@@ -17,6 +17,15 @@ function base64ToBytes(value) {
   return bytes;
 }
 
+function crc32(bytes) {
+  let value = -1;
+  for (const byte of bytes) {
+    value ^= byte;
+    for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ ((value & 1) ? 0xedb88320 : 0);
+  }
+  return (value ^ -1) >>> 0;
+}
+
 function backupDocument(backend) {
   const state = backend.state();
   return {
@@ -109,7 +118,7 @@ export function createBackupTransferBackend(backend) {
       const id = sessionId("export");
       const bytes = encoder.encode(JSON.stringify(backupDocument(backend)));
       exports.set(id, bytes);
-      return {session_id: id, chunk_count: 1, size: bytes.length, filename: "browser-fixture-full-backup.zip", content_type: "application/zip"};
+      return {session_id: id, chunk_count: 1, size: bytes.length, filename: "browser-fixture-full-backup.zip", content_type: "application/zip", crc32: crc32(bytes)};
     }
     if (action === "export_chunk") {
       const bytes = exports.get(data.session_id);

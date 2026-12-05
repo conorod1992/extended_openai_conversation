@@ -7,6 +7,13 @@ visitors using a Home Assistant conversation agent. It can start now or later,
 expire at a chosen time, or remain active indefinitely. The integration owns the
 schedule; its sensor is for visibility and automations.
 
+Guest Mode applies to requests that reach Extended OpenAI. Turn off Home
+Assistant's **Prefer handling commands locally** on every Assist pipeline that relies on
+Guest Mode. With the setting on, Home Assistant can act on a matching command
+before it reaches the selected assistant. The Guest Mode page lists affected
+pipelines when they can be detected. Home Assistant evaluates sentence triggers
+separately, so review any triggers reachable from those pipelines as well.
+
 ## Configure the guest policy
 
 Open **Extended OpenAI → Capabilities → Guest Mode**. Fresh version 2 policies
@@ -22,9 +29,10 @@ friendly names are shown while stable IDs are stored.
 
 Knowledge and Functions each have **Off**, **On**, and **Custom** modes. Custom
 Knowledge access selects source IDs from source titles and descriptions. Custom
-Functions selects individual tools or complete Function Groups from their
-metadata. Disabled functions remain disabled, and unsafe unscopable native
-functions are always denied. Shared-household memory has **Off**, **Read only**,
+Functions lets you select individual tools or Function Groups. Selecting a group
+includes its current eligible tools, including eligible members you add later.
+Disabled tools remain disabled, and native functions that cannot be safely scoped
+are always denied. Shared-household memory has **Off**, **Read only**,
 and **Read & write** modes and defaults to Off. Personal memory is unavailable.
 
 **Allow the assistant to activate Guest Mode** exposes the one-way
@@ -39,27 +47,52 @@ while repairing an incompatible configuration.
 
 ### Existing configurations
 
-Agents saved with the former allow-list policy keep those exact semantics. The
-Guest page first shows **Previous Guest Mode settings found**, with choices to
-review a conservative converted draft or start fresh after a warning. Neither
-choice changes enforcement by itself. Version 2 becomes active only after an
-administrator explicitly saves the draft. This prevents an old empty allow-list
-from becoming broad access. Legacy Knowledge, function, and memory grants are
-translated conservatively; a legacy write-only shared-memory combination becomes Off.
+The former allow-list grants access only to entities that match its selectors.
+Version 2 starts with Assist exposure and allows every entity that no exclusion
+matches. That includes entities exposed to Assist in the future. The converted
+draft considers current Assist exposure and registered entities, including
+registered entities that are currently unexposed. Review the draft before
+saving and use area, label, or domain exclusions for groups of future entities.
+The saved allow-list stays in effect until an administrator saves a complete
+replacement. A legacy write-only shared-memory grant converts to **Off**.
+
+Choose **Review converted settings** to inspect a derived draft, or **Start
+fresh** to build a replacement. Neither changes the saved policy. Review the
+effect on current and future exposure before choosing **Save changes**.
+
+### Repair a malformed policy
+
+When Guest Mode applies and its saved exclusions are malformed, EOAI blocks
+guest capabilities instead of treating the damaged settings as empty
+exclusions. If **Guest policy needs repair** appears, choose **Review repair**.
+The repair draft retains valid selectors that can be recovered, including valid
+IDs that Home Assistant cannot currently resolve. Review the affected selectors,
+replace damaged values, and choose **Save changes** to apply the complete policy.
+Opening, reviewing or discarding the draft leaves the saved restrictions in
+effect. If schedule storage itself is unavailable, the status is **Unavailable**
+and requests use restricted handling until EOAI can verify the schedule. Follow
+the reported storage recovery guidance instead of assuming Guest Mode is off.
 
 ## Start, schedule, or end Guest Mode
 
 The **Guest Mode** page shows status, scheduling controls, and non-sensitive resolved
-policy counts. Administrators can activate now, replace the interval, shorten or
-extend it, make it indefinite, end it, or cancel a future schedule.
+policy counts. While inactive or scheduled, administrators see a preview of the
+saved restrictions as they would apply now. The preview does not activate Guest
+Mode or include unsaved edits. Warnings identify saved exclusion IDs that Home
+Assistant can no longer find. Unavailable entities that still exist and areas
+or labels without matching entities remain valid exclusions.
+
+Administrators can activate now, replace the interval, shorten or extend it,
+make it indefinite, end it, or cancel a future schedule.
 
 Automations and scripts can use:
 
 - `extended_openai_conversation_responses.guest_mode_update`
 - `extended_openai_conversation_responses.guest_mode_disable`
 
-Both actions target a config entry and conversation agent and require an
-administrator. Datetimes without an offset use the Home Assistant timezone.
+Both actions target a config entry and conversation agent. User-originated calls
+require Home Assistant administrator permission. Trusted system automations can
+also call these actions. Datetimes without an offset use the Home Assistant timezone.
 
 The trusted `guest_mode_update` action replaces the entire interval:
 
@@ -85,8 +118,10 @@ checked again against the live policy before execution. Denied calls return the
 generic message `This capability is unavailable in Guest Mode.` without naming
 hidden resources.
 
-Personal memory, owner archive access and retention, temporary memory, skills,
-and hosted Web Search are disabled. Guest turns can resume recent Guest context
+Personal memory, owner archive access and retention, temporary memory, and skills
+are disabled. Hosted Web Search defaults to **Off** for guests. An administrator
+can allow it when the assistant's provider, API mode, model, and Web Search
+settings support it. Guest turns can resume recent Guest context
 under the selected continuity mode and normal timeout, using a structurally
 separate Guest namespace. Guest never resumes owner context, owner never resumes
 Guest context, and Guest turns are not written to the owner archive.
@@ -96,6 +131,17 @@ becomes active after a provider request has already been sent, execution-time
 restrictions tighten immediately, but already-sent context cannot be
 retroactively removed. Deactivation during a request does not add permissions
 until the next user turn.
+
+Scheduled Function Tools are authorized again when due, using the originating
+Home Assistant user's current permissions, the current Function Tool and entity
+settings, and the Guest status at execution time. An action scheduled before
+Guest Mode may be denied while it is active. An action permitted when scheduled
+during Guest Mode can still run after Guest Mode ends if it passes the current
+checks. Starting or ending Guest Mode leaves pending actions scheduled.
+
+If guest access changes while Extended OpenAI is preparing a model call, it can
+stop the call before sending it. If you see **Guest access changed during this
+request**, start a new turn so the assistant can use the current permissions.
 
 ## Status sensor
 
@@ -113,7 +159,7 @@ authoritative schedule again. Uncertain persistence makes the sensor unavailable
 Guest Mode enforcement continues to evaluate the schedule live on every request;
 it does not depend on the sensor or its timer.
 
-## Current limitations
+## Trusted configuration and limitations {#current-limitations}
 
 Native `add_automation`, `get_energy`, and `get_user_from_user_id` are unavailable
 because their effects or results cannot be reliably reduced to the guest entity
@@ -123,8 +169,10 @@ a provider; the next user turn receives the fully rebuilt Guest context.
 Script Functions with templated variables or action data are unavailable in Guest Mode because those templates can read data outside their action targets. Static Script Functions remain eligible; owner execution is unchanged.
 
 
-Administrator-configured system, datetime and exposed-entity templates are trusted
-context. They may deliberately read excluded states with Home Assistant template
+Guest Mode enforces access through EOAI's supported paths. Administrators remain
+responsible for the behaviour of prompts, templates, tools, scripts and
+automations they make available. System, datetime and exposed-entity templates
+are trusted context. They may deliberately read excluded states with Home Assistant template
 helpers. The integration-provided exposed-entity variable and
 `extended_openai.exposed_entities()` are filtered for the active Guest policy.
 Review custom templates before allowing Guest conversations.

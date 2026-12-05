@@ -28,7 +28,10 @@ def _hass(tmp_path: Path) -> SimpleNamespace:
     """Return the Home Assistant surface used by BashFunction."""
     return SimpleNamespace(
         config=SimpleNamespace(config_dir=str(tmp_path)),
-        async_add_executor_job=AsyncMock(),
+        async_add_executor_job=AsyncMock(
+            side_effect=lambda run, *args: run(*args)
+            if run is bash_module.BashFunction._prepare_cwd else None
+        ),
     )
 
 
@@ -454,11 +457,10 @@ async def test_execute_timeout_cleans_up_process_group(tmp_path: Path) -> None:
             "create_subprocess_shell",
             new=AsyncMock(return_value=process),
         ),
-        patch.object(bash_module.os, "killpg") as killpg,
+        patch.object(bash_module.os, "killpg", create=True) as killpg,
+        pytest.raises(bash_module.EffectOutcomeUnknown, match="Command timed out after 2 seconds"),
     ):
-        result = await function.execute(hass, config, {"timeout": 2}, None, None)
-
-    assert result == {"error": "Command timed out after 2 seconds"}
+        await function.execute(hass, config, {"timeout": 2}, None, None)
     if bash_module.os.name == "posix":
         killpg.assert_called_with(process.pid, bash_module.signal.SIGKILL)
 
@@ -482,7 +484,7 @@ async def test_execute_cancellation_performs_graceful_cleanup_then_reraises(
             new=AsyncMock(return_value=process),
         ),
         patch.object(bash_module, "_SHELL_CANCEL_GRACE_SECONDS", 0),
-        patch.object(bash_module.os, "killpg") as killpg,
+        patch.object(bash_module.os, "killpg", create=True) as killpg,
         pytest.raises(asyncio.CancelledError),
     ):
         await function.execute(hass, config, {}, None, None)

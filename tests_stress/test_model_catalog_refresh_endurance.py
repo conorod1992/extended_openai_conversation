@@ -151,7 +151,11 @@ async def test_slow_invalid_and_failed_refresh_preserve_active_operations(
                         json.dumps(candidate).encode(), entered=entered, release=release
                     ),
                     _CatalogResponse(
-                        json.dumps({**candidate, "schema_version": 99}).encode()
+                        json.dumps({
+                            **candidate,
+                            "schema_version": 99,
+                            "catalog_version": candidate["catalog_version"] + 1,
+                        }).encode()
                     ),
                     _CatalogResponse(json.dumps(candidate).encode()),
                     _CatalogResponse(b'{"invalid": true}'),

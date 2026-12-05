@@ -1,9 +1,8 @@
-import {callMutation, captureConfigurationOwner, configurationSubmissionIsCurrent, presentAcknowledgedMutation, requireMutationAcknowledgement} from "./configuration-acknowledgement.js";
-import {acknowledgeBroadcast} from "./broadcast-acknowledgement.js";
+import {callMutation, captureConfigurationOwner, presentAcknowledgedMutation, requireMutationAcknowledgement} from "./configuration-acknowledgement.js";
+import {acknowledgeBroadcast, requireBroadcastAdmission} from "./broadcast-acknowledgement.js";
 import {broadcastAttempt, sameBroadcastPayload, retireBroadcastAttempt} from "./broadcast-retry.js";
 import {watchLiveStatus, stopLiveStatus} from "./management-live-status.js";
 import {captureAuthentication, authenticationReadIsCurrent} from "./authentication-presentation.js";
-import {same} from "./unsaved-state.js";
 const ROUTE_STYLE = `/* Overview Broadcast */
 #broadcast-card{background:color-mix(in srgb,var(--secondary-background-color) 20%,var(--card-background-color));border-color:color-mix(in srgb,var(--divider-color) 72%,var(--secondary-text-color))}
 .broadcast-toggle-row{display:flex;justify-content:space-between;gap:18px;align-items:center;padding:16px 0;border-bottom:1px solid var(--divider-color)}
@@ -26,7 +25,7 @@ const ROUTE_STYLE = `/* Overview Broadcast */
 .broadcast-history{margin-top:24px}.broadcast-history h3{margin:0 0 8px}
 .broadcast-history-item{display:grid;gap:8px;padding:12px 0;border-top:1px solid var(--divider-color)}
 .broadcast-history-item>div{display:flex;justify-content:space-between;gap:14px}.broadcast-history-item small{color:var(--secondary-text-color)}
-.broadcast-history-item ul{list-style:none;padding:0;margin:0;display:grid;gap:4px}.broadcast-history-item li{display:flex;justify-content:space-between;gap:12px}
+.broadcast-history-item ul{list-style:none;padding:0;margin:0;display:grid;gap:4px}.broadcast-history-item li{display:flex;justify-content:space-between;gap:12px}.broadcast-history-item li>div{text-align:end}
 @media (max-width:700px){.broadcast-mode-options{grid-template-columns:1fr}.broadcast-actions{justify-content:stretch}.broadcast-actions button{flex:1}}`;
 function ensureRouteStyle(panel) {
   if (typeof document === "undefined") return;
@@ -38,26 +37,124 @@ function ensureRouteStyle(panel) {
 }
 
 const WS_BROADCAST = "extended_openai_conversation_responses/broadcast";
-const renderedBroadcastControls = new WeakMap();
-const broadcastControls = ({enabled, can_manage, builtin_voice_command, catalog}) => [enabled, can_manage, builtin_voice_command, catalog];
+
+const PENDING_STATUSES = new Set(["pending", "queued", "queued_idle", "queued_busy", "waiting_idle", "delivering"]);
+const broadcastWatches = new WeakMap();
+const settingsChanges = new WeakMap();
+const IDLE_REFRESH_MS = 20000;
+const STALE_REFRESH_MS = 2500;
+
+function pendingBroadcasts(snapshot) {
+  return [...(snapshot?.pending || []), ...(snapshot?.history || [])].filter(item =>
+    PENDING_STATUSES.has(item.status) || Object.values(item.deliveries || {}).some(delivery => PENDING_STATUSES.has(delivery.status)));
+}
 
 export function hasPendingBroadcast(snapshot) {
-  const pending = new Set(["pending", "queued", "queued_idle", "queued_busy", "waiting_idle", "delivering"]);
-  return [...(snapshot?.pending || []), ...(snapshot?.history || [])].some(item => pending.has(item.status)
-    || Object.values(item.deliveries || {}).some(delivery => pending.has(delivery.status)));
+  return pendingBroadcasts(snapshot).length > 0;
+}
+
+function observeBroadcasts(panel, snapshot) {
+  const ids = new Set(pendingBroadcasts(snapshot).map(item => item.id));
+  const current = broadcastWatches.get(panel);
+  if (!current || [...ids].some(id => !current.ids.has(id))) {
+    broadcastWatches.set(panel, {ids, started:Date.now()});
+  } else {
+    current.ids = ids;
+  }
+}
+
+export function watchBroadcastStatus(panel, snapshot, refresh, {restart = false} = {}) {
+  observeBroadcasts(panel, snapshot);
+  if (restart) stopLiveStatus(panel, "broadcast");
+  watchLiveStatus(panel, "broadcast", {
+    view:"overview",
+    delay:() => {
+      const watch = broadcastWatches.get(panel);
+      const readError = broadcastReadError(panel);
+      if (readError) return Math.min(IDLE_REFRESH_MS, STALE_REFRESH_MS * 2 ** Math.min(3, readError.failures - 1));
+      if (activeSettingsChange(panel)?.uncertain) return STALE_REFRESH_MS;
+      if (!watch?.ids.size) return IDLE_REFRESH_MS;
+      return Date.now() - watch.started < 30000 ? 1000 : 5000;
+    },
+    refresh:async current => {
+      const result = await refresh(current);
+      if (result && current()) observeBroadcasts(panel, result);
+    },
+  });
 }
 
 function statusLabel(status) {
-  return {
+  const labels = {
     pending: "Pending",
+    queued: "Queued",
     queued_idle: "Queued",
     queued_busy: "Waiting for idle",
     waiting_idle: "Waiting for idle",
     delivering: "Delivering",
-    delivered: "Delivered",
+    delivered: "Service completed",
     failed: "Failed",
     expired: "Expired",
-  }[status] || status;
+    uncertain: "Playback uncertain",
+  };
+  return Object.hasOwn(labels, status) ? labels[status] : "Status unavailable";
+}
+
+function deliveryReason(detail) {
+  const reasons = {
+    service_completed: "Playback confirmation depends on the satellite.",
+    queue_expired: "The queue deadline passed before the announcement could start.",
+    authorization_refused: "The sender no longer has permission to announce to this satellite.",
+    broadcast_disabled: "Broadcast was disabled before the announcement could start.",
+    integration_removed: "Broadcast stopped before the announcement could start.",
+    satellite_unavailable: "The satellite no longer reports announcement support.",
+    satellite_lost: "The satellite became unavailable during the announcement call.",
+    announce_service_unavailable: "The Home Assistant announcement service is unavailable.",
+    announce_failed: "The announcement service reported an error. The message may have played.",
+    announce_timeout: "The announcement service timed out. The message may have played.",
+    delivery_interrupted: "The announcement call was interrupted. The message may have played.",
+    worker_unavailable: "Broadcast could not start a delivery worker.",
+    worker_failed: "Broadcast could not prepare delivery.",
+  };
+  return Object.hasOwn(reasons, detail) ? reasons[detail] : "";
+}
+
+function broadcastReadError(panel) {
+  const error = panel._eocBroadcastReadError;
+  return error?.current() ? error : null;
+}
+
+function activeSettingsChange(panel) {
+  const change = settingsChanges.get(panel);
+  return change?.authenticated() ? change : null;
+}
+
+function settingValue(snapshot, field) {
+  return field === "enabled" ? snapshot.enabled === true : snapshot.builtin_voice_command !== false;
+}
+
+function showSettingsChange(panel, snapshot) {
+  const change = activeSettingsChange(panel);
+  for (const [id, field] of [
+    ["#broadcast-enabled", "enabled"], ["#broadcast-builtin-voice-command", "builtin_voice_command"],
+  ]) {
+    const control = panel.shadowRoot.querySelector(id);
+    if (!control) continue;
+    control.checked = change?.field === field && !change.uncertain ? change.enabled : settingValue(snapshot, field);
+    control.disabled = Boolean(change);
+  }
+  const status = panel.shadowRoot.querySelector("[data-broadcast-settings-status]");
+  if (!status) return;
+  status.hidden = !change;
+  status.textContent = !change ? "" : change.uncertain
+    ? `${change.label} change could not be confirmed. The switches show the last confirmed settings while Broadcast checks saved values.`
+    : `Saving ${change.label} settings…`;
+}
+
+function retryableBroadcast(panel, owner = captureConfigurationOwner(panel)) {
+  const attempt = panel._broadcastAttempt;
+  return attempt?.uncertain && !attempt.blocked && attempt.operationId
+    && attempt.userId === owner.userId && attempt.authenticationGeneration === owner.authenticationGeneration
+    ? attempt : null;
 }
 
 function broadcastMarkup(panel, snapshot) {
@@ -72,18 +169,28 @@ function broadcastMarkup(panel, snapshot) {
   const canManage = snapshot.can_manage === true;
   const builtinVoiceCommand = snapshot.builtin_voice_command !== false;
   const active = snapshot.pending || [];
-  const activeIds = new Set(active.map(item => item.id));
-  const history = [...active, ...(snapshot.history || []).filter(item => !activeIds.has(item.id))];
+  const history = snapshot.terminal_history
+    ?? (snapshot.history || []).filter(item => !active.some(({id}) => id === item.id));
+  const renderItems = (items) => items.map((item) => {
+    const deliveries = Object.entries(item.deliveries || {}).map(([entityId, delivery]) => {
+      const satellite = satellitesById.get(entityId);
+      const reason = deliveryReason(delivery.detail);
+      return `<li><span>${panel._e(satellite?.name || entityId)}</span><div><strong>${panel._e(statusLabel(delivery.status))}</strong>${reason ? `<br><small>${panel._e(reason)}</small>` : ""}</div></li>`;
+    }).join("");
+    return `<article class="broadcast-history-item"><div><strong>${panel._e(item.message)}</strong><small>${panel._e(new Date(item.created_at).toLocaleString())}</small></div><ul>${deliveries}</ul></article>`;
+  }).join("");
   return `
+    <div data-broadcast-load-error class="error" role="alert" hidden></div>
     <div class="section-heading broadcast-heading"><div><span class="section-kicker"><ha-icon icon="mdi:bullhorn-outline"></ha-icon> Home messaging</span><h2>Broadcast</h2><p>Send a spoken message to selected Assist satellites or the whole home. Busy satellites wait until they are free.</p></div></div>
-    <div class="broadcast-toggle-row">
+    <div class="broadcast-toggle-row" data-broadcast-setting="enabled">
       <div><strong>Enable Broadcast</strong>${enabled ? "" : "<p>Broadcast is currently off.</p>"}</div>
       ${canManage ? `<label class="switch-control" for="broadcast-enabled"><input id="broadcast-enabled" type="checkbox" role="switch" aria-label="Enable Broadcast" ${enabled ? "checked" : ""}><span class="switch-track" aria-hidden="true"></span></label>` : `<strong class="status-pill ${enabled ? "status-on" : "status-off"}">${enabled ? "On" : "Off"}</strong>`}
     </div>
-    <div class="broadcast-toggle-row">
+    <div class="broadcast-toggle-row" data-broadcast-setting="voice">
       <div><strong>Built-in voice command</strong><p>Handle ‘Broadcast [message]’ locally without AI. Turn this off to manage Broadcast commands using Request Rules or your AI model.</p></div>
       ${canManage ? `<label class="switch-control" for="broadcast-builtin-voice-command"><input id="broadcast-builtin-voice-command" type="checkbox" role="switch" aria-label="Built-in voice command" ${builtinVoiceCommand ? "checked" : ""}><span class="switch-track" aria-hidden="true"></span></label>` : `<strong class="status-pill ${builtinVoiceCommand ? "status-on" : "status-off"}">${builtinVoiceCommand ? "On" : "Off"}</strong>`}
     </div>
+    <p data-broadcast-settings-status role="status" hidden></p>
     ${enabled ? `
       <div class="broadcast-compose">
         <label class="broadcast-message"><span>Message</span><textarea id="broadcast-message" rows="3" placeholder="Dinner is ready">${panel._e(message)}</textarea></label>
@@ -99,20 +206,21 @@ function broadcastMarkup(panel, snapshot) {
               const detail = [area, panel._titleCase(sat.state || "unknown")].filter(Boolean).join(" · ");
               return `<label class="broadcast-target ${selected.has(sat.id) ? "is-selected" : ""}"><input type="checkbox" data-broadcast-entity="${panel._e(sat.id)}" ${selected.has(sat.id) ? "checked" : ""}><span><strong>${panel._e(sat.name)}</strong><small>${panel._e(detail || "Assist satellite")}</small></span></label>`;
             }).join("") || `<p class="empty">No announcement-capable Assist satellites are available.</p>`}
+            ${[...selected].filter(id => !satellitesById.has(id)).map(id =>
+                `<label class="broadcast-target is-selected"><input type="checkbox" data-broadcast-entity="${panel._e(id)}" checked><span><strong>${panel._e(id)}</strong><small>Unavailable · Clear to remove this recipient</small></span></label>`).join("")}
           </div></div>`}
         </fieldset>
-        <p id="broadcast-retry-status" role="status" ${panel._broadcastAttempt?.uncertain || panel._broadcastAttempt?.blocked ? "" : "hidden"}>An earlier send may already have been queued. Retry unchanged while its original ten-minute window is available. Sending as new can repeat an announcement. Recent history is cleared on restart, and the earlier announcement may already have played.</p>
         <div class="actions broadcast-actions"><button id="broadcast-refresh" type="button" class="secondary compact-button">Refresh devices</button><button id="broadcast-send" type="button" ${!satellites.length || panel._broadcastSending ? "disabled" : ""}>Send broadcast</button></div>
-      </div>` : ""}
+      </div>` : '<button id="broadcast-refresh" type="button" class="secondary compact-button">Refresh Broadcast</button>'}
+    <div id="broadcast-retry" ${panel._broadcastAttempt?.uncertain || panel._broadcastAttempt?.blocked ? "" : "hidden"}>
+      <p id="broadcast-retry-status" role="status">An earlier send may already have been queued. Sending as new can repeat an announcement. Recent history is cleared on restart, and the earlier announcement may already have played.</p>
+      <button id="broadcast-retry-unchanged" type="button" class="secondary" ${retryableBroadcast(panel) ? "" : "hidden"} ${panel._broadcastSending ? "disabled" : ""}>Retry unchanged</button>
+    </div>
     <div class="broadcast-history">
-      <h3>Recent broadcasts</h3>
-      ${history.length ? history.slice(0, 10).map((item) => {
-        const deliveries = Object.entries(item.deliveries || {}).map(([entityId, delivery]) => {
-          const satellite = satellitesById.get(entityId);
-          return `<li><span>${panel._e(satellite?.name || entityId)}</span><strong>${panel._e(statusLabel(delivery.status))}</strong></li>`;
-        }).join("");
-        return `<article class="broadcast-history-item"><div><strong>${panel._e(item.message)}</strong><small>${panel._e(new Date(item.created_at).toLocaleString())}</small></div><ul>${deliveries}</ul></article>`;
-      }).join("") : `<p class="empty">No broadcasts sent yet.</p>`}
+      ${active.length ? `<section aria-label="Pending broadcasts"><h3>Pending broadcasts</h3>${renderItems(active)}</section>` : ""}
+      <section aria-label="Recent broadcasts"><h3>Recent broadcasts</h3>
+        ${history.length ? renderItems(history.slice(0, 10)) : `<p class="empty">No completed broadcasts yet.</p>`}
+      </section>
     </div>`;
 }
 
@@ -122,27 +230,49 @@ function bindBroadcastControls(panel, snapshot) {
     ["#broadcast-enabled", "set_enabled", "enabled", "Broadcast"],
     ["#broadcast-builtin-voice-command", "set_builtin_voice_command", "builtin_voice_command", "Built-in voice command"],
   ]) root.querySelector(selector)?.addEventListener("change", async (event) => {
-    const control = event.target;
-    const enabled = control.checked;
-    control.disabled = true;
-    const submission = captureConfigurationOwner(panel);
+    const latest = () => panel._eocBroadcastSnapshotIsCurrent?.() ? panel._eocBroadcastSnapshot : snapshot;
+    if (activeSettingsChange(panel)) {
+      showSettingsChange(panel, latest());
+      return;
+    }
+    const enabled = event.target.checked;
     const authenticated = captureAuthentication(panel);
-    const current = () => authenticated() && configurationSubmissionIsCurrent(panel, submission)
-      && panel.isConnected !== false && panel._viewKey?.() === "overview";
+    const current = () => authenticated() && panel.isConnected !== false && panel._viewKey?.() === "overview";
+    const controls = [root.querySelector("#broadcast-enabled"), root.querySelector("#broadcast-builtin-voice-command")].filter(Boolean);
+    const change = {authenticated, controls, field, label, enabled, uncertain:false};
+    settingsChanges.set(panel, change);
+    showSettingsChange(panel, latest());
     try {
-      const result = await callMutation(() => panel._hass.callWS({type: WS_BROADCAST, action, enabled}));
-      requireMutationAcknowledgement(typeof result?.[field] === "boolean", `changing ${label}`);
-      await presentAcknowledgedMutation(panel, current, `${label} ${result[field] ? "enabled" : "disabled"}`, async () => {
-        if (!await loadBroadcast(panel, current)) throw Error("Broadcast status could not be refreshed.");
-      }, result);
-    } catch (err) {
+      let result;
+      try {
+        result = await callMutation(() => panel._hass.callWS({type: WS_BROADCAST, action, enabled}));
+        requireMutationAcknowledgement(typeof result?.[field] === "boolean", `changing ${label}`);
+      } catch (err) {
+        if (settingsChanges.get(panel) !== change) return;
+        const rejected = err.mutationOutcome === "rejected" || ["invalid_request", "invalid_format", "unauthorized"].includes(err.code);
+        if (rejected || !authenticated()) settingsChanges.delete(panel);
+        else change.uncertain = true;
+        if (!current()) return;
+        showSettingsChange(panel, latest());
+        panel._toast(`Unable to change ${label}: ${err.message || String(err)}`, true);
+        if (!rejected) await loadBroadcast(panel, current);
+        return;
+      }
+      if (settingsChanges.get(panel) !== change) return;
+      settingsChanges.delete(panel);
+      if (!authenticated()) return;
+      panel._eocBroadcastSettingsRevision = (panel._eocBroadcastSettingsRevision || 0) + 1;
       if (!current()) return;
-      panel._toast(`Unable to change ${label}: ${err.message || String(err)}`, true);
-      await loadBroadcast(panel, current);
+      applyBroadcastSnapshot(panel, {...latest(), [field]:result[field]}, {authoritative:false});
+      const refresh = loadBroadcast(panel, current);
+      await presentAcknowledgedMutation(panel, current, `${label} ${result[field] ? "enabled" : "disabled"}`, async () => {
+        if (await refresh === null) throw Error("Broadcast status could not be refreshed.");
+      }, result);
     } finally {
-      // Authentication can retire the acknowledgement while retaining this
-      // owner's controls. Release only this operation's original input.
-      control.disabled = false;
+      const active = activeSettingsChange(panel);
+      for (const control of controls) {
+        if (!active?.controls.includes(control)) control.disabled = false;
+      }
     }
   });
   root.querySelector("#broadcast-message")?.addEventListener("input", (event) => { panel._broadcastMessage = event.target.value; panel._broadcastDraftRevision = (panel._broadcastDraftRevision || 0) + 1; });
@@ -152,36 +282,49 @@ function bindBroadcastControls(panel, snapshot) {
     panel._broadcastDraftRevision = (panel._broadcastDraftRevision || 0) + 1;
     const host = root.querySelector("#broadcast-card");
     const latest = panel._eocBroadcastSnapshot || snapshot;
-    if (host) renderBroadcastControls(panel, host, latest);
+    if (host) renderBroadcastCard(panel, host, latest);
   }));
-  root.querySelectorAll("[data-broadcast-entity]").forEach((box) => box.addEventListener("change", (event) => {
-    panel._broadcastSelected ||= new Set();
-    if (event.target.checked) panel._broadcastSelected.add(event.target.dataset.broadcastEntity);
-    else panel._broadcastSelected.delete(event.target.dataset.broadcastEntity);
-    panel._broadcastDraftRevision = (panel._broadcastDraftRevision || 0) + 1;
-    event.target.closest(".broadcast-target")?.classList.toggle("is-selected", event.target.checked);
-  }));
+  bindBroadcastTargets(panel, root);
   root.querySelector("#broadcast-refresh")?.addEventListener("click", () => loadBroadcast(panel));
-  root.querySelector("#broadcast-send")?.addEventListener("click", async (event) => {
+  const send = async (event, unchanged = false) => {
     if (panel._broadcastSending) return;
     const button = event.currentTarget;
     const draftRevision = panel._broadcastDraftRevision || 0;
     const submission = captureConfigurationOwner(panel);
     const authenticated = captureAuthentication(panel);
+    const original = unchanged ? retryableBroadcast(panel, submission) : null;
+    if (unchanged && !original) return;
     const message = String(panel._broadcastMessage || "").trim();
     const selected = [...(panel._broadcastSelected || new Set())];
     const wholeHome = Boolean(panel._broadcastWholeHome);
-    if (!message) return panel._toast("Enter a message to broadcast.", true);
-    if (!wholeHome && !selected.length) return panel._toast("Choose at least one Assist satellite or Whole home.", true);
+    if (!unchanged && !message) return panel._toast("Enter a message to broadcast.", true);
+    if (!unchanged && !wholeHome && !selected.length) return panel._toast("Choose at least one Assist satellite or Whole home.", true);
     panel._broadcastSending = true;
     button.disabled = true;
+    let sending = true;
+    const release = () => {
+      if (!sending) return;
+      sending = false;
+      panel._broadcastSending = false;
+      const notice = panel.shadowRoot.querySelector("#broadcast-retry");
+      if (notice) notice.hidden = !(panel._broadcastAttempt?.uncertain || panel._broadcastAttempt?.blocked);
+      const retryButton = panel.shadowRoot.querySelector("#broadcast-retry-unchanged");
+      if (retryButton) {
+        retryButton.hidden = !retryableBroadcast(panel);
+        retryButton.disabled = false;
+      }
+      const currentButton = panel.shadowRoot.querySelector("#broadcast-send");
+      if (currentButton) currentButton.disabled = !(panel._eocBroadcastSnapshot?.catalog?.satellites || []).length;
+    };
     let attempt;
     let retrying = false;
     let dispatched = false;
     try {
-      const payload = {message, whole_home:wholeHome, entity_ids:wholeHome ? [] : selected};
-      if (panel._broadcastAttempt) attempt = broadcastAttempt(panel, submission, payload, null);
-      const replace = !attempt || attempt.blocked || !sameBroadcastPayload(attempt.payload, payload);
+      const draft = {message, whole_home:wholeHome, entity_ids:wholeHome ? [] : selected};
+      const payload = original?.payload || draft;
+      attempt = original;
+      if (!attempt && panel._broadcastAttempt) attempt = broadcastAttempt(panel, submission, payload, null);
+      const replace = !original && (!attempt || attempt.blocked || !sameBroadcastPayload(attempt.payload, payload));
       const ownsSubmission = () => {
         return authenticated()
           && (panel._broadcastDraftRevision || 0) === draftRevision
@@ -200,6 +343,13 @@ function bindBroadcastControls(panel, snapshot) {
         const fresh = await panel._hass.callWS({type:WS_BROADCAST, action:"snapshot"});
         if (!ownsSubmission()) return;
         if (typeof fresh?.retry_token !== "string" || !fresh.retry_token) throw Error("Broadcast could not be prepared. Refresh devices before sending.");
+        if (!wholeHome && Array.isArray(fresh.catalog?.satellites)) {
+          const available = new Set(fresh.catalog.satellites.map(satellite => satellite.id));
+          if (selected.some(id => !available.has(id))) {
+            void loadBroadcast(panel, ownsSubmission);
+            throw Error("A selected satellite is unavailable. Review the recipients before sending.");
+          }
+        }
         retireBroadcastAttempt(panel, attempt);
         attempt = broadcastAttempt(panel, submission, payload, fresh.retry_token);
       }
@@ -212,14 +362,21 @@ function bindBroadcastControls(panel, snapshot) {
         ...attempt.payload,
         ...(attempt.operationId ? {operation_id:attempt.operationId} : {}),
       }));
-      const result = acknowledgeBroadcast(panel, submission, message, draftRevision, response);
+      const result = sameBroadcastPayload(draft, payload)
+        ? acknowledgeBroadcast(panel, submission, message, draftRevision, response)
+        : requireBroadcastAdmission(response);
       // A stale authentication cannot clear its retained draft. Keep new-send
       // confirmation coupled to it rather than silently rearming that message.
       if (authenticated()) retireBroadcastAttempt(panel, attempt);
       else attempt.blocked = true;
-      await presentAcknowledgedMutation(panel, submission, "Broadcast queued", null, result);
-      if (authenticated() && panel._viewKey() === "overview" && panel.isConnected !== false) {
-        void loadBroadcast(panel, () => panel._viewKey() === "overview", {afterSend:true});
+      release();
+      if (await presentAcknowledgedMutation(panel, submission, "Broadcast queued", null, result)) {
+        const visit = panel._loadToken;
+        const current = () => authenticated() && panel.isConnected !== false
+          && panel._viewKey() === "overview" && panel._loadToken === visit;
+        if (current() && await loadBroadcast(panel, current) === null && current()) {
+          panel._toast("Broadcast queued, but history could not be refreshed.", true);
+        }
       }
     } catch (err) {
       if (attempt && dispatched) {
@@ -231,110 +388,168 @@ function bindBroadcastControls(panel, snapshot) {
       }
       panel._toast(`Unable to send Broadcast: ${err.message || String(err)}`, true);
     } finally {
-      panel._broadcastSending = false;
-      const notice = panel.shadowRoot.querySelector("#broadcast-retry-status");
-      if (notice) notice.hidden = !(panel._broadcastAttempt?.uncertain || panel._broadcastAttempt?.blocked);
-      const currentButton = panel.shadowRoot.querySelector("#broadcast-send");
-      if (currentButton) currentButton.disabled = !(panel._eocBroadcastSnapshot?.catalog?.satellites || []).length;
+      release();
     }
-  });
+  };
+  root.querySelector("#broadcast-send")?.addEventListener("click", event => send(event));
+  root.querySelector("#broadcast-retry-unchanged")?.addEventListener("click", event => send(event, true));
 }
 
-function updateBroadcastHistory(panel, host, snapshot) {
-  const history = host?.querySelector?.(".broadcast-history");
-  if (!history) return false;
-  const template = host.ownerDocument.createElement("template");
-  template.innerHTML = broadcastMarkup(panel, snapshot);
-  history.replaceWith(template.content.querySelector(".broadcast-history"));
-  return true;
+function bindBroadcastTargets(panel, root) {
+  root.querySelectorAll("[data-broadcast-entity]").forEach((box) => box.addEventListener("change", (event) => {
+    panel._broadcastSelected ||= new Set();
+    if (event.target.checked) panel._broadcastSelected.add(event.target.dataset.broadcastEntity);
+    else panel._broadcastSelected.delete(event.target.dataset.broadcastEntity);
+    panel._broadcastDraftRevision = (panel._broadcastDraftRevision || 0) + 1;
+    event.target.closest(".broadcast-target")?.classList.toggle("is-selected", event.target.checked);
+  }));
 }
 
-function renderBroadcastControls(panel, host, snapshot) {
+function preserveBroadcastFocus(panel, host) {
+  const active = panel.shadowRoot.activeElement;
+  if (!active || !host.contains(active)) return () => {};
+  const {id, name, value, selectionStart, selectionEnd, selectionDirection} = active;
+  const satellite = active.dataset.broadcastEntity;
+  return () => {
+    if (host.contains(active)) return;
+    const next = id ? panel.shadowRoot.getElementById(id)
+      : [...host.querySelectorAll("input")].find(input => satellite
+        ? input.dataset.broadcastEntity === satellite
+        : input.name === name && input.value === value);
+    const focus = next || host.querySelector("#broadcast-enabled, #broadcast-refresh");
+    focus?.focus({preventScroll: true});
+    if (next && selectionStart != null) next.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+  };
+}
+
+function showBroadcastReadError(panel, host) {
+  const notice = host.querySelector?.("[data-broadcast-load-error]");
+  if (!notice) return;
+  const error = broadcastReadError(panel);
+  notice.hidden = !error;
+  notice.textContent = error?.message || "";
+}
+
+function renderBroadcastCard(panel, host, snapshot) {
+  const restoreFocus = preserveBroadcastFocus(panel, host);
   host.innerHTML = broadcastMarkup(panel, snapshot);
-  renderedBroadcastControls.set(host, broadcastControls(snapshot));
   bindBroadcastControls(panel, snapshot);
+  showSettingsChange(panel, snapshot);
+  showBroadcastReadError(panel, host);
+  restoreFocus();
 }
 
-function applyBroadcastSnapshot(panel, snapshot, {preserveComposerFocus = false, preserveControls = false} = {}) {
+function reconcileBroadcastPoll(panel, host, previous, result) {
+  if (previous.enabled !== result.enabled || previous.can_manage !== result.can_manage) {
+    renderBroadcastCard(panel, host, result);
+    return;
+  }
+  showSettingsChange(panel, result);
+  showBroadcastReadError(panel, host);
+  const catalogChanged = JSON.stringify(previous.catalog) !== JSON.stringify(result.catalog);
+  const historyChanged = JSON.stringify([previous.pending, previous.terminal_history ?? previous.history])
+    !== JSON.stringify([result.pending, result.terminal_history ?? result.history]);
+  const voicePillChanged = !result.can_manage && previous.builtin_voice_command !== result.builtin_voice_command;
+  if (!catalogChanged && !historyChanged && !voicePillChanged) return;
+  const template = host.ownerDocument.createElement("template");
+  template.innerHTML = broadcastMarkup(panel, result);
+  const replace = selector => {
+    const fresh = template.content.querySelector(selector);
+    if (fresh) host.querySelector(selector)?.replaceWith(fresh);
+    return fresh;
+  };
+  if (historyChanged || catalogChanged) replace(".broadcast-history");
+  if (voicePillChanged) replace('[data-broadcast-setting="voice"] .status-pill');
+  if (catalogChanged) {
+    const restoreFocus = preserveBroadcastFocus(panel, host);
+    const targets = replace(".broadcast-target-section");
+    if (targets) bindBroadcastTargets(panel, targets);
+    const send = host.querySelector("#broadcast-send");
+    if (send) send.disabled = !(result.catalog?.satellites || []).length || Boolean(panel._broadcastSending);
+    restoreFocus();
+  }
+}
+
+function applyBroadcastSnapshot(panel, snapshot, {authoritative = true} = {}) {
   if (panel._viewKey?.() !== "overview") return;
   const host = panel.shadowRoot.querySelector("#broadcast-card");
   if (!host) return;
-  const preserve = preserveControls && same(renderedBroadcastControls.get(host), broadcastControls(snapshot))
-    && updateBroadcastHistory(panel, host, snapshot);
-  if (!preserve) {
-    const composer = panel.shadowRoot.activeElement;
-    const selection = preserveComposerFocus && composer?.id === "broadcast-message"
-      ? [composer.selectionStart, composer.selectionEnd, composer.selectionDirection] : null;
-    const available = new Set((snapshot.catalog?.satellites || []).map((satellite) => satellite.id));
-    panel._broadcastSelected = new Set([...(panel._broadcastSelected || new Set())].filter((entityId) => available.has(entityId)));
-    renderBroadcastControls(panel, host, snapshot);
-    if (selection) {
-      const next = host.querySelector("#broadcast-message");
-      next?.focus({preventScroll:true});
-      next?.setSelectionRange(...selection);
-    }
-  }
+  const previous = panel._eocBroadcastSnapshotIsCurrent?.() && panel._eocBroadcastSnapshot;
+  if (authoritative) panel._eocBroadcastReadError = null;
   panel._eocBroadcastEpoch = (panel._eocBroadcastEpoch || 0) + 1;
   panel._eocBroadcastSnapshot = snapshot;
-  syncBroadcastWatch(panel, snapshot);
+  panel._eocBroadcastSnapshotVisit = panel._loadToken;
+  panel._eocBroadcastSnapshotIsCurrent = captureAuthentication(panel);
+  if (previous && host.querySelector?.(".broadcast-history")) {
+    reconcileBroadcastPoll(panel, host, previous, snapshot);
+  } else renderBroadcastCard(panel, host, snapshot);
 }
 
-function syncBroadcastWatch(panel, snapshot) {
-  if (hasPendingBroadcast(snapshot)) {
-    const started = Date.now();
-    watchLiveStatus(panel, "broadcast", {
-      // Fast completion feedback, then back off while a satellite is busy.
-      // The bounded budget covers the backend's maximum one-hour delivery TTL.
-      view:"overview", delay:() => Date.now() - started < 30000 ? 1000 : 5000, maxRefreshes:800,
-      refresh: async current => {
-        const epoch = panel._eocBroadcastEpoch;
-        const token = panel._eocBroadcastReadToken = (panel._eocBroadcastReadToken || 0) + 1;
-        const result = await panel._hass.callWS({type:WS_BROADCAST, action:"snapshot"});
-        if (!current() || panel._eocBroadcastEpoch !== epoch || panel._eocBroadcastReadToken !== token) return;
-        panel._eocBroadcastSnapshot = result;
-        // Preserve the message draft, selection and focus while status settles.
-        updateBroadcastHistory(panel, panel.shadowRoot.querySelector("#broadcast-card"), result);
-        if (!hasPendingBroadcast(result)) stopLiveStatus(panel, "broadcast");
-      },
-    });
-  } else stopLiveStatus(panel, "broadcast");
+function syncBroadcastWatch(panel) {
+  if (typeof document === "undefined") return;
+  const snapshot = panel._eocBroadcastSnapshotIsCurrent?.() && panel._eocBroadcastSnapshot;
+  watchBroadcastStatus(panel, snapshot, current => loadBroadcast(panel, current, {fromWatch:true}), {restart:true});
 }
 
 function applyBroadcastError(panel, err) {
-  if (panel._viewKey?.() !== "overview") return;
   const host = panel.shadowRoot.querySelector("#broadcast-card");
   if (!host) return;
-  host.innerHTML = `<div class="error" role="alert">Unable to load Broadcast: ${panel._e(err.message || String(err))}</div>`;
+  const snapshot = panel._eocBroadcastSnapshotIsCurrent?.() && panel._eocBroadcastSnapshot;
+  const prefix = snapshot ? "Broadcast information may be out of date" : "Unable to load Broadcast";
+  panel._eocBroadcastReadError = {
+    current:captureAuthentication(panel),
+    failures:(broadcastReadError(panel)?.failures || 0) + 1,
+    message:`${prefix}: ${err?.message || String(err)}`,
+  };
+  if (!host.querySelector?.("[data-broadcast-load-error]")) {
+    if (snapshot) renderBroadcastCard(panel, host, snapshot);
+    else {
+      host.innerHTML = '<div data-broadcast-load-error class="error" role="alert"></div><button id="broadcast-refresh" class="secondary" type="button">Refresh Broadcast</button>';
+      host.querySelector("#broadcast-refresh").addEventListener("click", () => loadBroadcast(panel));
+    }
+  }
+  showBroadcastReadError(panel, host);
 }
 
-async function loadBroadcast(panel, owns = () => true, {afterSend = false} = {}) {
-  const current = captureAuthentication(panel);
+async function readBroadcast(panel, read, owns, {fromWatch = false, reconcileSettings = true} = {}) {
+  if (fromWatch && panel._eocBroadcastReadInFlight?.current()) return;
+  const authenticated = captureAuthentication(panel);
+  const visit = panel._loadToken;
   const token = panel._eocBroadcastReadToken = (panel._eocBroadcastReadToken || 0) + 1;
+  const current = () => authenticated() && owns() && panel.isConnected !== false
+    && panel._viewKey?.() === "overview" && panel._loadToken === visit && panel._eocBroadcastReadToken === token;
+  const inFlight = {current};
+  panel._eocBroadcastReadInFlight = inFlight;
+  const change = activeSettingsChange(panel);
+  const reconcile = reconcileSettings && change?.uncertain;
   try {
-    const snapshot = await panel._hass.callWS({type: WS_BROADCAST, action: "snapshot"});
-    if (current() && owns() && panel._eocBroadcastReadToken === token) applyBroadcastSnapshot(panel, snapshot, {preserveComposerFocus:afterSend});
-    return true;
-  } catch (err) {
-    if (current() && owns() && panel._eocBroadcastReadToken === token) {
-      if (afterSend) panel._toast("Broadcast queued, but history could not be refreshed.", true);
-      else applyBroadcastError(panel, err);
+    const snapshot = await read();
+    if (!current()) return;
+    if (typeof snapshot?.enabled !== "boolean" || !Array.isArray(snapshot.catalog?.satellites)) {
+      throw Error("Home Assistant did not return a usable Broadcast snapshot.");
     }
-    return false;
+    if (reconcile && activeSettingsChange(panel) === change && typeof snapshot[change.field] === "boolean") {
+      settingsChanges.delete(panel);
+    }
+    applyBroadcastSnapshot(panel, snapshot);
+    return snapshot;
+  } catch (err) {
+    if (!current()) return;
+    applyBroadcastError(panel, err);
+    return null;
+  } finally {
+    if (panel._eocBroadcastReadInFlight === inFlight) panel._eocBroadcastReadInFlight = null;
+    if (!fromWatch && current()) syncBroadcastWatch(panel);
   }
 }
 
+function loadBroadcast(panel, owns = () => true, options) {
+  return readBroadcast(panel, () => panel._hass.callWS({type: WS_BROADCAST, action: "snapshot"}), owns, options);
+}
+
 export function bindBroadcast(panel, broadcastPromise, owns = () => true) {
-  const authCurrent = captureAuthentication(panel);
   ensureRouteStyle(panel);
   stopLiveStatus(panel, "broadcast");
-  const token = panel._eocBroadcastReadToken = (panel._eocBroadcastReadToken || 0) + 1;
-  const current = () => owns() && authCurrent() && authenticationReadIsCurrent(broadcastPromise) && panel._eocBroadcastReadToken === token;
-  return Promise.resolve(broadcastPromise)
-    .then((snapshot) => { if (current()) applyBroadcastSnapshot(panel, snapshot, {preserveControls:true, preserveComposerFocus:true}); })
-    .catch((err) => {
-      if (!current()) return;
-      const host = panel.shadowRoot.querySelector("#broadcast-card");
-      if (host?.querySelector?.(".broadcast-history")) syncBroadcastWatch(panel, panel._eocBroadcastSnapshot);
-      else applyBroadcastError(panel, err);
-    });
+  return readBroadcast(panel, () => broadcastPromise,
+    () => owns() && authenticationReadIsCurrent(broadcastPromise), {reconcileSettings:false});
 }

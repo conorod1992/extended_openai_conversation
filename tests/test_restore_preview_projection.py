@@ -3,6 +3,7 @@
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -11,14 +12,81 @@ from custom_components.extended_openai_conversation_responses import (
     backup,
     backup_transfer as bt,
     transfer,
+    voice_identity_runtime,
+    usage,
 )
+from custom_components.extended_openai_conversation_responses.agent_config import AgentConfigError
+from custom_components.extended_openai_conversation_responses.request_rules import RequestRules
 from custom_components.extended_openai_conversation_responses.conversation_archive import (
     ArchiveSession,
     ArchiveTurn,
 )
 from homeassistant.util import dt as dt_util
+from tests.test_backup import _document
 from tests.test_restore_recovery import _states
 from tests.test_selective_restore_concurrency import RestoreHarness
+
+
+async def test_restore_cannot_unmask_an_existing_satellite_owner(monkeypatch):
+    tx = RestoreHarness(monkeypatch)
+    satellite = "assist_satellite.kitchen"
+    device = "registry-device"
+    monkeypatch.setattr(
+        voice_identity_runtime, "registered_satellite",
+        lambda _, source: SimpleNamespace(device_id=device) if source == satellite else None,
+    )
+    tx.state.config["voice_device_mappings"] = {satellite: "user:alice", device: "unretained"}
+    imported = replace(
+        tx.imported,
+        config={**tx.state.config, "voice_device_mappings": {satellite: "user:alice"}},
+        available_sections=frozenset({transfer.SECTION_CONFIGURATION}),
+    )
+    with pytest.raises(AgentConfigError, match="re-enable"):
+        await transfer.async_materialize_restore(
+            tx.hass, tx.entry, tx.subentry, imported, current_snapshot=tx.state,
+        )
+
+
+@pytest.mark.parametrize("selection", ["wording", "rule_group", "defaults", "unselected"])
+async def test_request_rule_restore_reports_and_replaces_authored_data(monkeypatch, selection):
+    tx = RestoreHarness(monkeypatch)
+    original = RequestRules.validate_backup_data({
+        "wording_groups": [{"canonical": "garage", "alternatives": ["workshop"]}]
+        if selection in {"wording", "unselected"} else [],
+        "groups": [{"id": "evening", "name": "Evening"}]
+        if selection in {"rule_group", "unselected"} else [],
+        "defaults": {"word_forms": False} if selection in {"defaults", "unselected"} else {},
+    })
+    empty = RequestRules.validate_backup_data({})
+    tx.state.request_rules = deepcopy(original)
+    imported = replace(
+        tx.imported, request_rules=empty,
+        available_sections=frozenset({transfer.SECTION_KNOWLEDGE, transfer.SECTION_REQUEST_RULES}),
+    )
+    sections = [transfer.SECTION_KNOWLEDGE] if selection == "unselected" else [transfer.SECTION_REQUEST_RULES]
+    target, preview = await transfer.async_materialize_restore(
+        tx.hass, tx.entry, tx.subentry, imported,
+        sections=sections, current_snapshot=tx.state,
+    )
+    impact = preview["replacement_impact"]
+    if selection == "unselected":
+        assert target.request_rules == original
+        assert "request_rule_groups" not in preview
+        assert "request_rule_defaults_changed" not in preview
+        assert transfer.SECTION_REQUEST_RULES not in impact["cleared_sections"]
+    else:
+        assert target.request_rules == empty
+        assert impact["current"]["request_rules"] == preview["request_rules"] == 0
+        assert impact["current"]["request_rule_wording_groups"] == len(original["wording_groups"])
+        assert impact["current"]["request_rule_groups"] == len(original["groups"])
+        assert preview["request_rule_wording_groups"] == len(empty["wording_groups"])
+        assert preview["request_rule_groups"] == 0
+        assert preview["request_rule_defaults_changed"] is (selection == "defaults")
+        assert transfer.SECTION_REQUEST_RULES in impact["cleared_sections"]
+    await transfer.async_restore_transfer(
+        tx.hass, tx.entry, tx.subentry, imported, sections=sections,
+    )
+    assert tx.state.request_rules == (original if selection == "unselected" else empty)
 
 
 def _activity(state, category):
@@ -101,6 +169,123 @@ async def test_restore_preview_uses_effective_archive_retention(monkeypatch, inc
         "recent",
     ]
     assert len(tx.imported.archive_turns) == 3
+
+
+async def test_preview_counts_legacy_redacted_rules_after_destination_resolution(
+    monkeypatch,
+):
+    tx = RestoreHarness(monkeypatch)
+    document = _document()
+    rule = document["request_rules"]["rules"][0]
+    rule["action"]["actions"][0]["data"] = {"password": "synthetic-local-credential"}
+    tx.state.request_rules = transfer.RequestRules.validate_backup_data(
+        document["request_rules"]
+    )
+    document["request_rules"] = deepcopy(tx.state.request_rules)
+    imported = transfer.inspect_transfer(
+        backup.finalize_backup_snapshot(document)["document"], tx.subentry.subentry_id
+    )
+    assert imported.request_rules is None
+    target, preview = await transfer.async_materialize_restore(
+        tx.hass,
+        tx.entry,
+        tx.subentry,
+        imported,
+        sections=[transfer.SECTION_REQUEST_RULES],
+        current_snapshot=tx.state,
+    )
+    assert preview["replacement_impact"] == {
+        "current": {"request_rules": 1, "request_rule_wording_groups": 1, "request_rule_groups": 1},
+        "cleared_sections": [],
+    }
+    assert preview["request_rules"] == len(target.request_rules["rules"]) == 1
+    assert preview["preserved_sensitive_field_count"] == 1
+    assert "persistent_memories" not in preview
+
+
+async def test_preview_shows_empty_replacement_and_materializes_filtered_usage(
+    monkeypatch,
+):
+    tx = RestoreHarness(monkeypatch)
+    now = dt_util.utcnow()
+    tx.state.config["usage_request_retention_days"] = 7
+    imported = replace(
+        tx.imported,
+        available_sections=frozenset(
+            {transfer.SECTION_KNOWLEDGE, transfer.SECTION_USAGE}
+        ),
+        usage_totals=tx.state.usage_totals,
+        usage_daily=tx.state.usage_daily,
+        usage_requests=[
+            replace(
+                tx.state.usage_requests[0],
+                timestamp=(now - timedelta(days=8)).isoformat(),
+            )
+        ],
+        usage_runs=[],
+    )
+    target, preview = await transfer.async_materialize_restore(
+        tx.hass,
+        tx.entry,
+        tx.subentry,
+        imported,
+        current_snapshot=tx.state,
+        archive_retention_at=now,
+    )
+    assert preview["replacement_impact"]["current"]["knowledge_sources"] == 1
+    assert preview["replacement_impact"]["current"]["usage_requests"] == 1
+    assert set(preview["replacement_impact"]["cleared_sections"]) == {
+        "knowledge",
+    }
+    assert preview["usage_requests"] == 0
+    assert preview["usage_retention"] == {"expired_requests": 1, "expired_runs": 0}
+    assert target.usage_requests == []
+    assert target.usage_totals == tx.state.usage_totals
+
+
+@pytest.mark.parametrize("with_daily", [False, True])
+@pytest.mark.parametrize("selected", [False, True])
+async def test_usage_preview_covers_aggregates_without_detail(
+    monkeypatch, with_daily, selected
+):
+    tx = RestoreHarness(monkeypatch)
+    tx.state.usage_totals = (
+        usage.UsageTotals()
+        if with_daily
+        else usage.UsageTotals(conversation_count=45, total_tokens=16500)
+    )
+    tx.state.usage_daily = {"2026-11-18": {"total_tokens": 25}} if with_daily else {}
+    tx.state.usage_requests.clear()
+    tx.state.usage_runs.clear()
+    imported = replace(
+        tx.imported,
+        available_sections=frozenset({transfer.SECTION_KNOWLEDGE, transfer.SECTION_USAGE}),
+        usage_totals=usage.UsageTotals(),
+        usage_daily={},
+        usage_requests=[],
+        usage_runs=[],
+    )
+    selected_sections = [transfer.SECTION_KNOWLEDGE]
+    if selected:
+        selected_sections.append(transfer.SECTION_USAGE)
+    target, preview = await transfer.async_materialize_restore(
+        tx.hass, tx.entry, tx.subentry, imported,
+        sections=selected_sections, current_snapshot=tx.state,
+    )
+    impact = preview["replacement_impact"]
+    if selected:
+        assert target.usage_totals == usage.UsageTotals()
+        assert target.usage_daily == {}
+        assert impact["current"]["usage_conversations"] == (0 if with_daily else 45)
+        assert impact["current"]["usage_tokens"] == (0 if with_daily else 16500)
+        assert impact["current"]["usage_days"] == int(with_daily)
+        assert preview["usage_conversations"] == preview["usage_tokens"] == preview["usage_days"] == 0
+        assert transfer.SECTION_USAGE in impact["cleared_sections"]
+    else:
+        assert target.usage_totals == tx.state.usage_totals
+        assert target.usage_daily == tx.state.usage_daily
+        assert "usage_days" not in preview
+        assert transfer.SECTION_USAGE not in impact["cleared_sections"]
 
 
 async def test_archive_restore_failure_preserves_expired_rollback_snapshot(monkeypatch):
@@ -221,7 +406,7 @@ async def test_knowledge_preview_survives_only_unselected_completed_activity(
 
 
 @pytest.mark.parametrize(
-    "field", ["title", "config", "request_rules", "knowledge", "provider"]
+    "field", ["title", "config", "knowledge", "provider"]
 )
 def test_knowledge_review_dependencies_still_invalidate(field):
     state = _states()[0]
@@ -234,11 +419,22 @@ def test_knowledge_review_dependencies_still_invalidate(field):
         state.title = "Changed"
     elif field == "config":
         state.config["prompt"] = "Changed"
-    elif field == "request_rules":
-        state.request_rules["rules"].append({"name": "changed dependency"})
     else:
         state.knowledge.clear()
     assert bt._snapshot_revision(state, selected, provider) != original
+
+
+def test_request_rules_are_a_revision_dependency_for_setup():
+    before = _states()[0]
+    after = deepcopy(before)
+    after.request_rules["rules"].append({"name": "changed dependency"})
+    for section in (transfer.SECTION_CONFIGURATION, transfer.SECTION_REQUEST_RULES):
+        assert bt._snapshot_revision(after, (section,)) != bt._snapshot_revision(
+            before, (section,)
+        )
+    assert bt._snapshot_revision(
+        after, (transfer.SECTION_KNOWLEDGE,)
+    ) == bt._snapshot_revision(before, (transfer.SECTION_KNOWLEDGE,))
 
 
 def test_archive_bindings_only_matter_when_archive_is_selected():

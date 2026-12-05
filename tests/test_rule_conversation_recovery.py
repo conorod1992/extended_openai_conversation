@@ -264,7 +264,7 @@ async def test_running_conversation_recovers_rules_without_ai_fallthrough(
 
 
 @pytest.mark.parametrize("outcome", ["stable", "committed", "not_written", "written"])
-async def test_matching_budget_fallback_requires_current_rule_generation(
+async def test_matching_budget_rejection_requires_current_rule_generation(
     real_hass, monkeypatch, outcome
 ):
     hass = real_hass
@@ -331,13 +331,10 @@ async def test_matching_budget_fallback_requires_current_rule_generation(
                 monkeypatch.setattr(rules._store, "async_load", load)
         release.set()
         result, _ = await request
-        if outcome == "stable":
-            assert len(provider_calls) == 1
-        else:
-            assert provider_calls == []
-            assert (
-                "changed during matching" in result.response.speech["plain"]["speech"]
-            )
+        assert provider_calls == []
+        assert result.response.error_code is not None
+        message = "safe work limit" if outcome == "stable" else "changed during matching"
+        assert message in result.response.speech["plain"]["speech"]
         assert effects == []
         fresh = rr.RequestRules(
             rr.RequestRuleStore(hass, rr.STORAGE_VERSION, rules._store.key)
@@ -354,7 +351,7 @@ async def test_matching_budget_fallback_requires_current_rule_generation(
         following, _ = await invoke("good night", direct=True)
         assert effects == [expected]
         assert following.response.speech["plain"]["speech"] == "Done"
-        assert len(provider_calls) == (1 if outcome == "stable" else 0)
+        assert provider_calls == []
     finally:
         release.set()
         await asyncio.gather(request, return_exceptions=True)

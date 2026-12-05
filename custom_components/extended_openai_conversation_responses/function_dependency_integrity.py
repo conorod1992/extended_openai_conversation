@@ -306,22 +306,33 @@ def _mask_dynamic_schema(value: Any, schema: Mapping[str, Any]) -> dict[str, Any
 
 
 async def _async_validate_static_descendants(
-    hass: HomeAssistant, value: Any, schema: Mapping[str, Any]
+    hass: HomeAssistant,
+    value: Any,
+    schema: Mapping[str, Any],
+    *,
+    check_structure: bool = False,
 ) -> None:
-    """Fully validate every concrete subtree inside a partially dynamic value."""
+    """Validate concrete descendants and restore structure checks at array boundaries."""
     if _is_template_string(value):
         return
-    if not _contains_template(value):
+    dynamic = _contains_template(value)
+    if not dynamic or check_structure:
+        masked_schema = (
+            await hass.async_add_executor_job(_mask_dynamic_schema, value, schema)
+            if dynamic
+            else schema
+        )
         wrapped_spec = {
             "parameters": {
                 "type": "object",
-                "properties": {"value": deepcopy(dict(schema))},
+                "properties": {"value": masked_schema},
                 "required": ["value"],
                 "additionalProperties": False,
             }
         }
         await async_validate_function_arguments(hass, wrapped_spec, {"value": value})
-        return
+        if not dynamic:
+            return
 
     types = _schema_types(schema)
     if isinstance(value, Mapping) and "object" in types:
@@ -352,7 +363,9 @@ async def _async_validate_static_descendants(
         item_schema = schema.get("items")
         if isinstance(item_schema, Mapping):
             for item in value:
-                await _async_validate_static_descendants(hass, item, item_schema)
+                await _async_validate_static_descendants(
+                    hass, item, item_schema, check_structure=True
+                )
 
 
 async def async_validate_static_function_arguments(
@@ -378,7 +391,7 @@ async def async_validate_static_function_arguments(
         await _async_validate_static_descendants(hass, arguments, parameters)
 
 
-def _rule_script_actions(rule: Mapping[str, Any]):
+def _rule_script_actions(rule: Mapping[str, Any], *, skip_disabled: bool = False):
     action = rule.get("action")
     actions = action.get("actions", []) if isinstance(action, Mapping) else []
     if not isinstance(actions, Sequence) or isinstance(actions, (str, bytes)):
@@ -387,6 +400,7 @@ def _rule_script_actions(rule: Mapping[str, Any]):
         cast(Sequence[Mapping[str, Any]], actions),
         max_depth=request_rules.MAX_SCRIPT_DEPTH,
         max_nodes=request_rules.MAX_SCRIPT_NODES,
+        skip_disabled=skip_disabled,
     )
 
 
@@ -542,7 +556,7 @@ async def async_rename_function_reference_recursive(
             return 0
 
         manager._rules = updated_rules
-        manager._sort_and_compile()
+        await manager._async_sort_and_compile()
         # RequestRules owns both pre-commit rollback and ambiguous-write
         # reconciliation; a second rollback here could overwrite disk authority.
         await manager._async_save_locked()
@@ -557,8 +571,10 @@ async def async_validate_request_rule_functions(
     quarantined_names: Collection[str] = (),
     require_ready: bool | None = None,
     allow_disabled: bool = False,
+    skip_disabled_actions: bool = False,
+    validate_inactive_argument_schema: bool = True,
 ) -> None:
-    """Validate saved structure; require available dependencies on activation."""
+    """Validate Function call structure and check execution dependencies as needed."""
     if require_ready is None:
         require_ready = bool(rule.get("enabled", True))
     by_name = {
@@ -566,7 +582,9 @@ async def async_validate_request_rule_functions(
         for tool in configured_tools
         if not require_ready or allow_disabled or function_tool_enabled(tool)
     }
-    for reference in inspect_function_references(_rule_script_actions(rule)):
+    for reference in inspect_function_references(
+        _rule_script_actions(rule, skip_disabled=skip_disabled_actions)
+    ):
         if reference.operation != "call":
             continue
         data = reference.payload
@@ -583,7 +601,9 @@ async def async_validate_request_rule_functions(
             raise HomeAssistantError(
                 f"Function Tool is unavailable or disabled: {function_name}"
             )
-        if isinstance(arguments, Mapping):
+        if (require_ready or validate_inactive_argument_schema) and isinstance(
+            arguments, Mapping
+        ):
             await async_validate_static_function_arguments(
                 hass, cast(Mapping[str, Any], tool["spec"]), arguments
             )

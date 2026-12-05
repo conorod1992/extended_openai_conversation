@@ -1,5 +1,10 @@
 """Constants for the Extended OpenAI Conversation (Responses) integration."""
 
+from .model_api_modes import (
+    API_MODE_AUTO as API_MODE_AUTO,
+    API_MODE_CHAT_COMPLETIONS as API_MODE_CHAT_COMPLETIONS,
+    API_MODE_RESPONSES as API_MODE_RESPONSES,
+)
 from .native_function_schema_migration import migrate_legacy_stock_native_function_tools
 from .skill_loader_contract import upgrade_skill_loader_paging
 
@@ -170,9 +175,6 @@ DEFAULT_CHAT_MODEL = "gpt-5-mini"
 
 # OpenAI API mode
 CONF_API_MODE = "api_mode"
-API_MODE_AUTO = "auto"
-API_MODE_CHAT_COMPLETIONS = "chat_completions"
-API_MODE_RESPONSES = "responses"
 DEFAULT_API_MODE = API_MODE_AUTO
 API_MODE_OPTIONS = [
     {"key": API_MODE_AUTO, "label": "Auto"},
@@ -254,6 +256,14 @@ CONF_VOICE_SCOPE_POLICY = "voice_scope_policy"
 CONF_VOICE_DEFAULT_USER_ID = "voice_default_user_id"
 CONF_VOICE_DEVICE_MAPPINGS = "voice_device_mappings"
 CONF_VOICE_UNMAPPED_POLICY = "voice_unmapped_policy"
+VOICE_IDENTITY_FIELDS = frozenset(
+    {
+        CONF_VOICE_SCOPE_POLICY,
+        CONF_VOICE_UNMAPPED_POLICY,
+        CONF_VOICE_DEFAULT_USER_ID,
+        CONF_VOICE_DEVICE_MAPPINGS,
+    }
+)
 CONF_SHARED_MEMORY_MODE = "shared_memory_mode"
 VOICE_POLICY_UNRETAINED = "unretained"
 VOICE_POLICY_SHARED = "shared"
@@ -264,6 +274,11 @@ VOICE_POLICIES = [
     VOICE_POLICY_SHARED,
     VOICE_POLICY_DEFAULT_USER,
     VOICE_POLICY_DEVICE_MAPPING,
+]
+VOICE_UNMAPPED_POLICIES = [
+    VOICE_POLICY_UNRETAINED,
+    VOICE_POLICY_SHARED,
+    VOICE_POLICY_DEFAULT_USER,
 ]
 DEFAULT_VOICE_SCOPE_POLICY = VOICE_POLICY_UNRETAINED
 DEFAULT_VOICE_UNMAPPED_POLICY = VOICE_POLICY_UNRETAINED
@@ -293,6 +308,10 @@ ARCHIVE_RETENTION_OPTIONS = [7, 30, 90, 180, 365]
 # Bounded usage detail retention. Aggregates and lifetime totals are indefinite.
 CONF_USAGE_REQUEST_RETENTION_DAYS = "usage_request_retention_days"
 CONF_USAGE_RUN_RETENTION_DAYS = "usage_run_retention_days"
+USAGE_RETENTION_FIELDS = (
+    CONF_USAGE_REQUEST_RETENTION_DAYS,
+    CONF_USAGE_RUN_RETENTION_DAYS,
+)
 DEFAULT_USAGE_REQUEST_RETENTION_DAYS = 30
 DEFAULT_USAGE_RUN_RETENTION_DAYS = 90
 USAGE_RETENTION_OPTIONS = [0, 7, 30, 90, 180, 365]
@@ -309,6 +328,7 @@ DEFAULT_PERSISTED_GUEST_MODE_ENABLED = False
 # used as the migration marker; configurations without it retain legacy
 # allow-list behavior until an administrator explicitly saves the new policy.
 CONF_GUEST_POLICY_VERSION = "guest_policy_version"
+CONF_GUEST_WEB_SEARCH = "guest_web_search"
 GUEST_POLICY_VERSION = 2
 CONF_GUEST_EXCLUDED_ENTITIES = "guest_excluded_entities"
 CONF_GUEST_EXCLUDED_DOMAINS = "guest_excluded_domains"

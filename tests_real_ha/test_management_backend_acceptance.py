@@ -36,6 +36,35 @@ from homeassistant.core import HomeAssistant
 ADMIN_ID = "management-acceptance-admin"
 
 
+async def test_manual_shared_memory_creation_uses_selected_owner_when_sharing_is_off(
+    hass, hass_ws_client
+):
+    from custom_components.extended_openai_conversation_responses.const import SHARED_MEMORY_DISABLED
+    from custom_components.extended_openai_conversation_responses.scope import SHARED_HOUSEHOLD_SCOPE_ID
+    from tests_real_ha.test_cross_feature_acceptance import _agent
+
+    agent = await _agent(hass, memory_mode=MEMORY_MODE_MANUAL, shared_memory_mode=SHARED_MEMORY_DISABLED)
+    client = await _admin_client(hass, hass_ws_client)
+    personal = f"user:{ADMIN_ID}"
+    shared = SHARED_HOUSEHOLD_SCOPE_ID
+    async def command(action, **payload):
+        return await _management_call(client, entry=agent.entry, section="memories", action=action, **payload)
+
+    direct = await command("add", scope_id=shared, content="The spare key is in the cupboard")
+    crossed = await command("add", scope_id=personal, target_scope_id=shared, content="The spare key is in the cupboard")
+    assert direct["scope_id"] == crossed["scope_id"] == shared
+    assert crossed["status"] == "duplicate"
+    assert direct["memory"]["memory_id"] == crossed["memory"]["memory_id"]
+    record = await command("add", scope_id=personal, content="Personal fact")
+    moved = await _management_response(
+        client, entry=agent.entry, section="memories", action="update",
+        scope_id=personal, target_scope_id=shared, memory_id=record["memory"]["memory_id"],
+        expected_revision=record["memory"]["revision"], content="Personal fact",
+    )
+    assert not moved["success"]
+    assert "Shared household memory is disabled" in moved["error"]["message"]
+
+
 @pytest.mark.asyncio
 async def test_only_unified_memory_and_knowledge_commands_are_registered(
     hass: HomeAssistant,

@@ -212,19 +212,14 @@ def test_tool_rule_evaluation_honours_requires_and_excludes() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    ("support", "expected"),
-    [
-        (True, None),
-        (False, frozenset()),
-        (
-            {
-                "support": "conditional",
-                "allowed_reasoning_efforts": ["low"],
-            },
-            frozenset({"low"}),
-        ),
-    ],
-)
-def test_function_support_set_shapes(support, expected) -> None:
-    assert model_catalog._function_support_set(support) == expected
+def test_legacy_function_projection_follows_authoritative_api_rule() -> None:
+    # This published entry's raw compatibility flag predates conditional rules.
+    model = "gpt-5.6"
+    raw = next(row for row in model_catalog.BUNDLED_CATALOG["models"] if row["id"] == model)
+    assert raw["function_calling"]["chat_completions"] is True
+    metadata = model_catalog.model_metadata(model)
+    support = metadata["function_calling"]["chat_completions"]
+    for effort in (None, *metadata["reasoning"]["by_api"]["chat_completions"]["efforts"]):
+        assert model_catalog.function_calling_allowed(support, effort) is model_catalog.evaluate_tool_rule(
+            metadata["tools"]["function"]["chat_completions"], effort=effort
+        )

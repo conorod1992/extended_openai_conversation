@@ -97,9 +97,10 @@ for (const bundle of [false, true]) for (const outcome of ["acknowledged", "lost
     host.hass = {...hass, user:{...hass.user, id:"intervening-authentication"}};
     host.hass = hass;
   });
-  await acceptConfirmation(panel);
+  await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", false);
   expect(await page.evaluate(() => restoreWrites)).toBe(0);
   expect(await panel.evaluate(host => host._backupTransferSession?.session_id)).toBeTruthy();
+  await expect(panel.locator("#restore-transfer-apply")).toBeEnabled();
   // A fresh confirmation under the current owner remains usable.
   await panel.locator("#restore-transfer-apply").click();
   await acceptConfirmation(panel);

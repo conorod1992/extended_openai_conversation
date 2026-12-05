@@ -161,3 +161,130 @@ for (const bundled of [false, true]) test(`Built-in Broadcast setting persists i
   expect(await page.evaluate(() => window.browserHarness.calls.filter(call => call.action === "set_builtin_voice_command").map(call => call.enabled))).toEqual([false, true]);
   await expectHarnessClean(page, errors);
 });
+test("Broadcast recovers monitoring after losing the first post-admission read", async ({page}) => {
+  await page.goto(fixtureUrl("overview"));
+  const panel = page.locator("extended-openai-management-panel");
+  await panel.locator("#broadcast-enabled").check();
+  await expect(panel.locator("#broadcast-message")).toBeVisible();
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    window.broadcastReadFault = {sends:0, recovered:false};
+    host.hass.callWS = async request => {
+      if (!request.type.endsWith("/broadcast")) return call(request);
+      if (request.action === "send") {
+        broadcastReadFault.sends++;
+        return {id:"admitted", targets:request.entity_ids};
+      }
+      const snapshot = {enabled:true, can_manage:true, retry_token:`${"a".repeat(32)}:1234`,
+        catalog:{satellites:[{id:"assist_satellite.kitchen", name:"Kitchen"}], areas:[]}, history:[], pending:[]};
+      if (!broadcastReadFault.sends) return snapshot;
+      if (!broadcastReadFault.recovered) throw new Error("Connection lost");
+      return {...snapshot, history:[{id:"admitted", message:"Dinner", created_at:new Date().toISOString(),
+        deliveries:{
+          "assist_satellite.kitchen":{status:"uncertain", detail:"announce_timeout"},
+          "assist_satellite.hall":{status:"failed", detail:"authorization_refused"},
+        }}]};
+    };
+  });
+  await panel.locator("#broadcast-refresh").click();
+  await panel.locator('[data-broadcast-entity="assist_satellite.kitchen"]').check();
+  const message = panel.locator("#broadcast-message");
+  await message.fill("Dinner");
+  await panel.locator("#broadcast-send").click();
+  await expect(message).toHaveValue("");
+  const stale = panel.locator("[data-broadcast-load-error]");
+  await expect(stale).toContainText("out of date");
+  await message.fill("Next draft");
+  await page.evaluate(() => { window.broadcastReadFault.recovered = true; });
+  await expect(panel.locator(".broadcast-history")).toContainText("Playback uncertain");
+  await expect(panel.locator(".broadcast-history")).toContainText("timed out");
+  await expect(panel.locator(".broadcast-history")).toContainText("The sender no longer has permission to announce to this satellite.");
+  await expect(stale).toBeHidden();
+  await expect(message).toHaveValue("Next draft");
+  expect(await page.evaluate(() => window.broadcastReadFault.sends)).toBe(1);
+});
+
+test("Broadcast settings restore confirmed values and show uncertainty until readback", async ({page}) => {
+  await page.goto(fixtureUrl("overview"));
+  const panel = page.locator("extended-openai-management-panel");
+  const enabled = panel.locator("#broadcast-enabled");
+  await expect(enabled).not.toBeChecked();
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    window.broadcastSettingsFault = {mode:"reject", recovering:false, saved:false};
+    host.hass.callWS = async request => {
+      if (!request.type.endsWith("/broadcast")) return call(request);
+      const state = window.broadcastSettingsFault;
+      if (request.action === "set_enabled") {
+        if (state.mode === "reject") throw {code:"invalid_request", message:"Settings rejected"};
+        state.saved = true;
+        throw new Error("Connection lost during save");
+      }
+      if (!state.recovering) throw new Error("Readback unavailable");
+      return {...await call(request), enabled:state.saved};
+    };
+  });
+  await enabled.click();
+  await expect(panel.locator("#toast")).toContainText("Settings rejected");
+  await expect(enabled).not.toBeChecked();
+  await expect(enabled).toBeEnabled();
+
+  await page.evaluate(() => { window.broadcastSettingsFault.mode = "uncertain"; });
+  await enabled.click();
+  const status = panel.locator("[data-broadcast-settings-status]");
+  await expect(status).toContainText("could not be confirmed");
+  await expect(enabled).not.toBeChecked();
+  await expect(enabled).toBeDisabled();
+  await page.evaluate(() => { window.broadcastSettingsFault.recovering = true; });
+  await expect(enabled).toBeChecked();
+  await expect(enabled).toBeEnabled();
+  await expect(status).toBeHidden();
+});
+
+for (const loseBeforeSwitch of [true, false]) {
+  test(`Broadcast keeps global settings ownership across an assistant switch (loss before switch: ${loseBeforeSwitch})`, async ({page}) => {
+    await page.goto(fixtureUrl("overview", "&bundle=1"));
+    const panel = page.locator("extended-openai-management-panel");
+    const enabled = panel.locator("#broadcast-enabled");
+    const status = panel.locator("[data-broadcast-settings-status]");
+    await expect(enabled).toBeVisible();
+    await panel.evaluate(host => {
+      host._data.agents.push({...host._data.agents[0], subentry_id:"agent-2", title:"Second assistant"});
+      const call = host.hass.callWS.bind(host.hass);
+      const state = window.globalBroadcastSettings = {writes:0, committed:false, readable:false};
+      host.hass.callWS = async request => {
+        if (!request.type.endsWith("/broadcast")) return call(request);
+        if (request.action === "set_enabled") {
+          state.writes++;
+          state.committed = request.enabled;
+          return new Promise((_resolve, reject) => { state.loseAck = () => reject(Error("Connection lost")); });
+        }
+        if (state.writes && !state.readable) throw Error("Snapshot unavailable");
+        return {...await call(request), enabled:state.committed};
+      };
+      host._render();
+    });
+    await enabled.click();
+    await expect(status).toContainText("Saving Broadcast settings");
+    if (loseBeforeSwitch) {
+      await page.evaluate(() => globalBroadcastSettings.loseAck());
+      await expect(status).toContainText("could not be confirmed");
+    }
+    await panel.locator("#agent").selectOption("agent-2");
+    await expect(panel.locator("#agent")).toHaveValue("agent-2");
+    if (!loseBeforeSwitch) {
+      await expect(status).toContainText("Saving Broadcast settings");
+      await expect(enabled).toBeDisabled();
+      await page.evaluate(() => globalBroadcastSettings.loseAck());
+    }
+    await expect(status).toContainText("could not be confirmed");
+    await expect(enabled).not.toBeChecked();
+    await expect(enabled).toBeDisabled();
+    await expect(panel.locator("#broadcast-builtin-voice-command")).toBeDisabled();
+    await page.evaluate(() => { globalBroadcastSettings.readable = true; });
+    await expect(enabled).toBeChecked();
+    await expect(enabled).toBeEnabled();
+    await expect(status).toBeHidden();
+    expect(await page.evaluate(() => globalBroadcastSettings.writes)).toBe(1);
+  });
+}

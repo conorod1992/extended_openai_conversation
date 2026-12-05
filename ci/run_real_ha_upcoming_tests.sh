@@ -2,7 +2,13 @@
 set -euo pipefail
 set -o pipefail
 
+# Resolve ESPHome and its transitive dependencies from the selected HA Core.
+# Both the prebuilt and live-fallback upcoming lanes use this runner.
+ESPHOME_MANIFEST="$(python -c 'from pathlib import Path; import homeassistant; print(Path(homeassistant.__file__).parent / "components/esphome/manifest.json")')"
+python ci/install_ha_dependencies.py --manifest "$ESPHOME_MANIFEST"
+
 TEST_PATHS=(
+  tests_real_ha/test_exact_action_timing_esphome.py
   tests_real_ha/test_quiet_hours_identity_shutdown.py
   tests/test_bounded_backup_serialization.py
   tests_real_ha/test_backup_processing_boundary.py

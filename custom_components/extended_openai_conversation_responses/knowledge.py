@@ -6,6 +6,7 @@ import asyncio
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from contextvars import copy_context
 from dataclasses import asdict, dataclass, replace
 from functools import partial
@@ -26,6 +27,7 @@ from .function_tool_policy import (
     runtime_function_tool_names,
 )
 from .operation_settlement import async_settle_owned_operation
+from .operational_errors import log_handled_failure
 from .persistence_hardening import (
     StorageRepairRequired,
     _async_settle_transactional_save,
@@ -41,6 +43,8 @@ from .retrieval_text import (
 )
 from .runtime_hardening import MAX_MODEL_TOOL_RESULT_CHARACTERS
 from .storage_namespaces import KNOWLEDGE_PREFIX as STORAGE_KEY_PREFIX
+from .storage_repairs import set_storage_repair
+from .strict_json import has_surrogate
 from .strict_store import PropagatingWriteStore, async_storage_lock
 
 _LOGGER = logging.getLogger(__name__)
@@ -48,6 +52,9 @@ _LOGGER = logging.getLogger(__name__)
 STORAGE_VERSION = 2
 
 MAX_SOURCES_PER_AGENT = 500
+MAX_SOURCE_ID_LENGTH = 128
+MAX_KNOWLEDGE_QUERY_CHARACTERS = 2_048
+_MAX_DELETED_CREATION_RECEIPTS = 1_000
 MAX_TITLE_LENGTH = 120
 MAX_DESCRIPTION_LENGTH = 500
 MAX_CONTENT_LENGTH = 100_000
@@ -70,6 +77,7 @@ _PHRASE_TOKEN_PATTERN = re.compile(r"[\w'-]+[+#]*")
 _SEARCH_FILLER_TERMS = frozenset(
     {
         "a",
+        "about",
         "an",
         "and",
         "are",
@@ -96,6 +104,7 @@ _SEARCH_FILLER_TERMS = frozenset(
         "of",
         "or",
         "our",
+        "please",
         "that",
         "the",
         "their",
@@ -135,7 +144,15 @@ class KnowledgeSource:
 
 
 class DuplicateKnowledgeSource(ValueError):
-    """An independently submitted source matches an existing source."""
+    """A proposed source would duplicate existing Knowledge content."""
+
+
+@dataclass(slots=True, frozen=True)
+class DeletedKnowledgeCreation:
+    """A durable acknowledgement of a past create whose source was deleted."""
+
+    source_id: str
+    created_at: str
 
 
 @dataclass(slots=True, frozen=True)
@@ -229,6 +246,28 @@ def _load_index(
     raw_sources: list[Any],
 ) -> tuple[dict[str, KnowledgeSource], _KnowledgeIndex]:
     """Validate persisted sources and build their index outside the event loop."""
+    # Check availability before record validation or the capacity cutoff.
+    # Guest allowlists use the source ID, so a disabled duplicate must not
+    # silently expose an enabled version. Same-availability copies retain the
+    # existing first-valid recovery policy for the agent-owned library.
+    availability: dict[str, bool | None] = {}
+    ambiguous: set[str] = set()
+    for raw in raw_sources:
+        if not (
+            isinstance(raw, Mapping)
+            and isinstance(source_id := raw.get("source_id"), str)
+            and 0 < len(source_id) <= MAX_SOURCE_ID_LENGTH
+        ):
+            continue
+        raw_enabled = raw.get("enabled", True)
+        enabled = raw_enabled if isinstance(raw_enabled, bool) else None
+        if source_id in availability and (
+            enabled is None or availability[source_id] is not enabled
+        ):
+            ambiguous.add(source_id)
+        availability.setdefault(source_id, enabled)
+    if ambiguous:
+        _LOGGER.warning("Quarantining ambiguous Knowledge Library source IDs")
     sources: dict[str, KnowledgeSource] = {}
     for raw in raw_sources:
         if len(sources) >= MAX_SOURCES_PER_AGENT:
@@ -241,38 +280,13 @@ def _load_index(
         except KeyError, TypeError, ValueError:
             _LOGGER.warning("Ignoring malformed Knowledge Library record")
             continue
+        if source.source_id in ambiguous:
+            continue
         if source.source_id in sources:
             _LOGGER.warning("Ignoring duplicate Knowledge Library source ID")
             continue
         sources[source.source_id] = source
     return sources, _build_index(tuple(sources.values()))
-
-
-def _canonical_stored_sources(
-    raw_sources: list[Any], sources: dict[str, KnowledgeSource]
-) -> list[Any]:
-    """Normalize accepted records without repairing discarded siblings by identity."""
-    normalized: list[Any] = []
-    seen: set[str] = set()
-    for raw in raw_sources:
-        try:
-            source = _source_from_stored(raw)
-        except KeyError, TypeError, ValueError:
-            normalized.append(raw)
-            continue
-        if source.source_id not in sources or source.source_id in seen:
-            normalized.append(raw)
-            continue
-        seen.add(source.source_id)
-        normalized.append(
-            {
-                **raw,
-                "title": source.title,
-                "description": source.description,
-                "content": source.content,
-            }
-        )
-    return normalized
 
 
 class KnowledgeStorage(Protocol):
@@ -288,19 +302,44 @@ class KnowledgeStorage(Protocol):
 class KnowledgeStore(PropagatingWriteStore):
     """Versioned Home Assistant Store backend."""
 
+    _null_payload_label = "Knowledge"
+    _migration_payload: dict[str, Any] | None = None
+
+    async def _async_load_data(self) -> Any:
+        try:
+            return await super()._async_load_data()
+        finally:
+            self._migration_payload = None
+
     async def _async_migrate_func(
         self, old_major_version: int, old_minor_version: int, old_data: Any
     ) -> dict[str, Any]:
         """Migrate older knowledge payloads."""
+        if old_data is None:
+            self._raise_null_payload_repair()
         if old_major_version in {0, 1}:
-            return _migrated_storage_payload(old_data)
-        raise NotImplementedError
+            old_data = _migrated_storage_payload(old_data)
+        elif old_major_version != STORAGE_VERSION:
+            raise NotImplementedError
+        if not isinstance(old_data, dict):
+            raise StorageRepairRequired("Knowledge Library")
+        # HA saves the object returned from its migration hook. Knowledge can
+        # read the validated legacy generation until a real mutation commits.
+        self._migration_payload = old_data
+        return old_data
+
+    async def _async_save_owned(self, data: dict[str, Any]) -> None:
+        if self._migration_payload is not None and data is self._migration_payload:
+            return
+        await super()._async_save_owned(data)
 
 
 class HomeAssistantKnowledgeStorage:
     """Private, atomic, per-agent Home Assistant storage adapter."""
 
     def __init__(self, hass: HomeAssistant, entry_id: str, subentry_id: str) -> None:
+        self._repair_owner = (hass, entry_id, subentry_id)
+        self._pending_repair_report: bool | None = None
         key = f"{STORAGE_KEY_PREFIX}.{entry_id}.{subentry_id}"
         self._store = KnowledgeStore(
             hass,
@@ -317,6 +356,28 @@ class HomeAssistantKnowledgeStorage:
     async def async_save(self, data: dict[str, Any]) -> None:
         await self._store.async_save(data)
 
+    def report_repair(self, required: bool | None) -> None:
+        """Publish the latest confirmed result, retrying a failed report on reopen."""
+        pending = self._pending_repair_report
+        if required is None:
+            required = pending
+        if required is None or (not required and self._store._load_empty):
+            return
+        try:
+            set_storage_repair(*self._repair_owner, "knowledge", required)
+        except Exception as err:
+            # The adapter survives failed-write readback, which builds a fresh
+            # library. Keep only the latest confirmed result to report.
+            self._pending_repair_report = required
+            if pending is not required:
+                # Even a failing log handler cannot change a storage outcome.
+                with suppress(Exception):
+                    log_handled_failure(
+                        _LOGGER, "Unable to update Knowledge Repairs issue", err
+                    )
+        else:
+            self._pending_repair_report = None
+
 
 class KnowledgeLibrary:
     """Concurrency-safe source collection with an in-memory lexical index."""
@@ -324,6 +385,7 @@ class KnowledgeLibrary:
     def __init__(self, storage: KnowledgeStorage) -> None:
         self._storage = storage
         self._sources: dict[str, KnowledgeSource] = {}
+        self._deleted_creation_receipts: dict[str, tuple[str, str]] = {}
         self._chunks: dict[tuple[str, int], _Chunk] = {}
         self._source_features: dict[str, _SourceFeatures] = {}
         self._token_index: dict[str, set[tuple[str, int]]] = defaultdict(set)
@@ -338,63 +400,85 @@ class KnowledgeLibrary:
         """Return whether sources and indexes are authoritative."""
         return self._initialized
 
-    async def async_initialize(self, *, persist_normalization: bool = True) -> None:
+    async def async_initialize(self) -> None:
         """Load and index the library exactly once."""
         async with async_storage_lock(self._storage, self._lock):
             if self._initialized:
+                self._report_repair()
                 return
             try:
                 data = await self._storage.async_load()
-                if data is not None and not isinstance(data, Mapping):
-                    raise ValueError("Knowledge Library store has invalid structure")
-                if (
-                    isinstance(data, Mapping)
-                    and "sources" in data
-                    and not isinstance(data["sources"], list)
-                ):
-                    raise ValueError("Knowledge Library sources have invalid structure")
-                raw_sources = (
-                    data.get("sources", []) if isinstance(data, Mapping) else []
+                raw_sources = _stored_sources(data)
+                raw_receipts = (
+                    data.get("deleted_creation_receipts", {})
+                    if isinstance(data, Mapping)
+                    else {}
                 )
+                self._deleted_creation_receipts = {}
+                if isinstance(raw_receipts, Mapping):
+                    for key, receipt in tuple(raw_receipts.items())[
+                        -_MAX_DELETED_CREATION_RECEIPTS:
+                    ]:
+                        if (
+                            isinstance(key, str)
+                            and re.fullmatch(r"[0-9a-f]{32}", key)
+                            and isinstance(receipt, list)
+                            and len(receipt) == 2
+                            and isinstance(receipt[0], str)
+                            and re.fullmatch(r"[0-9a-f]{64}", receipt[0])
+                            and isinstance(receipt[1], str)
+                            and parse_datetime(receipt[1]) is not None
+                        ):
+                            self._deleted_creation_receipts[key] = (
+                                receipt[0],
+                                receipt[1],
+                            )
                 sources, index = await asyncio.to_thread(_load_index, raw_sources)
                 self._repair_required = len(sources) != len(raw_sources)
+                if self._repair_required:
+                    _LOGGER.warning(
+                        "Knowledge Library store=%s needs repair; %d of %d records remain readable. Writes and backup export are blocked; the original data was kept",
+                        getattr(self._storage, "key", "unknown"),
+                        len(sources),
+                        len(raw_sources),
+                    )
                 self._sources = sources
                 self._publish_index(index)
                 self._remember_committed_state()
                 self._initialized = True
-                normalized = await asyncio.to_thread(
-                    _canonical_stored_sources, raw_sources, sources
-                )
-                if (
-                    persist_normalization
-                    and not self._repair_required
-                    and normalized != raw_sources
-                ):
-                    # Canonicalize accepted fields without erasing malformed siblings
-                    # or modifying independent restore-journal evidence.
-                    await _async_settle_transactional_save(
-                        self._storage.async_save(
-                            {**(data or {}), "sources": normalized}
-                        ),
-                        self._invalidate_after_unreadable_store,
-                        self._remember_committed_state,
-                        self._async_reconcile_failed_save,
-                        self._invalidate_after_unreadable_store,
-                    )
-            except BaseException:
-                self._sources.clear()
-                self._chunks.clear()
-                self._source_features.clear()
-                self._token_index = defaultdict(set)
-                self._initialized = False
-                self._committed_state = None
+            except BaseException as err:
+                self._invalidate_after_unreadable_store()
+                if isinstance(err, StorageRepairRequired):
+                    self._report_repair(True)
                 raise
+            self._report_repair(self._repair_required)
+
+    def _report_repair(self, required: bool | None = None) -> None:
+        if isinstance(self._storage, HomeAssistantKnowledgeStorage):
+            self._storage.report_repair(required)
 
     @property
     def source_count(self) -> int:
         """Return the number of model-available sources."""
         self._ensure_initialized()
         return sum(source.enabled for source in self._published_sources().values())
+
+    def has_enabled_sources(self, allowed: frozenset[str] | None = None) -> bool:
+        """Whether the current published library has an enabled permitted source."""
+        return any(
+            source.enabled and (allowed is None or source.source_id in allowed)
+            for source in self._published_sources().values()
+        )
+
+    def enabled_source_ids(
+        self, allowed: frozenset[str] | None = None
+    ) -> frozenset[str]:
+        """Return the IDs available to one Guest policy."""
+        return frozenset(
+            source.source_id
+            for source in self._published_sources().values()
+            if source.enabled and (allowed is None or source.source_id in allowed)
+        )
 
     @property
     def total_source_count(self) -> int:
@@ -499,12 +583,12 @@ class KnowledgeLibrary:
         enabled: bool = True,
         *,
         create_token: str | None = None,
-        confirm_duplicate: bool = False,
-    ) -> KnowledgeSource:
+        confirm_duplicate: bool | None = None,
+    ) -> KnowledgeSource | DeletedKnowledgeCreation:
         """Create a source or acknowledge the same submission again."""
         title, description, content = _validated_fields(title, description, content)
         enabled = _validated_enabled(enabled)
-        if not isinstance(confirm_duplicate, bool):
+        if confirm_duplicate is not None and not isinstance(confirm_duplicate, bool):
             raise ValueError("confirm_duplicate must be a boolean")
         fields = (title, description, content, enabled)
         if create_token is not None:
@@ -536,13 +620,26 @@ class KnowledgeLibrary:
                     enabled=enabled,
                     updated_at=existing.created_at,
                 )
+            if (receipt := self._deleted_creation_receipts.get(source_id)) is not None:
+                old_fingerprint, created_at = receipt
+                if fingerprint != old_fingerprint:
+                    raise ValueError(
+                        "Knowledge create token belongs to a different submission"
+                    )
+                return DeletedKnowledgeCreation(source_id, created_at)
+            # A caller that supplies the confirmation flag supports the broader
+            # content warning. Older callers still get their exact-copy check.
             if not confirm_duplicate and any(
-                (source.title, source.description, source.content, source.enabled)
-                == fields
+                (
+                    confirm_duplicate is False
+                    or (source.title, source.description, source.enabled)
+                    == (title, description, enabled)
+                )
+                and source.content == content
                 for source in self._sources.values()
             ):
                 raise DuplicateKnowledgeSource(
-                    "An identical Knowledge source already exists"
+                    "Another Knowledge source has the same content"
                 )
             if len(self._sources) >= MAX_SOURCES_PER_AGENT:
                 raise ValueError(
@@ -575,8 +672,12 @@ class KnowledgeLibrary:
         content: str | None = None,
         enabled: bool | None = None,
         expected_revision: str | None = None,
+        *,
+        confirm_duplicate: bool = False,
     ) -> KnowledgeSource:
         """Update and immediately re-index one source."""
+        if not isinstance(confirm_duplicate, bool):
+            raise ValueError("confirm_duplicate must be a boolean")
         async with async_storage_lock(self._storage, self._lock):
             self._require_writable()
             current = self._source(source_id)
@@ -604,6 +705,17 @@ class KnowledgeLibrary:
             )
             if updated == current:
                 return current
+            if (
+                not confirm_duplicate
+                and updated.content != current.content
+                and any(
+                    source.source_id != source_id and source.content == updated.content
+                    for source in self._sources.values()
+                )
+            ):
+                raise DuplicateKnowledgeSource(
+                    "Another Knowledge source has the same content"
+                )
             updated = replace(updated, updated_at=dt_util.utcnow().isoformat())
             index = await asyncio.to_thread(_build_index, (updated,))
             self._unindex(source_id)
@@ -619,7 +731,19 @@ class KnowledgeLibrary:
             if source_id not in self._sources:
                 return False
             self._unindex(source_id)
-            del self._sources[source_id]
+            removed = self._sources.pop(source_id)
+            if removed.creation_fingerprint:
+                self._deleted_creation_receipts[source_id] = (
+                    removed.creation_fingerprint,
+                    removed.created_at,
+                )
+                if (
+                    len(self._deleted_creation_receipts)
+                    > _MAX_DELETED_CREATION_RECEIPTS
+                ):
+                    self._deleted_creation_receipts.pop(
+                        next(iter(self._deleted_creation_receipts))
+                    )
             await self._async_save_locked()
             return True
 
@@ -700,29 +824,47 @@ class KnowledgeLibrary:
             candidates.update(self._token_index.get(token, set()))
 
         best_by_source: dict[str, tuple[bool, float, _Chunk]] = {}
+        exact_terms = raw_query_tokens - _SEARCH_FILLER_TERMS
+        salient_terms = query_tokens - _SEARCH_FILLER_TERMS
+        source_scores: dict[str, tuple[bool, bool, float, float, bool, bool]] = {}
         for chunk_key in candidates:
             chunk = self._chunks[chunk_key]
             if allowed is not None and chunk.source_id not in allowed:
                 continue
-            features = self._source_features[chunk.source_id]
-            title_tokens = features.title_tokens
-            description_tokens = features.description_tokens
-            normalized_title = features.normalized_title
-            normalized_description = features.normalized_description
-            all_tokens = chunk.tokens | title_tokens | description_tokens
-            exact_salient = bool((raw_query_tokens - _SEARCH_FILLER_TERMS) & all_tokens)
-            if has_salient_terms and not (
-                (query_tokens - _SEARCH_FILLER_TERMS) & all_tokens
+            source_score = source_scores.get(chunk.source_id)
+            if source_score is None:
+                features = self._source_features[chunk.source_id]
+                title_tokens = features.title_tokens
+                description_tokens = features.description_tokens
+                source_score = source_scores[chunk.source_id] = (
+                    not exact_terms.isdisjoint(title_tokens)
+                    or not exact_terms.isdisjoint(description_tokens),
+                    not salient_terms.isdisjoint(title_tokens)
+                    or not salient_terms.isdisjoint(description_tokens),
+                    weighted_overlap(title_tokens) * 8,
+                    weighted_overlap(description_tokens) * 4,
+                    bounded_phrase(normalized_query, features.normalized_title),
+                    bounded_phrase(normalized_query, features.normalized_description),
+                )
+            (
+                exact,
+                salient,
+                title_score,
+                description_score,
+                title_phrase,
+                description_phrase,
+            ) = source_score
+            exact_salient = exact or not exact_terms.isdisjoint(chunk.tokens)
+            if (
+                has_salient_terms
+                and not salient
+                and salient_terms.isdisjoint(chunk.tokens)
             ):
                 continue
-            score = (
-                weighted_overlap(chunk.tokens)
-                + weighted_overlap(title_tokens) * 8
-                + weighted_overlap(description_tokens) * 4
-            )
-            if bounded_phrase(normalized_query, normalized_title):
+            score = weighted_overlap(chunk.tokens) + title_score + description_score
+            if title_phrase:
                 score += 8
-            if bounded_phrase(normalized_query, normalized_description):
+            if description_phrase:
                 score += 5
             if bounded_phrase(normalized_query, chunk.normalized_text):
                 score += 4
@@ -870,6 +1012,11 @@ class KnowledgeLibrary:
                 )
             return page
 
+    @property
+    def needs_storage_repair(self) -> bool:
+        """Return the last confirmed storage validation result."""
+        return self._repair_required
+
     def stats(self) -> dict[str, Any]:
         """Return non-sensitive diagnostics."""
         self._ensure_initialized()
@@ -932,8 +1079,11 @@ class KnowledgeLibrary:
             # Cancellation during construction cannot mutate published state.
             self._sources = {source.source_id: source for source in snapshot}
             self._publish_index(index)
-            await self._async_save_locked()
-            self._repair_required = False
+            try:
+                await self._async_save_locked(replacing=True)
+            finally:
+                if self.initialized:
+                    self._report_repair(self._repair_required)
 
     def _source(self, source_id: str) -> KnowledgeSource:
         source = self._sources.get(source_id)
@@ -983,20 +1133,36 @@ class KnowledgeLibrary:
                 if not indexed:
                     del self._token_index[token]
 
-    async def _async_save_locked(self) -> None:
+    async def _async_save_locked(self, *, replacing: bool = False) -> None:
         """Settle writes and rebuild the lexical index from persisted sources."""
+
         # The reconciler reloads authoritative disk state using the worker
         # builder. Never fall back to a synchronous complete-index rebuild.
+        def commit() -> None:
+            self._remember_committed_state()
+            if replacing:
+                self._repair_required = False
+
         await _async_settle_transactional_save(
             self._storage.async_save(
                 {
                     "sources": [
                         _stored_source_dict(source) for source in self._sources.values()
-                    ]
+                    ],
+                    **(
+                        {
+                            "deleted_creation_receipts": {
+                                key: list(receipt)
+                                for key, receipt in self._deleted_creation_receipts.items()
+                            }
+                        }
+                        if self._deleted_creation_receipts
+                        else {}
+                    ),
                 }
             ),
             self._invalidate_after_unreadable_store,
-            self._remember_committed_state,
+            commit,
             self._async_reconcile_failed_save,
             self._invalidate_after_unreadable_store,
         )
@@ -1004,9 +1170,10 @@ class KnowledgeLibrary:
     async def _async_reconcile_failed_save(self) -> None:
         """Reload validated sources and reconstruct every search index."""
         disk_state = KnowledgeLibrary(self._storage)
-        await disk_state.async_initialize(persist_normalization=False)
+        await disk_state.async_initialize()
         self._repair_required = disk_state._repair_required
         self._sources = disk_state._sources
+        self._deleted_creation_receipts = disk_state._deleted_creation_receipts
         self._publish_index(
             _KnowledgeIndex(
                 disk_state._chunks,
@@ -1135,12 +1302,17 @@ def knowledge_tools() -> list[dict[str, Any]]:
                         "query": {
                             "type": "string",
                             "minLength": 1,
+                            "maxLength": MAX_KNOWLEDGE_QUERY_CHARACTERS,
                             "description": "Short search keywords or phrase.",
                         },
                         "offset": {"type": "integer", "minimum": 0, "default": 0},
                         "source_ids": {
                             "type": "array",
-                            "items": {"type": "string"},
+                            "maxItems": MAX_SOURCES_PER_AGENT,
+                            "items": {
+                                "type": "string",
+                                "maxLength": MAX_SOURCE_ID_LENGTH,
+                            },
                             "description": "Exact IDs returned by Knowledge tools.",
                         },
                         "limit": {
@@ -1165,6 +1337,7 @@ def knowledge_tools() -> list[dict[str, Any]]:
                     "properties": {
                         "query": {
                             "type": "string",
+                            "maxLength": MAX_KNOWLEDGE_QUERY_CHARACTERS,
                             "description": "Optional title/description filter.",
                         },
                         "limit": {
@@ -1193,6 +1366,8 @@ def knowledge_tools() -> list[dict[str, Any]]:
                     "properties": {
                         "source_id": {
                             "type": "string",
+                            "minLength": 1,
+                            "maxLength": MAX_SOURCE_ID_LENGTH,
                             "description": "Exact returned source ID.",
                         },
                         "start_character": {
@@ -1225,15 +1400,7 @@ def _migrated_storage_payload(old_data: Any) -> dict[str, Any]:
     """Normalize legacy stores and make previous sources explicitly enabled."""
     if not isinstance(old_data, (list, Mapping)):
         raise StorageRepairRequired("Knowledge Library")
-    raw_sources = (
-        old_data
-        if isinstance(old_data, list)
-        else old_data.get("sources", [])
-        if isinstance(old_data, Mapping)
-        else []
-    )
-    if not isinstance(raw_sources, list):
-        raise StorageRepairRequired("Knowledge Library")
+    raw_sources = old_data if isinstance(old_data, list) else _stored_sources(old_data)
     migrated: list[Any] = []
     for raw in raw_sources:
         if isinstance(raw, Mapping):
@@ -1243,6 +1410,23 @@ def _migrated_storage_payload(old_data: Any) -> dict[str, Any]:
         else:
             migrated.append(raw)
     return {**(old_data if isinstance(old_data, Mapping) else {}), "sources": migrated}
+
+
+def _stored_sources(data: Any) -> list[Any]:
+    if data is None or (isinstance(data, Mapping) and not data):
+        return []
+    if not isinstance(data, Mapping):
+        raise StorageRepairRequired(
+            "Knowledge Library", detail="The store has invalid structure."
+        )
+    if "sources" not in data:
+        raise StorageRepairRequired("Knowledge Library")
+    sources = data["sources"]
+    if not isinstance(sources, list):
+        raise StorageRepairRequired(
+            "Knowledge Library", detail="The sources have invalid structure."
+        )
+    return sources
 
 
 def _source_from_stored(raw: Any) -> KnowledgeSource:
@@ -1282,7 +1466,11 @@ def _source_from_stored(raw: Any) -> KnowledgeSource:
     title, description, content = _validated_fields(
         source.title, source.description, source.content
     )
-    if not source.source_id or len(source.source_id) > 128:
+    if (
+        not source.source_id
+        or len(source.source_id) > MAX_SOURCE_ID_LENGTH
+        or has_surrogate(source.source_id)
+    ):
         raise ValueError("invalid source ID")
     if (
         parse_datetime(source.created_at) is None
@@ -1290,6 +1478,17 @@ def _source_from_stored(raw: Any) -> KnowledgeSource:
     ):
         raise ValueError("Knowledge source timestamp is invalid")
     return replace(source, title=title, description=description, content=content)
+
+
+def validate_source_id(value: Any, *, allow_empty: bool = False) -> str:
+    """Validate an exact Knowledge ID, including IDs from legacy stores."""
+    if not isinstance(value, str):
+        raise ValueError("source_id has an invalid type. Supply a string.")
+    if len(value) > MAX_SOURCE_ID_LENGTH:
+        raise ValueError(f"source_id must be at most {MAX_SOURCE_ID_LENGTH} characters")
+    if (not allow_empty and not value) or has_surrogate(value):
+        raise ValueError("source_id must be a valid nonempty string")
+    return value
 
 
 def _validated_enabled(value: Any) -> bool:
@@ -1306,6 +1505,8 @@ def _validated_fields(
         "description", description, MAX_DESCRIPTION_LENGTH, required=False
     )
     content = _clean_content(content)
+    if any(has_surrogate(value) for value in (title, description, content)):
+        raise ValueError("Knowledge source contains malformed Unicode")
     return title, description, content
 
 
@@ -1448,6 +1649,7 @@ def _split_chunks(content: str) -> list[tuple[int, str]]:
         if end >= length:
             break
         next_start = max(start + 1, end - CHUNK_OVERLAP)
-        line_after_overlap = content.find("\n", next_start, end)
+        # Align near the overlap start while retaining most of the context.
+        line_after_overlap = content.find("\n", next_start, end - CHUNK_OVERLAP // 2)
         start = line_after_overlap + 1 if line_after_overlap != -1 else next_start
     return chunks

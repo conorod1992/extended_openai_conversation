@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import re
 from typing import Any
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
@@ -20,8 +22,44 @@ _SECRET_KEY_FAMILIES = ("apikey", "clientsecret", "accesstoken", "refreshtoken")
 _CAMEL_CASE_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _KEY_SEPARATOR = re.compile(r"[^A-Za-z0-9]+")
 _LIKELY_SECRET = re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b")
+_DEBUG_HTTP_URL = re.compile(r"""https?://[^\s<>"'\x5c]+""", re.IGNORECASE)
+_DEBUG_AUTH_VALUE = re.compile(r"\bBearer\s+[A-Za-z0-9+/_.~=-]{8,}", re.IGNORECASE)
+_DEBUG_BASIC_VALUE = re.compile(
+    r"\bBasic[ \t]+([A-Za-z0-9+/]{2,}={0,2})", re.IGNORECASE
+)
+_DEBUG_CREDENTIAL_ASSIGNMENT = re.compile(
+    r"""(?i)\b(?:proxy[-_ ]?authorization|authorization|set-cookie|cookie|"""
+    r"""(?:x[-_])?api[-_ ]?key|ocp-apim-subscription-key|x-auth-key|"""
+    r"""access[-_ ]?token|refresh[-_ ]?token|client[-_ ]?secret|authsig|password)"""
+    r"""["']?\s*[:=]\s*(?=["']?\S)"""
+)
+_DEBUG_ASSIGNMENT_HINTS = (
+    "authorization",
+    "cookie",
+    "api",
+    "subscription",
+    "auth-key",
+    "authsig",
+    "access",
+    "refresh",
+    "client",
+    "password",
+)
+# urllib's cached parser would keep raw credential-bearing URLs after clearing.
+_urlsplit_uncached = getattr(urlsplit, "__wrapped__", urlsplit)
+DEBUG_REDACTED_CREDENTIAL = "<redacted credential>"
 _HTTP_CREDENTIAL_NAMES = frozenset(
-    {"key", "sig", "signature", "credential", "x-amz-signature", "x-amz-credential"}
+    {
+        "key",
+        "sig",
+        "signature",
+        "credential",
+        "authsig",
+        "x-amz-signature",
+        "x-amz-credential",
+        "x-goog-signature",
+        "x-goog-credential",
+    }
 )
 _JINJA_DELIMITERS = ("{{", "{%", "{#")
 _DROP = object()
@@ -90,7 +128,7 @@ def _uses_credential_appid(value: Any) -> bool:
     if not isinstance(value, str) or any(part in value for part in _JINJA_DELIMITERS):
         return False
     try:
-        parsed = urlsplit(value)
+        parsed = _urlsplit_uncached(value)
         return parsed.scheme.lower() in {"http", "https"} and parsed.hostname in {
             "api.openweathermap.org",
             "pro.openweathermap.org",
@@ -200,7 +238,7 @@ def redact_http_url(
     try:
         # Like the HTTP client's URL parser, urlsplit removes leading C0/space
         # and embedded tab/newline characters before interpreting the scheme.
-        parsed = urlsplit(value)
+        parsed = _urlsplit_uncached(value)
     except ValueError:
         return {REDACTED_URL_KEY: None}
     if parsed.scheme.lower() not in {"http", "https"}:
@@ -248,6 +286,67 @@ def redact_text(
     if _LIKELY_SECRET.search(value):
         return _sentinel()
     return {LITERAL_TEXT_KEY: value} if "[redacted]" in value else value
+
+
+def is_debug_credential_key(key: str, *, http: bool = False) -> bool:
+    """Recognize credential fields without mistaking token statistics for secrets."""
+    if key.casefold() in {"cookie", "set-cookie", "x-auth-token"}:
+        return True
+    if http:
+        return _is_http_credential_key(key, for_export=True)
+    return _is_payload_secret_key(key, for_export=True)
+
+
+def _has_basic_credential(value: str) -> bool:
+    """Recognize the base64 user:password form of standalone Basic auth."""
+    for match in _DEBUG_BASIC_VALUE.finditer(value):
+        start, end = match.span(1)
+        token = value[start : min(end, start + 1368)]
+        try:
+            decoded = base64.b64decode(token + "=" * (-len(token) % 4), validate=True)
+        except binascii.Error:
+            continue
+        if b":" in decoded and all(byte >= 32 and byte != 127 for byte in decoded):
+            return True
+    return False
+
+
+def redact_debug_text(
+    value: str, credentials: tuple[str, ...], *, partial: bool = False
+) -> str:
+    """Sanitize one already bounded debug string.
+
+    Opaque authorization or credential assignments can contain arbitrary syntax.
+    Redact the whole string when the value cannot be separated with confidence.
+    """
+    if ("sk-" in value and _LIKELY_SECRET.search(value)) or any(
+        secret in value for secret in credentials
+    ):
+        return DEBUG_REDACTED_CREDENTIAL
+    lower = value.lower()
+    if (
+        ("bearer" in lower and _DEBUG_AUTH_VALUE.search(value))
+        or (
+            (":" in value or "=" in value)
+            and any(hint in lower for hint in _DEBUG_ASSIGNMENT_HINTS)
+            and _DEBUG_CREDENTIAL_ASSIGNMENT.search(value)
+        )
+        or ("basic" in lower and _has_basic_credential(value))
+    ):
+        return DEBUG_REDACTED_CREDENTIAL
+    if "http://" not in lower and "https://" not in lower:
+        return value
+
+    def redact_url(match: re.Match[str]) -> str:
+        if partial and match.end() == len(value):
+            return DEBUG_REDACTED_CREDENTIAL
+        url = match[0]
+        redacted = redact_http_url(url, for_export=True)
+        if redacted is None:
+            return url
+        return redacted[REDACTED_URL_KEY] or DEBUG_REDACTED_CREDENTIAL
+
+    return _DEBUG_HTTP_URL.sub(redact_url, value)
 
 
 def is_redacted_secret(value: Any) -> bool:

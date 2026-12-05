@@ -6,13 +6,14 @@ import {NAVIGATION} from "../../custom_components/extended_openai_conversation_r
 import {searchSettings} from "../../custom_components/extended_openai_conversation_responses/frontend/management-settings-index.js";
 import {
   deviceIdForSatellite,
-  renderVoiceIdentity,
+  renderVoiceMappings,
   satelliteForDeviceId,
   voiceIdentitySummary,
   voiceUserLabel,
   voiceUsers,
 } from "../../custom_components/extended_openai_conversation_responses/frontend/voice-identity-ui.js";
 import {renderVoiceIdentityCore} from "../../custom_components/extended_openai_conversation_responses/frontend/voice-identity-core.js";
+import {broadensPersonalVoiceAccess} from "../../custom_components/extended_openai_conversation_responses/frontend/voice-identity-policy.js";
 
 const escape = (value) => String(value ?? "").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
 const panel = {
@@ -44,9 +45,9 @@ describe("Voice & identity management UX", () => {
   });
 
   it("renders Home Assistant native user and Assist satellite pickers without exposing device IDs", () => {
-    const html = renderVoiceIdentity(panel);
+    const html = renderVoiceIdentityCore(panel) + renderVoiceMappings(panel);
     expect(html).toContain("Signed-in identity wins");
-    expect(html).toContain("No identity guessing");
+    expect(html).toContain("applies to anyone speaking through that device");
     expect(html).toContain('id="config-voice_default_user_picker"');
     expect(html).toContain("<ha-user-picker");
     expect(html).toContain("<ha-entity-picker");
@@ -73,6 +74,14 @@ describe("Voice & identity management UX", () => {
     expect(renderVoiceIdentityCore({...panel, _draft:{...panel._result.config, voice_scope_policy:"shared"}})).not.toContain("Loading saved assignments");
   });
 
+  it("only displays the legacy fallback when saved and never lets it be newly selected", () => {
+    const render = (voice_unmapped_policy) => renderVoiceIdentityCore({
+      ...panel, _draft:{...panel._result.config, voice_unmapped_policy},
+    }).match(/data-config="voice_unmapped_policy">([^]*?)<\/select>/)[1];
+    expect(render("default_user")).not.toContain('value="device_mapping"');
+    expect(render("device_mapping")).toContain('value="device_mapping" disabled selected');
+  });
+
   it("translates Assist satellite entity IDs to the existing stored device IDs", () => {
     const registry = [
       {entity_id:"assist_satellite.kitchen",device_id:"device-kitchen"},
@@ -86,11 +95,30 @@ describe("Voice & identity management UX", () => {
 
   it("explains the effective unidentified-voice path", () => {
     expect(voiceIdentitySummary(panel._result.config,voiceUsers(panel))).toBe(
-      "Unidentified voice requests use 2 device assignments. Devices without an assignment use the default user (Conor).",
+      "Unidentified voice requests use device assignments (2 saved). Requests without a usable assignment use the default user's retained data (Conor).",
     );
     expect(voiceIdentitySummary({...panel._result.config,voice_scope_policy:"default_user",voice_default_user_id:""},voiceUsers(panel))).toContain(
-      "none is selected — so no personal data is used or saved",
+      "no saved personal data because no default user is selected",
     );
+  });
+
+  it("only requests confirmation for new personal access, including fallback after removal", () => {
+    const before = {
+      voice_scope_policy:"device_mapping",
+      voice_unmapped_policy:"default_user",
+      voice_default_user_id:"alice",
+      voice_device_mappings:{kitchen:"unretained", office:"user:alice", "assist_satellite.hall":"bob"},
+    };
+    const canonical = (source) => source === "assist_satellite.hall" ? "hall" : source;
+    const changed = (fields, unavailable) => broadensPersonalVoiceAccess(before, {...before,...fields}, canonical, unavailable);
+    expect(changed({voice_device_mappings:{office:"alice", "assist_satellite.hall":"user:bob"}})).toBe(true);
+    expect(changed({voice_scope_policy:"unretained"})).toBe(false);
+    expect(changed({voice_device_mappings:{...before.voice_device_mappings, office:"alice"}})).toBe(false);
+    expect(changed({voice_device_mappings:{...before.voice_device_mappings, hall:"bob"}})).toBe(true);
+    expect(changed({voice_device_mappings:{...before.voice_device_mappings, hall:"unretained"}})).toBe(false);
+    expect(changed({voice_default_user_id:"bob"}, user => user === "bob")).toBe(false);
+    const inactive = {...before, voice_scope_policy:"shared"};
+    expect(broadensPersonalVoiceAccess(inactive, {...inactive, voice_default_user_id:"bob"}, canonical)).toBe(false);
   });
 
   it("keeps final navigation and settings-search terminology in the canonical metadata", () => {

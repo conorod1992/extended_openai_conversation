@@ -40,7 +40,7 @@ async def test_last_successful_unload_stops_globals_without_deleting_settings(
     hass, monkeypatch
 ):
     hass.data[OWNERS] = {"one", "two"}
-    quiet = SimpleNamespace(async_shutdown=AsyncMock())
+    quiet = SimpleNamespace(async_suspend=AsyncMock())
     broadcast = SimpleNamespace(async_shutdown=AsyncMock())
     hass.data.setdefault(DOMAIN, {})["quiet_hours_manager"] = quiet
     hass.data[intercom.DATA_KEY] = broadcast
@@ -52,9 +52,9 @@ async def test_last_successful_unload_stops_globals_without_deleting_settings(
         )
         assert await integration.async_unload_entry(hass, entry)
         if identity == "one":
-            quiet.async_shutdown.assert_not_awaited()
+            quiet.async_suspend.assert_not_awaited()
             broadcast.async_shutdown.assert_not_awaited()
-    quiet.async_shutdown.assert_awaited_once()
+    quiet.async_suspend.assert_awaited_once()
     broadcast.async_shutdown.assert_awaited_once()
     assert hass.data[OWNERS] == set()
     assert "quiet_hours_manager" not in hass.data[DOMAIN]
@@ -134,7 +134,7 @@ async def test_cold_setup_with_only_disabled_entries_never_starts_effects(
 
 
 @pytest.mark.parametrize("offline", [False, True])
-async def test_quiet_suspend_restore_and_resume_keep_true_original(
+async def test_quiet_suspend_and_resume_keep_true_original_without_device_writes(
     hass, monkeypatch, offline
 ):
     from copy import deepcopy
@@ -159,6 +159,7 @@ async def test_quiet_suspend_restore_and_resume_keep_true_original(
     hass.data.setdefault(DOMAIN, {})["quiet_hours_manager"] = manager
     await manager.async_reconcile(now=now)
     assert hass.states.get("media_player.bedroom").attributes["volume_level"] == 0.2
+    initial_calls = list(hass.services.async_call.await_args_list)
     identity = manager._state_entity_id()
     if offline:
         hass.states.async_set(
@@ -166,13 +167,13 @@ async def test_quiet_suspend_restore_and_resume_keep_true_original(
         )
     await integration._async_release_global_effects(hass, "entry")
     saved = deepcopy(manager._store.async_save.call_args.args[0])
-    assert hass.states.get(identity) is None
+    assert hass.states.get(identity).state == "on"
+    control = saved["active"]["controls"]["media_player.bedroom"]
+    assert control["original_value"] == 0.8 and not control.get("restoration_pending")
     if offline:
-        control = saved["active"]["controls"]["media_player.bedroom"]
-        assert control["original_value"] == 0.8 and control["restoration_pending"]
         hass.states.async_set("media_player.bedroom", "idle", {"volume_level": 0.2})
-    else:
-        assert hass.states.get("media_player.bedroom").attributes["volume_level"] == 0.8
+    assert hass.states.get("media_player.bedroom").attributes["volume_level"] == 0.2
+    assert hass.services.async_call.await_args_list == initial_calls
     assert manager._stopping
     assert not manager._unsubscribers
     replacement = _stateful_public_manager(hass)
@@ -185,6 +186,7 @@ async def test_quiet_suspend_restore_and_resume_keep_true_original(
         replacement.active["controls"]["media_player.bedroom"]["original_value"] == 0.8
     )
     assert hass.states.get("media_player.bedroom").attributes["volume_level"] == 0.2
+    assert hass.services.async_call.await_args_list == initial_calls
 
 
 async def test_broadcast_suspend_cancels_volatile_work_and_preserves_preferences(
@@ -198,9 +200,9 @@ async def test_broadcast_suspend_cancels_volatile_work_and_preserves_preferences
         ),
         async_save=AsyncMock(),
     )
-    monkeypatch.setattr(intercom, "PropagatingWriteStore", lambda *_: store)
+    monkeypatch.setattr(intercom, "_BroadcastStore", lambda *_, **__: store)
     monkeypatch.setattr(
-        hass, "async_create_task", lambda coro: asyncio.create_task(coro)
+        hass, "async_create_task", asyncio.create_task
     )
     hass.data[OWNERS] = {"entry"}
     manager = await intercom.async_get_intercom(hass)
@@ -212,10 +214,10 @@ async def test_broadcast_suspend_cancels_volatile_work_and_preserves_preferences
         "Dinner", entity_ids=["assist_satellite.kitchen"], context=Context()
     )
     await asyncio.sleep(0)
-    assert manager._drain_tasks
+    assert manager._workers
     await integration._async_release_global_effects(hass, "entry")
-    assert not manager._drain_tasks and not manager._queues
-    assert not manager._expiry_unsubscribers
+    assert not manager._workers and not manager._queues
+    assert not manager._expiry_by_message
     assert (
         manager.history()[0]["deliveries"]["assist_satellite.kitchen"]["status"]
         == "expired"
@@ -254,9 +256,10 @@ async def test_public_services_websocket_and_management_stay_suspended(
     hass.data[OWNERS] = set()
     handlers = {}
     hass.services.has_service.return_value = False
-    hass.services.async_register.side_effect = lambda _domain, name, handler, **_: (
+    hass.services.async_register.side_effect = lambda _domain, name, handler, *args, **kwargs: (
         handlers.update({name: handler})
     )
+    hass.async_run_hass_job = lambda job, call: job.target(call)
     monkeypatch.setattr(intercom_services, "async_setup_broadcast_api", AsyncMock())
     await intercom_services.async_setup_intercom_services(hass)
     quiet_hours._register_quiet_hours_actions(hass)
@@ -283,14 +286,14 @@ async def test_public_services_websocket_and_management_stay_suspended(
     assert "quiet_hours_manager" not in hass.data.get(DOMAIN, {})
 
 
-async def test_cancelled_unload_settles_global_shutdown(hass, monkeypatch):
+async def test_cancelled_unload_settles_global_suspension(hass, monkeypatch):
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def stop():
         entered.set()
         await release.wait()
 
-    quiet = SimpleNamespace(async_shutdown=stop)
+    quiet = SimpleNamespace(async_suspend=stop)
     broadcast = SimpleNamespace(async_shutdown=AsyncMock())
     hass.data[OWNERS] = {"entry"}
     hass.data.setdefault(DOMAIN, {})["quiet_hours_manager"] = quiet
@@ -327,14 +330,16 @@ async def test_suspension_cancels_running_broadcast_call(hass, monkeypatch):
             cancelled.set()
 
     monkeypatch.setattr(
-        hass, "async_create_task", lambda coro: asyncio.create_task(coro)
+        hass, "async_create_task", asyncio.create_task
     )
     monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
     hass.data[OWNERS] = {"entry"}
     manager = intercom.IntercomManager(hass)
     manager._enabled = True
     hass.data[intercom.DATA_KEY] = manager
-    hass.states.get.return_value = SimpleNamespace(state="idle")
+    hass.states.get.return_value = SimpleNamespace(
+        state="idle", attributes={"supported_features": intercom.ANNOUNCE_FEATURE}
+    )
     hass.services.async_call = announce
     monkeypatch.setattr(
         manager, "resolve_targets", lambda **_: ["assist_satellite.kitchen"]
@@ -345,7 +350,7 @@ async def test_suspension_cancels_running_broadcast_call(hass, monkeypatch):
     await entered.wait()
     await integration._async_release_global_effects(hass, "entry")
     assert cancelled.is_set()
-    assert not manager._drain_tasks and not manager._queues
+    assert not manager._workers and not manager._queues
 
 
 @pytest.mark.parametrize("condition", ["owned", "unavailable", "failure", "manual"])
@@ -411,7 +416,7 @@ async def test_startup_restoration_only_settles_saved_owned_controls(
         assert recovery.config.enabled
 
 
-async def test_component_startup_restores_before_failed_provider_auth(
+async def test_component_startup_restores_after_failed_provider_auth(
     hass, monkeypatch
 ):
     from copy import deepcopy
@@ -476,9 +481,16 @@ async def test_component_startup_restores_before_failed_provider_auth(
     hass.async_create_background_task = Mock(
         side_effect=lambda coro, _name, **_kwargs: asyncio.create_task(coro)
     )
+    on_component_setup = Mock()
+    monkeypatch.setattr(integration, "async_when_setup", on_component_setup)
     assert await integration.async_setup(hass, {})
+    assert hass.states.get("media_player.bedroom").attributes["volume_level"] == 0.2
     with pytest.raises(ConfigEntryAuthFailed):
         await integration.async_setup_entry(hass, entry)
+    entry.state = ConfigEntryState.SETUP_ERROR
+    call_hass, component, restore = on_component_setup.call_args.args
+    assert call_hass is hass and component == DOMAIN
+    await restore(hass, component)
     assert hass.states.get("media_player.bedroom").attributes["volume_level"] == 0.8
     assert hass.data[OWNERS] == set()
     assert "quiet_hours_manager" not in hass.data.get(DOMAIN, {})
@@ -542,3 +554,32 @@ async def test_startup_restoration_never_interrupts_an_operating_manager(
     monkeypatch.setattr(quiet_hours, "_RuntimeQuietHoursManager", factory)
     await quiet_hours.async_restore_saved_quiet_hours(hass)
     factory.assert_not_called()
+
+
+async def test_failed_setup_preserves_runtime_until_remaining_platform_unloads(monkeypatch):
+    from homeassistant.exceptions import ConfigEntryNotReady
+
+    _stub_setup(monkeypatch)
+    entry = _Entry("entry", 0)
+    hass = _hass(entry)
+    forward = hass.config_entries.async_forward_entry_setups = AsyncMock()
+    failure = HomeAssistantError("platform failed to initialize")
+    forward.side_effect = failure
+    hass.config_entries.async_unload_platforms = AsyncMock(side_effect=[False, False, True])
+    retire = AsyncMock()
+    monkeypatch.setattr(integration, "_async_retire_runtime_owners", retire)
+
+    with pytest.raises(HomeAssistantError) as raised:
+        await integration.async_setup_entry(hass, entry)
+    assert raised.value is failure
+    existing_client = entry.runtime_data
+    with pytest.raises(ConfigEntryNotReady, match="Previous setup could not unload"):
+        await integration.async_setup_entry(hass, entry)
+    assert entry.runtime_data is existing_client
+    assert forward.await_count == 1
+    retire.assert_not_awaited()
+
+    forward.side_effect = None
+    assert await integration.async_setup_entry(hass, entry)
+    assert forward.await_count == 2
+    retire.assert_awaited_once_with(hass, entry)

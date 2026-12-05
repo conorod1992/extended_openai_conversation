@@ -168,10 +168,15 @@ async def test_export_serialization_failure_removes_temp_archive_and_is_normaliz
     monkeypatch, hass, tmp_path
 ) -> None:
     snapshot = _document()
-    snapshot["memories"]["memories"][0]["content"] = object()
     monkeypatch.setattr(
         backup, "async_collect_backup_snapshot", AsyncMock(return_value=snapshot)
     )
+
+    def fail_after_writing_prefix(_document, _limit):
+        yield b'{"format":'
+        raise TypeError("injected serialization failure after a partial write")
+
+    monkeypatch.setattr(backup_transfer, "iter_bounded_json", fail_after_writing_prefix)
 
     created_paths: list[str] = []
     real_mkstemp = backup_transfer.tempfile.mkstemp

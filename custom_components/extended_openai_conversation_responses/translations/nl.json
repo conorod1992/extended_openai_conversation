@@ -96,6 +96,10 @@
             "name": "Query image",
             "description": "Take in images and answer questions about them",
             "fields": {
+                "azure_model": {
+                    "name": "Onderliggend Azure-model",
+                    "description": "Voer bij een aangepaste Azure-implementatienaam de ID van het onderliggende model in om de API-indeling en de standaardlimiet voor uitvoertokens te bepalen."
+                },
                 "config_entry": {
                     "name": "Config Entry",
                     "description": "The config entry to use for this service"

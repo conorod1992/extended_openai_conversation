@@ -9,7 +9,7 @@ globalThis.customElements = {define() {}, get(name) { return name === "ha-select
 globalThis.CSS = {escape:value => value};
 
 export const {ExtendedOpenAIManagementPanel} = await import("../custom_components/extended_openai_conversation_responses/frontend/management-panel.js");
-export const {saveConfiguration, saveConfigurationAcrossRestart} = await import("../custom_components/extended_openai_conversation_responses/frontend/management-actions.js");
+export const {saveConfiguration} = await import("../custom_components/extended_openai_conversation_responses/frontend/management-actions.js");
 export const {discardConfigurationDraft} = await import("../custom_components/extended_openai_conversation_responses/frontend/configuration-acknowledgement.js");
 export const {captureConfigurationSubmission, configurationSubmissionIsCurrent, reconcileConfigurationAcknowledgement} = await import("../custom_components/extended_openai_conversation_responses/frontend/configuration-acknowledgement.js");
 export const {retainPanelDrafts, restorePanelDrafts, stopDraftRecovery} = await import("../custom_components/extended_openai_conversation_responses/frontend/management-draft-lifecycle.js");
@@ -70,7 +70,8 @@ export function fixture() {
         if (gate) {
           state.writeGate = null; gate.entered = true;
           await gate.release.promise;
-          if (gate.outcome !== "success") throw Object.assign(new Error(gate.outcome === "conflict" ? "Configuration changed in another tab" : "Controlled write failure"), {name:gate.outcome === "cancel" ? "AbortError" : "Error"});
+          if (gate.outcome === "conflict") throw Object.assign(new Error("Configuration changed in another tab"), {code:"invalid_request"});
+          if (gate.outcome !== "success") throw Object.assign(new Error("Controlled write failure"), {name:gate.outcome === "cancel" ? "AbortError" : "Error"});
         }
         assert.equal(request.revision, current.revision, "adapter rejects an obsolete write revision");
         current.config = {...current.config, ...copy(request.config)};

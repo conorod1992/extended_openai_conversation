@@ -3,6 +3,7 @@ import {voiceMappingDraftDirty} from "./voice-mapping-draft.js";
 import {configurationDraftBaseline} from "./configuration-acknowledgement.js";
 
 export const CONFIGURATION_CONTROLS = "[data-config],[data-memory-config],#voice-mappings,[data-local-intent-exclusion],.regex-pattern,.regex-replacement";
+export const isOptionalSamplingKey = (key) => key === "temperature" || key === "top_p";
 export const isTimeoutKey = (key) => /^(archive_session|conversation)_timeout_minutes$/.test(key);
 export const validTimeout = (value) => Number.isInteger(value) && value >= 1 && value <= 1440;
 export const skillNamesFromText = (value) => String(value || "").split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
@@ -37,13 +38,16 @@ export function configurationControlValue(control) {
   }
   if (control.dataset?.type === "boolean" || control.type === "checkbox") return Boolean(control.checked);
   if (control.dataset?.type === "number") {
-    if (control.validity?.badInput || (typeof value === "string" && !value.trim())) return value;
+    if (control.validity?.badInput) return value;
+    if (typeof value === "string" && !value.trim()) return isOptionalSamplingKey(key) && value === "" ? null : value;
     if (value === "true" || value === "false") return value === "true";
     const number = Number(value);
     // Keep malformed recovery text for validation. JSON converts NaN and
     // Infinity to null, and empty recovery text does not specify zero.
-    return Number.isFinite(number) ? number : value;
+    if (isOptionalSamplingKey(key)) return Number.isFinite(number) && String(number) === value ? number : value;
+    return Number.isSafeInteger(number) && /^[+-]?\d+(?:\.0+)?$/.test(value) ? number : value;
   }
+  if (key === "reasoning_effort" && value === "") return null;
   if (key === "skills") return skillNamesFromText(value);
   if (key?.startsWith("guest_readable_") || key?.startsWith("guest_controllable_")) {
     return String(value).split(",").map((item) => item.trim()).filter(Boolean);
@@ -56,6 +60,7 @@ export function configurationControlValue(control) {
 export function applyConfigurationControl(panel, control, preserveText = true) {
   if (!panel._draft || !control) return null;
   const key = configKeyForControl(control);
+  if (control.selectedOptions?.[0]?.hasAttribute("data-invalid-saved-value")) return {key, changed:false};
   let value = configurationControlValue(control);
   // A partial timeout edit belongs to the input, while the draft retains
   // the last valid value for saving when its parent setting is disabled.
@@ -100,13 +105,20 @@ export function applyConfigurationControl(panel, control, preserveText = true) {
 // A noncommitting read is a preview snapshot, preserving draft/model ownership.
 export function readConfigurationDraft(panel, commit = true) {
   const root = panel.shadowRoot;
+  const baseline = configurationDraftBaseline(panel) || panel._result;
   const state = {_draft:clone(panel._draft || panel._result?.config || {}), _draftTitle:panel._draftTitle, _configData:panel._configData};
   if (root.querySelector("#local-intent-list")) state._draft.local_intent_exclusions = [];
   if (root.querySelector("#regex-rules")) {
     state._draft.speech_regex_replacements = [...root.querySelectorAll(".rule-row")].map((_, index) =>
       clone(state._draft.speech_regex_replacements?.[index] || {pattern:"", replacement:""}));
   }
-  root.querySelectorAll(CONFIGURATION_CONTROLS).forEach((control) => applyConfigurationControl(state, control));
+  root.querySelectorAll(CONFIGURATION_CONTROLS).forEach((control) => {
+    const key = configKeyForControl(control);
+    // Repair controls can display a placeholder or an unchecked switch for a
+    // damaged value. Only a targeted edit may replace the saved projection.
+    if (baseline?.configuration_repair?.[key] && same(state._draft[key], baseline.config?.[key])) return;
+    applyConfigurationControl(state, control);
+  });
   if (commit) {
     panel._eocPendingModelPreparation?.rebindDraft?.(panel._draft, state._draft);
     panel._draft = state._draft;

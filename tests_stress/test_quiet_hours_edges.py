@@ -176,8 +176,11 @@ async def test_control_changes_then_raises_preserves_durable_ownership(
         assert faults == [(target, desired)] and calls == [(target, desired)]
         owned = manager.active["controls"][target]
         assert owned["original_value"] == original and owned["quiet_value"] == desired
-        assert owned["application_state"] == "prepared"
+        assert owned["application_state"] == "applied"
         assert hass.states.get(target).context.id == owned["application_context_id"]
+        if kind == "volume":
+            assert owned["attained_value"] == desired
+            assert owned["attained_context_id"] == owned["application_context_id"]
         assert (
             json.loads(Path(manager._store.path).read_text())["data"]["active"][
                 "controls"
@@ -201,18 +204,7 @@ async def test_control_changes_then_raises_preserves_durable_ownership(
         if manual:
             assert target not in manager.active["controls"]
         else:
-            assert manager.active["controls"][target] == {
-                **owned,
-                "application_state": "applied",
-                **(
-                    {
-                        "attained_value": desired,
-                        "attained_context_id": owned["application_context_id"],
-                    }
-                    if kind == "volume"
-                    else {}
-                ),
-            }
+            assert manager.active["controls"][target] == owned
         assert calls == before_restart
         assert json.loads(Path(manager._store.path).read_text())["data"]["active"][
             "controls"

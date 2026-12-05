@@ -2,9 +2,13 @@
 
 import ast
 import json
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 
+import pytest
 import yaml
 
 from ci.release_certification import (
@@ -54,16 +58,250 @@ def test_all_genuine_dev_lanes_use_exact_native_fixtures():
         fallback["env"]["EXPECTED_HA_CORE_SHA"]
         == "${{ needs.prepare.outputs.ha-core-sha }}"
     )
+    upcoming = (ROOT / "ci/run_real_ha_upcoming_tests.sh").read_text()
     assert (
         'python ci/run_ha_dev_pytest.py --core-sha "${EXPECTED_HA_CORE_SHA:?}"'
-        in (ROOT / "ci/run_real_ha_upcoming_tests.sh").read_text()
+        in upcoming
     )
+    assert "bash ci/run_prebuilt_ha_dev.sh upcoming" in "\n".join(
+        step.get("run", "") for step in steps
+    )
+    assert (
+        "exec bash ci/run_real_ha_upcoming_tests.sh"
+        in (ROOT / "ci/run_prebuilt_ha_dev.sh").read_text()
+    )
+    assert "components/esphome/manifest.json" in upcoming
+    assert (
+        'python ci/install_ha_dependencies.py --manifest "$ESPHOME_MANIFEST"'
+        in upcoming
+    )
+    assert "tests_real_ha/test_exact_action_timing_esphome.py" in upcoming
 
 
 def workflow(filename):
     return yaml.safe_load(
         (ROOT / ".github/workflows" / filename).read_text(encoding="utf-8")
     )
+
+
+def test_release_acceptance_uses_exact_fixtures_and_core_dependencies():
+    release = workflow("release.yml")["jobs"]["release"]["steps"]
+    before_install, before_upgrade, verify, upgrade, restart = (
+        next(index for index, step in enumerate(release) if step.get("name") == name)
+        for name in (
+            "Install stable Home Assistant test harness",
+            "Install requirements for previous and candidate payloads",
+            "Verify resolved Home Assistant environment",
+            "Verify latest published release upgrades to staged candidate",
+            "Verify clean packaged install and cold restart",
+        )
+    )
+    assert before_install < before_upgrade < verify < upgrade < restart
+    install = release[before_install]["run"]
+    assert 'python ci/resolve_ha_test_plugin.py "$VERSION"' in install
+    assert 'python ci/install_ha_test_plugin.py "$VERSION" "$PLUGIN_VERSION"' in install
+    assert "python -m pip install --constraint" in install
+    assert "ci/install_ha_dependencies.py" in release[before_upgrade]["run"]
+    assert "steps.previous_release.outputs.historical_ha == ''" in release[before_upgrade]["if"]
+    assert (
+        ' --manifest "$FROM_COMPONENT/manifest.json"' in release[before_upgrade]["run"]
+    )
+    assert ' --manifest "$TO_COMPONENT/manifest.json"' in release[before_upgrade]["run"]
+    assert "python -m ci.verify_release_ha_environment" in release[verify]["run"]
+    assert "python -m pip check" in release[verify]["run"]
+    historical = next(step for step in release if step.get("name") == "Prepare the compatible runtime for the published source")
+    assert historical["env"]["HISTORICAL_HA_VERSION"] == "${{ steps.previous_release.outputs.historical_ha }}"
+    assert "UPGRADE_RELEASED_PYTHON=" in historical["run"]
+    acceptance = workflow("upgrade-acceptance.yml")["jobs"]["upgrade"]["steps"]
+    dependencies = next(step for step in acceptance if step.get("name") == "Install requirements in the candidate environment")
+    assert 'if [[ -z "$HISTORICAL_HA_VERSION" ]]; then' in dependencies["run"]
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or not shutil.which("bash"), reason="GitHub Bash runner"
+)
+@pytest.mark.parametrize(
+    ("tag", "release", "diagnostic"),
+    [
+        ("different", "absent", "Tag 7.0.0 already exists"),
+        ("absent", "absent", ""),
+        ("unreachable", "absent", "Could not verify"),
+        ("certified", "absent", ""),
+        ("certified", "exists", "Release 7.0.0 already exists"),
+        ("certified", "unreachable", "GitHub API unavailable"),
+    ],
+    ids=[
+        "off-sha-tag",
+        "confirmed-absent",
+        "git-transport-failure",
+        "retry-certified-tag",
+        "release-exists",
+        "api-transport-failure",
+    ],
+)
+def test_candidate_tag_precheck_fails_closed(tmp_path, tag, release, diagnostic):
+    steps = workflow("release.yml")["jobs"]["release"]["steps"]
+    guard = next(step["run"] for step in steps if step.get("id") == "release_guard")
+    output = tmp_path / "output"
+    history = tmp_path / "history"
+    fixture = """\
+gh() {
+    [[ "$*" == 'api --paginate repos/owner/repo/releases?per_page=100 --jq .[] | .tag_name' ]] || return 99
+    case "$RELEASE" in
+      exists) printf '6.8.3\\n7.0.0\\n' ;;
+      absent) printf '6.8.3\\n' ;;
+      unreachable) echo 'GitHub API unavailable' >&2; return 1 ;;
+    esac
+}
+git() {
+    [[ "$*" == "ls-remote --exit-code --tags origin refs/tags/7.0.0" ]] || return 99
+    case "$TAG" in
+      certified) printf '%s\\trefs/tags/7.0.0\\n' "$SOURCE_SHA" ;;
+      different) printf '%s\\trefs/tags/7.0.0\\n' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
+      absent) return 2 ;;
+      unreachable) echo 'fatal: repository transport unavailable' >&2; return 128 ;;
+    esac
+}
+python() {
+    [[ "$*" == "-m ci.release_history --repository owner/repo" ]] || return 99
+    touch "$HISTORY_LOOKUP"
+}
+"""
+    result = subprocess.run(
+        ["bash", "-ec", fixture + guard],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "VERSION": "7.0.0",
+            "CURRENT_VERSION": "7.0.0",
+            "RELEASE_REPOSITORY": "owner/repo",
+            "SOURCE_SHA": "a" * 40,
+            "TAG": tag,
+            "RELEASE": release,
+            "GITHUB_OUTPUT": str(output),
+            "HISTORY_LOOKUP": str(history),
+        },
+        check=False,
+    )
+    if not diagnostic:
+        assert result.returncode == 0
+        assert output.read_text() == "latest_release=\n"
+        assert history.exists()
+    else:
+        assert result.returncode != 0
+        assert diagnostic in result.stdout + result.stderr
+        assert not output.exists()
+        assert not history.exists()
+
+
+def test_release_browser_selection_matches_clean_install():
+    release = workflow("release.yml")["jobs"]["release"]
+    steps = {step.get("name"): step for step in release["steps"]}
+    install = steps["Install Firefox and WebKit"]
+    smoke = steps["Verify Firefox and WebKit critical browser paths"]
+    installed = install["run"].split()[-2:]
+    command = smoke["run"]
+    assert install["env"] == smoke["env"] == {
+        "PLAYWRIGHT_BROWSERS_PATH": "${{ runner.temp }}/release-browsers"
+    }
+    assert [flag.removeprefix("--project=") for flag in command.split() if flag.startswith("--project=")] == installed
+    assert "--config=playwright.cross-browser-smoke.config.mjs" in command
+
+
+def test_release_publication_verifies_certified_tag_before_creating_release():
+    release = workflow("release.yml")["jobs"]["release"]["steps"]
+    certification = next(step for step in release if step.get("name") == "Verify exact-source certification")
+    publish = next(step for step in release if step.get("name") == "Create GitHub release")
+    guard = next(step for step in release if step.get("id") == "release_guard")
+    source = next(step for step in release if step.get("id") == "source")
+    assert release.index(source) < release.index(guard) < release.index(certification) < release.index(publish)
+    assert guard["env"]["SOURCE_SHA"] == certification["env"]["SOURCE_SHA"]
+    assert publish["env"]["RELEASE_SHA"] == certification["env"]["SOURCE_SHA"]
+    command = publish["run"]
+    assert 'git push origin "$RELEASE_SHA:$TAG_REF"' in command
+    assert command.index("git ls-remote") < command.index("gh release create")
+    assert '!= "$RELEASE_SHA"' in command
+    assert "--verify-tag" in command
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or not shutil.which("bash"), reason="GitHub Bash runner"
+)
+@pytest.mark.parametrize("existing", ["absent", "certified", "different"])
+def test_publish_shell_fails_closed_on_concurrent_tag(tmp_path, existing):
+    steps = workflow("release.yml")["jobs"]["release"]["steps"]
+    command = next(step["run"] for step in steps if step.get("name") == "Create GitHub release")
+    source = "a" * 40
+    tag = "refs/tags/7.0.0"
+    fixture = """\
+git() {
+    case "$1" in
+      push)
+        [[ "$*" == "push origin $RELEASE_SHA:refs/tags/$VERSION" ]] || return 99
+        if [[ "$EXISTING" == absent ]]; then printf '%s' "$RELEASE_SHA" > "$TAG_FILE"; fi ;;
+      ls-remote)
+        printf '%s\trefs/tags/%s\n' "$(cat "$TAG_FILE")" "$VERSION" ;;
+      *) return 99 ;;
+    esac
+}
+gh() {
+    [[ "$*" == "release create $VERSION --verify-tag --title $VERSION --generate-notes" ]]
+    touch "$PUBLISHED"
+}
+"""
+    tag_file = tmp_path / "tag"
+    published = tmp_path / "published"
+    if existing != "absent":
+        tag_file.write_text(source if existing == "certified" else "b" * 40)
+    result = subprocess.run(
+        ["bash", "-ec", fixture + command],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "EXISTING": existing,
+            "RELEASE_SHA": source,
+            "TAG_FILE": str(tag_file),
+            "PUBLISHED": str(published),
+            "VERSION": tag.rsplit("/", 1)[-1],
+        },
+        check=False,
+    )
+    assert (result.returncode == 0) == (existing != "different"), result.stderr
+    assert published.exists() == (existing != "different")
+    assert tag_file.read_text() == (source if existing != "different" else "b" * 40)
+
+
+def test_release_requires_fresh_upgrade_from_verified_published_release():
+    release = workflow("release.yml")["jobs"]["release"]["steps"]
+    by_id = {step.get("id"): step for step in release}
+    guard = by_id["release_guard"]
+    previous = by_id["previous_release"]
+    upgrade = next(
+        step
+        for step in release
+        if step.get("name")
+        == "Verify latest published release upgrades to staged candidate"
+    )
+    assert release.index(guard) < release.index(previous) < release.index(upgrade)
+    assert "set -euo pipefail" in guard["run"]
+    assert (
+        'LATEST_RELEASE="$(python -m ci.release_history --repository "$RELEASE_REPOSITORY")"'
+        in guard["run"]
+    )
+    assert 'echo "latest_release=$LATEST_RELEASE" >> "$GITHUB_OUTPUT"' in guard["run"]
+    assert (
+        previous["env"]["LATEST_RELEASE"]
+        == "${{ steps.release_guard.outputs.latest_release }}"
+    )
+    assert 'git archive "$LATEST_RELEASE"' in previous["run"]
+    assert upgrade["if"] == "steps.previous_release.outputs.has_previous == 'true'"
+    assert (
+        upgrade["env"]["UPGRADE_FROM_VERSION"]
+        == "${{ steps.previous_release.outputs.version }}"
+    )
+    assert "tests_real_ha/test_release_upgrade_acceptance.py" in upgrade["run"]
 
 
 def test_every_enhanced_job_checks_out_the_one_prepare_candidate():
@@ -122,7 +360,8 @@ def test_enhanced_dispatch_can_run_the_scheduled_intensity_matrix():
     weekly = python_matrix(enhanced_plan("schedule", ENHANCED_WEEKLY), scheduled=True)
     lifetime = [row for row in weekly if row["campaign"] == "long-lifetime"]
     assert {(row["intensity"], row["partition"]) for row in lifetime} == {
-        ("normal", "reload"), ("normal", "uninterrupted")
+        ("normal", "reload"),
+        ("normal", "uninterrupted"),
     }
 
 
@@ -191,9 +430,16 @@ def test_existing_historical_matrix_supports_complete_dispatch_and_exact_checkou
 
 
 def test_supported_sdk_policy_matches_matrix_and_manifest_ceiling():
-    sdk = workflow("openai-sdk-compatibility.yml")["jobs"]["sdk-contract"]
-    assert sdk["strategy"]["matrix"]["sdk"] == [*SUPPORTED_SDK_LANES, ADVISORY_SDK_LANE]
-    assert sdk["continue-on-error"] == "${{ matrix.sdk == 'latest-3x-early-warning' }}"
+    jobs = workflow("openai-sdk-compatibility.yml")["jobs"]
+    sdk, dev_sdk = jobs["sdk-contract"], jobs["ha-dev-sdk-contract"]
+    stable_lanes = sdk["strategy"]["matrix"]["sdk"]
+    dev_lanes = [row["sdk"] for row in dev_sdk["strategy"]["matrix"]["include"]]
+    assert stable_lanes + dev_lanes == [*SUPPORTED_SDK_LANES, ADVISORY_SDK_LANE]
+    assert "continue-on-error" not in sdk
+    assert (
+        dev_sdk["continue-on-error"]
+        == "${{ matrix.sdk == 'ha-dev-sdk-early-warning' }}"
+    )
     checkout = next(
         step
         for step in sdk["steps"]
@@ -440,15 +686,17 @@ def test_enhanced_prebuilt_lanes_keep_exact_browser_ha_and_certification_coverag
     assert "python ci/actions_schedule.py" in schedule_campaigns["run"]
 
 
-def test_active_release_upgrade_builds_a_verified_historical_runtime():
+def test_release_upgrade_builds_a_verified_historical_runtime_for_published_pins():
     steps = workflow("upgrade-acceptance.yml")["jobs"]["upgrade"]["steps"]
     historical = next(
         step
         for step in steps
-        if "active published-release journey" in step.get("name", "")
+        if step.get("name") == "Build compatible runtime for the published release"
     )
-    assert historical["if"] == "steps.payloads.outputs.from_version == '6.8.3'"
-    assert historical["env"]["HISTORICAL_HA_VERSION"] == "2026.9.4"
+    assert historical["if"] == "steps.payloads.outputs.historical_ha != ''"
+    assert historical["env"]["HISTORICAL_HA_VERSION"] == "${{ steps.payloads.outputs.historical_ha }}"
+    payloads = next(step for step in steps if step.get("id") == "payloads")
+    assert 'print("2026.9.4" if "openai==2.45.0"' in payloads["run"]
     assert "bash ci/prepare_historical_runtime.sh" in historical["run"]
     assert (
         "UPGRADE_RELEASED_PYTHON=$HISTORICAL_RUNTIME_DIR/bin/python"

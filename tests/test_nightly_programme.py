@@ -53,7 +53,7 @@ def test_programme_rejects_nonimmutable_expected_dev_source():
     assert programme_errors(SHA, "2026.9.4", [], {}, expected_ha_dev_sha="dev")
 
 
-@pytest.mark.parametrize("lane", ["2.21.0", "2.45.0", "3.10.0", "3.26.0"])
+@pytest.mark.parametrize("lane", ["2.21.0", "2.45.0", "3.10.0", "3.26.0", "3.60.0"])
 @pytest.mark.parametrize("fault", [None, "ha", "sdk", "lane"])
 def test_sdk_programme_uses_each_reviewed_ha_snapshot(lane, fault):
     from ci.enhanced_evidence import SCHEMA
@@ -62,12 +62,13 @@ def test_sdk_programme_uses_each_reviewed_ha_snapshot(lane, fault):
     stable = "2026.11.1"
     version = SUPPORTED_SDK_HA_VERSIONS[lane]
     item = envelope() | {"schema": SCHEMA, "workflow_kind": "sdk", "lane": lane}
-    item["environment"]["packages"].update(
-        homeassistant=stable if version == "stable" else version, openai=lane
-    )
-    if fault == "ha":
-        item["environment"]["packages"]["homeassistant"] = "2026.6.0"
-    elif fault == "sdk":
+    if len(version) == 40:
+        item["environment"]["homeassistant_source_commit"] = SHA if fault == "ha" else version
+        version = "2027.1.0.dev0"
+    elif fault == "ha":
+        version = "2026.6.0"
+    item["environment"]["packages"].update(homeassistant=version, openai=lane)
+    if fault == "sdk":
         item["environment"]["packages"]["openai"] = "3.27.0"
     elif fault == "lane":
         item["lane"] = "unreviewed"
@@ -88,7 +89,11 @@ def test_reviewed_sdk_ha_snapshots_match_the_workflow_matrix():
     from ci.release_certification import SUPPORTED_SDK_HA_VERSIONS, SUPPORTED_SDK_LANES
 
     workflow = yaml.safe_load(Path(".github/workflows/openai-sdk-compatibility.yml").read_text(encoding="utf-8"))
-    matrix = next(job["strategy"]["matrix"]["include"] for job in workflow["jobs"].values() if "include" in job.get("strategy", {}).get("matrix", {}))
+    matrix = [
+        row
+        for name in ("sdk-contract", "ha-dev-sdk-contract")
+        for row in workflow["jobs"][name]["strategy"]["matrix"]["include"]
+    ]
     assert set(SUPPORTED_SDK_HA_VERSIONS) == set(SUPPORTED_SDK_LANES)
     assert {row["sdk"]: row["ha"] for row in matrix if row["sdk"] in SUPPORTED_SDK_LANES} == SUPPORTED_SDK_HA_VERSIONS
 

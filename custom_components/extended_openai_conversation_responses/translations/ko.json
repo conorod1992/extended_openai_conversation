@@ -96,6 +96,10 @@
             "name": "Query image",
             "description": "Take in images and answer questions about them",
             "fields": {
+                "azure_model": {
+                    "name": "기본 Azure 모델",
+                    "description": "사용자 지정 Azure 배포 이름을 사용하는 경우, API 형식과 기본 출력 토큰 한도를 결정할 모델 ID를 입력하세요."
+                },
                 "config_entry": {
                     "name": "Config Entry",
                     "description": "The config entry to use for this service"

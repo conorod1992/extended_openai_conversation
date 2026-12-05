@@ -276,11 +276,15 @@ async def test_canonical_knowledge_survives_storage_reload_and_export():
         "content": "One\nTwo",
     }
     assert knowledge_source_as_dict(records[0]) == expected
-    assert storage.data == {"sources": [expected]}
+    assert storage.data == {"sources": [raw]}
     fresh = KnowledgeLibrary(storage)
     await fresh.async_initialize()
     assert await fresh.async_backup_data() == {"sources": [expected]}
     assert (await fresh.async_get_section("guide"))["returned_characters"] > 0
+    saved = await fresh.async_update("guide", description="Confirmed edit")
+    assert storage.data == {"sources": [{
+        **expected, "description": "Confirmed edit", "updated_at": saved.updated_at,
+    }]}
 
 
 async def test_canonical_temporary_memory_and_first_record_budget_survive_reload():
@@ -385,7 +389,10 @@ async def test_successful_restore_reports_cleanup_pending_without_repeating(
 def test_staging_owner_remains_retryable_after_failed_close(tmp_path, monkeypatch):
     directory = tmp_path / "owner"
     directory.mkdir()
-    (directory / "private").write_text("private")
+    (directory / "owner.lock").touch()
+    private = directory / "private"
+    private.mkdir()
+    (private / "payload").write_text("private")
     owner = staging.TransferStagingOwner(directory, BytesIO())
     original = staging.shutil.rmtree
     monkeypatch.setattr(
@@ -394,6 +401,7 @@ def test_staging_owner_remains_retryable_after_failed_close(tmp_path, monkeypatc
     with pytest.raises(OSError):
         owner.close()
     assert not owner.lock_handle.closed
+    assert (directory / "owner.lock").exists()
     monkeypatch.setattr(staging.shutil, "rmtree", original)
     owner.close()
     assert owner.lock_handle.closed and not directory.exists()
@@ -753,4 +761,4 @@ async def test_failed_save_reconciliation_decodes_the_actual_durable_generation(
         fresh = TemporaryMemory(storage)
     await fresh.async_initialize()
     assert await fresh.async_backup_data() == expected
-    assert storage.data == expected
+    assert storage.data == (payload if kind == "knowledge" else expected)

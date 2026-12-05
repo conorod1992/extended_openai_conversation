@@ -162,6 +162,88 @@ async def test_async_pipeline_preserves_builtin_cleanup_when_custom_stage_fails(
     assert result == "HA is ready"
 
 
+async def test_async_completed_cleanup_is_inert_when_disabled():
+    original = "**HA** https://example.test is ready."
+    config = _config(
+        [{"pattern": "HA", "replacement": "Home Assistant"}],
+        speech_processing_enabled=False,
+        speech_strip_markdown=True,
+        speech_strip_urls=True,
+    )
+    assert await async_process_speech_text(_ExecutorHass(), original, config) == original
+
+
+async def test_live_and_preview_keep_regex_atomic_while_legacy_sync_skips_invalid():
+    from custom_components.extended_openai_conversation_responses.speech import (
+        process_speech_text,
+    )
+
+    config = _config([
+        {"pattern": "x", "replacement": "y"},
+        {"pattern": "(", "replacement": "invalid"},
+        {"pattern": "y", "replacement": "z"},
+    ])
+    assert process_speech_text("x", config) == "z"
+    assert await async_process_speech_text(_ExecutorHass(), "x", config) == "x"
+
+
+async def test_speech_worker_limit_bounds_wait_and_releases_slots(monkeypatch):
+    monkeypatch.setattr(regex_execution, "_SPEECH_REGEX_WORKERS", 2)
+    monkeypatch.setattr(regex_execution, "_SPEECH_REGEX_SLOT_TIMEOUT_SECONDS", 0.05)
+    started = 0
+    full = asyncio.Event()
+    release = asyncio.Event()
+
+    async def run_worker(_payload):
+        nonlocal started
+        started += 1
+        if started == 2:
+            full.set()
+        await release.wait()
+        return {"text": "new", "invalid": [], "overflow": False}
+
+    monkeypatch.setattr(regex_execution, "_async_communicate_with_regex_worker", run_worker)
+    rules = [{"pattern": "old", "replacement": "new"}]
+    async with asyncio.timeout(2):
+        workers = [asyncio.create_task(_async_apply_speech_replacements("old", rules)) for _ in range(2)]
+        try:
+            await full.wait()
+            queued = asyncio.create_task(_async_apply_speech_replacements("old", rules))
+            await asyncio.sleep(0)
+            queued.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await queued
+            warnings = []
+            assert await _async_apply_speech_replacements("old", rules, warnings=warnings) == "old"
+            assert "workers are busy" in warnings[0]
+            assert started == 2
+        finally:
+            release.set()
+            assert await asyncio.gather(*workers) == ["new", "new"]
+        assert await _async_apply_speech_replacements("old", rules) == "new"
+        assert started == 3
+
+
+async def test_worker_timeout_drains_large_output_before_releasing_capacity(monkeypatch):
+    script = 'import sys, time; sys.stdout.write("x" * 500000); sys.stdout.flush(); time.sleep(30)'
+    monkeypatch.setattr(regex_execution, "_REGEX_WORKER", script)
+    monkeypatch.setattr(regex_execution, "_CONFIGURED_REGEX_TIMEOUT_SECONDS", 0.2)
+    original_create = asyncio.create_subprocess_exec
+    processes = []
+
+    async def create(*args, **kwargs):
+        process = await original_create(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
+    async with asyncio.timeout(3):
+        with pytest.raises(HomeAssistantError, match="execution limit"):
+            await _async_run_regex_worker({"op": "sub_many"})
+    assert len(processes) == 1
+    assert processes[0].returncode is not None
+
+
 async def test_worker_is_killed_when_parent_task_is_cancelled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

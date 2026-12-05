@@ -22,6 +22,7 @@ from . import function_configuration_mutations as function_mutations
 from .agent_config import (
     AgentConfigError,
     agent_config_defaults,
+    agent_config_model_repair_snapshot,
     agent_config_snapshot,
     agent_retention_snapshot,
     configured_function_tool_metadata_from_data,
@@ -37,6 +38,7 @@ from .const import (
     CONF_FUNCTION_GROUPS,
     CONF_FUNCTION_TOOLS,
     CONF_GUEST_ALLOWED_GROUP_IDS,
+    CONF_REASONING_EFFORT,
     CONF_SKILLS,
     DEFAULT_FUNCTION_GROUPS,
 )
@@ -89,6 +91,7 @@ class _PersistedProjection:
     preparsed_function_tools: Any = field(default_factory=lambda: _MISSING)
     repair_state: FunctionConfigurationRepairState | None = None
     repair_snapshot: dict[str, Any] | None = None
+    repair_issues: dict[str, str] = field(default_factory=dict)
     snapshot_generation: int = field(default_factory=catalog_generation)
     snapshot_provider: str | None = None
 
@@ -342,6 +345,9 @@ def normalized_persisted_config_snapshot(
             reused_defaults = True
         else:
             source = dict(projection.data)
+            if source.get(CONF_REASONING_EFFORT) is None:
+                # The runtime inherits the model's recommendation for saved null.
+                source.pop(CONF_REASONING_EFFORT, None)
             if preparsed_function_tools is not _MISSING:
                 source[CONF_FUNCTION_TOOLS] = preparsed_function_tools
                 projection.snapshot = agent_config_snapshot(
@@ -547,7 +553,7 @@ def persist_valid_function_configuration(
     try:
         seed_persisted_config_projection(entry, subentry, snapshot, revision)
     except Exception:
-        _LOGGER.warning(
+        _LOGGER.debug(
             "Committed Function configuration could not seed its optional cache"
         )
     projection_ms += (perf_counter() - phase) * 1000
@@ -682,16 +688,29 @@ def safe_configuration_payload(
             safe = dict(projection.data)
             safe[CONF_FUNCTION_TOOLS] = state.valid
             safe[CONF_FUNCTION_GROUPS] = state.groups
-            projection.repair_snapshot = (
-                management_loading_performance._snapshot_normalized_configuration(
-                    safe, validated=True, provider=provider
+            projection.repair_issues.clear()
+            try:
+                projection.repair_snapshot = agent_config_model_repair_snapshot(
+                    safe,
+                    preparsed_function_tools=True,
+                    provider=provider,
+                    issues=projection.repair_issues,
                 )
-            )
+            except AgentConfigError:
+                # Keep the existing Function repair route when another field
+                # falls outside the General and Voice Identity repair scope.
+                projection.repair_issues.clear()
+                projection.repair_snapshot = (
+                    management_loading_performance._snapshot_normalized_configuration(
+                        safe, validated=True, provider=provider
+                    )
+                )
         config = deepcopy(projection.repair_snapshot)
         return {
             "title": projection.title,
             "revision": projection.revision,
             "config": config,
+            "configuration_repair": dict(projection.repair_issues),
             "defaults": deepcopy(_cached_repair_defaults(catalog_generation())),
             "options": management_ui.agent_config_options(),
             "model_capabilities": management_ui._configuration_model_capabilities(

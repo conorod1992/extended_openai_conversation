@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-from homeassistant.exceptions import HomeAssistantError
-
 from custom_components.extended_openai_conversation_responses.agent_config import (
     AgentConfigError,
     validate_function_tools,
@@ -13,10 +11,12 @@ from custom_components.extended_openai_conversation_responses.agent_config impor
 from custom_components.extended_openai_conversation_responses.function_execution import (
     validate_function_arguments,
     validate_function_schema,
+    validate_strict_function_schema,
 )
 from custom_components.extended_openai_conversation_responses.model_payload import (
     prepare_model_function_tools,
 )
+from homeassistant.exceptions import HomeAssistantError
 
 
 def _native_tool(parameters: dict) -> dict:
@@ -32,6 +32,73 @@ def _native_tool(parameters: dict) -> dict:
 
 def _configured(parameters: dict) -> dict:
     return validate_function_tools([_native_tool(parameters)])[0]
+
+
+def test_strict_schema_rejects_an_explicit_empty_nested_any_of() -> None:
+    parameters = {
+        "type": "object",
+        "properties": {"choice": {"anyOf": []}},
+        "required": ["choice"],
+        "additionalProperties": False,
+    }
+    with pytest.raises(HomeAssistantError, match=r"anyOf.*non-empty"):
+        validate_strict_function_schema(parameters)
+
+
+@pytest.mark.parametrize(
+    ("child", "reason"),
+    [
+        (False, "must be an object"),
+        ({"type": "string", "enum": "tea"}, r"enum.*must be a list"),
+        ({"type": "array"}, r"items.*is required"),
+        (
+            {"type": "object", "additionalProperties": False, "properties": []},
+            r"properties.*must be an object",
+        ),
+        (
+            {"type": "object", "additionalProperties": False, "required": "name"},
+            r"required.*property names",
+        ),
+        ({"$defs": []}, r"\$defs.*must be an object"),
+        ({"$defs": {1: {"type": "string"}}}, r"names must be strings"),
+        ({"$ref": "https://schema.example/reference"}, r"\$ref must be a local"),
+        ({"$ref": "#/$defs/missing"}, r"does not resolve to a schema"),
+    ],
+)
+def test_strict_provider_preflight_rejects_invalid_saved_property_contract(
+    child, reason
+):
+    root = {
+        "type": "object",
+        "properties": {"filter": child},
+        "required": ["filter"],
+        "additionalProperties": False,
+    }
+    with pytest.raises(HomeAssistantError, match=reason):
+        validate_strict_function_schema(root)
+
+
+def test_strict_provider_preflight_bounds_schema_walk_before_reference_expansion():
+    child = {"type": "string"}
+    for _ in range(65):
+        child = {"anyOf": [child]}
+    schema = {
+        "type": "object",
+        "properties": {"filter": child},
+        "required": ["filter"],
+        "additionalProperties": False,
+    }
+    with pytest.raises(HomeAssistantError, match=r"strict schema.*deeply nested"):
+        validate_strict_function_schema(schema)
+
+
+def test_schema_numeric_bound_too_large_for_float_is_reported_as_invalid_schema():
+    parameters = {
+        "type": "object",
+        "properties": {"quantity": {"type": "integer", "minimum": 10**400}},
+    }
+    with pytest.raises(HomeAssistantError, match="minimum.*must be a finite number"):
+        validate_function_schema(parameters)
 
 
 def test_enum_names_annotation_is_accepted_preserved_and_non_semantic() -> None:
@@ -262,3 +329,72 @@ def test_supported_constraints_still_reject_invalid_arguments() -> None:
 
     with pytest.raises(HomeAssistantError, match="at most 10"):
         validate_function_arguments(configured["spec"], {"amount": 12})
+
+
+@pytest.mark.parametrize(
+    ("schema", "keyword"),
+    [
+        ({"type": None}, "type"),
+        ({"type": "array", "uniqueItems": None}, "uniqueItems"),
+        ({"type": "array", "items": None}, "items"),
+        ({"type": "string", "pattern": None}, "pattern"),
+        ({"type": "string", "minLength": None}, "minLength"),
+        ({"enum": None}, "enum"),
+    ],
+)
+def test_explicit_null_assertions_are_invalid(schema, keyword):
+    parameters = {"type": "object", "properties": {"value": schema}}
+    with pytest.raises(AgentConfigError, match=keyword):
+        _configured(parameters)
+
+
+def test_explicit_null_strict_is_invalid_and_null_values_are_valid():
+    parameters = {
+        "type": "object",
+        "properties": {
+            "value": {
+                "type": ["string", "null"],
+                "enum": [None],
+                "const": None,
+                "default": None,
+                "example": None,
+            }
+        },
+    }
+    tool = _configured(parameters)
+    assert validate_function_arguments(tool["spec"], {"value": None}) == {"value": None}
+    tool["spec"]["strict"] = None
+    with pytest.raises(AgentConfigError, match=r"strict.*boolean"):
+        validate_function_tools([tool])
+
+
+@pytest.mark.parametrize("keyword", ["anyOf", "$defs", "definitions"])
+def test_strict_traverses_supported_constraints_in_schema_children(keyword):
+    nested = {"type": "string", "minLength": 5, "maxLength": 2}
+    choice = {keyword: [nested] if keyword == "anyOf" else {"item": nested}}
+    parameters = {
+        "type": "object",
+        "properties": {"value": choice},
+        "required": ["value"],
+        "additionalProperties": False,
+    }
+    tool = _native_tool(parameters)
+    # Compatibility mode preserves provider-only vocabulary.
+    validate_function_tools([tool])
+    tool["spec"]["strict"] = True
+    with pytest.raises(AgentConfigError, match=r"minLength.*maxLength"):
+        validate_function_tools([tool])
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": "number", "minimum": 1, "exclusiveMinimum": 4, "maximum": 4},
+        {"type": "integer", "minimum": 1, "exclusiveMaximum": 2, "exclusiveMinimum": 1},
+        {"type": "object", "required": ["x"], "additionalProperties": False},
+        {"type": "object", "required": ["x"], "maxProperties": 0},
+    ],
+)
+def test_contradictory_supported_constraints_are_rejected(schema):
+    with pytest.raises(AgentConfigError, match=r"bound|required"):
+        _configured({"properties": {"value": schema}})

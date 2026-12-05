@@ -72,6 +72,8 @@ def test_real_installer_activation_and_repeated_setup_preserve_identity() -> Non
     script = r"""
 import asyncio
 from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, MagicMock, patch
 import homeassistant  # Core starts before custom integrations in a real installation.
 from custom_components import extended_openai_conversation_responses as integration
@@ -95,6 +97,8 @@ async def main():
         "async_setup_services", "async_setup_intercom_services",
     )
     with ExitStack() as stack:
+        workspace = Path(stack.enter_context(TemporaryDirectory()))
+        hass.config.path.side_effect = lambda *parts: str(workspace.joinpath(*parts))
         stack.enter_context(patch.object(transfer_staging, "async_get_transfer_staging", AsyncMock()))
         for name in async_io:
             stack.enter_context(patch.object(integration, name, AsyncMock()))
@@ -153,10 +157,11 @@ async def test_pipeline_order_and_immutable_selected_context(
             request.subentry_id = "other"
         return {"config": {"marker": True}}
 
-    def project(_hass, entry_data, result, *, action, client=None):
+    def project(_hass, entry_data, result, *, action, client=None, saved_options=None):
         events.append("project")
         assert entry_data is entry.data
         assert action == "validate"
+        assert saved_options is subentry.data
         return {**result, "projected": True}
 
     monkeypatch.setattr(ui, "management_command_lease", lease)
@@ -378,8 +383,8 @@ async def test_rule_mutation_owner_retains_strict_dependency_validation(
         seen.append("strict")
         return []
 
-    async def validate(_hass, value, tools):
-        assert value is candidate and tools == []
+    async def validate(_hass, value, tools, *, skip_disabled_actions):
+        assert value is candidate and tools == [] and skip_disabled_actions
         seen.append("validate")
         raise HomeAssistantError("Strict validation rejected before persistence")
 

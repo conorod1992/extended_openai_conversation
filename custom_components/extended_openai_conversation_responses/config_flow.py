@@ -85,11 +85,14 @@ from .const import (
 )
 from .ha_schema import schema_for_ha
 from .helpers import (
+    DEFAULT_OPENAI_SETUP_MODEL as DEFAULT_OPENAI_SETUP_MODEL,
     ProviderEndpointError,
-    effective_api_provider,
+    api_provider_from_data,
+    configured_api_provider,
     get_authenticated_client,
-    is_native_openai_connection,
+    new_agent_options as _new_agent_options,
     resolve_provider_endpoint,
+    save_explicit_apim_provider,
 )
 from .model_capabilities import (
     get_model_capabilities,
@@ -99,7 +102,11 @@ from .model_capabilities import (
 )
 from .operational_errors import log_handled_failure
 from .provider_errors import classify_config_provider_error, provider_log_remediation
-from .request import capability_model_identity, request_model_capabilities
+from .request import (
+    BasicProviderSettingError,
+    capability_model_identity,
+    request_model_capabilities,
+)
 from .skills import SkillManager
 
 _LOGGER = logging.getLogger(__name__)
@@ -293,17 +300,6 @@ DEFAULT_CONF_FUNCTION_TOOLS_STR = yaml.dump(
 )
 
 DEFAULT_OPTIONS = types.MappingProxyType(agent_config_defaults())
-DEFAULT_OPENAI_SETUP_MODEL = "gpt-6.1-terra"
-
-
-def _new_agent_options(
-    defaults: Mapping[str, Any], entry_data: Mapping[str, Any], *, client: Any = None
-) -> dict[str, Any]:
-    """Give new direct-OpenAI agents a supported model at creation time."""
-    options = dict(defaults)
-    if is_native_openai_connection(entry_data, client=client):
-        options[CONF_CHAT_MODEL] = DEFAULT_OPENAI_SETUP_MODEL
-    return options
 
 
 def _ai_task_display_reasoning_effort(
@@ -339,7 +335,7 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> AsyncOpen
     organization = data.get(CONF_ORGANIZATION)
     skip_authentication = data.get(CONF_SKIP_AUTHENTICATION, False)
     api_provider, base_url = resolve_provider_endpoint(
-        data.get(CONF_API_PROVIDER), data.get(CONF_BASE_URL), api_version
+        configured_api_provider(data), data.get(CONF_BASE_URL), api_version
     )
     if api_provider == "azure":
         data[CONF_API_PROVIDER] = api_provider
@@ -353,7 +349,7 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> AsyncOpen
         base_url=base_url,
         api_version=api_version,
         organization=organization,
-        api_provider=api_provider,
+        api_provider=configured_api_provider(data) or api_provider,
         skip_authentication=skip_authentication,
     )
 
@@ -396,6 +392,8 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
         # callers that still submit credentials directly.
         if CONF_API_KEY in user_input:
             legacy_data = dict(LEGACY_STEP_USER_DATA_SCHEMA(dict(user_input)))
+            if CONF_API_PROVIDER in user_input:
+                save_explicit_apim_provider(legacy_data)
             return (
                 await ExtendedOpenAIConversationConfigFlow._async_finish_initial_setup(
                     self, legacy_data, "user", LEGACY_STEP_USER_DATA_SCHEMA
@@ -451,6 +449,7 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
             )
 
         data = {**self._setup_data, **user_input}
+        save_explicit_apim_provider(data)
         return await self._async_finish_initial_setup(
             data,
             "openai_advanced",
@@ -783,6 +782,12 @@ def _ai_task_apply_form_edits(
     return candidate, cleared, edits
 
 
+def _ai_task_basic_error(err: HomeAssistantError) -> bool:
+    return isinstance(err, BasicProviderSettingError) or (
+        isinstance(err, AgentConfigError) and err.field == CONF_MAX_TOKENS
+    )
+
+
 def _ai_task_clean_sampling(
     saved: Mapping[str, Any],
     candidate: dict[str, Any],
@@ -824,6 +829,7 @@ class ExtendedOpenAIAITaskSubentryFlowHandler(ConfigSubentryFlow):
 
     options: dict[str, Any]
     _temp_data: dict[str, Any] | None = None
+    _editing_advanced_draft = False
 
     @property
     def _is_new(self) -> bool:
@@ -849,41 +855,40 @@ class ExtendedOpenAIAITaskSubentryFlowHandler(ConfigSubentryFlow):
         return await self.async_step_init()
 
     async def async_step_init(
-        self, user_input: dict[str, Any] | None = None
+        self, user_input: dict[str, Any] | None = None, *, advanced_error: str = ""
     ) -> SubentryFlowResult:
-        """Manage the options."""
-        errors: dict[str, str] = {}
-        validation_error = ""
-        form_values = self.options
+        """Manage the AI Task Basic options."""
+        errors: dict[str, str] = {"base": "invalid_request"} if advanced_error else {}
+        validation_error = advanced_error
+        draft = (
+            (self._temp_data or {})
+            if getattr(self, "_editing_advanced_draft", False)
+            else {}
+        )
+        form_values = {**self.options, **draft}
         # Abort if entry is not loaded
         if self._get_entry().state != ConfigEntryState.LOADED:
             return self.async_abort(reason="entry_not_loaded")
 
         if user_input is not None:
-            candidate, _, _ = _ai_task_apply_form_edits(self.options, user_input)
+            submitted = {**draft, **user_input}
+            candidate, _, _ = _ai_task_apply_form_edits(self.options, submitted)
+            previous, _, _ = _ai_task_apply_form_edits(self.options, draft)
             entry_data = self._get_entry().data
             model_changed = capability_model_identity(
                 candidate, entry_data
-            ) != capability_model_identity(self.options, entry_data)
+            ) != capability_model_identity(previous, entry_data)
             if model_changed:
                 candidate[CONF_REASONING_EFFORT] = (
                     request_model_capabilities(candidate, entry_data)
                     .get("recommended_profile", {})
                     .get("reasoning_effort")
                 )
-            # Check if advanced options is enabled
-            if user_input.get(CONF_ADVANCED_OPTIONS, False):
-                # Store data and move to advanced step
-                self._temp_data = dict(user_input)
-                if model_changed:
-                    self._temp_data[CONF_REASONING_EFFORT] = candidate[
-                        CONF_REASONING_EFFORT
-                    ]
-                return await self.async_step_advanced()
-
-            _ai_task_clean_sampling(
-                self.options, candidate, entry_data, creation=self._is_new
-            )
+            advanced = user_input.get(CONF_ADVANCED_OPTIONS, False)
+            if not advanced:
+                _ai_task_clean_sampling(
+                    self.options, candidate, entry_data, creation=self._is_new
+                )
             from .model_catalog_manager import require_catalogue_publication_complete
             from .request import build_provider_request_snapshot
 
@@ -893,30 +898,34 @@ class ExtendedOpenAIAITaskSubentryFlowHandler(ConfigSubentryFlow):
                     candidate, self._get_entry().data, tools_required=False
                 )
             except HomeAssistantError as err:
-                errors["base"] = "invalid_request"
-                validation_error = str(err)
-                if self._is_new:
-                    # Preserve existing creation-flow normalization across a
-                    # validation retry (including a newly recommended effort).
-                    self.options = candidate
-                    form_values = candidate
-                else:
-                    # Reconfigure starts from a durable saved baseline. A failed
-                    # clear must remain reversible without losing the original.
-                    form_values = {**self.options, **user_input}
+                if not advanced or _ai_task_basic_error(err):
+                    errors["base"] = "invalid_request"
+                    validation_error = str(err)
+                    if self._is_new:
+                        # Creation keeps its normalized candidate across retries.
+                        self.options = candidate
+                        form_values = candidate
+                    else:
+                        form_values = {**self.options, **submitted}
             else:
-                if self._is_new:
-                    title = candidate.get(CONF_NAME, DEFAULT_AI_TASK_NAME)
-                    candidate.pop(CONF_NAME, None)
-                    return self.async_create_entry(
-                        title=title,
+                if not advanced:
+                    if self._is_new:
+                        title = candidate.get(CONF_NAME, DEFAULT_AI_TASK_NAME)
+                        candidate.pop(CONF_NAME, None)
+                        return self.async_create_entry(title=title, data=candidate)
+                    return self.async_update_and_abort(
+                        self._get_entry(),
+                        self._get_reconfigure_subentry(),
                         data=candidate,
                     )
-                return self.async_update_and_abort(
-                    self._get_entry(),
-                    self._get_reconfigure_subentry(),
-                    data=candidate,
-                )
+            if advanced and not errors:
+                self._editing_advanced_draft = False
+                self._temp_data = submitted
+                if model_changed:
+                    self._temp_data[CONF_REASONING_EFFORT] = candidate[
+                        CONF_REASONING_EFFORT
+                    ]
+                return await self.async_step_advanced()
 
         schema: dict = {}
 
@@ -993,9 +1002,7 @@ class ExtendedOpenAIAITaskSubentryFlowHandler(ConfigSubentryFlow):
         capability_model = capability_model_identity(effective_options, entry_data)
         metadata = get_model_capabilities(
             capability_model,
-            provider=effective_api_provider(
-                entry_data.get(CONF_API_PROVIDER), entry_data.get(CONF_BASE_URL)
-            ),
+            provider=api_provider_from_data(entry_data),
         )
         recommended_effort = metadata.get("recommended_profile", {}).get(
             "reasoning_effort"
@@ -1059,9 +1066,12 @@ class ExtendedOpenAIAITaskSubentryFlowHandler(ConfigSubentryFlow):
                     final_data, self._get_entry().data, tools_required=False
                 )
             except HomeAssistantError as err:
+                self._temp_data = submitted
+                if _ai_task_basic_error(err):
+                    self._editing_advanced_draft = True
+                    return await self.async_step_init(advanced_error=str(err))
                 errors["base"] = "invalid_request"
                 validation_error = str(err)
-                self._temp_data = submitted
                 # Creation retains its original retry candidate. Reconfigure
                 # must keep the saved visible values so a failed reset can be
                 # unchecked without adopting an implicit selector default.

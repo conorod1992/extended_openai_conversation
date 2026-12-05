@@ -87,6 +87,7 @@ def _walk_script_actions(
     budget: list[int],
     max_depth: int | None,
     max_nodes: int | None,
+    skip_disabled: bool = False,
 ) -> Iterator[Mapping[str, Any]]:
     if max_depth is not None and depth > max_depth:
         raise ValueError(f"action sequence exceeds maximum depth {max_depth}")
@@ -97,6 +98,8 @@ def _walk_script_actions(
         budget[0] += 1
         if max_nodes is not None and budget[0] > max_nodes:
             raise ValueError(f"action sequence exceeds {max_nodes} nodes")
+        if skip_disabled and item.get("enabled") is False:
+            continue
         yield item
         for child in _child_sequences(item, unvalidated=unvalidated):
             if unvalidated or _canonical_sequence(child):
@@ -107,6 +110,7 @@ def _walk_script_actions(
                     budget=budget,
                     max_depth=max_depth,
                     max_nodes=max_nodes,
+                    skip_disabled=skip_disabled,
                 )
 
 
@@ -117,6 +121,7 @@ def iter_script_actions(
     budget: list[int] | None = None,
     max_depth: int = MAX_SCRIPT_DEPTH,
     max_nodes: int = MAX_SCRIPT_NODES,
+    skip_disabled: bool = False,
 ) -> Iterator[Mapping[str, Any]]:
     """Inspect canonical action mappings with explicit action-count/depth limits.
 
@@ -130,6 +135,7 @@ def iter_script_actions(
         budget=[0] if budget is None else budget,
         max_depth=max_depth,
         max_nodes=max_nodes,
+        skip_disabled=skip_disabled,
     )
 
 

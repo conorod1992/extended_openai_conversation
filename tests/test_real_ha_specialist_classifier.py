@@ -10,6 +10,8 @@ def test_specialist_path_classification() -> None:
         component + "frontend/management.js": frozenset(),
         component + "usage.py": frozenset(),
         component + "delayed_tools.py": frozenset("ab"),
+        component + "native_action_plan.py": frozenset("ab"),
+        component + "management_ui.py": ALL,
         component + "provider_loop.py": frozenset("b"),
         component + "temporary_memory.py": frozenset("c"),
         component + "__init__.py": ALL,
@@ -17,6 +19,7 @@ def test_specialist_path_classification() -> None:
         ".github/workflows/real-ha.yml": ALL,
         "ci/classify_real_ha_specialists.py": ALL,
         "tests_real_ha/process_harness.py": ALL,
+        "tests_real_ha/test_restore_transaction_process_crash.py": frozenset("a"),
     }
     for path, expected in cases.items():
         assert classify([path], pull_request=True) == expected, path

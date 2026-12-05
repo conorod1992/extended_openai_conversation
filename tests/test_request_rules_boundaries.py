@@ -183,10 +183,10 @@ def test_script_action_iteration_ignores_malformed_nested_sequences(nested) -> N
     assert list(rr._iter_script_actions([root])) == [root]
 
 
-async def test_bounded_sentence_matching_failure_skips_request_rules() -> None:
+async def test_input_outside_request_rules_limits_skips_request_rules() -> None:
     class LimitedRules:
         async def async_match(self, hass, text):
-            raise rr.SentenceMatchLimitError("work budget exceeded")
+            raise rr.SentenceMatchInputLimitError("unsupported dimensions")
 
     result = await async_evaluate_rule(
         SimpleNamespace(),

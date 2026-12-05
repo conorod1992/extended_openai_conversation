@@ -159,11 +159,30 @@ for (const bundled of [false, true]) {
         await host._loadSection(true);
         ruleCollectionOwner.accepted = structuredClone(host._result);
       }, {kind, change});
-      await panel.locator("#confirm-accept").click();
+      if (change === "authentication ABA") {
+        await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", false);
+      } else {
+        await panel.locator("#confirm-accept").click();
+        await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", false);
+      }
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       expect(await page.evaluate(() => ruleCollectionOwner.records.length)).toBe(0);
       expect(await panel.evaluate(host => host._result)).toEqual(await panel.evaluate(() => ruleCollectionOwner.accepted));
       expect(await page.evaluate(() => ruleCollectionOwner.toasts)).toEqual([]);
+      if (change === "authentication ABA") {
+        if (kind === "group") {
+          const remove = panel.locator(".rule-group-delete").first();
+          if (!await remove.isVisible()) await panel.locator("#rule-groups-manage").click();
+          await remove.click();
+        } else await cardFor(panel).locator(".rule-delete").click();
+        await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", true);
+        await panel.locator("#confirm-accept").click();
+        await expect.poll(() => page.evaluate(() => ruleCollectionOwner.records.length)).toBe(1);
+        await release(page);
+        await expect.poll(() => page.evaluate(kind => kind === "rule"
+          ? browserHarness.getState().requestRules.rules.length
+          : browserHarness.getState().requestRules.groups.length, kind)).toBe(0);
+      }
       await expectHarnessClean(page, errors);
     });
   }

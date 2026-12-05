@@ -218,7 +218,18 @@ async def test_public_partial_writers_preserve_unowned_raw_fields(
         owned = {"knowledge_enabled": True}
         message.update(section="knowledge", action="set_enabled", enabled=True)
     else:
-        owned = {"guest_policy_version": 2, "guest_excluded_entities": ["lock.private"]}
+        owned = (
+            {"guest_mode_enabled": False}
+            if version is None
+            else {"guest_excluded_entities": ["lock.private"]}
+        )
+        if version is None:
+            from homeassistant.helpers import device_registry
+
+            monkeypatch.setattr(
+                device_registry, "async_get",
+                lambda _hass: SimpleNamespace(async_get=lambda _device_id: None),
+            )
         message.update(
             section="guest_mode", action="save_policy", config=deepcopy(owned)
         )

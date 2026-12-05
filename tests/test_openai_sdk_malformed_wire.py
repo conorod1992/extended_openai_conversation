@@ -211,6 +211,7 @@ def _responses_failed_stream() -> bytes:
             "OpenAI Chat Completions stream ended before a terminal finish reason",
         ),
     ],
+    ids=[API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS],
 )
 async def test_real_sdk_partial_stream_without_terminal_event_fails_closed(
     hass,
@@ -242,6 +243,7 @@ async def test_real_sdk_partial_stream_without_terminal_event_fails_closed(
         (API_MODE_RESPONSES, _responses_malformed_tool_arguments()),
         (API_MODE_CHAT_COMPLETIONS, _chat_malformed_tool_arguments()),
     ],
+    ids=[API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS],
 )
 async def test_real_sdk_malformed_tool_arguments_never_execute_or_orphan_call(
     hass,
@@ -418,6 +420,7 @@ async def test_real_sdk_chat_length_finish_maps_to_token_limit(hass) -> None:
             "call_chat_1",
         ),
     ],
+    ids=[API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS],
 )
 async def test_real_sdk_failure_after_tool_keeps_one_closed_exchange_without_retry(
     hass,

@@ -2,24 +2,24 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from contextlib import suppress
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
+import yaml
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
 from .agent_config import (
-    parse_configured_function_tools,
+    configured_function_tools_from_data as _configured_function_tools,
     validate_function_groups,
-    validate_function_tools,
 )
 from .agent_maintenance import get_agent_maintenance_gate
 from .const import (
     CONF_API_MODE,
-    CONF_API_PROVIDER,
     CONF_ARCHIVE_ENABLED,
-    CONF_BASE_URL,
     CONF_CHAT_MODEL,
     CONF_CONVERSATION_CONTINUITY,
     CONF_FUNCTION_GROUPS,
@@ -44,23 +44,21 @@ from .const import (
 )
 from .continuity import async_get_continuity
 from .conversation_archive import async_get_archive
-from .function_groups import get_function_group_runtime
+from .function_configuration_repair import function_tools_issue
+from .function_groups import get_function_group_runtime, safe_function_groups
 from .guest_mode import async_get_guest_mode, resolve_guest_policy
-from .helpers import effective_api_provider, is_native_openai_connection
+from .helpers import api_provider_from_data, is_native_openai_connection
 from .knowledge import async_get_knowledge
 from .memory import async_get_memory, get_memory_mode
 from .model_catalog import BUNDLED_CATALOG
 from .model_catalog_manager import DATA_MANAGER
+from .model_lifecycle import async_inherited_openai_model_notice
+from .operational_errors import failure_diagnostic
 from .persistence_hardening import StorageRepairRequired
 from .request import build_provider_request_snapshot, conversation_tools_required
 from .storage_recovery_diagnostics import storage_recovery_snapshot
 from .temporary_memory import async_get_temporary_memory
 from .usage import async_get_usage
-
-
-def _configured_function_tools(data: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Parse configured tools with the same missing-value fallback as execution."""
-    return validate_function_tools(parse_configured_function_tools(data))
 
 
 def _require_readable_store(
@@ -71,13 +69,34 @@ def _require_readable_store(
         raise StorageRepairRequired(category)
 
 
+def _record_failure(payload: dict[str, Any], key: str, error: BaseException) -> None:
+    payload[key] = type(error).__name__
+    detail = failure_diagnostic(error)
+    if detail.category != "backend" or detail.explanation:
+        payload.setdefault("failure_details", {})[key] = detail.context()
+
+
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> dict[str, Any]:
     """Return non-sensitive persistent-memory diagnostics."""
     agents: list[dict[str, Any]] = []
+    model_selection_notices: list[dict[str, Any]] = []
     parent_data = getattr(entry, "data", {})
     for subentry in entry.subentries.values():
+        if (
+            subentry.subentry_type in {"conversation", "ai_task_data"}
+            and CONF_CHAT_MODEL not in subentry.data
+        ):
+            notice = await async_inherited_openai_model_notice(hass, entry, subentry)
+            if notice is not None:
+                model_selection_notices.append(
+                    {
+                        "subentry_id": subentry.subentry_id,
+                        "subentry_type": subentry.subentry_type,
+                        "message": notice,
+                    }
+                )
         if subentry.subentry_type != "conversation":
             continue
         diagnostics: dict[str, Any] = {
@@ -123,11 +142,13 @@ async def async_get_config_entry_diagnostics(
                 "structured_outputs": snapshot.structured_outputs,
                 "effective_response_limit": snapshot.api_kwargs.get(
                     "max_output_tokens",
-                    snapshot.api_kwargs.get("max_completion_tokens"),
+                    snapshot.api_kwargs.get(
+                        "max_completion_tokens", snapshot.api_kwargs.get("max_tokens")
+                    ),
                 ),
             }
         except Exception as err:
-            diagnostics["provider_configuration_error"] = type(err).__name__
+            _record_failure(diagnostics, "provider_configuration_error", err)
         subsystem_status = hass.data.get(SUBSYSTEM_STATUS_KEY, {}).get(
             (entry.entry_id, subentry.subentry_id), {}
         )
@@ -144,7 +165,7 @@ async def async_get_config_entry_diagnostics(
             )
             diagnostics["storage_recovery"] = recovery
         except OSError as err:
-            diagnostics["storage_recovery_error"] = type(err).__name__
+            _record_failure(diagnostics, "storage_recovery_error", err)
         recovery_pending = get_agent_maintenance_gate(
             hass, entry.entry_id, subentry.subentry_id
         ).recovery_required
@@ -155,14 +176,19 @@ async def async_get_config_entry_diagnostics(
                 async_get_continuity(hass, entry.entry_id, subentry.subentry_id).stats()
             )
         except Exception as err:
-            diagnostics["continuity_error"] = type(err).__name__
+            _record_failure(diagnostics, "continuity_error", err)
         function_tools = None
         try:
             function_tools = _configured_function_tools(subentry.data)
-            diagnostics["configured_function_tools"] = len(function_tools)
         except Exception as err:
-            diagnostics["function_tool_configuration_error"] = type(err).__name__
+            _record_failure(diagnostics, "function_tool_configuration_error", err)
+            with suppress(HomeAssistantError, yaml.YAMLError, TypeError, ValueError):
+                valid, issue = function_tools_issue(dict(subentry.data))
+                if issue is not None:
+                    function_tools = valid
         if function_tools is not None:
+            diagnostics["configured_function_tools"] = len(function_tools)
+            function_groups = None
             try:
                 function_groups = validate_function_groups(
                     subentry.data.get(
@@ -170,6 +196,17 @@ async def async_get_config_entry_diagnostics(
                     ),
                     function_tools,
                 )
+            except Exception as err:
+                _record_failure(diagnostics, "function_group_configuration_error", err)
+                with suppress(
+                    HomeAssistantError, yaml.YAMLError, TypeError, ValueError
+                ):
+                    function_groups = [
+                        group
+                        for group in safe_function_groups(subentry.data, function_tools)
+                        if group["id"]
+                    ]
+            if function_groups is not None:
                 diagnostics.update(
                     {
                         "configured_function_groups": len(function_groups),
@@ -179,8 +216,6 @@ async def async_get_config_entry_diagnostics(
                         ),
                     }
                 )
-            except Exception as err:
-                diagnostics["function_group_configuration_error"] = type(err).__name__
         try:
             runtime = get_function_group_runtime(
                 hass, entry.entry_id, subentry.subentry_id
@@ -188,7 +223,7 @@ async def async_get_config_entry_diagnostics(
             if runtime is not None:
                 diagnostics.update(runtime.stats())
         except Exception as err:
-            diagnostics["function_group_runtime_error"] = type(err).__name__
+            _record_failure(diagnostics, "function_group_runtime_error", err)
         try:
             _require_readable_store("guest_mode", recovery, recovery_pending)
             guest_mode = await async_get_guest_mode(
@@ -196,7 +231,7 @@ async def async_get_config_entry_diagnostics(
             )
             diagnostics["guest_mode"] = {"status": guest_mode.status()}
         except Exception as err:
-            diagnostics["guest_mode_storage_error"] = type(err).__name__
+            _record_failure(diagnostics, "guest_mode_storage_error", err)
         else:
             try:
                 if function_tools is None:
@@ -215,7 +250,7 @@ async def async_get_config_entry_diagnostics(
             )
             diagnostics.update(temporary.stats())
         except Exception as err:
-            diagnostics["temporary_memory_storage_error"] = type(err).__name__
+            _record_failure(diagnostics, "temporary_memory_storage_error", err)
         try:
             _require_readable_store("persistent_memory", recovery, recovery_pending)
             if subsystem_status.get("persistent_memory", {}).get("status") == "failed":
@@ -223,7 +258,7 @@ async def async_get_config_entry_diagnostics(
             memory = await async_get_memory(hass, entry.entry_id, subentry.subentry_id)
             diagnostics.update(memory.stats())
         except Exception as err:
-            diagnostics["storage_error"] = type(err).__name__
+            _record_failure(diagnostics, "storage_error", err)
         try:
             _require_readable_store("knowledge", recovery, recovery_pending)
             if subsystem_status.get("knowledge", {}).get("status") == "failed":
@@ -233,7 +268,7 @@ async def async_get_config_entry_diagnostics(
             )
             diagnostics.update(knowledge.stats())
         except Exception as err:
-            diagnostics["knowledge_storage_error"] = type(err).__name__
+            _record_failure(diagnostics, "knowledge_storage_error", err)
         try:
             _require_readable_store("archive", recovery, recovery_pending)
             archive_status = subsystem_status.get("archive", {})
@@ -247,14 +282,14 @@ async def async_get_config_entry_diagnostics(
             )
             diagnostics["archive"] = archive.stats()
         except Exception as err:
-            diagnostics["archive_storage_error"] = type(err).__name__
+            _record_failure(diagnostics, "archive_storage_error", err)
         try:
             _require_readable_store("usage", recovery, recovery_pending)
             usage = await async_get_usage(hass, entry.entry_id, subentry.subentry_id)
             diagnostics["usage"] = usage.as_dict()
             diagnostics["usage_persistence"] = usage.persistence_status()
         except Exception as err:
-            diagnostics["usage_storage_error"] = type(err).__name__
+            _record_failure(diagnostics, "usage_storage_error", err)
         agents.append(diagnostics)
     manager = hass.data.get(DATA_MANAGER)
     catalog_status = manager.status() if manager is not None else BUNDLED_CATALOG
@@ -264,9 +299,7 @@ async def async_get_config_entry_diagnostics(
         sdk_version = None
     # Allowlist only: never serialize entry.data, catalogue models, prompts,
     # provider URLs, tool definitions or retained request-debug captures.
-    provider = parent_data.get(CONF_API_PROVIDER)
-    base_url = parent_data.get(CONF_BASE_URL)
-    if effective_api_provider(provider, base_url) == "azure":
+    if api_provider_from_data(parent_data) == "azure":
         provider_category = "azure"
     elif is_native_openai_connection(
         parent_data, client=getattr(entry, "runtime_data", None)
@@ -276,6 +309,11 @@ async def async_get_config_entry_diagnostics(
         provider_category = "compatible"
     return {
         "conversation_agents": agents,
+        **(
+            {"model_selection_notices": model_selection_notices}
+            if model_selection_notices
+            else {}
+        ),
         "provider_category": provider_category,
         "openai_sdk_version": sdk_version,
         "model_catalogue": {

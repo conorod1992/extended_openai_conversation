@@ -7,6 +7,7 @@ import pytest
 
 from tests.ha_store_test_helpers import initialize_config_entries
 
+from custom_components.extended_openai_conversation_responses.const import DOMAIN
 from custom_components.extended_openai_conversation_responses.functions.script import (
     ScriptFunction,
 )
@@ -20,6 +21,7 @@ from custom_components.extended_openai_conversation_responses.legacy_agent_alias
 from custom_components.extended_openai_conversation_responses.quiet_hours import (
     QuietHoursManager,
 )
+from homeassistant.components.conversation import ConversationEntity
 from homeassistant.components.conversation.agent_manager import AgentManager
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -69,8 +71,8 @@ async def test_shared_alias_survives_either_sibling_removal(
     monkeypatch.setattr(
         "homeassistant.components.conversation.get_agent_manager", lambda _: manager
     )
-    entry = SimpleNamespace(entry_id="parent")
-    first, second = Mock(), Mock()
+    entry = SimpleNamespace(entry_id="parent", domain=DOMAIN)
+    first, second = Mock(spec=ConversationEntity), Mock(spec=ConversationEntity)
     register_legacy_agent(hass, entry, first)
     register_legacy_agent(hass, entry, second)
     removed, remaining = (second, first) if remove_owner else (first, second)

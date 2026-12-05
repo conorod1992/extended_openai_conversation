@@ -111,6 +111,40 @@ async def test_failed_expiry_startup_resets_and_reloads_successfully():
     assert store.loads == 2
 
 
+@pytest.mark.parametrize("acknowledged", [False, True])
+async def test_cancelled_startup_expiry_keeps_only_acknowledged_state(acknowledged):
+    store = Storage([record("expired", expired=True), record("valid")])
+    store.fail_save = not acknowledged
+    manager = temporary.TemporaryMemory(store)
+    saving, finish = asyncio.Event(), asyncio.Event()
+    original_save = store.async_save
+
+    async def save(data):
+        saving.set()
+        await finish.wait()
+        await original_save(data)
+
+    store.async_save = save
+    task = asyncio.create_task(manager.async_initialize())
+    try:
+        await asyncio.wait_for(saving.wait(), 2)
+        task.cancel()
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        finish.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert manager.initialized is acknowledged
+    assert manager.expired_pruned == int(acknowledged)
+    store.fail_save = False
+    await manager.async_initialize()
+    assert manager.expired_pruned == 1
+    assert [item["memory_id"] for item in store.data["records"]] == ["valid"]
+    assert store.loads == (1 if acknowledged else 2)
+
+
 async def test_owner_normalization_failure_retries_without_reloading_or_leaking():
     store = Storage(
         [record("valid"), record("unowned", owner=None, scope="unknown:scope")]
@@ -149,6 +183,70 @@ async def test_cancelled_store_save_rolls_back_and_next_mutation_recovers():
     store.cancel_save = False
     assert await manager.async_delete_owned("user:alice", ["valid"]) == 1
     assert store.data == {"records": []}
+
+
+async def test_cancelled_normalization_publishes_committed_cleanup():
+    store = Storage(
+        [record("valid"), record("unowned", owner=None, scope="unknown:scope")]
+    )
+    saving, finish = asyncio.Event(), asyncio.Event()
+    original_save = store.async_save
+
+    async def save(data):
+        saving.set()
+        await finish.wait()
+        await original_save(data)
+
+    store.async_save = save
+    manager = temporary.TemporaryMemory(store)
+    task = asyncio.create_task(manager.async_initialize())
+    try:
+        await asyncio.wait_for(saving.wait(), 2)
+        task.cancel()
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        finish.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert {item["memory_id"] for item in store.data["records"]} == {"valid"}
+    assert manager.invalid_owners_pruned == 1
+    assert not manager._normalization_pending
+    await manager.async_initialize()
+    assert store.saves == 1
+
+
+async def test_management_order_excludes_an_unsettled_expiry_change(monkeypatch):
+    store = Storage([record("first"), record("second")])
+    manager = temporary.TemporaryMemory(store)
+    await manager.async_initialize()
+    save_started = asyncio.Event()
+    release_save = asyncio.Event()
+    original_save = store.async_save
+
+    async def pause_save(data):
+        save_started.set()
+        await release_save.wait()
+        await original_save(data)
+
+    monkeypatch.setattr(store, "async_save", pause_save)
+    pending = asyncio.create_task(
+        manager.async_update_owned(
+            "user:alice",
+            "first",
+            None,
+            (dt_util.utcnow() + timedelta(hours=2)).isoformat(),
+            None,
+        )
+    )
+    try:
+        await asyncio.wait_for(save_started.wait(), timeout=5)
+        assert manager.management_memory_order("user:alice") == ["first", "second"]
+    finally:
+        release_save.set()
+        await pending
+    assert manager.management_memory_order("user:alice") == ["second", "first"]
 
 
 async def test_failed_deferred_prune_restores_baseline_but_expiry_stays_invisible():
@@ -213,7 +311,11 @@ class Manager(temporary.TemporaryMemory):
         # managers now reload their real store before publishing a generation.
         self._initialized = True
         self._remember_committed_state()
-        self._async_save_locked = save
+        async def housekeeping_save(*, housekeeping: bool) -> None:
+            assert housekeeping
+            await save()
+
+        self._async_save_locked = housekeeping_save
 
 
 @pytest.mark.asyncio

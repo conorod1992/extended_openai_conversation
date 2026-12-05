@@ -20,9 +20,9 @@ test("Guide composes final groups, selected topics and destinations immediately"
     panel._guideQuery = "";
     return {groups, open:backup.open, destination:[local.dataset.page, local.dataset.subsection], searched, text:root.content.textContent};
   }, frontend);
-  expect(result.groups.find(([id]) => id === "operations")[1]).toEqual(["guide-backup-restore", "guide-request-debugging", "guide-recovery", "guide-model-data", "guide-usage"]);
-  expect(result.groups.find(([id]) => id === "capabilities")[1]).toEqual(["guide-functions", "guide-skills", "guide-request-rules", "guide-local-handling", "guide-broadcast"]);
-  expect(result.groups.find(([id]) => id === "voice-speech")[1]).toEqual(["guide-quiet-hours", "guide-voice", "guide-speech-processing"]);
+  expect(result.groups.find(([id]) => id === "operations")[1]).toEqual(["guide-usage", "guide-request-debugging", "guide-backup-restore", "guide-recovery"]);
+  expect(result.groups.find(([id]) => id === "capabilities")[1]).toEqual(["guide-home-assistant", "guide-local-handling", "guide-request-rules", "guide-functions", "guide-scheduled-actions", "guide-broadcast", "guide-web-search", "guide-skills", "guide-ai-task"]);
+  expect(result.groups.find(([id]) => id === "voice-speech")[1]).toEqual(["guide-voice-followups", "guide-voice", "guide-speech-processing", "guide-quiet-hours"]);
   expect(result.open).toBe(true);
   expect(result.destination).toEqual(["capabilities", "home-assistant"]);
   expect(result.searched).toContain('id="guide-request-debugging"');
@@ -55,7 +55,7 @@ test("Request Rules render diagnostics, search and global reorder boundaries", a
   expect(result.query).toBe("Middle");
   expect(result.state).toBe("Middle");
   expect(result.diagnostic).toContain("Old <pattern>");
-  for (const id of ["rule-action-sequence-host", "rule-continue-to-ai", "sentence-pattern-builder", "rule-routing-scope-help"]) expect(result.dialog).toContain(`id="${id}"`);
+  for (const id of ["rule-action-sequence-host", "rule-action-type", "sentence-pattern-builder", "rule-routing-scope-help"]) expect(result.dialog).toContain(`id="${id}"`);
 });
 
 test("configuration emits the shipped local, exposed-attribute, group and transfer presentation", async ({page}) => {
@@ -86,7 +86,7 @@ test("configuration emits the shipped local, exposed-attribute, group and transf
     const group = root.content.querySelector('[data-group-id="group"]');
     return {...configuration, group:{disabled:group.classList.contains("is-disabled"), badge:group.querySelector(".group-disabled-badge").textContent, edit:group.querySelector(".edit-group").disabled, checked:group.querySelector(".group-enabled").checked, name:group.querySelector("h3").textContent}};
   }, frontend);
-  expect(result.delayed).toEqual([true, true, true]);
+  expect(result.delayed).toEqual([true, false, false]);
   expect(result.jumps).toBe(0);
   expect(result.local).toBe(1);
   expect(result.exposed).toContain("exposed-attribute");

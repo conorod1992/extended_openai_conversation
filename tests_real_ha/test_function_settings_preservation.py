@@ -90,7 +90,7 @@ async def test_sparse_function_save_preserves_model_route_reasoning(hass):
         for key, value in subentry.data.items()
         if key not in {"functions", "function_groups"}
     } == before_settings
-    assert "chat_model" not in subentry.data
+    assert subentry.data["chat_model"] == "gpt-6.1-terra"
     assert "reasoning_effort" not in subentry.data
     validate_rule_model_request(route, subentry.data, entry.data)
     after = build_provider_request_snapshot(

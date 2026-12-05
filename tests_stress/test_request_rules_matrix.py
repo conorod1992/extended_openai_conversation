@@ -116,7 +116,9 @@ def test_behavioral_inventory_is_classified() -> None:
             "turn on!",
             {"equals", "starts_with", "ends_with", "contains", "sentence_pattern"},
         ),
-        ("turn on " + "x " * 250, {"starts_with", "contains"}),
+        pytest.param(
+            "turn on " + "x " * 250, {"starts_with", "contains"}, id="long-utterance"
+        ),
     ],
 )
 async def test_generated_strict_matcher_matrix(text: str, expected: set[str]) -> None:

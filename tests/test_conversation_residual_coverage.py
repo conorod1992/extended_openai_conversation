@@ -31,6 +31,7 @@ from custom_components.extended_openai_conversation_responses.exceptions import 
 from custom_components.extended_openai_conversation_responses.function_groups import (
     FunctionGroupSession,
     FunctionToolAssembly,
+    FunctionToolAdmission,
 )
 from custom_components.extended_openai_conversation_responses.guest_mode import (
     GuestCapabilityPolicy,
@@ -194,7 +195,7 @@ async def test_embedding_and_temporary_retrieval_success_paths() -> None:
         create=AsyncMock(
             return_value=SimpleNamespace(
                 data=[
-                    SimpleNamespace(index=1, embedding=[0.3]),
+                    SimpleNamespace(index=1, embedding=[0.3, 0.4]),
                     SimpleNamespace(index=0, embedding=(0.1, 0.2)),
                 ]
             )
@@ -206,7 +207,7 @@ async def test_embedding_and_temporary_retrieval_success_paths() -> None:
 
     assert (await Agent._async_create_embeddings(agent, ["one", "two"])).vectors == [
         [0.1, 0.2],
-        [0.3],
+        [0.3, 0.4],
     ]
     embeddings.create.assert_awaited_once_with(model="embed-v1", input=["one", "two"])
 
@@ -321,10 +322,10 @@ def test_function_tool_assembly_records_runtime_and_maps_failures(
     agent._current_memory_scope_id = lambda: None
     agent._knowledge_available = False
     monkeypatch.setattr(
-        conversation_module, "validate_function_groups", lambda *_args: []
+        conversation_module, "validate_function_groups", lambda *_args, **_kwargs: []
     )
     monkeypatch.setattr(
-        conversation_module, "assemble_function_tools", lambda *_args: assembly
+        conversation_module, "assemble_function_tools", lambda *_args, **_kwargs: assembly
     )
     monkeypatch.setattr(
         conversation_module,
@@ -356,7 +357,8 @@ def test_function_group_loader_requires_session_and_routes_active_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     agent = _agent()
-    assert Agent._load_function_groups(agent, ["group-1"], None)["status"] == "error"
+    admission = FunctionToolAdmission()
+    assert Agent._load_function_groups(agent, ["group-1"], admission)["status"] == "error"
 
     configured = [{"spec": {"name": "demo"}}]
     groups = [{"id": "group-1", "functions": ["demo"]}]
@@ -364,7 +366,7 @@ def test_function_group_loader_requires_session_and_routes_active_request(
     agent._get_configured_function_tools = lambda: configured
     agent._filter_guest_tools_and_groups = lambda tools, value, policy: (tools, value)
     monkeypatch.setattr(
-        conversation_module, "validate_function_groups", lambda *_args: groups
+        conversation_module, "validate_function_groups", lambda *_args, **_kwargs: groups
     )
     loader = Mock(return_value=expected)
     monkeypatch.setattr(conversation_module, "load_function_groups", loader)
@@ -373,12 +375,12 @@ def test_function_group_loader_requires_session_and_routes_active_request(
         replace(conversation_module._ACTIVE_TURN.get(), function_group_session=session)
     )
     try:
-        assert Agent._load_function_groups(agent, ["group-1"], None) is expected
+        assert Agent._load_function_groups(agent, ["group-1"], admission) is expected
     finally:
         conversation_module._ACTIVE_TURN.reset(token)
     loader.assert_called_once_with(
-        session, ["group-1"], groups, configured, max_tools=None, extra_tool_count=0,
-        loader_available_next_round=True,
+        session, ["group-1"], groups, configured,
+        admission=admission, catalogue_only=False, integration_tools=None,
     )
 
 
@@ -393,11 +395,11 @@ async def test_guest_mode_tool_and_permission_matrix() -> None:
     agent.subentry.data[CONF_GUEST_MODE_ENABLED] = True
     result = await Agent._async_execute_guest_mode_tool(
         agent,
-        {"active_from": "08:00", "active_until": "18:00", "make_indefinite": True},
+        {"active_from": "2027-01-01T08:00:00Z", "active_until": "2027-01-01T18:00:00Z", "make_indefinite": True},
     )
     assert result == {"status": "restricted"}
     restrict.assert_awaited_once_with(
-        active_from="08:00", active_until="18:00", make_indefinite=True, start_now=False
+        active_from="2027-01-01T08:00:00Z", active_until="2027-01-01T18:00:00Z", make_indefinite=True
     )
 
     policy = GuestCapabilityPolicy(
@@ -474,7 +476,7 @@ async def test_dispatch_converts_guest_mode_errors_and_denials_to_results(
         lambda _agent, tool: tool,
     )
     monkeypatch.setattr(
-        conversation_module, "validate_function_groups", lambda *_args: []
+        conversation_module, "validate_function_groups", lambda *_args, **_kwargs: []
     )
     denied = await Agent._execute_function_tool(
         agent,
@@ -504,6 +506,11 @@ async def test_dispatch_converts_guest_mode_errors_and_denials_to_results(
     ("operation", "arguments", "message"),
     [
         ("search", {"query": 3}, "query is required"),
+        (
+            "search",
+            {"query": "tea", "offset": -1},
+            "offset must be a nonnegative integer",
+        ),
         ("list", {"limit": True}, "query, limit, or offset"),
         ("get", {"source_id": 3}, "source_id, start_character, or max_characters"),
         ("unknown", {}, "unknown knowledge operation"),
@@ -513,8 +520,8 @@ async def test_knowledge_tool_validation(
     operation: str, arguments: dict, message: str
 ) -> None:
     agent = _agent()
-    agent._knowledge_available = True
-    agent._knowledge = SimpleNamespace()
+    agent.subentry.data["knowledge_enabled"] = True
+    agent._knowledge = SimpleNamespace(resolve_source_filter=lambda _ids: (None, []))
     with pytest.raises(ValueError, match=message):
         await Agent._async_execute_knowledge_tool(agent, operation, arguments)
 
@@ -546,11 +553,50 @@ async def test_memory_tool_validation_and_shared_automatic_write_guard() -> None
     agent._current_readable_memory_scope_ids = lambda _context: [
         SHARED_HOUSEHOLD_SCOPE_ID
     ]
+    agent._filter_read_scopes = Agent._filter_read_scopes
     invalid_cases = [
         ("add", {"content": 3}, "content, category, and source"),
         ("list", {"offset": True}, "category, limit, or offset"),
+        (
+            "search",
+            {"query": "tea", "offset": -1},
+            "offset must be a nonnegative integer",
+        ),
+        (
+            "search",
+            {"query": "tea", "ranking": "guess"},
+            "ranking must be lexical or hybrid",
+        ),
+        (
+            "search",
+            {"query": "tea", "ranking": "lexical", "ranking_revision": "a" * 64},
+            "Invalid Hybrid Memory ranking revision",
+        ),
+        (
+            "search",
+            {"query": "tea", "ranking": "hybrid", "offset": 5},
+            "Continue Hybrid Memory search with its ranking_revision",
+        ),
         ("update", {"memory_id": "one", "clear_fields": [3]}, "clear_fields"),
         ("update", {"memory_id": "one"}, "at least one valid update"),
+        (
+            "update",
+            {
+                "memory_id": "one",
+                "expected_revision": "a" * 64,
+                "content": "tea",
+                "source": "guess",
+            },
+            "source must be explicit or implicit",
+        ),
+        (
+            "delete",
+            {
+                "targets": [{"memory_id": "one", "expected_revision": "a" * 64}],
+                "memory_ids": ["one"],
+            },
+            "legacy memory_ids cannot authorize model deletion",
+        ),
         ("unknown", {}, "unknown memory operation"),
     ]
     for operation, arguments, message in invalid_cases:

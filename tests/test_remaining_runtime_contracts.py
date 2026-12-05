@@ -71,6 +71,38 @@ async def test_local_intent_error_is_recorded_and_never_falls_through_to_provide
     entity._fire_conversation_finished.assert_called_once()
 
 
+@pytest.mark.parametrize("delayed_text", ["original", "expanded"])
+async def test_rewritten_handoff_enforces_native_delayed_recognition_for_both_inputs(
+    hass, monkeypatch, delayed_text,
+):
+    entity = _agent(hass)
+    entity._async_handle_message_with_ha_tools = AsyncMock()
+    checked = []
+
+    async def recognize(_hass, user_input, _log, *, intent_filter):
+        checked.append(user_input.text)
+        if user_input.text == delayed_text:
+            assert intent_filter(SimpleNamespace(
+                intent=SimpleNamespace(name=intent.INTENT_START_TIMER),
+                entities={"conversation_command": object()},
+            ))
+        return None
+
+    monkeypatch.setattr(conversation, "async_handle_intents", recognize)
+    original = SimpleNamespace(text="original")
+    expanded = SimpleNamespace(text="expanded")
+    log = SimpleNamespace(content=[])
+    options = {module.CONF_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI: True}
+    await entity._async_dispatch_message(
+        expanded, log, options, try_locally=False, guest_active=True,
+        original_user_input=original,
+    )
+    assert checked == (["original"] if delayed_text == "original" else ["original", "expanded"])
+    entity._async_handle_message_with_ha_tools.assert_awaited_once_with(
+        expanded, log, options, recognized_delayed=True,
+    )
+
+
 async def test_local_intent_failure_without_speech_uses_error_message(hass):
     entity = _agent(hass)
     entity._usage = SimpleNamespace(mark_current_run_failed=Mock())
@@ -114,7 +146,9 @@ async def test_completed_message_applies_deferred_speech_cleanup(hass, monkeypat
         is result
     )
     assert response.speech["plain"]["speech"] == "clean speech"
-    cleanup.assert_awaited_once_with(hass, "raw speech", {"speech_cleanup": "custom"})
+    cleanup.assert_awaited_once_with(
+        hass, "raw speech", {"speech_cleanup": "custom"}, assistant=entity.entity_id
+    )
 
 
 @pytest.mark.parametrize("mode", [None, SimpleNamespace(is_active=lambda: False)])
@@ -230,7 +264,9 @@ async def test_broadcast_state_generation_change_restarts_stability_interval(
     entity_id = "assist_satellite.kitchen"
     message = _coverage_message(entity_id)
     manager._queues[entity_id] = deque([message])
-    hass.states.get.return_value = SimpleNamespace(state="idle")
+    hass.states.get.return_value = SimpleNamespace(
+        state="idle", attributes={"supported_features": intercom.ANNOUNCE_FEATURE}
+    )
     sleeps = []
 
     async def change_once(seconds):
@@ -279,9 +315,13 @@ async def test_quiet_hours_pending_restore_releases_observed_control(hass, monke
     }
     monkeypatch.setattr(quiet, "_current_switch", lambda *_: False)
     await manager._async_restore_locked(pending_only=True)
+    assert manager._active["observed_controls"] == ["switch.wake"]
+    monkeypatch.setattr(quiet, "_current_switch", lambda *_: True)
+    context = hass.services.async_call.await_args.kwargs["context"]
+    hass.states.get.return_value.context = context
+    await manager._async_restore_locked(pending_only=True)
     assert manager._active["observed_controls"] == []
     assert manager._active["controls"] == {}
-    context = hass.services.async_call.await_args.kwargs["context"]
     assert isinstance(context, Context)
     assert context.id != "quiet-application"
     hass.services.async_call.assert_awaited_once_with(

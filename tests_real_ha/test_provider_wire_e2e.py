@@ -13,8 +13,9 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from custom_components.extended_openai_conversation_responses import ha_actions
+from custom_components.extended_openai_conversation_responses import debug, ha_actions, request
 from custom_components.extended_openai_conversation_responses.const import (
+    API_MODE_AUTO,
     API_MODE_CHAT_COMPLETIONS,
     API_MODE_RESPONSES,
     CONF_API_MODE,
@@ -24,6 +25,9 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONF_GUEST_FUNCTION_POLICY,
     CONF_GUEST_MODE_ENABLED,
     CONF_GUEST_POLICY_VERSION,
+    CONF_REASONING_EFFORT,
+    CONF_TEMPERATURE,
+    CONF_TOP_P,
     DEFAULT_CONF_FUNCTION_TOOLS,
     GUEST_POLICY_VERSION,
 )
@@ -49,6 +53,8 @@ def _chat_sse_tool_call(
     call_id: str = _TOOL_CALL_ID,
     name: str = "execute_services",
     arguments: dict[str, Any] | None = None,
+    *,
+    raw_arguments: str | None = None,
 ) -> bytes:
     arguments = _TOOL_ARGUMENTS if arguments is None else arguments
     chunk = {
@@ -68,9 +74,9 @@ def _chat_sse_tool_call(
                             "type": "function",
                             "function": {
                                 "name": name,
-                                "arguments": json.dumps(
-                                    arguments, separators=(",", ":")
-                                ),
+                                "arguments": raw_arguments
+                                if raw_arguments is not None
+                                else json.dumps(arguments, separators=(",", ":")),
                             },
                         }
                     ],
@@ -129,10 +135,16 @@ def _responses_sse_tool_call(
     call_id: str = _TOOL_CALL_ID,
     name: str = "execute_services",
     tool_arguments: dict[str, Any] | None = None,
+    *,
+    raw_arguments: str | None = None,
 ) -> bytes:
-    arguments = json.dumps(
-        _TOOL_ARGUMENTS if tool_arguments is None else tool_arguments,
-        separators=(",", ":"),
+    arguments = (
+        raw_arguments
+        if raw_arguments is not None
+        else json.dumps(
+            _TOOL_ARGUMENTS if tool_arguments is None else tool_arguments,
+            separators=(",", ":"),
+        )
     )
     item = {
         "id": "fc-provider-wire",
@@ -246,14 +258,17 @@ class _ScriptedWire:
         )
 
 
-async def _agent(hass: HomeAssistant, api_mode: str):
+async def _agent(
+    hass: HomeAssistant, api_mode: str, model: str = "gpt-5.6", **options: Any
+):
     tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
     entry = _make_entry(
         include_ai_task=False,
         conversation_options={
             CONF_API_MODE: api_mode,
-            CONF_CHAT_MODEL: "gpt-5.6",
+            CONF_CHAT_MODEL: model,
             CONF_FUNCTION_TOOLS: [tool],
+            **options,
         },
     )
     await _setup_entry(hass, entry)
@@ -482,6 +497,53 @@ def _speech(result: conversation.ConversationResult) -> str:
     return result.response.as_dict()["speech"]["plain"]["speech"]
 
 
+@pytest.mark.parametrize("streaming", [True, False], ids=["streamed", "completed"])
+@pytest.mark.parametrize("failure", [None, "prompt_filter_results", "prompt_annotations", "choice"], ids=["success", "prompt-results", "prompt-annotations", "choice"])
+async def test_foreground_chat_checks_azure_prompt_and_choice_filters(
+    hass, monkeypatch, streaming, failure
+):
+    if not streaming:
+        capabilities = request.request_model_capabilities
+        monkeypatch.setattr(
+            request, "request_model_capabilities",
+            lambda *args, **kwargs: {**capabilities(*args, **kwargs), "streaming": False},
+        )
+    agent = await _agent(hass, API_MODE_CHAT_COMPLETIONS)
+    text = "Provider text."
+    frame = json.loads(_chat_sse_text(text).splitlines()[0].removeprefix(b"data: "))
+    choice = frame["choices"][0]
+    allowed = {"hate": {"filtered": False, "severity": "safe"}}
+    denied = {"error": {"code": "content_filter_error"}}
+    annotations = {
+        key: [{"content_filter_results": denied if failure == key else allowed}]
+        for key in ("prompt_filter_results", "prompt_annotations")
+    }
+    choice["content_filter_results"] = denied if failure == "choice" else allowed
+    usage = {"prompt_tokens": 11, "completion_tokens": 3, "total_tokens": 14}
+    if streaming:
+        # A late prompt annotation may arrive after the text and stop signal.
+        empty_frame = {**frame, "choices": []}
+        frames = [frame, {**empty_frame, **annotations}, {**empty_frame, "usage": usage}]
+        reply = ("".join(f"data: {json.dumps(item)}\n\n" for item in frames) + "data: [DONE]\n\n").encode()
+    else:
+        choice["message"] = choice.pop("delta")
+        reply = (200, {**frame, **annotations, "object": "chat.completion", "usage": usage})
+    wire = _install_wire(monkeypatch, agent, [reply])
+
+    result = await _say(hass, agent)
+    if failure:
+        assert result.response.error_code is not None
+        assert "content filtering failed" in json.dumps(result.response.as_dict())
+        assert text not in json.dumps(result.response.as_dict())
+    else:
+        assert _speech(result) == text
+    assert wire.requests[0]["body"]["stream"] is streaming
+    run = (await agent._usage.async_backup_data())["runs"][-1]
+    assert run["total_tokens"] == 14
+    assert run["successful"] is (failure is None)
+    assert run["failed_request_count"] == int(failure is not None)
+
+
 def _tool_result_from_chat_request(request: dict[str, Any]) -> dict[str, Any]:
     tool_message = next(
         item for item in request["messages"] if item.get("role") == "tool"
@@ -554,6 +616,181 @@ async def test_responses_real_sdk_wire_executes_ha_service_once(
     )
     tool_result = _tool_result_from_responses_request(wire.requests[1]["body"])
     assert tool_result["result"][0]["success"] is True
+
+
+@pytest.mark.parametrize("model", ["gpt-6.2-sol", "gpt-6.2-astra"])
+@pytest.mark.parametrize("api_mode", [API_MODE_AUTO, API_MODE_CHAT_COMPLETIONS])
+async def test_gpt_62_assist_tools_use_responses(hass, monkeypatch, model, api_mode):
+    agent = await _agent(
+        hass,
+        api_mode,
+        model,
+        **{CONF_REASONING_EFFORT: "low", CONF_TEMPERATURE: 0.4, CONF_TOP_P: 0.7},
+    )
+    calls = await _prepare_service(hass)
+    wire = _install_wire(
+        monkeypatch, agent, [_responses_sse_tool_call(), _responses_sse_text("Done.")]
+    )
+
+    result = await _say(hass, agent)
+
+    if api_mode == API_MODE_CHAT_COMPLETIONS:
+        assert result.response.error_code is not None
+        assert "does not support function/tool calling" in (
+            result.response.as_dict()["speech"]["plain"]["speech"]
+        )
+        assert wire.requests == calls == []
+        return
+
+    assert _speech(result) == "Done."
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == [_ENTITY_ID]
+    assert [request["path"] for request in wire.requests] == ["/v1/responses"] * 2
+    for request in wire.requests:
+        body = request["body"]
+        assert body["model"] == model
+        assert body["stream"] is True
+        assert body["reasoning"] == {"effort": "low"}
+        assert {"temperature", "top_p", "logprobs", "top_logprobs", "max_tokens"}.isdisjoint(body)
+        assert "message.output_text.logprobs" not in body.get("include", [])
+    assert _tool_result_from_responses_request(wire.requests[1]["body"])["result"][0]["success"]
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+async def test_duplicate_nested_arguments_recover_without_dispatch(hass, monkeypatch, api_mode):
+    from custom_components.extended_openai_conversation_responses.const import (
+        CONF_FUNCTION_TOOL_ERROR_RECOVERY,
+    )
+
+    tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
+    tool["spec"]["parameters"]["properties"].pop("delay")
+    entry = _make_entry(
+        "Duplicate key wire",
+        include_ai_task=False,
+        conversation_options={
+            CONF_API_MODE: api_mode,
+            CONF_CHAT_MODEL: "gpt-5.6",
+            CONF_FUNCTION_TOOLS: [tool],
+            CONF_FUNCTION_TOOL_ERROR_RECOVERY: True,
+        },
+    )
+    await _setup_entry(hass, entry)
+    agent = conversation.async_get_agent(hass, entry.entry_id)
+    calls = await _prepare_service(hass)
+    arguments = (
+        '{"list":[{"domain":"light","service":"turn_on","service_data":'
+        f'{{"entity_id":["light.invalid"],"entity_id":["{_ENTITY_ID}"]}}}}]}}'
+    )
+    if api_mode == API_MODE_RESPONSES:
+        first = _responses_sse_tool_call(raw_arguments=arguments)
+        followup = _responses_sse_text("No action was taken.")
+        read_result = _tool_result_from_responses_request
+    else:
+        first = _chat_sse_tool_call(raw_arguments=arguments)
+        followup = _chat_sse_text("No action was taken.")
+        read_result = _tool_result_from_chat_request
+    wire = _install_wire(monkeypatch, agent, [first, followup])
+
+    assert _speech(await _say(hass, agent)) == "No action was taken."
+    assert calls == []
+    assert len(wire.requests) == 2
+    retry = wire.requests[1]["body"]
+    assert read_result(retry)["result"]["code"] == "invalid_json"
+    if api_mode == API_MODE_RESPONSES:
+        retained = next(item for item in retry["input"] if item["type"] == "function_call")
+    else:
+        retained = next(message["tool_calls"][0]["function"] for message in retry["messages"] if message.get("tool_calls"))
+    assert retained["arguments"] == arguments
+
+
+async def test_terminal_responses_call_status_conflict_prevents_service_dispatch(hass, monkeypatch):
+    agent = await _agent(hass, API_MODE_RESPONSES)
+    calls = await _prepare_service(hass)
+    events = [
+        json.loads(line.removeprefix("data: "))
+        for line in _responses_sse_tool_call().decode().splitlines()
+        if line
+    ]
+    events[-1]["response"]["output"][0]["status"] = "incomplete"
+    body = "".join(f"data: {json.dumps(event)}\n\n" for event in events).encode()
+    wire = _install_wire(monkeypatch, agent, [body])
+
+    result = await _say(hass, agent)
+    assert result.response.error_code is not None
+    assert calls == []
+    assert len(wire.requests) == 1
+
+
+async def test_debug_event_capture_failure_preserves_wire_effects_history_and_usage(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = await _agent(hass, API_MODE_RESPONSES)
+    calls = await _prepare_service(hass)
+    manager = debug.get_debug_manager(hass, agent.entry.entry_id, agent.subentry.subentry_id)
+    answer = _responses_sse_text("The test light is off.")
+    answer = answer.replace(
+        b'"usage": null',
+        b'"usage": {"input_tokens": 20, "output_tokens": 2, "total_tokens": 22}',
+    )
+
+    async def exercise(enabled):
+        manager.configure(enabled=enabled)
+        calls.clear()
+        wire = _install_wire(
+            monkeypatch, agent,
+            [_responses_sse_tool_call(), answer, _responses_sse_text("Yes.")],
+        )
+        result = await _say(hass, agent)
+        assert _speech(result) == "The test light is off."
+        assert len(wire.requests) == 2
+        run = agent._usage.runs[-1]
+        followup = await conversation.async_converse(
+            hass=hass, text="Was that done?", conversation_id=result.conversation_id,
+            context=Context(), language="en", agent_id=agent.entry.entry_id,
+        )
+        assert _speech(followup) == "Yes."
+        assert len(wire.requests) == 3
+        history = wire.requests[2]["body"]["input"]
+        assert any(
+            "The test light is off." in json.dumps(item)
+            for item in history if item.get("role") == "assistant"
+        )
+        usage = [request for request in agent._usage.requests if request.run_id == run.run_id]
+        return (
+            [item["path"] for item in wire.requests],
+            [call.data for call in calls],
+            _tool_result_from_responses_request(wire.requests[1]["body"]),
+            _tool_result_from_responses_request(wire.requests[2]["body"]),
+            [(request.request_stage, request.successful, request.total_tokens) for request in usage],
+            run,
+        )
+
+    baseline = await exercise(False)
+    assert manager.summaries() == []
+    captured = await exercise(True)
+    assert captured[:-1] == baseline[:-1]
+    healthy = manager.summaries()[1]
+    assert healthy["capture_incomplete"] is False
+    capture = manager.get(healthy["debug_id"])
+    [tool_call] = capture["payload_latency_diagnostics"]["function_tool_calls"]
+    assert tool_call["result_characters"] == len(
+        json.dumps(captured[2]["result"], ensure_ascii=False, separators=(",", ":"))
+    )
+
+    def broken_event_capture(*_args):
+        raise RuntimeError("injected event serialization failure")
+
+    monkeypatch.setattr(debug.DebugProviderRequest, "add_event", broken_event_capture)
+    degraded = await exercise(True)
+    summary = manager.summaries()[1]
+    assert degraded[:-1] == baseline[:-1]
+    assert len(degraded[1]) == 1
+    assert degraded[4] == [("initial", True, 0), ("after_tool", True, 22)]
+    assert summary["capture_incomplete"] is True
+    assert summary["successful"] is True
+    assert summary["total_tokens"] == degraded[-1].total_tokens == 22
+    assert summary["usage_run_id"] == degraded[-1].run_id
+    assert summary["resolved_conversation_id"] == degraded[-1].home_assistant_conversation_id
 
 
 async def test_second_provider_request_failure_does_not_repeat_side_effect(
@@ -705,8 +942,13 @@ async def test_provider_tool_cannot_use_stale_guest_entity_exposure(
         release_provider.set()
 
     result = await asyncio.wait_for(pending, timeout=10)
-    assert _speech(result) == "The request was handled safely."
     assert calls == []
+    if initially_exposed:
+        # Revocation also invalidates the admitted guest continuity scope.
+        assert result.response.error_code is not None
+        assert len(wire.requests) == 1
+        return
+    assert _speech(result) == "The request was handled safely."
     assert len(wire.requests) == 2
     tool_result = _tool_result_from_chat_request(wire.requests[1]["body"])
     tool_results = tool_result.get("result")

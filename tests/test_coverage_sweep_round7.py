@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import deque
+import asyncio
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -129,7 +129,7 @@ def test_delayed_tool_invalidate_cancels_tasks_and_resets_scheduler(hass) -> Non
     manager = delayed_tools.DelayedToolManager(hass)
     task = Mock()
     manager._tasks = {"call": task}
-    manager._records = {"call": object()}
+    manager._records = {"call": SimpleNamespace(status="pending")}
     manager._started = True
     manager._setup_complete = True
 
@@ -151,6 +151,11 @@ def test_delayed_tool_handle_started_is_idempotent_and_arms_records(hass, monkey
     arm = Mock()
     monkeypatch.setattr(manager, "_arm", arm)
 
+    manager._handle_started()
+    arm.assert_not_called()
+    assert not manager._started
+
+    manager._setup_complete = True
     manager._handle_started()
     manager._handle_started()
 
@@ -254,26 +259,24 @@ async def test_intercom_shutdown_unsubscribes_expires_and_cancels(hass, monkeypa
     unsub_state = Mock()
     unsub_expiry = Mock()
     manager._unsub_state = unsub_state
-    manager._expiry_unsubscribers.add(unsub_expiry)
-
-    delivery = SimpleNamespace(set=Mock())
-    item = SimpleNamespace(deliveries={"assist_satellite.one": delivery})
-    manager._queues = {"assist_satellite.one": deque([item])}
-
-    task = Mock()
-    task.cancel = Mock()
-    manager._drain_tasks = {task}
-    monkeypatch.setattr(intercom.asyncio, "gather", AsyncMock(return_value=[]))
+    manager._enabled = True
+    entity_id = "assist_satellite.one"
+    monkeypatch.setattr(manager, "resolve_targets", lambda **_: [entity_id])
+    monkeypatch.setattr(intercom, "async_call_later", lambda *_: unsub_expiry)
+    monkeypatch.setattr(hass, "async_create_task", asyncio.create_task)
+    admitted = await manager.async_send("Dinner", entity_ids=[entity_id])
+    task = manager._workers[entity_id]
 
     await manager.async_shutdown()
 
     unsub_state.assert_called_once()
     unsub_expiry.assert_called_once()
-    delivery.set.assert_called_once_with("expired", "integration_removed")
-    task.cancel.assert_called_once()
+    delivery = manager.history()[0]["deliveries"][entity_id]
+    assert manager.history()[0]["id"] == admitted["id"]
+    assert (delivery["status"], delivery["detail"]) == ("expired", "integration_removed")
+    assert task.cancelled()
     assert manager._queues == {}
-    assert manager._drain_tasks == set()
-    assert manager._draining == set()
+    assert not manager._workers
 
 
 @pytest.mark.parametrize(
@@ -461,10 +464,10 @@ async def test_model_catalog_manager_apply_rejects_incompatible_saved_requests(
 
     status = await manager.async_apply_update()
 
-    assert "could not be applied" in status["last_error"]
+    assert "conflicts with saved settings or Request Rules" in status["last_error"]
     assert manager.catalog is None
     assert manager.available_catalog is candidate
-    log.assert_called_once()
+    log.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1175,6 +1178,7 @@ async def test_delayed_execute_due_missing_entry_discards(hass, monkeypatch) -> 
     manager = delayed_tools.DelayedToolManager(hass)
     manager._records["call"] = SimpleNamespace(
         status=delayed_tools._PENDING,
+        retry_count=0,
         user_id=None,
         entry_id="missing",
         subentry_id="agent",
@@ -1230,7 +1234,8 @@ def test_request_rules_restore_committed_state_restores_all_fields(monkeypatch) 
     assert manager._groups == [{"id": "g", "name": "Group"}]
     assert manager._rules == []
     assert manager._opaque_fields == {"opaque": True}
-    compile_mock.assert_called_once()
+    compile_mock.assert_not_called()
+    assert manager._matching_snapshot is manager._committed_matching_snapshot
 
 
 def test_request_rules_invalidate_after_unreadable_store_fails_closed(monkeypatch) -> None:
@@ -1344,7 +1349,8 @@ def test_model_catalog_rejects_tool_support_removal() -> None:
     model, tool, api = target
     model["tools"][tool][api] = {"support": "never"}
 
-    with pytest.raises(ValueError, match="remove tool support"):
+    capability = "function-calling support" if tool == "function" else "tool support"
+    with pytest.raises(ValueError, match=f"cannot remove {capability}"):
         model_catalog.validate_catalog_transition(current, candidate)
 
 

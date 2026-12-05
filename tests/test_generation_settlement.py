@@ -3,14 +3,18 @@
 import asyncio
 from copy import deepcopy
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from custom_components.extended_openai_conversation_responses import execution_outcomes
 from custom_components.extended_openai_conversation_responses.execution_outcomes import (
     execution_attempt,
     execution_completed,
     execution_started,
+)
+from custom_components.extended_openai_conversation_responses.mutation_outcomes import (
+    mutation_failure,
 )
 from custom_components.extended_openai_conversation_responses.persistence_hardening import (
     _async_settle_transactional_save,
@@ -18,6 +22,96 @@ from custom_components.extended_openai_conversation_responses.persistence_harden
 from tests.test_function_tool_error_recovery import _call
 from tests.test_quiet_hours_runtime import _config
 from tests.test_review_quiet_recovery import _manager, timers  # noqa: F401
+
+
+async def test_rejected_receipt_restores_candidate_without_starting_save(monkeypatch):
+    deny = Mock(side_effect=RuntimeError("receipt denied"))
+    monkeypatch.setattr(execution_outcomes, "execution_started", deny)
+    persist = AsyncMock()
+    save = persist()
+    restore, remember, invalidate = Mock(), Mock(), Mock()
+    with pytest.raises(RuntimeError, match="receipt denied"):
+        await _async_settle_transactional_save(
+            save, restore, remember, None, invalidate
+        )
+    assert save.cr_frame is None
+    persist.assert_not_awaited()
+    restore.assert_called_once_with()
+    remember.assert_not_called()
+    invalidate.assert_not_called()
+
+
+@pytest.mark.parametrize("with_readback", [False, True])
+async def test_failed_internal_write_does_not_add_an_outer_failure(with_readback):
+    error = OSError("write failed")
+    save = AsyncMock(side_effect=error)
+    restore, remember, invalidate = Mock(), Mock(), Mock()
+    readback = AsyncMock()
+    with pytest.raises(OSError) as caught:
+        await _async_settle_transactional_save(
+            save(),
+            restore,
+            remember,
+            readback if with_readback else None,
+            invalidate,
+            record_execution=False,
+            record_failure=False,
+        )
+    assert caught.value is error
+    assert mutation_failure(error) is None
+    assert restore.call_count == int(not with_readback)
+    assert readback.await_count == int(with_readback)
+    remember.assert_not_called()
+    invalidate.assert_not_called()
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+@pytest.mark.parametrize("record_failure", [False, True])
+async def test_committed_followup_failure_preserves_generation(cancel, record_failure):
+    started, release = asyncio.Event(), asyncio.Event()
+    error = OSError("follow-up failed")
+    persist, restore, remember, invalidate = AsyncMock(), Mock(), Mock(), Mock()
+
+    async def followup():
+        remember.assert_called_once_with()
+        started.set()
+        await release.wait()
+        raise error
+
+    task = asyncio.create_task(
+        _async_settle_transactional_save(
+            persist(),
+            restore,
+            remember,
+            None,
+            invalidate,
+            record_failure=record_failure,
+            reconcile_committed_state=followup,
+        )
+    )
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        if cancel:
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError if cancel else OSError) as caught:
+            await asyncio.wait_for(task, 5)
+        if cancel:
+            assert caught.value.__cause__ is error
+        else:
+            assert caught.value is error
+        failure = mutation_failure(error)
+        assert (failure.outcome if failure else None) == (
+            "committed" if record_failure and not cancel else None
+        )
+        persist.assert_awaited_once()
+        restore.assert_not_called()
+        invalidate.assert_not_called()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.parametrize("cancel_during", ["write", "readback"])

@@ -44,7 +44,9 @@ from custom_components.extended_openai_conversation_responses.diagnostics import
 
 async def test_missing_function_config_uses_execution_default(hass) -> None:
     """Diagnostics must report the tools execution actually falls back to."""
-    assert _configured_function_tools({}) == DEFAULT_CONF_FUNCTION_TOOLS
+    assert [tool["spec"] for tool in _configured_function_tools({})] == [
+        tool["spec"] for tool in DEFAULT_CONF_FUNCTION_TOOLS
+    ]
 
 
 def test_explicit_empty_function_config_remains_empty() -> None:
@@ -212,8 +214,8 @@ async def test_agent_startup_initializes_enabled_conversation_subsystems(
         CONF_MEMORY_MODE: MEMORY_MODE_MANUAL,
         CONF_MEMORY_RETRIEVAL_MODE: MEMORY_RETRIEVAL_HYBRID,
         CONF_MEMORY_EMBEDDING_MODEL: "text-embedding-test",
-        CONF_USAGE_REQUEST_RETENTION_DAYS: 14,
-        CONF_USAGE_RUN_RETENTION_DAYS: 45,
+        CONF_USAGE_REQUEST_RETENTION_DAYS: 7,
+        CONF_USAGE_RUN_RETENTION_DAYS: 180,
     }
     entity = _startup_entity(hass, data)
     dependencies = _patch_startup_dependencies(monkeypatch)
@@ -233,8 +235,8 @@ async def test_agent_startup_initializes_enabled_conversation_subsystems(
     assert entity._archive is dependencies.archive
     assert entity._knowledge is dependencies.knowledge
     assert entity._memory is dependencies.memory
-    assert dependencies.usage.request_retention_days == 14
-    assert dependencies.usage.run_retention_days == 45
+    assert dependencies.usage.request_retention_days == 7
+    assert dependencies.usage.run_retention_days == 180
     dependencies.usage.async_prune_details.assert_awaited_once_with()
     dependencies.archive.async_prune.assert_awaited_once_with(21)
     assert dependencies.memory.set_embedding_provider.call_count == 2
@@ -244,6 +246,7 @@ async def test_agent_startup_initializes_enabled_conversation_subsystems(
         space_id=dependencies.memory.set_embedding_provider.call_args.kwargs[
             "space_id"
         ],
+        owner=entity,
         retry_identity=ANY,
     )
     assert (
@@ -313,7 +316,7 @@ async def test_agent_startup_isolates_independent_optional_store_failures(
 async def test_agent_startup_keeps_disabled_optional_stores_unopened(
     hass, monkeypatch
 ) -> None:
-    """Default startup avoids retention stores while keeping knowledge readable."""
+    """Default startup avoids loading disabled memory and Knowledge stores."""
     entity = _startup_entity(hass, {})
     dependencies = _patch_startup_dependencies(monkeypatch)
 
@@ -323,7 +326,8 @@ async def test_agent_startup_keeps_disabled_optional_stores_unopened(
     dependencies.memory_getter.assert_not_awaited()
     assert entity._temporary_memory is None
     assert entity._memory is None
-    assert entity._knowledge is dependencies.knowledge
+    assert entity._knowledge is None
+    dependencies.knowledge_getter.assert_not_awaited()
     statuses = hass.data[SUBSYSTEM_STATUS_KEY][("entry", "agent")]
     assert statuses["temporary_memory"]["status"] == "disabled"
     assert statuses["archive"]["status"] == "disabled"
@@ -354,6 +358,41 @@ async def test_agent_removal_unregisters_all_conversation_runtime_state(
 
     unset_agent.assert_called_once_with(hass, entity.entry)
     remove_runtime.assert_called_once_with(hass, "entry", "agent")
+    base_removed.assert_awaited_once()
+
+
+async def test_agent_removal_drains_cancelled_optional_load(hass, monkeypatch):
+    import asyncio
+
+    entity = _startup_entity(hass, {})
+    release = asyncio.Event()
+    started = asyncio.Event()
+    cancelling = asyncio.Event()
+    base_removed = AsyncMock()
+    monkeypatch.setattr(
+        conversation_module.ConversationEntity, "async_will_remove_from_hass", base_removed
+    )
+
+    async def initialize():
+        try:
+            started.set()
+            await asyncio.Future()
+        finally:
+            cancelling.set()
+            await release.wait()
+
+    load = asyncio.create_task(initialize())
+    await started.wait()
+    entity._agent_registration = conversation_module.AgentRegistration(optional_loads={"archive": load})
+    removal = asyncio.create_task(entity.async_will_remove_from_hass())
+    try:
+        await cancelling.wait()
+        assert not removal.done()
+        base_removed.assert_not_awaited()
+    finally:
+        release.set()
+        await removal
+    assert load.cancelled()
     base_removed.assert_awaited_once()
 
 

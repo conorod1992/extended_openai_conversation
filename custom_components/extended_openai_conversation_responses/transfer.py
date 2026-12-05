@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
@@ -20,13 +20,12 @@ from homeassistant.util import dt as dt_util
 
 from . import backup
 from .agent_config import (
-    agent_retention_snapshot,
     configured_function_tools_from_data,
+    effective_usage_retention,
     normalized_agent_integer,
     preserve_unselected_archive_retention,
     shortened_usage_retention,
     validate_agent_title,
-    validate_serialized_configuration_unicode,
 )
 from .backup_input import BackupInputLimit, check_json_structure
 from .bounded_json import JSONBudgetExceeded, check_utf8_budget
@@ -57,7 +56,22 @@ from .private_backup import (
     is_private_document,
 )
 from .record_timestamps import parse_datetime
-from .request_rules import RequestRules, async_get_request_rules
+from .request_rules import (
+    DEFAULT_MATCHING,
+    DEFAULT_WORDING_GROUPS,
+    RequestRules,
+    async_get_request_rules,
+)
+from .restore_references import (
+    CONFIRM_DESTINATION_REFERENCES,
+    async_restore_destination_references,
+)
+from .scope import (
+    normalized_voice_user_id,
+    valid_voice_identifier,
+    valid_voice_user_id,
+    voice_mapping_user_id,
+)
 from .secret_redaction import (
     LITERAL_TEXT_KEY,
     REDACTED_SECRET_SENTINEL,
@@ -68,6 +82,7 @@ from .secret_redaction import (
     redact_secrets,
     restore_redacted_secrets,
 )
+from .strict_json import finite_json_loads
 from .temporary_memory import (
     TemporaryMemoryRecord,
     async_get_temporary_memory,
@@ -81,7 +96,10 @@ from .usage import (
     retained_usage_details,
     usage_retention_policy,
 )
-from .yaml_serialization import InvalidSerializedUnicode
+from .voice_identity_runtime import (
+    eligible_configured_voice_owner,
+    validate_voice_device_assignment_changes,
+)
 
 TRANSFER_FORMAT = "extended_openai_conversation_transfer"
 TRANSFER_VERSION = 1
@@ -95,6 +113,10 @@ SECTION_KNOWLEDGE = "knowledge"
 SECTION_CONVERSATION_ARCHIVE = "conversation_archive"
 SECTION_USAGE = "usage"
 SECTION_GUEST_MODE = "guest_mode"
+
+CONFIRM_SHORTER_USAGE_RETENTION = (
+    "Confirm applying shorter Usage detail retention before restoring configuration"
+)
 
 SETUP_SECTIONS = frozenset({SECTION_CONFIGURATION, SECTION_REQUEST_RULES})
 ALL_SECTIONS = frozenset(
@@ -261,6 +283,23 @@ def _portable_user_id(value: Any, *, prefixed_only: bool = False) -> str | None:
     return candidate
 
 
+def _configured_voice_owner_ids(config: Mapping[str, Any]) -> set[str]:
+    """Identify the transferred owners that must be eligible for Voice Identity."""
+    mappings = config.get(CONF_VOICE_DEVICE_MAPPINGS, {})
+    owners = [normalized_voice_user_id(config.get(CONF_VOICE_DEFAULT_USER_ID))]
+    if isinstance(mappings, Mapping):
+        owners.extend(
+            voice_mapping_user_id(owner)
+            for device, owner in mappings.items()
+            if isinstance(device, str) and valid_voice_identifier(device)
+        )
+    return {
+        user_id
+        for user_id in owners
+        if user_id is not None and valid_voice_user_id(user_id)
+    }
+
+
 def transfer_user_scope_ids(
     prepared: PreparedTransfer,
     selected: Iterable[str],
@@ -269,6 +308,20 @@ def transfer_user_scope_ids(
 ) -> frozenset[str]:
     """Return source-installation HA users referenced by selected portable sections."""
     selected_set = frozenset(selected)
+    user_ids = _personal_data_owner_ids(
+        prepared, selected_set, expired_archive_sessions
+    )
+    if SECTION_CONFIGURATION in selected_set and prepared.config is not None:
+        user_ids.update(_configured_voice_owner_ids(prepared.config))
+    return frozenset(user_ids)
+
+
+def _personal_data_owner_ids(
+    prepared: PreparedTransfer,
+    selected_set: frozenset[str],
+    expired_archive_sessions: frozenset[str],
+) -> set[str]:
+    """Find owners of content that will survive the selected restore."""
     user_ids: set[str] = set()
 
     if SECTION_PERSISTENT_MEMORY in selected_set:
@@ -293,18 +346,7 @@ def transfer_user_scope_ids(
             if user_id := _portable_user_id(session.scope_id, prefixed_only=True):
                 user_ids.add(user_id)
 
-    if SECTION_CONFIGURATION in selected_set and prepared.config is not None:
-        if user_id := _portable_user_id(
-            prepared.config.get(CONF_VOICE_DEFAULT_USER_ID)
-        ):
-            user_ids.add(user_id)
-        mappings = prepared.config.get(CONF_VOICE_DEVICE_MAPPINGS, {})
-        if isinstance(mappings, Mapping):
-            for owner in mappings.values():
-                if user_id := _portable_user_id(owner):
-                    user_ids.add(user_id)
-
-    return frozenset(user_ids)
+    return user_ids
 
 
 async def async_user_scope_mapping_plan(
@@ -329,14 +371,26 @@ async def async_user_scope_mapping_plan(
                 now=archive_retention_at,
             )
         )
-    source_ids = transfer_user_scope_ids(
-        prepared, selected, expired_archive_sessions=expired
+    personal_sources = await asyncio.to_thread(
+        _personal_data_owner_ids, prepared, selected, expired
     )
     users = await hass.auth.async_get_users()
     destinations = {
         str(user.id): str(user.name or user.id)
         for user in users
         if getattr(user, "id", None) is not None
+    }
+    voice_sources = (
+        _configured_voice_owner_ids(prepared.config)
+        if SECTION_CONFIGURATION in selected and prepared.config is not None
+        else set()
+    )
+    source_ids = personal_sources | voice_sources
+    ineligible_destinations = {
+        str(user.id)
+        for user in users
+        if getattr(user, "id", None) is not None
+        and not eligible_configured_voice_owner(user)
     }
     supplied = {} if supplied is None else supplied
     if not isinstance(supplied, Mapping) or any(
@@ -345,18 +399,37 @@ async def async_user_scope_mapping_plan(
     ):
         raise backup.BackupError("User ownership mappings must be an object")
 
-    required = sorted(source_ids - destinations.keys())
-    resolved = {user_id: user_id for user_id in source_ids if user_id in destinations}
+    required = sorted(
+        (source_ids - destinations.keys()) | (voice_sources & ineligible_destinations)
+    )
+    required_set = set(required)
+    resolved = {user_id: user_id for user_id in source_ids - required_set}
     for source_id, destination_id in supplied.items():
-        if source_id not in required:
+        if source_id not in required_set:
             continue
         if destination_id not in destinations:
             raise backup.BackupError(
                 f"Mapped Home Assistant user does not exist: {destination_id}"
             )
+        if destination_id in ineligible_destinations:
+            purpose = (
+                "Voice Identity"
+                if source_id in voice_sources
+                else "personal data ownership"
+            )
+            raise backup.BackupError(
+                f"Mapped Home Assistant user is unavailable for {purpose}: {destination_id}"
+            )
         resolved[source_id] = destination_id
 
     missing = [source_id for source_id in required if source_id not in resolved]
+    personal_owner_counts: dict[str, int] = {}
+    for source_id in personal_sources:
+        if destination_id := resolved.get(source_id):
+            personal_owner_counts[destination_id] = (
+                personal_owner_counts.get(destination_id, 0) + 1
+            )
+    merged_destinations = sum(count > 1 for count in personal_owner_counts.values())
     return {
         "required_source_user_ids": required,
         "missing_source_user_ids": missing,
@@ -365,8 +438,24 @@ async def async_user_scope_mapping_plan(
             for user_id, name in sorted(
                 destinations.items(), key=lambda item: (item[1].casefold(), item[0])
             )
+            if user_id not in ineligible_destinations
         ],
         "resolved": {source_id: resolved[source_id] for source_id in sorted(resolved)},
+        **(
+            {"merged_personal_data_destinations": merged_destinations}
+            if merged_destinations
+            else {}
+        ),
+        **(
+            {
+                "voice_source_user_ids": sorted(voice_sources),
+                "ineligible_voice_destination_user_ids": sorted(
+                    ineligible_destinations
+                ),
+            }
+            if voice_sources and ineligible_destinations
+            else {}
+        ),
     }
 
 
@@ -387,13 +476,35 @@ def _map_configuration_users(value: Any, mapping: Mapping[str, str]) -> Any:
     if not isinstance(value, Mapping):
         return value
     result = deepcopy(dict(value))
+
+    def remap(owner: Any, user_id: str | None, *, assignment: bool = False) -> Any:
+        if user_id is None or not valid_voice_user_id(user_id):
+            return owner
+        destination = mapping.get(user_id, user_id)
+        if destination == user_id:
+            return owner
+        if not valid_voice_user_id(destination):
+            raise backup.BackupError(
+                "Mapped Voice Identity owner has an invalid user ID"
+            )
+        # A raw assignment equal to a reserved scope would change the scope type.
+        if owner.startswith("user:") or (
+            assignment and voice_mapping_user_id(destination) is None
+        ):
+            return f"user:{destination}"
+        return destination
+
     default_user = result.get(CONF_VOICE_DEFAULT_USER_ID)
     if default_user is not None:
-        result[CONF_VOICE_DEFAULT_USER_ID] = _map_owner_value(default_user, mapping)
+        result[CONF_VOICE_DEFAULT_USER_ID] = remap(
+            default_user, normalized_voice_user_id(default_user)
+        )
     device_mappings = result.get(CONF_VOICE_DEVICE_MAPPINGS)
     if isinstance(device_mappings, Mapping):
         result[CONF_VOICE_DEVICE_MAPPINGS] = {
-            str(device_id): _map_owner_value(owner, mapping)
+            device_id: remap(owner, voice_mapping_user_id(owner), assignment=True)
+            if isinstance(device_id, str) and valid_voice_identifier(device_id)
+            else owner
             for device_id, owner in device_mappings.items()
         }
     return result
@@ -885,6 +996,12 @@ def _validate_transfer_document(
     *,
     validated_categories: dict[str, Any] | None = None,
 ) -> PreparedTransfer:
+    version = value.get("version")
+    if type(version) is not int:
+        raise backup.BackupError("This transfer uses an unsupported format version")
+    mode = value.get("mode")
+    if not isinstance(mode, str) or mode not in {"setup", "custom"}:
+        raise backup.BackupError("The transfer mode is invalid")
     expected = {
         "format",
         "version",
@@ -894,38 +1011,27 @@ def _validate_transfer_document(
         "agent",
         "sections",
     }
-    private = (
-        value.get("version") == PRIVATE_TRANSFER_VERSION
-        and value.get("mode") == "custom"
-    )
-    if (value.get("version") == PRIVATE_TRANSFER_VERSION and not private) or (
-        value.get("version") == LEGACY_SHARING_EXPORT_VERSION
-        and value.get("mode") != "setup"
+    private = version == PRIVATE_TRANSFER_VERSION
+    if (private and mode != "custom") or (
+        version == LEGACY_SHARING_EXPORT_VERSION and mode != "setup"
     ):
         raise backup.BackupError("This transfer uses an unsupported format version")
     if private and "provider_connection" in value:
         expected.add("provider_connection")
-    if (
-        value.get("version") == LEGACY_SHARING_EXPORT_VERSION
-        and value.get("mode") == "setup"
-    ):
+    if version == LEGACY_SHARING_EXPORT_VERSION:
         expected.add("security")
     if set(value) != expected:
         raise backup.BackupError("The transfer file is incomplete or corrupted")
-    if value.get("version") not in {
+    if version not in {
         TRANSFER_VERSION,
         LEGACY_SHARING_EXPORT_VERSION,
         PRIVATE_TRANSFER_VERSION,
     }:
-        version = value.get("version")
-        if isinstance(version, int) and version > TRANSFER_VERSION:
+        if version > TRANSFER_VERSION:
             raise backup.BackupError(
                 "This transfer was created using a newer unsupported format"
             )
         raise backup.BackupError("This transfer uses an unsupported format version")
-    mode = value.get("mode")
-    if mode not in {"setup", "custom"}:
-        raise backup.BackupError("The transfer mode is invalid")
     title, created_at, integration_version = _validate_metadata(value)
     raw_sections = value.get("sections")
     if not isinstance(raw_sections, Mapping):
@@ -1022,7 +1128,8 @@ def _validate_transfer_document(
 def _inspect_legacy_setup(
     value: Mapping[str, Any], *, inspect_only: bool = False
 ) -> PreparedTransfer:
-    if value.get("version") not in {
+    version = value.get("version")
+    if type(version) is not int or version not in {
         AGENT_CONFIG_EXPORT_VERSION,
         LEGACY_SHARING_EXPORT_VERSION,
     }:
@@ -1138,7 +1245,7 @@ def _decode_transfer_input(value: Any) -> Mapping[str, Any]:
             raise backup.BackupError("The transfer contains malformed Unicode") from err
         try:
             check_json_structure(value)
-            value = json.loads(value)
+            value = finite_json_loads(value, reject_duplicate_keys=True)
         except BackupInputLimit as err:
             raise backup.BackupError(str(err)) from None
         except ValueError, RecursionError:
@@ -1166,6 +1273,11 @@ def _validate_decoded_transfer_input(value: Mapping[str, Any]) -> Mapping[str, A
         value = decoded
     elif not isinstance(value, dict):
         value = dict(value)
+    _validate_transfer_configuration_unicode(value)
+    return value
+
+
+def _validate_transfer_configuration_unicode(value: Mapping[str, Any]) -> None:
     if value.get("format") == backup.BACKUP_FORMAT:
         backup._validate_backup_configuration_unicode(value)
     else:
@@ -1175,11 +1287,7 @@ def _validate_decoded_transfer_input(value: Mapping[str, Any]) -> Mapping[str, A
             if isinstance(sections, Mapping)
             else value.get("config")
         )
-        try:
-            validate_serialized_configuration_unicode(config)
-        except InvalidSerializedUnicode as err:
-            raise backup.BackupError(str(err)) from None
-    return value
+        backup._validate_configuration_unicode(config)
 
 
 async def async_inspect_transfer(
@@ -1205,6 +1313,33 @@ async def async_inspect_decoded_transfer(
     document = await asyncio.to_thread(_validate_decoded_transfer_input, value)
     return await _async_inspect_validated_transfer(
         document, target_agent_id, sections=sections, inspect_only=inspect_only
+    )
+
+
+async def async_validate_export_snapshot(
+    snapshot: Mapping[str, Any], target_agent_id: str
+) -> None:
+    """Apply import schemas to the detached private snapshot before publication."""
+    if isinstance(snapshot, DecodedPrivateDocument):
+        await asyncio.to_thread(_validate_decoded_transfer_input, snapshot)
+        await _async_inspect_validated_transfer(
+            snapshot, target_agent_id, sections=None, inspect_only=False
+        )
+
+
+async def async_inspect_legacy_management_backup(
+    value: Any, target_agent_id: str
+) -> PreparedTransfer:
+    """Use full-document admission with the legacy one-message byte ceiling."""
+    document = await asyncio.to_thread(
+        backup._decode_backup_document, value, backup.MAX_LEGACY_EXPORT_BYTES
+    )
+    if document.get("format") != backup.BACKUP_FORMAT:
+        raise backup.BackupError(
+            "This file is not an Extended OpenAI Conversation backup"
+        )
+    return await _async_inspect_validated_transfer(
+        document, target_agent_id, sections=None, inspect_only=False
     )
 
 
@@ -1276,7 +1411,7 @@ def _inspect_decoded_transfer(
     Re-encoding their decoded document on HA's loop would block unrelated work.
     """
     if value.get("format") == TRANSFER_FORMAT:
-        if value.get("version") == PRIVATE_TRANSFER_VERSION:
+        if is_private_document(value):
             value = decode_document(value)
         return _validate_transfer_document(
             value,
@@ -1332,12 +1467,15 @@ async def _async_validate_request_rule_function_dependencies(
         if not isinstance(rule, Mapping) or request_rule_repair(rule):
             continue
         try:
+            # Retain saved calls on disabled rules even if their schema changed.
             await async_validate_request_rule_functions(
                 hass,
                 rule,
                 tools,
                 quarantined_names=quarantined_names,
                 allow_disabled=True,
+                skip_disabled_actions=True,
+                validate_inactive_argument_schema=False,
             )
         except (HomeAssistantError, ValueError) as err:
             label = rule.get("name", rule.get("id", "unnamed"))
@@ -1394,34 +1532,140 @@ def _apply_archive_restore_retention(
                 for key, session_id in target.archive_active.items()
                 if session_id not in expired
             }
-    result: dict[str, Any] = {
-        "archive_sessions": len(target.archive_sessions),
-        "archive_turns": len(target.archive_turns),
-    }
-    if expired:
-        result["archive_retention"] = {
-            "days": days,
-            "expired_sessions": len(expired),
-            "expired_turns": original_turns - len(target.archive_turns),
+        return {
+            "archive_retention": {
+                "days": days,
+                "expired_sessions": len(expired),
+                "expired_turns": original_turns - len(target.archive_turns),
+            }
         }
-    return result
+    return {}
 
 
-def _usage_restore_preview(target: backup.PreparedRestore) -> dict[str, Any]:
+def _apply_usage_restore_retention(
+    target: backup.PreparedRestore, *, now: datetime | None = None
+) -> dict[str, Any]:
+    """Use the retained Usage lists for both review and the journaled target."""
     retention = usage_retention_policy(target.config)
-    requests, runs, expired = retained_usage_details(
+    target.usage_requests, target.usage_runs, expired = retained_usage_details(
         target.usage_requests,
         target.usage_runs,
         request_days=retention["request_retention_days"],
         run_days=retention["run_retention_days"],
+        now=now,
     )
-    counts: dict[str, Any] = {"usage_requests": len(requests), "usage_runs": len(runs)}
-    if any(expired.values()):
-        counts["usage_retention"] = {
-            "expired_requests": expired["deleted_requests"],
-            "expired_runs": expired["deleted_runs"],
+    return (
+        {
+            "usage_retention": {
+                "expired_requests": expired["deleted_requests"],
+                "expired_runs": expired["deleted_runs"],
+            }
         }
-    return counts
+        if any(expired.values())
+        else {}
+    )
+
+
+_REPLACEMENT_METRICS = {
+    SECTION_REQUEST_RULES: (
+        "request_rules",
+        "request_rule_wording_groups",
+        "request_rule_groups",
+    ),
+    SECTION_PERSISTENT_MEMORY: ("persistent_memories",),
+    SECTION_TEMPORARY_MEMORY: (
+        "temporary_memories",
+        "unassigned_legacy_temporary_memories",
+    ),
+    SECTION_KNOWLEDGE: ("knowledge_sources",),
+    SECTION_CONVERSATION_ARCHIVE: ("archive_sessions", "archive_turns"),
+    SECTION_USAGE: ("usage_requests", "usage_runs"),
+    SECTION_GUEST_MODE: ("guest_mode_scheduled",),
+}
+_USAGE_AGGREGATE_METRICS = (
+    "usage_conversations",
+    "usage_api_requests",
+    "usage_tokens",
+    "usage_days",
+)
+
+
+def _replacement_impact(
+    current: backup.PreparedRestore,
+    target: backup.PreparedRestore,
+    selected: frozenset[str],
+    current_usage: dict[str, int],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    before = {**current.summary(), **current_usage}
+    after = target.summary()
+    if SECTION_REQUEST_RULES in selected:
+        for summary, state in ((before, current), (after, target)):
+            summary["request_rule_wording_groups"] = len(
+                state.request_rules.get("wording_groups", ())
+            )
+            summary["request_rule_groups"] = len(state.request_rules.get("groups", ()))
+        after["request_rule_defaults_changed"] = current.request_rules.get(
+            "defaults", DEFAULT_MATCHING
+        ) != target.request_rules.get("defaults", DEFAULT_MATCHING)
+    if target.replaces_usage:
+        for summary, snapshot in ((before, current), (after, target)):
+            totals = snapshot.usage_totals
+            summary.update(
+                usage_conversations=totals.conversation_count,
+                usage_api_requests=totals.api_request_count,
+                usage_tokens=totals.total_tokens,
+                usage_days=len(snapshot.usage_daily),
+            )
+        before_days, after_days = current.usage_daily, target.usage_daily
+        after["usage_daily_changed_days"] = sum(
+            before_days.get(day) != after_days.get(day)
+            for day in before_days.keys() | after_days.keys()
+        )
+    if SECTION_CONVERSATION_ARCHIVE in selected:
+        # Local privacy markers can carry forward without a saved transcript.
+        before["archive_sessions"] = sum(
+            item.can_record_content for item in current.archive_sessions
+        )
+        after["archive_sessions"] = sum(
+            item.can_record_content for item in target.archive_sessions
+        )
+    current_counts: dict[str, Any] = {}
+    cleared: list[str] = []
+    for section, metrics in _REPLACEMENT_METRICS.items():
+        if section not in selected:
+            continue
+        current_counts.update((key, before[key]) for key in metrics)
+        had_data = any(before[key] for key in metrics)
+        keeps_data = any(after[key] for key in metrics)
+        if section == SECTION_REQUEST_RULES:
+            had_data = _has_authored_request_rules(current.request_rules)
+            keeps_data = _has_authored_request_rules(target.request_rules)
+        if section == SECTION_USAGE:
+            if not target.replaces_usage:
+                continue
+            current_counts.update(
+                (key, before[key]) for key in _USAGE_AGGREGATE_METRICS
+            )
+            # Aggregates can outlive all detail and include provider breakdowns.
+            had_data |= (
+                bool(current.usage_daily) or current.usage_totals != UsageTotals()
+            )
+            keeps_data |= (
+                bool(target.usage_daily) or target.usage_totals != UsageTotals()
+            )
+        if had_data and not keeps_data:
+            cleared.append(section)
+    return after, {"current": current_counts, "cleared_sections": cleared}
+
+
+def _has_authored_request_rules(state: Mapping[str, Any]) -> bool:
+    wording = state.get("wording_groups")
+    return bool(
+        state.get("rules")
+        or state.get("groups")
+        or (wording and tuple(wording) != DEFAULT_WORDING_GROUPS)
+        or state.get("defaults", DEFAULT_MATCHING) != DEFAULT_MATCHING
+    )
 
 
 def _prepared_restore_from_selection(
@@ -1445,9 +1689,7 @@ def _prepared_restore_from_selection(
         if imported.raw_configuration is not None:
             raw, kept, absent = _restore_section_secrets(
                 imported.raw_configuration,
-                backup.recoverable_configuration_snapshot(
-                    current.config, provider=current_provider
-                ),
+                current.config,
             )
             preserved.extend(f"configuration.{path}" for path in kept)
             missing.extend(f"configuration.{path}" for path in absent)
@@ -1466,9 +1708,7 @@ def _prepared_restore_from_selection(
         if SECTION_CONVERSATION_ARCHIVE not in selected:
             config = preserve_unselected_archive_retention(current.config, config)
     else:
-        # Unselected configuration is authoritative private source. Validate a
-        # separate projection without rewriting credentials, YAML or omissions.
-        backup.private_configuration_snapshot(current.config, provider=current_provider)
+        # Carry the destination's own saved configuration through untouched.
         config = (
             deepcopy(current.config)
             if current.authoritative_config
@@ -1566,6 +1806,33 @@ def _prepared_restore_from_selection(
     return target, tuple(preserved), tuple(missing)
 
 
+def _restore_data_sections(selected: Collection[str]) -> set[str]:
+    """Map selected transfer sections to their durable participants."""
+    return {
+        key
+        for key, section in (
+            ("memories", SECTION_PERSISTENT_MEMORY),
+            ("temporary_memories", SECTION_TEMPORARY_MEMORY),
+            ("knowledge", SECTION_KNOWLEDGE),
+            ("archive", SECTION_CONVERSATION_ARCHIVE),
+            ("usage", SECTION_USAGE),
+            ("guest_mode", SECTION_GUEST_MODE),
+            ("request_rules", SECTION_REQUEST_RULES),
+        )
+        if section in selected
+    }
+
+
+def _restore_snapshot_sections(
+    selected: Collection[str], *, restore_provider: bool = False
+) -> frozenset[str]:
+    """Include current rules when validating setup or a provider change."""
+    sections = _restore_data_sections(selected)
+    if restore_provider or not SETUP_SECTIONS.isdisjoint(selected):
+        sections.add("request_rules")
+    return frozenset(sections)
+
+
 async def _current_snapshot(
     hass: HomeAssistant,
     entry: Any,
@@ -1573,18 +1840,25 @@ async def _current_snapshot(
     *,
     include_usage: bool = True,
     capture_usage_revision: bool = False,
+    sections: frozenset[str] | None = None,
 ) -> backup.PreparedRestore:
     """Read durable current state for selective planning without mutating it."""
     try:
         from .restore_recovery import _durable_managers
 
+        section_options: dict[str, Any] = (
+            {"sections": sections} if sections is not None else {}
+        )
         managers = await _durable_managers(
             hass,
             entry.entry_id,
             subentry.subentry_id,
             include_usage=include_usage,
+            **section_options,
         )
     except ImportError:
+        if sections is not None:
+            raise
         managers = await backup._managers(hass, entry.entry_id, subentry.subentry_id)
     from .helpers import entry_api_provider
 
@@ -1607,6 +1881,8 @@ async def async_materialize_restore(
     current_snapshot: backup.PreparedRestore | None = None,
     provider_connection: Mapping[str, Any] | None = None,
     archive_retention_at: datetime | None = None,
+    require_existing_owners: bool = False,
+    include_compatibility_warnings: bool = True,
 ) -> tuple[backup.PreparedRestore, dict[str, Any]]:
     """Build and validate a complete restore target from a selective transfer."""
     prepared = await async_inspect_transfer(
@@ -1629,15 +1905,24 @@ async def async_materialize_restore(
         except HomeAssistantError as err:
             raise backup.BackupError(str(err)) from err
 
+    data_sections = _restore_data_sections(selected)
+    snapshot_sections = _restore_snapshot_sections(
+        selected, restore_provider=provider_connection is not None
+    )
+    validates_routes = "request_rules" in snapshot_sections
     current = (
         current_snapshot
         if current_snapshot is not None
         else await _current_snapshot(
-            hass, entry, subentry, include_usage=SECTION_USAGE in selected
+            hass,
+            entry,
+            subentry,
+            include_usage=SECTION_USAGE in selected,
+            sections=snapshot_sections,
         )
     )
     prepared = await asyncio.to_thread(_copy_transfer_categories, prepared)
-    from .helpers import effective_api_provider, entry_api_provider
+    from .helpers import api_provider_from_data, entry_api_provider
 
     target, preserved, missing = _prepared_restore_from_selection(
         current,
@@ -1646,10 +1931,7 @@ async def async_materialize_restore(
         copy_categories=False,
         current_provider=entry_api_provider(entry),
         provider=(
-            effective_api_provider(
-                provider_connection.get("api_provider"),
-                provider_connection.get("base_url"),
-            )
+            api_provider_from_data(provider_connection)
             if provider_connection is not None
             else entry_api_provider(entry)
         ),
@@ -1658,6 +1940,22 @@ async def async_materialize_restore(
         raise backup.BackupError(
             "Cannot safely restore unavailable secrets: " + ", ".join(missing[:50])
         )
+    target.retains_configuration = SECTION_CONFIGURATION not in selected
+    if not target.retains_configuration:
+        validate_voice_device_assignment_changes(hass, current.config, target.config)
+    if require_existing_owners and transfer_user_scope_ids(prepared, selected):
+        ownership = await async_user_scope_mapping_plan(
+            hass,
+            prepared,
+            selected,
+            archive_config=target.config,
+            archive_retention_at=archive_retention_at,
+        )
+        if ownership["missing_source_user_ids"]:
+            raise backup.BackupError(
+                "This backup requires Home Assistant user ownership mapping. "
+                "Use the Backup and Restore import workflow to choose owners."
+            )
     from .request_rules import async_read_committed_request_rules
 
     provider_data = (
@@ -1672,22 +1970,23 @@ async def async_materialize_restore(
     previous_provider_data = (
         getattr(entry, "data", {}) if provider_connection is not None else None
     )
-    try:
-        await async_validate_agent_provider_request(
-            hass,
-            "conversation",
-            target.config,
-            provider_data,
-            rules=target.request_rules.get("rules", []),
-            user_id=user_id,
-            discover_ha_tools=bool(selected & SETUP_SECTIONS)
-            or provider_connection is not None,
-            previous_provider_data=previous_provider_data,
-        )
-    except HomeAssistantError as err:
-        raise backup.BackupError(
-            f"Restored request is incompatible with the destination provider: {str(err)[:400]}"
-        ) from err
+    if validates_routes:
+        try:
+            await async_validate_agent_provider_request(
+                hass,
+                "conversation",
+                target.config,
+                provider_data,
+                rules=target.request_rules.get("rules", []),
+                user_id=user_id,
+                discover_ha_tools=bool(selected & SETUP_SECTIONS)
+                or provider_connection is not None,
+                previous_provider_data=previous_provider_data,
+            )
+        except HomeAssistantError as err:
+            raise backup.BackupError(
+                f"Restored request is incompatible with the destination provider: {str(err)[:400]}"
+            ) from err
     if provider_connection is not None:
         for child_id, child in tuple(entry.subentries.items()):
             if child_id == subentry.subentry_id or child.subentry_type not in {
@@ -1716,21 +2015,40 @@ async def async_materialize_restore(
                 raise backup.BackupError(
                     str(incompatible_provider_agent(child.title, err))
                 ) from err
-    from .function_dependency_integrity import async_validate_disappearing_identifiers
+    if validates_routes:
+        from .function_dependency_integrity import (
+            async_validate_disappearing_identifiers,
+        )
 
-    await async_validate_disappearing_identifiers(
-        hass,
-        entry,
-        subentry,
-        current.config,
-        target.config,
-        get_rules=async_get_request_rules,
-        retained_document=target.request_rules,
-    )
-    await _async_validate_request_rule_function_dependencies(
-        hass, target.request_rules, target.config
-    )
+        await async_validate_disappearing_identifiers(
+            hass,
+            entry,
+            subentry,
+            current.config,
+            target.config,
+            get_rules=async_get_request_rules,
+            retained_document=target.request_rules,
+        )
+        await _async_validate_request_rule_function_dependencies(
+            hass, target.request_rules, target.config
+        )
     preview = prepared.summary()
+    if SECTION_CONFIGURATION in selected and (
+        references := await async_restore_destination_references(hass, target.config)
+    ):
+        preview["destination_references"] = references
+    if include_compatibility_warnings and not SETUP_SECTIONS.isdisjoint(selected):
+        from .restore_references import async_restore_compatibility_warnings
+
+        warnings = await async_restore_compatibility_warnings(
+            hass,
+            target.config if SECTION_CONFIGURATION in selected else None,
+            target.request_rules if SECTION_REQUEST_RULES in selected else None,
+            user_id=user_id,
+            subentry_id=subentry.subentry_id,
+        )
+        if warnings:
+            preview["compatibility_warnings"] = warnings
     preview.update(
         {
             "selected_sections": [
@@ -1755,28 +2073,17 @@ async def async_materialize_restore(
         and provider_connection is None
     )
     target.replaces_usage = SECTION_USAGE in selected
-    data_sections = {
-        key
-        for key, transfer_section in (
-            ("memories", SECTION_PERSISTENT_MEMORY),
-            ("temporary_memories", SECTION_TEMPORARY_MEMORY),
-            ("knowledge", SECTION_KNOWLEDGE),
-            ("archive", SECTION_CONVERSATION_ARCHIVE),
-            ("usage", SECTION_USAGE),
-            ("guest_mode", SECTION_GUEST_MODE),
-            ("request_rules", SECTION_REQUEST_RULES),
-        )
-        if transfer_section in selected
-    }
     # Applying different retention settings can prune stored Usage details.
-    if SECTION_CONFIGURATION in selected and agent_retention_snapshot(
+    if SECTION_CONFIGURATION in selected and effective_usage_retention(
         target.config
-    ) != agent_retention_snapshot(current.config):
+    ) != effective_usage_retention(current.config):
         data_sections.add("usage")
     if SECTION_CONFIGURATION in selected and SECTION_USAGE not in selected:
         shortened = shortened_usage_retention(current.config, target.config)
         if shortened:
             preview["shortened_usage_retention"] = shortened
+    current_usage: dict[str, int] = {}
+    impact_sections = selected
     if "usage" in data_sections:
         if not current.usage_snapshotted:
             # A configuration-only restore can still change Usage retention.
@@ -1796,8 +2103,38 @@ async def async_materialize_restore(
                 ) = await asyncio.to_thread(
                     UsageManager.validate_backup_data, usage_data, subentry.subentry_id
                 )
-        preview.update(await asyncio.to_thread(_usage_restore_preview, target))
+                current_usage = {
+                    "usage_requests": len(target.usage_requests),
+                    "usage_runs": len(target.usage_runs),
+                }
+        usage_preview = await asyncio.to_thread(
+            _apply_usage_restore_retention, target, now=archive_retention_at
+        )
+        preview.update(usage_preview)
+        if usage_preview:
+            impact_sections = selected | {SECTION_USAGE}
+    counts, impact = await asyncio.to_thread(
+        _replacement_impact, current, target, impact_sections, current_usage
+    )
+    for metrics in _REPLACEMENT_METRICS.values():
+        for key in metrics:
+            if key in impact["current"]:
+                preview[key] = counts[key]
+            else:
+                preview.pop(key, None)
+    preview["configuration"] = SECTION_CONFIGURATION in selected
+    for key in _USAGE_AGGREGATE_METRICS:
+        if key in impact["current"]:
+            preview[key] = counts[key]
+    if target.replaces_usage:
+        preview["usage_daily_changed_days"] = counts["usage_daily_changed_days"]
+    if SECTION_REQUEST_RULES in selected:
+        preview["request_rule_defaults_changed"] = counts[
+            "request_rule_defaults_changed"
+        ]
+    preview["replacement_impact"] = impact
     target.journaled_sections = frozenset(data_sections)
+    target.validates_provider_routes = validates_routes
     return target, preview
 
 
@@ -1812,6 +2149,9 @@ async def async_restore_transfer(
     provider_connection: dict[str, Any] | None = None,
     expected_provider_data: dict[str, Any] | None = None,
     confirm_retention: bool = False,
+    confirm_destination_references: bool = False,
+    expected_destination_reference_revision: str | None = None,
+    require_existing_owners: bool = False,
     archive_retention_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Preserve unselected state and commit under one shielded exclusive lease."""
@@ -1821,20 +2161,16 @@ async def async_restore_transfer(
         _async_run_exclusive_operation,
         get_agent_maintenance_gate,
     )
-    from .provider_credentials import (
-        request_provider_reload_after_update,
-        require_provider_restore_complete,
-    )
+    from .provider_credentials import request_provider_reload_after_update
     from .restore_recovery import (
         async_finish_restore_reload,
         async_restore_backup_recoverably,
-        require_catalogue_ready_for_restore,
+        require_new_restore_ready,
     )
 
     async def restore_exclusively_owned() -> dict[str, Any]:
-        require_provider_restore_complete(hass, entry.entry_id)
         # Check admission before the upload precondition can consume its session.
-        require_catalogue_ready_for_restore(hass)
+        require_new_restore_ready(hass, entry.entry_id)
         if precondition is not None:
             await precondition()
         if (
@@ -1856,25 +2192,40 @@ async def async_restore_transfer(
             imported,
             sections=sections,
             archive_retention_at=archive_retention_at,
+            require_existing_owners=require_existing_owners,
+            include_compatibility_warnings=False,
             **provider_options,
         )
-        if preview.get("shortened_usage_retention") and not confirm_retention:
+        references = preview.get("destination_references", {})
+        if (
+            expected_destination_reference_revision is not None
+            and references.get("revision", "")
+            != expected_destination_reference_revision
+        ):
             raise backup.BackupError(
-                "Confirm applying shorter Usage detail retention before restoring configuration"
+                "Destination references changed after preview; preview again"
             )
+        if (
+            references.get("requires_acknowledgement")
+            and not confirm_destination_references
+        ):
+            raise backup.BackupError(CONFIRM_DESTINATION_REFERENCES)
+        if preview.get("shortened_usage_retention") and not confirm_retention:
+            raise backup.BackupError(CONFIRM_SHORTER_USAGE_RETENTION)
         # Exclusivity already covers the destination snapshot. Call the journaled
         # inner restore directly: the public backup wrapper would reacquire this
         # non-reentrant gate. Lock order remains maintenance gate -> backup lock.
+        restore_options: dict[str, Any] = (
+            {"provider_data": provider_connection}
+            if provider_connection is not None
+            else {}
+        )
         result = await async_restore_backup_recoverably(
             hass,
             entry,
             subentry,
             target,
-            **(
-                {"provider_data": provider_connection}
-                if provider_connection is not None
-                else {}
-            ),
+            **restore_options,
         )
         if provider_connection is not None:
             result["provider_connection_restored"] = True

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 from threading import get_ident
 from types import SimpleNamespace
@@ -15,6 +16,43 @@ from custom_components.extended_openai_conversation_responses import helpers
 from custom_components.extended_openai_conversation_responses.debug import (
     DebugOpenAIClientProxy,
 )
+
+
+async def test_provider_transport_logs_do_not_expose_credentials_or_mute_other_requests(
+    hass, monkeypatch, caplog,
+):
+    reached_provider = asyncio.Event()
+    continue_provider = asyncio.Event()
+    captured_requests = []
+    secret = "private-connection-token"
+
+    async def respond(request):
+        captured_requests.append(request)
+        if request.url.host == "provider.invalid":
+            reached_provider.set()
+            await continue_provider.wait()
+            return httpx.Response(200, json={"object": "list", "data": []})
+        return httpx.Response(200)
+
+    with caplog.at_level(logging.DEBUG):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as shared:
+            monkeypatch.setattr(helpers, "get_async_client", lambda _hass: shared)
+            task = asyncio.create_task(helpers.get_authenticated_client(
+                hass, "private-provider-key", f"https://provider.invalid/v1?key={secret}",
+                None, None, None,
+            ))
+            try:
+                await asyncio.wait_for(reached_provider.wait(), 5)
+                await shared.get("https://unrelated.invalid/routine-log-marker")
+            finally:
+                continue_provider.set()
+                await task
+
+    assert captured_requests[0].url.params["key"] == secret
+    assert captured_requests[0].headers["Authorization"] == "Bearer private-provider-key"
+    assert "routine-log-marker" in caplog.text
+    assert secret not in caplog.text
+    assert "private-provider-key" not in caplog.text
 
 
 @pytest.mark.parametrize("api_provider", ["azure", None])
@@ -428,7 +466,7 @@ async def test_optional_adapter_incompatibility_does_not_break_setup(
         await _close_client(client)
 
 
-@pytest.mark.parametrize("sdk", ["2.21.0", "2.45.0", "3.10.0", "3.26.0"])
+@pytest.mark.parametrize("sdk", ["2.21.0", "2.45.0", "3.10.0", "3.26.0", "3.60.0"])
 def test_manifest_allows_supported_ha_pins_and_bounds_unvalidated_sdk(sdk):
     manifest = json.loads(
         (
@@ -443,7 +481,7 @@ def test_manifest_allows_supported_ha_pins_and_bounds_unvalidated_sdk(sdk):
     )
     assert requirement.specifier.contains(sdk)
     assert not requirement.specifier.contains("2.20.0")
-    assert not requirement.specifier.contains("3.26.1")
+    assert not requirement.specifier.contains("3.60.1")
     assert not requirement.specifier.contains("4.0.0")
 
 
@@ -453,10 +491,10 @@ def test_sdk_matrix_selects_compatible_ha_snapshots_and_enforces_constraints():
     path = Path(__file__).parents[1] / ".github/workflows/openai-sdk-compatibility.yml"
     job = yaml.safe_load(path.read_text())["jobs"]["sdk-contract"]
     pairs = {row["sdk"]: row["ha"] for row in job["strategy"]["matrix"]["include"]}
-    assert pairs == {"2.21.0": "2026.7.0", "2.45.0": "2026.8.0", "3.10.0": "2026.10.0", "3.26.0": "stable", "latest-3x-early-warning": "stable"}
-    installs = [step.get("run", "") for step in job["steps"] if "pip install --upgrade" in step.get("run", "")]
+    assert pairs == {"2.21.0": "2026.7.0", "2.45.0": "2026.8.0", "3.10.0": "2026.10.0", "3.26.0": "2026.11.3"}
+    installs = [step.get("run", "") for step in job["steps"] if "pip install --constraint" in step.get("run", "")]
     assert len(installs) == 1
-    assert '--constraint "$CONSTRAINTS" "$SPEC"' in installs[0]
+    assert '--constraint "$CONSTRAINTS" "openai==$EXPECTED_SDK"' in installs[0]
     assert "package_constraints.txt" in installs[0]
     preparation = next(step["run"] for step in job["steps"] if "EOAI_TEST_REQUIREMENTS" in step.get("run", ""))
     assert 'python -m venv "$RUNNER_TEMP/sdk-venv"' in preparation
@@ -515,8 +553,6 @@ async def test_real_sdk_authentication_uses_ha_transport_once(
 def test_ci_dependency_install_respects_selected_ha_constraints(
     tmp_path, monkeypatch, sdk, gazetteer
 ):
-    from types import SimpleNamespace
-
     from ci import install_ha_dependencies
 
     ha_package = tmp_path / "homeassistant"
@@ -538,13 +574,19 @@ def test_ci_dependency_install_respects_selected_ha_constraints(
             }
         )
     )
+    previous_manifest = tmp_path / "previous.json"
+    previous_manifest.write_text(json.dumps({"requirements": ["legacy-dependency==1"]}))
+    infrared = ha_package / "components" / "infrared"
+    infrared.mkdir()
+    (infrared / "manifest.json").write_text(json.dumps({"requirements": ["ir-dependency==1"]}))
     monkeypatch.setattr(
         install_ha_dependencies.homeassistant, "__path__", [str(ha_package)]
     )
     monkeypatch.setattr(
-        install_ha_dependencies,
-        "_parse_args",
-        lambda: SimpleNamespace(manifest=manifest),
+        install_ha_dependencies.sys,
+        "argv",
+        ["install_ha_dependencies.py", "--manifest", str(manifest),
+         "--manifest", str(previous_manifest), "--integration", "infrared"],
     )
     commands = []
     captured_constraints = []
@@ -575,3 +617,5 @@ def test_ci_dependency_install_respects_selected_ha_constraints(
     assert ("gazetteer-matcher==1.1.0" in command) == gazetteer
     assert "voluptuous-openapi==0.4.1" in command
     assert "openai>=2.21.0,<=3.26.0" in command
+    assert "legacy-dependency==1" in command
+    assert "ir-dependency==1" in command

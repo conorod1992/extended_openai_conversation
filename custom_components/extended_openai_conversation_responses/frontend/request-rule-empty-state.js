@@ -9,3 +9,12 @@ export function updateRequestRuleEmptyState(empty, query, groupFilter) {
   const content = requestRuleEmptyContent(query, groupFilter);
   if (empty.innerHTML !== content) empty.innerHTML = content;
 }
+
+export function requestRuleGroupFilterValue(groupId) {
+  return `group:${groupId}`;
+}
+
+export function requestRuleGroupMatches(filter, groupId) {
+  if (!filter || filter === "all") return true;
+  return filter === (groupId ? requestRuleGroupFilterValue(groupId) : "ungrouped");
+}

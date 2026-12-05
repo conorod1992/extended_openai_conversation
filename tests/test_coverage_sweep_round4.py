@@ -544,7 +544,7 @@ def test_management_debug_bounded_text_tracks_page_budget_exhaustion() -> None:
     budget = projection._ProjectionBudget(remaining=3)
     value, meta = projection._bounded_text("abcdef", 10, budget)
 
-    assert value.startswith("abc")
+    assert value is None
     assert meta["truncated"] is True
     assert meta["original_characters"] == 6
     assert budget.remaining == 0
@@ -670,7 +670,8 @@ async def test_async_get_intercom_rejects_removed_integration(hass) -> None:
 async def test_async_get_intercom_creates_and_initializes_manager(hass, monkeypatch) -> None:
     from custom_components.extended_openai_conversation_responses import intercom
 
-    manager = SimpleNamespace(async_initialize=AsyncMock())
+    manager = intercom.IntercomManager(hass)
+    monkeypatch.setattr(manager, "async_initialize", AsyncMock())
     monkeypatch.setattr(intercom, "IntercomManager", Mock(return_value=manager))
 
     result = await intercom.async_get_intercom(hass)
@@ -923,6 +924,7 @@ def test_debug_stream_finish_is_idempotent() -> None:
     stream = debug._DebugAsyncStream.__new__(debug._DebugAsyncStream)
     stream._delegate = delegate
     stream._request = request
+    stream._validated_by_caller = False
     stream._finished = False
 
     stream._finish(True)
@@ -960,7 +962,7 @@ def test_debug_model_timing_records_active_usage_run(monkeypatch) -> None:
 def test_debug_continuity_resolution_records_projection(monkeypatch) -> None:
     from custom_components.extended_openai_conversation_responses import debug
 
-    trace = SimpleNamespace(phases_ms={}, continuity=None)
+    trace = debug.DebugTrace("debug-id", "entry", "agent", "now", {}, None)
     monkeypatch.setattr(debug, "current_debug_trace", Mock(return_value=trace))
     result = SimpleNamespace(
         conversation_id="resolved",
@@ -1058,16 +1060,11 @@ def test_secret_restore_drops_redacted_values_from_lists_and_mappings() -> None:
     }
 
 
-def test_function_group_runtime_quarantine_filters_selected_and_all(monkeypatch) -> None:
+def test_function_group_runtime_quarantine_filters_selected_and_all() -> None:
     from custom_components.extended_openai_conversation_responses import (
         function_tool_quarantine as quarantine,
     )
 
-    validate = Mock(side_effect=lambda value, _tools: value)
-    monkeypatch.setattr(
-        "custom_components.extended_openai_conversation_responses.agent_config.validate_function_groups",
-        validate,
-    )
     groups = [
         {
             "id": "group",
@@ -1075,23 +1072,14 @@ def test_function_group_runtime_quarantine_filters_selected_and_all(monkeypatch)
         }
     ]
 
-    token_names = quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.set({"drop"})
-    token_all = quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.set(False)
-    try:
-        result = quarantine._runtime_validate_function_groups(groups, [])
-        assert result[0]["functions"] == ["keep", 123]
-    finally:
-        quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.reset(token_all)
-        quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.reset(token_names)
-
-    token_names = quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.set(set())
-    token_all = quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.set(True)
-    try:
-        result = quarantine._runtime_validate_function_groups(groups, [])
-        assert result[0]["functions"] == [123]
-    finally:
-        quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.reset(token_all)
-        quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.reset(token_names)
+    result = quarantine._without_quarantined_members(
+        groups, [], {"functions": [{"spec": {"name": "drop"}}]}
+    )
+    assert result[0]["functions"] == ["keep", 123]
+    result = quarantine._without_quarantined_members(
+        groups, [], {"functions": "invalid"}
+    )
+    assert result[0]["functions"] == [123]
 
 
 @pytest.mark.asyncio

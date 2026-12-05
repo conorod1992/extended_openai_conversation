@@ -48,7 +48,8 @@ async def test_catalogue_auto_route_preserves_existing_native_tool_capacity(
     model = next(item for item in candidate["models"] if item["id"] == "gpt-4o")
     model["function_calling"]["preferred_api"] = "chat_completions"
     candidate = data.validate_catalog(candidate)
-    data.validate_catalog_transition(None, candidate)
+    with pytest.raises(ValueError, match="cannot change a preferred API path"):
+        data.validate_catalog_transition(None, candidate)
     options = {
         "chat_model": "gpt-4o",
         "api_mode": "auto",
@@ -443,11 +444,71 @@ def test_transition_rejects_removed_api_path() -> None:
 def test_transition_rejects_removed_function_calling_support() -> None:
     candidate = _catalog()
     model = _model(candidate)
-    model["function_calling"]["responses"] = False
-    model["function_calling"]["preferred_api"] = "chat_completions"
+    # A legacy flag can continue to advertise support while the rules narrow it.
+    model["tools"]["function"]["responses"] = {"support": "never"}
 
     with pytest.raises(ValueError, match="cannot remove function-calling support"):
         data.validate_catalog_transition(None, candidate)
+
+
+def test_transition_protects_api_specific_efforts_even_if_union_is_unchanged() -> None:
+    candidate = _catalog()
+    _model(candidate)["reasoning"]["by_api"]["chat_completions"]["efforts"].remove("max")
+
+    with pytest.raises(ValueError, match="reasoning effort choices.*chat_completions"):
+        data.validate_catalog_transition(None, candidate)
+
+
+@pytest.mark.parametrize(("tool", "message"), [("function", "function-calling"), ("web_search", "Web Search")])
+def test_transition_preserves_tool_support_at_unset_effort(tool, message) -> None:
+    candidate = _catalog()
+    _model(candidate)["tools"][tool]["responses"] = {
+        "support": "conditional", "requires": {"reasoning_effort": ["low", "medium", "high", "xhigh", "max"]},
+    }
+
+    with pytest.raises(ValueError, match=message + ".*effort=None"):
+        data.validate_catalog_transition(None, candidate)
+
+
+@pytest.mark.parametrize(("mutation", "message"), [
+    (lambda model: model["output_tokens"].update(chat_completions="max_tokens", legacy_max_tokens="chat_completions_only"), "output-token parameter"),
+    (lambda model: model["recommended_profile"].update(api="chat_completions"), "recommended API"),
+    (lambda model: model.update(status="unknown"), "model recognition"),
+])
+def test_transition_preserves_exact_request_contract(mutation, message) -> None:
+    candidate = _catalog()
+    mutation(_model(candidate))
+    with pytest.raises(ValueError, match=message):
+        data.validate_catalog_transition(None, candidate)
+
+
+def test_transition_accepts_equivalent_rules_and_additive_support() -> None:
+    current, candidate = _catalog(), _catalog()
+    old = _model(current)
+    new = _model(candidate)
+    old["tools"]["function"]["chat_completions"] = {
+        "support": "conditional", "requires": {"reasoning_effort": ["low"]},
+    }
+    new["tools"]["function"]["chat_completions"] = {
+        "support": "conditional", "requires": {"reasoning_effort": ["low", "medium"]},
+        "excludes": {"reasoning_effort": ["medium"]},
+    }
+    new["function_calling"]["chat_completions"] = True  # Historical projection.
+    assert data.validate_catalog_transition(current, candidate) is None
+    new["tools"]["function"]["chat_completions"] = {"support": "always"}
+    assert data.validate_catalog_transition(current, candidate) is None
+
+
+def test_transition_rejects_recommended_effort_that_breaks_implicit_tool_requests():
+    before = _catalog()
+    _model(before)["tools"]["web_search"]["responses"] = {
+        "support": "conditional",
+        "requires": {"reasoning_effort": ["low"]},
+    }
+    after = deepcopy(before)
+    _model(after)["recommended_profile"]["reasoning_effort"] = "high"
+    with pytest.raises(ValueError, match="recommended reasoning effort"):
+        data.validate_catalog_transition(before, after)
 
 
 def test_transition_rejects_lower_max_output_limit() -> None:
@@ -518,6 +579,7 @@ async def test_catalog_check_rejects_invalid_saved_rule_then_recovers(
         {"action_type": "model_routing", "action": {"reset": True}},
         {"action_type": "model_routing", "action": {"model": "{model}"}},
         {
+            "id": "route",
             "action_type": "model_routing",
             "action": {"model": "gpt-5.6", "reasoning_effort": "not-an-effort"},
         },
@@ -536,6 +598,13 @@ async def test_catalog_check_rejects_invalid_saved_rule_then_recovers(
     )
     assert manager.store.saved["available_catalog"] is None
     get_rules.assert_awaited_once_with(manager.hass, "entry", "agent")
+    assert rejected["check_outcome"] == "saved_requests"
+    assert "Assistant ID agent. Request Rule ID route." in rejected["last_check_error"]
+    restarted = runtime.ModelCatalogManager(manager.hass)
+    restarted.store = manager.store
+    await restarted.async_load()
+    assert restarted.status()["last_check_error"] == rejected["last_check_error"]
+    assert not restarted.status()["update_available"]
 
     rules[-1]["action"]["reasoning_effort"] = "medium"
     accepted = await manager.async_check(force=True)
@@ -937,3 +1006,112 @@ async def test_saved_ai_task_catalogue_guards_do_not_load_request_rules(
         not blocked
     )
     rules.assert_not_awaited()
+
+
+@pytest.mark.parametrize("kind", ["conversation", "ai_task_data"])
+async def test_new_recognition_preserves_compatible_provider_token_field(hass, monkeypatch, kind):
+    candidate = _catalog()
+    new_model = _model(candidate)
+    new_model = deepcopy(new_model)
+    new_model.update(id="compatible-deployment", display_name="New exact match")
+    candidate["models"].append(new_model)
+    assistant = _subentry(model=new_model["id"])
+    assistant.subentry_type = kind
+    assistant.data.update(api_mode="chat_completions", max_function_calls_per_conversation=0)
+    entry = _entry(assistant)
+    entry.data = {"base_url": "https://compatible.example/v1"}
+    hass.config_entries.async_entries.return_value = [entry]
+    monkeypatch.setattr(runtime, "async_get_request_rules", AsyncMock(return_value=SimpleNamespace(snapshot=lambda: {"rules": []})))
+    manager = runtime.ModelCatalogManager(hass)
+
+    assert not await manager._candidate_preserves_saved_requests(candidate)
+    assert manager._affected_route == (assistant.subentry_id, None)
+
+    new_model["output_tokens"].update(chat_completions="max_tokens", legacy_max_tokens="chat_completions_only")
+    assert await manager._candidate_preserves_saved_requests(candidate)
+
+
+@pytest.mark.parametrize("feature", ["structured_outputs", "tools"])
+async def test_catalogue_change_cannot_remove_a_task_callers_existing_capabilities(
+    hass, feature
+):
+    subentry = SimpleNamespace(
+        data={**DEFAULT_AI_TASK_OPTIONS, CONF_CHAT_MODEL: "gpt-5.6"},
+        subentry_id="ai-task-alpha",
+        subentry_type="ai_task_data",
+    )
+    entry = SimpleNamespace(
+        entry_id="provider-alpha",
+        data={CONF_API_KEY: "test"},
+        subentries={subentry.subentry_id: subentry},
+    )
+    hass.config_entries.async_entries.return_value = [entry]
+    manager = runtime.ModelCatalogManager(hass)
+    candidate = _catalog()
+    model = next(row for row in candidate["models"] if row["id"] == "gpt-5.6")
+    if feature == "structured_outputs":
+        model[feature] = False
+    else:
+        model["function_calling"].update(responses=False, chat_completions=False)
+        model["tools"]["function"] = {
+            name: {"support": "never"} for name in ("responses", "chat_completions")
+        }
+    assert not await manager._candidate_preserves_saved_requests(candidate)
+
+
+@pytest.mark.parametrize("route", ["conversation", "rule", "task"])
+@pytest.mark.parametrize("operation", ["apply", "reset"])
+async def test_catalogue_publication_preserves_pdf_forced_responses(
+    manager, monkeypatch, operation, route
+):
+    use_rule = route == "rule"
+    narrowed = _downloaded_candidate()
+    model = next(item for item in narrowed["models"] if item["id"] == "gpt-5")
+    model["reasoning"]["by_api"]["responses"]["efforts"].remove("high")
+    model["tools"]["web_search"]["responses"]["requires"]["reasoning_effort"].remove(
+        "high"
+    )
+    candidate = data.validate_catalog(narrowed)
+    subentry = _subentry(model="gpt-4.1" if use_rule else "gpt-5")
+    if route == "task":
+        subentry.subentry_type = "ai_task_data"
+    subentry.data.update(api_mode="auto", max_function_calls_per_conversation=0)
+    if not use_rule:
+        subentry.data["reasoning_effort"] = "high"
+    rules = (
+        [
+            {
+                "id": "pdf-route",
+                "action_type": "model_routing",
+                "action": {"model": "gpt-5", "reasoning_effort": "high"},
+            }
+        ]
+        if use_rule
+        else []
+    )
+    manager.hass.config_entries.async_entries.return_value = [_entry(subentry)]
+    monkeypatch.setattr(
+        runtime,
+        "async_get_request_rules",
+        AsyncMock(return_value=SimpleNamespace(snapshot=lambda: {"rules": rules})),
+    )
+    if operation == "apply":
+        # Saved requests report the impacted assistant even when the global
+        # semantic guard independently rejects the package before discovery.
+        assert not await manager._candidate_preserves_saved_requests(candidate)
+        assert manager._affected_route == ("agent", "pdf-route" if use_rule else None)
+        manager.available_catalog = candidate
+        result = await manager.async_apply_update()
+        assert manager.available_catalog is candidate
+        assert "could not be applied" in result["last_error"]
+        return
+    else:
+        manager.catalog = _downloaded_candidate()
+        manager.catalog["catalog_version"] += 1
+        monkeypatch.setattr(runtime, "BUNDLED_CATALOG", candidate)
+        result = await manager.async_reset()
+        assert manager.catalog is not None
+    error = result["last_error"]
+    assert "Assistant ID agent." in error
+    if use_rule:
+        assert "Request Rule ID pdf-route." in error

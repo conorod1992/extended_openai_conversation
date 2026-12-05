@@ -21,6 +21,16 @@ const IMPORT_PREVIEW_DEBOUNCE_MS = 150;
 
 const SECTION_LABELS = Object.freeze(Object.fromEntries(TRANSFER_SECTIONS));
 
+// ZIP's CRC-32 polynomial. Chunked verification works on local HTTP and avoids
+// allocating a second archive-sized buffer for Web Crypto's one-shot digest.
+const CRC32_TABLE = Uint32Array.from({length: 256}, (_, index) => {
+  let value = index;
+  for (let bit = 0; bit < 8; bit++) {
+    value = (value >>> 1) ^ ((value & 1) ? 0xedb88320 : 0);
+  }
+  return value;
+});
+
 function selectedAgent(panel) {
   const agent = panel?._selectedAgent?.();
   if (!agent?.entry_id || !agent?.subentry_id) throw new Error("Select a conversation agent first");
@@ -117,8 +127,12 @@ export async function downloadArchiveBackup(panel, {mode = "full", sections = nu
     if (!session.session_id || !Number.isInteger(manifest.chunk_count) || manifest.chunk_count < 1 || !Number.isInteger(manifest.size) || manifest.size < 1) {
       throw new Error("The backup server returned an invalid transfer manifest");
     }
+    if (!Number.isInteger(manifest.crc32) || manifest.crc32 !== (manifest.crc32 >>> 0)) {
+      throw new Error("The backup server returned an invalid download checksum");
+    }
     const parts = [];
     let received = 0;
+    let checksum = -1;
     for (let index = 0; index < manifest.chunk_count; index += 1) {
       requireOwner();
       const chunk = await callBackupTransfer(panel, "export_chunk", {session_id: session.session_id, index}, session.owner);
@@ -130,10 +144,14 @@ export async function downloadArchiveBackup(panel, {mode = "full", sections = nu
       if (bytes.byteLength !== chunk.bytes || received + bytes.byteLength > manifest.size) {
         throw new Error("The backup server returned an incomplete or oversized chunk");
       }
+      for (const byte of bytes) {
+        checksum = (checksum >>> 8) ^ CRC32_TABLE[(checksum ^ byte) & 255];
+      }
       parts.push(bytes);
       received += bytes.byteLength;
     }
     if (received !== manifest.size) throw new Error("The backup download is incomplete");
+    if (((checksum ^ -1) >>> 0) !== manifest.crc32) throw new Error("The backup download checksum does not match");
     const blob = new Blob(parts, {type: manifest.content_type || "application/zip"});
     if (blob.size !== manifest.size) throw new Error("The backup download is incomplete");
     requireOwner();
@@ -271,7 +289,7 @@ export function renderRestoreTransferDialog(panel) {
   const dirtyWarning = panel?._configDirty
     ? '<p class="inline-error">Your unsaved configuration changes will be discarded if configuration is one of the restored sections.</p>'
     : "";
-  return `<dialog id="restore-dialog" class="editor-dialog" aria-labelledby="restore-dialog-title"><div class="dialog-header"><h2 id="restore-dialog-title">Import / Restore</h2></div><div class="dialog-body">${restoreScopeMarkup(panel)}<div><strong id="restore-backup-name"></strong><p id="restore-backup-meta" class="meta"></p></div><ul id="restore-summary" class="restore-summary"></ul><label id="restore-provider-choice" hidden><input type="checkbox" id="restore-provider-connection"> Also restore the provider connection, including credentials, for ALL agents sharing it. This separate connection update runs after agent restoration.</label><fieldset class="setting-group"><legend><strong>Sections to replace</strong></legend><p class="help">Only sections in this file are shown.</p><div id="${RESTORE_SECTIONS_ID}" class="group-function-choices"></div></fieldset><fieldset class="setting-group" id="${RESTORE_USER_MAPPINGS_ID}" hidden><legend><strong>Map Home Assistant users</strong></legend><p class="help">This backup contains personal data owned by users that do not exist on this Home Assistant installation. Choose the destination owner for each source user before restoring.</p><div data-user-scope-mapping-list></div></fieldset><div id="${RESTORE_STATUS_ID}" class="validation" role="status" aria-live="polite"></div><div class="notice"><strong>Replacement</strong><p>Selected sections replace existing data on this agent. The preview validates the combined result and shows data that will expire.</p></div>${dirtyWarning}</div><div class="dialog-actions"><button type="button" class="secondary" id="${CANCEL_ID}">Cancel</button><button type="button" class="danger" id="${APPLY_ID}" disabled>Restore selected sections</button></div></dialog>`;
+  return `<dialog id="restore-dialog" class="editor-dialog" aria-labelledby="restore-dialog-title"><div class="dialog-header"><h2 id="restore-dialog-title">Import / Restore</h2></div><div class="dialog-body">${restoreScopeMarkup(panel)}<div><strong id="restore-backup-name"></strong><p id="restore-backup-meta" class="meta"></p></div><ul id="restore-summary" class="restore-summary"></ul><label id="restore-provider-choice" hidden><input type="checkbox" id="restore-provider-connection"> Also restore the provider connection and credentials for all agents sharing it.</label><fieldset class="setting-group"><legend><strong>Sections to replace</strong></legend><p class="help">Only sections in this file are shown.</p><div id="${RESTORE_SECTIONS_ID}" class="group-function-choices"></div></fieldset><fieldset class="setting-group" id="${RESTORE_USER_MAPPINGS_ID}" hidden><legend><strong>Map Home Assistant users</strong></legend><p class="help">Choose an eligible destination owner for each source user who needs a mapping.</p><div data-user-scope-mapping-list></div></fieldset><div id="${RESTORE_STATUS_ID}" class="validation" role="status" aria-live="polite"></div><div class="notice"><p>Selected sections replace existing data on this agent.</p></div>${dirtyWarning}</div><div class="dialog-actions"><button type="button" class="secondary" id="${CANCEL_ID}">Cancel</button><button type="button" class="danger" id="${APPLY_ID}" disabled>Restore selected sections</button></div></dialog>`;
 }
 
 function selectedValues(root, selector) {
@@ -292,12 +310,27 @@ function restoreRetentionNotice(preview) {
   const usage = preview?.usage_retention;
   return [
     archive && `Archive retention (${archive.days} days) removes ${archive.expired_sessions} conversations and ${archive.expired_turns} turns from the backup.`,
-    usage ? `Usage retention removes ${usage.expired_runs} runs and ${usage.expired_requests} requests. Usage totals will be kept.`
+    usage ? `Usage retention removes ${usage.expired_runs} runs and ${usage.expired_requests} requests. ${preview.selected_sections?.includes("usage") ? "The backup’s lifetime totals and daily history are retained through pruning." : "Usage totals will be kept."}`
       : usageRetentionDeletionNotice(preview?.shortened_usage_retention),
   ].filter(Boolean).join(" ");
 }
 
+function ownershipMergeNotice(preview) {
+  const count = preview?.user_scope_mapping?.merged_personal_data_destinations;
+  return count > 0
+    ? `These mappings combine personal data from different source users under ${count === 1 ? "one destination user" : `${count} destination users`}. Each destination user can access the data assigned to them.`
+    : "";
+}
+
+function usageClearNotice(preview) {
+  return preview?.selected_sections?.includes("usage")
+    && preview.replacement_impact?.cleared_sections?.includes("usage")
+    ? "Existing Usage will be cleared."
+    : "";
+}
+
 export function restorePreviewSummaryLines(preview = {}) {
+  if (preview.validation_complete === false) return [];
   const count = (key) => Number(preview[key] || 0);
   const sections = new Set(preview.selected_sections || []);
   if (preview.usage_retention) sections.add("usage");
@@ -312,12 +345,52 @@ export function restorePreviewSummaryLines(preview = {}) {
     ["guest_mode", `Guest Mode schedule ${preview.guest_mode_scheduled ? "included" : "inactive"}`],
   ];
   const summary = lines.filter(([section]) => sections.has(section)).map(([, line]) => line);
+  const current = preview.replacement_impact?.current;
+  if (current) {
+    const cleared = new Set(preview.replacement_impact?.cleared_sections || []);
+    const row = (section, label, before, after) => {
+      if (sections.has(section)) summary.push(`${label} (${before} current → ${after} after restore).${cleared.has(section) && section !== "usage" ? " Existing data will be cleared." : ""}`);
+    };
+    summary.length = 0;
+    if (sections.has("configuration")) summary.push("Agent configuration and Function Tools");
+    const quantity = (amount, label) => `${amount} ${label}${amount === 1 ? "" : "s"}`;
+    const rules = (values) => "request_rule_groups" in values
+      ? [quantity(values.request_rules, "rule"), quantity(values.request_rule_wording_groups, "wording group"), quantity(values.request_rule_groups, "rule group")].join(", ")
+      : values.request_rules;
+    row("request_rules", "Request Rules", rules(current), rules(preview));
+    if (sections.has("request_rules") && preview.request_rule_defaults_changed) summary.push("Request Rule matching defaults will change.");
+    row("persistent_memory", "Persistent memories", current.persistent_memories, count("persistent_memories"));
+    if (current.unassigned_legacy_temporary_memories || count("unassigned_legacy_temporary_memories")) {
+      row("temporary_memory", "Temporary memories", `${current.temporary_memories} active, ${current.unassigned_legacy_temporary_memories} unassigned`, `${count("temporary_memories")} active, ${count("unassigned_legacy_temporary_memories")} unassigned`);
+    } else {
+      row("temporary_memory", "Active temporary memories", current.temporary_memories, count("temporary_memories"));
+    }
+    row("knowledge", "Knowledge sources", current.knowledge_sources, count("knowledge_sources"));
+    row("conversation_archive", "Conversation Archive", `${current.archive_sessions} conversations, ${current.archive_turns} turns`, `${count("archive_sessions")} conversations, ${count("archive_turns")} turns`);
+    row("usage", "Usage details", `${current.usage_runs} runs, ${current.usage_requests} requests`, `${count("usage_runs")} runs, ${count("usage_requests")} requests`);
+    if (preview.selected_sections?.includes("usage") && "usage_days" in current) {
+      const lifetime = (values) => `${Number(values.usage_conversations).toLocaleString()} conversations, ${Number(values.usage_api_requests).toLocaleString()} API requests, ${Number(values.usage_tokens).toLocaleString()} tokens`;
+      row("usage", "Lifetime Usage", lifetime(current), lifetime(preview));
+      row("usage", "Daily Usage history", `${current.usage_days} days`, `${count("usage_days")} days`);
+      const changedDays = count("usage_daily_changed_days");
+      if (changedDays && current.usage_days === count("usage_days")) {
+        summary.push(`Daily totals change for ${changedDays} ${changedDays === 1 ? "day" : "days"}.`);
+      }
+    }
+    const usageNotice = usageClearNotice(preview);
+    if (usageNotice) summary.push(usageNotice);
+    row("guest_mode", "Guest Mode schedule", current.guest_mode_scheduled ? "present" : "none", preview.guest_mode_scheduled ? "present" : "none");
+  }
   if (sections.has("temporary_memory")) {
     const unassigned = unassignedTemporaryMemoryNotice(preview);
     if (unassigned) summary.push(unassigned);
   }
   const retentionNotice = restoreRetentionNotice(preview);
   if (retentionNotice) summary.push(retentionNotice);
+  for (const issue of preview.destination_references?.issues || []) summary.push(issue.summary);
+  for (const issue of preview.compatibility_warnings || []) summary.push(issue.summary);
+  const ownershipNotice = ownershipMergeNotice(preview);
+  if (ownershipNotice) summary.push(ownershipNotice);
   return summary;
 }
 
@@ -360,10 +433,13 @@ function updateUserScopeMappingUI(panel, preview) {
   const previous = selectedUserScopeMappings(root);
   const resolved = plan.resolved && typeof plan.resolved === "object" ? plan.resolved : {};
   const users = Array.isArray(plan.destination_users) ? plan.destination_users : [];
+  const voiceSources = new Set(plan.voice_source_user_ids || []);
+  const ineligibleVoiceUsers = new Set(plan.ineligible_voice_destination_user_ids || []);
   fieldset.hidden = false;
   list.innerHTML = required.map((source) => {
     const selected = resolved[source] || previous[source] || "";
-    const options = users.map((user) => {
+    const available = voiceSources.has(source) ? users.filter(user => !ineligibleVoiceUsers.has(user.user_id)) : users;
+    const options = available.map((user) => {
       const id = String(user?.user_id || "");
       const label = String(user?.name || id);
       return `<option value="${panel._e(id)}" ${id === selected ? "selected" : ""}>${panel._e(label)}</option>`;
@@ -382,7 +458,9 @@ function updateRestorePreviewStatus(panel, preview) {
   if (missingUsers) {
     if (status) {
       status.className = "validation error";
-      status.textContent = `Map ${missingUsers} source Home Assistant user${missingUsers === 1 ? "" : "s"} before restoring.`;
+      status.textContent = preview?.user_scope_mapping?.destination_users?.length === 0
+        ? "No eligible destination users are available for this mapping."
+        : `Map ${missingUsers} source Home Assistant user${missingUsers === 1 ? "" : "s"} before restoring.`;
     }
     return missingUsers;
   }
@@ -441,15 +519,21 @@ function sendLatestImportPreview(panel) {
         if (!current()) throw new Error("The backup preview was superseded");
       });
       if (!current()) return;
+      const usableToken = typeof result.preview_token === "string" && result.preview_token.length > 0
+        && result.preview && typeof result.preview === "object" && result.preview.validation_complete !== false;
       panel._backupTransferPreview = result.preview;
-      panel._backupTransferPreviewToken = result.preview_token;
+      panel._backupTransferPreviewToken = usableToken ? result.preview_token : null;
       const summary = panel.shadowRoot?.querySelector("#restore-summary");
       if (summary) {
         summary.innerHTML = restorePreviewSummaryLines(result.preview)
           .map((line) => `<li>${panel._e(line)}</li>`).join("");
       }
       const missingUsers = updateRestorePreviewStatus(panel, result.preview);
-      if (apply) apply.disabled = result.preview_token === null || missingUsers > 0;
+      if (!usableToken && !missingUsers && status) {
+        status.className = "validation error";
+        status.textContent = "The restore preview could not be verified. Select the backup again.";
+      }
+      if (apply) apply.disabled = !usableToken || missingUsers > 0;
     } catch (err) {
       if (!current()) return;
       panel._backupTransferPreview = null;
@@ -535,7 +619,7 @@ export function bindBackupTransfer(panel) {
     try {
       if (mode === "custom") await downloadCustomBackup(panel, sections);
       else await downloadFullBackup(panel);
-      panel._toast(mode === "custom" ? "Custom backup created" : "Full backup created");
+      panel._toast(mode === "custom" ? "Custom backup download started" : "Full backup download started");
     } catch (err) {
       panel._toast(`Unable to create export: ${err.message || String(err)}`, true);
     } finally {
@@ -629,19 +713,22 @@ export function bindBackupTransfer(panel) {
       && (panel._backupImportGeneration || 0) === generation && panel._viewKey?.() === ownerView;
     const sections = selectedValues(root, ".transfer-restore-section");
     if (!sections.length) return;
-    const restoreProvider = Boolean(root.querySelector("#restore-provider-connection")?.checked);
+    const restoreProvider = root.querySelector("#restore-provider-connection")?.checked;
     const labels = sections.map((key) => SECTION_LABELS[key] || key).join(", ");
     const previewToken = panel._transferPreviewToken;
     const serverPreviewToken = panel._backupTransferPreviewToken;
-    if (!serverPreviewToken) return;
+    const referenceAcknowledgement = panel._backupTransferPreview?.destination_references?.warning;
+    if (!serverPreviewToken || (referenceAcknowledgement && !panel._confirm)) return;
     const restoredDraft = captureConfigurationSubmission(panel);
     const retentionNotice = restoreRetentionNotice(panel._backupTransferPreview);
-    if (typeof panel._confirm === "function") {
+    const ownershipNotice = ownershipMergeNotice(panel._backupTransferPreview);
+    const usageNotice = usageClearNotice(panel._backupTransferPreview);
+    if (panel._confirm) {
       const losesDraft = panel._configDirty && panel._draftAgentId === panel._agentId && sections.includes("configuration");
       const confirmed = await panel._confirm(
         "Restore selected sections?",
-        `Replace ${labels} for this agent.${restoreProvider ? " This replaces the provider connection and credentials for all its agents." : ""}${losesDraft ? " Unsaved configuration changes will be lost." : ""}${retentionNotice ? ` ${retentionNotice}` : ""}`,
-        retentionNotice ? "Restore and delete" : "Restore",
+        [`Replace ${labels} for this agent.`, restoreProvider && "This replaces the provider connection and credentials for all its agents.", losesDraft && "Unsaved configuration changes will be lost.", usageNotice, retentionNotice, ownershipNotice, referenceAcknowledgement].filter(Boolean).join(" "),
+        referenceAcknowledgement ? "Acknowledge and restore" : retentionNotice ? "Restore and delete" : "Restore",
       );
       if (!confirmed) return;
     }
@@ -660,8 +747,11 @@ export function bindBackupTransfer(panel) {
     const refreshOwner = {agentId: session.owner.subentry_id, entryId: session.owner.entry_id};
     panel._setSaving(button, true);
     try {
-      outcome = await callBackupTransfer(panel, "import_restore", {session_id: session.session_id, sections, preview_token: serverPreviewToken, ...(restoreProvider ? {restore_provider_connection: true} : {}), ...(retentionNotice ? {confirm_retention: true} : {})}, session.owner);
-      providerNotice = outcome?.provider_connection_message || "";
+      outcome = await callBackupTransfer(panel, "import_restore", {session_id: session.session_id, sections, preview_token: serverPreviewToken, ...(restoreProvider && {restore_provider_connection: true}), ...(retentionNotice && {confirm_retention: true}), ...(referenceAcknowledgement && {confirm_references: true})}, session.owner);
+      providerNotice = [
+        outcome?.provider_connection_message,
+        outcome?.cleanup_pending ? "Cleanup of the private staged backup is still pending on the server." : "",
+      ].filter(Boolean).join(" ");
       restoreCommitted = true;
       const ownedDialog = panel._backupTransferSession === session && ownsUI();
       // Retire this acknowledged session before cache, modal or refresh work.
@@ -693,25 +783,31 @@ export function bindBackupTransfer(panel) {
       const unknown = err?.mutationOutcome === "uncertain";
       const committed = err?.mutationOutcome === "committed";
       const pending = err?.recoveryPending === true;
-      const label = committed ? "Restore committed" : pending ? "Restore recovery is pending" : unknown ? "Restore outcome is unknown" : "Unable to restore";
+      const label = committed ? "Restore committed" : unknown ? "Restore outcome is unknown" : pending ? "Restore rejected" : "Unable to restore";
+      const followUp = pending ? "Recovery is pending. Complete recovery before preparing another restore."
+        : committed || unknown ? "Refresh the agent's state before preparing another restore."
+        : "Re-select the transfer file to retry.";
+      const message = `${label}. ${err.message || String(err)} ${followUp}`;
       if (!ownsAuthentication()) return;
       if (committed) await processMutationResponse(err, () => {
         if (sections.includes("configuration")) retireReplacedConfigurationDraft(panel, restoredDraft);
+        panel._invalidateAfterMutation?.(session.owner.subentry_id, "backup", "restore");
         panel._invalidateCleanConfiguration?.(session.owner.subentry_id);
       });
       if (panel._backupTransferSession !== session || !ownsUI()) {
-        panel._toast(`${label} for agent ${session.owner.subentry_id}: ${err.message || String(err)}`, true);
+        panel._toast(`${label} for agent ${session.owner.subentry_id}. ${err.message || String(err)} ${followUp}`, true);
         return;
       }
       void cancelBackupImportSession(panel, session);
       panel._backupTransferSession = null;
+      invalidateImportPreview(panel);
       mustReselectFile = true;
       button.disabled = true;
-      panel._toast(committed || pending
-        ? `${label}: ${err.message || String(err)} Complete recovery before preparing another restore.`
-        : unknown
-        ? `Restore outcome is unknown: ${err.message || String(err)} Refresh the agent's state before preparing another restore.`
-        : `Unable to restore: ${err.message || String(err)} Re-select the transfer file to retry.`, true);
+      if (status) {
+        status.className = "validation error";
+        status.textContent = message;
+      }
+      panel._toast(message, true);
     } finally {
       const finish = () => {
         panel._backupRestoreOperations.delete(session);

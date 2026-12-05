@@ -120,8 +120,37 @@ test("Debug Copy survives a routine same-user HA payload replacement", async () 
   host._toast = text => toasts.push(text);
   const pending = host._copyRun("private-run");
   host.hass = {...host._hass, user:{id:"original"}, states:{updated:true}};
-  held.resolve({copy_text:"original user's requested trace"});
+  const trace = {debug_id:"private-run", result:"original user's requested trace"};
+  held.resolve({trace});
   await pending;
-  assert.deepEqual(copied, ["original user's requested trace"]);
-  assert.deepEqual(toasts, ["Entire debug log copied"]);
+  assert.deepEqual(copied.map(JSON.parse), [trace]);
+  assert.deepEqual(toasts, ["First debug page copied"]);
+});
+
+test("Debug distinguishes capture loss, presentation limits, and unavailable diagnostics", async () => {
+  const host = panel();
+  host.hasAttribute = name => name === "embedded";
+  const dialog = {open: true};
+  const status = {};
+  const nodes = {
+    "#debug-dialog": dialog,
+    "#debug-dialog-title": {},
+    "#debug-json": {},
+    "#copy-debug-log": {dataset: {}},
+    "#debug-provider-status": status,
+  };
+  host.shadowRoot.querySelector = selector => nodes[selector];
+  const trace = {
+    capture_incomplete: true,
+    management_projection: {truncated: true, presentation_truncated: false},
+  };
+  host._getRun = async () => ({trace});
+  await host._viewRun("run-id");
+  assert.equal(status.textContent, "No provider requests · Capture incomplete");
+
+  trace.capture_incomplete = false;
+  trace.management_projection.presentation_truncated = true;
+  trace.management_projection.diagnostics_incomplete = true;
+  await host._viewRun("run-id");
+  assert.equal(status.textContent, "No provider requests · Management view truncated · Some diagnostics unavailable");
 });

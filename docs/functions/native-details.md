@@ -6,9 +6,8 @@ Native Function Tools are implemented by Extended OpenAI. Open **Extended OpenAI
 
 | Function name | Purpose |
 |---|---|
-| `execute_service` | Run a list of Home Assistant service calls on Assist-exposed targets. The built-in schema caps each invocation at 20 calls. |
-| `execute_service_single` | Run one Home Assistant service call with top-level `domain`, `service`, and `service_data` arguments. |
-| `send_broadcast` | Send a spoken message to a destination or, with `whole_home`, all eligible Assist Satellites except the origin. Busy satellites are queued. |
+| `execute_service` | Run one or more Home Assistant service calls on Assist-exposed targets. The built-in schema caps each invocation at 20 calls. |
+| `send_broadcast` | Queue a spoken message for a destination or, with `whole_home`, all eligible Assist Satellites except the origin. |
 | `add_automation` | Register an automation from a complete YAML configuration. Review this permission carefully and monitor the integration's automation-registration event. |
 | `get_history` | Retrieve history for Assist-exposed entities over an optional ISO 8601 time range. |
 | `get_energy` | Read Home Assistant energy dashboard configuration and preferences. |
@@ -17,7 +16,7 @@ Native Function Tools are implemented by Extended OpenAI. Open **Extended OpenAI
 
 ## Service execution
 
-`execute_service` accepts a list. Each item has `domain`, `service`, and `service_data`:
+For new configurations, insert **Execute services**. Use a one-item list for a single action. Each item has `domain`, `service`, and `service_data`:
 
 ```yaml
 spec:
@@ -45,7 +44,9 @@ function:
 
 Include an authorized target such as `entity_id`, `device_id`, `area_id`, `floor_id`, or `label_id` in `service_data`, together with fields required by the selected Home Assistant service. The schema explicitly allows service-specific keys because valid data varies by service. Keep `strict: false` to preserve this open-ended object with Responses. Each invocation accepts at most 20 actions. Home Assistant exposure and permission checks still apply. Do not assume the model may control every entity or call every service.
 
-`execute_service_single` uses the same Home Assistant checks with one call:
+### Legacy and advanced single-service implementation
+
+`execute_service_single` remains supported in existing tools and custom YAML. It uses top-level `domain`, `service`, and `service_data` arguments and returns a single result object. It applies the same Home Assistant checks as **Execute services**.
 
 ```yaml
 function:
@@ -53,7 +54,7 @@ function:
   name: execute_service_single
 ```
 
-Use the built-in preset to retain the current parameter schema.
+Keep the existing schema and tool name when editing, importing, or restoring one of these tools. A pending action runs only if its current tool definition still matches the one used to schedule it. Check [Scheduled Actions](../features/delayed-function-tools.md#review-and-cancel-pending-actions) after changing a tool and reschedule affected actions if needed.
 
 ## History and statistics
 
@@ -71,7 +72,9 @@ Oversized requests fail explicitly without returning a partial series. Reduce th
 
 Home Assistant resolves `!secret` values from the configured `automations.yaml` location. The written YAML and automation-registration event retain the references.
 
-`send_broadcast` takes `message` and may take `destination` or `whole_home`. A whole-home announcement excludes the originating satellite. The Broadcast shortcut passes the composed message literally: a leading word such as `that` is **not** removed automatically. Broadcast behavior and delivery targets are also available as a separate Home Assistant action; see [Services and actions](../services.md).
+`send_broadcast` takes a text `message` and requires either a named `destination` or `whole_home: true`. Broadcast excludes the originating satellite. A direct call confirms queue admission. A delayed call confirms scheduling and resolves and authorizes destinations when it runs. Overview shows subsequent delivery outcomes. The built-in shortcut passes the composed message literally, including a leading word such as `that`. Broadcast is also available as a Home Assistant action. [Services and actions](../services.md)
+
+Custom schemas may supply `null` for an optional `destination` or `whole_home` field. Broadcast treats the field as omitted and still requires one destination mode.
 
 ## Availability
 
@@ -79,4 +82,4 @@ A Function Tool must be individually enabled and reachable through its Function 
 
 ### Service batch failure behavior
 
-`execute_service` runs actions sequentially and returns one result per action, in input order. In normal execution, a backend service failure returns an `error` result and later actions still run. Inspect every result to detect partial failure; earlier successful actions are not rolled back. Validation or permission errors abort the batch. In strict execution, backend failures also raise and abort subsequent actions.
+Provider-prepared `execute_service` batches validate every row before dispatch. If preflight refuses a row because of its inputs, targets, or permissions, the batch has no effects. Once dispatch starts, EOAI submits the rows sequentially and a failure can leave earlier effects in place. Inspect the returned results for partial or uncertain completion before retrying. When **Correct safe tool-call errors automatically** is enabled, or when a caller such as a Request Rule requires backend failures to propagate, an execution failure raises and stops later rows.

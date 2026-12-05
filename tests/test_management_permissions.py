@@ -11,6 +11,10 @@ from custom_components.extended_openai_conversation_responses import (
     management_permissions,
     management_ui as ui,
 )
+from custom_components.extended_openai_conversation_responses.mutation_outcomes import (
+    mark_mutation_failure,
+    mutation_error_code,
+)
 from homeassistant.exceptions import HomeAssistantError
 
 
@@ -86,12 +90,18 @@ async def test_overview_bounds_and_sanitizes_usage_once(
     monkeypatch.setattr(
         loading,
         "async_get_memory",
-        AsyncMock(return_value=SimpleNamespace(memory_count=2)),
+        AsyncMock(
+            return_value=SimpleNamespace(memory_count=2, needs_storage_repair=False)
+        ),
     )
     monkeypatch.setattr(
         loading,
         "async_get_knowledge",
-        AsyncMock(return_value=SimpleNamespace(source_count=0, total_source_count=0)),
+        AsyncMock(
+            return_value=SimpleNamespace(
+                source_count=0, total_source_count=0, needs_storage_repair=False
+            )
+        ),
     )
     monkeypatch.setattr(
         loading,
@@ -104,6 +114,8 @@ async def test_overview_bounds_and_sanitizes_usage_once(
     assert result["usage"]["today"]["total_tokens"] == 42
     assert result["usage"]["latest"] == ({"run_id": "private"} if is_admin else None)
     assert result["agent"]["memory_count"] == 2
+    assert result["agent"]["knowledge_source_count"] == 0
+    assert result["load_errors"] == []
     get_usage.assert_awaited_once()
 
 
@@ -203,6 +215,29 @@ async def test_quiet_hours_rejects_unknown_action(
         )
 
 
+async def test_quiet_hours_update_forwards_editor_revision_and_rejects_stale_edits(
+    monkeypatch,
+):
+    update = AsyncMock(return_value={"enabled": False})
+    monkeypatch.setattr(
+        management_permissions,
+        "async_get_quiet_hours",
+        AsyncMock(return_value=SimpleNamespace(async_update_config=update)),
+    )
+    config = {"enabled": False}
+    message = {"action": "update", "config": config, "revision": "editor-revision"}
+    assert await management_permissions.async_quiet_hours_command(
+        SimpleNamespace(), True, message
+    ) == {"enabled": False}
+    update.assert_awaited_once_with(config, expected_revision="editor-revision")
+
+    update.side_effect = ValueError("configuration changed; reload before saving")
+    with pytest.raises(HomeAssistantError, match="reload before saving"):
+        await management_permissions.async_quiet_hours_command(
+            SimpleNamespace(), True, message
+        )
+
+
 async def test_quiet_hours_global_command_needs_no_agent_selection(hass, monkeypatch):
     from custom_components.extended_openai_conversation_responses import management_ui
 
@@ -215,3 +250,32 @@ async def test_quiet_hours_global_command_needs_no_agent_selection(hass, monkeyp
     )
     assert result == {"enabled": True}
     hass.config_entries.async_get_entry.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("action", "fields"),
+    [
+        ("update", {"config": {}}),
+        (
+            "rebind",
+            {"selection": "switch.old", "revision": "r1", "review_token": "token"},
+        ),
+    ],
+)
+async def test_quiet_hours_keeps_committed_failure_evidence(
+    hass, monkeypatch, action, fields
+):
+    failure = mark_mutation_failure(ValueError("Follow-up failed"), "committed")
+    mutation = AsyncMock(side_effect=failure)
+    manager = SimpleNamespace(
+        async_update_config=mutation, async_rebind_selection=mutation
+    )
+    monkeypatch.setattr(
+        management_permissions, "async_get_quiet_hours", AsyncMock(return_value=manager)
+    )
+    with pytest.raises(ValueError, match="Follow-up failed") as raised:
+        await management_permissions.async_quiet_hours_command(
+            hass, True, {"action": action, **fields}
+        )
+    assert mutation_error_code(raised.value) == "eoai_mutation_committed"
+    mutation.assert_awaited_once()

@@ -168,7 +168,8 @@ async def test_failed_local_rule_is_archived_and_recorded_as_failed() -> None:
             self.run = SimpleNamespace(run_id="run-1", successful=True, error_type=None)
 
         @asynccontextmanager
-        async def async_run(self, **_kwargs: Any):
+        async def async_run(self, **kwargs: Any):
+            assert kwargs["home_assistant_conversation_id"] == "admitted-conversation"
             yield self.run
 
         def mark_current_run_failed(self, error_type: str) -> None:
@@ -207,7 +208,7 @@ async def test_failed_local_rule_is_archived_and_recorded_as_failed() -> None:
     result = await ExtendedOpenAIAgentEntity._async_complete_local_rule(
         agent,  # type: ignore[arg-type]
         SimpleNamespace(conversation_id="conversation-1"),
-        SimpleNamespace(content=["user", "assistant"]),
+        SimpleNamespace(conversation_id="admitted-conversation", content=["user", "assistant"]),
         "Failed",
         None,
         "owner-key",
@@ -489,11 +490,14 @@ async def test_local_action_failure_unloads_script_and_clears_active_executor() 
     assert result.response == "Failed kitchen"
     script.async_run.assert_awaited_once()
     script.async_unload.assert_awaited_once_with()
-    logger.error.assert_called_once()
+    logger.log.assert_called_once()
     logger.exception.assert_not_called()
-    log_args = logger.error.call_args.args
-    assert "Extended OpenAI > Request Rules" in log_args[0]
-    assert log_args[1] == "Kitchen lights"
+    level, _, operation, error_type, _ = logger.log.call_args.args
+    assert level == rr.logging.ERROR
+    assert "Extended OpenAI > Request Rules" in operation
+    assert rule["id"] in operation
+    assert error_type == "RuntimeError"
+    assert "boom" not in str(logger.log.call_args)
 
     with pytest.raises(HomeAssistantError, match="only available"):
         await rr.async_call_active_function("should-not-leak", {})
@@ -579,3 +583,8 @@ def test_route_reset_invalidates_old_completion(monkeypatch):
     runtime.finish_request(token, successful=True)
     assert runtime.get("same", 1) == {}
     assert not runtime._requests
+@pytest.mark.parametrize("service", ["cover.toggle", "cover.set_cover_position", "valve.open_valve", "homeassistant.restart"])
+def test_direct_consequential_services_are_flagged(service):
+    assert rule_has_sensitive_actions({
+        "action_type": "local_action", "action": {"actions": [{"action": service}]},
+    })

@@ -270,10 +270,15 @@ async def test_populated_local_calendar_journey_preserves_visible_expiry_and_rec
 
     from custom_components.extended_openai_conversation_responses import delayed_tools
     from custom_components.extended_openai_conversation_responses.const import (
+        CONF_USAGE_REQUEST_RETENTION_DAYS,
+        CONF_USAGE_RUN_RETENTION_DAYS,
         DEFAULT_CONF_FUNCTION_TOOLS,
     )
     from custom_components.extended_openai_conversation_responses.delayed_tools import (
         async_setup_delayed_tools,
+    )
+    from custom_components.extended_openai_conversation_responses.live_subentry_updates import (
+        update_live_subentry,
     )
     from custom_components.extended_openai_conversation_responses.quiet_hours import (
         async_get_quiet_hours,
@@ -445,10 +450,18 @@ async def test_populated_local_calendar_journey_preserves_visible_expiry_and_rec
             assert usage.summary_for_date(local_day)["api_request_count"] == count
         assert usage.totals.api_request_count == 4
         assert len(days) == 2
-        usage.request_retention_days = usage.run_retention_days = 1
-        freezer.move_to(noon + timedelta(days=2))
+        update_live_subentry(
+            hass,
+            agent.entry,
+            agent.subentry,
+            data={
+                **agent.subentry.data,
+                CONF_USAGE_REQUEST_RETENTION_DAYS: 7,
+                CONF_USAGE_RUN_RETENTION_DAYS: 7,
+            },
+        )
+        freezer.move_to(noon + timedelta(days=8))
         await usage.async_prune_details()
-        await usage._async_save_details()
         pruned = await agent._archive.async_prune(1)
         assert pruned["deleted_sessions"] >= 1
         assert not usage.requests and not usage.runs

@@ -167,11 +167,12 @@ test("deleted and recreated subentry retains the old draft until explicit discar
   // A catalogue response cannot authorize discarding work owned by an earlier
   // assistant. Keep it recoverable until the user explicitly dismisses it.
   await expect.poll(() => panel.evaluate(host => host._agentId)).toBe("agent-1");
-  await expect(title).toHaveValue("unsaved deleted-subentry title");
-  await expect(panel.getByText("Unsaved changes", {exact: true})).toBeVisible();
-  await panel.locator("#revert-config").click();
-  await panel.evaluate(host => host._loadAgents("agent-recreated"));
+  const recovery = panel.getByRole("region", {name:"Assistant removed"});
+  await expect(recovery.locator("textarea")).toHaveValue(/unsaved deleted-subentry title/);
+  await expect(panel.locator("#save-config")).toHaveCount(0);
+  await recovery.getByRole("button", {name:"Dismiss recovered values"}).click();
   await expect.poll(() => panel.evaluate(host => host._agentId)).toBe("agent-recreated");
+  await expect(title).toBeVisible();
   await expect(title).not.toHaveValue("unsaved deleted-subentry title");
   await expect(panel.getByText("Unsaved changes", {exact: true})).toHaveCount(0);
 

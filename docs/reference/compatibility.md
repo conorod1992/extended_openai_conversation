@@ -38,7 +38,7 @@ See [Model data](../features/model-data.md) for catalogue updates and [Responses
 
 ## Base URL
 
-Leave **Base URL** unchanged for the global OpenAI endpoint.
+A blank **Base URL** uses `OPENAI_BASE_URL` when it is set in the Home Assistant process. Otherwise, it uses the global OpenAI endpoint. To select the global endpoint explicitly, enter `https://api.openai.com/v1`.
 
 Set **Base URL** when using an official OpenAI regional endpoint or when your compatible provider requires a different endpoint. See [Web Search](#web-search) below for the recognised OpenAI endpoints.
 
@@ -85,24 +85,16 @@ or deduplicate them. Responses API identity events retain their separate rules.
 
 ## Python SDK requirement
 
-The declared SDK range remains `openai>=2.21.0,<=3.26.0`. The review on
-2026-11-12 found that the minimum HA 2026.7.0 pins 2.21.0, current stable
-2026.11.1 pins 3.26.0, and HA dev commit
-`fd864375b04b2b4ed1d6c383a4bd8b0293d6e809` pins 3.26.0. Both their
-`openai_conversation` manifests and Core package constraints were inspected;
-Cloud manifests agree where Cloud is present. Cloud is not a new dependency.
+The SDK range is `openai>=2.21.0,<=3.60.0`. Required SDK lanes pair 2.21.0
+with HA 2026.7.0, 2.45.0 with 2026.8.0, 3.10.0 with 2026.10.0, and 3.26.0
+with 2026.11.3. The 3.60.0 lane uses HA Core commit
+`8f8659bb9b8809725b2659718ffdbe836d4a808d`, whose constraints pin that SDK.
+The required lane checks the installed Core commit and runs SDK wire and native
+HA tests with the fixtures from the same Core source.
 
-PyPI's latest stable SDK was 3.49.0. Widening to `<4` would admit SDKs without
-verified compatible supported HA runtime evidence here. Keep the narrower
-ceiling until a compatible HA snapshot and the existing provider/transport
-contracts validate the newer SDK. Residual risk: a future HA upgrade that pins
-a newer SDK will require another compatibility update.
-
-The existing SDK workflow now pairs 2.21.0 with HA 2026.7.0, 2.45.0 with
-2026.8.0, 3.10.0 with 2026.10.0, and 3.26.0 with current stable. SDK installs
-also use the selected HA package constraints. Each lane uses a clean environment;
-current-only gazetteer bootstrapping is replaced by installing the selected HA
-integration manifests, retaining gazetteer whenever that snapshot requires it. The advisory newer-3.x lane can
-report "not run" with skipped evidence when HA's exact pin excludes it; a forced incompatible
-pair is not accepted as runtime evidence. This policy never upgrades runtime
-packages or bypasses Home Assistant dependencies.
+The daily early-warning lane resolves HA dev once, reads the SDK pin from that
+commit, and tests both together. Full Validation can supply its own immutable
+Core commit. The advisory lane uses a temporary test manifest with Core's SDK
+pin and keeps Core's constraints and the other integration requirements in
+effect. Required lanes validate the shipped manifest. Promote a future ceiling
+after the matching HA and SDK pair passes the required runtime checks.

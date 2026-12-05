@@ -33,7 +33,7 @@ def test_request_rule_runtime_expiry_set_reset_and_request_reset(monkeypatch) ->
     runtime.reset("session-2")
     assert runtime._conversation_overrides == {}
 
-    runtime._conversation_overrides["session-3"] = (
+    runtime._conversation_overrides["session-3"] = request_rules._ConversationRoute(
         {request_rules.CONF_CHAT_MODEL: "old"},
         502.0,
         10,
@@ -298,7 +298,7 @@ def test_guest_mode_policy_custom_groups_ignores_malformed_groups(hass) -> None:
         guest_mode.CONF_GUEST_POLICY_VERSION: guest_mode.GUEST_POLICY_VERSION,
         guest_mode.CONF_GUEST_FUNCTION_POLICY: "custom",
         guest_mode.CONF_GUEST_ALLOWED_GROUP_IDS: ["allowed"],
-        guest_mode.CONF_FUNCTION_GROUPS: [
+        "function_groups": [
             "invalid",
             {"id": "other", "functions": ["safe"]},
             {"id": "allowed", "functions": [123]},
@@ -395,7 +395,8 @@ async def test_model_catalog_manager_failed_check_keeps_current_state_when_save_
     error = manager_module._TransientCatalogUpdateError(503)
     await manager._record_failed_check(123.0, transient=True, error=error)
 
-    assert manager.last_checked == 123.0
+    assert manager.last_checked == 0.0  # Persistence failure leaves ordinary retry eligible.
+    assert manager.etag == "etag"
     assert manager.last_error == "Model data check failed; the current catalogue was kept."
     assert log.call_count == 2
 
@@ -555,7 +556,9 @@ async def test_runtime_configuration_second_fast_path_after_refresh(monkeypatch)
 def test_debug_memory_retrieval_records_active_trace(monkeypatch) -> None:
     from custom_components.extended_openai_conversation_responses import debug
 
-    trace = SimpleNamespace(phases_ms={}, memory={})
+    trace = debug.DebugManager().begin(
+        entry_id="entry", subentry_id="assistant", user_input={}, incoming_conversation_id=None
+    )
     monkeypatch.setattr(debug, "current_debug_trace", Mock(return_value=trace))
 
     debug.record_memory_retrieval("temporary", 0.0, [{"id": 1}, {"id": 2}])

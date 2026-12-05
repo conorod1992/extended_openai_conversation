@@ -8,6 +8,27 @@ const backendUrl = process.env.REAL_HA_BACKEND_URL;
 test.skip(!backendUrl, "requires the dedicated genuine Home Assistant backend bridge");
 const realFixtureUrl = (route) => `/tests_browser/real-ha-fixture.html?route=${encodeURIComponent(route)}&backend=${encodeURIComponent(backendUrl)}`;
 
+test("Scheduled Actions cancellation survives a fresh page against genuine HA", async ({page}) => {
+  const pageErrors = trackPageErrors(page);
+  const url = realFixtureUrl("capabilities/scheduled-actions") + "&bundle=1";
+  await page.goto(url);
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.getByRole("heading", {name: "Function Tool: browser_scheduled_probe"})).toBeVisible();
+  await expect(panel.getByText("must stay in storage")).toHaveCount(0);
+  await expect(panel.getByText("expired private arguments")).toHaveCount(0);
+  await expect(panel.getByRole("status").filter({hasText: "1 expired"})).toBeVisible();
+  await panel.getByRole("button", {name: "Clean up non-executable actions"}).click();
+  await expect(panel.getByText("Non-executable actions cleaned up", {exact: true})).toBeVisible();
+  await expect(panel.getByRole("button", {name: "Clean up non-executable actions"})).toHaveCount(0);
+  await expect(panel.getByRole("heading", {name: "Function Tool: browser_scheduled_probe"})).toBeVisible();
+  await panel.getByRole("button", {name: /Cancel Function Tool: browser_scheduled_probe/}).click();
+  await expect(panel.getByText("Scheduled action cancelled", {exact: true})).toBeVisible();
+  await expectContractCalls(page, "scheduled_actions");
+  await page.goto(url);
+  await expect(panel.getByText("No pending actions for this assistant.")).toBeVisible();
+  await expectHarnessClean(page, pageErrors);
+});
+
 test("shipped frontend keeps hostile stored text literal across mutation and fresh panels", async ({page}) => {
   const pageErrors = trackPageErrors(page);
   const probeRequests = [];
@@ -74,6 +95,7 @@ test("shipped frontend keeps hostile stored text literal across mutation and fre
 
   await page.goto(url("data-memory/conversations"));
   panel = page.locator("extended-openai-management-panel");
+  await expect(panel.getByRole("heading", {name: "Describe the report", exact: true})).toBeVisible();
   await panel.locator("#archive-query").fill("café magnetometer");
   await panel.locator("#archive-search").click();
   const match = panel.locator(".list-card").filter({hasText:"Café magnetometer"});
@@ -410,7 +432,8 @@ test("real browser manages a Function Tool and dependent Group through genuine H
 
 test("real browser creates, edits, and deletes Knowledge through genuine HA", async ({page}) => {
   const pageErrors = trackPageErrors(page);
-  await page.goto(realFixtureUrl("data-memory/knowledge"));
+  const url = realFixtureUrl("data-memory/knowledge") + "&bundle=1";
+  await page.goto(url);
   let panel = page.locator("extended-openai-management-panel");
   await expect(panel.getByRole("heading", {name: "Sources", exact: true})).toBeVisible();
   await panel.locator("#add-source").click();
@@ -422,7 +445,7 @@ test("real browser creates, edits, and deletes Knowledge through genuine HA", as
   await expect(panel.locator("#knowledge-enabled-toggle")).toBeChecked();
   await expect(panel.locator("#toast")).toContainText("Knowledge enabled");
 
-  await page.goto(realFixtureUrl("data-memory/knowledge"));
+  await page.goto(url);
   panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator("#knowledge-enabled-toggle")).toBeChecked();
   let source = panel.locator(".list-card").filter({hasText: "Browser contract source"});
@@ -431,7 +454,7 @@ test("real browser creates, edits, and deletes Knowledge through genuine HA", as
   await panel.locator("#knowledge-save").click();
   await expect(panel.locator("#knowledge-dialog")).not.toBeVisible();
 
-  await page.goto(realFixtureUrl("data-memory/knowledge"));
+  await page.goto(url);
   panel = page.locator("extended-openai-management-panel");
   source = panel.locator(".list-card").filter({hasText: "Browser contract source"});
   await source.locator(".source-edit-button").click();
@@ -444,10 +467,68 @@ test("real browser creates, edits, and deletes Knowledge through genuine HA", as
   await expect(panel.locator("#knowledge-enabled-toggle")).not.toBeChecked();
   await expect(panel.locator("#toast")).toContainText("Knowledge disabled");
 
-  await page.goto(realFixtureUrl("data-memory/knowledge"));
+  await page.goto(url);
   panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator(".list-card").filter({hasText: "Browser contract source"})).toHaveCount(0);
   await expectContractCalls(page, "knowledge");
+  await panel.evaluate((host) => {
+    const call = host._call.bind(host);
+    const submissions = window.knowledgeCreateSubmissions = [];
+    host._call = async (section, action, values) => {
+      if (section !== "knowledge" || action !== "create") return call(section, action, values);
+      submissions.push(values);
+      const result = await call(section, action, values);
+      // Both writes reach the genuine WS handler. Only the original acknowledgement is lost.
+      if (submissions.length === 1) {
+        await call("knowledge", "delete", {source_id:result.source.source_id, confirm:true});
+        throw Object.assign(new Error("Lost create response"), {mutationOutcome:"uncertain"});
+      }
+      return result;
+    };
+  });
+  await panel.locator("#add-source").click();
+  await panel.locator("#knowledge-title").fill("Historically acknowledged source");
+  await panel.locator("#knowledge-content").fill("Original reference");
+  await panel.locator("#knowledge-save").click();
+  await expect(panel.locator("#knowledge-error")).toContainText("recover the original submission");
+  await panel.locator("#knowledge-title").fill("Newer reference draft");
+  await panel.locator("#knowledge-content").fill("Keep what I typed after the lost reply");
+  await panel.locator("#knowledge-save").click();
+  await expect(panel.locator("#toast")).toContainText("original source was saved and later deleted");
+  await expect(panel.locator("#knowledge-dialog-title")).toHaveText("Add Knowledge source");
+  await expect(panel.locator("#knowledge-content")).toHaveValue("Keep what I typed after the lost reply");
+  await expect(panel.locator("#knowledge-delete")).toBeHidden();
+  const submissions = () => page.evaluate(() => window.knowledgeCreateSubmissions);
+  expect(await submissions()).toHaveLength(2);
+  let current = await panel.evaluate(host => host._call("knowledge", "list"));
+  expect(current.sources).toEqual([]);
+  await panel.locator("#knowledge-save").click();
+  await expect(panel.getByRole("heading", {name:"Newer reference draft"})).toBeVisible();
+  expect((await submissions())[0].create_token).toBe((await submissions())[1].create_token);
+  expect((await submissions())[2].create_token).not.toBe((await submissions())[1].create_token);
+  current = await panel.evaluate(host => host._call("knowledge", "list"));
+  expect(current.sources.map(item => item.title)).toEqual(["Newer reference draft"]);
+
+  await panel.locator("#agent").selectOption({label:"Dependent Journey Conversation"});
+  await expect(panel.getByText("Read-only library.")).toBeVisible();
+  await expect(panel.locator("#add-source")).toHaveCount(0);
+  await expect(panel.locator(".delete-source")).toHaveCount(0);
+  await panel.getByRole("button", {name:"View", exact:true}).click();
+  await expect(panel.locator("#knowledge-dialog-title")).toHaveText("View Knowledge source");
+  const content = panel.locator("#knowledge-content");
+  await expect(content).toHaveValue("The stored text remains readable.");
+  expect(await content.evaluate(field => {
+    field.select();
+    return [field.readOnly, field.value.slice(field.selectionStart, field.selectionEnd)];
+  })).toEqual([true, "The stored text remains readable."]);
+  await expect(panel.locator("#knowledge-save")).toBeHidden();
+  await expect(panel.locator("#knowledge-delete")).toBeHidden();
+  await panel.locator("#knowledge-dialog").getByRole("button", {name:"Close", exact:true}).click();
+  await expect(panel.locator("#knowledge-enabled-toggle")).toBeChecked();
+  await panel.locator(".knowledge-availability-setting .switch-control").click();
+  await expect(panel.locator("#toast")).toContainText("Knowledge disabled");
+  await expect(panel.locator("#knowledge-enabled-toggle")).toBeDisabled();
+  await expect(panel.getByRole("button", {name:"View", exact:true})).toBeVisible();
   await expectHarnessClean(page, pageErrors);
 });
 

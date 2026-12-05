@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Configuration persistence boundaries
 
 Normalization validates an effective configuration and supplies values for display.

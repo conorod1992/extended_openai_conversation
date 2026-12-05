@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import traceback
 from typing import Any
 from unittest.mock import AsyncMock
 
 from aiohttp import web
 import httpx
+from openai import AuthenticationError
 import pytest
 
 from custom_components.extended_openai_conversation_responses import (
     config_flow as config_flow_module,
+    services,
 )
 from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_CHAT_COMPLETIONS,
@@ -27,10 +31,11 @@ from custom_components.extended_openai_conversation_responses.diagnostics import
     async_get_config_entry_diagnostics,
 )
 from homeassistant.components import conversation
-from homeassistant.config_entries import ConfigEntryState, SOURCE_REAUTH
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import CONF_API_KEY
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import HomeAssistantError
 from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
 from tests_real_ha.test_provider_wire_e2e import (
     _chat_sse_text,
@@ -38,13 +43,61 @@ from tests_real_ha.test_provider_wire_e2e import (
     _prepare_service,
     _raw_client,
     _responses_sse_text,
-    _responses_sse_tool_call,
 )
 
 _ACTIVE_DIAGNOSTICS_KEY = "sk-active-diagnostics-CANARY-1"
 _OLD_ROTATED_KEY = "sk-old-diagnostics-CANARY-2"
 _NEW_ROTATED_KEY = "sk-new-diagnostics-CANARY-3"
 _REQUEST_MARKER = "PRIVATE_ACTIVE_REQUEST_DIAGNOSTIC_MARKER"
+
+
+async def test_provider_service_error_is_safe_in_core_logs_and_external_tracebacks(
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Exercise both HA's background service handling and a blocking consumer."""
+    entry = _make_entry("Provider change")
+    await _setup_entry(hass, entry)
+    original_key = entry.data[CONF_API_KEY]
+    marker = "SYNTHETIC_PRIVATE_PROVIDER_FAILURE"
+
+    async def reject(**_kwargs):
+        try:
+            raise RuntimeError(marker + "_TRANSPORT")
+        except RuntimeError as err:
+            request = httpx.Request("GET", "https://provider.invalid/v1/models")
+            raise AuthenticationError(
+                marker + "_BODY",
+                response=httpx.Response(401, request=request),
+                body={"message": marker},
+            ) from err
+
+    monkeypatch.setattr(services, "get_authenticated_client", reject)
+    data = {"config_entry": entry.entry_id, CONF_API_KEY: "candidate-test-key"}
+    await hass.services.async_call(DOMAIN, "change_config", data, blocking=False)
+    await hass.async_block_till_done()
+
+    formatter = logging.Formatter("%(name)s %(levelname)s %(message)s")
+    external = [
+        formatter.format(record)
+        for record in caplog.records
+        if record.name == "homeassistant.core"
+        and record.exc_info
+        and "Provider configuration validation failed" in str(record.exc_info[1])
+    ]
+    assert external
+    assert all("Traceback (most recent call last)" in record for record in external)
+    assert all(marker not in record for record in external)
+
+    with pytest.raises(
+        HomeAssistantError, match="Provider configuration validation failed"
+    ) as caught:
+        await hass.services.async_call(DOMAIN, "change_config", data, blocking=True)
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+    assert marker not in "".join(traceback.format_exception(caught.value))
+    assert entry.data[CONF_API_KEY] == original_key
 
 
 def _reply(mode: str, text: str) -> bytes:

@@ -30,7 +30,7 @@ class MemoryStore:
         pass
 
 
-async def evaluate(hass, actions, *, handoff=False, live_guest_policy=None):
+async def evaluate(hass, actions, *, handoff=False, live_guest_policy=None, function_executor=None):
     rule = {
         "id": "native",
         "name": "Native",
@@ -57,6 +57,7 @@ async def evaluate(hass, actions, *, handoff=False, live_guest_policy=None):
         "run",
         "native",
         live_guest_policy=live_guest_policy,
+        function_executor=function_executor,
     )
 
 
@@ -522,3 +523,54 @@ async def test_incomplete_sentence_never_dispatches_native_action(tmp_path, endi
     )
     assert result.successful
     assert calls == [{"item": "milk", "entity_id": ["todo.shopping_list"]}]
+@pytest.mark.parametrize("continue_on_error", [False, True])
+async def test_function_effect_error_survives_native_script_recovery(
+    hass, continue_on_error
+):
+    from custom_components.extended_openai_conversation_responses.const import DOMAIN
+    from custom_components.extended_openai_conversation_responses.exceptions import (
+        EffectOutcomeUnknown,
+    )
+    from custom_components.extended_openai_conversation_responses.request_rules import (
+        async_call_active_function,
+    )
+
+    hass.loop = asyncio.get_running_loop()
+    hass.async_create_task_internal.side_effect = lambda coro, **_: asyncio.create_task(
+        coro
+    )
+    effects = []
+
+    async def execute(name, arguments):
+        effects.append((name, arguments))
+        raise EffectOutcomeUnknown()
+
+    async def dispatch(domain, service, **kwargs):
+        if domain == DOMAIN and service == "call_function":
+            data = kwargs["service_data"]
+            await async_call_active_function(
+                data["function"], data.get("arguments", {})
+            )
+        else:
+            effects.append((domain, service))
+
+    hass.services.async_call.side_effect = dispatch
+    outcome = await evaluate(
+        hass,
+        [
+            {
+                "action": f"{DOMAIN}.call_function",
+                "data": {"function": "first"},
+                "continue_on_error": continue_on_error,
+            },
+            {"action": "test.second"},
+        ],
+        handoff=True,
+        function_executor=execute,
+    )
+    assert outcome.consume and outcome.terminal and not outcome.successful
+    assert "may have taken effect" in outcome.response
+    assert effects == [
+        ("first", {}),
+        *((("test", "second"),) if continue_on_error else ()),
+    ]

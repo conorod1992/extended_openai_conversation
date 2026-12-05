@@ -13,16 +13,18 @@ const today=localUsageDateKey(new Date(),'UTC');
 const start=new Date(today+'T00:00Z'); start.setUTCDate(start.getUTCDate()-29);
 const startDate=start.toISOString().slice(0,10);
 let count=46;
+let remainingWarning=null;
 const p=new ExtendedOpenAIManagementPanel();
 p._page='usage-maintenance';p._subsection='usage';p._agentId='one';p._scopeId='user:alice';p._usageHistoryWindow='30';
 p._data={is_admin:true,agents:[{entry_id:'entry',subentry_id:'one'}],scopes:[]};
 p._hass={user:{id:'alice'},config:{time_zone:'UTC'},callWS:async message=>{
- if(message.action==='clear_details'){count=0;return {deleted_runs:46,deleted_requests:0}}
+ if(message.action==='clear_details'){count=0;return {deleted_runs:46,deleted_requests:0,storage_warning:remainingWarning}}
  if(message.action==='daily')return {days:[],local_run_summary:{count,start_date:message.start_date,end_date:message.end_date,retention_days:30}};
  return {};
 }};
 p._render=()=>{};p._toast=()=>{};p._confirm=async()=>true;
 p._result={summary:{today:{date:today}},days:await loadUsageWindow(p,'30',today),runs:{runs:[{request_count:0}]}};
+p._result.summary.storage_warning = p._result.days.storage_warning = "Usage details need storage repair";
 const countInUI=()=>renderUsageDiagnostics(p,p._result).match(/Retained runs without provider requests<\/span><strong>([^<]+)/)[1];
 assert.equal(countInUI(),'46');
 // A response started before clearing cannot restore the cached count.
@@ -42,6 +44,12 @@ assert.equal(countInUI(),'0');
 assert.equal((await loadUsageWindow(p,'30',today)).local_run_summary.count,0);
 assert.equal(p._result.days.local_run_summary.retention_days,30);
 assert.equal(p._sectionCache.get(p._sectionCacheKey()).days.local_run_summary.count,0);
+assert.equal(p._sectionCache.get(p._sectionCacheKey()).days.storage_warning,null);
+assert.equal(p._sectionCache.get(p._sectionCacheKey()).summary.storage_warning,null);
+remainingWarning="The latest Usage totals checkpoint failed";
+await p._clearUsageDetails();
+assert.equal(p._result.summary.storage_warning,remainingWarning);
+assert.equal(p._result.days.storage_warning,remainingWarning);
 
 const retry = new ExtendedOpenAIManagementPanel();
 Object.assign(retry, {

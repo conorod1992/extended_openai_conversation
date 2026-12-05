@@ -154,7 +154,10 @@ def test_ui_projection_uses_backend_evaluation():
     assert nonreasoning["auto_paths"]["null:0:1"] == "responses"
 
 
-def test_v4_catalog_migrates_boolean_tools():
+async def test_v4_catalog_migrates_boolean_tools_and_uses_newer_bundled_data(hass):
+    from custom_components.extended_openai_conversation_responses.model_catalog_manager import ModelCatalogManager
+    from tests.test_model_catalog_transitions import MemoryStore
+
     old = deepcopy(model_catalog.BUNDLED_CATALOG)
     old["schema_version"] = 4
     old["catalog_version"] = 6
@@ -169,7 +172,14 @@ def test_v4_catalog_migrates_boolean_tools():
     model = next(item for item in migrated["models"] if item["id"] == "gpt-5.6")
     assert model["tools"]["function"]["chat_completions"]["support"] == "always"
     assert "max" in model["reasoning"]["by_api"]["chat_completions"]["efforts"]
-    model_catalog.validate_catalog_transition(migrated, model_catalog.BUNDLED_CATALOG)
+    manager = ModelCatalogManager(hass)
+    manager.store = MemoryStore({"catalog": old})
+    await manager.async_load()
+    assert manager.status()["source"] == "bundled"
+    assert manager.last_error is None
+    assert model_catalog.model_metadata("gpt-5.6")["function_calling"]["chat_completions"] == {
+        "support": "conditional", "allowed_reasoning_efforts": ["none"],
+    }
 
 
 def test_catalog_rejects_unknown_condition_dimension():

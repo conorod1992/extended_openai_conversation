@@ -38,6 +38,38 @@ def test_unavailable_selector_variable_still_rejected(hass):
         rr.validate_rule(rule)
 
 
+@pytest.mark.parametrize(
+    "capture", ["{other}", "{{ other }}", "{% if true %}", "{# text #}"]
+)
+@pytest.mark.parametrize("reference", ["{room}", "{{ request.slots.room }}"])
+def test_concrete_capture_is_opaque_to_later_preparation(capture, reference):
+    slots = {"room": capture, "other": "kitchen"}
+    actions = [
+        {
+            "if": [
+                {
+                    "condition": "state",
+                    "entity_id": ["light." + reference],
+                    "state": "on",
+                }
+            ],
+            "then": [
+                {
+                    "variables": {
+                        "legacy": "Room: {room}",
+                        "native": "{{ request.slots.other | upper }}",
+                    }
+                }
+            ],
+        }
+    ]
+    prepared = rr._native_action_sequence(actions, slots)[0]
+    assert prepared["if"][0]["entity_id"] == ["light." + capture]
+    variables = prepared["then"][0]["variables"]
+    assert "__eoai_slot_text_" in variables["legacy"]
+    assert variables["native"] == "{{ request.slots.other | upper }}"
+
+
 @pytest.mark.parametrize("selector", ["{scene_id}", "{{ request.slots.scene_id }}"])
 async def test_scene_capture_uses_real_native_schema(hass, selector):
     from homeassistant.helpers.script import async_validate_actions_config

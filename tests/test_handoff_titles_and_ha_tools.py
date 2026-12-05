@@ -70,12 +70,12 @@ async def test_real_light_intent_receives_original_named_colour(hass, monkeypatc
         item for item in intent.async_get(hass) if item.intent_type == "HassLightSet"
     )
     tool = llm.IntentTool("HassLightSet", handler)
-    context = SimpleNamespace(
+    context = llm.LLMContext(
         platform="test",
         context=Context(),
         language="en",
         device_id=None,
-        assistant=None,
+        assistant="conversation",
     )
     # Run HA's actual intent dispatch/slot validation, replacing only its effect.
     seen = []

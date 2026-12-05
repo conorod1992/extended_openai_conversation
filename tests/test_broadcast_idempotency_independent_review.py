@@ -87,6 +87,11 @@ async def test_retry_ack_keeps_original_whole_home_recipients_after_catalog_chan
     with pytest.raises(HomeAssistantError):
         await send(manager, key, whole_home=True)
     check.return_value = True
+    check.side_effect = lambda entity, policy: entity != KITCHEN or policy == "control"
+    with pytest.raises(HomeAssistantError, match="permission") as err:
+        await send(manager, key, whole_home=True)
+    assert KITCHEN not in str(err.value)
+    check.side_effect = None
 
     assert await send(manager, key, whole_home=True) == admitted
     assert admitted["targets"] == [KITCHEN]

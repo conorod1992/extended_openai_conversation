@@ -64,7 +64,60 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # 913 bytes (894,648 -> 895,561). Keep 39 bytes of headroom for the total.
 # Conversation search drafts and Quiet Hours replacement controls bring the
 # minified JS bundle to 898,856 bytes. Allow 44 bytes of total JS headroom.
-CEILINGS = {"javascript": 898_900, "css": 65_000, "management_entry": 120_000}
+# Scheduled Actions increases the measured management entry by 837 bytes
+# (119,626 -> 120,463); allow 37 bytes of headroom. Keep total JS/CSS unchanged.
+# The five-batch lifecycle and recovery fixes add 5,863 minified JS bytes
+# (898,853 -> 904,716). Keep the existing management-entry and CSS ceilings.
+# Voice assignment reconciliation and renewed Broadcast tracking add 2,486
+# minified JS bytes (904,716 -> 907,202). Allow 98 bytes of total JS headroom.
+# Voice duplicate removal, registry freshness and retained-draft alias checks
+# add 352 minified JS bytes (907,202 -> 907,554). Allow 21 bytes of total headroom.
+# Authoritative Voice registry refresh reconciliation adds 167 minified JS
+# bytes (907,554 -> 907,721). Allow 24 bytes of total JS headroom.
+# Scoped, ordered Voice registry reads add 479 minified JS bytes
+# (907,721 -> 908,200). Allow 25 bytes of total JS headroom.
+# Broadcast reconciliation and Overview, Voice, and Memory status fixes add
+# 2,904 minified JS bytes (908,200 -> 911,104). Keep 26 bytes of headroom.
+# The persistent Assistant actions menu and layout fixes add 1,742 minified JS
+# bytes (918,163 -> 919,905). Keep 26 bytes of total JS headroom.
+# The retained Memories heading and Overview labels add 286 minified JS bytes.
+# Keep 26 bytes of total JS headroom and retain the entry and CSS limits.
+# Clarifying the in-app Guide and Request Rules help adds 865 minified JS bytes
+# (920,217 -> 921,082). Keep the CSS and entry limits.
+# Quiet Hours committed-policy recovery adds 426 minified JS bytes
+# (921,079 -> 921,505). Retain the CSS and management entry limits.
+# Pending Management fixes already measured 923,279 JS and 120,979 entry
+# bytes. Cancellation acknowledgement and History focus recovery add 323 JS
+# bytes, 270 in the entry. Keep the existing CSS ceiling and 36 bytes or less
+# of headroom in the measured JS budgets.
+# Retained-field inspection and download add 3,156 bytes to the lazy frontend
+# bundle. The independent management-entry and CSS ceilings remain fixed.
+# The Request Debugging session and cache labels add 120 lazy JS bytes.
+# Broadcast monitoring, saved settings reconciliation and delivery explanations
+# bring total JS to 929,572 bytes. Keep 48 bytes of total headroom.
+# Memory diagnostics and bounded search retention total 930,922 bytes after
+# deduplication. Keep 53 bytes of total headroom and the existing CSS and entry limits.
+# Scheduled Action health, cleanup and local timestamps add 1,583 lazy JS bytes.
+# Voice Identity confirmation adds a shared-policy preload reference. The
+# management entry measures 121,300 bytes; keep five bytes of headroom.
+# Knowledge read-only inspection and creation receipt recovery bring total JS
+# to 934,272 bytes after moving the editor logic into the lazy Knowledge route.
+# The management entry and CSS retain their independent limits.
+# Usage calendar provenance, reported measurements and repair projections add
+# roughly 2.6 KiB to the total. Keep the independent entry and CSS limits.
+# Incomplete provider measurement and omission labels add 554 lazy JS bytes.
+# Matching accounting generations across dashboard reads adds 248 lazy JS bytes.
+# Overview snapshot validation and section recovery add about 4.7 KiB across JS assets.
+# Panel read retirement, permission transitions and authoring recovery add about 10.6 KiB across JS assets.
+# Overview focus, catalogue acknowledgement and frontend recovery add about 10.7 KiB across JS assets.
+# Centering and the document gutter bring total JS to 964,497 bytes, with
+# 129,274 bytes in the management entry.
+# The recovery follow-up adds around 4.4 kB of total JS and 1.8 kB to the entry.
+# Retention repair, exposure fallback and owned history transitions add 553 JS bytes.
+# Usage restore impact and Archive page recovery bring total JS to 970,480
+# bytes. Retain the independent management-entry and CSS ceilings.
+# Request Rule group counts and defaults add 299 bytes of total JavaScript.
+CEILINGS = {"javascript": 970_800, "css": 65_000, "management_entry": 131_650}
 
 
 def measure(dist: Path) -> dict[str, int]:

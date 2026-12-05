@@ -489,7 +489,7 @@ async def test_mixed_group_prompt_tracks_actual_provider_rounds(hass):
     def factory():
         return assemble_function_tools(projected, [group(saved)], loaded).tools
 
-    def load(groups, _max_tools, _loader_available):
+    def load(groups, _admission):
         loaded.update(groups)
         return {"loaded": groups}
 
@@ -1264,3 +1264,71 @@ async def test_zero_budget_route_ignores_ordinary_effective_tools(hass):
     entity.subentry.data.update({"chat_model": "gpt-6.1-sol", "api_mode": "responses"})
     await entity._async_handle_chat_log(_chat_log(hass), [_tool("suppressed")], [])
     assert "tools" not in entity._client.responses.create.call_args.kwargs
+
+
+@pytest.mark.parametrize(
+    ("description", "schema"),
+    [
+        (12, {"type": "object"}),
+        ("\ud800", {"type": "object"}),
+        ("ok", []),
+        ("ok", {"type": "array"}),
+        ("ok", {"type": "object", "properties": []}),
+        ("ok", {"type": "object", "required": "name"}),
+        *[
+            ("ok", {"type": "object", "properties": {"value": child}})
+            for child in (
+                {"type": None},
+                {"type": ["string", 3]},
+                {"properties": {"nested": "not a schema"}},
+                {"required": [1]},
+                {"items": 5},
+                {"additionalProperties": "false"},
+                {"prefixItems": [{"type": "string"}, None]},
+                {"oneOf": [False, {"anyOf": "not an array"}]},
+                {"anyOf": []},
+                {"$defs": {"choice": {"not": []}}},
+                {"definitions": {"choice": {"allOf": [None]}}},
+                {"dependentSchemas": {"child": {"contains": []}}},
+            )
+        ],
+        ("ok", {"type": "object", "default": float("nan")}),
+        ("ok", {"type": "object", "default": {1: "not a JSON key"}}),
+        ("ok", {"type": "object", "examples": [{"name": "\ud800"}]}),
+    ],
+)
+async def test_invalid_projected_metadata_does_not_hide_ha_siblings(
+    hass, monkeypatch, description, schema
+):
+    broken = Echo()
+    broken.name = "broken"
+    broken.description = description
+    usable = Echo()
+    usable.name = "usable"
+    register(hass, TestAPI(hass, tools=[broken, usable]))
+
+    healthy_schema = {
+        "type": "object",
+        "properties": {
+            "value": {
+                "oneOf": [{"type": ["string", "null"], "nullable": True}, False],
+                "examples": [{"type": None, "items": 3}],
+                "default": None,
+            },
+            "modern_array": {"type": "array", "items": {"$ref": "#/$defs/choice"}},
+            "legacy_array": {"items": [{"type": "integer"}, False], "additionalItems": False},
+        },
+        "additionalProperties": True,
+        "$defs": {"choice": {"type": "string", "const": None}},
+    }
+
+    def convert(parameters, **kwargs):
+        return schema if parameters is broken.parameters else healthy_schema
+
+    import voluptuous as vol
+
+    broken.parameters = vol.Schema({})
+    monkeypatch.setattr(ha_llm_tools, "compatible_to_openapi", convert)
+    snapshot = await ha_llm_tools.async_discover(hass, context())
+    assert [live.tool.name for live in snapshot.tools.values()] == ["usable"]
+    assert next(iter(snapshot.tools.values())).spec["parameters"] == healthy_schema

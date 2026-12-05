@@ -16,6 +16,10 @@ QUIET = datetime(2026, 11, 22, 22, 5, tzinfo=UTC)
 AFTER_QUIET = datetime(2026, 11, 22, 23, 31, tzinfo=UTC)
 
 
+def _latest(callbacks, handler):
+    return next(callback for callback in reversed(callbacks) if callback.func == handler)
+
+
 @pytest.fixture
 def schedule(monkeypatch):
     """Capture actual registered callbacks without simulating HA timer internals."""
@@ -47,7 +51,7 @@ async def test_policy_save_retires_blocked_callback_only_on_replacement(
     schedule, save_fails
 ):
     manager, now, callbacks = schedule
-    old_callback = callbacks[0]
+    old_callback = _latest(callbacks, manager._handle_time_transition)
     pending, release = asyncio.Event(), asyncio.Event()
     prior_policy = manager.config.as_dict()
 
@@ -88,7 +92,8 @@ async def test_policy_save_retires_blocked_callback_only_on_replacement(
 async def test_current_callback_samples_time_after_waiting_on_lock(schedule):
     manager, now, callbacks = schedule
     async with manager._lock:
-        callback = asyncio.create_task(callbacks[-1](QUIET))
+        tick = _latest(callbacks, manager._handle_discovery_tick)
+        callback = asyncio.create_task(tick(QUIET))
         await asyncio.sleep(0)
         assert not callback.done()
         now.return_value = AFTER_QUIET
@@ -122,7 +127,8 @@ async def test_timezone_change_while_preparing_fences_device_effect(schedule):
 
     manager._async_prepare_control_locked = prepare
     manager._async_revalidate_control_locked = AsyncMock(return_value=True)
-    callback = asyncio.create_task(callbacks[0](QUIET))
+    transition = _latest(callbacks, manager._handle_time_transition)
+    callback = asyncio.create_task(transition(QUIET))
     await preparing.wait()
     manager.hass.config.time_zone = "Europe/Paris"
     release.set()
@@ -140,9 +146,9 @@ async def test_only_current_dst_callback_rearms_the_schedule(schedule, monkeypat
         runtime, "_next_discontinuous_transition", lambda *_a, **_kw: QUIET
     )
     manager._reschedule()
-    old_dst = callbacks[-2]
+    old_dst = _latest(callbacks, manager._handle_dst_transition)
     manager._reschedule()
-    current_dst = callbacks[-2]
+    current_dst = _latest(callbacks, manager._handle_dst_transition)
     count = len(callbacks)
     await old_dst(QUIET)
     assert len(callbacks) == count
@@ -159,7 +165,7 @@ async def test_recovery_tick_finishes_under_the_reloaded_schedule(schedule):
         "active": None,
     }
     manager._reschedule()
-    recovery_tick = callbacks[-1]
+    recovery_tick = _latest(callbacks, manager._handle_discovery_tick)
     count = len(callbacks)
 
     await recovery_tick(QUIET)

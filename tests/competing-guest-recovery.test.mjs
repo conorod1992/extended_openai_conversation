@@ -319,8 +319,8 @@ for(const route of ["section","timed"]) for(const boundary of ["current","incomp
   const scope=panel._unsavedState.scopes.get("guest-interval"),before=copy(panel._guestIntervalDraft.baseline);
   captureGuestInterval(panel);assert.ok(scope.needsRead(),"an unchanged render cannot certify a locally merged old status");
   let reads=0;
-  const status={active_from:"2027-06-04T12:00:00Z",active_until:null,indefinite:true};
-  panel._hass.callWS=async request => {if(request.action === "details") return {};reads++;return {config:{guest_web_search:false},revision:"r1",status:boundary === "incomplete" ? {state:"active"} : status};};
+  const status={state:"active_indefinitely",active_from:"2027-06-04T12:00:00Z",active_until:null,indefinite:true};
+  panel._hass.callWS=async request => {if(request.action !== "get") return {};reads++;return {config:{guest_web_search:false},revision:"r1",status:boundary === "incomplete" ? {state:"active"} : status};};
   if(boundary === "pending") panel._guestOperation=Promise.resolve();
   if(boundary === "discard") {scope.discard();assert.equal(scope.needsRead(),true,"Discard retains the authoritative read obligation");assert.equal(scope.dirty(),false);}
   if(boundary === "owner") panel._eocDraftGeneration=(panel._eocDraftGeneration||0)+1;
@@ -387,7 +387,7 @@ for(const reply of ["partial","lost"]) for(const field of ["start","end","indefi
 
 for(const route of ["section","timed"]) for(const older of [false,true]) test(`a ${route} read cannot retire a newer unresolved interval; older evidence=${older}`,async t => {
   const f=fixture(),panel=f.create();panel._page="capabilities";panel._subsection="guest-mode";await routeAssetPromise(view,panel);
-  const original={active_from:"2027-06-04T12:00:00Z",active_until:"2027-06-04T15:00:00Z",indefinite:false};
+  const original={state:"active",active_from:"2027-06-04T12:00:00Z",active_until:"2027-06-04T15:00:00Z",indefinite:false};
   const saved={...original,active_until:"2027-06-04T14:00:00Z"};
   panel._result={status:original,config:{guest_web_search:false},revision:"r0"};
   const controls={"#guest-start":{value:"2027-06-04T12:00"},"#guest-end":{value:"2027-06-04T15:00",checkValidity:()=>true},"#guest-indefinite":{checked:false}};
@@ -518,4 +518,35 @@ for(const reply of ["success","malformed","lost"]) for(const competing of [false
     assert.equal(target.reviews.length,0);
   }
   assert.equal(writes,1);
+});
+
+test("Guest polling marks a failed read unavailable and recovers while retaining drafts", async t => {
+  const panel=fixture().create();
+  panel._page="capabilities";panel._subsection="guest-mode";
+  await routeAssetPromise(view,panel);
+  dialogs(panel);
+  const config={guest_web_search:false};
+  const status={state:"active",currently_active:true,active_from:"2027-06-04T12:00:00Z",active_until:null,indefinite:true};
+  panel._result={status,config,revision:"r1"};
+  initializePageDraft(panel);
+  panel._guestDraft.guest_web_search=true;
+  const draft=copy(panel._guestDraft), seen=[];
+  let fail=true;
+  panel._hass.callWS=async request => {
+    if (fail) throw new Error("Guest storage unavailable");
+    if (request.action === "policy") return {revision:"r1",policy:{configured_tool_count:1}};
+    return {status,config,revision:"r1"};
+  };
+  const timers=[],realSet=globalThis.setTimeout,realClear=globalThis.clearTimeout;
+  globalThis.setTimeout=callback => {timers.push(callback);return timers.length;};
+  globalThis.clearTimeout=() => {};
+  t.after(() => {stopLiveStatus(panel);globalThis.setTimeout=realSet;globalThis.clearTimeout=realClear;cleanup([panel],() => {});});
+  watchTimedFeatureStatus(panel,{refreshTimedStatus:() => seen.push(panel._result.status.state)});
+  await timers.shift()();
+  assert.equal(panel._result.status.currently_active,null);
+  assert.deepEqual(panel._guestDraft,draft);
+  fail=false;
+  await timers.shift()();
+  assert.deepEqual(seen,["unavailable","active"]);
+  assert.deepEqual(panel._guestDraft,draft);
 });

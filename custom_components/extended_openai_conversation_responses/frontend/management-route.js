@@ -1,10 +1,14 @@
-import {updateRequestRuleEmptyState} from "./request-rule-empty-state.js";
+import {requestRuleGroupMatches, updateRequestRuleEmptyState} from "./request-rule-empty-state.js";
 import {ensureGuideModule} from "./guide-page.js";
 import {ensureOverviewModule, startOverviewDetailReads} from "./overview-page.js";
+import {reconcileOverviewCatalogue, startOverviewSnapshot} from "./overview-snapshot.js";
 import {readOptionalStorage, writeOptionalStorage} from "./browser-storage.js";
 import {cacheTimestampIsFresh, readSectionCache} from "./management-cache.js";
 import {captureCatalogLoad, catalogMayPublish, catalogMaySelect, catalogIntentIsCurrent, catalogHasAuthoredWork, captureCatalogContinuation, catalogContinuationIsCurrent, retireAssistantDraft} from "./management-catalog-ownership.js";
 import {updateAgentPicker} from "./management-renderer.js";
+import {captureAuthentication} from "./authentication-presentation.js";
+import {isConfigurationSnapshot} from "./configuration-response.js";
+import {dialogState} from "./management-dialogs.js";
 import {ensureNativePicker} from "./native-picker-loader.js";
 const REQUEST_RULES_VIEW = "capabilities/request-rules";
 const CONFIG_TRACE_PREFIX = "extended-openai:config-read";
@@ -114,6 +118,7 @@ const featureLoaders = {
   "memory-browser": () => import("./guest-mode-ui.js"),
   "data-memory/memories": () => import("./management-memory-feature.js"),
   "data-memory/knowledge": () => import("./management-knowledge-feature.js"),
+  "capabilities/scheduled-actions": () => import("./management-scheduled-actions.js"),
   "capabilities/guest-mode": () => selectorFeature(import("./management-guest-feature.js")),
   "capabilities/request-rules": () => selectorFeature(import("./request-rules-ui.js")),
   "capabilities/quiet-hours": () => import("./quiet-hours-ui.js"),
@@ -215,7 +220,7 @@ const INTENT_READ_TTL_MS = 3_000;
 export function prefetchIntentRead(panel, view) {
   const operation = INTENT_READS.get(view);
   const agent = panel._selectedAgent?.();
-  if (!operation || !agent || panel._viewKey?.() === view || panel._configDirty) return null;
+  if (!operation || !agent || panel._viewKey?.() === view || panel._configDirty || panel._eocPresentationBlocked) return null;
   if (view === "usage-maintenance/retention") {
     const active = panel._configData;
     if (panel._draftAgentId === agent.subentry_id && active?.config
@@ -226,8 +231,8 @@ export function prefetchIntentRead(panel, view) {
   const key = `${agent.entry_id}|${agent.subentry_id}|${panel._cacheGeneration || 0}|${view}`;
   panel._eocPendingRouteReads ||= new Map();
   const pending = panel._eocPendingRouteReads.get(key);
-  if (pending && cacheTimestampIsFresh(pending.started, INTENT_READ_TTL_MS)) return pending.promise;
-  const record = {started: Date.now(), promise: null};
+  if (pending?.authenticated?.() && cacheTimestampIsFresh(pending.started, INTENT_READ_TTL_MS)) return pending.promise;
+  const record = {started: Date.now(), authenticated: captureAuthentication(panel), promise: null};
   record.promise = panel._call(...operation).catch((error) => {
     if (panel._eocPendingRouteReads.get(key) === record) panel._eocPendingRouteReads.delete(key);
     throw error;
@@ -246,7 +251,7 @@ export function consumeIntentRead(panel, view, section, action) {
   }
   const key = `${agent.entry_id}|${agent.subentry_id}|${panel._cacheGeneration || 0}|${view}`;
   const pending = panel._eocPendingRouteReads?.get(key);
-  if (!pending || !cacheTimestampIsFresh(pending.started, INTENT_READ_TTL_MS)) {
+  if (!pending?.authenticated?.() || !cacheTimestampIsFresh(pending.started, INTENT_READ_TTL_MS)) {
     panel._eocPendingRouteReads?.delete(key);
     return panel._call(section, action);
   }
@@ -298,16 +303,16 @@ export function applyRequestRuleSearch(panel, root = panel?.shadowRoot) {
   const normalized = query.trim().toLocaleLowerCase();
   const rules = panel._result?.rules || [];
   const entries = requestRuleSearchEntries(panel, root, rules);
+  const filter = panel._ruleGroupFilter || "all";
   let visible = 0;
 
   for (const {rule, card, searchText} of entries) {
-    const filter = panel._ruleGroupFilter || "all";
-    const matches = (!normalized || searchText.includes(normalized)) && (filter === "all" || (filter === "ungrouped" ? !rule?.group_id : rule?.group_id === filter));
+    const matches = (!normalized || searchText.includes(normalized)) && requestRuleGroupMatches(filter, rule?.group_id);
     if (card.hidden === matches) card.hidden = !matches;
     if (matches) visible += 1;
   }
 
-  const canReorder = !normalized && (panel._ruleGroupFilter || "all") === "all";
+  const canReorder = !normalized && filter === "all";
   const boundaries = new Map();
   root.querySelectorAll?.("[data-rule-key]").forEach((card) => {
     if (card.draggable !== canReorder) card.draggable = canReorder;
@@ -332,13 +337,13 @@ export function applyRequestRuleSearch(panel, root = panel?.shadowRoot) {
   const empty = list?.querySelector("[data-eoc-rule-search-empty]");
   if (empty) {
     updateRequestRuleEmptyState(empty, query, panel._ruleGroupFilter);
-    empty.hidden = visible > 0 || !rules.length && (panel._ruleGroupFilter || "all") === "all" && !normalized;
+    empty.hidden = visible > 0 || !rules.length && filter === "all" && !normalized;
   }
 
   const count = root.querySelector(".rule-toolbar .count");
   if (count) {
     const total = rules.length;
-    count.hidden = !String(query).trim() && (panel._ruleGroupFilter || "all") === "all";
+    count.hidden = !normalized && filter === "all";
     count.textContent = `Showing ${visible} of ${total} rules`;
   }
   return visible;
@@ -395,6 +400,7 @@ export function loadSectionAlongsideAsset(
       return sectionResult.value;
     }
     panel._busy = false;
+    if (assetResult.status === "rejected") panel._eocFrontendFailureView = view;
     panel._error = `Unable to load this frontend section: ${failure?.message || String(failure)}`;
     panel._render();
     return undefined;
@@ -461,24 +467,14 @@ const WS_TYPE = "extended_openai_conversation_responses/management";
 export const AGENT_KEY = "extended-openai-agent";
 export const ENTRY_KEY = "extended-openai-agent-entry";
 
-export function applyOverviewResult(panel, result, {cache = true} = {}) {
-  const agent = panel._selectedAgent?.();
-  if (!agent || !result) return false;
-  if (result.agent) Object.assign(agent, result.agent);
-  const {agent: _agent, ...overview} = result;
+function applyOverviewResult(panel, result) {
   panel._contentData = null;
-  panel._result = overview;
-  if (cache && panel._sectionCacheKey && panel._sectionCache) {
-    const key = panel._sectionCacheKey("overview");
-    if (key) {
-      panel._sectionCache.set(key, overview);
-      panel._eocSectionCacheTimes?.set(key, Date.now());
-    }
-  }
+  panel._result = {...startOverviewSnapshot(panel._selectedAgent(), null, result, null, panel._data?.is_admin),
+    catalogueEpoch: panel._eocModelCatalogueEpoch || 0};
+  reconcileOverviewCatalogue(panel, panel._result);
   panel._error = null;
   panel._busy = false;
   panel._render();
-  return true;
 }
 
 export function startStoredOverviewPrefetch(
@@ -510,6 +506,8 @@ export function startStoredOverviewPrefetch(
   return {
     entryId,
     subentryId,
+    catalogueEpoch: panel._eocModelCatalogueEpoch || 0,
+    cacheGeneration: panel._cacheGeneration,
     overviewAsset,
     overviewPrimary,
     promise: Promise.allSettled([
@@ -567,6 +565,7 @@ export function startStoredConfigurationPrefetch(panel, preferredSubentryId) {
     subentryId,
     action,
     cacheGeneration: panel._cacheGeneration,
+    catalogueEpoch: panel._eocModelCatalogueEpoch || 0,
     detail,
     promise: request.then(
       (value) => { detail.requestStatus = "fulfilled"; finishRead("fulfilled"); return {status: "fulfilled", value}; },
@@ -592,6 +591,7 @@ function storedConfigurationDiscardReason(panel, prefetch, selected) {
   if (!selected || selected.subentry_id !== prefetch.subentryId || selected.entry_id !== prefetch.entryId) return "stored-agent-mismatch";
   if (panel._viewKey?.() !== prefetch.view) return "route-changed";
   if (panel._cacheGeneration !== prefetch.cacheGeneration) return "cache-generation-changed";
+  if ((panel._eocModelCatalogueEpoch || 0) !== prefetch.catalogueEpoch) return "catalogue-changed";
   if (panel._eocRestoredConfiguration) return "restore-draft-retirement";
   if (panel._configDirty) return "dirty-configuration";
   return null;
@@ -647,26 +647,54 @@ export async function loadAgentsWithOverviewPrefetch(panel, selectedId = null, o
 
   const data = await panel._hass.callWS({type: WS_TYPE, action: "agents"});
   if(!catalogMayPublish(panel,load)) return;
-  if (!Array.isArray(data?.agents)) throw new Error("The server returned an invalid assistant catalogue.");
+  const seen = new Set();
+  const validId = id => typeof id === "string" && id.trim().length > 0;
+  if (!Array.isArray(data?.agents) || typeof data.is_admin !== "boolean"
+      || (data.scopes != null && !Array.isArray(data.scopes)) || data.agents.some(agent => {
+    if (!validId(agent?.entry_id) || !validId(agent?.subentry_id) || seen.has(agent.subentry_id)) return true;
+    seen.add(agent.subentry_id);
+    return false;
+  })) throw new Error("The server returned an invalid assistant catalogue.");
+  if (panel.hass?.user?.is_admin === false && data.is_admin) {
+    throw new Error("Assistant permissions are still changing.");
+  }
+  if (panel._eocAssistantAccess?.admin === data.is_admin) panel._eocAssistantAccess = null;
   const agents=data.agents;
   // Only a complete membership read accepted by this authentication/sequence
   // owner can authorize recovery after a mutation lost its reply.
   load.acceptedRead = {sequence:load.sequence, userId:load.user};
-  const active=agents.find(item => item.subentry_id === panel._agentId);
   const currentAgent=panel._selectedAgent?.();
-  const accessChanged=typeof data.is_admin === "boolean" && data.is_admin !== panel._data?.is_admin;
+  const active=agents.find(item => item.subentry_id === panel._agentId
+    && (!currentAgent || item.entry_id === currentAgent.entry_id));
+  const accessChanged=typeof panel._data?.is_admin === "boolean" && data.is_admin !== panel._data.is_admin;
   const selectRequested=catalogMaySelect(panel,load);
   const refreshCurrent=catalogIntentIsCurrent(panel,load.intent);
-  // An obsolete catalog must not remove the owner of retained authoring work.
-  // A clean deleted selection still uses the normal first-agent fallback.
-  if(panel._agentId && !active && !selectRequested && catalogHasAuthoredWork(panel)) {
-    // Retain the raw authoring owner without treating an old catalog as proof
-    // that its access still exists. Do not fabricate a replacement identity.
-    if(accessChanged) {
-      panel._data={...panel._data,is_admin:data.is_admin};
-      publishCatalogScopes(panel,data);
-      panel._render?.();
+  if (panel._agentId && !active && (panel._eocRemovedAssistant || catalogHasAuthoredWork(panel))) {
+    // Membership is authoritative even when this read cannot select another
+    // assistant. Keep authored values in a read-only recovery view.
+    if (!panel._eocRemovedAssistant) {
+      const scopes = [...(panel._unsavedState?.scopes || [])].filter(([key, scope]) => key !== "configuration" && scope.dirty?.() && scope.read);
+      panel._eocRemovedAssistant = panel._retainRecoveryCopy(currentAgent, "removed", {
+        title: panel._draftTitle, config: panel._draft,
+        editors: [...(panel.shadowRoot?.querySelectorAll?.('dialog[open]:not(#confirm-dialog)') || [])]
+          .filter(dialog => !dialog.querySelector('input[type=password]'))
+          .map(dialog => ({id: dialog.id, values: dialogState(dialog)})),
+        pages: Object.fromEntries(scopes.map(([key, scope]) => [key, scope.read()])),
+      });
     }
+    panel._retirePermissionPresentation?.();
+    panel._data = data;
+    publishCatalogScopes(panel,data);
+    panel._render?.();
+    return;
+  }
+  if (accessChanged) {
+    panel._retirePermissionPresentation?.();
+    panel._data = data;
+    if (!active) retireAssistantDraft(panel, agents[0]?.subentry_id);
+    publishCatalogScopes(panel,data);
+    panel._render?.();
+    await panel._loadSection();
     return;
   }
   const nextAgent=selectRequested || !active
@@ -679,15 +707,10 @@ export async function loadAgentsWithOverviewPrefetch(panel, selectedId = null, o
       && item.entry_id === currentAgent.entry_id ? currentAgent : item),
       ...(panel._data?.scopes ? {scopes:panel._data.scopes} : {})};
     updateAgentPicker(panel);
-    // A permission change must still retire writable protected presentation.
-    // Its current owner is preserved; only its current route is revalidated.
-    if(accessChanged) {
-      publishCatalogScopes(panel,data);
-      await panel._loadSection();
-    }
     return;
   }
   panel._data = data;
+  if (!active && nextAgent === panel._agentId) panel._clearConfigDraft?.();
   retireAssistantDraft(panel,nextAgent);
 
   const selected = panel._selectedAgent?.();
@@ -722,7 +745,7 @@ export async function loadAgentsWithOverviewPrefetch(panel, selectedId = null, o
         configurationPrefetch.detail.status = "discarded";
         configurationPrefetch.detail.reason = staleReason;
         configurationPrefetch.detail.discardedAt = Date.now();
-      } else if (settled.status === "fulfilled" && settled.value?.config && typeof settled.value.config === "object") {
+      } else if (settled.status === "fulfilled" && isConfigurationSnapshot(settled.value, configurationPrefetch.action === "retention_get" ? "retention" : "full")) {
         applyPrefetchedConfiguration(panel, configurationPrefetch, settled.value);
         captureCatalogContinuation(panel,load);
       } else {
@@ -745,8 +768,9 @@ export async function loadAgentsWithOverviewPrefetch(panel, selectedId = null, o
     );
     if (!catalogContinuationIsCurrent(panel,load) || panel._viewKey?.() !== "overview" || panel._loadToken !== initialToken
         || panel._agentId !== prefetch.subentryId) return;
-    if (overviewResult.status === "fulfilled") {
-      applyOverviewResult(panel, overviewResult.value, {cache: false});
+    if (overviewResult.status === "fulfilled" && prefetch.cacheGeneration === panel._cacheGeneration
+        && prefetch.catalogueEpoch === (panel._eocModelCatalogueEpoch || 0)) {
+      applyOverviewResult(panel, overviewResult.value);
       void startOverviewDetailReads(panel, {
         loadToken: initialToken,
         cacheGeneration: panel._cacheGeneration,

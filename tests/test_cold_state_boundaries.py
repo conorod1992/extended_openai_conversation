@@ -189,24 +189,29 @@ async def test_first_assist_prepares_yaml_before_guest_lookup(hass, monkeypatch)
 
 async def test_current_startup_migration_decodes_in_worker(hass, monkeypatch):
     from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
 
     from custom_components.extended_openai_conversation_responses import (
         async_migrate_integration,
+        request_rules,
     )
     from custom_components.extended_openai_conversation_responses.const import (
         CONFIG_ENTRY_VERSION,
     )
 
     raw = yaml.safe_dump([_tool("migration_unique")])
-    subentry = SimpleNamespace(data={"functions": raw}, subentry_type="conversation")
+    subentry = SimpleNamespace(data={"functions": raw}, subentry_type="conversation", subentry_id="agent")
     entry = SimpleNamespace(
         data={},
+        entry_id="entry",
         version=CONFIG_ENTRY_VERSION,
         disabled_by=None,
         subentries={"agent": subentry},
     )
     fake = SimpleNamespace(
-        config_entries=SimpleNamespace(async_entries=lambda _: [entry]),
+        config_entries=SimpleNamespace(
+            async_entries=lambda _: [entry], async_update_subentry=Mock()
+        ),
         async_add_executor_job=asyncio.to_thread,
     )
     main, calls = threading.get_ident(), []
@@ -218,9 +223,13 @@ async def test_current_startup_migration_decodes_in_worker(hass, monkeypatch):
         return original(value, **kwargs)
 
     monkeypatch.setattr(yaml_serialization, "_load_yaml_or_json", load)
+    monkeypatch.setattr(request_rules, "async_read_committed_request_rules", AsyncMock(return_value=[]))
     await async_migrate_integration(fake)
     assert calls and main not in calls
     assert subentry.data["functions"] == raw
+    fake.config_entries.async_update_subentry.assert_called_once_with(
+        entry, subentry, data={"functions": raw, "chat_model": "gpt-6.1-terra"}
+    )
 
 
 async def test_memory_failed_self_heal_does_not_publish_partial_state():
@@ -247,18 +256,20 @@ async def test_startup_worker_does_not_overwrite_a_newer_configuration(
     hass, monkeypatch
 ):
     from types import SimpleNamespace
-    from unittest.mock import Mock
+    from unittest.mock import AsyncMock, Mock
 
     import custom_components.extended_openai_conversation_responses as integration
+    from custom_components.extended_openai_conversation_responses import request_rules
     from custom_components.extended_openai_conversation_responses.const import (
         CONFIG_ENTRY_VERSION,
     )
 
     entered, release = threading.Event(), threading.Event()
     original = {"functions": yaml.safe_dump([_tool("concurrent_migration")])}
-    subentry = SimpleNamespace(data=original, subentry_type="conversation")
+    subentry = SimpleNamespace(data=original, subentry_type="conversation", subentry_id="agent")
     entry = SimpleNamespace(
         data={},
+        entry_id="entry",
         version=CONFIG_ENTRY_VERSION,
         disabled_by=None,
         subentries={"agent": subentry},
@@ -277,6 +288,7 @@ async def test_startup_worker_does_not_overwrite_a_newer_configuration(
         return True
 
     monkeypatch.setattr(integration, "_migrate_saved_agent_defaults", migrate)
+    monkeypatch.setattr(request_rules, "async_read_committed_request_rules", AsyncMock(return_value=[]))
     task = asyncio.create_task(integration.async_migrate_integration(fake))
     try:
         assert await asyncio.to_thread(entered.wait, 10)

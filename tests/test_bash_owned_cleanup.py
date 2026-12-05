@@ -13,10 +13,7 @@ from custom_components.extended_openai_conversation_responses import (
 from custom_components.extended_openai_conversation_responses.function_execution import (
     propagate_function_execution_errors,
 )
-from custom_components.extended_openai_conversation_responses.functions import (
-    bash,
-    workspace,
-)
+from custom_components.extended_openai_conversation_responses.functions import bash
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 
@@ -45,7 +42,6 @@ def _function(monkeypatch, tmp_path):
     function = bash.BashFunction()
     monkeypatch.setattr(function, "get_working_dir", lambda _hass: Path(tmp_path))
     monkeypatch.setattr(function, "_async_guard_command", AsyncMock())
-    monkeypatch.setattr(workspace, "async_ensure_workspace", AsyncMock())
     config = {
         "allow_unsafe_shell": True,
         "command": SimpleNamespace(
@@ -64,7 +60,9 @@ async def _invoke(function, config, entity, call):
         "function": {"type": "bash", "allow_unsafe_shell": True},
     }
     with receipts.execution_attempt(entity, call, tool):
-        return await function.execute(SimpleNamespace(), config, {}, None, [])
+        return await function.execute(
+            SimpleNamespace(async_add_executor_job=asyncio.to_thread), config, {}, None, []
+        )
 
 
 @pytest.mark.parametrize("cancels", [1, 3, 5])
@@ -113,14 +111,9 @@ async def test_repeated_shell_cancellation_waits_for_owned_cleanup(
         assert cleanups == [True]
         assert spawn.await_count == 1
         release.set()
-        if cleanup_fails:
-            with pytest.raises(HomeAssistantError) as caught:
-                await owner
-            assert caught.value is failure
-        else:
-            with pytest.raises(asyncio.CancelledError) as caught:
-                await owner
-            assert caught.value.args == ("original shell cancellation",)
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await owner
+        assert caught.value.args == ("original shell cancellation",)
         assert completed == [True]
         assert cleanups == [True]
         assert spawn.await_count == 1
@@ -135,7 +128,7 @@ async def test_repeated_shell_cancellation_waits_for_owned_cleanup(
         await asyncio.gather(owner, *cleanup_tasks, return_exceptions=True)
 
 
-async def test_cleanup_failure_keeps_legacy_backend_failure_result(
+async def test_cleanup_failure_preserves_cancellation_without_strict_mode(
     monkeypatch, tmp_path
 ):
     function, config = _function(monkeypatch, tmp_path)
@@ -155,8 +148,8 @@ async def test_cleanup_failure_keeps_legacy_backend_failure_result(
     try:
         await asyncio.wait_for(process.entered.wait(), 1)
         owner.cancel("original shell cancellation")
-        result = await owner
-        assert result["error"] == "controlled legacy cleanup failure"
+        with pytest.raises(asyncio.CancelledError, match="original shell cancellation"):
+            await owner
         assert entity._execution_effect_receipts[id(call)][0].outcome == "uncertain"
     finally:
         process.finish(-15)
@@ -213,11 +206,7 @@ async def test_timeout_retains_forced_cleanup_through_cancellation(
         assert completed == []
         assert spawn.await_count == 1
         release.set()
-        if cleanup_fails:
-            with pytest.raises(HomeAssistantError) as caught:
-                await owner
-            assert caught.value is failure
-        elif cancels:
+        if cancels:
             with pytest.raises(asyncio.CancelledError) as caught:
                 await owner
             assert caught.value.args == ("cancel during forced cleanup 0",)
@@ -277,15 +266,16 @@ async def test_owned_cleanup_does_not_serialize_an_independent_shell(
         await asyncio.gather(stdout, stderr)
 
     monkeypatch.setattr(bash, "_async_cleanup_process", cleanup)
+    hass = SimpleNamespace(async_add_executor_job=asyncio.to_thread)
     owner = asyncio.create_task(
-        function.execute(SimpleNamespace(), config, {}, None, [])
+        function.execute(hass, config, {}, None, [])
     )
     try:
         await asyncio.wait_for(held.entered.wait(), 1)
         owner.cancel("original shell cancellation")
         await asyncio.wait_for(entered.wait(), 1)
         result = await asyncio.wait_for(
-            function.execute(SimpleNamespace(), config, {}, None, []), 1
+            function.execute(hass, config, {}, None, []), 1
         )
         assert result == {"exit_code": 0, "stdout": ""}
         assert not owner.done()

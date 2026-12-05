@@ -7,10 +7,11 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 import logging
 import math
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -23,6 +24,11 @@ from .exceptions import (
 )
 from .function_tool_recovery import strict_execution_failures_enabled
 from .ha_tool_result_compat import BackendExecutionFailure
+from .schema_references import local_pointer_parts, resolve_pointer
+
+if TYPE_CHECKING:
+    from .action_timing import ActionTiming
+    from .native_action_plan import NativePreparation
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -246,7 +252,7 @@ def validate_strict_function_schema(schema: Mapping[str, Any]) -> None:
         types = node.get("type", [])
         types = [types] if isinstance(types, str) else types
         if not isinstance(types, list) or not all(
-            isinstance(item, str) for item in types
+            isinstance(item, str) and item in _JSON_TYPES for item in types
         ):
             raise _schema_error(f"strict `{path}.type` must name valid JSON types")
         if "object" in types or "properties" in node:
@@ -287,14 +293,15 @@ def validate_strict_function_schema(schema: Mapping[str, Any]) -> None:
                 visit(child, f"{path}.{keyword}.{name}", depth + 1)
         if "items" in node:
             visit(node["items"], f"{path}.items", depth + 1)
-        for keyword in ("anyOf",):
-            children = node.get(keyword, [])
-            if not isinstance(children, list):
+        _validate_schema_node(path, node, [], descend=False)
+        if "anyOf" in node:
+            children = node["anyOf"]
+            if not isinstance(children, list) or not children:
                 raise _schema_error(
-                    f"strict `{path}.{keyword}` must be a list of schemas"
+                    f"strict `{path}.anyOf` must be a non-empty list of schemas"
                 )
             for index, child in enumerate(children):
-                visit(child, f"{path}.{keyword}[{index}]", depth + 1)
+                visit(child, f"{path}.anyOf[{index}]", depth + 1)
 
     visit(schema, "parameters")
     if property_count > 5000:
@@ -307,14 +314,14 @@ def validate_strict_function_schema(schema: Mapping[str, Any]) -> None:
         )
 
     def resolve_reference(reference: Any) -> Mapping[str, Any]:
-        if not isinstance(reference, str) or not (
-            reference == "#" or reference.startswith("#/")
-        ):
-            raise _schema_error("strict $ref must be a local schema reference")
-        target: Any = schema
-        for part in reference[2:].split("/") if reference != "#" else ():
-            key = part.replace("~1", "/").replace("~0", "~")
-            target = target.get(key) if isinstance(target, Mapping) else None
+        try:
+            parts = local_pointer_parts(reference)
+        except ValueError as err:
+            raise _schema_error("strict $ref must be a local schema reference") from err
+        try:
+            target = resolve_pointer(schema, parts)
+        except KeyError, IndexError, TypeError, ValueError:
+            target = None
         if not isinstance(target, Mapping):
             raise _schema_error(
                 f"strict $ref `{reference}` does not resolve to a schema"
@@ -355,7 +362,7 @@ def validate_strict_function_schema(schema: Mapping[str, Any]) -> None:
 
 
 def _validate_schema_node(
-    path: str, schema: Mapping[str, Any], warnings: list[str]
+    path: str, schema: Mapping[str, Any], warnings: list[str], *, descend: bool = True
 ) -> None:
     """Validate one schema node recursively without validating a concrete value."""
     unknown = {
@@ -384,7 +391,7 @@ def _validate_schema_node(
         raise _schema_error(f"description at `{path}` must be a string")
 
     expected = schema.get("type")
-    if expected is None:
+    if "type" not in schema:
         object_hint = bool(_OBJECT_KEYWORDS.intersection(schema))
         array_hint = bool(_ARRAY_KEYWORDS.intersection(schema))
         if object_hint and array_hint:
@@ -420,7 +427,7 @@ def _validate_schema_node(
             )
 
     choices = schema.get("enum")
-    if choices is not None and not isinstance(choices, list):
+    if "enum" in schema and not isinstance(choices, list):
         raise _schema_error(f"enum at `{path}` must be a list")
 
     if "object" in expected_types:
@@ -434,7 +441,8 @@ def _validate_schema_node(
                 raise _schema_error(
                     f"schema for `{_field_name(path, name)}` must be an object"
                 )
-            _validate_schema_node(_field_name(path, name), child_schema, warnings)
+            if descend:
+                _validate_schema_node(_field_name(path, name), child_schema, warnings)
 
         required = schema.get("required", [])
         if not isinstance(required, list) or not all(
@@ -451,30 +459,40 @@ def _validate_schema_node(
             raise _schema_error(
                 f"additionalProperties at `{path}` must be boolean or an object schema"
             )
-        if isinstance(additional, Mapping):
+        if descend and isinstance(additional, Mapping):
             _validate_schema_node(f"{path}.additionalProperties", additional, warnings)
         _validate_schema_length_bounds(schema, path, "minProperties", "maxProperties")
+        if (
+            additional is False
+            and not schema.get("patternProperties")
+            and set(required) - properties.keys()
+        ):
+            raise _schema_error(
+                f"required names at `{path}` must be declared when additionalProperties is false"
+            )
+        if "maxProperties" in schema and len(required) > schema["maxProperties"]:
+            raise _schema_error(f"required names at `{path}` exceed maxProperties")
 
     if "array" in expected_types:
         items = schema.get("items")
-        if items is not None:
+        if "items" in schema:
             if not isinstance(items, Mapping):
                 raise _schema_error(f"items at `{path}` must be an object schema")
-            _validate_schema_node(f"{path}.items", items, warnings)
-        unique = schema.get("uniqueItems")
-        if unique is not None and not isinstance(unique, bool):
+            if descend:
+                _validate_schema_node(f"{path}.items", items, warnings)
+        if "uniqueItems" in schema and not isinstance(schema["uniqueItems"], bool):
             raise _schema_error(f"uniqueItems at `{path}` must be boolean")
         _validate_schema_length_bounds(schema, path, "minItems", "maxItems")
 
     if "string" in expected_types:
         _validate_schema_length_bounds(schema, path, "minLength", "maxLength")
         pattern = schema.get("pattern")
-        if pattern is not None:
+        if "pattern" in schema:
             if not isinstance(pattern, str):
                 raise _schema_error(f"pattern at `{path}` must be a string")
             try:
                 re.compile(pattern)
-            except re.error as err:
+            except (re.error, OverflowError, RecursionError) as err:
                 raise _schema_error(f"invalid pattern at `{path}`: {err}") from err
 
     if expected_types.intersection({"number", "integer"}):
@@ -482,13 +500,19 @@ def _validate_schema_node(
             if keyword not in schema:
                 continue
             limit = schema[keyword]
-            if (
-                isinstance(limit, bool)
-                or not isinstance(limit, (int, float))
-                or not math.isfinite(float(limit))
-            ):
+            try:
+                finite = (
+                    not isinstance(limit, bool)
+                    and isinstance(limit, (int, float))
+                    and math.isfinite(limit)
+                )
+            except OverflowError:
+                finite = False
+            if not finite:
                 raise _schema_error(f"{keyword} at `{path}` must be a finite number")
-        _validate_numeric_bound_order(schema, path)
+        _validate_numeric_bound_order(
+            schema, path, integer_only="number" not in expected_types
+        )
 
 
 def _validate_schema_length_bounds(
@@ -498,7 +522,7 @@ def _validate_schema_length_bounds(
     minimum = schema.get(minimum_key)
     maximum = schema.get(maximum_key)
     for keyword, limit in ((minimum_key, minimum), (maximum_key, maximum)):
-        if limit is not None and (
+        if keyword in schema and (
             isinstance(limit, bool) or not isinstance(limit, int) or limit < 0
         ):
             raise _schema_error(f"{keyword} at `{path}` must be a non-negative integer")
@@ -506,12 +530,36 @@ def _validate_schema_length_bounds(
         raise _schema_error(f"{minimum_key} at `{path}` cannot exceed {maximum_key}")
 
 
-def _validate_numeric_bound_order(schema: Mapping[str, Any], path: str) -> None:
-    """Reject contradictory numeric lower/upper bounds."""
-    lower = schema.get("minimum", schema.get("exclusiveMinimum"))
-    upper = schema.get("maximum", schema.get("exclusiveMaximum"))
-    if lower is not None and upper is not None and lower > upper:
+def _validate_numeric_bound_order(
+    schema: Mapping[str, Any], path: str, *, integer_only: bool
+) -> None:
+    """Use the tightest bounds, including exclusions at equal endpoints."""
+    lower, lower_exclusive = max(
+        (
+            (schema[key], key == "exclusiveMinimum")
+            for key in ("minimum", "exclusiveMinimum")
+            if key in schema
+        ),
+        default=(-math.inf, False),
+    )
+    upper, upper_inclusive = min(
+        (
+            (schema[key], key == "maximum")
+            for key in ("maximum", "exclusiveMaximum")
+            if key in schema
+        ),
+        default=(math.inf, True),
+    )
+    if lower == -math.inf or upper == math.inf:
+        return
+    if lower > upper:
         raise _schema_error(f"numeric lower bound at `{path}` exceeds upper bound")
+    if integer_only:
+        lower = math.floor(lower) + 1 if lower_exclusive else math.ceil(lower)
+        upper = math.floor(upper) if upper_inclusive else math.ceil(upper) - 1
+        lower_exclusive, upper_inclusive = False, True
+    if lower > upper or (lower == upper and (lower_exclusive or not upper_inclusive)):
+        raise _schema_error(f"numeric bounds at `{path}` allow no values")
 
 
 def validate_function_arguments(
@@ -527,13 +575,36 @@ def validate_function_arguments(
     result = _validate_value("", dict(arguments), schema)
     if not isinstance(result, Mapping):
         raise HomeAssistantError("Function input schema must describe an object")
+    if (
+        isinstance(original_delay := arguments.get("delay"), Mapping)
+        and isinstance(validated_delay := result.get("delay"), Mapping)
+        and supports_function_tool_delay(spec)
+    ):
+        try:
+            rounded_to_zero = any(
+                unit in _LEGACY_DELAY_FIELDS
+                and isinstance(value, str)
+                and validated_delay.get(unit) == 0
+                and Decimal(value)
+                for unit, value in original_delay.items()
+            )
+        except InvalidOperation:
+            raise HomeAssistantError(
+                "Invalid Function Tool delay: expected a supported duration"
+            ) from None
+        if rounded_to_zero:
+            raise HomeAssistantError(
+                "Invalid Function Tool delay: duration rounds to zero"
+            )
     return dict(result)
 
 
 def inferred_schema_type(schema: Mapping[str, Any]) -> Any:
     """Resolve explicit or keyword-inferred types for the supported schema subset."""
     expected = schema.get("type")
-    if expected is None:
+    if "type" in schema and expected is None:
+        raise _schema_error("type must name a JSON type")
+    if "type" not in schema:
         if _OBJECT_KEYWORDS.intersection(schema):
             return "object"
         if _ARRAY_KEYWORDS.intersection(schema):
@@ -698,6 +769,17 @@ def _is_legacy_delay_schema(schema: object) -> bool:
     )
 
 
+def supports_function_tool_delay(spec: Mapping[str, Any]) -> bool:
+    """Check the same scheduling contract used at Function Tool execution."""
+    parameters = spec.get("parameters")
+    properties = (
+        parameters.get("properties") if isinstance(parameters, Mapping) else None
+    )
+    return isinstance(properties, Mapping) and _is_legacy_delay_schema(
+        properties.get("delay")
+    )
+
+
 def split_legacy_execution_delay(
     spec: Mapping[str, Any], arguments: Mapping[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
@@ -709,18 +791,15 @@ def split_legacy_execution_delay(
     part of the configured Function Tool's argument namespace.
     """
     execution_arguments = dict(arguments)
-    parameters = spec.get("parameters")
-    if not isinstance(parameters, Mapping):
-        return execution_arguments, None
-    properties = parameters.get("properties")
-    if not isinstance(properties, Mapping):
-        return execution_arguments, None
-    delay_schema = properties.get("delay")
     delay_value = execution_arguments.get("delay")
-    if not _is_legacy_delay_schema(delay_schema):
+    if not supports_function_tool_delay(spec):
         return execution_arguments, None
     if delay_value is not None and not isinstance(delay_value, Mapping):
         return execution_arguments, None
+    if delay_value and delay_value.keys() - _LEGACY_DELAY_FIELDS:
+        raise HomeAssistantError(
+            "Invalid Function Tool delay: unsupported time period units"
+        )
 
     execution_arguments.pop("delay", None)
     # Nullable units mean omitted scheduling metadata, not zero-valued invalid HA
@@ -728,14 +807,11 @@ def split_legacy_execution_delay(
     delay = {
         key: value for key, value in (delay_value or {}).items() if value is not None
     }
-    # Inspect individual units, not their sum: mixed positive/negative or
-    # malformed durations must still reach validation rather than execute now.
+    # Only an explicit numeric zero is treated as immediate here. The caller
+    # validates mixed or malformed units and checks the normalized duration.
     if all(
-        key in _LEGACY_DELAY_FIELDS
-        and isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and value == 0
-        for key, value in delay.items()
+        isinstance(value, (int, float)) and not isinstance(value, bool) and value == 0
+        for value in delay.values()
     ):
         return execution_arguments, None
     return execution_arguments, delay or None
@@ -888,7 +964,7 @@ def _validate_length_constraint(
     minimum = schema.get(minimum_key)
     maximum = schema.get(maximum_key)
     for keyword, limit in ((minimum_key, minimum), (maximum_key, maximum)):
-        if limit is not None and (
+        if keyword in schema and (
             isinstance(limit, bool) or not isinstance(limit, int) or limit < 0
         ):
             raise _schema_error(f"{keyword} must be a non-negative integer")
@@ -1056,7 +1132,7 @@ def _validate_value(name: str, value: Any, schema: Mapping[str, Any]) -> Any:
             name, value, schema, "minItems", "maxItems", "items"
         )
         items = schema.get("items")
-        if items is not None:
+        if "items" in schema:
             if not isinstance(items, Mapping):
                 raise _schema_error(
                     f"items for `{name or 'input'}` must be an object schema"
@@ -1081,7 +1157,7 @@ def _validate_value(name: str, value: Any, schema: Mapping[str, Any]) -> Any:
             name, value, schema, "minLength", "maxLength", "characters"
         )
         pattern = schema.get("pattern")
-        if pattern is not None:
+        if "pattern" in schema:
             if not isinstance(pattern, str):
                 raise _schema_error("pattern must be a string")
             try:
@@ -1100,7 +1176,7 @@ def _validate_value(name: str, value: Any, schema: Mapping[str, Any]) -> Any:
         _validate_number_constraints(name, value, schema)
 
     choices = schema.get("enum")
-    if choices is not None:
+    if "enum" in schema:
         if not isinstance(choices, list):
             raise _schema_error("enum must be a list")
         if not any(_json_equal(value, choice) for choice in choices):
@@ -1124,6 +1200,9 @@ class PreparedFunctionCall:
     spec_snapshot: dict[str, Any]
     arguments_snapshot: dict[str, Any]
     retained_input: llm.ToolInput | None = None
+    timing: ActionTiming | None = None
+    timing_business_inputs: dict[str, Any] | None = None
+    native_preparation: NativePreparation | None = None
 
 
 _VALIDATED_CALL: ContextVar[PreparedFunctionCall | None] = ContextVar(
@@ -1137,6 +1216,9 @@ def validated_function_call(
     spec: dict[str, Any],
     *,
     retained_tool_input: llm.ToolInput | None = None,
+    timing: ActionTiming | None = None,
+    timing_business_inputs: dict[str, Any] | None = None,
+    native_preparation: NativePreparation | None = None,
 ) -> Iterator[None]:
     """Own prepared-call validation and its retained alias across dispatch."""
     token = _VALIDATED_CALL.set(
@@ -1145,6 +1227,9 @@ def validated_function_call(
             deepcopy(spec),
             deepcopy(tool_input.tool_args),
             retained_tool_input,
+            timing,
+            deepcopy(timing_business_inputs),
+            native_preparation,
         )
     )
     try:
@@ -1158,6 +1243,39 @@ def retained_function_input(tool_input: llm.ToolInput) -> llm.ToolInput | None:
     prepared = _VALIDATED_CALL.get()
     if prepared is not None and prepared.tool_input is tool_input:
         return prepared.retained_input
+    return None
+
+
+def prepared_action_timing(tool_input: llm.ToolInput) -> ActionTiming | None:
+    """Return timing only for the exact provider call prepared for dispatch."""
+    prepared = _VALIDATED_CALL.get()
+    if prepared is not None and prepared.tool_input is tool_input:
+        return prepared.timing
+    return None
+
+
+def model_timing_business_inputs() -> Mapping[str, Any] | None:
+    """Return model-dispatch provenance and the input values admitted as business data."""
+    from .function_tool_recovery import current_tool_recovery_state
+
+    prepared = _VALIDATED_CALL.get()
+    if prepared is not None and current_tool_recovery_state() is not None:
+        return prepared.timing_business_inputs
+    return None
+
+
+def prepared_native_action(tool_input: llm.ToolInput) -> NativePreparation | None:
+    """Use the server-owned preparation result only for its validated invocation."""
+    prepared = _VALIDATED_CALL.get()
+    if prepared is not None and prepared.tool_input is tool_input:
+        if (
+            prepared.native_preparation is not None
+            and prepared.arguments_snapshot != tool_input.tool_args
+        ):
+            raise HomeAssistantError(
+                "Native action arguments changed after preparation"
+            )
+        return prepared.native_preparation
     return None
 
 

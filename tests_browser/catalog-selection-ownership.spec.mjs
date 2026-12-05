@@ -22,9 +22,9 @@ async function holdDuplicateCatalog(page, panel, holdWrite = false) {
           catalogSelection.held=true;
           await new Promise(resolve => {catalogSelection.release=resolve;});
           if(catalogSelection.reject) throw new Error("Controlled catalog refresh failure");
-          if(catalogSelection.revoke) result.is_admin=false;
-          if(catalogSelection.removeSelected) result.agents=result.agents.filter(item => item.subentry_id !== "scale-agent-1");
         }
+        if(catalogSelection.revoke) result.is_admin=false;
+        if(catalogSelection.removeSelected) result.agents=result.agents.filter(item => item.subentry_id !== "scale-agent-1");
       }
       if(request.section === "configuration" && request.action === "get" && request.subentry_id === "copy-agent") {
         result.title="Copy agent"; result.revision="copy-r1";
@@ -279,11 +279,21 @@ for(const bundled of [false,true]) {
     await releaseCatalog(page);
     await expect(tokens).toHaveCount(0);
     await expect(panel.locator("#save-config")).toHaveCount(0);
-    expect(await panel.evaluate(host => ({tokens:host._draft.max_tokens,dirty:host._configDirty,admin:host._data.is_admin,
-      agent:host._agentId,entry:host._selectedAgent()?.entry_id})))
-      .toEqual({tokens:1777,dirty:true,admin:false,agent:"scale-agent-1",entry:"scale-entry-1"});
+    await expect(panel.getByRole("heading", {name:"Assistant removed"})).toBeVisible();
+    await expect(panel.locator('#agent option[value="scale-agent-1"]')).toHaveCount(0);
+    await expect(panel.getByRole("textbox", {name:/Unsaved values for/})).toHaveCount(0);
+    expect(await panel.evaluate(host => host._data.is_admin)).toBe(false);
     expect(await panel.evaluate(host => ({scope:host._scopeId,cache:host._scopeCatalogCache.size,times:host._eocScopeCatalogTimes.size})))
       .toEqual({scope:"user:test-user",cache:0,times:0});
+    await panel.evaluate(async host => {
+      catalogSelection.revoke = false;
+      await host._loadAgents(host._agentId);
+    });
+    await expect(panel.getByRole("region", {name:"Assistant removed"}).getByRole("textbox", {name:/Unsaved values for/}))
+      .toHaveValue(/"max_tokens": 1777/);
+    await expect(tokens).toHaveCount(0);
+    await expect(panel.locator("#save-config")).toHaveCount(0);
+    expect(await page.evaluate(() => browserHarness.calls.filter(call => call.section === "configuration" && call.action === "save"))).toEqual([]);
     await expectHarnessClean(page,errors);
   });
 }

@@ -9,15 +9,15 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
+from .agent_config import normalized_context_threshold
 from .const import (
-    CONF_CONTEXT_THRESHOLD,
     CONF_CONTEXT_TRUNCATE_STRATEGY,
     CONTEXT_TRUNCATE_SUMMARIZE,
-    DEFAULT_CONTEXT_THRESHOLD,
     LEGACY_CONTEXT_TRUNCATE_STRATEGY,
 )
 from .context import HistoryEstimator
 from .context_summary import ContextSummaryResult, DeferredContextSummaryManager
+from .debug import detached_debug_trace
 
 if TYPE_CHECKING:
     from openai import AsyncClient
@@ -31,12 +31,13 @@ _DEFER_CONTEXT_SUMMARY: ContextVar[bool] = ContextVar(
 
 @dataclass(frozen=True, slots=True)
 class ContextSummaryProvider:
-    """The parent route's transport, capability resolution and accounting owner."""
+    """The parent route's transport, capabilities, moderation and accounting."""
 
     client: AsyncClient
     provider: str
     capabilities: Mapping[str, Any]
     usage: UsageManager | None
+    moderate_azure: bool
 
 
 def _manager(entity: Any) -> DeferredContextSummaryManager:
@@ -69,7 +70,10 @@ async def _summarize_detached(
             kwargs["request_options"] = request_options
         if provider_binding is not None:
             kwargs["provider_binding"] = provider_binding
-        result = await entity._async_summarize_history(older, model, api_mode, **kwargs)
+        with detached_debug_trace():
+            result = await entity._async_summarize_history(
+                older, model, api_mode, **kwargs
+            )
         return cast(str | None, result)
     finally:
         if run_context is not None and token is not None:
@@ -123,9 +127,7 @@ async def schedule_context_summary(
         and model is not None
         and api_mode is not None
     ):
-        target_tokens = int(
-            options.get(CONF_CONTEXT_THRESHOLD, DEFAULT_CONTEXT_THRESHOLD)
-        )
+        target_tokens = normalized_context_threshold(options)
         observed = observed_input_tokens or target_tokens + 1
 
         def schedule(

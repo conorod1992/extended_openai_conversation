@@ -1,4 +1,4 @@
-import {expect, test} from "@playwright/test";
+import {chromium, expect, test} from "@playwright/test";
 import {managementRouteState, waitForManagementRouteReady} from "../ci/frontend_latency/routes.mjs";
 import {openColdHaRoute, replaceNativeYaml, selectNativePickerOption} from "./real-ha-shell-helpers.mjs";
 import {retentionGrowth, sampleRetainedRuntime} from "./browser-retention-metrics.mjs";
@@ -148,8 +148,28 @@ test.describe("nightly ownership", () => {
     const user = row.locator("ha-user-picker");
     await user.locator("ha-picker-field").click();
     await selectNativePickerOption(user, process.env.REAL_HA_PICKER_USER_NAME);
-    await panel.locator("#save-config").click();
-    await expect(panel.locator(".save-bar")).toHaveCount(0);
+    const save = panel.locator("#save-config");
+    const saveBar = panel.locator(".save-bar");
+    const status = panel.locator("#toast");
+    const confirmSave = async () => {
+      await save.click();
+      await expect(panel.locator("#confirm-dialog")).toContainText("Allow voice requests to use personal retained data?");
+      await panel.locator("#confirm-accept").click();
+    };
+    await confirmSave();
+    await expect.poll(async () => {
+      if (!await saveBar.isVisible()) return "saved";
+      return (await status.textContent()).includes("The saved configuration changed")
+        ? "revision-conflict" : "pending";
+    }).toMatch(/^(saved|revision-conflict)$/);
+    if (await saveBar.isVisible()) {
+      await save.click();
+      await expect(status).toContainText("Configuration refreshed");
+      await expect(row.locator(".voice-device-id")).toHaveValue(process.env.REAL_HA_NEW_DEVICE);
+      await expect(row.locator("ha-user-picker")).toHaveJSProperty("value", process.env.REAL_HA_SMOKE_USER_ID);
+      await confirmSave();
+    }
+    await expect(saveBar).toHaveCount(0);
     const payloads = await page.evaluate(() => window.__voicePayloads);
     expect(payloads.length).toBeGreaterThan(0);
     expect(payloads.at(-1).config.voice_device_mappings[process.env.REAL_HA_NEW_DEVICE]).toBe(`user:${process.env.REAL_HA_SMOKE_USER_ID}`);
@@ -227,7 +247,7 @@ test.describe("nightly native", () => {
     const tool = {spec:{name:"native_composite_probe", description:"Rejected depth draft", parameters:{type:"object", properties:{}}}, function:functionBody};
     await replaceNativeYaml(page, panel.locator("#tool-yaml-native"), JSON.stringify(tool));
     await panel.locator("#tool-validate").click();
-    await expect(panel.locator("#tool-error")).toContainText(/depth|nested/i);
+    await expect(panel.locator("#tool-error")).toContainText(/depth|nest(?:ed|ing)/i);
     await panel.locator("#tool-save").click();
     await expect(panel.locator("#tool-dialog")).toHaveJSProperty("open", true);
     await expect(panel.locator("#tool-save")).toBeEnabled();
@@ -458,7 +478,7 @@ test.describe("nightly native", () => {
       await expect.poll(() => panel.evaluate(host => host._configDirty)).toBe(false);
       expected.set(identity, finalTitle);
       await stale.locator("#save-config").click();
-      await expect(stale.locator("#toast")).toContainText("changed in another tab");
+      await expect(stale.locator("#toast")).toContainText("The saved configuration changed");
       await expect(stale.locator('[data-config="__title"]')).toHaveValue("Stale native owner draft");
       await expect(stale.locator("#save-config")).toBeEnabled();
       for (const [identity, title] of expected) {
@@ -569,11 +589,18 @@ test("cold native Guest and Request Rule editors receive HA context and discard 
   page.on("pageerror",error=>errors.push(error.message));
   await panel.evaluate(host=>host._navigate("capabilities","guest-mode"));
   await expect(panel.locator(".guest-intro")).toBeVisible();
-  if (await panel.locator("#guest-review-converted").count()) await panel.locator("#guest-review-converted").click();
+  const review = panel.locator("#guest-review-converted");
+  const reviewingLegacy = await review.count() > 0;
+  if (reviewingLegacy) await review.click();
   expect(await panel.evaluate(host=>host.hass===host._hass)).toBe(true);
   const guestSelector=panel.locator("ha-selector[data-guest-key]").first();
   await expect.poll(()=>guestSelector.evaluate(selector=>Boolean(selector.shadowRoot?.firstElementChild))).toBe(true);
   expect(await guestSelector.evaluate(selector=>Boolean(selector.hass?.locale&&selector.hass?.localize))).toBe(true);
+  if (reviewingLegacy) {
+    await expect(panel.locator("#save-page")).toBeEnabled();
+    await panel.locator("#discard-page").click();
+    await expect(review).toBeVisible();
+  }
   await panel.evaluate(host=>host._navigate("capabilities","request-rules"));
   await expect(panel.locator("#rule-add")).toBeVisible();
   const name="Cold native cancelled YAML regression";
@@ -754,6 +781,66 @@ test("genuine Home Assistant shell follows deep links and browser history", asyn
   await expect(panel.getByRole("heading", {name: "Function Tools & Groups", exact: true})).toBeVisible();
 });
 
+test("EOAI stays centered as document overflow changes and restores the HA gutter on exit", async ({browserName}) => {
+  test.skip(browserName !== "chromium", "Uses Chromium's classic scrollbar mode");
+  const browser = await chromium.launch({
+    ignoreDefaultArgs:["--hide-scrollbars"],
+    args:["--disable-features=OverlayScrollbar,OverlayScrollbars"],
+  });
+  try {
+    const context = await browser.newContext({viewport:{width:1920,height:1000}});
+    const page = await context.newPage();
+    const shortRoute = {name:"Scheduled Actions",path:"capabilities/scheduled-actions"};
+    const panel = await openColdHaRoute(context, page, shortRoute.path);
+    const layout = () => panel.evaluate(host => {
+      const {left,right,width} = host.shadowRoot.querySelector(".page-shell").getBoundingClientRect();
+      const bounds = host.getBoundingClientRect();
+      const scroller = document.scrollingElement;
+      return {
+        left, width, leftGutter:left - bounds.left, rightGutter:bounds.right - right,
+        scrollbarWidth:innerWidth - document.body.clientWidth,
+        overflow:scroller.scrollHeight > scroller.clientHeight,
+      };
+    });
+    const rootGutter = () => page.evaluate(() => getComputedStyle(document.documentElement).scrollbarGutter);
+    await expect.poll(rootGutter).toBe("stable");
+    const shortLayout = await layout();
+    expect(shortLayout).toMatchObject({width:1380, overflow:false});
+    expect(shortLayout.scrollbarWidth).toBeGreaterThan(0);
+    expect(shortLayout.leftGutter).toBeCloseTo(shortLayout.rightGutter);
+
+    await panel.getByRole("button", {name:"Guide",exact:true}).click();
+    await waitForManagementRouteReady(page, {name:"Guide",path:"guide"}, 10000);
+    expect(await layout()).toEqual({...shortLayout, overflow:true});
+    await page.mouse.move(900,600);
+    await page.mouse.wheel(0,480);
+    await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0);
+
+    await page.goBack();
+    await waitForManagementRouteReady(page, shortRoute, 10000);
+    expect(await layout()).toEqual(shortLayout);
+
+    await page.locator("ha-sidebar").locator('a[href="/config"]').click();
+    await expect(panel).toHaveCount(0);
+    await expect.poll(rootGutter).toBe("auto");
+
+    // A site or theme can set its own gutter. The EOAI rule has zero specificity.
+    const themeRule = await page.addStyleTag({content:"html{scrollbar-gutter:stable both-edges}"});
+    await page.goBack();
+    await waitForManagementRouteReady(page, shortRoute, 10000);
+    expect(await rootGutter()).toBe("stable both-edges");
+    await themeRule.evaluate(style => style.remove());
+
+    await page.setViewportSize({width:390,height:850});
+    const narrow = await layout();
+    expect(narrow.leftGutter).toBeCloseTo(narrow.rightGutter);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth))
+      .toBeLessThanOrEqual(390 - narrow.scrollbarWidth);
+  } finally {
+    await browser.close();
+  }
+});
+
 test("genuine HA native YAML editor saves with Ctrl+S and survives a fresh panel lifecycle", async ({context, page}) => {
   await authenticate(context);
   let panel = await openFunctionsFromOverview(page);
@@ -767,6 +854,8 @@ test("genuine HA native YAML editor saves with Ctrl+S and survives a fresh panel
   await expect(fallback).toBeHidden();
   await expect(nativeEditor).toHaveJSProperty("tagName", "HA-YAML-EDITOR");
   expect(await nativeEditor.evaluate(() => Boolean(customElements.get("ha-yaml-editor")))).toBe(true);
+  await expect(panel.locator('#built-in-function option[value="execute_service"]')).toHaveCount(1);
+  await expect(panel.locator('#built-in-function option[value="execute_service_single"]')).toHaveCount(0);
 
   const initialTool = {
     spec: {
@@ -1142,6 +1231,8 @@ test("cold Voice user pickers select a secondary HA user and keep its name after
   await expect(mappingPicker.locator('ha-generic-picker')).toHaveCount(1);
   await selectUser(mappingPicker);
   await panel.locator('#save-config').click();
+  await expect(panel.locator("#confirm-dialog")).toContainText("anyone speaking through that device");
+  await panel.locator("#confirm-accept").click();
   await expect.poll(()=>panel.evaluate(host=>host._configDirty)).toBe(false);
   await page.reload();
   await expect(defaultPicker).toHaveJSProperty('value',secondaryId);

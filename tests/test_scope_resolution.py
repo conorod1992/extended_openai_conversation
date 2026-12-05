@@ -64,7 +64,8 @@ def test_device_mapping_and_shared_mapping_are_explicit() -> None:
     assert memory_scope_id(shared) == SHARED_HOUSEHOLD_SCOPE_ID
 
 
-def test_default_owner_shared_and_unretained_fallbacks() -> None:
+@pytest.mark.parametrize("unmapped_policy", ["unretained", VOICE_POLICY_DEVICE_MAPPING])
+def test_default_owner_shared_and_unretained_fallbacks(unmapped_policy: str) -> None:
     default = resolve_data_scope(
         _context(device_id="bedroom"),
         {
@@ -80,8 +81,9 @@ def test_default_owner_shared_and_unretained_fallbacks() -> None:
         _context(device_id="unmapped"),
         {
             CONF_VOICE_SCOPE_POLICY: VOICE_POLICY_DEVICE_MAPPING,
-            CONF_VOICE_DEVICE_MAPPINGS: {},
-            CONF_VOICE_UNMAPPED_POLICY: "unretained",
+            CONF_VOICE_DEVICE_MAPPINGS: {"other-device": "user:bob"},
+            CONF_VOICE_UNMAPPED_POLICY: unmapped_policy,
+            CONF_VOICE_DEFAULT_USER_ID: "alice",
         },
     )
     assert (default.user_id, default.source) == ("alice", "agent_default_user")

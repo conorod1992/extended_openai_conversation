@@ -160,7 +160,7 @@ def test_debug_model_timing_without_active_usage_run_records_duration(
 ) -> None:
     from custom_components.extended_openai_conversation_responses import debug
 
-    trace = SimpleNamespace(phases_ms={}, usage_run_id=None)
+    trace = SimpleNamespace(phases_ms={}, usage_run_id=None, completed_at=None)
     token = debug._ACTIVE_DEBUG_TRACE.set(trace)
     entity = SimpleNamespace(
         _usage=SimpleNamespace(current_run=Mock(return_value=None))
@@ -177,62 +177,35 @@ def test_debug_model_timing_without_active_usage_run_records_duration(
     assert trace.phases_ms["model_path_total"] >= 0
 
 
-def test_function_group_quarantine_all_ignores_malformed_group_members(
-    monkeypatch,
-) -> None:
-    from custom_components.extended_openai_conversation_responses import agent_config
+def test_function_group_quarantine_all_ignores_malformed_group_members() -> None:
     from custom_components.extended_openai_conversation_responses import (
         function_tool_quarantine as quarantine,
     )
 
-    captured = {}
-
-    def validate(value, tools):
-        captured["value"] = value
-        return value
-
-    monkeypatch.setattr(agent_config, "validate_function_groups", validate)
-    all_token = quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.set(True)
-    names_token = quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.set(frozenset())
-    try:
-        value = [
-            "not-a-group",
-            {"id": "bad-functions", "functions": "not-a-list"},
-            {"id": "mixed", "functions": ["one", 7, None]},
-        ]
-        result = quarantine._runtime_validate_function_groups(value, [])
-    finally:
-        quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.reset(names_token)
-        quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.reset(all_token)
+    value = [
+        "not-a-group",
+        {"id": "bad-functions", "functions": "not-a-list"},
+        {"id": "mixed", "functions": ["one", 7, None]},
+    ]
+    result = quarantine._without_quarantined_members(
+        value, [], {"functions": "invalid"}
+    )
 
     assert result[0] == "not-a-group"
     assert result[1]["functions"] == "not-a-list"
     assert result[2]["functions"] == [7, None]
 
 
-def test_function_group_named_quarantine_removes_only_named_tools(monkeypatch) -> None:
-    from custom_components.extended_openai_conversation_responses import agent_config
+def test_function_group_named_quarantine_removes_only_named_tools() -> None:
     from custom_components.extended_openai_conversation_responses import (
         function_tool_quarantine as quarantine,
     )
 
-    monkeypatch.setattr(
-        agent_config,
-        "validate_function_groups",
-        lambda value, tools: value,
+    result = quarantine._without_quarantined_members(
+        [{"id": "group", "functions": ["good", "bad", 9]}],
+        [],
+        {"functions": [{"spec": {"name": "bad"}}]},
     )
-    all_token = quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.set(False)
-    names_token = quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.set(
-        frozenset({"bad"})
-    )
-    try:
-        result = quarantine._runtime_validate_function_groups(
-            [{"id": "group", "functions": ["good", "bad", 9]}],
-            [],
-        )
-    finally:
-        quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.reset(names_token)
-        quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.reset(all_token)
 
     assert result[0]["functions"] == ["good", 9]
 
@@ -260,6 +233,7 @@ async def test_overview_primary_falls_back_when_setup_health_projection_fails(
 ) -> None:
     from custom_components.extended_openai_conversation_responses import (
         management_loading_performance as loading,
+        management_setup_health,
     )
 
     monkeypatch.setattr(loading, "peek_function_tool_health", Mock(return_value=None))
@@ -270,7 +244,7 @@ async def test_overview_primary_falls_back_when_setup_health_projection_fails(
     )
     monkeypatch.setattr(loading, "settings_snapshot", Mock(return_value={}))
     monkeypatch.setattr(
-        loading,
+        management_setup_health,
         "build_setup_health_facts",
         Mock(side_effect=RuntimeError("projection failed")),
     )
@@ -292,6 +266,7 @@ async def test_overview_primary_marks_function_health_loading_when_unknown(
 ) -> None:
     from custom_components.extended_openai_conversation_responses import (
         management_loading_performance as loading,
+        management_setup_health,
     )
 
     monkeypatch.setattr(loading, "peek_function_tool_health", Mock(return_value=None))
@@ -302,7 +277,7 @@ async def test_overview_primary_marks_function_health_loading_when_unknown(
     )
     monkeypatch.setattr(loading, "settings_snapshot", Mock(return_value={}))
     monkeypatch.setattr(
-        loading,
+        management_setup_health,
         "build_setup_health_facts",
         Mock(return_value={"memory": {}, "knowledge": {}}),
     )
@@ -597,7 +572,7 @@ def test_guest_custom_group_policy_ignores_non_string_function_members(hass) -> 
     options = {
         guest_mode.CONF_GUEST_FUNCTION_POLICY: "custom",
         guest_mode.CONF_GUEST_ALLOWED_GROUP_IDS: ["group"],
-        guest_mode.CONF_FUNCTION_GROUPS: [
+        "function_groups": [
             {"id": "group", "functions": ["safe", 123, None]},
         ],
     }

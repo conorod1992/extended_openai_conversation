@@ -1,9 +1,13 @@
 """Creation defaults cannot migrate legacy or explicit model selections."""
 
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
+from custom_components.extended_openai_conversation_responses import (
+    _async_migrate_saved_assistant,
+)
 from custom_components.extended_openai_conversation_responses.agent_config import (
     agent_config_defaults,
     normalize_agent_config,
@@ -20,6 +24,8 @@ from custom_components.extended_openai_conversation_responses.model_lifecycle im
 )
 from custom_components.extended_openai_conversation_responses.request import (
     build_provider_request_snapshot,
+    inherited_openai_model_notice,
+    select_inherited_openai_replacement,
 )
 from homeassistant.exceptions import HomeAssistantError
 
@@ -104,6 +110,105 @@ def test_missing_model_preserves_legacy_interpretation_and_explicit_values(hass)
         )
         == 700
     )
+
+
+@pytest.mark.parametrize("kind", ["conversation", "ai_task_data"])
+@pytest.mark.parametrize(
+    ("provider_data", "options", "replacement"),
+    [
+        ({}, {}, "gpt-6.1-terra"),
+        (
+            {},
+            {"api_mode": "auto", "reasoning_effort": "low", "web_search": True},
+            "gpt-6.1-terra",
+        ),
+        (
+            {},
+            {
+                "api_mode": "chat_completions",
+                "reasoning_effort": "medium",
+                "max_tokens": 777,
+            },
+            "gpt-5.2",
+        ),
+        ({}, {"api_mode": "chat_completions", "reasoning_effort": "minimal"}, None),
+        ({}, {"api_mode": "chat_completions", "web_search": True}, None),
+        ({}, {"service_tier": "ultrafast"}, None),
+        ({}, {"max_tokens": 128_001}, None),
+        ({}, {"chat_model": "gpt-5-mini"}, None),
+        (
+            {},
+            {
+                "chat_model": "gpt-6-luna",
+                "api_mode": "chat_completions",
+                "reasoning_effort": "none",
+            },
+            None,
+        ),
+        ({"api_provider": "azure"}, {"chat_model": "my-deployment"}, None),
+        ({"base_url": "https://compatible.test/v1"}, {}, None),
+    ],
+)
+async def test_migration_only_replaces_an_omitted_direct_model(
+    hass, monkeypatch, kind, provider_data, options, replacement
+):
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    from custom_components.extended_openai_conversation_responses import request_rules
+
+    async def read_rules(_hass, _entry_id, _subentry_id):
+        return []
+
+    monkeypatch.setattr(request_rules, "async_read_committed_request_rules", read_rules)
+    subentry = SimpleNamespace(data=options.copy(), subentry_type=kind, subentry_id="agent")
+    entry = SimpleNamespace(data=provider_data, subentries={"agent": subentry}, entry_id="provider")
+    hass.config_entries.async_entries.return_value = [entry]
+
+    assert await _async_migrate_saved_assistant(hass, entry, subentry, legacy=False)
+
+    if replacement is None:
+        expected = options
+        hass.config_entries.async_update_subentry.assert_not_called()
+    else:
+        expected = {**options, "chat_model": replacement}
+        hass.config_entries.async_update_subentry.assert_called_once_with(
+            entry, subentry, data=expected
+        )
+    assert subentry.data == options
+    notice = inherited_openai_model_notice(expected, provider_data, kind)
+    if "chat_model" not in expected and not provider_data:
+        assert notice is not None
+        assert "Select a current model" in notice
+    else:
+        assert notice is None
+
+
+def test_omitted_model_with_chat_and_no_conversation_tools_can_keep_terra():
+    options = {
+        "api_mode": "chat_completions",
+        "max_function_calls_per_conversation": 0,
+    }
+    assert (
+        select_inherited_openai_replacement(options, {}, "conversation")
+        == "gpt-6.1-terra"
+    )
+    assert select_inherited_openai_replacement(options, {}, "ai_task_data") == "gpt-5.2"
+
+
+@pytest.mark.parametrize(
+    "change", [{"structured_outputs": False}, {"status": "deprecated"}]
+)
+def test_inherited_ai_task_upgrade_requires_structure_and_current_model(
+    monkeypatch, change
+):
+    from custom_components.extended_openai_conversation_responses import request
+
+    original = request.request_model_capabilities
+
+    def capabilities(*args, **kwargs):
+        return {**original(*args, **kwargs), **change}
+
+    monkeypatch.setattr(request, "request_model_capabilities", capabilities)
+    assert select_inherited_openai_replacement({}, {}, "ai_task_data") is None
 
 
 @pytest.mark.parametrize(

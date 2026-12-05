@@ -48,6 +48,8 @@ async def async_cleanup_script(
     script: Any,
     *,
     cancelled: bool = False,
+    failed: bool = False,
+    completed: bool = False,
     pending_stop: asyncio.Future[None] | None = None,
 ) -> None:
     """Settle one cleanup attempt before preserving or propagating cancellation."""
@@ -69,14 +71,22 @@ async def async_cleanup_script(
     try:
         task.result()
     except asyncio.CancelledError as err:
-        if not cancelled:
+        if not (cancelled or failed or completed):
             raise cancellation or err from None
-        _LOGGER.warning("Script cleanup was cancelled during cancellation")
+        if cancelled or cancellation is not None:
+            _LOGGER.warning("Script cleanup was cancelled during cancellation")
+        elif failed:
+            _LOGGER.warning("Script cleanup was cancelled after execution failed")
+        else:
+            _LOGGER.warning("Script cleanup was cancelled after completed execution")
     except Exception:
-        if not cancelled and cancellation is None:
+        if not (cancelled or failed or completed or cancellation is not None):
             raise
-        # The secondary failure must remain observable without logging private
-        # dependency prose or turning the cancelled execution into a tool error.
-        _LOGGER.warning("Script cleanup failed during cancellation")
+        if cancelled or cancellation is not None:
+            _LOGGER.warning("Script cleanup failed during cancellation")
+        elif failed:
+            _LOGGER.warning("Script cleanup failed after execution failed")
+        else:
+            _LOGGER.warning("Script cleanup failed after completed execution")
     if cancellation is not None and not cancelled:
         raise cancellation

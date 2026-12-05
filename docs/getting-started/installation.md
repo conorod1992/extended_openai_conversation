@@ -63,11 +63,18 @@ After Home Assistant restarts:
 2. Select **Add Integration**.
 3. Search for **Extended OpenAI Conversation (Responses)**.
 4. Choose **OpenAI** or **Azure OpenAI**, then enter the requested credentials.
-5. For direct OpenAI, leave **Show advanced provider settings** off. A compatible third-party endpoint uses the OpenAI option with advanced provider settings enabled.
+5. For the global OpenAI endpoint, leave **Show advanced provider settings** off if Home Assistant has no `OPENAI_BASE_URL` environment override. A blank **Base URL** inherits that override when it is set. To use global OpenAI explicitly, enable advanced settings and enter `https://api.openai.com/v1` as the **Base URL**. For a compatible third-party endpoint, choose OpenAI with advanced settings enabled and enter that provider's URL.
 6. Set **Base URL** only when your provider requires one. For Azure, enter the endpoint. Leave **API version** blank for an endpoint ending in `/openai/v1/`. For a legacy Azure endpoint, set the dated version here or in the Home Assistant process environment with `OPENAI_API_VERSION`.
 7. If your Azure gateway only exposes model deployments, enable **Skip authentication** to skip the model-list check. Requests still use the supplied API key.
 
 For an Azure API Management unified model endpoint on `azure-api.net` ending in `/llm/v1`, choose **OpenAI**, use that gateway URL under advanced provider settings, and select **Chat Completions** and the gateway's model alias in the assistant. If using an API Management subscription key as the API key, enable bearer subscription-key recognition on the gateway. [Microsoft's unified model setup](https://learn.microsoft.com/en-us/azure/api-management/unified-model-api#call-the-api-from-a-client-application) describes this setting.
+
+For aliases EOAI does not recognize, such as `gpt` or `claude-sonnet`, configure
+the assistant for text-only use. In **Assistant → Basics → Advanced request
+settings**, set **Tool-call limit per request** to `0`. Leave **Conditional**
+voice follow-ups off and do not select Skills or enable Web Search for that
+assistant. A positive tool-call limit requires recognized tool support even
+when no custom Function Tools are configured. [Model and API compatibility](../reference/compatibility.md#model-ids-and-api-selection)
 
 If the gateway base URL includes query parameters, give each parameter a unique name and a non-empty value. For legacy Azure endpoints, set the API version in the **API version** field or in `OPENAI_API_VERSION`. The configured version takes precedence over an `api-version` parameter in the base URL.
 

@@ -36,6 +36,49 @@ except ImportError:
 DEFAULT_FIXTURE = GENERATED_FIXTURES[GENERATED_HA_VERSION]
 
 
+def _archive_from_git(repository: str, sha: str, archive: Path) -> None:
+    """Fetch and verify the same pinned tree if GitHub's archive CDN is limited."""
+    with tempfile.TemporaryDirectory(dir=archive.parent) as temp_dir:
+        git = ["git", "-C", temp_dir]
+        subprocess.run([*git, "init", "--quiet"], check=True, timeout=30)
+        subprocess.run(
+            [
+                *git,
+                "fetch",
+                "--quiet",
+                "--depth=1",
+                "--no-tags",
+                f"https://github.com/{repository}.git",
+                sha,
+            ],
+            check=True,
+            timeout=180,
+        )
+        head = subprocess.run(
+            [*git, "rev-parse", "FETCH_HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).stdout.strip()
+        if head != sha:
+            raise RuntimeError("Git returned a different source commit")
+        generated = Path(temp_dir, "source.tar.gz")
+        subprocess.run(
+            [
+                *git,
+                "archive",
+                "--format=tar.gz",
+                f"--prefix={repository.rsplit('/', 1)[-1]}-{sha}/",
+                f"--output={generated.resolve()}",
+                sha,
+            ],
+            check=True,
+            timeout=120,
+        )
+        generated.replace(archive)
+
+
 def extract_source(repository: str, sha: str, destination: Path) -> None:
     """Download immutable source and reject unsafe archive members."""
     archive = destination.parent / f"{sha}.tar.gz"
@@ -52,6 +95,9 @@ def extract_source(repository: str, sha: str, destination: Path) -> None:
                 if error.code not in {429, 500, 502, 503, 504}:
                     raise
             if attempt == 3:
+                if isinstance(error, HTTPError) and error.code == 429:
+                    _archive_from_git(repository, sha, archive)
+                    break
                 raise
             # Retry the same immutable source, never a moving branch or a
             # substitute runtime. Permanent failures still fail closed.

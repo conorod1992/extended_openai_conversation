@@ -78,24 +78,23 @@ async def test_temporary_memory_expiry_save_runs_after_active_read_returns() -> 
 class DumpCountingEvent:
     def __init__(self) -> None:
         self.calls = 0
+        self.type = "response.output_text.delta"
+        self.delta = "hello"
+        self.response = SimpleNamespace(
+            usage=SimpleNamespace(input_tokens=3, output_tokens=1, total_tokens=4)
+        )
 
     def model_dump(self, *, exclude_none: bool = True):
         self.calls += 1
         return {
-            "type": "response.output_text.delta",
-            "delta": "hello",
-            "response": {
-                "usage": {
-                    "input_tokens": 3,
-                    "output_tokens": 1,
-                    "total_tokens": 4,
-                }
-            },
+            "type": self.type,
+            "delta": self.delta,
+            "response": {"usage": vars(self.response.usage)},
         }
 
 
-def test_debug_stream_event_is_converted_once() -> None:
-    """Debug instrumentation should not repeatedly model-dump one stream event."""
+def test_debug_stream_event_uses_bounded_snapshot() -> None:
+    """Debug instrumentation reads event fields without eagerly model-dumping them."""
     event = DumpCountingEvent()
     request = debug.DebugProviderRequest(
         request_id="request",
@@ -109,7 +108,7 @@ def test_debug_stream_event_is_converted_once() -> None:
 
     request.add_event(event)
 
-    assert event.calls == 1
+    assert event.calls == 0
     assert request.first_text_ms is not None
     assert request.usage["total_tokens"] == 4
     assert request.response_events[0]["delta"] == "hello"
@@ -258,9 +257,9 @@ def _debug_request() -> debug.DebugProviderRequest:
     )
 
 
-def test_debug_add_event_stops_after_already_truncated() -> None:
+def test_debug_add_event_stops_retaining_after_capture_is_exhausted() -> None:
     request = _debug_request()
-    request.response_events_truncated = True
+    request._stop_event_capture()
     request.response_events = [{"existing": True}]
 
     request.add_event({"type": "response.output_text.delta", "delta": "hello"})
@@ -300,7 +299,7 @@ def test_debug_event_records_first_action_latency_once(
         _started_monotonic=time.monotonic() - 0.05,
     )
 
-    request.add_event({"type": "response.function_call.arguments.delta", "delta": "{}"})
+    request.add_event({"type": "response.function_call_arguments.delta", "delta": "{}"})
     first_action_ms = request.first_action_ms
     request.add_event({"type": "response.web_search_call.completed"})
 
@@ -308,5 +307,5 @@ def test_debug_event_records_first_action_latency_once(
     assert request.first_action_ms == first_action_ms
     assert len(request.response_events) == 2
     assert (
-        request.response_events[0]["type"] == "response.function_call.arguments.delta"
+        request.response_events[0]["type"] == "response.function_call_arguments.delta"
     )

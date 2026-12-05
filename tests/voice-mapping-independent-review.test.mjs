@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {bindVoiceMappings} from "../custom_components/extended_openai_conversation_responses/frontend/voice-identity-ui.js";
-import {voiceMappingDraft, voiceMappingDraftError} from "../custom_components/extended_openai_conversation_responses/frontend/voice-mapping-draft.js";
+import {voiceMappingDraft, voiceMappingDraftError, voiceMappingDeviceKey} from "../custom_components/extended_openai_conversation_responses/frontend/voice-mapping-draft.js";
 import {captureConfigurationSubmission, reconcileConfigurationAcknowledgement} from "../custom_components/extended_openai_conversation_responses/frontend/configuration-acknowledgement.js";
 import {deferred, TestEventTarget} from "./frontend-test-helpers.mjs";
 
@@ -38,6 +38,21 @@ function liveVoiceRow() {
       .map(listener => listener({detail:{value:entity}})));
   };
   return {panel, row, picker, hidden, calls, lookups, select};
+}
+
+{
+  const h = liveVoiceRow();
+  await new Promise(resolve => setImmediate(resolve));
+  const satellite = "assist_satellite.office";
+  assert.equal(voiceMappingDeviceKey(voiceMappingDraft(h.panel), satellite), "device-office");
+  const failed = h.select(satellite);
+  h.lookups[0].reject({code:"connection_lost"});
+  await failed;
+  assert.equal(voiceMappingDeviceKey(voiceMappingDraft(h.panel), satellite), "device-office");
+  const missing = h.select(satellite);
+  h.lookups[1].reject({code:"not_found"});
+  await missing;
+  assert.equal(voiceMappingDeviceKey(voiceMappingDraft(h.panel), satellite), satellite);
 }
 
 // The successful save path preserves Voice's native widgets. Their row identity

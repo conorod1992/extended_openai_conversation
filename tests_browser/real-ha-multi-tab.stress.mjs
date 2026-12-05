@@ -94,7 +94,7 @@ test("a staged Assistant edit cannot overwrite a genuine HA backup restore", asy
     trace.push("A restored a backup with different authoritative title");
 
     await panelB.locator("#save-config").click();
-    await expect(panelB.locator("#toast")).toContainText("changed in another tab");
+    await expect(panelB.locator("#toast")).toContainText("The saved configuration changed");
     await expect(titleB).toHaveValue("Stale tab B title");
     trace.push("B stale save rejected with draft preserved");
 

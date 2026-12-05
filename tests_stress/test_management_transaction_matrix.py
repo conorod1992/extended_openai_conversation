@@ -248,7 +248,9 @@ async def test_composite_native_yaml_management_ingestion_preserves_authority(
     leaf = {"type": "template", "value_template": "INGESTED-HEALTHY"}
     function = leaf
     if shape.startswith("depth"):
-        for _ in range(32 if shape.endswith("inside") else 33):
+        # A composite consumes two YAML levels. Leave room for the tool and leaf
+        # mappings at the editor boundary as well as the runtime composite limit.
+        for _ in range(30 if shape.endswith("inside") else 33):
             function = {"type": "composite", "sequence": [function]}
     elif shape.startswith("width") or shape == "alias-width":
         function = {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta
 import importlib
 import json
 import os
@@ -14,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import pytest
 import yaml
 
 from tests_real_ha.process_harness import (
@@ -102,7 +104,11 @@ def _stage_component(source: Path, destination: Path) -> None:
 
 
 async def _create_entry_and_schedule(
-    config_dir: Path, *, delay_seconds: int = 30, after_schedule: Any = None
+    config_dir: Path,
+    *,
+    exact: bool = False,
+    delay_seconds: int = 30,
+    after_schedule: Any = None,
 ) -> None:
     """First process: create the entry, persist a pending call, then stop HA."""
     from homeassistant import bootstrap, runner
@@ -112,6 +118,7 @@ async def _create_entry_and_schedule(
     from homeassistant.core import Context
     from homeassistant.data_entry_flow import FlowResultType
     from homeassistant.helpers import llm
+    from homeassistant.util import dt as dt_util
 
     sys.path.insert(0, str(config_dir))
     hass = await bootstrap.async_setup_hass(
@@ -163,8 +170,12 @@ async def _create_entry_and_schedule(
         # acceptance fixture through that same representation so a cold process
         # exercises the real deserialize/validate path rather than an impossible
         # in-memory list shape.
+        tool = _tool_config()
+        if exact:
+            tool["action_timing"] = True
+            tool["spec"]["parameters"]["required"] = ["marker"]
         updated[const.CONF_FUNCTION_TOOLS] = yaml.safe_dump(
-            [_tool_config()], sort_keys=False, allow_unicode=True
+            [tool], sort_keys=False, allow_unicode=True
         )
         hass.config_entries.async_update_subentry(entry, subentry, data=updated)
         await hass.async_block_till_done()
@@ -186,10 +197,26 @@ async def _create_entry_and_schedule(
         )
 
         user = await hass.auth.async_create_user("Delayed Restart User")
+        execution_arguments: dict[str, Any] = {"marker": _MARKER}
+        due_at = None
+        if exact:
+            due_at = (dt_util.utcnow() + timedelta(minutes=10)).replace(microsecond=0)
+            zone = dt_util.get_time_zone(hass.config.time_zone)
+            assert zone is not None
+            arguments = {
+                **execution_arguments,
+                "timing": {
+                    "mode": "at",
+                    "local_time": due_at.astimezone(zone).strftime("%Y-%m-%dT%H:%M:%S"),
+                },
+            }
+        else:
+            execution_arguments["delay"] = {"seconds": delay_seconds}
+            arguments = execution_arguments
         tool_input = llm.ToolInput(
             id="call-delayed-process-restart",
             tool_name=_TOOL_NAME,
-            tool_args={"marker": _MARKER, "delay": {"seconds": delay_seconds}},
+            tool_args=arguments,
             external=True,
         )
         llm_context = SimpleNamespace(
@@ -197,12 +224,33 @@ async def _create_entry_and_schedule(
             device_id=_DEVICE_ID,
         )
 
-        await agent._execute_function_tool(
-            function_tool,
-            tool_input,
-            llm_context,
-            [],
-        )
+        if exact:
+            timing = importlib.import_module(
+                f"custom_components.{DOMAIN}.action_timing"
+            )
+            exchange = importlib.import_module(
+                f"custom_components.{DOMAIN}.tool_exchange"
+            )
+            budget = importlib.import_module(
+                f"custom_components.{DOMAIN}.function_call_budget"
+            )
+            await exchange.async_execute_tool_exchange(
+                agent,
+                conversation.ChatLog(hass, "exact-restart"),
+                [tool_input],
+                [function_tool],
+                budget.FunctionCallBudget(1),
+                llm_context,
+                [],
+                timing_specs={
+                    _TOOL_NAME: timing.model_timing_spec(function_tool["spec"])
+                },
+                timing_zone=hass.config.time_zone,
+            )
+        else:
+            await agent._execute_function_tool(
+                function_tool, tool_input, llm_context, []
+            )
 
         manager = hass.data[DOMAIN][delayed_tools.DATA_DELAYED_TOOL_MANAGER]
         assert len(manager._records) == 1
@@ -213,10 +261,9 @@ async def _create_entry_and_schedule(
         assert record.tool_name == _TOOL_NAME
         assert record.user_id == user.id
         assert record.device_id == _DEVICE_ID
-        assert record.arguments == {
-            "marker": _MARKER,
-            "delay": {"seconds": delay_seconds},
-        }
+        assert record.arguments == execution_arguments
+        if due_at is not None:
+            assert record.due_at == due_at.isoformat()
 
         (config_dir / _METADATA_FILE).write_text(
             json.dumps(
@@ -225,6 +272,11 @@ async def _create_entry_and_schedule(
                     "subentry_id": subentry.subentry_id,
                     "user_id": user.id,
                     "call_id": record.call_id,
+                    **(
+                        {"exact_due_at": due_at.isoformat()}
+                        if due_at is not None
+                        else {}
+                    ),
                 }
             ),
             encoding="utf-8",
@@ -293,10 +345,21 @@ async def _recover_and_execute(config_dir: Path) -> None:
 async def _child_main() -> None:
     config_dir = Path(os.environ[_CONFIG_DIR_ENV]).resolve()
     phase = os.environ[_CHILD_PHASE]
-    if phase == "schedule":
-        await _create_entry_and_schedule(config_dir)
+    if phase in {"schedule", "schedule-exact"}:
+        await _create_entry_and_schedule(config_dir, exact=phase == "schedule-exact")
     elif phase == "execute":
-        await _recover_and_execute(config_dir)
+        metadata = json.loads((config_dir / _METADATA_FILE).read_text(encoding="utf-8"))
+        if exact_due_at := metadata.get("exact_due_at"):
+            from homeassistant.util import dt as dt_util
+
+            # Move only the UTC clock used by scheduling. The persisted job
+            # keeps the actual instant originally admitted in the other process.
+            with patch.object(
+                dt_util, "utcnow", return_value=datetime.fromisoformat(exact_due_at)
+            ):
+                await _recover_and_execute(config_dir)
+        else:
+            await _recover_and_execute(config_dir)
     else:
         raise AssertionError(f"Unknown delayed-tool process phase: {phase}")
 
@@ -342,8 +405,10 @@ def _assert_child_ok(result: subprocess.CompletedProcess[str], phase: str) -> No
     )
 
 
+@pytest.mark.parametrize("exact", [False, True], ids=["legacy-delay", "exact-time"])
 def test_delayed_tool_survives_process_restart_and_never_replays_execution_boundary(
     tmp_path: Path,
+    exact: bool,
 ) -> None:
     """A pending delayed call survives a real restart and executes exactly once."""
     repo_root = Path(__file__).resolve().parents[1]
@@ -357,7 +422,7 @@ def test_delayed_tool_survives_process_restart_and_never_replays_execution_bound
         encoding="utf-8",
     )
 
-    scheduled = _run_child(config_dir, "schedule")
+    scheduled = _run_child(config_dir, "schedule-exact" if exact else "schedule")
     _assert_child_ok(scheduled, "schedule")
 
     persisted = _read_store(config_dir)
@@ -368,8 +433,9 @@ def test_delayed_tool_survives_process_restart_and_never_replays_execution_bound
     assert original["tool_name"] == _TOOL_NAME
     assert original["device_id"] == _DEVICE_ID
 
-    calls[0]["due_at"] = _PAST_DUE
-    _write_store(config_dir, persisted)
+    if not exact:
+        calls[0]["due_at"] = _PAST_DUE
+        _write_store(config_dir, persisted)
 
     executed = _run_child(config_dir, "execute")
     _assert_child_ok(executed, "execute")

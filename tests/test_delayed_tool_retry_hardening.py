@@ -50,7 +50,7 @@ async def test_retry_budget_advances_when_retry_state_persistence_fails(hass) ->
 
     # Once the in-memory safety budget is exhausted, no further retry-state write is
     # attempted; the normal terminal discard path takes over.
-    assert await manager._async_retry_agent(current) is False
+    assert await manager._async_execute_due(record.call_id) is False
     assert manager._store.async_save.await_count == _MAX_AGENT_RETRIES
     manager._async_discard.assert_awaited_once_with(
         record.call_id,

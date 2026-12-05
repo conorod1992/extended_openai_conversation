@@ -78,13 +78,9 @@ def test_function_group_quarantine_nonlist_value_passes_to_validator(monkeypatch
 
     seen = Mock(return_value=[])
     monkeypatch.setattr(agent_config, "validate_function_groups", seen)
-    token_all = quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.set(True)
-    token_names = quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.set(frozenset())
-    try:
-        quarantine._runtime_validate_function_groups({"unexpected": True}, [])
-    finally:
-        quarantine._RUNTIME_QUARANTINED_FUNCTION_NAMES.reset(token_names)
-        quarantine._RUNTIME_QUARANTINE_ALL_FUNCTIONS.reset(token_all)
+    quarantine._runtime_validate_function_groups(
+        {"unexpected": True}, [], options={"functions": "invalid"}
+    )
 
     seen.assert_called_once_with({"unexpected": True}, [])
 
@@ -103,7 +99,7 @@ def test_zstd_concatenated_frames_decode_fully() -> None:
     assert web._decode_zstd(encoded, 1000) == b"firstsecond"
 
 
-def test_guest_custom_policy_ignores_nonsequence_groups(hass) -> None:
+def test_guest_custom_policy_blocks_ambiguous_group_membership(hass) -> None:
     from custom_components.extended_openai_conversation_responses import guest_mode
 
     tools = [
@@ -116,14 +112,14 @@ def test_guest_custom_policy_ignores_nonsequence_groups(hass) -> None:
         guest_mode.CONF_GUEST_FUNCTION_POLICY: "custom",
         guest_mode.CONF_GUEST_ALLOWED_FUNCTION_NAMES: ["safe"],
         guest_mode.CONF_GUEST_ALLOWED_GROUP_IDS: ["group"],
-        guest_mode.CONF_FUNCTION_GROUPS: "not-a-sequence-of-groups",
+        "function_groups": "not-a-sequence-of-groups",
     }
 
     policy = guest_mode._resolve_exclusion_policy(
         hass, options, tools, exposed_entities=[]
     )
 
-    assert "safe" in policy.configured_tool_names
+    assert policy.configured_tool_names == frozenset()
 
 
 def test_knowledge_chunk_overlap_without_newline_uses_exact_overlap() -> None:
@@ -143,6 +139,7 @@ def test_knowledge_chunk_overlap_without_newline_uses_exact_overlap() -> None:
 async def test_overview_primary_preserves_known_function_health(hass, monkeypatch) -> None:
     from custom_components.extended_openai_conversation_responses import (
         management_loading_performance as loading,
+        management_setup_health,
     )
 
     health = {"valid": True}
@@ -154,7 +151,7 @@ async def test_overview_primary_preserves_known_function_health(hass, monkeypatc
     )
     monkeypatch.setattr(loading, "settings_snapshot", Mock(return_value={}))
     monkeypatch.setattr(
-        loading,
+        management_setup_health,
         "build_setup_health_facts",
         Mock(return_value={"memory": {}, "knowledge": {}, "function_tools": health}),
     )

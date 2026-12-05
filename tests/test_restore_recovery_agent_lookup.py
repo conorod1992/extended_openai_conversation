@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -11,6 +12,53 @@ from homeassistant.components import conversation
 from homeassistant.components.conversation.const import DATA_COMPONENT
 from tests.restore_participants import participants
 from tests.test_subsystem_lifecycle_apis import _seeded_continuity
+
+
+@pytest.mark.parametrize(
+    "unavailable",
+    [
+        "detached",
+        "uninitialized",
+        "needs repair",
+        "unreadable",
+        "disabled",
+        "unselected",
+    ],
+)
+def test_restore_health_requires_the_available_selected_runtime(
+    monkeypatch, unavailable
+):
+    archive = SimpleNamespace(
+        initialized=unavailable != "uninitialized",
+        needs_storage_repair=unavailable == "needs repair",
+        read_available=unavailable != "unreadable",
+    )
+    failed = {"configured": True, "status": "failed", "error_type": "OSError"}
+    key = ("entry", "agent")
+    hass = SimpleNamespace(
+        data={restore_recovery.SUBSYSTEM_STATUS_KEY: {key: {"archive": failed}}}
+    )
+    setter = Mock()
+    agent = SimpleNamespace(
+        _archive=None if unavailable == "detached" else archive,
+        _set_subsystem_status=setter,
+    )
+    monkeypatch.setattr(restore_recovery, "_active_agent", lambda *_: agent)
+    prepared = SimpleNamespace(
+        config={
+            "archive_enabled": unavailable != "disabled",
+            "archive_model_search_enabled": False,
+        },
+        restores=lambda section: section == "archive" and unavailable != "unselected",
+    )
+    restore_recovery._reconcile_restored_subsystem_health(
+        hass, *key, participants(archive=archive), prepared
+    )
+    setter.assert_not_called()
+    assert (
+        hass.data[restore_recovery.SUBSYSTEM_STATUS_KEY][key]["archive"]["error_type"]
+        == "OSError"
+    )
 
 
 def test_active_agent_finds_exact_subentry_when_parent_mapping_points_elsewhere(
@@ -213,13 +261,15 @@ def test_runtime_reset_reconciles_distinct_registry_and_agent_objects(
             request_rules._RUNTIMES: {key: registry_rules},
             function_groups._RUNTIMES: {key: registry_groups},
             usage._VOLATILE_USAGE_MANAGERS: {key: fallback_usage},
-            restore_recovery.SUBSYSTEM_STATUS_KEY: {key: {"status": "degraded"}},
+            restore_recovery.SUBSYSTEM_STATUS_KEY: {
+                key: {"knowledge": {"configured": True, "status": "failed"}}
+            },
         }
     )
     managers = participants(
         memory=object(),
         temporary=object(),
-        knowledge=object(),
+        knowledge=None,
         archive=object(),
         usage=durable_usage,
         guest_mode=object(),
@@ -247,4 +297,6 @@ def test_runtime_reset_reconciles_distinct_registry_and_agent_objects(
     assert key not in hass.data[usage._VOLATILE_USAGE_MANAGERS]
     # Only the exact volatile fallback pointer may be replaced.
     assert agent._usage is unrelated_usage
-    assert key not in hass.data[restore_recovery.SUBSYSTEM_STATUS_KEY]
+    assert hass.data[restore_recovery.SUBSYSTEM_STATUS_KEY][key] == {
+        "knowledge": {"configured": True, "status": "failed"}
+    }

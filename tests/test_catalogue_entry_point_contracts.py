@@ -43,7 +43,7 @@ def isolate_catalogue():
     ("medium", "responses", True),
     ("low", "chat_completions", True),
 ])
-async def test_catalogue_apply_preserves_usable_fixed_reasoning(
+async def test_catalogue_checks_fixed_reasoning_and_blocks_api_narrowing(
     hass, monkeypatch, effort, api_mode, allowed
 ):
     raw = deepcopy(dict(data.BUNDLED_CATALOG))
@@ -72,10 +72,12 @@ async def test_catalogue_apply_preserves_usable_fixed_reasoning(
         },
     })
     monkeypatch.setattr(runtime, "async_get_request_rules", AsyncMock(return_value=rules))
+    assert await manager._candidate_preserves_saved_requests(candidate) is allowed
     status = await manager.async_apply_update()
-    assert (status["last_error"] is None) is allowed
-    assert manager.store.save_calls == int(allowed)
-    assert manager.catalog == (candidate if allowed else None)
+    assert status["last_error"]
+    assert manager.store.save_calls == 0
+    assert manager.catalog is None
+    assert manager.available_catalog is candidate
 
 
 @pytest.mark.parametrize("route", ["apply", "reset"])
@@ -172,7 +174,7 @@ async def test_provider_switch_validates_children_before_publishing(
 
 
 @pytest.fixture
-def catalogue_publication(hass):
+async def catalogue_publication(hass):
     expanded = deepcopy(data.BUNDLED_CATALOG)
     expanded["catalog_version"] += 1
     model = next(item for item in expanded["models"] if item["id"] == "gpt-4o")
@@ -184,6 +186,7 @@ def catalogue_publication(hass):
     manager.catalog = expanded
     manager.available_catalog = candidate
     manager.store = MemoryStore({"catalog": expanded, "available_catalog": candidate})
+    manager._stored_payload = await manager.store.async_load()
     return manager, expanded, candidate
 
 
@@ -804,3 +807,37 @@ async def test_catalogue_writers_reuse_one_rule_snapshot_and_activate_for_reques
         assert manager.catalog is None
         with pytest.raises(HomeAssistantError):
             build_provider_request_snapshot(larger_request, entry.data)
+
+
+@pytest.mark.parametrize("route", ["apply", "reset"])
+async def test_catalogue_keeps_current_generation_if_rules_retire_during_discovery(
+    hass, monkeypatch, catalogue_publication, route
+):
+    manager, expanded, candidate = catalogue_publication
+    child = _catalogue_assistant("one")
+    hass.config_entries.async_entries.return_value = [
+        SimpleNamespace(entry_id="entry", data={}, subentries={"one": child})
+    ]
+    rules = RequestRules(RuleStore())
+    await rules.async_initialize()
+    found = asyncio.Event()
+    release = asyncio.Event()
+
+    async def lookup(_hass, _entry_id, _subentry_id):
+        found.set()
+        await release.wait()
+        return rules
+
+    monkeypatch.setattr(runtime, "async_get_request_rules", lookup)
+    publication = asyncio.create_task(_write_catalogue(manager, route))
+    try:
+        await asyncio.wait_for(found.wait(), timeout=5)
+        await rules.async_retire()
+    finally:
+        release.set()
+        result = await publication
+
+    assert result["last_error"]
+    assert manager.catalog == expanded
+    assert manager.available_catalog == candidate
+    assert manager.store.save_calls == 0

@@ -22,9 +22,13 @@ Common capabilities include:
 - Store short-lived or persistent memories.
 - Search larger local reference material through the Knowledge Library.
 - Clean Markdown, citations and URLs from spoken output without replacing the original retained response.
+- [Broadcast announcements](features/broadcast.md) to selected Assist satellites or the whole home.
+- [Review and cancel Scheduled Actions](features/delayed-function-tools.md#review-and-cancel-pending-actions) queued by delay-capable Function Tools.
+- Use [Voice Identity](features/voice-identity.md) to decide whose retained data shared voice devices can use.
+- Run a separate [AI Task](features/ai-task.md) from an automation or script to generate text or structured data.
 - Apply Quiet Hours to lower Assist satellite volume and optionally suppress wake-word sounds on a daily schedule.
-- Build deterministic Request Rules for conditional local actions, Function Tools, AI routing, and reusable shared commands.
-- Define custom Function Tools, including durable delayed execution, and organize large tool collections with optional on-demand Function Groups.
+- Build [Request Rules](features/request-rules.md) for conditional local actions, custom AI input and model or reasoning overrides.
+- Define custom Function Tools and organize large tool collections with optional on-demand Function Groups.
 - Load reusable Skills per conversation agent.
 - Apply Guest Mode as a backend-enforced visitor restriction layer.
 - Track usage, inspect requests, run diagnostics, refresh model capability data, and create full private agent backups.
@@ -42,11 +46,11 @@ You do **not** need to configure all of these features. For most users, the best
 
 ## Find the right guide
 
-- [Responses API](features/responses-api.md) and [Web Search](features/web-search.md)
+- [Responses API](features/responses-api.md), [Web Search](features/web-search.md) and [AI Task](features/ai-task.md)
 - [Conversation continuity](features/conversation-continuity.md) and [context management](features/context-management.md)
 - [Persistent memory](features/persistent-memory.md), [temporary memory](features/temporary-memory.md), [Knowledge Library](features/knowledge-library.md), and [conversation archive](features/conversation-archive.md)
 - [Voice Identity](features/voice-identity.md), [voice follow-ups](features/voice-followups.md), [speech processing](features/speech-processing.md), and [Quiet Hours](features/quiet-hours.md)
-- [Request Rules](features/request-rules.md), [Function Groups](features/function-groups.md), [delayed Function Tools](features/delayed-function-tools.md), and [custom functions](functions/index.md)
+- [Request Rules](features/request-rules.md), [Function Groups](features/function-groups.md), [Scheduled Actions and delayed Function Tools](features/delayed-function-tools.md), [Broadcast](features/broadcast.md), and [custom functions](functions/index.md)
 - [Guest Mode](features/guest-mode.md), [model data](features/model-data.md), [usage statistics](features/usage-statistics.md), [request debugging](features/request-debugging.md), and [Backup & Restore](features/backup-restore.md)
 
 The documentation navigation groups getting started, configuration, feature guides, Function Tools, Home Assistant actions, Skills, reference material, and help. The in-app Guide provides shorter explanations with links to the relevant management pages.
@@ -57,7 +61,7 @@ Home Assistant Assist exposure determines which normal entities are available to
 
 When model processing is needed, relevant request text, prompts/context, tool definitions and retrieved memory or Knowledge content may be sent to the provider you configure. Provider-side retention and processing are governed by that provider's policies.
 
-Optional Hybrid semantic memory retrieval also sends eligible memory text and search queries to the configured embedding provider to build or refresh its local search cache. Choose lexical retrieval if you do not want that additional embedding request path.
+**Keyword + meaning** can send eligible memory text and search queries to your configured embedding provider. Choose **Keyword matching** to search saved memories locally. Eligible recent Short-term memories can also be included automatically in a model request, even when unrelated to the question.
 
 Memories, Knowledge Library content, Request Rules, optional archived conversations, usage data and related integration state are stored locally in Home Assistant. Private full backups include provider connection settings and API credentials alongside sensitive retained data. They are not encrypted. Keep them private and store them securely.
 

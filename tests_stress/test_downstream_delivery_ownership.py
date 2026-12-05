@@ -659,9 +659,7 @@ async def test_assist_broadcast_and_quiet_hours_share_native_output_ownership(
             assert satellite.state is AssistSatelliteState.IDLE
         await quiet.async_reconcile(now=datetime(2026, 1, 11, 7, 0, tzinfo=UTC))
         assert output.volume_level == 0.4 and untouched.volume_level == 0.6
-        assert (
-            not manager._queues and not manager._draining and not manager._drain_tasks
-        )
+        assert not manager._queues and not manager._workers
         assert satellite.state is independent.state is AssistSatelliteState.IDLE
         assert len(satellite.announcements) == (0 if schedule == "expire" else 2)
         record(
@@ -753,7 +751,8 @@ async def test_removed_satellite_during_announcement_never_redirects_delivery(
         assert hass.states.get(selected.entity_id) is None
 
         row = next(row for row in manager.history() if row["id"] == item["id"])
-        assert row["deliveries"][selected.entity_id]["status"] == "delivered"
+        delivery = row["deliveries"][selected.entity_id]
+        assert (delivery["status"], delivery["detail"]) == ("uncertain", "satellite_lost")
         assert peer.entity_id not in row["deliveries"]
         assert [announcement.message for announcement in selected.announcements] == [
             "Private selected target"

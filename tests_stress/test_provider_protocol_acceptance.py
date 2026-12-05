@@ -9,6 +9,8 @@ import pytest
 from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_CHAT_COMPLETIONS,
     API_MODE_RESPONSES,
+    CONF_FUNCTION_TOOLS,
+    DEFAULT_CONF_FUNCTION_TOOLS,
 )
 from tests_real_ha.test_provider_wire_e2e import (
     _agent,
@@ -111,7 +113,13 @@ async def test_malformed_tool_round_recovers_with_valid_same_conversation_histor
         _speech,
     )
 
-    agent = await _agent(hass, api_mode)
+    options = {}
+    if fault == "invalid-json":
+        # This case exercises ordinary decoding failure, independent of timing.
+        tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
+        tool["spec"]["parameters"]["properties"].pop("delay")
+        options[CONF_FUNCTION_TOOLS] = [tool]
+    agent = await _agent(hass, api_mode, **options)
     control_name = (
         "load_function_groups"
         if fault.startswith("loader-")
@@ -130,14 +138,10 @@ async def test_malformed_tool_round_recovers_with_valid_same_conversation_histor
         elif fault == "invalid-json":
             call["function"]["arguments"] = "{broken"
         elif fault == "duplicate-id":
-            from copy import deepcopy
-
             other = deepcopy(call)
             other["index"] = 1
             events[0]["choices"][0]["delta"]["tool_calls"].append(other)
         elif fault == "conflicting-id":
-            from copy import deepcopy
-
             other = deepcopy(events[0])
             events[0]["choices"][0]["finish_reason"] = None
             other["choices"][0]["delta"]["tool_calls"][0]["id"] = "conflicting-call"
@@ -153,8 +157,6 @@ async def test_malformed_tool_round_recovers_with_valid_same_conversation_histor
         elif fault == "invalid-json":
             events[1]["item"]["arguments"] = "{broken"
         elif fault == "duplicate-id":
-            from copy import deepcopy
-
             other = deepcopy(events[:2])
             for event in other:
                 event["output_index"] = 1

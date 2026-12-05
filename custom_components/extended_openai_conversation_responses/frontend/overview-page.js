@@ -1,7 +1,6 @@
-
-import {ownAuthenticationRead} from "./authentication-presentation.js";
-import {configurationSubmissionIsCurrent} from "./configuration-acknowledgement.js";
-import {writeSectionCache} from "./management-cache.js";
+import {showFrontendAssetFailure} from "./frontend-assets-ui.js";
+import {captureAuthentication, ownAuthenticationRead} from "./authentication-presentation.js";
+import {cacheOverviewSnapshot, OVERVIEW_DETAILS, overviewDetailPatch, overviewIssue, settleOverviewDetail} from "./overview-snapshot.js";
 
 let implementation = null;
 let loadPromise = null;
@@ -42,6 +41,7 @@ function queueRender(panel) {
         || panel._agentId !== agentId) return;
     if (failure.length) {
       const [err] = failure;
+      panel._eocFrontendFailureView = "overview";
       panel._error = `Unable to load Overview: ${err.message || String(err)}`;
     }
     panel._render?.();
@@ -49,31 +49,30 @@ function queueRender(panel) {
   void ensureOverviewModule().then(() => render()).catch(render);
 }
 
-function overviewAgentFeatureProjection(agent) {
+function overviewMemoryStatus(agent) {
   const memory = agent?.feature_status?.memory;
   const knowledge = agent?.feature_status?.knowledge;
-  if (!memory && !knowledge) return agent;
-  const memoryLabel = memory?.label || agent.memory_mode || "Unknown";
-  const labels = [memoryLabel];
-  if (knowledge?.label) labels.push(`Knowledge ${knowledge.label}`);
-  return {...agent, memory_mode: labels.join(" · ")};
+  const memoryLabel = memory?.label || agent.memory_mode || "status unavailable";
+  const labels = [`Long-term memory ${memoryLabel.replaceAll("_", " ").toLowerCase()}`];
+  if (knowledge?.label) labels.push(`Knowledge ${knowledge.label.toLowerCase()}`);
+  return labels.join(" · ");
 }
 
 function snapshotCard(panel, title, status, detail, pageName, section, action) {
-  return `<article class="dashboard-card eoc-overview-snapshot-card"><div><h3>${panel._e(title)}</h3><strong>${panel._e(String(status))}</strong><p>${panel._e(detail)}</p></div><button type="button" class="secondary dashboard-action" data-page="${pageName}" data-subsection="${section}">${action}</button></article>`;
+  return `<article class="dashboard-card eoc-overview-snapshot-card"><div><h3>${panel._e(title)}</h3><strong>${panel._e(String(status))}</strong><p>${panel._e(detail)}</p></div>${panel._canAccessView?.(pageName, section) === false ? "" : `<button type="button" class="secondary dashboard-action" data-overview-focus="dashboard:${section}" data-page="${pageName}" data-subsection="${section}">${action}</button>`}</article>`;
 }
 
-export function renderOverviewSnapshot(panel, sourceAgent) {
-  if (!sourceAgent) return panel._loading();
-  const agent = overviewAgentFeatureProjection(sourceAgent);
+export function renderOverviewSnapshot(panel, agent) {
+  if (!agent) return panel._loading();
   const guest = agent?.guest_mode || {};
-  const memoryMode = panel._titleCase?.(agent?.memory_mode || "Unknown") || String(agent?.memory_mode || "Unknown");
-  const guestState = panel._titleCase?.(String(guest.state || "inactive").replaceAll("_", " ")) || String(guest.state || "inactive");
+  const guestState = panel._titleCase?.(String(guest.state || "unavailable").replaceAll("_", " ")) || String(guest.state || "unavailable");
   return `<section class="page-intro eoc-overview-snapshot-intro"><h1>${panel._e(agent?.title || "Assistant")}</h1><p>Your assistant at a glance. Detailed health, usage, and stored-data counts are still loading.</p></section>
     <section class="content-card configuration-health"><div class="section-heading"><h2>Configuration & health</h2></div><section class="dashboard-grid eoc-overview-snapshot" aria-label="Assistant overview" aria-busy="true">
       ${snapshotCard(panel, "Assistant", `${agent?.provider || "Unknown"} · ${agent?.model || "Unknown"}`, "Model, responses, conversation behavior, prompt, and voice.", "assistant", "basics", "Configure")}
-      ${snapshotCard(panel, "Capabilities", `${agent?.function_count == null ? "Loading…" : `${Number(agent.function_count).toLocaleString()} functions`} · ${agent?.function_group_count == null ? "Unknown" : Number(agent.function_group_count).toLocaleString()} groups`, "Home Assistant access, custom functions, and visitor restrictions.", "capabilities", "home-assistant", "Manage")}
-      ${snapshotCard(panel, "Memory & Knowledge", memoryMode, "Stored memory and Knowledge counts are loading.", "data-memory", "memories", "Manage")}
+      ${snapshotCard(panel, "Capabilities", `${agent?.effective_function_count == null
+        ? (agent?.function_count == null ? "Loading…" : `${Number(agent.function_count).toLocaleString()} individually enabled`)
+        : `${Number(agent.effective_function_count).toLocaleString()} available functions`} · ${agent?.function_group_count == null ? "Unknown" : Number(agent.function_group_count).toLocaleString()} groups`, "Home Assistant access, custom functions, and visitor restrictions.", "capabilities", "home-assistant", "Manage")}
+      ${snapshotCard(panel, "Memory & Knowledge", overviewMemoryStatus(agent), "Stored memory and Knowledge counts are loading.", "data-memory", "memories", "Manage")}
       ${snapshotCard(panel, "Conversation history", agent?.archive_enabled ? "Archive enabled" : "Archive disabled", "Retention details are loading.", "data-memory", "conversations", "View")}
       ${snapshotCard(panel, "Guest Mode", guestState, "Integration-enforced visitor access and data restrictions.", "capabilities", "guest-mode", "Configure")}
       ${snapshotCard(panel, "Web Search", "Loading…", "Checking availability.", "capabilities", "web-skills", "Configure")}
@@ -95,8 +94,7 @@ function ensureOnboardingModule() {
       .then((module) => {
         onboardingModule = module;
         return module;
-      })
-      .finally(() => { onboardingPromise = null; });
+      });
   }
   return onboardingPromise;
 }
@@ -108,15 +106,14 @@ function ensureOverviewHealthClarityModule() {
       .then((module) => {
         healthClarityModule = module;
         return module;
-      })
-      .finally(() => { healthClarityPromise = null; });
+      });
   }
   return healthClarityPromise;
 }
 
 export function renderOverview(panel, agent) {
   if (implementation) {
-    return implementation.renderOverview(panel, overviewAgentFeatureProjection(agent));
+    return implementation.renderOverview(panel, agent);
   }
   queueRender(panel);
   return renderOverviewSnapshot(panel, agent);
@@ -124,49 +121,10 @@ export function renderOverview(panel, agent) {
 
 export function reconcileOverviewAssistant(panel, submission) {
   if (panel._viewKey?.() !== "overview" || panel._busy) return;
-  const agent = panel._selectedAgent();
-  if (!agent) return;
-  const root = panel.shadowRoot;
-  const title = root.querySelector("main .page-intro h1");
-  if (title && title.textContent !== agent.title) title.textContent = agent.title;
-  const card = root.querySelector('.dashboard-action[data-page="assistant"][data-subsection="basics"]')?.closest(".dashboard-card");
-  const model = card?.querySelector("strong");
-  const subtitle = `${agent.provider} · ${agent.model}`;
-  if (model && model.textContent !== subtitle) model.textContent = subtitle;
-
-  if (submission.fields.length) void refreshOverviewConfiguration(panel, submission);
-}
-
-async function refreshOverviewConfiguration(panel, submission) {
-  const token = panel._loadToken;
-  const generation = panel._cacheGeneration;
-  const current = () => panel.isConnected !== false && panel._viewKey?.() === "overview" && panel._loadToken === token
-    && panel._cacheGeneration === generation && configurationSubmissionIsCurrent(panel, submission);
-  try {
-    const primary = await panel._call("overview", "primary");
-    if (!current() || !primary?.setup_health || !panel._result) return;
-    const previous = panel._result.setup_health || {};
-    const fresh = primary.setup_health;
-    // The primary projection contains the saved configuration, but represents
-    // stores and counts as pending. Keep the details already resolved for this visit.
-    const setup_health = {
-      ...fresh,
-      function_tools: previous.function_tools ?? fresh.function_tools,
-      exposed_entity_count: previous.exposed_entity_count ?? fresh.exposed_entity_count,
-      exposed_entity_count_loading: previous.exposed_entity_count_loading ?? fresh.exposed_entity_count_loading,
-      memory: {...fresh.memory, ...previous.memory, mode: fresh.memory?.mode},
-      knowledge: {...fresh.knowledge, ...previous.knowledge, enabled: fresh.knowledge?.enabled},
-    };
-    const result = {...panel._result, setup_health, conversations: primary.conversations};
-    panel._result = result;
-    const details = panel._eocOverviewDetailState;
-    if (details?.token === token && details.generation === generation) details.result = result;
-    if (!Object.values(result.loading || {}).some(Boolean)) {
-      writeSectionCache(panel, panel._sectionCacheKey?.("overview"), result);
-    }
-    panel._render();
-  } catch (error) {
-    if (current()) panel._toast?.(`Changes saved. Unable to refresh Overview: ${error.message || String(error)}`, true);
+  if (submission.fields.length || submission.writesTitle) {
+    // All configuration-owned facts and outstanding reads belong to the old revision.
+    // Usage is independent of it and may remain visible during the refresh.
+    void panel._loadSectionData(true, {refreshOverview: true, configurationChanged: true});
   }
 }
 
@@ -174,13 +132,14 @@ export function bindOverviewBroadcast(panel) {
   if (!implementation || panel._busy || panel._error) return;
   // The agent snapshot and summary are the first useful Overview. Broadcast
   // starts after the summary is mounted so its request cannot contend for it.
-  const detailsPending = Object.values(panel._result?.loading || {}).some(Boolean);
   const card = panel.shadowRoot?.querySelector?.("#broadcast-card");
-  if (!card || detailsPending || (panel._selectedAgent?.() && !panel._result)) return;
+  if (!card || (panel._selectedAgent?.() && !panel._result)) return;
   const token = panel._loadToken;
   if (broadcastVisits.has(card) && broadcastVisits.get(card) === token) return;
   broadcastVisits.set(card, token);
+  const settingsRevision = panel._eocBroadcastSettingsRevision;
   const current = () => panel.isConnected !== false && panel._viewKey?.() === "overview" && panel._loadToken === token
+    && panel._eocBroadcastSettingsRevision === settingsRevision
     && panel.shadowRoot.querySelector("#broadcast-card") === card;
   implementation.bindOverviewBroadcast(panel, startOverviewBroadcastSnapshot(panel), current);
 }
@@ -190,13 +149,15 @@ export function bindOverview(panel) {
     bindSnapshotOverview(panel);
     return;
   }
-  implementation.bindOverview(panel);
+  implementation.bindOverview(panel, refreshOverview);
   if (!panel._selectedAgent?.()) return;
   void ensureOnboardingModule()
     .then((module) => {
       if (panel?._viewKey?.() === "overview") module.bindGettingStarted(panel);
     })
-    .catch(() => {});
+    .catch(() => {
+      if (panel?._viewKey?.() === "overview") showFrontendAssetFailure(panel, "onboarding", "Getting Started could not load.");
+    });
 }
 
 export function enhanceOverviewHealthClarity(panel) {
@@ -205,27 +166,11 @@ export function enhanceOverviewHealthClarity(panel) {
     .then((module) => {
       if (panel?._viewKey?.() === "overview") module.enhanceOverviewHealthClarity(panel);
     })
-    .catch(() => {});
+    .catch(() => {
+      if (panel?._viewKey?.() === "overview") showFrontendAssetFailure(panel, "model-data", "The Model Data card could not load.");
+    });
 }
 
-
-const OVERVIEW_DETAIL_LABELS = {
-  usage: "Usage",
-  memory: "Memory",
-  knowledge: "Knowledge",
-  guest_mode: "Guest Mode",
-  setup_health: "Setup health",
-};
-
-function mergeSetupHealthFacts(current = {}, patch = {}) {
-  const next = {...current};
-  for (const [key, value] of Object.entries(patch || {})) {
-    next[key] = value && typeof value === "object" && !Array.isArray(value)
-      ? {...(current?.[key] || {}), ...value}
-      : value;
-  }
-  return next;
-}
 
 export function resumeOverviewDetails(panel) {
   const previous = panel._eocOverviewDetailState;
@@ -235,95 +180,91 @@ export function resumeOverviewDetails(panel) {
   }
 }
 
-export function startOverviewDetailReads(panel, {loadToken, cacheGeneration, kinds = Object.keys(OVERVIEW_DETAIL_LABELS)} = {}) {
+function refreshOverview(panel, kind, {live = false} = {}) {
+  if (panel._result?.refreshing || (kind && panel._result?.loading?.[kind])) return;
+  if (kind && Object.hasOwn(OVERVIEW_DETAILS, kind)) {
+    return startOverviewDetailReads(panel, {kinds: [kind], showLoading: !live, live});
+  } else {
+    void panel._loadSectionData(true, {refreshOverview: true});
+  }
+}
+
+export function startOverviewDetailReads(panel, {loadToken, cacheGeneration, kinds = Object.keys(OVERVIEW_DETAILS), showLoading = false, live = false} = {}) {
   const agent = panel._selectedAgent?.();
-  if (!agent || panel._viewKey?.() !== "overview") return null;
+  if (!agent || panel._viewKey?.() !== "overview" || panel._eocPresentationBlocked) return null;
   const agentId = agent.subentry_id;
   const entryId = agent.entry_id;
   const token = loadToken ?? panel._loadToken;
   const generation = cacheGeneration ?? panel._cacheGeneration;
-  const state = {
-    agentId,
-    entryId,
-    token,
-    generation,
-    result: panel._result || {},
-    remaining: new Set(kinds),
-  };
+  const authenticated = captureAuthentication(panel);
+  const catalogueEpoch = panel._result?.catalogueEpoch ?? (panel._eocModelCatalogueEpoch || 0);
+  if (catalogueEpoch !== (panel._eocModelCatalogueEpoch || 0)) return null;
+  const previous = panel._eocOverviewDetailState;
+  const state = (showLoading || live) && previous?.token === token && previous.generation === generation
+    && previous.agentId === agentId ? previous : {agentId, token, generation, remaining: new Set()};
+  kinds = kinds.filter(kind => !state.remaining.has(kind));
+  for (const kind of kinds) state.remaining.add(kind);
   panel._eocOverviewDetailState = state;
+  const current = () => panel._eocOverviewDetailState === state && authenticated()
+    && panel.isConnected !== false && panel._agentId === agentId
+    && panel._selectedAgent?.()?.entry_id === entryId
+    && panel._viewKey?.() === "overview" && panel._loadToken === token
+    && panel._cacheGeneration === generation && catalogueEpoch === (panel._eocModelCatalogueEpoch || 0);
 
-  const patch = (kind, settled) => {
-    if (panel._eocOverviewDetailState !== state
-        || panel._agentId !== agentId
-        || panel._selectedAgent?.()?.entry_id !== entryId
-        || panel._viewKey?.() !== "overview"
-        || panel._loadToken !== token
-        || panel._cacheGeneration !== generation) return;
-    const loading = {...(state.result.loading || {}), [kind]: false};
-    const errors = (state.result.load_errors || []).filter((issue) => issue.key !== kind);
-    let next = {...state.result, loading, load_errors: errors};
+  if (showLoading && current()) {
+    const loading = {...panel._result?.loading};
+    for (const kind of kinds) loading[kind] = true;
+    panel._result = {...panel._result, loading};
+  }
 
-    if (settled.status === "fulfilled") {
-      const value = settled.value || {};
-      if (value.usage) next.usage = value.usage;
-      if (value.setup_health) {
-        next.setup_health = mergeSetupHealthFacts(next.setup_health, value.setup_health);
-        if (kind === "setup_health" && value.setup_health.function_tools) {
-          // Health responses contain counts and repair details, but no loading
-          // flag. Clear the transient state retained by the fact merge.
-          next.setup_health.function_tools = {
-            ...next.setup_health.function_tools,
-            loading: false,
-            unavailable: false,
-          };
-        }
-      }
-      if (value.agent) Object.assign(panel._selectedAgent?.() || {}, value.agent);
-    } else {
-      next.load_errors = [...errors, {
-        key: kind,
-        label: OVERVIEW_DETAIL_LABELS[kind],
-        message: settled.reason?.message || String(settled.reason || "Unknown error"),
-      }];
-      if (kind === "memory" || kind === "knowledge") {
-        next.setup_health = mergeSetupHealthFacts(next.setup_health, {
-          [kind]: {available: false, loading: false},
-        });
-      } else if (kind === "setup_health") {
-        next.setup_health = mergeSetupHealthFacts(next.setup_health, {
-          function_tools: {unavailable: true, loading: false},
-          exposed_entity_count_loading: false,
-        });
-      }
+  const read = async kind => {
+    let patch;
+    let failure;
+    try {
+      const value = await panel._hass.callWS({
+        type: WS_MANAGEMENT, section: "overview", action: "detail", kind,
+        entry_id: entryId, subentry_id: agentId,
+      });
+      if (current()) patch = overviewDetailPatch(kind, value, panel._result?.setup_health);
+    } catch (reason) {
+      failure = reason || new Error("Status is unavailable");
     }
-
-    state.result = next;
-    state.remaining.delete(kind);
-    if (panel._viewKey?.() === "overview" && panel._loadToken === token) {
-      panel._result = next;
+    try {
+      if (!current()) return;
+      const previous = panel._result || {};
+      panel._result = settleOverviewDetail(previous, kind, patch, failure);
+      if (kind === "guest_mode") {
+        panel._selectedAgent().guest_mode = panel._result.agent.guest_mode;
+      }
+      if (kind === "setup_health" && patch) {
+        const selected = panel._selectedAgent();
+        if (patch.agent.configuration_issue) selected.configuration_issue = patch.agent.configuration_issue;
+        else if (selected.configuration_issue?.field === "functions") delete selected.configuration_issue;
+      }
       panel._render?.();
-    }
-    if (!state.remaining.size) {
-      const key = panel._sectionCacheKey?.("overview");
-      if (key) {
-        panel._sectionCache?.set(key, next);
-        panel._eocSectionCacheTimes?.set(key, Date.now());
+    } catch (reason) {
+      console.error("Unable to publish Overview detail", kind, reason);
+      if (current()) {
+        // Preserve the accepted facts if rendering failed. Offer the section retry.
+        panel._result = {...panel._result, load_errors: [
+          ...(panel._result?.load_errors || []).filter(issue => issue.key !== kind), overviewIssue(kind, reason),
+        ]};
+        try { panel._render?.(); }
+        catch (error) { console.error("Unable to show Overview detail error", kind, error); }
+      }
+    } finally {
+      // A newer generation may explicitly restart these reads before they settle.
+      if (current() || catalogueEpoch !== (panel._eocModelCatalogueEpoch || 0)) state.remaining.delete(kind);
+      if (current() && !state.remaining.size) {
+        try { cacheOverviewSnapshot(panel, panel._result); }
+        catch (error) { console.error("Unable to cache Overview", error); }
       }
     }
   };
-
-  const reads = kinds.map((kind) =>
-    panel._hass.callWS({
-      type: WS_MANAGEMENT,
-      section: "overview",
-      action: "detail",
-      kind,
-      entry_id: entryId,
-      subentry_id: agentId,
-    }).then(
-      (value) => patch(kind, {status: "fulfilled", value}),
-      (reason) => patch(kind, {status: "rejected", reason}),
-    ),
-  );
-  return Promise.allSettled(reads);
+  const pending = Promise.allSettled(kinds.map(read));
+  if (showLoading && current()) {
+    try { panel._render?.(); }
+    catch (error) { console.error("Unable to show Overview refresh", error); }
+  }
+  return pending;
 }

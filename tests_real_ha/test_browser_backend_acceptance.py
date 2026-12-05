@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
+from datetime import timedelta
 import json
 import os
 from pathlib import Path
 import shutil
 import socket
 import time
+from types import SimpleNamespace
 from typing import Any
 
 from aiohttp import web
@@ -20,10 +23,19 @@ from custom_components.extended_openai_conversation_responses import intercom
 from custom_components.extended_openai_conversation_responses.const import (
     CONF_FUNCTION_TOOLS,
     CONF_GUEST_POLICY_VERSION,
+    CONF_KNOWLEDGE_ENABLED,
+    CONF_MEMORY_MODE,
     GUEST_POLICY_VERSION,
+    MEMORY_MODE_MANUAL,
 )
 from custom_components.extended_openai_conversation_responses.conversation_archive import (
     async_get_archive,
+)
+from custom_components.extended_openai_conversation_responses.delayed_tools import (
+    delayed_tool_manager,
+)
+from custom_components.extended_openai_conversation_responses.knowledge import (
+    HomeAssistantKnowledgeStorage,
 )
 from custom_components.extended_openai_conversation_responses.scope import user_scope
 from homeassistant.components import conversation, onboarding
@@ -33,6 +45,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.storage import Store
 from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
 from tests_real_ha.test_acceptance_lifecycle import _make_entry
 from tests_real_ha.test_management_backend_acceptance import (
     ADMIN_ID,
@@ -180,6 +193,27 @@ def _lazy_browser_client(hass: HomeAssistant, hass_ws_client: Any):
     return BrowserClient()
 
 
+async def _seed_read_only_knowledge(hass, entry) -> None:
+    storage = HomeAssistantKnowledgeStorage(
+        hass, entry.entry_id, _conversation_subentry(entry).subentry_id
+    )
+    timestamp = dt_util.utcnow().isoformat()
+    await storage.async_save({
+        "sources": [
+            {
+                "source_id": "readable-source",
+                "title": "Readable reference",
+                "description": "Copy this during repair",
+                "content": "The stored text remains readable.",
+                "created_at": timestamp,
+                "updated_at": timestamp,
+                "enabled": True,
+            },
+            {"source_id": "malformed-sibling"},
+        ]
+    })
+
+
 @pytest.mark.asyncio
 async def test_shipped_browser_frontend_talks_to_real_management_websocket(
     hass: HomeAssistant,
@@ -188,6 +222,33 @@ async def test_shipped_browser_frontend_talks_to_real_management_websocket(
     """Chromium CRUD journeys must satisfy the genuine HA management contract."""
     entry = _entry("Browser Backend Acceptance")
     await _setup_entry(hass, entry)
+    scheduler = delayed_tool_manager(hass)
+    assert scheduler is not None
+    scheduled = await scheduler.async_schedule(
+        SimpleNamespace(entry=entry, subentry=_conversation_subentry(entry)),
+        "browser_scheduled_probe",
+        {"private": "must stay in storage"},
+        None,
+        execution_delay={"hours": 1},
+    )
+    expired = await scheduler.async_schedule(
+        SimpleNamespace(entry=entry, subentry=_conversation_subentry(entry)),
+        "browser_expired_probe",
+        {"private": "expired private arguments"},
+        None,
+        execution_delay={"hours": 1},
+    )
+    if (waiter := scheduler._tasks.pop(expired.call_id, None)) is not None:
+        waiter.cancel()
+        await asyncio.gather(waiter, return_exceptions=True)
+    now = dt_util.utcnow()
+    await scheduler._async_replace_record(
+        replace(
+            expired,
+            due_at=(now - timedelta(minutes=16)).isoformat(),
+            expires_at=(now - timedelta(minutes=1)).isoformat(),
+        )
+    )
     archive = await async_get_archive(
         hass, entry.entry_id, _conversation_subentry(entry).subentry_id
     )
@@ -210,7 +271,16 @@ async def test_shipped_browser_frontend_talks_to_real_management_websocket(
         successful=True,
     )
     # Both assistants are genuine loaded entries; identity coverage must not skip.
-    await _setup_entry(hass, _entry("Dependent Journey"))
+    dependent = _make_entry(
+        "Dependent Journey",
+        include_ai_task=False,
+        conversation_options={
+            CONF_KNOWLEDGE_ENABLED: True,
+            CONF_MEMORY_MODE: MEMORY_MODE_MANUAL,
+        },
+    )
+    await _seed_read_only_knowledge(hass, dependent)
+    await _setup_entry(hass, dependent)
     runner, backend_url = await _start_ws_bridge(
         _lazy_browser_client(hass, hass_ws_client)
     )
@@ -224,6 +294,9 @@ async def test_shipped_browser_frontend_talks_to_real_management_websocket(
             env={"REAL_HA_BACKEND_URL": backend_url},
             failure_label="Playwright genuine-HA backend acceptance failed",
         )
+        assert scheduled.call_id not in scheduler._records
+        assert expired.call_id not in scheduler._records
+        assert (await scheduler._store.async_load())["calls"] == []
     finally:
         await runner.cleanup()
 

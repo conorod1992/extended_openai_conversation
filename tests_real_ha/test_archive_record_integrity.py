@@ -285,7 +285,7 @@ async def test_native_archive_quarantine_can_be_replaced_under_journal_authority
 async def test_native_archive_append_recovers_at_every_atomic_replace(
     hass, monkeypatch, write, saved
 ):
-    """Recover from actual Store disk generations, including a fully written turn."""
+    """Recover from every atomic replacement on the full-write fallback."""
     month = "2026-09"
     now = datetime(2026, 9, 16, tzinfo=UTC)
     monkeypatch.setattr(dt_util, "utcnow", lambda: now)
@@ -301,6 +301,14 @@ async def test_native_archive_append_recovers_at_every_atomic_replace(
 
     metadata_path = Path(storage._metadata.path)
     partition_path = Path(storage._partition_store(month).path)
+
+    def keep_valid_noncanonical_partition():
+        # A Store with a different JSON trailer still uses atomic replacement.
+        with partition_path.open("ab") as file:
+            file.write(b"\n")
+
+    await hass.async_add_executor_job(keep_valid_noncanonical_partition)
+    assert await storage.async_partition_tail_offset(month) is None
     atomic_replace = atomicwrites._replace_atomic
     attempts = []
 

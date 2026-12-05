@@ -118,7 +118,7 @@ async def test_real_ha_voice_broadcast_waits_for_idle_target_and_skips_origin(
     assert delivered["deliveries"]["assist_satellite.hall"]["status"] == "delivered"
 
 
-@pytest.mark.parametrize("route", ["local", "native"])
+@pytest.mark.parametrize("route", ["local", "native", "native-null-destination", "native-null-mode"])
 async def test_public_broadcast_preserves_originating_context(hass, monkeypatch, route):
     """Both voice routes retain the original context through queued service delivery."""
     from pytest_homeassistant_custom_component.common import MockUser
@@ -134,16 +134,23 @@ async def test_public_broadcast_preserves_originating_context(hass, monkeypatch,
     monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
     user = MockUser(is_owner=True)
     user.add_to_hass(hass)
-    agent = await _agent(
-        hass, functions=[_send_broadcast_tool()], local_intents_enabled=False
-    )
+    tool = _send_broadcast_tool()
+    arguments = {"whole_home": True, "message": "Dinner is ready"}
+    properties = tool["spec"]["parameters"]["properties"]
+    if route == "native-null-destination":
+        properties["destination"]["type"] = ["string", "null"]
+        arguments["destination"] = None
+    elif route == "native-null-mode":
+        properties["whole_home"]["type"] = ["boolean", "null"]
+        arguments.update(whole_home=None, destination="Hall")
+    agent = await _agent(hass, functions=[tool], local_intents_enabled=False)
     manager = await async_get_intercom(hass)
     await manager.async_set_enabled(True)
     for name in ("kitchen", "hall"):
         hass.states.async_set(
             f"assist_satellite.{name}",
             "idle",
-            {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE},
+            {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE, "friendly_name": name.title()},
         )
     contexts = []
 
@@ -151,7 +158,7 @@ async def test_public_broadcast_preserves_originating_context(hass, monkeypatch,
         contexts.append(call.context)
 
     hass.services.async_register("assist_satellite", "announce", announce)
-    if route == "native":
+    if route != "local":
         _install_wire(
             monkeypatch,
             agent,
@@ -159,7 +166,7 @@ async def test_public_broadcast_preserves_originating_context(hass, monkeypatch,
                 _chat_sse_tool_call(
                     "broadcast",
                     "send_broadcast",
-                    {"whole_home": True, "message": "Dinner is ready"},
+                    arguments,
                 ),
                 _chat_sse_text("Done"),
             ],
@@ -200,7 +207,7 @@ async def test_conflicting_whole_home_selectors_never_queue(hass, selector):
             await manager.async_send(
                 "Private message",
                 whole_home=True,
-                **{selector: ["specific-destination"]},
+                **{selector: ["assist_satellite.kitchen" if selector == "entity_ids" else "specific-destination"]},
             )
         assert not manager.history()
         assert not manager.pending()
@@ -314,6 +321,7 @@ async def test_pending_broadcast_survives_history_eviction_and_expiry(
         )
         snapshot = connection.send_result.call_args.args[1]
         assert [item["id"] for item in snapshot["pending"]] == [old["id"]]
+        assert len(snapshot["terminal_history"]) == intercom.HISTORY_LIMIT
         if completion == "expiry":
             manager._expire(old["id"])
         elif completion == "delivery":
@@ -328,6 +336,170 @@ async def test_pending_broadcast_survives_history_eviction_and_expiry(
         else:
             await manager.async_shutdown()
         assert manager.pending() == []
+        assert len(manager.terminal_history()) == intercom.HISTORY_LIMIT
+        assert manager.terminal_history()[0]["id"] == old["id"]
+        completed = next(item for item in manager.history() if item["id"] == old["id"])
+        assert completed["deliveries"]["assist_satellite.kitchen"]["status"] == (
+            "delivered" if completion == "delivery" else "expired"
+        )
+    finally:
+        await manager.async_shutdown()
+
+
+async def test_active_broadcasts_cannot_crowd_terminal_snapshot_history(hass, monkeypatch):
+    from custom_components.extended_openai_conversation_responses.intercom_panel import (
+        websocket_broadcast,
+    )
+
+    monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
+    manager = await async_get_intercom(hass)
+    await manager.async_set_enabled(True)
+    capable = {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE}
+    idle = "assist_satellite.ready"
+    hass.states.async_set(idle, "idle", capable)
+    announce = AsyncMock()
+    hass.services.async_register("assist_satellite", "announce", announce)
+    try:
+        terminal = await manager.async_send("Already announced", entity_ids=[idle], context=Context())
+        await hass.async_block_till_done()
+        announce.assert_awaited_once()
+        assert announce.await_args.args[0].data["message"] == "Already announced"
+
+        busy_targets = [
+            f"assist_satellite.busy_{i}"
+            for i in range((intercom.HISTORY_LIMIT - 1) // intercom.MAX_BROADCAST_QUEUE_PER_TARGET + 1)
+        ]
+        for target in busy_targets:
+            hass.states.async_set(target, "responding", capable)
+        for i in range(intercom.HISTORY_LIMIT):
+            await manager.async_send(
+                f"Waiting {i}", entity_ids=[busy_targets[i % len(busy_targets)]], context=Context()
+            )
+        connection = SimpleNamespace(
+            user=SimpleNamespace(is_admin=True), send_result=Mock(), send_error=Mock()
+        )
+        await unwrap(websocket_broadcast)(hass, connection, {"id": 1, "action": "snapshot"})
+        snapshot = connection.send_result.call_args.args[1]
+        assert snapshot["history"] == manager.history()
+        assert len(snapshot["pending"]) == intercom.HISTORY_LIMIT
+        assert terminal["id"] not in {item["id"] for item in snapshot["history"]}
+        assert [item["id"] for item in snapshot["terminal_history"]] == [terminal["id"]]
+        assert snapshot["terminal_history"][0]["deliveries"][idle]["status"] == "delivered"
+        announce.assert_awaited_once()
+    finally:
+        await manager.async_shutdown()
+
+
+@pytest.mark.parametrize("fault", ["task_creation", "before_start", "worker_exception"])
+async def test_broadcast_worker_failure_never_blocks_later_service_calls(hass, monkeypatch, fault):
+    import asyncio
+
+    monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
+    manager = await async_get_intercom(hass)
+    await manager.async_set_enabled(True)
+    entity_id = "assist_satellite.kitchen"
+    hass.states.async_set(entity_id, "idle", {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE})
+    announce = AsyncMock()
+    hass.services.async_register("assist_satellite", "announce", announce)
+    create = hass.async_create_task
+    drain = manager._async_drain
+
+    def faulty_create(coro, *args, **kwargs):
+        if getattr(coro, "__qualname__", "") != drain.__qualname__:
+            return create(coro, *args, **kwargs)
+        monkeypatch.setattr(hass, "async_create_task", create)
+        if fault == "task_creation":
+            coro.close()
+            raise RuntimeError("worker creation failed")
+        task = create(coro, *args, **{**kwargs, "eager_start": False})
+        task.cancel()
+        return task
+
+    async def faulty_drain(target):
+        monkeypatch.setattr(manager, "_async_drain", drain)
+        raise RuntimeError("unexpected worker failure")
+
+    if fault == "worker_exception":
+        monkeypatch.setattr(manager, "_async_drain", faulty_drain)
+    else:
+        monkeypatch.setattr(hass, "async_create_task", faulty_create)
+    try:
+        first = await manager.async_send("First", entity_ids=[entity_id], context=Context())
+        await hass.async_block_till_done()
+        second = await manager.async_send("Second", entity_ids=[entity_id], context=Context())
+        await hass.async_block_till_done()
+        assert manager.pending() == []
+        calls = [call.args[0].data["message"] for call in announce.await_args_list]
+        assert calls == (["First", "Second"] if fault == "before_start" else ["Second"])
+        statuses = {item["id"]: item["deliveries"][entity_id]["status"] for item in manager.history()}
+        assert statuses[first["id"]] == ("delivered" if fault == "before_start" else "failed")
+        assert statuses[second["id"]] == "delivered"
+    finally:
+        await manager.async_shutdown()
+
+
+async def test_broadcast_ha_stop_retires_pending_and_inflight_delivery(hass, monkeypatch):
+    import asyncio
+
+    from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+
+    monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
+    manager = await async_get_intercom(hass)
+    await manager.async_set_enabled(True)
+    kitchen, hall = "assist_satellite.kitchen", "assist_satellite.hall"
+    hass.states.async_set(kitchen, "idle", {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE})
+    hass.states.async_set(hall, "responding", {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE})
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def announce(call):
+        assert call.data["message"] == "Admitted before shutdown"
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    service = AsyncMock(side_effect=announce)
+    hass.services.async_register("assist_satellite", "announce", service)
+    await manager.async_send("Admitted before shutdown", whole_home=True, context=Context())
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+        await hass.async_block_till_done()
+        assert cancelled.is_set()
+        assert manager.pending() == []
+        deliveries = manager.history()[0]["deliveries"]
+        assert deliveries[kitchen]["status"] == "uncertain"
+        assert deliveries[hall]["status"] == "expired"
+        assert not manager._workers and not manager._expiry_by_message
+        assert manager._unsub_state is None and manager._unsub_stop is None
+        with pytest.raises(HomeAssistantError, match="Broadcast is unavailable"):
+            await manager.async_send("After shutdown", whole_home=True, context=Context())
+        service.assert_awaited_once()
+    finally:
+        await manager.async_shutdown()
+
+
+async def test_broadcast_service_completion_after_target_disappears_is_uncertain(hass, monkeypatch):
+    monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
+    manager = await async_get_intercom(hass)
+    await manager.async_set_enabled(True)
+    entity_id = "assist_satellite.kitchen"
+    hass.states.async_set(entity_id, "idle", {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE})
+
+    async def disappear(call):
+        assert call.data["entity_id"] == entity_id
+        hass.states.async_remove(entity_id)
+
+    service = AsyncMock(side_effect=disappear)
+    hass.services.async_register("assist_satellite", "announce", service)
+    try:
+        await manager.async_send("Dinner", entity_ids=[entity_id], context=Context())
+        await hass.async_block_till_done()
+        delivery = manager.history()[0]["deliveries"][entity_id]
+        assert (delivery["status"], delivery["detail"]) == ("uncertain", "satellite_lost")
+        assert manager.pending() == []
+        service.assert_awaited_once()
     finally:
         await manager.async_shutdown()
 
@@ -527,7 +699,6 @@ async def test_unmatched_or_disabled_command_never_uses_generic_hass_broadcast(h
 async def test_pending_builtin_admission_rechecks_live_policy(hass, monkeypatch, change):
     import asyncio
     from pytest_homeassistant_custom_component.common import MockUser
-    from custom_components.extended_openai_conversation_responses import intercom_permissions
     from tests_real_ha.test_cross_feature_acceptance import _agent
     from tests_real_ha.test_provider_wire_e2e import _install_wire
 
@@ -542,13 +713,13 @@ async def test_pending_builtin_admission_rechecks_live_policy(hass, monkeypatch,
     user.add_to_hass(hass)
     context = Context(user_id=user.id)
     entered, release = asyncio.Event(), asyncio.Event()
-    authorize = intercom_permissions.async_require_control_permission
+    authorize = intercom.async_broadcast_user
     async def blocked_authorization(*args, **kwargs):
         result = await authorize(*args, **kwargs)
         entered.set()
         await release.wait()
         return result
-    monkeypatch.setattr(intercom_permissions, "async_require_control_permission", blocked_authorization)
+    monkeypatch.setattr(intercom, "async_broadcast_user", blocked_authorization)
     pending = asyncio.create_task(conversation.async_converse(
         hass=hass, text="Broadcast Dinner", conversation_id=None, context=context,
         language="en", agent_id=agent.entry.entry_id))
@@ -572,4 +743,229 @@ async def test_pending_builtin_admission_rechecks_live_policy(hass, monkeypatch,
         if not pending.done():
             pending.cancel()
         await asyncio.gather(pending, return_exceptions=True)
+        await manager.async_shutdown()
+
+
+@pytest.fixture
+def real_store_io():
+    """Use actual queue storage for the admission race fixture."""
+
+
+@pytest.mark.parametrize("api", ["chat_completions", "responses"])
+@pytest.mark.parametrize(
+    ("route", "change"),
+    [
+        ("immediate", "guest"),
+        ("scheduled", "guest"),
+        ("scheduled", "expired"),
+        ("deferred", "guest"),
+        ("deferred", "expired"),
+    ],
+)
+async def test_pending_native_broadcast_rechecks_admission(
+    hass, monkeypatch, freezer, real_store_io, api, route, change
+):
+    """Apply live Guest rules and the correct clock boundary at insertion."""
+    import asyncio
+
+    from custom_components.extended_openai_conversation_responses.delayed_tools import (
+        delayed_tool_manager,
+    )
+    from pytest_homeassistant_custom_component.common import MockUser
+    from tests_real_ha.test_delayed_tool_due_reauthorization import _execute_now
+    from tests_real_ha.test_exact_action_timing import (
+        _converse,
+        _timed_agent,
+        _wire_batch,
+        _wire_formats,
+    )
+    from tests_real_ha.test_provider_wire_e2e import _install_wire
+    from tests_stress.test_native_broadcast_authorization import (
+        _SATELLITE,
+        _send_broadcast_tool,
+    )
+
+    freezer.move_to("2026-12-02T22:00:00Z")
+    monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
+    monkeypatch.setattr(intercom, "async_call_later", lambda *_: lambda: None)
+    caller = MockUser(is_owner=True).add_to_hass(hass)
+    context = Context(user_id=caller.id)
+    tool = _send_broadcast_tool()
+    if route == "deferred":
+        tool["function"] = {
+            "type": "composite",
+            "scheduling": {"mode": "deferred", "targets": "dynamic"},
+            "sequence": [tool["function"]],
+        }
+    agent = await _timed_agent(hass, api, tool=tool)
+    manager = await async_get_intercom(hass)
+    await manager.async_set_enabled(True)
+    hass.states.async_set(
+        _SATELLITE, "idle", {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE}
+    )
+    announced = []
+
+    async def announce(call):
+        announced.append((call.context.user_id, call.data["entity_id"]))
+
+    hass.services.async_register("assist_satellite", "announce", announce)
+    entered, release = asyncio.Event(), asyncio.Event()
+    authorize = intercom.async_broadcast_user
+
+    async def pause_first_authorization(*args):
+        user = await authorize(*args)
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
+        return user
+
+    monkeypatch.setattr(intercom, "async_broadcast_user", pause_first_authorization)
+    arguments = {
+        "whole_home": True,
+        "message": "Fixture announcement",
+        "timing": {"mode": "now"}
+        if route == "immediate"
+        else {"mode": "delay", "delay_seconds": 30},
+    }
+    _, text, _ = _wire_formats(api)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _wire_batch(api, ("broadcast-admission", tool["spec"]["name"], arguments)),
+            text("Done."),
+        ],
+    )
+
+    async def ask():
+        return await _converse(hass, agent, "Announce to everyone", context=context)
+
+    scheduler = delayed_tool_manager(hass)
+    assert scheduler is not None
+    record = None
+    try:
+        if route != "immediate":
+            result = await ask()
+            assert result.response.error_code is None
+            (record,) = scheduler._records.values()
+        async with asyncio.TaskGroup() as tasks:
+            execution = tasks.create_task(
+                ask()
+                if record is None
+                else _execute_now(hass, scheduler, record.call_id, freezer)
+            )
+            try:
+                # Taking over the delayed waiter advances the frozen clock by 30s.
+                reached = tasks.create_task(asyncio.wait_for(entered.wait(), 60))
+                done, _ = await asyncio.wait(
+                    (execution, reached), return_when=asyncio.FIRST_COMPLETED
+                )
+                assert reached in done
+                reached.result()
+                assert manager.history() == []
+                if change == "guest":
+                    await agent._guest_mode.async_update_trusted(indefinite=True)
+                else:
+                    freezer.move_to("2026-12-02T22:16:00Z")
+            finally:
+                release.set()
+        await hass.async_block_till_done()
+        if route == "deferred" and change == "expired":
+            assert announced == [(caller.id, _SATELLITE)]
+            (message,) = manager.history()
+            assert message["deliveries"][_SATELLITE]["status"] == "delivered"
+        else:
+            assert manager.history() == []
+            assert announced == []
+        assert not manager.pending()
+        if record is not None:
+            assert (await scheduler._store.async_load())["calls"] == []
+            assert not await scheduler._async_execute_due(record.call_id)
+            assert len(wire.requests) == 2
+    finally:
+        await manager.async_shutdown()
+
+
+@pytest.mark.parametrize("change", ["active", "deactivated", "control", "read", "busy", "expired"])
+async def test_queued_broadcast_rechecks_current_sender_authority(hass, monkeypatch, change):
+    import asyncio
+
+    from homeassistant.auth.permissions.const import POLICY_READ
+    from tests_stress.test_native_broadcast_authorization import _SATELLITE, _user
+
+    monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
+    monkeypatch.setattr(intercom, "async_call_later", lambda *_: lambda: None)
+    entry = _make_entry()
+    await _setup_entry(hass, entry)
+    caller = _user(can_control=True).add_to_hass(hass)
+    manager = await async_get_intercom(hass)
+    await manager.async_set_enabled(True)
+    announced = []
+    attrs = {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE}
+
+    async def announce(call):
+        announced.append(call.context.user_id)
+
+    hass.services.async_register("assist_satellite", "announce", announce)
+    hass.states.async_set(_SATELLITE, "responding", attrs)
+    try:
+        await manager.async_send(
+            "Queued fixture", entity_ids=[_SATELLITE], context=Context(user_id=caller.id)
+        )
+        assert manager.pending() and not announced
+        if change == "deactivated":
+            caller.is_active = False
+        elif change in {"control", "read"}:
+            actual = caller.permissions.check_entity
+            monkeypatch.setattr(
+                caller.permissions, "check_entity",
+                lambda entity, policy: False
+                if (policy == POLICY_READ) == (change == "read")
+                else actual(entity, policy),
+            )
+        if change in {"busy", "expired"}:
+            entered, release = asyncio.Event(), asyncio.Event()
+            authorize = intercom.async_broadcast_user
+
+            async def waiting_authorization(*args):
+                user = await authorize(*args)
+                entered.set()
+                await release.wait()
+                return user
+
+            with monkeypatch.context() as during_check:
+                during_check.setattr(intercom, "async_broadcast_user", waiting_authorization)
+                hass.states.async_set(_SATELLITE, "idle", attrs)
+                try:
+                    await asyncio.wait_for(entered.wait(), 5)
+                    if change == "busy":
+                        hass.states.async_set(_SATELLITE, "responding", attrs)
+                    else:
+                        manager._queues[_SATELLITE][0].deadline = 0
+                finally:
+                    release.set()
+                await hass.async_block_till_done()
+            assert not announced
+        if change == "busy":
+            assert manager.pending()
+        hass.states.async_set(_SATELLITE, "idle", attrs)
+        await hass.async_block_till_done()
+        assert not manager.pending()
+        (row,) = manager.terminal_history()
+        delivery = row["deliveries"][_SATELLITE]
+        if change in {"active", "busy"}:
+            assert announced == [caller.id]
+            assert delivery["status"] == "delivered"
+        elif change == "expired":
+            assert delivery["status"] == "expired"
+            assert delivery["detail"] == "queue_expired"
+        else:
+            assert announced == []
+            assert delivery["status"] == "failed"
+            assert delivery["detail"] == "authorization_refused"
+        hass.states.async_set(_SATELLITE, "responding", attrs)
+        hass.states.async_set(_SATELLITE, "idle", attrs)
+        await hass.async_block_till_done()
+        assert len(announced) == int(change in {"active", "busy"})
+    finally:
         await manager.async_shutdown()

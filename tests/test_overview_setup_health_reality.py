@@ -81,7 +81,7 @@ def test_setup_health_recomputes_live_state_instead_of_reusing_stale_facts(
     )
 
     first = management_setup_health.build_setup_health_facts(
-        object(),
+        SimpleNamespace(data={}),
         entry,
         subentry,
         memory_available=True,
@@ -107,7 +107,7 @@ def test_setup_health_recomputes_live_state_instead_of_reusing_stale_facts(
     }
 
     second = management_setup_health.build_setup_health_facts(
-        object(),
+        SimpleNamespace(data={}),
         entry,
         subentry,
         memory_available=False,
@@ -119,12 +119,43 @@ def test_setup_health_recomputes_live_state_instead_of_reusing_stale_facts(
     assert second["provider_runtime"]["configured_api_mode"] == "responses"
     assert second["prompt_state"] == "custom"
     assert second["exposed_entity_count"] == 3
-    assert second["memory"] == {"mode": MEMORY_MODE_MANUAL, "available": False}
+    assert second["memory"] == {
+        "mode": MEMORY_MODE_MANUAL,
+        "available": False,
+        "failed": False,
+        "repair_required": False,
+        "keyword_fallback": False,
+    }
     assert second["knowledge"] == {
         "enabled": True,
         "source_count": 4,
         "available": True,
+        "failed": False,
+        "repair_required": False,
     }
     assert second["web_search"]["enabled"] is True
     assert second["web_search"]["effective_api_mode"] == "responses"
     assert second["can_manage"] is False
+
+def test_azure_overview_projects_deployment_and_catalogue_model(hass):
+    """An Azure deployment and its underlying model have distinct roles."""
+    from custom_components.extended_openai_conversation_responses import (
+        management_loading_performance,
+    )
+
+    entry = SimpleNamespace(
+        entry_id="azure-entry", title="Azure provider", data={"api_provider": "azure"}
+    )
+    subentry = SimpleNamespace(
+        subentry_id="azure-assistant",
+        title="Azure voice assistant",
+        data={"azure_model": "gpt-5-mini", CONF_CHAT_MODEL: "household-deployment"},
+    )
+    assistant = management_loading_performance._agent_snapshot(hass, entry, subentry)
+    facts = management_setup_health.build_setup_health_facts(
+        hass, entry, subentry, memory_available=False, knowledge_source_count=None,
+        knowledge_available=False, is_admin=True, include_exposed_entities=False,
+    )
+    assert (assistant["provider"], assistant["model"]) == ("azure", "household-deployment")
+    assert assistant["azure_model"] == "gpt-5-mini"
+    assert facts["provider_runtime"]["model"] == assistant["model"]

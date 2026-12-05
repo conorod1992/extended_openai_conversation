@@ -64,7 +64,8 @@ async def test_incompatible_catalogue_status_survives_failed_status_save(
     result = await manager.async_check(force=True)
     assert result["source"] == "bundled"
     assert result["incompatible_catalog"]["schema_version"] == 999
-    assert result["last_error"] is None
+    assert result["last_error"] == "Unable to save incompatible model data status."
+    assert result["storage_error_code"] == "eoai_mutation_rejected"
     assert manager.catalog is None and manager.available_catalog is None
     assert manager.etag is None
     assert manager.store.saved is None
@@ -94,10 +95,10 @@ async def test_recovery_keeps_agent_quarantined_when_journal_readback_fails(
         ),
     )
     operation = AsyncMock(return_value="finished")
-    assert (
+    with pytest.raises(
+        HomeAssistantError, match="journal absence could not be verified"
+    ):
         await recovery._async_recovery_operation(hass, entry, subentry, operation)
-        == "finished"
-    )
     gate = get_agent_maintenance_gate(hass, "entry", "agent")
     assert gate.recovery_required
     assert (

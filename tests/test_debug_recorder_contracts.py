@@ -4,13 +4,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+import hashlib
 import json
+import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from custom_components.extended_openai_conversation_responses import debug
 from custom_components.extended_openai_conversation_responses.debug import DebugManager
+from custom_components.extended_openai_conversation_responses.usage import RequestUsage
+from homeassistant.helpers.intent import IntentResponse
 
 
 def _begin(manager: DebugManager, index: int = 0):
@@ -20,6 +25,156 @@ def _begin(manager: DebugManager, index: int = 0):
         user_input={"text": f"hello {index}"},
         incoming_conversation_id=f"conversation-{index}",
     )
+
+
+@pytest.mark.parametrize("scope", ["run", "assistant", "integration"])
+def test_debug_retention_keeps_budget_and_evicts_the_right_capture(monkeypatch, scope):
+    pool = debug._DebugPool()
+    first = DebugManager(pool)
+    second = DebugManager(pool) if scope == "integration" else first
+    sizes = iter((60, 60))
+    monkeypatch.setattr(debug, "_retained_bytes", lambda _: next(sizes))
+    monkeypatch.setattr(
+        debug, "DEBUG_MAX_RETAINED_BYTES", 100 if scope == "assistant" else 200
+    )
+    monkeypatch.setattr(
+        debug,
+        "DEBUG_MAX_TOTAL_RETAINED_BYTES",
+        50 if scope == "run" else 100 if scope == "integration" else 200,
+    )
+    one = _begin(first)
+    first.finish(one, successful=True)
+    two = _begin(second, 1)
+    second.finish(two, successful=True)
+    state = second.status()["resources"]
+    assert first.get_capture(one.debug_id) is None
+    if scope == "run":
+        assert second.get_capture(two.debug_id) is None
+        assert state["integration_retained_bytes"] == 0
+        assert state["omissions"]["run_too_large_to_retain"] == 2
+    else:
+        assert second.get_capture(two.debug_id) is two
+        assert state["integration_retained_bytes"] == 60
+        assert state["integration_evictions"] == {f"{scope}_bytes": 1}
+
+
+@pytest.mark.parametrize("error_code", [None, "no_intent_match"])
+def test_settled_intent_response_controls_trace_outcome(error_code):
+    manager = DebugManager()
+    trace = _begin(manager)
+    trace.error_type = "IntermediateFailure" if error_code is None else None
+    trace.error = {"internal": "previous error"} if error_code is None else {}
+    response = IntentResponse(language="en")
+    response.error_code = error_code
+    result = SimpleNamespace(response=response)
+    manager.finish(trace, successful=error_code is not None, result=result)
+    assert trace.successful is (error_code is None)
+    assert trace.error_type == (None if error_code is None else "IntentError")
+    assert trace.error == {}
+
+
+def test_recorder_marks_timeline_overflow_and_refuses_phases_after_release(monkeypatch):
+    monkeypatch.setattr(debug, "_MAX_TIMELINE_ENTRIES", 1)
+    manager = DebugManager()
+    trace = _begin(manager)
+    trace.timeline.clear()
+    trace.record_phase("before", {"wide": "x" * 10_000})
+    trace.record_phase("after")
+    [first] = trace.timeline
+    assert first["phase"] == "before"
+    assert first["details_truncated"]
+    assert trace.timeline_omitted >= 1
+    assert trace.capture_incomplete
+    manager.clear()
+    baseline = trace.phase
+    trace.record_phase("invalidated")
+    assert trace.phase == baseline
+    assert trace.capture_value("system_prompt", "private") is None
+    assert trace.start_provider_request("responses", (), {}) is None
+
+
+def test_unencodable_provider_event_stops_capture_without_raising(monkeypatch):
+    trace = _begin(DebugManager())
+    request = trace.start_provider_request("responses", (), {})
+    monkeypatch.setattr(debug, "_jsonable", lambda *_args, **_kwargs: "\ud800")
+    request.add_event({"type": "response.output_text.delta", "delta": "live"})
+    assert request.response_events == []
+    assert request.response_events_truncated
+
+
+async def test_stream_redactor_setup_failure_preserves_provider_iterator(monkeypatch):
+    manager = DebugManager()
+    trace = manager.begin(
+        entry_id="entry",
+        subentry_id="agent",
+        user_input={},
+        incoming_conversation_id=None,
+        credential="fixture-private-token",
+    )
+    event = {"type": "response.output_text.delta", "delta": "Live reply"}
+
+    async def stream():
+        yield event
+
+    iterator = stream()
+    redact = Mock(side_effect=RuntimeError("recorder setup failed"))
+    monkeypatch.setattr(debug, "StreamCredentialRedactor", redact)
+    endpoint = debug._DebugEndpointProxy(
+        SimpleNamespace(create=AsyncMock(return_value=iterator)), "responses"
+    )
+    with debug._ACTIVE_DEBUG_TRACE.set(trace):
+        returned = await endpoint.create(model="fixture")
+        assert [item async for item in returned] == [event]
+    redact.assert_called_once()
+    [request] = trace.provider_requests
+    assert request.response_events == []
+    assert request._event_capture_stopped
+
+
+def test_prompt_analysis_reports_size_without_claiming_unavailable_hash():
+    trace = _begin(DebugManager())
+    agent = SimpleNamespace(
+        entry=SimpleNamespace(entry_id=trace.entry_id),
+        subentry=SimpleNamespace(subentry_id=trace.subentry_id),
+    )
+    trace._analysis.remaining = 0
+    with debug._ACTIVE_DEBUG_TRACE.set(trace):
+        debug.record_system_prompt(agent, "Private system prompt", time.monotonic())
+    assert trace.prompt_metrics == {
+        "characters": len("Private system prompt"),
+        "sha256": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ({"unattainable": "private-value"}, {"__debug_truncated__": True}),
+        (["private-value"], ["<debug capture budget exhausted>"]),
+    ],
+)
+def test_debug_snapshot_stays_bounded_after_allocating_its_top_level_container(
+    value, expected
+):
+    assert debug._jsonable(value, budget=debug._CaptureBudget(128)) == expected
+
+
+@pytest.mark.parametrize(
+    "payload", [{"nested": {"large": "0123456789" * 16}}, [["0123456789" * 16]]]
+)
+def test_debug_fingerprints_are_omitted_instead_of_claiming_partial_hashes(
+    monkeypatch, payload
+):
+    monkeypatch.setattr(debug, "_MAX_METRIC_CHARACTERS", 80)
+    assert debug._original_payload_metrics(payload) == (None, None)
+
+
+def test_debug_uninspectable_payload_is_not_guessed():
+    class FailingKey:
+        def __str__(self):
+            raise ValueError("private data")
+
+    assert debug._original_payload_metrics({FailingKey(): "ignored"}) == (None, None)
 
 
 def test_debug_manager_status_configure_and_clear() -> None:
@@ -251,16 +406,15 @@ def test_jsonable_bounds_and_redacts_arbitrary_sdk_values(monkeypatch) -> None:
     assert serialized["binary"] == "<binary payload: 3 bytes>"
     assert serialized["when"].startswith("2026-01-02")
     assert serialized["data"]["authorization"] == "<redacted credential>"
-    assert serialized["model"]["api_key"] == "<redacted credential>"
-    assert serialized["as_dict"]["value"].startswith("as-d\n<truncated 3")
-    assert serialized["to_dict"]["value"].startswith("to-d\n<truncated 3")
+    for adapter in ("model", "as_dict", "to_dict"):
+        assert serialized[adapter] == "<unsupported debug value>"
     assert serialized["vars"] == {"value": "vars"}
     assert sorted(serialized["items"][1]) == [2, 3]
 
 
 def test_jsonable_adapter_failures_fall_through_without_breaking_capture() -> None:
-    assert debug._jsonable(_AdapterFallback()) == {"value": "to-dict-after-errors"}
-    assert debug._jsonable(_ReprOnly()) == "<fallback>"
+    assert debug._jsonable(_AdapterFallback()) == "<unsupported debug value>"
+    assert debug._jsonable(_ReprOnly()) == "<unsupported debug value>"
 
     nested: object = "leaf"
     for _ in range(22):
@@ -301,6 +455,47 @@ def test_usage_text_and_action_detection_support_provider_variants() -> None:
     assert debug._event_has_action({"type": "response.function_call_arguments.delta"})
     assert debug._event_has_action({"item": {"type": "web_search_call"}})
     assert not debug._event_has_action({"item": {"type": "message"}})
+
+
+def test_sdk_event_capture_does_not_materialize_an_unbounded_model_dump(monkeypatch):
+    class Event(debug.OpenAIModel):
+        type: str
+        delta: str
+
+    def reject_unbounded_dump(*args, **kwargs):
+        raise AssertionError("the SDK model must be read under the capture budget")
+
+    monkeypatch.setattr(Event, "model_dump", reject_unbounded_dump)
+    request = _request()
+    request.add_event(Event(type="response.output_text.delta", delta="reply"))
+    assert request.response_events == [
+        {"type": "response.output_text.delta", "delta": "reply"}
+    ]
+    assert request.first_text_ms is not None
+
+
+@pytest.mark.parametrize(
+    ("surface", "event"),
+    [
+        ("responses", {"type": "response.refusal.delta", "delta": "Cannot help"}),
+        ("chat_completions", {"choices": [{"delta": {"refusal": "Cannot help"}}]}),
+    ],
+)
+def test_refusal_delta_records_first_text_before_completion(
+    surface, event, monkeypatch
+):
+    request = debug.DebugProviderRequest(
+        request_id="refusal",
+        api_surface=surface,
+        started_at="now",
+        started_offset_ms=0,
+        request={},
+        metrics={},
+        _started_monotonic=10.0,
+    )
+    monkeypatch.setattr(debug.time, "monotonic", lambda: 10.25)
+    request.add_event(event)
+    assert request.first_text_ms == 250
 
 
 def test_provider_request_records_timings_usage_and_truncates(monkeypatch) -> None:
@@ -346,6 +541,54 @@ def test_provider_request_records_timings_usage_and_truncates(monkeypatch) -> No
     assert request.successful is True
     assert request.error_type is None
     assert request.as_dict()["request_id"] == "req-1"
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+def test_provider_event_byte_ceiling_and_terminal_metadata(monkeypatch, malformed):
+    request = _begin(DebugManager()).start_provider_request("responses", (), {})
+    first = {"type": "response.output_text.delta", "delta": "é😀"}
+    size = len(
+        json.dumps(first, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    )
+    # A valid event exactly at the byte ceiling fits. An event with the same
+    # character count but a smaller byte allowance must truncate.
+    monkeypatch.setattr(debug, "DEBUG_MAX_EVENT_BYTES", size)
+    request.add_event(first)
+    assert request.response_events == [first]
+    assert request.first_text_ms is not None
+
+    if malformed:
+        monkeypatch.setattr(debug, "DEBUG_MAX_EVENT_BYTES", 1000)
+        request.add_event({"type": "response.output_text.delta", "delta": "\ud800"})
+        normalized = {"type": "response.output_text.delta", "delta": r"\ud800"}
+        assert request.response_events == [first, normalized]
+        monkeypatch.setattr(debug, "DEBUG_MAX_EVENT_BYTES", size)
+        request.add_event(first)
+    else:
+        request = _begin(DebugManager()).start_provider_request("responses", (), {})
+        monkeypatch.setattr(debug, "DEBUG_MAX_EVENT_BYTES", size - 1)
+        request.add_event(first)
+        assert request.first_text_ms is not None
+    assert request.response_events == ([first, normalized] if malformed else [])
+    assert request.response_events_truncated
+
+    request.add_event({"type": "response.function_call_arguments.delta"})
+    request.add_event(
+        {
+            "type": "response.incomplete",
+            "response": {
+                "status": "incomplete",
+                "incomplete_details": {"reason": "max_output_tokens"},
+                "usage": {"input_tokens": 2, "output_tokens": 3},
+            },
+        }
+    )
+    request.finish(successful=True)
+    assert request.response_events == ([first, normalized] if malformed else [])
+    assert request.first_action_ms is not None
+    assert request.usage["total_tokens"] == 5
+    assert request.successful is False
+    assert request.error_type == "TokenLengthExceededError"
 
 
 def test_trace_request_metrics_summary_and_manager_lifecycle() -> None:
@@ -400,7 +643,7 @@ def test_debug_manager_is_scoped_per_agent() -> None:
     assert debug.get_debug_manager(hass, "entry", "two") is not first
 
 
-def test_record_current_provider_failure_is_optional_and_finishes_latest_request(
+def test_record_current_provider_failure_leaves_unrelated_request_outcome_alone(
     monkeypatch,
 ) -> None:
     error = RuntimeError("boom")
@@ -412,6 +655,7 @@ def test_record_current_provider_failure_is_optional_and_finishes_latest_request
 
     trace = _trace()
     request = trace.start_provider_request("responses", (), {})
+    request.finish(successful=True)
     token = debug._ACTIVE_DEBUG_TRACE.set(trace)
     try:
         debug.record_current_provider_failure(error)
@@ -420,8 +664,8 @@ def test_record_current_provider_failure_is_optional_and_finishes_latest_request
 
     assert trace.error_type == "RuntimeError"
     assert trace.error == {"message": "boom"}
-    assert request.successful is False
-    assert request.error_type == "RuntimeError"
+    assert request.successful is True
+    assert request.error_type is None
 
 
 class _Stream:
@@ -527,7 +771,8 @@ async def test_endpoint_proxy_is_transparent_without_trace_and_records_calls_wit
     assert len(trace.provider_requests) == 1
     request = trace.provider_requests[0]
     assert request.successful is True
-    assert request.stream_open_ms is not None
+    assert request.stream_open_ms is None
+    assert request.response_received_ms is not None
     assert request.usage["input_tokens"] == 1
 
     failed_trace = _trace()
@@ -684,9 +929,9 @@ def _residual_trace() -> debug.DebugTrace:
 
 
 def test_jsonable_adapter_failures_and_non_mapping_event_inputs() -> None:
-    """Broken optional adapters fall through safely and event probes reject scalars."""
-    assert debug._jsonable(_ToDictFailure()) == "<to-dict-fallback>"
-    assert debug._jsonable(_FlakyVars()) == "<vars-fallback>"
+    """Opaque debug objects and malformed events remain safe to inspect."""
+    assert debug._jsonable(_ToDictFailure()) == "<unsupported debug value>"
+    assert debug._jsonable(_FlakyVars())["value"] == "present"
 
     assert debug._event_has_text("not-an-event") is False
     assert debug._event_has_action(42) is False
@@ -746,6 +991,69 @@ async def test_debug_stream_optional_context_and_close_paths() -> None:
     assert sync_request.successful is True
 
 
+@pytest.mark.parametrize("hook", ["__aiter__", "__aenter__", "__aexit__", "close"])
+async def test_debug_stream_records_delegate_hook_failure_once(monkeypatch, hook):
+    failure = RuntimeError("provider stream hook failed")
+
+    class Delegate(_SyncCloseStream):
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+    def raise_failure(*_args):
+        raise failure
+
+    async def raise_async_failure(*_args):
+        raise failure
+
+    request = _request("hook-failure")
+    wrapped = debug._DebugAsyncStream(Delegate(), request)
+    replacement = raise_failure if hook == "__aiter__" else raise_async_failure
+    with monkeypatch.context() as faults:
+        faults.setattr(Delegate, hook, replacement)
+        with pytest.raises(RuntimeError) as caught:
+            if hook == "__aiter__":
+                aiter(wrapped)
+            elif hook == "__aexit__":
+                async with wrapped:
+                    pass
+            else:
+                await getattr(wrapped, hook)()
+        assert caught.value is failure
+
+    assert request.successful is False
+    assert request.error_type == "RuntimeError"
+    public_error = {"code": "provider_error", "message": "Provider request failed"}
+    assert request.error == public_error
+    assert await wrapped.close() == "sync-closed"
+    assert request.successful is False
+    assert request.error == public_error
+
+
+async def test_debug_stream_context_returns_delegate_metadata_unchanged():
+    session = object()
+
+    class Delegate(_BareStream):
+        async def __aenter__(self):
+            return session
+
+        async def __aexit__(self, *_args):
+            return True
+
+    request = _request("metadata-context")
+    async with debug._DebugAsyncStream(Delegate(), request) as entered:
+        assert entered is session
+        raise ValueError("delegate suppresses the caller error")
+    assert request.successful is False
+    assert request.error_type == "ValueError"
+    assert request.error == {
+        "code": "provider_error",
+        "message": "Provider request failed",
+    }
+
+
 class _ResidualEndpoint:
     def __init__(self, result) -> None:
         self.result = result
@@ -760,3 +1068,124 @@ async def test_endpoint_proxy_leaves_stream_untouched_without_active_trace() -> 
     proxy = debug._DebugEndpointProxy(_ResidualEndpoint(stream), "responses")
 
     assert await proxy.create(input="hello") is stream
+
+
+@pytest.mark.parametrize(
+    "snapshot",
+    [
+        {"type": "response.output_text.done", "text": "answer"},
+        {"type": "response.refusal.done", "refusal": "answer"},
+        {
+            "type": "response.content_part.done",
+            "part": {"type": "output_text", "text": "answer"},
+        },
+        {
+            "type": "response.output_item.done",
+            "item": {
+                "type": "message",
+                "content": [{"type": "refusal", "refusal": "answer"}],
+            },
+        },
+    ],
+)
+def test_first_text_tracks_responses_snapshots_before_the_terminal_event(snapshot):
+    manager = DebugManager()
+    manager.configure(enabled=True, limit=5)
+    provider = _begin(manager).start_provider_request("responses", (), {})
+    provider.add_event({"type": "response.output_text.done", "text": ""})
+    assert provider.first_text_ms is None
+    provider.add_event(snapshot)
+    assert provider.first_text_ms is not None
+
+
+async def test_debug_capture_limit_does_not_intercept_uncaptured_provider_calls(
+    monkeypatch,
+):
+    monkeypatch.setattr(debug, "DEBUG_MAX_PROVIDER_REQUESTS", 1)
+    manager = DebugManager()
+    manager.configure(enabled=True, limit=5)
+    trace = _begin(manager)
+    response = _BareStream()
+    endpoint = debug._DebugEndpointProxy(_ResidualEndpoint(response), "responses")
+    token = debug._ACTIVE_DEBUG_TRACE.set(trace)
+    try:
+        captured = await endpoint.create(input="first", stream=True)
+        assert isinstance(captured, debug._DebugAsyncStream)
+        await captured.close()
+        for query in ("second", "third"):
+            attempt = debug.DebugProviderAttempt()
+            assert await attempt.create(endpoint, input=query, stream=True) is response
+            assert attempt.request is None
+            attempt.finish()
+        assert len(trace.provider_requests) == 1
+        assert trace.provider_requests_omitted == 2
+        assert trace.provider_requests[0].successful is True
+        assert trace.capture_incomplete
+        assert (
+            trace.notes.count("Additional provider calls were omitted from capture.")
+            == 1
+        )
+    finally:
+        debug._ACTIVE_DEBUG_TRACE.reset(token)
+
+
+def test_debug_payload_fingerprint_hashes_redacted_dataclass_content():
+    @dataclass
+    class Request:
+        api_key: str
+        text: str
+
+    data = '{"api_key":"<redacted credential>","text":"café"}'
+    expected = (len(data), hashlib.sha256(data.encode()).hexdigest())
+    assert debug._original_payload_metrics(Request("first key", "café")) == expected
+    assert debug._original_payload_metrics(Request("second key", "café")) == expected
+    assert debug._original_payload_metrics(Request("first key", "changed")) != expected
+
+
+@pytest.mark.parametrize("kind", ["mapping", "sequence"])
+def test_debug_fingerprint_exits_when_opening_delimiter_exceeds_budget(
+    monkeypatch, kind
+):
+    class Uninspectable:
+        def __repr__(self):
+            pytest.fail("metric writer inspected a value after exhausting its budget")
+
+    monkeypatch.setattr(debug, "_MAX_METRIC_CHARACTERS", 0)
+    item = Uninspectable()
+    payload = {"private": item} if kind == "mapping" else [item]
+    assert debug._original_payload_metrics(payload) == (None, None)
+
+
+def test_debug_already_accounted_usage_is_immune_to_late_reported_totals():
+    request = _request("usage")
+    request.set_accounted_usage(RequestUsage(input_tokens=9, output_tokens=4))
+    request.add_event(
+        {
+            "type": "response.completed",
+            "response": {"usage": {"input_tokens": 900, "output_tokens": 400}},
+        }
+    )
+    assert request.usage["input_tokens"] == 9
+    assert request.usage["output_tokens"] == 4
+    assert len(request.response_events) == 1
+
+
+@pytest.mark.parametrize("visible_part", ["output_text", "refusal", None])
+def test_completed_responses_debug_counts_tools_and_only_visible_output(visible_part):
+    message = {
+        "type": "message",
+        "content": [
+            {"type": "output_text", "text": ""},
+            {"type": "refusal", "refusal": ""},
+            {"type": "reasoning", "text": "not presented"},
+        ],
+    }
+    if visible_part is not None:
+        key = "text" if visible_part == "output_text" else "refusal"
+        message["content"].append({"type": visible_part, key: "presented"})
+    request = _request("completed")
+    request.add_event(
+        {"output": [message, {"type": "web_search_call"}]}, completed=True
+    )
+    assert (request.first_text_ms is not None) == (visible_part is not None)
+    assert request.first_action_ms is not None

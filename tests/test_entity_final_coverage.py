@@ -17,8 +17,116 @@ from custom_components.extended_openai_conversation_responses.entity import (
     ExtendedOpenAIBaseLLMEntity,
 )
 from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
+    BackendExecutionFailure,
+    ExecutionFailure,
     tool_result_data,
 )
+from custom_components.extended_openai_conversation_responses.provider_chat_filter import (
+    chat_choice_metadata,
+    validate_azure_chat_filter_results,
+)
+from custom_components.extended_openai_conversation_responses.provider_output_budget import (
+    ProviderOutputBudget,
+)
+from homeassistant.components import conversation
+from homeassistant.exceptions import HomeAssistantError
+
+
+@pytest.mark.parametrize("failure", [BackendExecutionFailure, ExecutionFailure])
+def test_normalized_tool_failure_retains_the_original_failure_contract(failure):
+    source = failure({7: {"floats": (1.0, 2.0)}, "7": "original"})
+    normalized = entity_module._normalize_function_result(source)
+    assert type(normalized) is failure
+    assert normalized == {"7_": {"floats": (1.0, 2.0)}, "7": "original"}
+
+
+@pytest.mark.parametrize(
+    ("schemas", "disjoint"),
+    [
+        ([False, {"type": "string"}], False),
+        (
+            [
+                {
+                    "type": "object",
+                    "required": ["kind"],
+                    "properties": {"kind": {"enum": ["a", "b"]}},
+                },
+                {
+                    "type": "object",
+                    "required": ["kind"],
+                    "properties": {"kind": {"const": "c"}},
+                },
+            ],
+            True,
+        ),
+        (
+            [
+                {
+                    "type": "object",
+                    "required": ["kind"],
+                    "properties": {"kind": {"enum": ["a", "b"]}},
+                },
+                {
+                    "type": "object",
+                    "required": ["kind"],
+                    "properties": {"kind": {"enum": ["b", "c"]}},
+                },
+            ],
+            False,
+        ),
+    ],
+)
+def test_alternative_schema_proof_checks_discriminator_enums(schemas, disjoint):
+    assert entity_module._disjoint_schema_alternatives(schemas) is disjoint
+
+
+def test_responses_history_falls_back_to_visible_text_for_malformed_native_output():
+    content = conversation.AssistantContent(
+        agent_id="assistant",
+        content="This was spoken",
+        native=SimpleNamespace(
+            type="message", model_dump=lambda **_: {"type": "message", "text": "\ud800"}
+        ),
+    )
+    assert entity_module._convert_content_to_responses_param([content]) == [
+        {"type": "message", "role": "assistant", "content": "This was spoken"}
+    ]
+
+
+@pytest.mark.parametrize("failure", [OSError, HomeAssistantError])
+def test_invalid_earlier_attachment_cannot_obscure_a_usable_pdf(
+    tmp_path, monkeypatch, failure
+):
+    pdf = tmp_path / "guide.pdf"
+    image = tmp_path / "recent.png"
+    pdf.write_bytes(b"fixture pdf")
+    image.write_bytes(b"fixture image")
+    original = entity_module.bounded_local_file_size
+
+    def size(path, total):
+        if path == image:
+            raise failure("fixture error")
+        return original(path, total)
+
+    monkeypatch.setattr(entity_module, "bounded_local_file_size", size)
+    old = SimpleNamespace(mime_type="application/pdf", path=str(pdf))
+    recent = SimpleNamespace(mime_type="image/png", path=str(image))
+    ignored = SimpleNamespace(mime_type="audio/wav", path="unused")
+    assert entity_module._pdf_attachment_routing([[old], [ignored, recent]]) == (
+        False,
+        True,
+    )
+
+
+def test_azure_unknown_annotation_shapes_do_not_certify_filtering():
+    budget = ProviderOutputBudget()
+    validate_azure_chat_filter_results([{"metadata": "unknown"}, {}], budget)
+    with pytest.raises(HomeAssistantError, match="Provider content filtering failed"):
+        validate_azure_chat_filter_results("unrecognized annotations", budget)
+    with pytest.raises(
+        entity_module.ProviderStreamError, match="invalid Chat choice metadata"
+    ):
+        chat_choice_metadata(SimpleNamespace(model_extra=["metadata"]))
 
 
 class _AssistantContent:
@@ -78,7 +186,7 @@ def provider_loop_entity(monkeypatch):
     instance._usage = None
     instance._async_add_attachments = AsyncMock()
     instance._transform_chat_stream = (
-        lambda _chat_log, _stream, _usage, *, effective_output_limit: object()
+        lambda _chat_log, _stream, _usage, *, effective_output_limit, reasoning_route=None: object()
     )
     instance._truncate_message_history = AsyncMock()
 
@@ -91,7 +199,9 @@ def provider_loop_entity(monkeypatch):
             provider_tools=(),
         ),
     )
-    monkeypatch.setattr(entity_module, "_convert_content_to_param", lambda *_args: [])
+    monkeypatch.setattr(
+        entity_module, "_convert_content_to_param", lambda *_args, reasoning_route=None: []
+    )
     monkeypatch.setattr(entity_module, "_format_tools", lambda _tools, _mode: [])
     monkeypatch.setattr(
         entity_module,
@@ -194,7 +304,7 @@ async def test_function_group_loader_failure_appends_unresolved_results(
         entity_module, "append_unresolved_tool_results", append_unresolved
     )
 
-    def failing_loader(_groups, _max_tools, _loader_available):
+    def failing_loader(_groups, _admission):
         raise RuntimeError("loader failed")
 
     with pytest.raises(RuntimeError, match="loader failed"):

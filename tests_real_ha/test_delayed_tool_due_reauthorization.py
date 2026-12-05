@@ -25,9 +25,17 @@ from custom_components.extended_openai_conversation_responses.const import (
 from custom_components.extended_openai_conversation_responses.delayed_tools import (
     DATA_DELAYED_TOOL_MANAGER,
     DelayedToolManager,
+    scheduled_action_local_time,
+)
+from custom_components.extended_openai_conversation_responses.ha_schema import schema_for_ha
+from custom_components.extended_openai_conversation_responses.ha_permissions import (
+    bind_active_ha_context,
 )
 from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
     tool_result_data,
+)
+from custom_components.extended_openai_conversation_responses.live_subentry_updates import (
+    update_live_subentry,
 )
 from homeassistant.auth.models import Group
 from homeassistant.auth.permissions.const import (
@@ -42,6 +50,7 @@ from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import llm
 from homeassistant.util import dt as dt_util
 from tests_real_ha.test_provider_wire_e2e import _agent
+from tests_stress.native_light_fixture import install_lights
 
 _ENTITY_ID = "light.delayed_due_reauthorization"
 _USER_ID = "delayed-due-reauthorization-user"
@@ -116,18 +125,28 @@ async def _schedule_delayed_call(
         device_id=_DEVICE_ID,
     )
 
-    result = await agent._execute_function_tool(
-        function_tool,
-        tool_input,
-        llm_context,
-        [],
-    )
+    with bind_active_ha_context(llm_context.context):
+        if agent._guest_mode.is_active():
+            live = agent._effective_guest_policy()
+            assert live.allows_configured_tool(_TOOL_NAME), live
+            assert live.allows_entity_control(_ENTITY_ID), live
+        result = await agent._execute_function_tool(
+            function_tool,
+            tool_input,
+            llm_context,
+            [],
+        )
 
-    assert tool_result_data(result) == {"result": "Scheduled"}
     created = set(manager._records) - before
-    assert len(created) == 1
+    assert len(created) == 1, tool_result_data(result)
     delayed_call_id = created.pop()
     record = manager._records[delayed_call_id]
+    assert tool_result_data(result) == {
+        "result": "Scheduled",
+        "action_id": record.call_id,
+        "scheduled_at": record.due_at,
+        "scheduled_at_local": scheduled_action_local_time(agent.hass, record.due_at),
+    }
     assert record.tool_name == _TOOL_NAME
     assert record.user_id == user.id
     assert record.device_id == _DEVICE_ID
@@ -139,13 +158,9 @@ async def _execute_now(
     hass: HomeAssistant, manager: DelayedToolManager, call_id: str, freezer
 ) -> None:
     """Advance to the actual due time; retain production time and lease checks."""
-    task = manager._tasks.get(call_id)
+    task = manager._tasks.pop(call_id, None)
     if task is not None and not task.done():
-        # Give the production waiter one event-loop turn so cancellation is handled
-        # inside _async_wait_and_execute(). Cancelling a task before its coroutine has
-        # ever started can skip that coroutine's finally block, which owns _tasks
-        # cleanup, and would make this wall-clock shortcut manufacture stale state.
-        await asyncio.sleep(0)
+        # This helper explicitly takes over the waiter to advance the wall clock.
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
@@ -178,7 +193,13 @@ async def test_delayed_native_tool_reauthorizes_live_user_when_due(
     # time, so put this acceptance test through the same normalization/reload path a
     # real management save uses before exercising authorization changes.
     entry_id = agent.entry.entry_id
-    normalized = normalize_agent_config(dict(agent.subentry.data))
+    normalized = normalize_agent_config(
+        {
+            **agent.subentry.data,
+            "guest_function_policy": "on",
+            "guest_excluded_entities": [_ENTITY_ID],
+        }
+    )
     hass.config_entries.async_update_subentry(
         agent.entry,
         agent.subentry,
@@ -195,11 +216,19 @@ async def test_delayed_native_tool_reauthorizes_live_user_when_due(
     assert isinstance(manager, DelayedToolManager)
 
     calls: list[Any] = []
+    validations: list[dict] = []
+
+    def stateful_schema(data: dict) -> dict:
+        validations.append(dict(data))
+        return data
 
     async def turn_off(call: Any) -> None:
         calls.append(call)
+        hass.states.async_set(_ENTITY_ID, "off")
 
-    hass.services.async_register("light", "turn_off", turn_off)
+    hass.services.async_register(
+        "light", "turn_off", turn_off, schema=schema_for_ha(stateful_schema)
+    )
     hass.states.async_set(
         _ENTITY_ID,
         "on",
@@ -213,6 +242,7 @@ async def test_delayed_native_tool_reauthorizes_live_user_when_due(
     permission_call = await _schedule_delayed_call(
         agent, manager, user, "call-delayed-permission-revoked"
     )
+    assert len(validations) == 1
     assert calls == []
 
     _set_control_permission(user, allowed=False)
@@ -220,17 +250,20 @@ async def test_delayed_native_tool_reauthorizes_live_user_when_due(
     assert not user.permissions.check_entity(_ENTITY_ID, POLICY_CONTROL)
 
     await _execute_now(hass, manager, permission_call, freezer)
+    assert len(validations) == 1
     assert calls == []
 
     _set_control_permission(user, allowed=True)
     inactive_call = await _schedule_delayed_call(
         agent, manager, user, "call-delayed-user-deactivated"
     )
+    assert len(validations) == 2
     await hass.auth.async_update_user(user, is_active=False)
     await hass.async_block_till_done()
     assert user.is_active is False
 
     await _execute_now(hass, manager, inactive_call, freezer)
+    assert len(validations) == 2
     assert calls == []
 
     await hass.auth.async_update_user(user, is_active=True)
@@ -241,9 +274,40 @@ async def test_delayed_native_tool_reauthorizes_live_user_when_due(
     recovery_call = await _schedule_delayed_call(
         agent, manager, user, "call-delayed-reauthorization-recovered"
     )
+    assert len(validations) == 3
+    assert not calls
+    assert hass.states.get(_ENTITY_ID).state == "on"
     await _execute_now(hass, manager, recovery_call, freezer)
 
+    assert len(validations) == 4
     assert len(calls) == 1
     assert calls[0].data["entity_id"] == [_ENTITY_ID]
     assert calls[0].context.user_id == user.id
+    assert hass.states.get(_ENTITY_ID).state == "off"
     assert manager._records == {}
+
+    calls.clear()
+    validations.clear()
+    hass.services.async_remove("light", "turn_off")
+    hass.states.async_remove(_ENTITY_ID)
+    await install_lights(hass, [_ENTITY_ID], turn_off)
+    owner_call = await _schedule_delayed_call(agent, manager, user, "call-before-guest")
+    await agent._guest_mode.async_update_trusted(indefinite=True)
+    assert manager._records[owner_call].status == "pending"
+    await _execute_now(hass, manager, owner_call, freezer)
+    assert not calls and not validations
+    assert hass.states.get(_ENTITY_ID).state == "on"
+
+    update_live_subentry(
+        hass, agent.entry, agent.subentry,
+        data={**agent.subentry.data, "guest_excluded_entities": []},
+    )
+    await hass.async_block_till_done()
+    assert agent.subentry.data["guest_excluded_entities"] == []
+    guest_call = await _schedule_delayed_call(agent, manager, user, "call-during-guest")
+    await agent._guest_mode.async_disable_trusted()
+    assert manager._records[guest_call].status == "pending"
+    await _execute_now(hass, manager, guest_call, freezer)
+    assert len(calls) == 1
+    assert calls[0].context.user_id == user.id
+    assert hass.states.get(_ENTITY_ID).state == "off"

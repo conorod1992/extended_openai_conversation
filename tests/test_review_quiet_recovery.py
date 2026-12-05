@@ -12,6 +12,10 @@ from custom_components.extended_openai_conversation_responses import (
     quiet_hours as qh,
     quiet_hours_runtime as runtime,
 )
+from custom_components.extended_openai_conversation_responses.mutation_outcomes import (
+    mutation_failure,
+)
+from homeassistant.exceptions import HomeAssistantError
 from tests.test_quiet_hours_runtime import (
     _config,
     _install_registry,
@@ -191,8 +195,9 @@ async def test_restore_save_failure_keeps_retry_without_repeating_manual_changes
     assert restarted.active is None
 
 
+@pytest.mark.parametrize("timer_failure", [False, True])
 async def test_cancelled_config_write_is_settled_before_readback_and_restoration(
-    hass, monkeypatch, timers
+    hass, monkeypatch, timers, timer_failure
 ):
     manager = await _manager(hass, monkeypatch, True)
     entered, finish = asyncio.Event(), asyncio.Event()
@@ -209,18 +214,54 @@ async def test_cancelled_config_write_is_settled_before_readback_and_restoration
     manager._store = SimpleNamespace(
         async_save=save, async_load=AsyncMock(side_effect=lambda: deepcopy(persisted))
     )
+    reconciling, finish_reconciliation = asyncio.Event(), asyncio.Event()
+    original_reconcile = manager.async_reconcile
+
+    async def reconcile():
+        reconciling.set()
+        await finish_reconciliation.wait()
+        await original_reconcile()
+
+    monkeypatch.setattr(manager, "async_reconcile", reconcile)
+    if timer_failure:
+        monkeypatch.setattr(
+            manager, "_reschedule", Mock(side_effect=RuntimeError("timer failure"))
+        )
     task = asyncio.create_task(
         manager.async_update_config(_config(enabled=False).as_dict())
     )
-    await entered.wait()
-    task.cancel()
-    await asyncio.sleep(0)
-    assert not task.done()
-    finish.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        task.cancel("while writing")
+        await asyncio.sleep(0)
+        assert not task.done()
+        finish.set()
+        await asyncio.wait_for(reconciling.wait(), 2)
+        task.cancel("while reconciling")
+        await asyncio.sleep(0)
+        assert not task.done()
+        finish_reconciliation.set()
+        with pytest.raises(asyncio.CancelledError, match="while writing"):
+            await task
+    finally:
+        finish.set()
+        finish_reconciliation.set()
+        await asyncio.gather(task, return_exceptions=True)
     assert not manager.config.enabled
     assert hass.states.get("media_player.bedroom").attributes["volume_level"] == 0.8
+    assert manager.active is None
+
+
+async def test_timer_failure_reports_confirmed_config_as_committed(hass, monkeypatch, timers):
+    manager = await _manager(hass, monkeypatch, True)
+    monkeypatch.setattr(
+        manager, "_reschedule", Mock(side_effect=RuntimeError("timer failure"))
+    )
+
+    with pytest.raises(HomeAssistantError, match="policy was saved") as failure:
+        await manager.async_update_config(_config(enabled=False).as_dict())
+    assert mutation_failure(failure.value).outcome == "committed"
+    assert not manager.config.enabled
     assert manager.active is None
 
 

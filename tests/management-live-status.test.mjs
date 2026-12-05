@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {watchLiveStatus, stopLiveStatus} from "../custom_components/extended_openai_conversation_responses/frontend/management-live-status.js";
 import {bindOwnedEvent} from "../custom_components/extended_openai_conversation_responses/frontend/management-owned-events.js";
-import {hasPendingBroadcast} from "../custom_components/extended_openai_conversation_responses/frontend/overview-broadcast.js";
+import {hasPendingBroadcast, watchBroadcastStatus} from "../custom_components/extended_openai_conversation_responses/frontend/overview-broadcast.js";
 import {ensureRequestRuleTranslations} from "../custom_components/extended_openai_conversation_responses/frontend/request-rules-ui-impl.js";
 
 const target = new EventTarget();
@@ -57,3 +57,60 @@ try {
 assert.equal(hasPendingBroadcast({history:[{deliveries:{speaker:{status:"waiting_idle"}}}]}),true);
 assert.equal(hasPendingBroadcast({history:[{deliveries:{speaker:{status:"delivered"}}}]}),false);
 assert.equal(hasPendingBroadcast({history:[{deliveries:{speaker:{status:"failed"}}}]}),false);
+
+{
+  const due = new Map();
+  const realNow = Date.now;
+  const realDocument = globalThis.document;
+  let now = 0;
+  globalThis.setTimeout = (callback, delay) => {
+    due.set(++serial, {callback, delay});
+    return serial;
+  };
+  globalThis.clearTimeout = id => due.delete(id);
+  Date.now = () => now;
+  const overview = {_viewKey:()=>"overview", isConnected:true};
+  const pending = id => ({id, deliveries:{speaker:{status:"delivering"}}});
+  let snapshot = {pending:[pending("long")]};
+  let broadcastReads = 0;
+  const refresh = async () => { broadcastReads++; return snapshot; };
+  const advance = async target => {
+    while (now < target) {
+      assert.equal(due.size, 1);
+      const {callback, delay} = due.values().next().value;
+      due.clear();
+      now += delay;
+      await callback();
+    }
+  };
+  try {
+    watchBroadcastStatus(overview, snapshot, refresh);
+    // Wait a maximum queue TTL and announcement interval.
+    await advance((3600 + 632) * 1000);
+    assert.equal(due.size, 1);
+    // A fresh admission observed by the existing watcher renews its budget.
+    snapshot = {pending:[pending("overlap")]};
+    await advance(now + 1);
+    await advance(now + 3600 * 1000);
+    assert.equal(due.size, 1);
+    snapshot = {pending:[]};
+    await advance(now + 1);
+    assert.equal(due.values().next().value.delay, 20000);
+    globalThis.document = {hidden:true};
+    const readsWhileHidden = broadcastReads;
+    await advance(now + 1);
+    assert.equal(broadcastReads, readsWhileHidden);
+    globalThis.document = {hidden:false};
+    snapshot = {pending:[pending("external")]};
+    await advance(now + 1);
+    assert.equal(broadcastReads, readsWhileHidden + 1);
+    assert.equal(due.values().next().value.delay, 1000);
+  } finally {
+    stopLiveStatus(overview);
+    Date.now = realNow;
+    if (realDocument === undefined) delete globalThis.document;
+    else globalThis.document = realDocument;
+    globalThis.setTimeout = realSet;
+    globalThis.clearTimeout = realClear;
+  }
+}

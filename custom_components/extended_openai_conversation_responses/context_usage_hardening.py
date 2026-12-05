@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field as dataclass_field, replace
 from hashlib import sha256
 import json
@@ -11,7 +11,15 @@ import logging
 import math
 from typing import Any
 
-from .usage import RequestUsage, extract_usage
+from .usage import (
+    OMITTED_PROVIDER_USAGE_DETAILS,
+    STANDARD_PROVIDER_USAGE_DETAILS,
+    RequestUsage,
+    extract_usage,
+    is_usage_count,
+    provider_usage_detail_counts,
+    set_optional_usage_detail,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _TRAILING_USAGE_TIMEOUT = 0.2
@@ -58,6 +66,14 @@ class RequestTokenMeasurements:
 
     reported: RequestUsage = dataclass_field(default_factory=RequestUsage)
     context_estimate: int | None = None
+    web_search_used: bool = False
+    tool_calls_requested: int = 0
+    reported_headlines: int = 0
+    reported_cache: bool = False
+
+    def record_web_search(self) -> None:
+        """Record a completed hosted tool before Home Assistant materializes it."""
+        self.web_search_used = True
 
     @property
     def context_tokens(self) -> int:
@@ -92,54 +108,47 @@ def _usage_value(source: Any, key: str) -> Any:
     )
 
 
-def _reported_count(value: Any) -> bool:
-    """Distinguish an explicitly reported zero from an absent/invalid count."""
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
-
-
-def _reported_details(details: Any) -> Iterator[tuple[str, int]]:
-    """Yield valid explicit detail counts, excluding SDK model defaults."""
-    supplied = getattr(details, "model_fields_set", None)
-    if hasattr(details, "model_dump"):
-        details = details.model_dump(exclude_none=True)
-    elif not isinstance(details, Mapping) and hasattr(details, "__dict__"):
-        details = vars(details)
-    if isinstance(details, Mapping):
-        for name, value in details.items():
-            if isinstance(supplied, set) and name not in supplied:
-                continue
-            if _reported_count(value):
-                yield name, value
-
-
 def _has_reported_details(raw: Any) -> bool:
     """Accept sparse detail reports, including explicit zero corrections."""
-    return any(
-        next(_reported_details(_usage_value(raw, alias)), None) is not None
-        for alias in (
-            "input_tokens_details",
-            "prompt_tokens_details",
-            "output_tokens_details",
-            "completion_tokens_details",
-        )
-    )
+    for direction, alias, headline in (
+        ("input", "input_tokens_details", "cached_tokens"),
+        ("input", "prompt_tokens_details", "cached_tokens"),
+        ("output", "output_tokens_details", "reasoning_tokens"),
+        ("output", "completion_tokens_details", "reasoning_tokens"),
+    ):
+        details = _usage_value(raw, alias)
+        if (
+            is_usage_count(_usage_value(details, headline))
+            or next(
+                provider_usage_detail_counts(
+                    details,
+                    supplied_only=True,
+                    standard=STANDARD_PROVIDER_USAGE_DETAILS[direction],
+                ),
+                None,
+            )
+            is not None
+        ):
+            return True
+    return False
 
 
 def _merge_provider_usage(
-    previous: RequestUsage, raw: Any, normalized: RequestUsage
+    target: RequestTokenMeasurements, raw: Any, normalized: RequestUsage
 ) -> RequestUsage:
     """Update supplied cumulative fields without adding repeated snapshots."""
+    previous = target.reported
     merged = replace(previous, details=dict(previous.details))
     components_updated: set[str] = set()
     for field, aliases in (
         ("input_tokens", ("input_tokens", "prompt_tokens")),
         ("output_tokens", ("output_tokens", "completion_tokens")),
     ):
-        if any(_reported_count(_usage_value(raw, alias)) for alias in aliases):
+        if any(is_usage_count(_usage_value(raw, alias)) for alias in aliases):
             setattr(merged, field, getattr(normalized, field))
             components_updated.add(field)
     total = _usage_value(raw, "total_tokens")
-    if _reported_count(total) and total > 0:
+    if is_usage_count(total) and total > 0:
         merged.total_tokens = total
     elif components_updated and (
         len(components_updated) == 2
@@ -148,7 +157,8 @@ def _merge_provider_usage(
     ):
         # Derive from all known provider components, never a local input estimate.
         # Preserve an unexplained provider total until its components are known.
-        merged.total_tokens = merged.input_tokens + merged.output_tokens
+        derived_total = merged.input_tokens + merged.output_tokens
+        merged.total_tokens = derived_total if is_usage_count(derived_total) else 0
 
     for prefix, aliases, key, field in (
         (
@@ -165,14 +175,16 @@ def _merge_provider_usage(
         ),
     ):
         details = _usage_value(raw, aliases[0]) or _usage_value(raw, aliases[1])
-        if _reported_count(_usage_value(details, key)):
+        if is_usage_count(_usage_value(details, key)):
             setattr(merged, field, getattr(normalized, field))
-        for name, value in _reported_details(details):
-            detail_key = f"{prefix}_{name}"
-            if value:
-                merged.details[detail_key] = value
-            else:
-                merged.details.pop(detail_key, None)
+            if prefix == "input":
+                target.reported_cache = True
+        for name, value in provider_usage_detail_counts(
+            details,
+            supplied_only=True,
+            standard=STANDARD_PROVIDER_USAGE_DETAILS[prefix],
+        ):
+            set_optional_usage_detail(merged.details, f"{prefix}_{name}", value)
     return merged
 
 
@@ -186,11 +198,28 @@ def _capture_provider_usage(
     """
     if target is None or raw_usage is None:
         return None
+    # Track presence separately from accounting. Explicit zero is evidence even
+    # when a placeholder zero snapshot must leave prior billed counts intact.
+    if target.reported_headlines != 7:
+        for mask, names in (
+            (1, ("input_tokens", "prompt_tokens")),
+            (2, ("output_tokens", "completion_tokens")),
+            (4, ("total_tokens",)),
+        ):
+            if any(is_usage_count(_usage_value(raw_usage, name)) for name in names):
+                target.reported_headlines |= mask
     normalized = extract_usage(raw_usage)
     if _has_token_count(normalized) or _has_reported_details(raw_usage):
-        target.reported = _merge_provider_usage(target.reported, raw_usage, normalized)
+        target.reported = _merge_provider_usage(target, raw_usage, normalized)
         if target.reported.input_tokens > 0:
             target.context_estimate = None
+    if normalized.details.get(OMITTED_PROVIDER_USAGE_DETAILS):
+        # Publish omissions independently of measurement eligibility and keep
+        # any previously returned RequestUsage snapshot independent.
+        target.reported = replace(
+            target.reported,
+            details={**target.reported.details, OMITTED_PROVIDER_USAGE_DETAILS: 1},
+        )
     return normalized
 
 
@@ -319,14 +348,20 @@ async def async_recover_trailing_usage(
     the request owner still closes the provider stream. Expired/cancelled reads
     cannot change accounting, even if an iterator suppresses cancellation.
     """
+    from .debug import debug_capture, debug_stream_for_usage_recovery
+
     owner = asyncio.current_task()
     if owner is not None and owner.cancelling():
         raise asyncio.CancelledError
+    result, capture = debug_stream_for_usage_recovery(result)
+    trailing_event: Any = None
+    trailing_count = 0
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _TRAILING_USAGE_TIMEOUT
     active = True
 
     async def collect() -> None:
+        nonlocal trailing_event, trailing_count
         try:
             iterator = aiter(result)
             for _ in range(_TRAILING_USAGE_EVENT_LIMIT):
@@ -335,6 +370,11 @@ async def async_recover_trailing_usage(
                 event = await anext(iterator)
                 if not active or loop.time() >= deadline:
                     return
+                if capture is not None:
+                    # Do not hold a collection of unmeasured SDK payloads or
+                    # traverse them under the authoritative recovery deadline.
+                    trailing_event = event
+                    trailing_count += 1
                 response = getattr(event, "response", None)
                 raw = getattr(response, "usage", None)
                 if raw is None:
@@ -360,6 +400,11 @@ async def async_recover_trailing_usage(
         active = False
         if not task.done():
             task.cancel()
+
+    if capture is not None and trailing_count:
+        capture.capture_incomplete |= trailing_count > 1
+        with debug_capture(capture):
+            capture.add_event(trailing_event)
 
 
 async def async_validate_tool_call_ids_with_usage(
@@ -395,7 +440,7 @@ async def normalized_chat_stream(
 
 async def normalized_responses_stream(
     chat_log: Any, result: Any, request_usage: RequestTokenMeasurements | None
-) -> AsyncIterator[Any]:
+) -> AsyncGenerator[Any]:
     """Apply usage before the Responses parser can yield, fail or be closed."""
     iterator = aiter(result)
     try:
@@ -409,7 +454,7 @@ async def normalized_responses_stream(
                 reported is not None
                 and _has_token_count(reported)
                 and getattr(event, "type", "")
-                not in {"response.completed", "response.incomplete"}
+                not in ("response.completed", "response.incomplete")
             ):
                 _trace_provider_usage(chat_log, reported)
             yield event

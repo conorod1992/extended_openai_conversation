@@ -12,9 +12,13 @@ for (const bundled of [false, true]) {
       const original = host._hass.callWS.bind(host._hass);
       host._hass.config.time_zone = "America/New_York";
       host.__dailyUsageBounds = [];
+      host.__usageSummaryGeneration = "before-request";
       host._hass.callWS = async message => {
         if (message.section !== "usage") return original(message);
-        if (message.action === "summary") return {today:{date:"2026-09-12"}};
+        if (message.action === "summary") return {
+          today:{date:"2026-09-12"}, lifetime:{total_tokens:100},
+          accounting_generation: host.__usageSummaryGeneration,
+        };
         if (message.action === "runs") return {runs:[]};
         if (message.action === "daily") {
           const {start_date, end_date} = message;
@@ -24,11 +28,12 @@ for (const bundled of [false, true]) {
           const included = start_date <= day && day <= end_date;
           return {
             days:included ? [{
-              date:day, run_count:1, successful_run_count:1,
+              date:day, run_count:1, successful_run_count:1, total_tokens:60,
               model_breakdown:{"model-a":60},
               breakdown_meta:{model_breakdown:{omitted_total:40}},
             }] : [],
             has_more:false,
+            accounting_generation: "after-request",
             local_run_summary:{count:Number(included), start_date, end_date, retention_days:30},
           };
         }
@@ -53,6 +58,8 @@ for (const bundled of [false, true]) {
     const omitted = panel.locator(".usage-breakdown-row").filter({hasText:"Other (omitted from daily breakdowns)"});
     await expect(omitted.locator("small")).toHaveText("40.0%");
     await expect(panel.locator(".usage-history-note")).not.toContainText("No daily usage history yet");
+    const discrepancy = "saved daily history and cumulative lifetime counters differ";
+    await expect(panel.locator(".usage-history-note")).not.toContainText(discrepancy);
 
     await selector.selectOption("year");
     await expect(range).toHaveText("Year to date · 2026-01-01 to 2026-09-12");
@@ -69,6 +76,14 @@ for (const bundled of [false, true]) {
       ["0000-01-01", "9999-12-31"],
       ["2026-01-01", "2026-09-12"],
     ]);
+    // The All history and cached relative summary described different reads.
+    // With a fresh lifetime read of the same generation the mismatch is real.
+    await panel.evaluate(async host => {
+      host.__usageSummaryGeneration = "after-request";
+      host._sectionCache.clear();
+      await host._loadSection(true);
+    });
+    await expect(panel.locator(".usage-history-note")).toContainText(discrepancy);
     await expectHarnessClean(page, errors);
   });
 }

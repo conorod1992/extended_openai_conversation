@@ -1,6 +1,7 @@
 """Validated full-agent journals recover rejected destination generations."""
 
 from dataclasses import asdict, replace
+import json
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
@@ -109,6 +110,33 @@ async def test_journal_recovers_malformed_destination_before_normal_initializati
     )
     # Ordinary changes are admitted after authoritative recovery releases quarantine.
     await library.async_create("New reference", "", "Fresh knowledge")
+
+
+@pytest.mark.parametrize("category", ["temporary", "knowledge"])
+@pytest.mark.parametrize("newer", [False, True])
+async def test_journal_recovers_malformed_envelope_but_preserves_newer_generation(
+    hass, monkeypatch, category, newer,
+):
+    entry, subentry, _, journal, path = await _prepare(
+        hass, monkeypatch, "committed", category,
+    )
+    if newer:
+        envelope = json.loads(path.read_bytes())
+        envelope["version"] += 100
+        envelope["data"] = {"future_metadata": "must survive downgrade"}
+    else:
+        envelope = {"unexpected": True}
+    path.write_text(json.dumps(envelope), encoding="utf-8")
+
+    if newer:
+        with pytest.raises(backup.BackupError, match="could not be recovered"):
+            await restore_recovery.async_recover_pending_restore(hass, entry, subentry)
+        assert await journal.async_load() is not None
+        assert json.loads(path.read_bytes()) == envelope
+    else:
+        assert await restore_recovery.async_recover_pending_restore(hass, entry, subentry)
+        assert await journal.async_load() is None
+        assert json.loads(path.read_bytes())["data"] != envelope
 
 
 @pytest.mark.parametrize("phase", ["applying", "committed"])

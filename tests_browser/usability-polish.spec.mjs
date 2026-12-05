@@ -18,13 +18,20 @@ for (const bundled of [false, true]) {
           unavailableHealthResponses++;
           return {...result, setup_health:{unavailable:true, can_manage:true}};
         }
+        if (request.section === "overview" && request.action === "detail" && request.kind === "knowledge") {
+          return {...result, agent:{knowledge_source_count:2},
+            setup_health:{knowledge:{enabled:true, source_count:2, available:true}}};
+        }
         return result;
       };
       await host._navigate("overview");
     });
     await expect.poll(() => page.evaluate(() => unavailableHealthResponses)).toBe(2);
     const parent = panel.getByRole("region", {name:"Configuration and health", exact:true});
-    await expect(parent.locator(".setup-health-summary")).toHaveText("Status incomplete1 check unavailable");
+    await expect(parent.locator(".setup-health-summary")).toContainText("Status incomplete");
+    await expect(parent.locator(".setup-health-summary")).toContainText(/checks? unavailable/);
+    await expect(panel.getByRole("button", {name:"Retry Overview summary"})).toBeVisible();
+    await expect(panel.getByRole("button", {name:"Retry Setup health"})).toBeVisible();
     await expect(parent.locator(".configuration-health-issues")).toHaveCount(0);
     await expect(parent.locator("#overview-health-details")).not.toHaveAttribute("open");
     await expect(panel.locator(".page-intro")).toContainText("Review your assistant’s settings and current status.");
@@ -35,7 +42,9 @@ for (const bundled of [false, true]) {
       await expect(card.locator("button")).toBeEnabled();
     }
     await parent.locator("#overview-health-details > summary").click();
-    await expect(parent.locator(".setup-health-check-unknown")).toContainText("Unable to determine");
+    await expect(parent.locator('[data-health-check="setup_health"]')).toContainText("Unable to determine");
+    await expect(parent.locator('[data-health-check="provider_runtime"]')).toHaveCount(0);
+    await expect(parent.locator('[data-health-check="knowledge"]')).toContainText("2 sources");
     await expect(parent.locator(".setup-health-check-error,.setup-health-check-warning")).toHaveCount(0);
     await parent.locator('.dashboard-action[data-page="assistant"]').click();
     await expect(panel.locator('[data-config="chat_model"]')).toBeVisible();
@@ -63,7 +72,8 @@ for (const bundled of [false, true]) {
     await expect(parent.locator(".configuration-health-issues")).not.toContainText("Web Search");
     const summary = parent.locator("#overview-health-details > summary");
     await summary.focus(); await page.keyboard.press("Enter");
-    await expect(parent.locator(".setup-health-check-error")).toContainText("not currently available");
+    await expect(parent.locator('[data-health-check="provider_runtime"]')).toHaveClass(/setup-health-check-error/);
+    await expect(parent.locator('[data-health-check="provider_runtime"]')).toContainText("The provider runtime could not be loaded.");
     await expect(parent.getByRole("button", {name:"Run live test", exact:true})).toBeVisible();
     await expect(parent.locator(".setup-health-grid")).toContainText("Off by choice");
     await parent.getByRole("button", {name:"Run live test", exact:true}).click();
@@ -123,19 +133,20 @@ for (const bundled of [false, true]) {
     await expect(normalize).toBeFocused();
     await panel.locator("#rule-add").click();
     await panel.locator("#rule-advanced > summary").click();
-    await expect(panel.locator("#rule-pattern-matching-help")).toBeHidden();
+    await expect(panel.locator("#rule-advanced")).toBeVisible();
+    await expect(panel.locator("#rule-local-continue-to-ai")).toHaveAttribute("role", "switch");
     await panel.locator("#rule-match").selectOption("sentence_pattern");
-    await expect(panel.locator("#rule-pattern-matching-help")).toBeVisible();
+    await expect(panel.locator("#rule-advanced")).toBeHidden();
     await expect(panel.locator("#rule-matching-controls")).toBeHidden();
-    await panel.locator("#rule-action-type").selectOption("model_routing");
-    await expect(panel.locator("#rule-routing-scope-help")).toContainText("acknowledged locally");
+    await panel.locator("#rule-action-type").selectOption("conversation_settings");
+    await expect(panel.locator("#rule-routing-scope-help")).toContainText("acknowledges the change locally");
     await panel.locator("#rule-match").selectOption("contains");
-    await expect(panel.locator("#rule-pattern-matching-help")).toBeHidden();
-    await expect(panel.locator("#rule-routing-scope-help")).toContainText("sends the original request");
-    for (const id of ["rule-continue-to-ai","rule-reset"]) {
-      await expect(panel.locator(`#${id}`)).toHaveAttribute("role", "switch");
-      await expect(panel.locator(`#${id}`)).toHaveAccessibleName(/\S+/);
-    }
+    await expect(panel.locator("#rule-advanced")).toBeVisible();
+    await panel.locator("#rule-action-type").selectOption("model_routing");
+    await expect(panel.locator("#rule-routing-scope-help")).toBeHidden();
+    await expect(panel.locator("#rule-ai-input-mode")).toHaveAccessibleName("What should be sent to AI?");
+    await expect(panel.locator("#rule-reset")).toHaveAttribute("role", "switch");
+    await expect(panel.locator("#rule-reset")).toHaveAccessibleName("Reset AI settings to defaults");
   });
 
   test(`Memory selection is navigation and collapsed metadata round-trips untouched (${bundled})`, async ({page}) => {

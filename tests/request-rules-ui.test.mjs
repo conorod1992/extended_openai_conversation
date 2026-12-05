@@ -42,18 +42,31 @@ assert.match(html, /#1 <span class="rule-group-chip">Ungrouped/);
 assert.match(html, /id="rule-group-filter"/);
 assert.match(html, /Evaluated in the order shown/);
 assert.doesNotMatch(html, /rule-group-section/);
-const grouped = {...panel, _ruleGroupFilter:"lighting", _result:{...panel._result, groups:[{id:"lighting",name:"Lighting"}], rules:[
+const sensitiveRule = {...panel._result.rules[0], sensitive_matching_warning:true,
+  matching_behavior:"custom", matching:{word_forms:false,wording_alternatives:false}};
+assert.doesNotMatch(renderRequestRules({...panel,_result:{rules:[sensitiveRule]}}), /trigger this sensitive action/);
+assert.match(renderRequestRules({...panel,_result:{rules:[{...sensitiveRule,match_type:"sentence_pattern"}]}}), /trigger this sensitive action/);
+const reservedGroups = {...panel, _result: {...panel._result,
+  groups: [{id:"all",name:"All rooms"}, {id:"ungrouped",name:"Ungrouped rooms"}],
+  rules: [{...panel._result.rules[0],group_id:"all"}, {...panel._result.rules[1],group_id:"ungrouped"}],
+}};
+const reservedGroupOptions = renderRequestRules(reservedGroups);
+assert.match(reservedGroupOptions, /value="group:all"[^>]*>All rooms/);
+assert.match(reservedGroupOptions, /value="group:ungrouped"[^>]*>Ungrouped rooms/);
+assert.doesNotMatch(renderRequestRules({...reservedGroups,_ruleGroupFilter:"group:all"}), /data-rule-key="two"/);
+assert.doesNotMatch(renderRequestRules({...reservedGroups,_ruleGroupFilter:"group:ungrouped"}), /data-rule-key="one"/);
+const grouped = {...panel, _ruleGroupFilter:"group:lighting", _result:{...panel._result, groups:[{id:"lighting",name:"Lighting"}], rules:[
   {...panel._result.rules[0], group_id:"lighting"},
   {...panel._result.rules[1], group_id:null},
 ]}};
 const groupedHtml=renderRequestRules(grouped);
 assert.match(groupedHtml, /#1 <span class="rule-group-chip">Lighting/);
 assert.doesNotMatch(groupedHtml, /data-rule-key="two"/);
-assert.match(groupedHtml, /Switch to All rules to change priority/);
+assert.match(groupedHtml, /Set Group to All and clear Search rules to change priority/);
 const ungroupedHtml=renderRequestRules({...grouped,_ruleGroupFilter:"ungrouped"});
 assert.match(ungroupedHtml, /#2 <span class="rule-group-chip">Ungrouped/);
 assert.doesNotMatch(ungroupedHtml, /data-rule-key="one"/);
-assert.match(renderRequestRules({...grouped,_ruleGroupFilter:"lighting",_query:"missing"}), /No rules match your search/);
+assert.match(renderRequestRules({...grouped,_ruleGroupFilter:"group:lighting",_query:"missing"}), /No rules match your search/);
 assert.match(html, /Move to top/);
 assert.match(html, /Move to bottom/);
 assert.match(html, /<h2 id="rules-title">Rules \(2\)<\/h2>/);
@@ -67,13 +80,13 @@ assert.match(html, /Create rule/);
 assert.match(html, /id="rule-search"/);
 assert.match(html, /class="count" aria-live="polite" hidden>Showing 2 of 2 rules/);
 assert.doesNotMatch(html, /Fuzzy matching|fuzzy|threshold/);
-assert.match(html, /Wording alternatives/);
+assert.match(html, /Equivalent phrases/);
 assert.match(html, /Used by rules that have not chosen custom matching\./);
-assert.match(html, /Matching uses normalized text and explicitly authored alternatives/);
+assert.match(html, /Defaults apply to text matching/);
 assert.match(html, /class="matching-setting"/);
 assert.match(html, /class="matching-copy"/);
-assert.match(html, /Treats simple variations such as “light” and “lights” as the same\./);
-assert.match(html, /Uses your saved alternative phrases, such as “switch on” matching “turn on”\./);
+assert.match(html, /Matches “light” and “lights”/);
+assert.match(html, /Matches “switch on” and “turn on” when saved as equivalents/);
 assert.match(html, /Main phrase/);
 assert.match(html, /Other ways to say it/);
 assert.doesNotMatch(html, /Save wording alternatives|Save defaults/);
@@ -86,20 +99,16 @@ assert.match(html, /Model: gpt-5 · High reasoning · rest of conversation/);
 const resetHtml = renderRequestRules({...panel,_result:{...panel._result,rules:[{...panel._result.rules[1],action:{...panel._result.rules[1].action,reset:true}}]}});
 assert.match(resetHtml, /Returns model and reasoning to the assistant's configured defaults for the rest of this conversation/);
 assert.doesNotMatch(resetHtml, /high reasoning/);
-assert.match(requestRulesDialog(panel), /Alternatives must use the same variable names/);
-assert.match(requestRulesDialog(panel), /Variable values let part of the request change each time/);
+assert.match(requestRulesDialog(panel), /Use the same capture names in each sentence pattern/);
+assert.match(requestRulesDialog(panel), /data-rule-response-captures/);
 assert.match(requestRulesDialog(panel), /id="rule-action-sequence-host"/);
 assert.match(requestRulesDialog(panel), /id="rule-condition-host"/);
 assert.match(requestRulesDialog(panel), /id="rule-local-continue-to-ai"/);
 assert.match(requestRulesDialog(panel), /id="rule-group"/);
 assert.doesNotMatch(requestRulesDialog(panel), /rule-enabled-edit|<span>Enabled<\/span>/);
-assert.match(requestRulesDialog(panel), /Set conversation response overrides it/);
-assert.match(requestRulesDialog(panel), /unless an action sets a conversation response or stops the script/);
+assert.match(requestRulesDialog(panel), /add a <strong>Set conversation response<\/strong> action/);
 assert.doesNotMatch(requestRulesDialog(panel), /id="rule-continue-matching"/);
 assert.doesNotMatch(requestRulesDialog(panel), /<ha-selector/);
-assert.match(requestRulesDialog(panel), /Conditions, delays, choose, repeat, parallel/);
-assert.match(requestRulesDialog(panel), /extended_openai_conversation_responses\.call_function/);
-assert.match(requestRulesDialog(panel), /\{\{ item \}\}/);
 const bindingSource = await readFile(new URL("../custom_components/extended_openai_conversation_responses/frontend/request-rules-ui-impl.js", import.meta.url), "utf8");
 const literalHelpWords = "Home Assistant sentence pattern";
 const literalHtml = renderRequestRules({...panel, _result: {...panel._result, rules: [
@@ -174,20 +183,20 @@ assert.doesNotMatch(requestRulesDialog(panel), /<textarea[^>]*id="rule-condition
   assert.equal(readRequestRuleActions(actionSelector), editedActions);
 }
 
-assert.match(requestRulesDialog(panel), /Rest of this conversation/);
-assert.match(requestRulesDialog(panel), /before optional AI continuation/);
-assert.match(requestRulesDialog(panel), /ExtendedOpenAI sentence pattern/);
+assert.match(requestRulesDialog(panel), /This and subsequent requests in the conversation/);
+assert.match(requestRulesDialog(panel), /Send the request after actions complete normally/);
+assert.match(requestRulesDialog(panel), /Sentence pattern/);
 assert.doesNotMatch(requestRulesDialog(panel), /Home Assistant sentence pattern/);
 const sentenceDialog = requestRulesDialog(panel);
 assert.ok(sentenceDialog.indexOf('id="rule-match"') < sentenceDialog.indexOf('id="sentence-pattern-builder"'));
 assert.doesNotMatch(sentenceDialog, /script\.turn_on/);
 assert.match(requestRulesDialog(panel), /\{room=kitchen\|bedroom\}/);
 assert.match(requestRulesDialog(panel), /\{level=0\.\.100\}/);
-assert.match(requestRulesDialog(panel), /named expansions/i);
-assert.match(requestRulesDialog(panel), /1\. What will you say\?/);
-assert.match(requestRulesDialog(panel), /4\. What should the assistant say\?/);
+assert.match(requestRulesDialog(panel), /Advanced matching settings/);
+assert.match(requestRulesDialog(panel), /What will you say\?/);
+assert.match(requestRulesDialog(panel), /What should the assistant say\?/);
 assert.match(requestRulesDialog(panel), /class="matching-setting"/);
-assert.match(requestRulesDialog(panel), /Treats simple variations such as “light” and “lights” as the same\./);
+assert.match(requestRulesDialog(panel), /Matches “light” and “lights”/);
 
 const diagnosticHtml = renderRequestRules({...panel,_result:{...panel._result,diagnostics:{one:"Sentence pattern is inactive: permutations are not supported"}}});
 assert.match(diagnosticHtml, /Rule inactive/);

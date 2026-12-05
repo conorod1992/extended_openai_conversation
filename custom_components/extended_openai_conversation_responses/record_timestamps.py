@@ -8,11 +8,15 @@ from homeassistant.util import dt as dt_util
 from .strict_json import has_surrogate
 
 
-def parse_datetime(value: str) -> datetime | None:
-    """Use HA's timestamp formats while guarding its native UTF-8 parser."""
-    if isinstance(value, str) and has_surrogate(value):
+def parse_datetime(value: object) -> datetime | None:
+    """Return a parsed timestamp or None for an invalid stored or submitted value."""
+    if not isinstance(value, str) or has_surrogate(value):
         return None
-    return dt_util.parse_datetime(value)
+    try:
+        return dt_util.parse_datetime(value)
+    except ValueError:
+        # HA can raise for syntactically valid dates with impossible fields.
+        return None
 
 
 @lru_cache(maxsize=20_000)

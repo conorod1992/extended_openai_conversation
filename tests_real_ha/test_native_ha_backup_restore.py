@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib
 import json
@@ -12,7 +13,9 @@ import shutil
 import subprocess
 import sys
 import threading
+from types import SimpleNamespace
 from typing import Any, ClassVar
+from unittest.mock import patch
 
 import yaml
 
@@ -23,6 +26,89 @@ _PHASE = "EOAI_NATIVE_BACKUP_PHASE"
 _CONFIG = "EOAI_NATIVE_BACKUP_CONFIG"
 _ENDPOINT = "EOAI_NATIVE_BACKUP_ENDPOINT"
 _INFO = "native-backup-info.json"
+_PLANNED_ENTITY = "input_boolean.eoai_backup_planned_effect"
+
+
+async def _schedule_backup_plan(hass, entry):
+    from homeassistant.components import conversation
+    from homeassistant.components.homeassistant.exposed_entities import (
+        DATA_EXPOSED_ENTITIES,
+        async_expose_entity,
+    )
+    from homeassistant.core import Context
+    from homeassistant.helpers import entity_registry as er
+    from homeassistant.util import dt as dt_util
+
+    config = importlib.import_module(f"custom_components.{DOMAIN}.agent_config")
+    delayed = importlib.import_module(f"custom_components.{DOMAIN}.delayed_tools")
+    native = importlib.import_module(f"custom_components.{DOMAIN}.native_action_plan")
+    agent = conversation.async_get_agent(hass, entry.entry_id)
+    tools = config.configured_function_tools_from_data(agent.subentry.data)
+    tool = next(
+        item
+        for item in tools
+        if native.stock_native_implementation(item) == "execute_service"
+    )
+    async_expose_entity(hass, conversation.DOMAIN, _PLANNED_ENTITY, True)
+    exposure = hass.data[DATA_EXPOSED_ENTITIES]
+    await exposure._store.async_save(exposure._data_to_save())
+    registry = er.async_get(hass)
+    await registry._store.async_save(registry._data_to_save())
+    arguments = {
+        "list": [
+            {
+                "domain": "input_boolean",
+                "service": "turn_on",
+                "service_data": {"entity_id": [_PLANNED_ENTITY]},
+            }
+        ]
+    }
+    exposed = [{"entity_id": _PLANNED_ENTITY}]
+    duration = timedelta(hours=1)
+    context = Context()
+    plan = await native.async_prepare_native_plan(
+        hass,
+        "execute_service",
+        arguments,
+        context,
+        exposed,
+        due_at=dt_util.utcnow() + duration,
+    )
+    manager = delayed.delayed_tool_manager(hass)
+    record = await manager.async_schedule(
+        agent,
+        tool["spec"]["name"],
+        arguments,
+        SimpleNamespace(context=context, device_id=None),
+        function_tool=tool,
+        execution_delay=duration,
+        exposed_entities=exposed,
+        native_plan=plan,
+    )
+    return record.as_dict()
+
+
+async def _verify_backup_plan(hass, saved):
+    from homeassistant.components import conversation
+    from homeassistant.components.homeassistant.exposed_entities import (
+        async_should_expose,
+    )
+    from homeassistant.util import dt as dt_util
+
+    delayed = importlib.import_module(f"custom_components.{DOMAIN}.delayed_tools")
+    manager = delayed.delayed_tool_manager(hass)
+    (record,) = manager._records.values()
+    assert record.as_dict() == saved
+    assert record.native_plan is not None
+    assert hass.states.get(_PLANNED_ENTITY).state == "off"
+    assert async_should_expose(hass, conversation.DOMAIN, _PLANNED_ENTITY)
+    with patch.object(
+        dt_util, "utcnow", return_value=dt_util.parse_datetime(record.due_at)
+    ):
+        assert not await manager._async_execute_due(record.call_id)
+        assert not await manager._async_execute_due(record.call_id)
+    assert hass.states.get(_PLANNED_ENTITY).state == "on"
+    assert (await manager._store.async_load())["calls"] == []
 
 
 class _Provider(BaseHTTPRequestHandler):
@@ -155,14 +241,17 @@ async def _seed(config_dir: Path, endpoint: str) -> None:
         assert await async_setup_component(hass, "backup", {})
         entry = await _create_entry(hass, endpoint)
         subentry = next(
-            item for item in entry.subentries.values()
+            item
+            for item in entry.subentries.values()
             if item.subentry_type == "conversation"
         )
         const = importlib.import_module(f"custom_components.{DOMAIN}.const")
         updated = dict(subentry.data)
         updated[const.CONF_API_MODE] = "chat_completions"
         updated[const.CONF_FUNCTION_TOOLS] = yaml.safe_dump(
-            [_tool_config()], sort_keys=False, allow_unicode=True
+            [_tool_config(), const.DEFAULT_CONF_FUNCTION_TOOLS[0]],
+            sort_keys=False,
+            allow_unicode=True,
         )
         hass.config_entries.async_update_subentry(entry, subentry, data=updated)
         await hass.async_block_till_done()
@@ -175,7 +264,9 @@ async def _seed(config_dir: Path, endpoint: str) -> None:
         )
 
         memory = await async_get_memory(hass, entry.entry_id, subentry.subentry_id)
-        knowledge = await async_get_knowledge(hass, entry.entry_id, subentry.subentry_id)
+        knowledge = await async_get_knowledge(
+            hass, entry.entry_id, subentry.subentry_id
+        )
         await memory.async_add(
             "user:native-backup",
             "NATIVE BACKUP PRIVATE MEMORY",
@@ -190,11 +281,10 @@ async def _seed(config_dir: Path, endpoint: str) -> None:
         assert await _say(hass, entry.entry_id, "source installation") == (
             "Native backup source healthy"
         )
+        planned_call = await _schedule_backup_plan(hass, entry)
 
         # Flush config-entry state before asking HA itself to snapshot /config.
-        await hass.config_entries._store.async_save(
-            hass.config_entries._data_to_save()
-        )
+        await hass.config_entries._store.async_save(hass.config_entries._data_to_save())
         await hass.async_block_till_done()
 
         manager = hass.data[DATA_MANAGER]
@@ -226,6 +316,7 @@ async def _seed(config_dir: Path, endpoint: str) -> None:
                     "entry_id": entry.entry_id,
                     "subentry_id": subentry.subentry_id,
                     "knowledge_id": source.source_id,
+                    "planned_call": planned_call,
                 },
                 indent=2,
             ),
@@ -264,7 +355,8 @@ async def _verify(config_dir: Path) -> None:
         assert entry.entry_id == info["entry_id"]
         assert entry.state is ConfigEntryState.LOADED
         subentry = next(
-            item for item in entry.subentries.values()
+            item
+            for item in entry.subentries.values()
             if item.subentry_type == "conversation"
         )
         assert subentry.subentry_id == info["subentry_id"]
@@ -290,18 +382,20 @@ async def _verify(config_dir: Path) -> None:
             item.content == "NATIVE BACKUP PRIVATE MEMORY"
             for item in await memory.async_list("user:native-backup")
         )
-        knowledge = await async_get_knowledge(hass, entry.entry_id, subentry.subentry_id)
+        knowledge = await async_get_knowledge(
+            hass, entry.entry_id, subentry.subentry_id
+        )
         source = await knowledge.async_get(info["knowledge_id"])
         assert source is not None and source.content == "NATIVE BACKUP KNOWLEDGE"
         assert [
-            item.source_id for item in await knowledge.async_search(
-                "NATIVE BACKUP KNOWLEDGE"
-            )
+            item.source_id
+            for item in await knowledge.async_search("NATIVE BACKUP KNOWLEDGE")
         ] == [info["knowledge_id"]]
         assert conversation.async_get_agent(hass, entry.entry_id) is not None
         assert await _say(hass, entry.entry_id, "restored installation") == (
             "Restored installation healthy"
         )
+        await _verify_backup_plan(hass, info["planned_call"])
     finally:
         await hass.async_stop()
 
@@ -351,7 +445,8 @@ def test_native_home_assistant_backup_restores_populated_eoai_to_fresh_installat
     destination.parent.mkdir(parents=True)
     shutil.copytree(source_component, destination)
     (source_config / "configuration.yaml").write_text(
-        "homeassistant:\n  name: Native backup source\nrecorder:\n",
+        "homeassistant:\n  name: Native backup source\nrecorder:\n"
+        "input_boolean:\n  eoai_backup_planned_effect:\n    name: EOAI backup planned effect\n",
         encoding="utf-8",
     )
 

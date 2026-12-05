@@ -2,8 +2,10 @@
 
 import sqlite3
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
+from sqlalchemy.engine import URL
 
 from custom_components.extended_openai_conversation_responses.functions import (
     sqlite as module,
@@ -36,7 +38,11 @@ async def test_implicit_file_matches_sqlalchemy_semantics(
         "uri": f"sqlite:///{custom.as_uri()}?mode=rw&cache=shared&uri=true&timeout=20",
         "relative_uri": "sqlite:///file:custom.db?uri=true&mode=rw",
         "uri_plain": "sqlite:///custom.db?uri=true",
-        "special": f"sqlite:///{special.as_uri()}?uri=true",
+        # SQLAlchemy 2.1 percent-decodes the outer database component.
+        # Let the installed version serialize the nested SQLite URI.
+        "special": URL.create(
+            "sqlite", database=special.as_uri(), query={"uri": "true"}
+        ).render_as_string(),
     }
     monkeypatch.setattr(
         module.recorder,
@@ -82,22 +88,26 @@ async def test_unsupported_implicit_default_fails_without_legacy_fallback(
     monkeypatch.setattr(
         module.recorder, "get_instance", lambda _: SimpleNamespace(db_url=url)
     )
+    connect = Mock()
+    monkeypatch.setattr(module.sqlite3, "connect", connect)
     with pytest.raises(HomeAssistantError) as error:
         await module.SqliteFunction().execute(
             hass, {"query": "SELECT value FROM marker"}, {}, None, []
         )
     assert "secret" not in str(error.value)
-    hass.async_add_executor_job.assert_not_awaited()
+    connect.assert_not_called()
 
 
-async def test_missing_recorder_never_reads_stale_default(hass, tmp_path):
+async def test_missing_recorder_never_reads_stale_default(hass, tmp_path, monkeypatch):
     make_db(tmp_path / "home-assistant_v2.db", "stale")
     module.recorder.get_instance.cache_clear()
+    connect = Mock()
+    monkeypatch.setattr(module.sqlite3, "connect", connect)
     with pytest.raises(HomeAssistantError, match="available Recorder"):
         await module.SqliteFunction().execute(
             hass, {"query": "SELECT value FROM marker"}, {}, None, []
         )
-    hass.async_add_executor_job.assert_not_awaited()
+    connect.assert_not_called()
 
 
 @pytest.mark.parametrize("backend", [None, "postgresql://user:secret@host/db"])

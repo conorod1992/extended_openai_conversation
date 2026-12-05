@@ -8,7 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from custom_components.extended_openai_conversation_responses.const import CONF_API_MODE
+from custom_components.extended_openai_conversation_responses.const import (
+    CONF_API_MODE,
+    CONF_CHAT_MODEL,
+)
 from homeassistant.components import conversation
 from tests_real_ha.test_browser_backend_acceptance import (
     _run_playwright,
@@ -30,7 +33,13 @@ async def test_compact_native_frontend_version_contract(
     entry = shell["entry"]
     subentry = next(iter(entry.subentries.values()))
     hass.config_entries.async_update_subentry(
-        entry, subentry, data={**subentry.data, CONF_API_MODE: "chat_completions"}
+        entry,
+        subentry,
+        data={
+            **subentry.data,
+            CONF_API_MODE: "chat_completions",
+            CONF_CHAT_MODEL: "gpt-5.2",
+        },
     )
     await hass.async_block_till_done()
     await _setup_entry(hass, _entry("Compatibility secondary assistant"))
@@ -54,4 +63,7 @@ async def test_compact_native_frontend_version_contract(
     )
     assert len(wire.requests) == 1
     assert wire.requests[0]["path"] == "/v1/chat/completions"
+    # Saving other settings keeps the configured model. The saved rule still
+    # selects its own model for the live Assist request.
+    assert subentry.data[CONF_CHAT_MODEL] == "gpt-5.2"
     assert wire.requests[0]["body"]["model"] == "gpt-5-mini"

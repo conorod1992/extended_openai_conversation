@@ -15,6 +15,7 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONF_FUNCTION_GROUPS,
     CONF_FUNCTION_TOOLS,
     CONF_GUEST_ALLOWED_GROUP_IDS,
+    CONF_GUEST_EXCLUDED_ENTITIES,
     CONF_GUEST_FUNCTION_POLICY,
     CONF_GUEST_KNOWLEDGE_POLICY,
     CONF_GUEST_MODE_ENABLED,
@@ -30,23 +31,38 @@ from custom_components.extended_openai_conversation_responses.const import (
 from custom_components.extended_openai_conversation_responses.conversation_archive import (
     async_get_archive,
 )
+from custom_components.extended_openai_conversation_responses.guest_mode import (
+    GUEST_MODE_UNAVAILABLE,
+)
+from custom_components.extended_openai_conversation_responses.local_intents import (
+    conflicting_assist_pipelines,
+)
 from homeassistant.components import conversation
-from homeassistant.components.conversation.chat_log import DATA_CHAT_LOGS
 from homeassistant.components.assist_pipeline.pipeline import (
+    KEY_ASSIST_PIPELINE,
     PipelineEventType,
     PipelineInput,
     PipelineRun,
     PipelineStage,
     async_get_pipeline,
+    async_update_pipeline,
 )
+from homeassistant.components.conversation.chat_log import DATA_CHAT_LOGS
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
+from homeassistant.config_entries import ConfigSubentry
 from homeassistant.core import Context
 from homeassistant.setup import async_setup_component
 from tests_real_ha.chat_sessions import async_get_chat_session
-from tests_real_ha.test_cross_feature_acceptance import _agent
+from tests_real_ha.entity_service_probe import register_entity_service_probe
+from tests_real_ha.test_acceptance_lifecycle import _make_entry, _registry_entries
+from tests_real_ha.test_cross_feature_acceptance import _action, _agent, _rule
 from tests_real_ha.test_knowledge_provider_wire_e2e import (
     _responses_sse_tool_call,
     _tool_names,
+)
+from tests_real_ha.test_management_backend_acceptance import (
+    _admin_client,
+    _management_call,
 )
 from tests_real_ha.test_provider_wire_e2e import (
     _chat_sse_text,
@@ -67,7 +83,7 @@ _KNOWLEDGE = "The calibration handbook marker is handbook-saffron."
 _QUERY = "What is my calibration token?"
 
 
-async def _assist(hass, agent, conversation_id, text):
+async def _assist_intent(hass, pipeline_id, conversation_id, text):
     """HA constructs the actual ConversationInput, listener and intent result."""
     events = []
     with async_get_chat_session(hass, conversation_id) as session:
@@ -77,7 +93,7 @@ async def _assist(hass, agent, conversation_id, text):
             run=PipelineRun(
                 hass,
                 context=Context(user_id=_OWNER),
-                pipeline=async_get_pipeline(hass, pipeline_id=agent.entity_id),
+                pipeline=async_get_pipeline(hass, pipeline_id=pipeline_id),
                 start_stage=PipelineStage.INTENT,
                 end_stage=PipelineStage.INTENT,
                 event_callback=events.append,
@@ -89,10 +105,147 @@ async def _assist(hass, agent, conversation_id, text):
     assert events[-1].type == PipelineEventType.RUN_END
     ends = [event for event in events if event.type == PipelineEventType.INTENT_END]
     assert len(ends) == 1
-    output = ends[0].data["intent_output"]
+    return ends[0].data
+
+
+async def _assist(hass, agent, conversation_id, text):
+    end = await _assist_intent(hass, agent.entity_id, conversation_id, text)
+    output = end["intent_output"]
     result = output["response"]
     assert "error" not in result
     return result["speech"]["plain"]["speech"], output["conversation_id"]
+
+
+async def test_real_assist_pipeline_local_preference_precedes_guest_policy(
+    hass, hass_ws_client, monkeypatch
+):
+    """Use a saved HA pipeline and a real EOAI Guest control restriction."""
+    MockUser(id=_OWNER, name="Assist Pipeline Owner", is_owner=True).add_to_hass(hass)
+    target = "light.calibration_lamp"
+    phrase = "turn off the calibration lamp"
+    hass.config.language = "en"
+    agent = await _agent(
+        hass,
+        title="Guest Pipeline Assistant",
+        **{
+            CONF_GUEST_POLICY_VERSION: GUEST_POLICY_VERSION,
+            CONF_GUEST_EXCLUDED_ENTITIES: [target],
+        },
+    )
+    assert await async_setup_component(hass, "assist_pipeline", {})
+    hass.states.async_set(target, "on", {"friendly_name": "Calibration lamp"})
+    async_expose_entity(hass, conversation.DOMAIN, target, True)
+
+    calls = []
+
+    async def turn_off(call):
+        calls.append((list(call.data["entity_id"]), call.context.user_id))
+        hass.states.async_set(target, "off", {"friendly_name": "Calibration lamp"})
+
+    register_entity_service_probe(hass, "light", "turn_off", turn_off)
+    await agent._request_rules.async_create(
+        _rule(
+            "local_action",
+            {"actions": [_action(target)], "success_response": "Calibration lamp off."},
+            phrase=phrase,
+        )
+    )
+    await agent._guest_mode.async_update_trusted(indefinite=True)
+    wire = _install_wire(monkeypatch, agent, [])
+    configuration = async_get_pipeline(hass, pipeline_id=agent.entity_id).to_json()
+    configuration.pop("id")
+    store = hass.data[KEY_ASSIST_PIPELINE].pipeline_store
+    pipeline = await store.async_create_item(
+        {**configuration, "name": "Visitor Assist", "prefer_local_intents": True}
+    )
+    administrator = await _admin_client(hass, hass_ws_client)
+
+    async def guest_status():
+        return await _management_call(
+            administrator, entry=agent.entry, section="guest_mode", action="get"
+        )
+
+    status = await guest_status()
+    assert status["status"]["currently_active"] is True
+    assert status["pipeline_conflicts"] == [{"id": pipeline.id, "name": "Visitor Assist"}]
+
+    upstream = await _assist_intent(hass, pipeline.id, None, phrase)
+    assert upstream["processed_locally"] is True
+    assert "error" not in upstream["intent_output"]["response"]
+    assert calls == [([target], _OWNER)]
+    assert hass.states.get(target).state == "off"
+
+    await async_update_pipeline(hass, pipeline, prefer_local_intents=False)
+    assert (await guest_status())["pipeline_conflicts"] == []
+    hass.states.async_set(target, "on", {"friendly_name": "Calibration lamp"})
+    restricted = await _assist_intent(hass, pipeline.id, None, phrase)
+    assert restricted["processed_locally"] is False
+    response = restricted["intent_output"]["response"]
+    assert response["response_type"] == "error"
+    assert response["speech"]["plain"]["speech"] == GUEST_MODE_UNAVAILABLE
+    assert calls == [([target], _OWNER)]
+    assert hass.states.get(target).state == "on"
+    assert wire.requests == []
+
+
+async def test_guest_pipeline_diagnostic_tracks_live_legacy_alias_owner(
+    hass, monkeypatch
+):
+    entry = _make_entry("Visitor", include_ai_task=False)
+    entry.add_to_hass(hass)
+    sibling = ConfigSubentry(
+        data={},
+        subentry_type="conversation",
+        title="Second visitor assistant",
+        unique_id=None,
+    )
+    assert hass.config_entries.async_add_subentry(entry, sibling)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    owner = conversation.async_get_agent(hass, entry.entry_id)
+    owner_id = owner.subentry.subentry_id
+    assistants = {
+        row.config_subentry_id: row.entity_id
+        for row in _registry_entries(hass, entry)
+        if row.domain == "conversation"
+    }
+    assert len(assistants) == 2
+    (other_id,) = assistants.keys() - {owner_id}
+
+    def conflicts(subentry_id):
+        return {
+            item["id"]
+            for item in conflicting_assist_pipelines(hass, entry.entry_id, subentry_id)
+        }
+
+    with monkeypatch.context() as missing_storage:
+        missing_storage.delitem(hass.data, KEY_ASSIST_PIPELINE, raising=False)
+        assert conflicts(owner_id) == set()
+    assert await async_setup_component(hass, "assist_pipeline", {})
+    configuration = async_get_pipeline(hass, pipeline_id=owner.entity_id).to_json()
+    configuration.pop("id")
+    store = hass.data[KEY_ASSIST_PIPELINE].pipeline_store
+
+    async def create(name, engine, prefer_local):
+        return await store.async_create_item(
+            {
+                **configuration,
+                "name": name,
+                "conversation_engine": engine,
+                "prefer_local_intents": prefer_local,
+            }
+        )
+
+    direct = await create("Direct", assistants[other_id], True)
+    legacy = await create("Legacy", entry.entry_id, True)
+    await create("Local handling disabled", entry.entry_id, False)
+
+    assert conflicts(other_id) == {direct.id}
+    assert conflicts(owner_id) == {legacy.id}
+    conversation.async_unset_agent(hass, entry)
+    assert conversation.async_get_agent(hass, entry.entry_id) is None
+    assert conflicts(owner_id) == set()
+    assert conflicts(other_id) == {direct.id}
 
 
 async def _archive_effects(archive):
@@ -241,8 +394,6 @@ async def test_populated_assist_feature_effects_and_real_oracle_canaries(
             )
         )
         hass.states.async_set(_TARGET, "off")
-
-    from tests_real_ha.entity_service_probe import register_entity_service_probe
 
     register_entity_service_probe(hass, "light", "turn_off", turn_off)
     call = _responses_sse_tool_call if api_mode == "responses" else _chat_sse_tool_call

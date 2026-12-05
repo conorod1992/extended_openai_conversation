@@ -110,6 +110,17 @@ assert.equal(nodes.get('#restore-transfer-apply').disabled, false);
 assert.equal(nodes.get('#restore-summary').innerHTML, '<li>1 persistent memories</li>');
 assert.deepEqual(restorePreviewSummaryLines({selected_sections:['configuration','knowledge'], knowledge_sources:2, persistent_memories:99}),
   ['Agent configuration and Function Tools','2 Knowledge sources']);
+assert.deepEqual(restorePreviewSummaryLines({validation_complete:false, selected_sections:['request_rules']}), []);
+assert.deepEqual(restorePreviewSummaryLines({
+  selected_sections:['knowledge'], knowledge_sources:0,
+  replacement_impact:{current:{knowledge_sources:2}, cleared_sections:['knowledge']},
+  user_scope_mapping:{merged_personal_data_destinations:1},
+  compatibility_warnings:[{summary:'A literal service is unavailable.'}],
+}), [
+  'Knowledge sources (2 current → 0 after restore). Existing data will be cleared.',
+  'A literal service is unavailable.',
+  'These mappings combine personal data from different source users under one destination user. Each destination user can access the data assigned to them.',
+]);
 
 section.value = 'knowledge';
 validationFails = true;
@@ -147,7 +158,7 @@ assert.deepEqual(restorePreviewSummaryLines({
   usage_runs: 1,
   usage_requests: 0,
   usage_retention: {expired_runs: 0, expired_requests: 3},
-}), ["Usage history (1 runs, 0 requests)", "Usage retention removes 0 runs and 3 requests. Usage totals will be kept."]);
+}), ["Usage history (1 runs, 0 requests)", "Usage retention removes 0 runs and 3 requests. The backup’s lifetime totals and daily history are retained through pruning."]);
 assert.deepEqual(restorePreviewSummaryLines({
   selected_sections: ["configuration"],
   usage_runs: 1,
@@ -171,3 +182,17 @@ assert.deepEqual(restorePreviewSummaryLines({
   ...legacyTemporaryPreview,
   selected_sections: ['knowledge'],
 }), ['0 Knowledge sources']);
+
+assert.deepEqual(restorePreviewSummaryLines({
+  selected_sections: ['configuration'],
+  destination_references: {
+    issues: [
+      {summary:'Unresolved Guest Mode control exclusion (label) — private and 1 more. Guest Mode may allow control.'},
+      {summary:'Unresolved Voice Identity assignment (satellite) — assist_satellite.kitchen. The unmapped policy may apply.'},
+    ],
+  },
+}), [
+  'Agent configuration and Function Tools',
+  'Unresolved Guest Mode control exclusion (label) — private and 1 more. Guest Mode may allow control.',
+  'Unresolved Voice Identity assignment (satellite) — assist_satellite.kitchen. The unmapped policy may apply.',
+]);

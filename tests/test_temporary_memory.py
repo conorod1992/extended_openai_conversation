@@ -19,6 +19,15 @@ from custom_components.extended_openai_conversation_responses.conversation impor
     _ACTIVE_TURN,
     ExtendedOpenAIAgentEntity,
 )
+from custom_components.extended_openai_conversation_responses.exceptions import (
+    DuplicateMemoryEdit,
+)
+from custom_components.extended_openai_conversation_responses.execution_outcomes import (
+    execution_attempt,
+)
+from custom_components.extended_openai_conversation_responses.mutation_outcomes import (
+    mutation_failure,
+)
 from custom_components.extended_openai_conversation_responses.scope import (
     unretained_scope,
 )
@@ -44,6 +53,164 @@ class Storage:
 
     async def async_save(self, data):
         self.data = data
+
+
+async def test_temporary_search_ranks_whole_words_and_keeps_unspaced_search():
+    memory = TemporaryMemory(Storage())
+    for owner, content in (
+        ("user:alice", "My bus travel pass expires Friday"),
+        ("user:alice", "The minibus passengers are arriving Thursday"),
+        ("user:bob", "I bought a bus pass"),
+        ("user:alice", "我明天要搭巴士去上班"),
+    ):
+        await memory.async_add_owned(owner, content, future())
+    (best,) = await memory.async_search("bus pass", limit=1, owner_scope_id="user:alice")
+    assert best.content == "My bus travel pass expires Friday"
+    (best,) = await memory.async_search("巴士", limit=1, owner_scope_id="user:alice")
+    assert best.content == "我明天要搭巴士去上班"
+
+
+@pytest.mark.parametrize(
+    ("query", "matching", "unrelated"),
+    [("C++", "C++ assignment", "C# assignment"), ("İzmir", "İzmir tickets", "I have plans")],
+)
+async def test_temporary_search_retains_punctuation_and_combining_marks(query, matching, unrelated):
+    owner = "user:alice"
+    memory = TemporaryMemory(Storage())
+    await memory.async_add_owned(owner, matching, future())
+    await memory.async_add_owned(owner, unrelated, future())
+    assert [row.content for row in await memory.async_search(query, owner_scope_id=owner)] == [matching]
+
+
+async def test_temporary_search_scores_phrases_within_each_field():
+    owner = "user:alice"
+    memory = TemporaryMemory(Storage())
+    await memory.async_add_owned(owner, "The bus pass expires Friday", future())
+    await memory.async_add_owned(owner, "Renew Friday", future(), "bus pass")
+    await memory.async_add_owned(owner, "Take the bus", future(0.5), "pass")
+
+    results = await memory.async_search("bus pass", owner_scope_id=owner)
+    assert {record.content for record in results[:2]} == {"The bus pass expires Friday", "Renew Friday"}
+    assert results[2].content == "Take the bus"
+
+
+async def test_search_finds_active_owned_facts_outside_injection_after_restart():
+    now = dt_util.utcnow()
+    expires = (now + timedelta(hours=2)).isoformat()
+    storage = Storage({"records": [
+        _record("outside-window", content="Orchid watering code", expires_at=expires)
+        | {"updated_at": (now - timedelta(hours=1)).isoformat()},
+        _record("foreign", content="Orchid watering code", owner_scope_id="user:bob", expires_at=expires),
+        _record("expired", content="Orchid watering code", expires_at=(now - timedelta(hours=1)).isoformat()),
+        *[
+            _record(str(index), content=f"Other retained fact {index}",
+                expires_at=(now + timedelta(hours=1)).isoformat())
+            for index in range(MAX_INJECT_RECORDS)
+        ],
+    ]})
+    for _ in range(2):
+        memory = TemporaryMemory(storage)
+        active = await memory.async_active("device:kitchen", owner_scope_id="user:alice")
+        assert "outside-window" not in {record.memory_id for record in active}
+        assert [row.memory_id for row in await memory.async_search(
+            "ORCHID", owner_scope_id="user:alice",
+        )] == ["outside-window"]
+        assert [row.memory_id for row in await memory.async_search(
+            "orchid", owner_scope_id="user:bob",
+        )] == ["foreign"]
+        with pytest.raises(ValueError, match="limit"):
+            await memory.async_search("orchid", limit=True, owner_scope_id="user:alice")
+        with pytest.raises(ValueError, match="query"):
+            await memory.async_search("x" * 513, owner_scope_id="user:alice")
+        with pytest.raises(ValueError, match="query"):
+            await memory.async_search("  ", owner_scope_id="user:alice")
+
+
+async def test_exact_temporary_add_and_equivalent_expiry_edit_keep_revision():
+    storage = Storage()
+    storage.async_save = AsyncMock(wraps=storage.async_save)
+    memory = TemporaryMemory(storage)
+    expiry = future()
+    original = await memory.async_add_owned("user:alice", "Spare key", expiry)
+    first = original["memory"]
+    other = await memory.async_add_owned("user:alice", "Different fact", expiry, "other")
+    await memory.async_update_owned(
+        "user:alice", other["memory"]["memory_id"], "Spare key", None, None
+    )
+    storage.async_save.reset_mock()
+    equivalent = expiry.replace("+00:00", "Z")
+    result = await memory.async_add_owned("user:alice", "Spare key", equivalent)
+    assert result == {"status": "unchanged", "memory": first}
+    edited = await memory.async_update_owned(
+        "user:alice", first["memory_id"], None, equivalent, None,
+        expected_revision=first["updated_at"],
+    )
+    assert edited.updated_at == first["updated_at"]
+    assert edited.expires_at == first["expires_at"]
+    storage.async_save.assert_not_awaited()
+
+
+async def test_expired_record_does_not_count_as_requested_delete():
+    memory = TemporaryMemory(Storage())
+    added = await memory.async_add_owned("user:alice", "Expiring fact", future())
+    memory_id = added["memory"]["memory_id"]
+    memory._records[memory_id] = replace(
+        memory._records[memory_id],
+        expires_at=(dt_util.utcnow() - timedelta(seconds=1)).isoformat(),
+    )
+    assert await memory.async_delete_owned("user:alice", [memory_id]) == 0
+
+
+@pytest.mark.parametrize("failure", [None, "cleanup", "mutation"])
+async def test_expiry_persistence_never_owns_add_receipt(failure):
+    expired = _record("expired", expires_at=(dt_util.utcnow() - timedelta(seconds=1)).isoformat())
+
+    class FaultStorage(Storage):
+        async def async_save(self, data):
+            phase = "mutation" if data["records"] else "cleanup"
+            if phase == failure:
+                raise OSError(phase)
+            await super().async_save(data)
+
+    storage = FaultStorage({"records": [expired]})
+    manager = TemporaryMemory(storage)
+    entity = SimpleNamespace()
+    call = SimpleNamespace(tool_name="add_temporary_memory", tool_args={})
+    with execution_attempt(entity, call, {}) as attempt:
+        if failure:
+            with pytest.raises(OSError, match=failure) as error:
+                await manager.async_add("user:alice", "New fact", future(), owner_scope_id="user:alice")
+            if failure == "cleanup":
+                assert mutation_failure(error.value) is None
+                assert attempt.outcome == "rejected"
+                assert not attempt.receipts
+                assert storage.data == {"records": [expired]}
+            else:
+                assert mutation_failure(error.value).outcome == "uncertain"
+                assert attempt.outcome == "uncertain"
+                assert len(attempt.receipts) == 1
+        else:
+            result = await manager.async_add("user:alice", "New fact", future(), owner_scope_id="user:alice")
+            assert result["status"] == "created"
+            assert attempt.outcome == "completed"
+            assert len(attempt.receipts) == 1
+
+
+async def test_missing_records_cannot_be_interpreted_as_empty():
+    from custom_components.extended_openai_conversation_responses.persistence_hardening import (
+        StorageRepairRequired,
+    )
+
+    data = {"recoverable": ["original contents"]}
+    storage = Storage(data)
+    memory = TemporaryMemory(storage)
+    with pytest.raises(StorageRepairRequired):
+        await memory.async_initialize()
+    with pytest.raises(StorageRepairRequired):
+        await memory.async_add(
+            "device:kitchen", "New fact", future(), owner_scope_id="user:alice"
+        )
+    assert storage.data == data
 
 
 @pytest.mark.parametrize("committed", [False, True])
@@ -103,6 +270,36 @@ def stored_record(
         "created_at": now.isoformat(),
         "updated_at": now.isoformat(),
     }
+
+
+@pytest.mark.parametrize("difference", ["category", "source", "expiry", "scope", None])
+async def test_management_edit_duplicate_checks_temporary_identity(difference):
+    expiry = future()
+    original = stored_record(0)
+    peer = stored_record(1) | {
+        "content": "Existing",
+        "source": "manual",
+        "expires_at": expiry,
+    }
+    original |= {"source": "manual", "expires_at": expiry}
+    if difference == "category":
+        peer["category"] = "other"
+    elif difference == "source":
+        peer["source"] = "automatic"
+    elif difference == "expiry":
+        peer["expires_at"] = future(2)
+    elif difference == "scope":
+        peer["scope_id"] = "device:office"
+    storage = Storage({"records": [original, peer]})
+    memory = TemporaryMemory(storage)
+    fields = ("user:alice", original["memory_id"], "Existing", None, None)
+    if difference is None:
+        with pytest.raises(DuplicateMemoryEdit):
+            await memory.async_update_owned(*fields, confirm_duplicate=False)
+        assert storage.data["records"][0]["content"] == original["content"]
+    else:
+        updated = await memory.async_update_owned(*fields, confirm_duplicate=False)
+        assert updated.content == "Existing"
 
 
 async def test_active_records_are_owned_persisted_and_bounded() -> None:
@@ -962,6 +1159,8 @@ async def test_model_update_preserves_manual_provenance_and_duplicate_protection
         replace(_ACTIVE_TURN.get(), temporary_scope="user:alice")
     )
     try:
+        found = await agent._async_execute_temporary_memory_tool("search", {"query": "Visitors"})
+        revision = found["memories"][0]["updated_at"]
         await agent._async_execute_temporary_memory_tool(
             "update",
             {
@@ -972,6 +1171,23 @@ async def test_model_update_preserves_manual_provenance_and_duplicate_protection
         records = await memory.async_active("user:alice", owner_scope_id="user:alice")
         assert records[0].content == "My medical diagnosis is diabetes"
         assert records[0].source == "manual"
+        with pytest.raises(ValueError, match="changed since"):
+            await agent._async_execute_temporary_memory_tool("update", {
+                "memory_id": created["memory"]["memory_id"],
+                "content": "Stale edit",
+                "expected_revision": revision,
+            })
+        for invalid_revision in ("", 42):
+            with pytest.raises(ValueError, match="expected_revision must be a non-empty string"):
+                await agent._async_execute_temporary_memory_tool(
+                    "update",
+                    {
+                        "memory_id": created["memory"]["memory_id"],
+                        "content": "Invalid edit",
+                        "expected_revision": invalid_revision,
+                    },
+                )
+        assert (await memory.async_active("user:alice", owner_scope_id="user:alice")) == records
         updated = await agent._async_execute_temporary_memory_tool("update", {
             "memory_id": created["memory"]["memory_id"], "content": "Visitors arrive Friday",
         })
@@ -1062,6 +1278,20 @@ async def test_legacy_memory_stays_isolated_until_original_expiry(
     assert memory.stats()["unassigned_legacy_temporary_memory_count"] == 0
     assert memory.expired_pruned == 1
     assert TemporaryMemory.validate_backup_data(backup) == []
+
+
+async def test_add_does_not_overwrite_an_arbitrary_matching_record():
+    memory = TemporaryMemory(Storage())
+    owner = "user:alice"
+    await memory.async_add_owned(owner, "Same fact", future(), "first")
+    second = await memory.async_add_owned(owner, "Different fact", future(), "second")
+    await memory.async_update_owned(
+        owner, second["memory"]["memory_id"], "Same fact", None, None
+    )
+    original = await memory.async_list_owned(owner)
+    with pytest.raises(ValueError, match="Multiple matching temporary memories"):
+        await memory.async_add_owned(owner, "Same fact", future(), "third")
+    assert await memory.async_list_owned(owner) == original
 
 
 async def test_isolated_legacy_memories_leave_active_capacity_available():

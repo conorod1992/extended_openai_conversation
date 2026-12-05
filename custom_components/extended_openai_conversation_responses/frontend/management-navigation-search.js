@@ -2,7 +2,7 @@ import {captureConfigurationOwner, configurationSubmissionIsCurrent} from "./con
 import {enhancementChanged} from "./management-enhancement-state.js";
 import {friendlySettingLabel, friendlySettingValue, settingSearchAliases} from "./management-setting-metadata.js";
 import {cacheTimestampIsFresh, CLEAN_CONFIG_TTL_MS} from "./management-cache.js";
-import {pageMetadata, focusManagementSetting} from "./frontend-navigation.js";
+import {pageMetadata} from "./frontend-navigation.js";
 import {SETTINGS_INDEX} from "./management-settings-index.js";
 
 export function buildSettingsSearchProjection(settings = SETTINGS_INDEX) {
@@ -249,21 +249,11 @@ function bindSearch(panel, search) {
     if (results?.dataset.searchQuery !== currentQuery) {
       updateSettingsResults(panel);
     }
-    panel._pendingSettingFocus = target;
+    if (!await panel._navigate(page, subsection, {focus:target}) || panel._settingsSearchQuery !== currentQuery) return;
     panel._settingsSearchQuery = "";
-    input.value = "";
+    const currentInput = panel.shadowRoot.querySelector("#settings-search");
+    if (currentInput) currentInput.value = "";
     updateSettingsResults(panel);
-    await panel._navigate(page, subsection);
-    // Cached same-page navigation does not rebind main content. Complete the
-    // focus handoff here when the normal page binding did not consume it.
-    if (target && panel._pendingSettingFocus === target
-        && panel._page === page && panel._subsection === subsection) {
-      const element = panel.shadowRoot.getElementById(target);
-      if (element) {
-        panel._pendingSettingFocus = null;
-        focusManagementSetting(element);
-      }
-    }
   });
 }
 

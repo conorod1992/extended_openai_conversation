@@ -120,9 +120,14 @@ for (const [scenario, title] of [
         const state = browserHarness.getState();
         const saved = await call({...request, revision:request.section === "guest_mode" ? state.guest.revision : state.configuration.revision});
         revision = saved.revision;
-        return saved;
+        return request.section === "configuration"
+          ? {...saved, config:{...state.guest.config, ...saved.config}}
+          : saved;
       }
       const response = await call(request);
+      if (request.section === "configuration" && request.action === "get") {
+        return {...response, revision, config:{...browserHarness.getState().guest.config, ...response.config}};
+      }
       if (request.section !== "guest_mode") return response;
       if (request.action === "get") return {...response, revision};
       if (request.action !== "policy") return response;
@@ -194,9 +199,12 @@ test("a shared save refreshes authoritative Overview health without replacing Br
       if (request.section === "overview" && request.action === "detail" && request.kind === "memory") {
         return {...response, agent:{...response.agent, memory_count:50}};
       }
+      if (request.section === "overview" && request.kind === "usage") {
+        return {...response, usage:{...response.usage, lifetime:{total_tokens:0, api_request_count:0, conversation_count:0}}};
+      }
       if (request.section !== "overview" || request.action !== "primary") return response;
       const config = browserHarness.getState().configuration.config;
-      if (config.chat_model === "gpt-4o") await new Promise(resolve => { window.releaseOverviewPrimary = resolve; });
+        if (config.chat_model === "gpt-4o") await new Promise(resolve => { window.releaseOverviewPrimary = resolve; });
       return {...response, conversations:{...response.conversations, archive_retention_days:config.archive_retention_days || 30},
         setup_health:{...response.setup_health,
           model_lifecycle:config.chat_model === "gpt-5-mini" ? {status:"deprecated", model:"gpt-5-mini"} : {},
@@ -230,7 +238,7 @@ test("a shared save refreshes authoritative Overview health without replacing Br
   await expect(panel.locator('[data-health-check="model_lifecycle"]')).toHaveCount(0);
   await expect(panel.locator('[data-health-check="instructions"] strong')).toHaveText("Empty");
   await expect(panel.locator('[data-health-check="memory"] strong')).toHaveText("Off by choice");
-  await expect(panel.locator('[data-health-check="web_search"] strong')).toHaveText("Available");
+  await expect(panel.locator('[data-health-check="web_search"] strong')).toHaveText("Configured");
   await expect(panel.getByText("Retention: 7 days", {exact:true})).toBeVisible();
   await expect(panel.getByText(/50 memories/)).toBeVisible();
   await expect(composer).toHaveValue("Keep this unsent announcement");
@@ -238,7 +246,7 @@ test("a shared save refreshes authoritative Overview health without replacing Br
   expect(await composer.evaluate(node => node.selectionStart)).toBe(4);
   expect(await broadcast.evaluate(node => node.isConnected)).toBe(true);
   expect(await page.evaluate(() => browserHarness.calls.filter(call => call.section === "overview" && call.action === "primary").length)).toBe(2);
-  expect(await page.evaluate(() => browserHarness.calls.filter(call => call.section === "overview" && call.action === "detail" && call.kind === "memory").length)).toBe(1);
+  expect(await page.evaluate(() => browserHarness.calls.filter(call => call.section === "overview" && call.action === "detail" && call.kind === "memory").length)).toBe(2);
   await expectHarnessClean(page, errors);
 });
 

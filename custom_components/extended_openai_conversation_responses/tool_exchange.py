@@ -5,23 +5,50 @@ from __future__ import annotations
 from asyncio import CancelledError
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from homeassistant.components import conversation
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
+from homeassistant.util import dt as dt_util
 
+from .action_timing import (
+    ActionTiming,
+    ActionTimingError,
+    TimingClarificationRequired,
+    TimingIntent,
+    check_exact_admission,
+    parse_action_timing,
+    timing_intent,
+    uses_action_timing,
+    without_timing_arguments,
+)
+from .assistant_response import classify_provider_output
+from .composite_scheduling import (
+    PREPARED,
+    async_prepare_composite_plan,
+    composite_scheduling_mode,
+)
 from .context import replace_chat_log_content
-from .exceptions import EffectOutcomeUnknown, FunctionNotFound
+from .delayed_tools import _delay_as_timedelta
+from .exceptions import (
+    EffectOutcomeUnknown,
+    FunctionNotFound,
+    FunctionValidationInfrastructureError,
+)
+from .execution_arguments import prepare_service_arguments
 from .function_call_budget import FunctionCallBudget, FunctionCallLimitReached
 from .function_execution import (
     async_validate_function_arguments,
+    split_legacy_execution_delay,
+    supports_function_tool_delay,
     validated_function_call,
 )
 from .function_tool_policy import runtime_function_tool_name
 from .function_tool_recovery import (
     CorrectableToolFailure,
+    MalformedToolArguments,
     ToolRecoveryState,
     bind_tool_recovery_state,
     correctable_validation_failure,
@@ -31,14 +58,41 @@ from .function_tool_resolution import (
     current_configuration_data,
     latest_function_tool_for_execution,
 )
-from .ha_llm_tools import is_ha_tool
+from .ha_llm_tools import current_snapshot, is_ha_tool
+from .ha_permissions import get_active_ha_context
+from .ha_service_compat import ScheduledServiceSchemaError
 from .ha_tool_result_compat import (
     HAToolResultError,
     is_tool_result_content,
     make_tool_result_content,
 )
-from .model_search_hardening import _require_nonblank_query
+from .model_search_hardening import (
+    MAX_MEMORY_SEARCH_QUERY_CHARACTERS,
+    _require_nonblank_query,
+)
+from .native_action_plan import (
+    NativeActionInputError,
+    NativePreparation,
+    NativePreparationRefusal,
+    PreparedNativePlan,
+    adapt_native_aliases,
+    async_prepare_native_plan,
+    native_batch_has_row_timing,
+    stock_native_implementation,
+)
 from .public_errors import sanitize_backend_error
+from .request_diagnostics import record_tool_decision
+from .safety_hardening import _validate_execute_service_request
+from .timing_dispatch import (
+    FUTURE_TIMING,
+    TimingAccess,
+    TimingEffects,
+    TimingRestriction,
+    action_timing_access,
+    async_classify_model_timing,
+    supports_legacy_action_delay,
+    unavailable_action_timing,
+)
 from .tool_replay_guard import (
     async_was_unacknowledged_equivalent,
     with_effect_replay_scope,
@@ -122,7 +176,14 @@ def downgrade_native_response_output(
             and content.native is not None
         ):
             if content.tool_calls or content.content:
-                retained.append(replace(content, native=None))
+                # Keep the local presentation phase, without replaying a native
+                # item ID from a provider response that never completed.
+                native = (
+                    {"type": "message", "phase": "commentary"}
+                    if classify_provider_output(content.native) == "commentary"
+                    else None
+                )
+                retained.append(replace(content, native=native))
         else:
             retained.append(content)
     replace_chat_log_content(chat_log, retained)
@@ -176,6 +237,7 @@ def append_unresolved_tool_results(
     failed_call_id: str | None = None,
     error: BaseException | None = None,
     existing_content_ids: set[int] | None = None,
+    known_effects: dict[str, Any] | None = None,
 ) -> None:
     """Close every still-retained call exactly once before an error escapes.
 
@@ -228,12 +290,16 @@ def append_unresolved_tool_results(
     for tool_call in unresolved:
         result: dict[str, Any]
         if tool_call.id == actual_failed_id:
+            record_tool_decision(tool_call, "exchange_aborted")
             result = {"status": "error", "error": failure_text}
             if isinstance(error, EffectOutcomeUnknown):
                 result["effect_outcome"] = "uncertain"
             elif isinstance(error, HAToolResultError):
                 result = error.private_result(failure_text)
+            if known_effects:
+                result.update(known_effects)
         else:
+            record_tool_decision(tool_call, "skipped")
             result = {
                 "status": "skipped",
                 "error": (
@@ -374,13 +440,352 @@ def _validated_tool_input(
     )
 
 
+def _forget_unusable_timing_arguments(
+    chat_log: conversation.ChatLog, call: llm.ToolInput
+) -> None:
+    """Keep the refusal and its call ID without replaying unusable arguments."""
+    arguments = call.tool_args
+    if isinstance(arguments, Mapping) and not isinstance(
+        arguments, MalformedToolArguments
+    ):
+        return
+    for index, content in enumerate(chat_log.content):
+        if (
+            not isinstance(content, conversation.AssistantContent)
+            or not content.tool_calls
+        ):
+            continue
+        for offset, retained_call in enumerate(content.tool_calls):
+            if retained_call is not call:
+                continue
+            content.tool_calls[offset] = _validated_tool_input(call, {})
+            if getattr(content.native, "call_id", None) == call.id:
+                retained = list(chat_log.content)
+                retained[index] = replace(content, native=None)
+                replace_chat_log_content(chat_log, retained)
+            return
+
+
+class _UnmatchedTimingAction(ActionTimingError):
+    """Timing evidence without enough action arguments to permit correction."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "One timed action could not be identified. Confirm that action and "
+            "its timing in a new request"
+        )
+
+
+type ValidatedCall = tuple[llm.ToolInput, ActionTiming | None]
+type ValidationOutcome = ValidatedCall | CorrectableToolFailure
+
+
+@dataclass(frozen=True, slots=True)
+class _TimingPreflight:
+    outcome: ValidationOutcome
+    intent: TimingIntent
+    effects: TimingEffects
+    terminal: bool = False
+    clarify: bool = False
+    native_plan: PreparedNativePlan | None = None
+    native_refusal: NativePreparationRefusal | None = None
+
+
+def _native_dispatch_outcome(
+    entity: Any, call: llm.ToolInput, plan: PreparedNativePlan
+) -> dict[str, Any] | None:
+    ledger = getattr(entity, "_execution_effect_receipts", None)
+    if not isinstance(ledger, Mapping):
+        return None
+    receipts = ledger.get(id(call), ())
+    completed = set()
+    uncertain = set()
+    for receipt in receipts:
+        if receipt.kind != "ha_service":
+            continue
+        index = receipt.child_path[0] + 1 if receipt.child_path else 1
+        if receipt.outcome == "completed":
+            completed.add(index)
+        elif receipt.outcome == "uncertain":
+            uncertain.add(index)
+    if not completed and not uncertain:
+        return None
+    return {
+        "effect_outcome": "uncertain"
+        if uncertain
+        else ("completed" if len(completed) == len(plan.actions) else "partial"),
+        "completed_actions": sorted(completed),
+        "uncertain_actions": sorted(uncertain),
+    }
+
+
+def _call_access(
+    entity: Any, tool: dict[str, Any], arguments: Any, checked: _TimingPreflight | None
+) -> TimingAccess:
+    if checked is not None and checked.native_plan is not None:
+        return TimingAccess(checked.native_plan.effects)
+    return action_timing_access(entity.hass, tool, arguments)
+
+
+def _unmatched_timing_preflight(effects: TimingEffects = None) -> _TimingPreflight:
+    return _TimingPreflight(
+        correctable_validation_failure(_UnmatchedTimingAction()),
+        TimingIntent.UNCLEAR,
+        effects,
+        terminal=True,
+        clarify=True,
+    )
+
+
+def _reject_conflicting_future_calls(
+    preflight: dict[str, _TimingPreflight],
+    future_calls: dict[str, TimingEffects],
+    restrictions: list[TimingRestriction],
+) -> None:
+    """Settle future timing conflicts before checking any immediate write."""
+    established_now = tuple(
+        effect
+        for restriction in restrictions
+        if restriction.intent is TimingIntent.IMMEDIATE
+        for effect in restriction.effects or ()
+        if effect.operation is not None
+    )
+    for call_id in tuple(future_calls):
+        checked = preflight[call_id]
+        for restriction in restrictions:
+            if conflict := restriction.conflict(checked.intent, checked.effects):
+                preflight[call_id] = replace(
+                    checked,
+                    outcome=correctable_validation_failure(conflict),
+                    clarify=True,
+                )
+                del future_calls[call_id]
+                # Keep the refused call's full scope, while preserving precise
+                # "now" evidence that was already present for its correction.
+                restrictions.append(
+                    TimingRestriction(
+                        TimingIntent.FUTURE, checked.effects, established_now
+                    )
+                )
+                break
+
+
+def _order_calls_for_future_admission(
+    entity: Any,
+    calls: list[llm.ToolInput],
+    tools: Mapping[str, dict[str, Any]],
+    preflight: Mapping[str, _TimingPreflight],
+    future_calls: Mapping[str, TimingEffects],
+) -> list[llm.ToolInput]:
+    """Hold potential substitutes and preserve the order of dependent writes."""
+    if not future_calls:
+        return calls
+
+    ordered = []
+    waiting: list[tuple[llm.ToolInput, TimingAccess]] = []
+    later_futures = dict(future_calls)
+    for call in calls:
+        if call.id in later_futures:
+            del later_futures[call.id]
+        elif (later_futures or waiting) and (
+            tool := tools.get(call.tool_name)
+        ) is not None:
+            checked = preflight.get(call.id)
+            outcome = checked.outcome if checked else None
+            if not isinstance(outcome, CorrectableToolFailure):
+                arguments = outcome[0].tool_args if outcome else call.tool_args
+                access = _call_access(entity, tool, arguments, checked)
+                if any(
+                    access.depends_on(TimingAccess(future))
+                    for future in later_futures.values()
+                ) or any(access.depends_on(earlier) for _, earlier in waiting):
+                    waiting.append((call, access))
+                    continue
+        ordered.append(call)
+    ordered.extend(call for call, _ in waiting)
+    return ordered
+
+
+def _legacy_timing_intent(spec: dict[str, Any], arguments: Any) -> TimingIntent:
+    if not isinstance(arguments, Mapping) or arguments.get("delay") is None:
+        return TimingIntent.IMMEDIATE
+    if not isinstance(arguments["delay"], Mapping):
+        return TimingIntent.DELAY
+    try:
+        _, delay = split_legacy_execution_delay(spec, arguments)
+    except HomeAssistantError:
+        return TimingIntent.DELAY
+    return TimingIntent.DELAY if delay is not None else TimingIntent.IMMEDIATE
+
+
+def _has_native_action(name: str, arguments: Any) -> bool:
+    """Retain timing evidence for a refused call even when it cannot be planned."""
+    try:
+        actions = (
+            _validate_execute_service_request(arguments)
+            if name == "execute_service"
+            else [arguments]
+        )
+        for action in actions:
+            prepare_service_arguments(action, replay=True)
+    except HomeAssistantError:
+        return False
+    return True
+
+
+async def _async_preflight_timing_call(
+    entity: Any,
+    tool: dict[str, Any],
+    call: llm.ToolInput,
+    recovery: ToolRecoveryState,
+    timing_specs: Mapping[str, dict[str, Any]],
+    timing_zone: str | None,
+    llm_context: llm.LLMContext | None,
+    exposed_entities: list[dict[str, Any]],
+) -> _TimingPreflight:
+    """Gather timing evidence using the same validators as the dispatch path."""
+    opted_in = uses_action_timing(tool)
+    spec = timing_specs[call.tool_name] if opted_in else tool["spec"]
+    native_name = stock_native_implementation(tool)
+    prepared_composite = composite_scheduling_mode(tool["function"]) == PREPARED
+    raw = call.tool_args
+    if opted_in:
+        intent = timing_intent(raw, spec)
+        if current_snapshot().require_positive_delay and (
+            intent is TimingIntent.IMMEDIATE
+            or (isinstance(raw, Mapping) and raw.get("timing") is None)
+        ):
+            intent = TimingIntent.FUTURE
+        arguments = (
+            without_timing_arguments(raw, spec) if isinstance(raw, Mapping) else raw
+        )
+    else:
+        intent = _legacy_timing_intent(spec, raw)
+        arguments = raw
+    outcome = await _async_validate_recoverable_call(
+        entity, tool, call, recovery, timing_specs, timing_zone
+    )
+    concrete = (
+        arguments
+        if isinstance(outcome, CorrectableToolFailure)
+        else outcome[0].tool_args
+    )
+    if intent in FUTURE_TIMING and (
+        native_batch_has_row_timing(native_name, arguments)
+        or native_batch_has_row_timing(native_name, concrete)
+    ):
+        return _TimingPreflight(
+            correctable_validation_failure(
+                ActionTimingError("Set timing once on the native Function Tool call")
+            ),
+            intent,
+            action_timing_access(entity.hass, tool, concrete).writes,
+            clarify=True,
+        )
+    terminal = False
+    plan = None
+    refusal = None
+    if isinstance(outcome, CorrectableToolFailure):
+        if (
+            native_name
+            and (opted_in or intent is not TimingIntent.IMMEDIATE)
+            and not _has_native_action(native_name, arguments)
+        ):
+            outcome = correctable_validation_failure(_UnmatchedTimingAction())
+            terminal = True
+            if intent is not TimingIntent.IMMEDIATE:
+                intent = TimingIntent.UNCLEAR
+        elif intent is TimingIntent.UNCLEAR:
+            outcome = correctable_validation_failure(
+                ActionTimingError(
+                    "The action's timing is unclear. Ask the user when to perform it"
+                )
+            )
+    else:
+        validated, timing = outcome
+        arguments = validated.tool_args
+        if timing is None:
+            intent = _legacy_timing_intent(spec, arguments)
+        if native_name or prepared_composite:
+            try:
+                business, legacy_delay = split_legacy_execution_delay(
+                    tool["spec"], arguments
+                )
+                delay = (
+                    timing.delay
+                    if timing is not None
+                    else (
+                        _delay_as_timedelta(legacy_delay)
+                        if legacy_delay is not None
+                        else None
+                    )
+                )
+                due_at = timing.due_at if timing is not None else None
+                if delay is not None:
+                    try:
+                        due_at = dt_util.utcnow() + delay
+                    except OverflowError as err:
+                        raise ActionTimingError(
+                            "Delay exceeds the supported scheduling range"
+                        ) from err
+                context = (
+                    getattr(llm_context, "context", None) or get_active_ha_context()
+                )
+                if prepared_composite:
+                    plan = await async_prepare_composite_plan(
+                        entity.hass,
+                        tool,
+                        business,
+                        context,
+                        exposed_entities,
+                        due_at=due_at,
+                    )
+                else:
+                    assert native_name is not None
+                    plan = await async_prepare_native_plan(
+                        entity.hass,
+                        native_name,
+                        business,
+                        context,
+                        exposed_entities,
+                        due_at=due_at,
+                        authored_spec=tool["spec"],
+                        authored_arguments=arguments,
+                    )
+            except HomeAssistantError as err:
+                if (
+                    native_name is not None
+                    and intent is TimingIntent.IMMEDIATE
+                    and not isinstance(err, NativeActionInputError)
+                ):
+                    # Preserve the admitted refusal while allowing the live
+                    # policy and the native result boundary to report it.
+                    refusal = NativePreparationRefusal(native_name, err)
+                else:
+                    terminal = not isinstance(
+                        err, (NativeActionInputError, ScheduledServiceSchemaError)
+                    )
+                    outcome = correctable_validation_failure(err)
+    if plan is not None:
+        return _TimingPreflight(outcome, intent, plan.effects, native_plan=plan)
+    effects = (
+        action_timing_access(entity.hass, tool, arguments).writes
+        if intent in FUTURE_TIMING or isinstance(outcome, CorrectableToolFailure)
+        else None
+    )
+    return _TimingPreflight(outcome, intent, effects, terminal, native_refusal=refusal)
+
+
 async def _async_validate_recoverable_call(
     entity: Any,
     function_tool: dict[str, Any],
     tool_input: llm.ToolInput,
     recovery_state: ToolRecoveryState,
-) -> llm.ToolInput | CorrectableToolFailure:
+    timing_specs: Mapping[str, dict[str, Any]],
+    timing_zone: str | None,
+) -> ValidationOutcome:
     """Validate one already-resolved call without crossing dispatch."""
+    opted_in = uses_action_timing(function_tool)
     malformed = recovery_state.pop_malformed(tool_input.id)
     if malformed is not None:
         return malformed
@@ -388,12 +793,36 @@ async def _async_validate_recoverable_call(
     # HA LLM Tools own their live schema and permission boundary. Do not
     # reinterpret that external schema with our configured-tool validator.
     if is_ha_tool(function_tool):
-        return tool_input
+        return tool_input, None
 
+    function = function_tool.get("function", {})
+    if function.get("type") == "guest_mode":
+        from .guest_mode import validate_guest_activation_arguments
+
+        try:
+            validate_guest_activation_arguments(tool_input.tool_args)
+        except ValueError as err:
+            return correctable_validation_failure(HomeAssistantError(str(err)))
+        return tool_input, None
+
+    timing = None
+    spec = function_tool.get("spec", {})
+    future_only = False
+    legacy_delay_supported = not opted_in and supports_function_tool_delay(spec)
+    if opted_in:
+        if timing_zone is None or tool_input.tool_name not in timing_specs:
+            raise FunctionNotFound(tool_input.tool_name)
+        spec = timing_specs[tool_input.tool_name]
+        future_only = current_snapshot().require_positive_delay
     try:
+        if opted_in and timing_zone is not None:
+            timing = parse_action_timing(tool_input.tool_args, spec, timing_zone)
+            if timing.due_at is not None:
+                check_exact_admission(entity.hass, timing.due_at, timing_zone)
+            elif timing.delay is None and future_only:
+                raise ActionTimingError("This request requires timing.mode delay or at")
         # The configured-tool validator also accepts comma-separated arrays for
         # compatibility. A blank scalar must never become an unfiltered lookup.
-        function = function_tool.get("function", {})
         if (
             function.get("type") == "knowledge"
             and function.get("operation") == "search"
@@ -403,26 +832,47 @@ async def _async_validate_recoverable_call(
                 raise HomeAssistantError("Function input must be an object")
             if isinstance(arguments.get("source_ids"), str):
                 raise HomeAssistantError("Function input `source_ids` must be an array")
-        arguments = await async_validate_function_arguments(
-            entity.hass,
-            function_tool.get("spec", {}),
-            tool_input.tool_args,
-            distinguish_infrastructure=True,
-        )
+        try:
+            arguments = await async_validate_function_arguments(
+                entity.hass, spec, tool_input.tool_args, distinguish_infrastructure=True
+            )
+        except FunctionValidationInfrastructureError:
+            raise
+        except HomeAssistantError:
+            native = stock_native_implementation(function_tool)
+            if native is None or not isinstance(tool_input.tool_args, Mapping):
+                raise
+            adapted = adapt_native_aliases(native, tool_input.tool_args)
+            if adapted == tool_input.tool_args:
+                raise
+            arguments = await async_validate_function_arguments(
+                entity.hass, spec, adapted, distinguish_infrastructure=True
+            )
+        if legacy_delay_supported:
+            _, legacy_delay = split_legacy_execution_delay(spec, arguments)
+            if legacy_delay is not None:
+                _delay_as_timedelta(legacy_delay)
     except HomeAssistantError as err:
         return correctable_validation_failure(err)
 
+    if timing is not None:
+        del arguments["timing"]
     if (
         function.get("operation") == "search"
         and (family := function.get("type")) in {"archive", "knowledge", "memory"}
         and tool_input.tool_name == runtime_function_tool_name(family, "search")
     ):
         try:
-            _require_nonblank_query(arguments)
+            _require_nonblank_query(
+                arguments,
+                max_length=MAX_MEMORY_SEARCH_QUERY_CHARACTERS
+                if family == "memory"
+                else None,
+            )
         except ValueError as err:
             return correctable_validation_failure(HomeAssistantError(str(err)))
 
-    return _validated_tool_input(tool_input, arguments)
+    return _validated_tool_input(tool_input, arguments), timing
 
 
 async def _execute_bound(
@@ -433,6 +883,9 @@ async def _execute_bound(
     exposed_entities: list[dict[str, Any]],
     recovery_state: ToolRecoveryState,
     retained_tool_input: llm.ToolInput,
+    timing: ActionTiming | None,
+    business_fields: set[str],
+    native_preparation: NativePreparation | None,
 ) -> conversation.ToolResultContent:
     """Execute one prepared call with strict runtime-failure semantics bound."""
     with (
@@ -441,6 +894,13 @@ async def _execute_bound(
             tool_input,
             function_tool.get("spec", {}),
             retained_tool_input=retained_tool_input,
+            timing=timing,
+            timing_business_inputs={
+                key: tool_input.tool_args[key]
+                for key in business_fields
+                if key in tool_input.tool_args
+            },
+            native_preparation=native_preparation,
         ),
     ):
         return cast(
@@ -461,55 +921,269 @@ async def _async_execute_with_recovery(
     exposed_entities: list[dict[str, Any]],
     function_tools_factory: Callable[[], list[dict[str, Any]]] | None,
     recovery_state: ToolRecoveryState,
+    timing_specs: Mapping[str, dict[str, Any]],
+    timing_zone: str | None,
+    request_config_data: Any,
 ) -> None:
-    """Execute a batch in provider order with recovery limited to pre-dispatch."""
+    """Apply one timing policy before either provider can dispatch a write."""
     request_tools_by_name = _index_tools(request_function_tools)
+    preflight: dict[str, _TimingPreflight] = {}
+    business_fields: dict[str, set[str]] = {}
+    future_calls: dict[str, TimingEffects] = {}
+    restrictions = recovery_state.timing_restrictions
+    terminal_error: BaseException | None = None
+    checked: _TimingPreflight | None
+    outcome: ValidationOutcome
+    function_tool: dict[str, Any] | None
+    try:
+        for call in pending_tool_calls:
+            tool = request_tools_by_name.get(call.tool_name)
+            malformed = recovery_state.malformed_calls.get(call.id)
+            if tool is None:
+                unmatched, effects = unavailable_action_timing(
+                    getattr(entity, "hass", None), call.tool_args
+                )
+                if malformed is None and not unmatched:
+                    continue
+                checked = _unmatched_timing_preflight(effects)
+            else:
+                opted_in = uses_action_timing(tool)
+                legacy_delay = supports_legacy_action_delay(tool)
+                if malformed is not None or not isinstance(call.tool_args, Mapping):
+                    if not (opted_in or legacy_delay):
+                        if malformed is not None and not recovery_state.enabled:
+                            raise malformed.original
+                        continue
+                    checked = _unmatched_timing_preflight()
+                else:
+                    unmatched, accepted, effects = await async_classify_model_timing(
+                        entity.hass,
+                        tool,
+                        call.tool_args,
+                        timing_spec=timing_specs.get(call.tool_name)
+                        if opted_in
+                        else None,
+                        legacy_delay=legacy_delay and not opted_in,
+                    )
+                    if accepted:
+                        business_fields[call.id] = accepted
+                    if unmatched:
+                        checked = _unmatched_timing_preflight(effects)
+                    elif (
+                        stock_native_implementation(tool)
+                        or opted_in
+                        or composite_scheduling_mode(tool["function"]) is not None
+                        or (legacy_delay and call.tool_args.get("delay") is not None)
+                    ):
+                        current = _resolve_current_tool(
+                            entity, call, request_tools_by_name, function_tools_factory
+                        )
+                        checked = await _async_preflight_timing_call(
+                            entity,
+                            current,
+                            call,
+                            recovery_state,
+                            timing_specs,
+                            timing_zone,
+                            llm_context,
+                            exposed_entities,
+                        )
+                    else:
+                        continue
+            if malformed is not None:
+                recovery_state.pop_malformed(call.id)
+            preflight[call.id] = checked
+            if isinstance(checked.outcome, CorrectableToolFailure):
+                implicit_now = (
+                    checked.intent is TimingIntent.IMMEDIATE
+                    and tool is not None
+                    and stock_native_implementation(tool) is not None
+                    and not uses_action_timing(tool)
+                )
+                if not implicit_now:
+                    restrictions.append(
+                        TimingRestriction(checked.intent, checked.effects)
+                    )
+            elif checked.intent in FUTURE_TIMING:
+                future_calls[call.id] = checked.effects
 
-    # Availability and validation precede reservation. Validation-only failures
-    # use the independent recovery allowance, never an execution slot.
-    for tool_input in pending_tool_calls:
+        _reject_conflicting_future_calls(preflight, future_calls, restrictions)
+        # A queue failure is still possible after preflight. Delay overlapping
+        # immediate writes until the applicable future calls have been handled.
+        ordered_calls = _order_calls_for_future_admission(
+            entity, pending_tool_calls, request_tools_by_name, preflight, future_calls
+        )
+    except BaseException as err:
+        append_unresolved_tool_results(
+            chat_log, entity.entity_id, pending_tool_calls, error=err
+        )
+        raise
+
+    failed_futures: list[TimingAccess] = []
+    for tool_input in ordered_calls:
+        checked = preflight.get(tool_input.id)
+        requested = request_tools_by_name.get(tool_input.tool_name)
+        planned_future = bool(
+            checked
+            and checked.intent in FUTURE_TIMING
+            and (
+                checked.native_plan
+                or (
+                    requested is not None
+                    and composite_scheduling_mode(requested["function"]) is not None
+                )
+            )
+        )
         try:
-            function_tool = _resolve_current_tool(
-                entity,
-                tool_input,
-                request_tools_by_name,
-                function_tools_factory,
+            reason = "tool_unavailable"
+            if checked and isinstance(checked.outcome, CorrectableToolFailure):
+                function_tool = None
+                outcome = checked.outcome
+                reason = "argument_validation_failed"
+            else:
+                function_tool = _resolve_current_tool(
+                    entity, tool_input, request_tools_by_name, function_tools_factory
+                )
+                reason = "argument_validation_failed"
+                outcome = (
+                    checked.outcome
+                    if checked
+                    else await _async_validate_recoverable_call(
+                        entity,
+                        function_tool,
+                        tool_input,
+                        recovery_state,
+                        timing_specs,
+                        timing_zone,
+                    )
+                )
+            timing_refusal = (
+                isinstance(outcome, CorrectableToolFailure) and checked is not None
             )
-            outcome = await _async_validate_recoverable_call(
-                entity, function_tool, tool_input, recovery_state
+            clarify = bool(
+                checked and (checked.clarify or checked.intent is TimingIntent.UNCLEAR)
             )
+            if (
+                restrictions
+                and not isinstance(outcome, CorrectableToolFailure)
+                and (checked is None or checked.intent not in FUTURE_TIMING)
+            ):
+                assert function_tool is not None
+                validated, _ = outcome
+                intent = checked.intent if checked else TimingIntent.IMMEDIATE
+                effects = _call_access(
+                    entity, function_tool, validated.tool_args, checked
+                ).writes
+                for restriction in restrictions:
+                    if conflict := restriction.conflict(intent, effects):
+                        outcome = correctable_validation_failure(conflict)
+                        timing_refusal = True
+                        clarify = True
+                        break
             if isinstance(outcome, CorrectableToolFailure):
-                if _append_recovery(
+                record_tool_decision(tool_input, "argument_validation_rejected")
+                if not (checked and checked.terminal) and _append_recovery(
                     chat_log, entity, tool_input, outcome, recovery_state
                 ):
+                    record_tool_decision(tool_input, "recovery_requested")
+                    continue
+                if timing_refusal:
+                    append_unresolved_tool_results(
+                        chat_log, entity.entity_id, [tool_input], error=outcome.original
+                    )
+                    if isinstance(outcome.original, _UnmatchedTimingAction):
+                        _forget_unusable_timing_arguments(chat_log, tool_input)
+                    if clarify:
+                        terminal_error = TimingClarificationRequired()
+                    elif terminal_error is None:
+                        terminal_error = outcome.original
                     continue
                 raise outcome.original
+            validated_input, timing = outcome
+            assert function_tool is not None
+            if (
+                not planned_future
+                and failed_futures
+                and any(
+                    _call_access(
+                        entity, function_tool, validated_input.tool_args, checked
+                    ).depends_on(failed)
+                    for failed in failed_futures
+                )
+            ):
+                append_unresolved_tool_results(
+                    chat_log,
+                    entity.entity_id,
+                    [tool_input],
+                    error=HomeAssistantError(
+                        "Dependent action was held because scheduling could not be confirmed"
+                    ),
+                )
+                continue
+            if (
+                (timing is not None or (checked and checked.native_plan is not None))
+                and request_config_data is not None
+                and current_configuration_data(entity) is not request_config_data
+            ):
+                raise HomeAssistantError(
+                    "Function Tool configuration changed during the provider request; the pending tool call was stopped"
+                )
             try:
                 function_call_budget.claim(tool_input.tool_name)
             except FunctionCallLimitReached:
+                if planned_future:
+                    assert checked is not None
+                    failed_futures.append(TimingAccess(checked.effects))
+                record_tool_decision(tool_input, "execution_limit")
                 chat_log.async_add_assistant_content_without_tools(
                     _budget_refusal(entity.entity_id, tool_input)
                 )
                 continue
+            reason = "handler_failed"
             tool_result_content = await _execute_bound(
                 entity,
                 function_tool,
-                outcome,
+                validated_input,
                 llm_context,
                 exposed_entities,
                 recovery_state,
                 tool_input,
+                timing,
+                business_fields.get(tool_input.id, set()),
+                (checked.native_plan or checked.native_refusal) if checked else None,
             )
         except BaseException as err:
+            if (
+                reason == "handler_failed"
+                and planned_future
+                and isinstance(err, (HomeAssistantError, OSError))
+            ):
+                assert checked is not None
+                failed_futures.append(TimingAccess(checked.effects))
+                append_unresolved_tool_results(
+                    chat_log, entity.entity_id, [tool_input], error=err
+                )
+                if terminal_error is None or isinstance(err, EffectOutcomeUnknown):
+                    terminal_error = err
+                continue
+            if reason != "handler_failed":
+                record_tool_decision(tool_input, reason)
             append_unresolved_tool_results(
                 chat_log,
                 entity.entity_id,
                 pending_tool_calls,
                 failed_call_id=tool_input.id,
                 error=err,
+                known_effects=_native_dispatch_outcome(
+                    entity, tool_input, checked.native_plan
+                )
+                if reason == "handler_failed" and checked and checked.native_plan
+                else None,
             )
             raise
         chat_log.async_add_assistant_content_without_tools(tool_result_content)
+    if terminal_error is not None:
+        raise terminal_error
 
 
 @with_effect_replay_scope
@@ -526,6 +1200,8 @@ async def async_execute_tool_exchange(
     recovery_state: ToolRecoveryState | None = None,
     request_config_data: Any | None = None,
     existing_content_ids: set[int] | None = None,
+    timing_specs: Mapping[str, dict[str, Any]] | None = None,
+    timing_zone: str | None = None,
 ) -> None:
     """Execute one provider tool batch while keeping retained history complete."""
     if not pending_tool_calls:
@@ -544,6 +1220,7 @@ async def async_execute_tool_exchange(
         repeated = False
         for call in pending_tool_calls:
             if await async_was_unacknowledged_equivalent(entity, chat_log, call):
+                record_tool_decision(call, "replay_blocked")
                 repeated = True
                 break
     except BaseException as err:
@@ -575,4 +1252,7 @@ async def async_execute_tool_exchange(
         recovery_state
         if recovery_state is not None
         else ToolRecoveryState(enabled=False),
+        timing_specs or {},
+        timing_zone,
+        request_config_data,
     )

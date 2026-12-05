@@ -35,14 +35,14 @@ export const SETTINGS_INDEX = [
   ...settingsFor("assistant", "prompt-context", [
     ["Include current date & time", "Adds the Home Assistant-local date and time to the model context.", "date time current context prompt", "current_datetime_enabled", {format:"boolean"}],
     ["Include exposed devices", "Adds exposed entity names and current states to the model context.", "devices entities exposed states context prompt", "exposed_entities_enabled", {format:"boolean"}],
-    ["Current date/time format", "Optional custom prompt template for current date and time.", "advanced context template datetime format", "current_datetime_template", {target:"config-prompt", format:"template"}],
-    ["Device context format", "Optional custom prompt template for exposed entity context.", "advanced context template devices entities format", "exposed_entities_template", {target:"config-prompt", format:"template"}],
+    ["Current date/time format", "Optional custom prompt template for current date and time.", "advanced context template datetime format", "current_datetime_template", {format:"template"}],
+    ["Device context format", "Optional custom prompt template for exposed entity context.", "advanced context template devices entities format", "exposed_entities_template", {format:"template"}],
     ["System prompt", "Instructions supplied to the assistant on each request.", "prompt instructions system template", "prompt", {target:"prompt-editor", format:"prompt"}],
   ]),
 
   ...settingsFor("assistant", "voice", [
-    ["Unidentified voice requests", "Choose which retained-data scope is used when Home Assistant does not identify the speaker.", "voice unidentified speaker scope household user", "voice_scope_policy"],
-    ["When a voice device is not assigned", "Choose whose saved data to use when a voice device has no assignment.", "voice unmapped satellite device fallback scope unmapped-device fallback", "voice_unmapped_policy"],
+    ["Unidentified voice requests", "Choose which retained-data scope is used for voice requests without an authenticated Home Assistant user.", "voice unidentified speaker scope household user", "voice_scope_policy"],
+    ["When a voice device is not assigned", "Choose the unassigned-device fallback when a request has no usable assignment.", "voice unmapped satellite device fallback scope unmapped-device fallback", "voice_unmapped_policy"],
     ["Default voice user", "Home Assistant user whose retained data is used when a voice policy selects the default user.", "voice default user identity home assistant", "voice_default_user_id", {format:"text"}],
     ["Voice device assignments", "Assign source voice devices to users, shared household data, or no saved personal data.", "voice mappings satellite devices assignments users household", "voice_device_mappings", {target:"voice-mappings", format:"mapping"}],
   ]),
@@ -56,7 +56,7 @@ export const SETTINGS_INDEX = [
 
   ...settingsFor("capabilities", "home-assistant", [
     ["Use Extended OpenAI local handling", "Try Home Assistant's built-in commands after Request Rules and before AI.", "local home assistant intents prefer handling", "local_intents_enabled", {target:"config-local", format:"boolean"}],
-    ["Send delayed device commands to AI", "Lets deferred Function Tools handle commands such as turning something off later.", "local delayed scheduled deferred commands ai", "local_intent_delayed_commands_to_ai", {target:"config-local", format:"boolean"}],
+    ["Use EOAI for delayed actions", "Use delay-capable Function Tools for delayed commands and keep ordinary Home Assistant timers.", "local delayed scheduled deferred commands ai", "local_intent_delayed_commands_to_ai", {target:"config-local", format:"boolean"}],
     ["Command types sent to AI", "Home Assistant intent types excluded from Extended OpenAI local handling.", "local exclusions intents command types ai", "local_intent_exclusions", {target:"config-local", format:"count", singular:"command type", plural:"command types"}],
   ]),
 

@@ -1,10 +1,10 @@
-import {renderGuestWebSearchSetting} from "./guest-mode-ui.js";
+import {GUEST_EXCLUSION_KEYS, renderGuestWebSearchSetting} from "./guest-mode-ui.js";
 import {formatUsageNumber} from "./usage-format.js";
-import {captureConfigurationDraftOwner, configurationSubmissionIsCurrent} from "./configuration-acknowledgement.js";
+import {captureConfigurationDraftOwner, captureConfigurationOwner, configurationSubmissionIsCurrent, requireMutationAcknowledgement} from "./configuration-acknowledgement.js";
 import {clone, same, mergeAcknowledgedDraft} from "./unsaved-state.js";
-import {pageCoordinator} from "./management-page-drafts.js";
+import {guestPolicyMetrics, guestPolicyNeedsReview, pageCoordinator, paintGuestPolicy} from "./management-page-drafts.js";
 import {reviewRecoveredScope, scopeNeedsRecoveryReview} from "./management-state-safety.js";
-import {guestIntervalWallTime} from "./schedule-time.js";
+import {guestIntervalUtc, guestIntervalWallTime} from "./schedule-time.js";
 
 const GUEST_VIEW = "capabilities/guest-mode";
 const intervalLabel = (label, local) => local === null ? `${label} (UTC)` : label;
@@ -24,6 +24,7 @@ function adoptIntervalTimestamps(state, status, saved) {
     if (state.values[key] === saved[key] && (key !== "end" || !status.indefinite)) {
       displayed[field] = status[field];
       displayed[`${field}_local`] = status[`${field}_local`];
+      displayed[`${field}_utc`] = status[`${field}_utc`];
     }
   }
   state.timestampStatus = displayed;
@@ -224,24 +225,54 @@ export function bindGuestInterval(panel) {
   }
 }
 
+export function disableGuestMode(panel) {
+  return panel._runGuestOperation(async release => {
+    const agentId = panel._agentId;
+    const owner = panel._retainedMutationOwner();
+    const submission = captureConfigurationOwner(panel);
+    if (!await panel._confirm("End Guest Mode?", "End the active interval or cancel the future schedule.", "End Guest Mode")) return;
+    if (!configurationSubmissionIsCurrent(panel, submission) || !panel._ownsRetainedMutation(owner)) return;
+    try {
+      const result = await panel._call("guest_mode", "disable");
+      requireMutationAcknowledgement(result?.status && typeof result.status.state === "string", "ending Guest Mode");
+      release();
+      await panel._presentGuestModeAcknowledgement(agentId, submission, "Guest Mode ended", result);
+    } catch (err) {
+      if (!configurationSubmissionIsCurrent(panel, submission)) return;
+      const outcome = err?.mutationOutcome;
+      if (outcome === "committed" || outcome === "uncertain") {
+        panel._toast(outcome === "committed" ? err.message : "Guest Mode end unconfirmed. Checking saved status…", true);
+        await panel._recoverSavedGuestSchedule(agentId, submission);
+      } else panel._toast(`Unable to end Guest Mode: ${err.message || String(err)}`, true);
+    }
+  });
+}
+
 function intervalSummary(panel, status, state) {
-  const date = key => status[`${key}_local`] === null
-    ? `${status[key].slice(0, 19).replace("T", " ")} UTC`
-    : status[`${key}_local`]?.replace("T", " ") || panel._formatDate(status[key]);
+  if (status.state === "unavailable") return "Status unavailable · Current interval unknown";
+  const date = key => {
+    if (status[`${key}_local`] === null) {
+      const utc = guestIntervalUtc(status, key);
+      return utc ? `${utc.replace("T", " ")} UTC` : status[key];
+    }
+    return status[`${key}_local`]?.replace("T", " ") || panel._formatDate(status[key]);
+  };
   const interval = status.active_from ? "Starts " + date("active_from")
     + (status.active_until ? " · Ends " + date("active_until") : " · No expiry") : "No interval configured";
   return panel._titleCase(state) + " · " + interval;
 }
 
 function guestActivationActions(status) {
-  const hasInterval = status.currently_active || status.scheduled || status.active_from || status.active_until;
+  const unknown = status.state === "unavailable";
+  const hasInterval = unknown || status.currently_active || status.scheduled || status.active_from || status.active_until;
   const update = `<button type="button" ${hasInterval ? "" : 'class="secondary" '}id="guest-update">Update interval</button>`;
   const now = `<button type="button" ${hasInterval ? 'class="secondary" ' : ""}id="guest-now">Activate now</button>`;
-  return hasInterval ? update + now + `<button type="button" class="danger secondary-danger" id="guest-disable">${status.scheduled ? "Cancel schedule" : "End Guest Mode"}</button>` : now + update;
+  return hasInterval ? update + now + `<button type="button" class="danger secondary-danger" id="guest-disable">${unknown ? "End or cancel Guest Mode" : status.scheduled ? "Cancel schedule" : "End Guest Mode"}</button>` : now + update;
 }
 
 export function refreshTimedStatus(panel) {
   const status = panel._result?.status || {}, root = panel.shadowRoot;
+  paintGuestPolicy(panel, Boolean(panel._eocGuestPolicyRefresh));
   const label = root.querySelector("[data-guest-live-status]");
   if (label) label.textContent = intervalSummary(panel, status, String(status.state || "inactive").replaceAll("_", " "));
   const actions = root.querySelector("[data-guest-actions]");
@@ -258,31 +289,53 @@ export function refreshTimedStatus(panel) {
   if (end) end.onclick = () => panel._disableGuestMode();
 }
 
-export function guestMode(panel) {
-  const status = panel._result?.status || {};
-  const policy = panel._result?.policy || {};
-  const state = String(status.state || "inactive").replaceAll("_", " ");
-  return `<section class="page-intro guest-intro"><h1>Guest Mode</h1><p>Limit what visitors can see and do with this assistant. The integration enforces these restrictions.</p><button type="button" class="guide-topic-link guide-link" data-guide-topic="guest-mode">Learn about Guest Mode</button></section>${panel._guestPolicyView(status, policy, state)}`;
+export function warnAboutGuestBroadening(panel, baseline) {
+  const notice = panel.shadowRoot?.querySelector("[data-guest-broadening]");
+  const draft = panel._guestDraft;
+  if (!notice || !draft) return;
+  const excludes = (config, prefix) => GUEST_EXCLUSION_KEYS.some(key => key.startsWith(prefix) && config[key]?.length);
+  notice.hidden = !((excludes(baseline, "guest_excluded") && !excludes(draft, "guest_excluded"))
+    || (baseline.guest_separate_control_restrictions && excludes(baseline, "guest_control")
+      && (!draft.guest_separate_control_restrictions || !excludes(draft, "guest_control")))
+    || ["guest_knowledge_policy", "guest_function_policy", "guest_shared_memory_policy"].some(
+      key => draft[key] !== baseline[key] && ["on", "read_write"].includes(draft[key]))
+    || draft.guest_web_search && !baseline.guest_web_search);
 }
 
-export function guestPolicyView(panel, status, policy, state) {
+export function guestMode(panel) {
+  const status = panel._result?.status || {};
+  const state = String(status.state || "inactive").replaceAll("_", " ");
+  const conflicts = (panel._result?.pipeline_conflicts || []).map(({name}) => panel._e(name));
+  const warning = panel._data?.is_admin ? `<section class="notice warning" aria-label="Assist pipeline warning">
+    <strong>Check your Home Assistant Assist pipelines</strong>
+    <p>Guest Mode applies to requests that reach Extended OpenAI. Home Assistant can handle commands first if <strong>Prefer local handling</strong> is on. Turn that setting off for pipelines that rely on Guest Mode. Home Assistant evaluates sentence triggers separately.</p>
+    ${conflicts.length ? `<p>Prefer local handling is on for ${conflicts.join(", ")}.</p>` : ""}
+  </section>` : "";
+  return `<section class="page-intro guest-intro"><h1>Guest Mode</h1><button type="button" class="guide-topic-link guide-link" data-guide-topic="guest-mode">Learn about Guest Mode</button></section>${warning}${guestPolicyView(panel, status, state)}`;
+}
+
+function guestPolicyView(panel, status, state) {
   const config = panel._guestDraft || panel._result?.config || {};
   const draft = intervalState(panel, status);
   const interval = draft?.values || intervalValues(panel, status);
   const displayed = draft?.timestampStatus || status;
   const startLabel = intervalLabel("Starts", displayed.active_from_local);
   const endLabel = intervalLabel("Ends", displayed.active_until_local);
-  const selector = (key, type, label) => `<label class="setting"><span>${label}</span><ha-selector data-guest-key="${key}" data-guest-selector="${type}"></ha-selector></label>`;
+  const selector = (key, type, label) => type === "knowledge" && panel._result?.knowledge_catalogue_unavailable
+    ? '<p class="notice warning">Knowledge choices unavailable. Saved selections are kept.</p>'
+    : `<label class="setting"><span>${label}</span><ha-selector data-guest-key="${key}" data-guest-selector="${type}"></ha-selector></label>`;
   const manager = (key, type, label, description) => `<details class="guest-manager eoc-details-base"><summary><span><strong>${label}</strong><small>${formatUsageNumber((config[key] || []).length)} excluded · ${description}</small></span><span class="manage-label">Manage</span></summary><div class="guest-manager-body">${selector(key,type,`Choose ${label.toLowerCase()}`)}</div></details>`;
   const mode = (key, label, values) => `<label>${label}<select data-guest-mode="${key}">${values.map(([value,text]) => `<option value="${value}" ${config[key] === value ? "selected" : ""}>${text}</option>`).join("")}</select></label>`;
-  const canEditPolicy = panel._data?.is_admin && (!panel._result?.legacy_policy || panel._guestMigrationReview);
-  const assistantPermission = canEditPolicy ? `<details class="guest-advanced eoc-details-base"><summary>Assistant activation permission</summary><p class="help">This permission is separate from the Guest Mode activation state.</p><label class="toggle"><span>Allow the assistant to activate Guest Mode</span><input id="guest-controls-enabled" type="checkbox" ${config.guest_mode_enabled ? "checked" : ""}></label><p class="help">Lets the assistant activate Guest Mode, start it earlier, or extend it. The assistant can never shorten or disable Guest Mode. Turning this off never ends or weakens an active restriction.</p></details>` : "";
-  const activation = `<section class="content-card"><div class="section-heading"><div><h2>Guest Mode activation</h2><p class="meta" data-guest-live-status>${panel._e(intervalSummary(panel, status, state))}</p><p>The assistant can enable or extend Guest Mode, but cannot shorten or disable it. Administrators and Home Assistant automations can change or end Guest Mode.</p></div></div>${panel._data?.is_admin ? `<div class="form-grid"><label><span data-guest-start-label>${startLabel}</span><input id="guest-start" type="datetime-local" value="${panel._e(interval.start)}"></label><label><span data-guest-end-label>${endLabel}</span><input id="guest-end" type="datetime-local" value="${panel._e(interval.end)}" ${interval.indefinite ? "disabled" : ""}></label></div><label class="toggle"><span>Remain active indefinitely</span><input id="guest-indefinite" type="checkbox" ${interval.indefinite ? "checked" : ""}></label><div class="section-actions" data-guest-actions>${guestActivationActions(status)}</div>` : ""}${assistantPermission}</section>`;
-  const baseSelectors = `${manager("guest_excluded_labels","label","Labels","Restrict groups of entities")}${manager("guest_excluded_areas","area","Areas","Hide exposed entities in selected areas")}${manager("guest_excluded_domains","domain","Domains","Hide device types such as cameras")}${manager("guest_excluded_entities","entity","Individual entities","Hide individual entities")}`;
-  const controlSelectors = `${manager("guest_control_excluded_labels","label","Labels","Make labelled entities read-only")}${manager("guest_control_excluded_areas","area","Areas","Make entities in selected areas read-only")}${manager("guest_control_excluded_domains","domain","Domains","Make entire domains read-only")}${manager("guest_control_excluded_entities","entity","Individual entities","Make specific entities read-only")}`;
-  const legacyNotice = panel._result?.legacy_policy && !panel._guestMigrationReview ? `<section class="notice warning legacy-migration"><strong>Previous Guest Mode settings found</strong><p>We converted your old allow-list to equivalent exclusions. The old policy remains enforced until you save.</p><div class="section-actions"><button type="button" id="guest-review-converted">Review converted settings</button><button type="button" class="secondary" id="guest-start-fresh">Start fresh with new defaults</button></div></section>` : "";
-  const editor = canEditPolicy ? `<section class="content-card"><div class="section-heading"><div><h2>Home Assistant exclusions</h2><p>Guests can use entities normally available to this assistant, except those excluded here.</p></div></div><p class="help"><strong>Tip:</strong> Labels are usually the easiest way to manage Guest access. For example, create a <code>Guest restricted</code> label in Home Assistant and apply it to anything private or sensitive.</p><div class="guest-managers">${baseSelectors}</div><details class="guest-advanced eoc-details-base"><summary>Advanced</summary><label class="toggle"><span>Make some visible entities read-only</span><input id="guest-separate-control" type="checkbox" ${config.guest_separate_control_restrictions ? "checked" : ""}></label><p class="help">Normally, anything a guest can see can also be controlled if the assistant is allowed to control it. Turn this on if you want guests to see some entities but not change them.</p>${config.guest_separate_control_restrictions ? `<div class="guest-managers">${controlSelectors}</div>` : ""}</details></section><section class="content-card"><div class="section-heading"><div><h2>Guest capabilities</h2><p>Personal memory and owner conversation archives are always unavailable.</p></div></div><div class="form-grid">${mode("guest_knowledge_policy","Allow Knowledge Library reads",[["off","Off"],["on","On"],["custom","Custom"]])}${mode("guest_function_policy","Allow custom functions",[["off","Off"],["on","On"],["custom","Custom"]])}${mode("guest_shared_memory_policy","Shared household memory",[["off","Off"],["read_only","Read only"],["read_write","Read & write"]])}</div>${config.guest_knowledge_policy === "on" ? `<p class="help">All current Knowledge sources are available to guests. New sources added later will also be included. Choose Custom if you want a fixed list.</p>` : ""}${config.guest_function_policy === "on" ? `<p class="help">All eligible enabled functions are available to guests. New eligible functions added later will also be included. Choose Custom if you want a fixed list.</p>` : ""}${config.guest_knowledge_policy === "custom" ? selector("guest_knowledge_source_ids","knowledge","Allowed Knowledge sources") : ""}${config.guest_function_policy === "custom" ? `${selector("guest_allowed_function_names","function","Allowed functions")}${selector("guest_allowed_group_ids","group","Allowed Function Groups")}` : ""}${renderGuestWebSearchSetting(config)}</section>` : "";
-  const detailsState = panel._result?.loading?.details ? `<p class="help" role="status">Loading Guest capability details…</p>` : (panel._result?.load_errors || []).some((issue) => issue.key === "details") ? `<div class="notice warning"><strong>Guest capability details unavailable</strong><p>Activation and saved restrictions remain available. Reload to retry the capability catalogue.</p></div>` : "";
-  const content = `${activation}${detailsState}<section class="metric-grid compact">${panel._metric("Guest-visible entities", policy.readable_entity_count ?? "—")}${panel._metric("Guest-controllable entities", policy.controllable_entity_count ?? "—")}${panel._metric("Guest functions", policy.configured_tool_count ?? "—")}</section>${legacyNotice}${editor}<section class="notice"><strong>Voice and model safety</strong><p>New Guest Mode restrictions apply immediately to actions. Information already sent to the AI for the current response cannot be taken back. The next request uses the new restrictions throughout.</p></section><details class="content-card eoc-details-base"><summary><strong>Capability safety</strong></summary><p>Guest permissions are enforced by Extended OpenAI. Custom, composite, or script capabilities are unavailable when their side effects cannot be safely limited to guest-approved entities. This is intentional.</p></details>`;
+  const {legacy_policy, migration_notice, policy_repair, policy} = panel._result || {};
+  const review = guestPolicyNeedsReview(panel._result);
+  const canEditPolicy = panel._data?.is_admin && (!review || panel._guestMigrationReview);
+  const assistantPermission = canEditPolicy ? `<details class="guest-advanced eoc-details-base"><summary>Assistant activation permission</summary><label class="toggle"><span>Allow the assistant to activate Guest Mode</span><input id="guest-controls-enabled" type="checkbox" ${config.guest_mode_enabled ? "checked" : ""}></label><p class="help">Existing intervals stay in effect.</p></details>` : "";
+  const activation = `<section class="content-card"><div class="section-heading"><div><h2>Guest Mode activation</h2><p class="meta" data-guest-live-status>${panel._e(intervalSummary(panel, status, state))}</p><p>The assistant can only activate or extend Guest Mode. Admins and automations can change or end it.</p></div></div>${panel._data?.is_admin ? `<div class="form-grid"><label><span data-guest-start-label>${startLabel}</span><input id="guest-start" type="datetime-local" value="${panel._e(interval.start)}"></label><label><span data-guest-end-label>${endLabel}</span><input id="guest-end" type="datetime-local" value="${panel._e(interval.end)}" ${interval.indefinite ? "disabled" : ""}></label></div><label class="toggle"><span>Remain active indefinitely</span><input id="guest-indefinite" type="checkbox" ${interval.indefinite ? "checked" : ""}></label><div class="section-actions" data-guest-actions>${guestActivationActions(status)}</div>` : ""}${assistantPermission}</section>`;
+  const baseSelectors = `${manager("guest_excluded_labels","label","Labels","Group exclusions")}${manager("guest_excluded_areas","area","Areas","Hide by area")}${manager("guest_excluded_domains","domain","Domains","Hide types such as cameras")}${manager("guest_excluded_entities","entity","Individual entities","Hide by entity")}`;
+  const controlSelectors = `${manager("guest_control_excluded_labels","label","Labels","Read-only by label")}${manager("guest_control_excluded_areas","area","Areas","Read-only by area")}${manager("guest_control_excluded_domains","domain","Domains","Read-only by domain")}${manager("guest_control_excluded_entities","entity","Individual entities","Read-only by entity")}`;
+  const reviewNotice = panel._data?.is_admin && review ? `<section class="notice warning legacy-migration"><strong>${legacy_policy ? "Previous Guest Mode settings found" : "Guest policy needs repair"}</strong><p>${panel._e(legacy_policy ? migration_notice || "The old allow-list remains enforced until you save. Exclusions can allow entities exposed to Assist in the future." : `Guest access is blocked. Replace ${policy_repair.map(key => key.slice(6).replaceAll("_", " ")).join(", ")}.`)}</p>${panel._guestMigrationReview ? "" : `<div class="section-actions"><button type="button" id="guest-review-converted">${legacy_policy ? "Review converted settings" : "Review repair"}</button>${legacy_policy ? '<button type="button" class="secondary" id="guest-start-fresh">Start fresh</button>' : ""}</div>`}</section>` : "";
+  const editor = canEditPolicy ? `<section class="content-card"><div class="section-heading"><div><h2>Home Assistant exclusions</h2><p>Guests can use exposed entities unless excluded.</p></div></div><p class="help"><strong>Tip:</strong> Use a shared label such as <code>Guest restricted</code> for sensitive entities.</p><div class="guest-managers">${baseSelectors}</div><details class="guest-advanced eoc-details-base"><summary>Advanced</summary><label class="toggle"><span>Make some visible entities read-only</span><input id="guest-separate-control" type="checkbox" ${config.guest_separate_control_restrictions ? "checked" : ""}></label><p class="help">With this off, visible entities can still be controlled.</p>${config.guest_separate_control_restrictions ? `<div class="guest-managers">${controlSelectors}</div>` : ""}</details></section><section class="content-card"><div class="section-heading"><div><h2>Guest capabilities</h2><p>Personal memory and owner conversation archives are always unavailable.</p></div></div><div class="form-grid">${mode("guest_knowledge_policy","Allow Knowledge Library reads",[["off","Off"],["on","On"],["custom","Custom"]])}${mode("guest_function_policy","Allow custom functions",[["off","Off"],["on","On"],["custom","Custom"]])}${mode("guest_shared_memory_policy","Shared household memory",[["off","Off"],["read_only","Read only"],["read_write","Read & write"]])}</div>${config.guest_knowledge_policy === "on" ? `<p class="help">Includes future Knowledge sources. Choose Custom for a fixed list.</p>` : ""}${config.guest_function_policy === "on" ? `<p class="help">Includes future eligible functions. Choose Custom for a fixed list.</p>` : ""}${config.guest_knowledge_policy === "custom" ? selector("guest_knowledge_source_ids","knowledge","Allowed Knowledge sources") : ""}${config.guest_function_policy === "custom" ? `${selector("guest_allowed_function_names","function","Allowed functions")}${selector("guest_allowed_group_ids","group","Allowed Function Groups")}` : ""}${renderGuestWebSearchSetting(config)}</section>` : "";
+  const detailsState = panel._result?.loading?.details ? `<p class="help" role="status">Loading Guest capability details…</p>` : (panel._result?.load_errors || []).some((issue) => issue.key === "details") ? `<div class="notice warning"><strong>Guest details unavailable</strong><p>Reload to retry.</p></div>` : "";
+  const content = `${activation}${detailsState}<p class="meta" data-guest-policy-label></p><section class="metric-grid compact" data-guest-policy-metrics>${guestPolicyMetrics(panel, status.state === "unavailable" ? null : policy)}</section>${reviewNotice}${canEditPolicy ? '<p class="notice warning" data-guest-broadening hidden>Saving this draft broadens Guest access.</p><p class="notice warning" data-guest-unresolved hidden></p>' : ""}${editor}<section class="notice"><strong>Voice and model safety</strong><p>New Guest Mode restrictions apply immediately to actions. Information already sent to the AI for the current response cannot be taken back.</p><p><strong>Capability safety</strong> · Capabilities with unrestricted side effects are unavailable.</p></section>`;
   return content;
 }

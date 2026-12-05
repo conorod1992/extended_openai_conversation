@@ -61,7 +61,7 @@ test("direct Request Rule testers bind once through repeated binding and normal 
     return renderRequestRules(panel);
   }, frontend);
   expect(markup).toContain('id="rule-match-tester"');
-  expect(markup).toContain("No Home Assistant action executes");
+  expect(markup).toContain("Shows the first eligible rule and its possible outcome. Nothing runs.");
   expect(markup).toContain('id="eoc-rule-live-test"');
   await panel.locator("#eoc-rule-live-test summary").click();
   await expect(panel.locator("#eoc-rule-live-test")).toHaveAttribute("data-eoc-bound", "");

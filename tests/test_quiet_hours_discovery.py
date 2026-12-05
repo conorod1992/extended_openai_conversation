@@ -125,6 +125,118 @@ def _discover(s):
     return s.manager._discover_capabilities()[0]
 
 
+def test_disabled_overrides_cannot_select_controls_or_fall_back(setup_controls):
+    s = setup_controls
+    substitute = "media_player.spare"
+    s.entries[substitute] = _entry(substitute)
+    s.entries[MEDIA].disabled_by = "user"
+    s.entries[WAKE].disabled_by = "user"
+    s.manager._config = qh._config_from_data(
+        {
+            "overrides": {
+                SAT: {"media_player_entity_id": MEDIA, "wake_sound_entity_id": WAKE}
+            }
+        }
+    )
+    [satellite] = qh.discover_satellite_capabilities(s.hass, s.manager._config)
+    assert satellite.media_player_entity_id is None
+    assert satellite.wake_sound_entity_id is None
+    assert satellite.media_player_candidates == (substitute,)
+
+
+@pytest.mark.parametrize(
+    ("status", "change"),
+    [
+        ("pending_application", "saved_intent"),
+        ("report_changed", "new_report"),
+        ("pending_application", "pending_control"),
+    ],
+)
+async def test_quiet_hours_status_projects_prepared_or_divergent_controls_without_writes(
+    setup_controls, status, change
+):
+    s = setup_controls
+    await s.manager.async_reconcile(now=MID)
+    assert s.manager._active is not None
+    controls = s.manager._active["controls"]
+    control = controls[MEDIA]
+    if change == "saved_intent":
+        control["application_state"] = "prepared"
+    elif change == "new_report":
+        s.report(MEDIA, 0.6)
+    else:
+        s.manager._active.setdefault("pending_controls", {})[MEDIA] = controls.pop(
+            MEDIA
+        )
+    period = qh.quiet_period_for(MID, s.manager.config.start, s.manager.config.end)
+    baseline = deepcopy(s.manager._active)
+    service_calls = list(s.calls)
+    result = s.manager._control_status(period, s.manager._discover_capabilities())
+    assert next(row for row in result if row["entity_id"] == MEDIA) == {
+        "entity_id": MEDIA,
+        "status": status,
+        "available": True,
+    }
+    assert s.calls == service_calls
+    assert s.manager._active == baseline
+
+
+@pytest.mark.parametrize(
+    "obstacle", ["lost_volume_capability", "elapsed_restore_budget"]
+)
+async def test_quiet_hours_dispatch_does_not_call_service_across_final_guard(
+    setup_controls, obstacle
+):
+    s = setup_controls
+    await s.manager.async_reconcile(now=MID)
+    control = deepcopy(s.manager._active["controls"][MEDIA])
+    s.hass.services.async_call.reset_mock()
+    if obstacle == "lost_volume_capability":
+        s.states[MEDIA].attributes["supported_features"] = 0
+        reason = "absolute volume control"
+    else:
+        s.manager._restoration_deadline = asyncio.get_running_loop().time()
+        reason = "restoration pass ended"
+    with pytest.raises(HomeAssistantError, match=reason):
+        await s.manager._async_set_volume(MEDIA, 0.8)
+    assert s.manager._active["controls"][MEDIA] == control
+    s.hass.services.async_call.assert_not_awaited()
+
+
+def test_disappeared_retained_satellite_does_not_create_phantom_controls(
+    setup_controls,
+):
+    s = setup_controls
+    s.states.pop(SAT)
+    s.entries.pop(SAT)
+    assert (
+        qh.discover_satellite_capabilities(
+            s.hass, s.manager._config, retained_satellites={SAT}
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize("retained", [False, True])
+def test_registry_read_errors_cannot_prove_control_uniqueness(
+    setup_controls, monkeypatch, retained
+):
+    s = setup_controls
+
+    def incomplete_registry(*_):
+        raise AttributeError(
+            "registry not ready", name="entities" if retained else "unsupported_method"
+        )
+
+    monkeypatch.setattr(qh.er, "async_entries_for_device", incomplete_registry)
+    if retained:
+        s.states.pop(SAT)
+    with pytest.raises(AttributeError, match="registry not ready"):
+        qh.discover_satellite_capabilities(
+            s.hass, s.manager._config, retained_satellites={SAT} if retained else None
+        )
+
+
 @pytest.mark.parametrize("count", [0, 1, 2])
 @pytest.mark.parametrize("live", ["online", "unavailable", "missing", "no-volume"])
 def test_registered_inventory_determines_uniqueness(setup_controls, count, live):
@@ -283,6 +395,61 @@ async def test_ambiguity_retains_current_period_only_without_selecting_or_persis
     await s.manager.async_reconcile(now=NEXT)
     assert s.manager.active["controls"] == {}
     assert len(s.calls) == 4
+
+
+async def test_surviving_registered_alias_can_retain_but_not_acquire_ambiguous_controls(
+    setup_controls,
+):
+    s = setup_controls
+    alias = "assist_satellite.bedroom_alias"
+    s.entries[alias] = _entry(alias)
+    s.report(alias, "idle")
+    await s.manager.async_reconcile(now=START)
+
+    _add_ambiguity(s)
+    s.states.pop(SAT)
+    await s.manager.async_reconcile(now=MID)
+    assert s.calls == [(MEDIA, 0.2), (WAKE, "turn_off")]
+    assert _discover(s).media_player_entity_id is None
+    assert _discover(s).wake_sound_entity_id is None
+    assert {
+        control["satellite_entity_id"]
+        for control in s.stored["active"]["controls"].values()
+    } == {alias}
+
+    s.entries.pop(SAT)
+    s.manager._active = s.manager._normalize_active(deepcopy(s.stored["active"]))
+    await s.manager.async_reconcile(now=MID)
+    await s.manager.async_reconcile(now=END)
+    await s.manager.async_reconcile(now=NEXT)
+    assert s.calls == [
+        (MEDIA, 0.2),
+        (WAKE, "turn_off"),
+        (MEDIA, 0.8),
+        (WAKE, "turn_on"),
+    ]
+    assert s.manager.active["controls"] == {}
+
+
+async def test_clearing_shared_manual_selection_beats_ambiguous_alias_fallback(
+    setup_controls,
+):
+    s = setup_controls
+    alias = "assist_satellite.bedroom_alias"
+    s.entries[alias] = _entry(alias)
+    s.report(alias, "idle")
+    config = s.manager.config.as_dict()
+    await s.manager.async_update_config(
+        {**config, "overrides": {alias: {"media_player_entity_id": MEDIA}}}
+    )
+    assert s.manager.active["controls"][MEDIA]["satellite_entity_id"] == SAT
+
+    _add_ambiguity(s)
+    s.states.pop(SAT)
+    await s.manager.async_update_config(config)
+    assert s.calls == [(MEDIA, 0.2), (WAKE, "turn_off"), (MEDIA, 0.8)]
+    assert MEDIA not in s.manager.active["controls"]
+    assert WAKE in s.manager.active["controls"]
 
 
 async def test_unavailable_obligation_survives_ambiguity_period_end_and_restart(

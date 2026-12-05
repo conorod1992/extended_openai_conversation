@@ -10,7 +10,13 @@ import os
 from typing import Annotated, Any, cast, get_args, get_origin
 from urllib.parse import SplitResult, parse_qsl, urlsplit
 
-from openai import AsyncAzureOpenAI, AsyncClient, AsyncOpenAI
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    AsyncAzureOpenAI,
+    AsyncClient,
+    AsyncOpenAI,
+)
 
 from homeassistant.components import conversation
 from homeassistant.components.homeassistant.exposed_entities import async_should_expose
@@ -19,7 +25,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.helpers.template import Template
 
-from .const import DEFAULT_API_PROVIDER, DEFAULT_CONF_BASE_URL
+from .const import CONF_CHAT_MODEL, DEFAULT_API_PROVIDER, DEFAULT_CONF_BASE_URL
 from .entity_context_cache import (
     get_entity_prompt_metadata,
     normalize_entity_aliases as normalize_entity_aliases,
@@ -28,11 +34,15 @@ from .ha_permissions import filter_entities_for_active_user
 from .model_capabilities import select_api_path
 from .model_catalog import compatibility_capabilities, model_metadata
 from .provider_errors import provider_transport_error
+from .provider_transport_logging import protect_provider_transport_logging
 
 _LOGGER = logging.getLogger(__name__)
 
 
 AZURE_DOMAINS = ("openai.azure.com", "azure-api.net", "services.ai.azure.com")
+CONF_EXPLICIT_OPENAI_APIM = "explicit_openai_apim"
+_EXPLICIT_OPENAI_APIM = "openai-apim"
+DEFAULT_OPENAI_SETUP_MODEL = "gpt-6.1-terra"
 _OPENAI_ENDPOINT = urlsplit(DEFAULT_CONF_BASE_URL)
 _OPENAI_HOSTED_TOOL_HOSTS = frozenset(
     {
@@ -98,7 +108,7 @@ def get_exposed_entities(hass: HomeAssistant) -> list[dict[str, Any]]:
 
 def is_azure_url(base_url: str | None) -> bool:
     """Classify supported Azure hostnames without inspecting other URL fields."""
-    if not base_url:
+    if not isinstance(base_url, str) or not base_url:
         return False
     try:
         hostname = urlsplit(base_url).hostname
@@ -117,6 +127,8 @@ def effective_api_provider(api_provider: str | None, base_url: str | None) -> st
     """Use the same Azure hostname inference for clients and capability consumers."""
     if api_provider == "azure":
         return "azure"
+    if api_provider == _EXPLICIT_OPENAI_APIM:
+        return DEFAULT_API_PROVIDER
     if base_url and is_azure_url(base_url):
         endpoint = urlsplit(base_url)
         hostname = endpoint.hostname or ""
@@ -133,10 +145,48 @@ def effective_api_provider(api_provider: str | None, base_url: str | None) -> st
     return api_provider or DEFAULT_API_PROVIDER
 
 
+def _is_apim_endpoint(base_url: str | None) -> bool:
+    if not base_url or not is_azure_url(base_url):
+        return False
+    hostname = urlsplit(base_url).hostname or ""
+    return hostname == "azure-api.net" or hostname.endswith(".azure-api.net")
+
+
+def save_explicit_apim_provider(data: dict[str, Any]) -> None:
+    """Record an explicit selection while leaving saved legacy choices readable."""
+    if data.get("api_provider") == DEFAULT_API_PROVIDER and _is_apim_endpoint(
+        data.get("base_url")
+    ):
+        data[CONF_EXPLICIT_OPENAI_APIM] = True
+    else:
+        data.pop(CONF_EXPLICIT_OPENAI_APIM, None)
+
+
+def configured_api_provider(data: Mapping[str, Any]) -> str | None:
+    """Resolve the saved choice passed to SDK construction and route inference."""
+    provider = data.get("api_provider")
+    if (
+        provider == DEFAULT_API_PROVIDER
+        and data.get(CONF_EXPLICIT_OPENAI_APIM) is True
+        and _is_apim_endpoint(data.get("base_url"))
+    ):
+        return _EXPLICIT_OPENAI_APIM
+    return provider
+
+
+def api_provider_from_data(data: Mapping[str, Any], *, client: Any = None) -> str:
+    """Classify the selected provider against the active SDK endpoint when supplied."""
+    base_url = data.get("base_url")
+    sdk_url = getattr(client, "base_url", None)
+    if isinstance(sdk_url, str) or isinstance(getattr(sdk_url, "host", None), str):
+        base_url = str(sdk_url)
+    return effective_api_provider(configured_api_provider(data), base_url)
+
+
 def entry_api_provider(entry: Any) -> str:
     """Resolve capability context from the parent connection, never its model."""
     data = getattr(entry, "data", {})
-    return effective_api_provider(data.get("api_provider"), data.get("base_url"))
+    return api_provider_from_data(data)
 
 
 def _is_azure_v1_endpoint(base_url: str | None) -> bool:
@@ -281,6 +331,27 @@ def is_native_openai_connection(
     )
 
 
+def inherits_direct_openai_model(
+    options: Mapping[str, Any], entry_data: Mapping[str, Any], *, client: Any = None
+) -> bool:
+    """Identify a saved assistant still using the historical OpenAI default."""
+    return (
+        CONF_CHAT_MODEL not in options
+        and not options.get("azure_model")
+        and is_native_openai_connection(entry_data, client=client)
+    )
+
+
+def new_agent_options(
+    defaults: Mapping[str, Any], entry_data: Mapping[str, Any], *, client: Any = None
+) -> dict[str, Any]:
+    """Give new direct-OpenAI agents a supported model at creation time."""
+    options = dict(defaults)
+    if is_native_openai_connection(entry_data, client=client):
+        options[CONF_CHAT_MODEL] = DEFAULT_OPENAI_SETUP_MODEL
+    return options
+
+
 def get_token_param_for_model(model: str) -> str:
     """Return the modern Chat Completions output-token field.
 
@@ -364,8 +435,10 @@ async def get_authenticated_client(
     organization: str | None,
     api_provider: str | None,
     skip_authentication: bool = False,
+    *,
+    allow_transient_probe_failure: bool = False,
 ) -> AsyncClient:
-    """Validate OpenAI authentication."""
+    """Build the provider client and validate credentials with a model probe."""
 
     provider, base_url = resolve_provider_endpoint(api_provider, base_url, api_version)
     if base_url is None:
@@ -406,6 +479,8 @@ async def get_authenticated_client(
             **query_options,
         )
 
+    protect_provider_transport_logging(client)
+
     # Prime SDK metadata and lazy resource imports in the existing executor job,
     # including when authentication is skipped, before wrappers access them.
     await hass.async_add_executor_job(partial(_prepare_openai_client, client))
@@ -424,5 +499,18 @@ async def get_authenticated_client(
         async for _ in page:
             break
     except (TimeoutError, ConnectionError) as err:
-        raise provider_transport_error(err) from err
+        if not allow_transient_probe_failure:
+            raise provider_transport_error(err) from err
+    except APIConnectionError:
+        if not allow_transient_probe_failure:
+            raise
+    except APIStatusError as err:
+        if not allow_transient_probe_failure or err.status_code not in (
+            429,
+            500,
+            502,
+            503,
+            504,
+        ):
+            raise
     return client

@@ -96,6 +96,10 @@
             "name": "Query image",
             "description": "Take in images and answer questions about them",
             "fields": {
+                "azure_model": {
+                    "name": "Bazowy model Azure",
+                    "description": "Jeśli wdrożenie Azure ma niestandardową nazwę, podaj identyfikator modelu bazowego, aby określić format API i domyślny limit tokenów wyjściowych."
+                },
                 "config_entry": {
                     "name": "Config Entry",
                     "description": "The config entry to use for this service"

@@ -1,6 +1,7 @@
 """Group-only quarantine must agree across public editors and recovery."""
 
 from copy import deepcopy
+from dataclasses import asdict
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -119,7 +120,12 @@ async def test_group_only_backup_export_preserves_raw_definition(
         "temporary": {"records": []},
         "knowledge": {"sources": []},
         "archive": {"sessions": [], "turns": []},
-        "usage": {"totals": {}, "daily": {}, "requests": [], "runs": []},
+        "usage": {
+            "totals": asdict(backup.UsageTotals()),
+            "daily": {},
+            "requests": [],
+            "runs": [],
+        },
         "guest_mode": {"schedule": None},
         "request_rules": {"storage_version": 1, "defaults": {}, "rules": []},
     }
@@ -145,6 +151,9 @@ async def test_group_only_backup_export_preserves_raw_definition(
         decode_document(document["document"])["agent"]["config"]["function_groups"]
         == original["function_groups"]
     )
+    assert backup.inspect_backup(document["document"], subentry.subentry_id).config[
+        "function_groups"
+    ] == original["function_groups"]
     assert subentry.data == original
 
 

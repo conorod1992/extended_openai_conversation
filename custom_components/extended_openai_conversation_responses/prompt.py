@@ -8,10 +8,10 @@ import re
 from types import SimpleNamespace
 from typing import Any
 
+from homeassistant.exceptions import TemplateError
 from homeassistant.helpers import template
 from homeassistant.helpers.template.helpers import resolve_area_id
 
-from .agent_config import normalized_agent_integer
 from .capabilities import (
     persistent_memory_scope_available,
     resolve_effective_capabilities,
@@ -24,7 +24,6 @@ from .const import (
     CONF_CURRENT_DATETIME_TEMPLATE,
     CONF_EXPOSED_ENTITIES_ENABLED,
     CONF_EXPOSED_ENTITIES_TEMPLATE,
-    CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION,
     CONF_PROMPT,
     CONF_SHARED_MEMORY_MODE,
     CONF_TEMPORARY_MEMORY,
@@ -35,10 +34,10 @@ from .const import (
     DEFAULT_CURRENT_DATETIME_TEMPLATE,
     DEFAULT_EXPOSED_ENTITIES_CONTEXT_TEMPLATE,
     DEFAULT_EXPOSED_ENTITIES_TEMPLATE,
-    DEFAULT_MAX_FUNCTION_CALLS_PER_CONVERSATION,
     DEFAULT_PROMPT,
     DEFAULT_SHARED_MEMORY_MODE,
     DEFAULT_TEMPORARY_MEMORY,
+    FUNCTION_GROUP_LOADER_TOOL_NAME,
     LEGACY_DEFAULT_PROMPTS,
     SHARED_MEMORY_AUTOMATIC,
     SHARED_MEMORY_DISABLED,
@@ -57,23 +56,45 @@ from .model_payload import (
     ARCHIVE_GUIDANCE,
     ARCHIVE_PRIVACY_GUIDANCE,
     ARCHIVE_SEARCH_GUIDANCE,
+    CONTINUATION_FINALIZER_GUIDANCE,
     CONTINUATION_GUIDANCE,
     GUEST_GUIDANCE,
     KNOWLEDGE_GUIDANCE,
     PERSISTENT_MEMORY_GUIDANCE,
+    PERSISTENT_MEMORY_MUTATION_GUIDANCE,
     RETRIEVED_DATA_SAFETY,
     temporary_memory_guidance,
 )
+from .public_errors import AssistantPromptError
+from .request import function_call_budget_available
 from .scope import resolve_data_scope
 from .template_diagnostics import private_rendering_diagnostics
 from .temporary_memory import TemporaryMemoryRecord
-from .voice_identity_runtime import voice_source_device_id
+from .voice_identity_runtime import voice_mapping_source_id
 
 _DEFAULT_CURRENT_DATETIME_CONTEXT = """## Current date and time
 {{ now().isoformat(timespec='seconds') }}
 """
 
 _DEFAULT_PROMPT_STABLE_PREFIX = DEFAULT_PROMPT.split("## Context", 1)[0].rstrip()
+_PROMPT_TOOL_NAMES = frozenset(
+    {
+        "memory_search",
+        "memory_upsert",
+        "temporary_memory_add",
+        "temporary_memory_search",
+        "knowledge_search",
+        "conversation_search",
+        "conversation_private",
+    }
+)
+
+
+def admitted_prompt_tools(tools: list[dict[str, Any]]) -> frozenset[str]:
+    """Project provider-round admission onto sections that name integration tools."""
+    return frozenset(
+        name for tool in tools if (name := tool["spec"]["name"]) in _PROMPT_TOOL_NAMES
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +124,7 @@ def _render_template(
     hass: Any,
     raw: str,
     *,
+    field: str = CONF_PROMPT,
     exposed_entities: list[dict[str, Any]],
     current_device_id: str | None,
     user_input: Any,
@@ -143,6 +165,8 @@ def _render_template(
                     parse_result=False,
                 )
             )
+    except TemplateError:
+        raise AssistantPromptError(field) from None
     finally:
         if token is not None:
             _ACTIVE_GUEST_POLICY.reset(token)
@@ -196,18 +220,46 @@ def _default_exposed_entities_context(
     )
 
 
-def _skills_instructions(skills: list[Any]) -> str:
+def _skills_instructions(skills: list[Any], *, via_group: bool) -> str:
     """Return integration-owned guidance for configured Skills."""
     lines = [
         "## Skills",
         "Use load_skill with a skill name when one of these skills is relevant:",
+        "Read SKILL.md first. If the result has has_more, pass next_offset as "
+        "offset on the next call with the same name and file.",
+        "Resolve relative script paths from the Skill directory listed below, "
+        "rather than from the current working directory.",
     ]
-    lines.extend(f"- {skill.name}: {skill.description}" for skill in skills)
+    if via_group:
+        lines.insert(
+            1,
+            f"First use {FUNCTION_GROUP_LOADER_TOOL_NAME} to load the group that "
+            "provides load_skill. Then follow these instructions:",
+        )
+    for skill in skills:
+        location = (
+            f" (directory: {skill.path.parent})" if getattr(skill, "path", None) else ""
+        )
+        lines.append(f"- {skill.name}: {skill.description}{location}")
     return "\n".join(lines) + "\n"
 
 
-def _persistent_memory_instructions(options: Any) -> str:
-    text = PERSISTENT_MEMORY_GUIDANCE
+def _persistent_memory_instructions(
+    options: Any, *, can_read: bool, can_write: bool
+) -> str:
+    if not can_write:
+        return (
+            "\n## Persistent memory\n"
+            "Durable facts, not transcripts. Opening retrieval is fixed; use "
+            "memory_search for later context. Current user statements override "
+            "stored facts.\n"
+        )
+    text = (
+        PERSISTENT_MEMORY_GUIDANCE
+        if can_read
+        else "\n## Persistent memory\nDurable facts, not transcripts.\n"
+        + PERSISTENT_MEMORY_MUTATION_GUIDANCE
+    )
     if not automatic_memory_enabled(options):
         text += (
             "\nPersonal mode: Manual. All mutations need intent=user_request; "
@@ -287,14 +339,14 @@ def _temporary_memory_context(memories: list[TemporaryMemoryRecord]) -> str:
     )
 
 
-def _prompt_memory_scope_available(options: Any, user_input: Any) -> bool:
+def _prompt_memory_scope_available(hass: Any, options: Any, user_input: Any) -> bool:
     """Resolve the same persistent-memory scope eligibility used by live tools."""
     # Management previews and direct renderer tests have no request identity. They
     # represent an authenticated/usable scope unless the caller supplies an explicit
     # capability decision below.
     if user_input is None or not hasattr(user_input, "context"):
         return True
-    source_device_id = voice_source_device_id(user_input)
+    source_device_id = voice_mapping_source_id(user_input, options, hass=hass)
     scope = resolve_data_scope(
         SimpleNamespace(
             context=getattr(user_input, "context", None),
@@ -328,6 +380,10 @@ def render_effective_prompt(
     temporary_scope_available: bool = True,
     archive_available: bool = True,
     archive_session_available: bool = True,
+    function_calls_available: bool = True,
+    admitted_tool_names: frozenset[str] | None = None,
+    skills_via_group: bool = False,
+    finalizer_only: bool = False,
 ) -> EffectivePrompt:
     """Render and assemble the production system prompt in deterministic order."""
     if guest_policy is not None and guest_policy.guest_active:
@@ -337,7 +393,9 @@ def render_effective_prompt(
             if guest_policy.allows_entity_read(entity["entity_id"])
         ]
     exposed_entities = enrich_exposed_entities(hass, options, exposed_entities)
-    raw_prompt: str = options.get(CONF_PROMPT, DEFAULT_PROMPT)
+    raw_prompt = options.get(CONF_PROMPT, DEFAULT_PROMPT)
+    if not isinstance(raw_prompt, str):
+        raise AssistantPromptError(CONF_PROMPT, invalid_type=True)
     if raw_prompt in LEGACY_DEFAULT_PROMPTS:
         raw_prompt = DEFAULT_PROMPT
     embedded_skills_guidance = (
@@ -347,6 +405,7 @@ def render_effective_prompt(
     rendered_prompt = _render_template(
         hass,
         raw_prompt,
+        field=CONF_PROMPT,
         exposed_entities=exposed_entities,
         current_device_id=current_device_id,
         user_input=user_input,
@@ -356,7 +415,9 @@ def render_effective_prompt(
     sections: list[PromptSection] = []
     policy = guest_policy or GuestCapabilityPolicy.unrestricted()
     if memory_scope_available is None:
-        memory_scope_available = _prompt_memory_scope_available(options, user_input)
+        memory_scope_available = _prompt_memory_scope_available(
+            hass, options, user_input
+        )
     capabilities = resolve_effective_capabilities(
         options,
         memory_scope_available=memory_scope_available,
@@ -364,13 +425,13 @@ def render_effective_prompt(
     )
     retrieval_safety_added = False
     function_tools_available = (
-        normalized_agent_integer(
-            options,
-            CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION,
-            DEFAULT_MAX_FUNCTION_CALLS_PER_CONVERSATION,
-        )
-        > 0
+        function_calls_available and function_call_budget_available(options)
     )
+
+    def admitted(name: str) -> bool:
+        if admitted_tool_names is None:
+            return function_tools_available
+        return name in admitted_tool_names
 
     if policy.guest_active:
         sections.append(
@@ -382,13 +443,17 @@ def render_effective_prompt(
             )
         )
 
-    if function_tools_available and capabilities.persistent_memory:
+    memory_reads = admitted("memory_search")
+    memory_writes = admitted("memory_upsert")
+    if capabilities.persistent_memory and (memory_reads or memory_writes):
         sections.append(
             PromptSection(
                 "persistent_memory_instructions",
                 "Persistent-memory instructions",
                 _with_retrieved_data_safety(
-                    _persistent_memory_instructions(options),
+                    _persistent_memory_instructions(
+                        options, can_read=memory_reads, can_write=memory_writes
+                    ),
                     not retrieval_safety_added,
                 ),
                 "stable",
@@ -402,7 +467,7 @@ def render_effective_prompt(
         and temporary_mode != TEMPORARY_MEMORY_OFF
         and policy.temporary_memory
     )
-    if function_tools_available and temporary_available:
+    if admitted("temporary_memory_add") and temporary_available:
         sections.append(
             PromptSection(
                 "temporary_memory_instructions",
@@ -418,7 +483,23 @@ def render_effective_prompt(
         )
         retrieval_safety_added = True
 
-    if function_tools_available and knowledge_available and policy.knowledge_access:
+    if admitted("temporary_memory_search") and temporary_available:
+        sections.append(
+            PromptSection(
+                "temporary_memory_search_instructions",
+                "Temporary Memory search",
+                _with_retrieved_data_safety(
+                    "Use temporary_memory_search with specific keywords to find active "
+                    "short-term facts outside the opening context. If editing a result, "
+                    "use its updated_at as expected_revision.",
+                    not retrieval_safety_added,
+                ),
+                "stable",
+            )
+        )
+        retrieval_safety_added = True
+
+    if admitted("knowledge_search") and knowledge_available and policy.knowledge_access:
         sections.append(
             PromptSection(
                 "knowledge_instructions",
@@ -432,18 +513,20 @@ def render_effective_prompt(
         )
         retrieval_safety_added = True
 
-    archive_search_available = options.get(
+    archive_search_available = admitted("conversation_search") and options.get(
         CONF_ARCHIVE_MODEL_SEARCH_ENABLED, DEFAULT_ARCHIVE_MODEL_SEARCH_ENABLED
     )
+    archive_session_tools = archive_session_available and admitted(
+        "conversation_private"
+    )
     if (
-        function_tools_available
-        and archive_available
-        and (archive_session_available or archive_search_available)
+        archive_available
+        and (archive_session_tools or archive_search_available)
         and options.get(CONF_ARCHIVE_ENABLED, DEFAULT_ARCHIVE_ENABLED)
         and policy.archive_access
     ):
         archive_guidance = ARCHIVE_GUIDANCE + (
-            ARCHIVE_PRIVACY_GUIDANCE if archive_session_available else "\n"
+            ARCHIVE_PRIVACY_GUIDANCE if archive_session_tools else "\n"
         )
         if archive_search_available:
             archive_guidance = _with_retrieved_data_safety(
@@ -468,7 +551,9 @@ def render_effective_prompt(
             PromptSection(
                 "conditional_continuation_instructions",
                 "Conditional-continuation instructions",
-                CONTINUATION_GUIDANCE,
+                CONTINUATION_FINALIZER_GUIDANCE
+                if finalizer_only
+                else CONTINUATION_GUIDANCE,
                 "stable",
             )
         )
@@ -478,7 +563,7 @@ def render_effective_prompt(
             PromptSection(
                 "skills_instructions",
                 "Skills instructions",
-                _skills_instructions(skills),
+                _skills_instructions(skills, via_group=skills_via_group),
                 "stable",
             )
         )
@@ -526,14 +611,19 @@ def render_effective_prompt(
     if options.get(CONF_CURRENT_DATETIME_ENABLED, False):
         configured_datetime = options.get(
             CONF_CURRENT_DATETIME_TEMPLATE, DEFAULT_CURRENT_DATETIME_TEMPLATE
-        ).strip()
+        )
+        if not isinstance(configured_datetime, str):
+            raise AssistantPromptError(
+                CONF_CURRENT_DATETIME_TEMPLATE, invalid_type=True
+            )
         sections.append(
             PromptSection(
                 "current_datetime_context",
                 "Current date/time context",
                 _render_template(
                     hass,
-                    configured_datetime or _DEFAULT_CURRENT_DATETIME_CONTEXT,
+                    configured_datetime.strip() or _DEFAULT_CURRENT_DATETIME_CONTEXT,
+                    field=CONF_CURRENT_DATETIME_TEMPLATE,
                     exposed_entities=exposed_entities,
                     current_device_id=current_device_id,
                     user_input=user_input,
@@ -547,7 +637,12 @@ def render_effective_prompt(
     if options.get(CONF_EXPOSED_ENTITIES_ENABLED, False):
         configured_entities = options.get(
             CONF_EXPOSED_ENTITIES_TEMPLATE, DEFAULT_EXPOSED_ENTITIES_TEMPLATE
-        ).strip()
+        )
+        if not isinstance(configured_entities, str):
+            raise AssistantPromptError(
+                CONF_EXPOSED_ENTITIES_TEMPLATE, invalid_type=True
+            )
+        configured_entities = configured_entities.strip()
         sections.append(
             PromptSection(
                 "exposed_entities_context",
@@ -556,6 +651,7 @@ def render_effective_prompt(
                     _render_template(
                         hass,
                         configured_entities,
+                        field=CONF_EXPOSED_ENTITIES_TEMPLATE,
                         exposed_entities=exposed_entities,
                         current_device_id=current_device_id,
                         user_input=user_input,

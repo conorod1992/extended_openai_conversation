@@ -74,6 +74,28 @@ async def test_failed_write_reconciles_durable_revision(write_reached_disk):
         await manager.async_create(local_rule(rule_id="next"), expected_revision=before)
 
 
+async def test_failed_write_readback_admits_legacy_rules_without_rewriting():
+    store = MemoryStore()
+    manager = rr.RequestRules(store)
+    await manager.async_initialize()
+    await manager.async_create(local_rule())
+    store.data["defaults"] = {}
+    legacy = deepcopy(store.data)
+    attempts = 0
+
+    async def fail(data):
+        nonlocal attempts
+        attempts += 1
+        raise OSError("rule write failed")
+
+    store.async_save = fail
+    with pytest.raises(OSError, match="rule write failed"):
+        await manager.async_set_wording_groups([])
+    assert attempts == 1
+    assert store.data == legacy
+    assert manager.routing_available and manager.match("good night") is not None
+
+
 @pytest.mark.parametrize("generation", [-1, True, "bad"])
 async def test_invalid_stored_generation_is_preserved_and_blocks_writes(generation):
     store = MemoryStore({"revision_generation": generation})

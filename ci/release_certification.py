@@ -61,26 +61,17 @@ MUTATION_CAMPAIGNS = (
     "function-groups",
     "contract-sensitivity",
 )
-SCHEDULED_CERTIFICATION_WORKFLOWS = {
-    "upgrade-acceptance.yml",
-    "openai-sdk-compatibility.yml",
-    "ha-browser-compatibility.yml",
-    "deployment-architecture.yml",
-    "resource-constrained.yml",
-    "mutation.yml",
-    "official-ha-container.yml",
-    *SPECIALIST_CERTIFICATION_WORKFLOWS,
-}
 UPGRADE_EPOCHS = ("latest", "6.8.3", "6.8.2", "6.7.0", "6.5.0", "6.3.1", "6.2.0")
-SUPPORTED_SDK_LANES = ("2.21.0", "2.45.0", "3.10.0", "3.26.0")
+SUPPORTED_SDK_LANES = ("2.21.0", "2.45.0", "3.10.0", "3.26.0", "3.60.0")
 # Historical SDKs intentionally run against compatible historical HA snapshots.
 SUPPORTED_SDK_HA_VERSIONS = {
     "2.21.0": "2026.7.0",
     "2.45.0": "2026.8.0",
     "3.10.0": "2026.10.0",
-    "3.26.0": "stable",
+    "3.26.0": "2026.11.3",
+    "3.60.0": "8f8659bb9b8809725b2659718ffdbe836d4a808d",
 }
-ADVISORY_SDK_LANE = "latest-3x-early-warning"
+ADVISORY_SDK_LANE = "ha-dev-sdk-early-warning"
 HEAVY_CAMPAIGNS = (
     "runtime",
     "lifecycle",
@@ -190,9 +181,16 @@ def matrix_envelope_errors(
     ):
         errors.append(f"Missing successful {kind} evidence for {lane}")
     if kind == "sdk":
-        actual = item.get("environment", {}).get("packages", {}).get("openai")
+        environment = item.get("environment", {})
+        actual = environment.get("packages", {}).get("openai")
         if actual != lane:
             errors.append(f"SDK lane {lane} actually exercised {actual}")
+        intended_ha = SUPPORTED_SDK_HA_VERSIONS.get(lane)
+        if (
+            valid_sha(intended_ha)
+            and environment.get("homeassistant_source_commit") != intended_ha
+        ):
+            errors.append(f"SDK lane {lane} did not exercise HA Core {intended_ha}")
     elif (
         not valid_sha(item.get("upgrade_source_sha"))
         or not item.get("source_version")
@@ -402,8 +400,8 @@ def completed_async_cohort(actions, parent, launch):
     return proof
 
 
-def full_validation_cohort(actions: GitHubActions, source_sha: str) -> dict | None:
-    """Bind release evidence to one successful develop parent and exact child attempts."""
+def full_validation_cohort(actions: GitHubActions, source_sha: str) -> dict[str, dict]:
+    """Return one certified full-mode cohort's exact child attempts."""
     workflow_id, runs = actions.workflow_runs("full-validation.yml", source_sha)
     parents = [
         run
@@ -434,6 +432,8 @@ def full_validation_cohort(actions: GitHubActions, source_sha: str) -> dict | No
             proof = actions.artifact_json(artifacts[0], "full-validation-cohort.json")
             if proof.get("mode") == "quick":
                 continue  # Deliberately not a release candidate.
+            if proof.get("mode") != "full":
+                raise RuntimeError("Full Validation in full mode must be recorded")
             if proof.get("schema") == 2:
                 proof = completed_async_cohort(actions, parent, proof)
             ref = f"full-validation-{parent['id']}-{parent['run_attempt']}"
@@ -458,9 +458,15 @@ def full_validation_cohort(actions: GitHubActions, source_sha: str) -> dict | No
             ):
                 raise RuntimeError("Full Validation child inventory differs")
             children = {}
-            ids = {}
             for name, row in by_name.items():
-                child_workflow_id, candidates = actions.workflow_runs(name, source_sha)
+                try:
+                    child_workflow_id, candidates = actions.workflow_runs(
+                        name, source_sha
+                    )
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"{name}: expected successful workflow run; metadata could not be verified ({exc})"
+                    ) from exc
                 matching = [
                     run
                     for run in candidates
@@ -479,7 +485,6 @@ def full_validation_cohort(actions: GitHubActions, source_sha: str) -> dict | No
                         f"{name}: recorded child attempt is absent, stale or unsuccessful"
                     )
                 children[name] = matching[0]
-                ids[name] = child_workflow_id
             programme = children[CERTIFICATION_WORKFLOW]
             artifacts = [
                 item
@@ -526,46 +531,30 @@ def full_validation_cohort(actions: GitHubActions, source_sha: str) -> dict | No
             )
             if rejected:
                 raise RuntimeError("; ".join(rejected))
-            return {"ref": ref, "runs": children, "workflow_ids": ids}
+            return children
         except (RuntimeError, KeyError, TypeError, ValueError) as error:
             errors.append(f"parent {parent['id']}: {error}")
     if errors:
         raise RuntimeError("Full Validation cohort rejected: " + "; ".join(errors))
-    return None
+    raise RuntimeError(
+        "A successful exact-source Full Validation in full mode on develop is required"
+    )
 
 
 def certify(actions: GitHubActions, source_sha: str) -> dict[str, str]:
     """Return evidence URLs or fail closed with the missing check classes."""
     if not valid_sha(source_sha):
         raise RuntimeError("Release source must be one full immutable commit SHA")
-    cohort = full_validation_cohort(actions, source_sha)
+    try:
+        cohort = full_validation_cohort(actions, source_sha)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Release source {source_sha} is not certified: {exc}"
+        ) from exc
     evidence = {}
     missing = []
     for filename in REQUIRED_WORKFLOWS:
-        try:
-            if cohort:
-                workflow_id = cohort["workflow_ids"][filename]
-                runs = [cohort["runs"][filename]]
-            else:
-                workflow_id, runs = actions.workflow_runs(filename, source_sha)
-        except Exception as exc:
-            missing.append(
-                f"{filename}: expected successful workflow run; metadata could not be verified ({exc})"
-            )
-            continue
-        candidates = [
-            run
-            for run in runs
-            if qualifying_run(
-                run,
-                workflow_id=workflow_id,
-                source_sha=source_sha,
-                branch=cohort["ref"] if cohort else "develop",
-                events={"workflow_dispatch", "schedule"}
-                if filename in SCHEDULED_CERTIFICATION_WORKFLOWS
-                else None,
-            )
-        ]
+        run = cohort[filename]
         validation_errors = []
         if filename in {
             *SPECIALIST_CERTIFICATION_WORKFLOWS,
@@ -575,132 +564,121 @@ def certify(actions: GitHubActions, source_sha: str) -> dict[str, str]:
             "mutation.yml",
             "official-ha-container.yml",
         }:
-            complete = []
-            for run in candidates:
-                try:
-                    jobs = actions.run_jobs(run["id"])
-                    successful = {
-                        job.get("name")
-                        for job in jobs
-                        if job.get("conclusion") == "success"
-                    }
-                    artifacts = actions.run_artifacts(run["id"])
-                    if filename in SPECIALIST_CERTIFICATION_WORKFLOWS:
-                        collect_specialist(
-                            actions, artifacts, jobs, filename, source_sha, run
+            try:
+                jobs = actions.run_jobs(run["id"])
+                successful = {
+                    job.get("name")
+                    for job in jobs
+                    if job.get("conclusion") == "success"
+                }
+                artifacts = actions.run_artifacts(run["id"])
+                if filename in SPECIALIST_CERTIFICATION_WORKFLOWS:
+                    collect_specialist(
+                        actions, artifacts, jobs, filename, source_sha, run
+                    )
+                    errors = []
+                elif filename == "enhanced-stress.yml":
+                    if not complete_heavy_nightly(run, jobs):
+                        raise RuntimeError("Full heavy nightly jobs are required")
+                    selected = [
+                        item
+                        for item in artifacts
+                        if item["name"].startswith("certification-index-")
+                    ]
+                    if len(selected) != 1:
+                        raise RuntimeError(
+                            "Exactly one final enhanced certificate is required"
                         )
-                        errors = []
-                    elif filename == "enhanced-stress.yml":
-                        if not complete_heavy_nightly(run, jobs):
-                            raise RuntimeError("Full heavy nightly jobs are required")
+                    errors = enhanced_release_errors(
+                        actions.artifact_json(selected[0], "certification-final.json"),
+                        source_sha,
+                    )
+                elif filename == "mutation.yml":
+                    errors = []
+                    required_jobs = {
+                        f"Mutation campaign ({campaign})"
+                        for campaign in MUTATION_CAMPAIGNS
+                    }
+                    missing_jobs = required_jobs - successful
+                    if missing_jobs:
+                        errors.append(
+                            "Required mutation campaigns absent: "
+                            + ", ".join(sorted(missing_jobs))
+                        )
+                elif filename == "official-ha-container.yml":
+                    errors = []
+                    architectures = {
+                        "amd64": ("x86_64", "amd64"),
+                        "arm64": ("aarch64", "arm64"),
+                    }
+                    for arch, (machine, image_arch) in architectures.items():
+                        job_name = f"Official HA Container runtime ({arch})"
+                        if job_name not in successful:
+                            errors.append(
+                                f"Required successful architecture lane absent: {job_name}"
+                            )
                         selected = [
                             item
                             for item in artifacts
-                            if item["name"].startswith("certification-index-")
+                            if item["name"] == f"official-ha-container-{arch}-evidence"
                         ]
                         if len(selected) != 1:
-                            raise RuntimeError(
-                                "Exactly one final enhanced certificate is required"
-                            )
-                        errors = enhanced_release_errors(
-                            actions.artifact_json(
-                                selected[0], "certification-final.json"
-                            ),
-                            source_sha,
-                        )
-                    elif filename == "mutation.yml":
-                        errors = []
-                        required_jobs = {
-                            f"Mutation campaign ({campaign})"
-                            for campaign in MUTATION_CAMPAIGNS
-                        }
-                        missing_jobs = required_jobs - successful
-                        if missing_jobs:
                             errors.append(
-                                "Required mutation campaigns absent: "
-                                + ", ".join(sorted(missing_jobs))
+                                f"Exactly one official HA Container {arch} evidence artifact is required"
                             )
-                    elif filename == "official-ha-container.yml":
-                        errors = []
-                        architectures = {
-                            "amd64": ("x86_64", "amd64"),
-                            "arm64": ("aarch64", "arm64"),
-                        }
-                        for arch, (machine, image_arch) in architectures.items():
-                            job_name = f"Official HA Container runtime ({arch})"
-                            if job_name not in successful:
-                                errors.append(
-                                    f"Required successful architecture lane absent: {job_name}"
-                                )
-                            selected = [
-                                item
-                                for item in artifacts
-                                if item["name"]
-                                == f"official-ha-container-{arch}-evidence"
-                            ]
-                            if len(selected) != 1:
-                                errors.append(
-                                    f"Exactly one official HA Container {arch} evidence artifact is required"
-                                )
-                                continue
-                            errors.extend(
-                                official_container_errors(
-                                    actions.artifact_json(
-                                        selected[0], "certification.json"
-                                    ),
-                                    source_sha,
-                                    expected_machine=machine,
-                                    expected_image_arch=image_arch,
-                                )
+                            continue
+                        errors.extend(
+                            official_container_errors(
+                                actions.artifact_json(
+                                    selected[0], "certification.json"
+                                ),
+                                source_sha,
+                                expected_machine=machine,
+                                expected_image_arch=image_arch,
                             )
-                    else:
-                        kind = (
-                            "upgrade" if filename == "upgrade-acceptance.yml" else "sdk"
                         )
-                        lanes = (
-                            UPGRADE_EPOCHS if kind == "upgrade" else SUPPORTED_SDK_LANES
+                else:
+                    kind = "upgrade" if filename == "upgrade-acceptance.yml" else "sdk"
+                    lanes = UPGRADE_EPOCHS if kind == "upgrade" else SUPPORTED_SDK_LANES
+                    errors = []
+                    for lane in lanes:
+                        name = (
+                            f"{lane} to develop"
+                            if kind == "upgrade"
+                            else f"SDK wire contract / {lane}"
                         )
-                        errors = []
-                        for lane in lanes:
-                            name = (
-                                f"{lane} to develop"
-                                if kind == "upgrade"
-                                else f"SDK wire contract / {lane}"
+                        if name not in successful:
+                            errors.append(
+                                f"Required successful matrix lane absent: {name}"
                             )
-                            if name not in successful:
-                                errors.append(
-                                    f"Required successful matrix lane absent: {name}"
-                                )
-                            selected = [
-                                item
-                                for item in artifacts
-                                if item["name"] == f"{kind}-evidence-{lane}"
-                            ]
-                            if len(selected) != 1:
-                                errors.append(
-                                    f"Exactly one {kind} envelope is required for {lane}"
-                                )
-                                continue
-                            errors.extend(
-                                matrix_envelope_errors(
-                                    actions.artifact_json(
-                                        selected[0], "workflow-evidence.json"
-                                    ),
-                                    source_sha,
-                                    kind,
-                                    lane,
-                                )
+                        selected = [
+                            item
+                            for item in artifacts
+                            if item["name"] == f"{kind}-evidence-{lane}"
+                        ]
+                        if len(selected) != 1:
+                            errors.append(
+                                f"Exactly one {kind} envelope is required for {lane}"
                             )
-                        # The latest-3x lane is deliberately advisory beyond the
-                        # reviewed supported ceiling; it cannot replace a supported lane.
-                    if errors:
-                        raise RuntimeError("; ".join(errors))
-                    complete.append(run)
-                except Exception as exc:
-                    validation_errors.append(f"run {run['id']}: {exc}")
-            candidates = complete
-        if candidates:
-            evidence[filename] = candidates[0]["html_url"]
+                            continue
+                        errors.extend(
+                            matrix_envelope_errors(
+                                actions.artifact_json(
+                                    selected[0], "workflow-evidence.json"
+                                ),
+                                source_sha,
+                                kind,
+                                lane,
+                            )
+                        )
+                    # The HA dev SDK lane is deliberately advisory beyond the
+                    # reviewed supported ceiling; it cannot replace a supported lane.
+                if errors:
+                    raise RuntimeError("; ".join(errors))
+            except Exception as exc:
+                validation_errors.append(f"run {run['id']}: {exc}")
+        if not validation_errors:
+            evidence[filename] = run["html_url"]
         else:
             detail = (
                 "complete heavy Enhanced nightly"

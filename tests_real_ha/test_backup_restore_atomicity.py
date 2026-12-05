@@ -435,10 +435,14 @@ async def test_cross_provider_private_restore_and_committed_replay(hass, monkeyp
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-@pytest.mark.parametrize("failed_writes", [1, 2], ids=["first-reload", "ha-retry"])
+@pytest.mark.parametrize(
+    ("failed_writes", "retirement"),
+    [(1, None), (2, None), (1, "transient"), (1, "persistent")],
+    ids=["first-reload", "ha-retry", "transient-retirement", "persistent-retirement"],
+)
 @pytest.mark.usefixtures("real_store_io")
 async def test_provider_restore_reloads_assistants_after_committed_write_failure(
-    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, failed_writes: int
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, failed_writes: int, retirement: str | None
 ) -> None:
     """Recover the shared credentials before loading any assistant on that entry."""
     from homeassistant.components import conversation
@@ -542,11 +546,30 @@ async def test_provider_restore_reloads_assistants_after_committed_write_failure
     assert await say(other_agent.entity_id) == "Independent provider replied"
     assert len(unrelated_wire.requests) == 1
 
+    sync_directory = restore_recovery._sync_journal_directory
+    fail_retirement = retirement is not None
+    failed_syncs = 0
+
+    def fail_journal_sync(path: str) -> None:
+        nonlocal failed_syncs
+        if (
+            fail_retirement and path == journal.path and not Path(path).exists()
+            and (retirement == "persistent" or failed_syncs == 0)
+        ):
+            failed_syncs += 1
+            raise OSError("injected journal directory sync failure")
+        sync_directory(path)
+
+    monkeypatch.setattr(restore_recovery, "_sync_journal_directory", fail_journal_sync)
     reloaded = await hass.config_entries.async_reload(shared.entry_id)
-    if failed_writes == 2:
+    if failed_writes == 2 or retirement == "persistent":
         assert not reloaded
         assert shared.state is ConfigEntryState.SETUP_RETRY
-        assert (await journal.async_load())["phase"] == "committed"
+        if retirement == "persistent":
+            assert not Path(journal.path).exists()
+            assert failed_syncs >= 2
+        else:
+            assert (await journal.async_load())["phase"] == "committed"
         with pytest.raises(
             HomeAssistantError, match="shared provider connection is unavailable"
         ):
@@ -560,12 +583,14 @@ async def test_provider_restore_reloads_assistants_after_committed_write_failure
 
         remove_listener = shared.async_on_state_change(on_state_change)
         try:
+            fail_retirement = False
             async_fire_time_changed(hass, fire_all=True)
             await asyncio.wait_for(loaded.wait(), timeout=10)
         finally:
             remove_listener()
     else:
         assert reloaded
+        assert failed_syncs == (1 if retirement == "transient" else 0)
     await hass.async_block_till_done()
     assert shared.state is ConfigEntryState.LOADED
 

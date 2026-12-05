@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Mapping
+from contextlib import nullcontext, suppress
 from dataclasses import asdict, dataclass
-from typing import Any, cast
+import time
+from typing import Any, Literal, cast
 
 from openai import OpenAIError
 
@@ -13,6 +17,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .agent_config import (
     configured_function_tools_from_data,
+    normalized_function_call_budget,
     parse_configured_function_tools,
     validate_function_groups,
 )
@@ -22,52 +27,68 @@ from .const import (
     API_MODE_CHAT_COMPLETIONS,
     API_MODE_RESPONSES,
     CONF_API_MODE,
-    CONF_API_PROVIDER,
-    CONF_BASE_URL,
     CONF_CHAT_MODEL,
     CONF_FUNCTION_GROUPS,
-    CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION,
+    CONF_REASONING_EFFORT,
     CONF_SKILLS,
     CONF_WEB_SEARCH,
     DEFAULT_API_MODE,
     DEFAULT_CHAT_MODEL,
     DEFAULT_FUNCTION_GROUPS,
-    DEFAULT_MAX_FUNCTION_CALLS_PER_CONVERSATION,
     DEFAULT_WEB_SEARCH,
 )
+from .context_usage_hardening import RequestTokenMeasurements, _capture_provider_usage
+from .debug import DebugProviderAttempt
+from .function_groups import safe_function_groups
 from .functions import get_function
-from .guest_mode import get_loaded_guest_mode, resolve_guest_policy
+from .guest_mode import (
+    async_get_guest_mode,
+    get_loaded_guest_mode,
+    resolve_guest_policy,
+)
 from .ha_llm_tools import is_ha_tool, validate_reference
 from .helpers import (
-    effective_api_provider,
+    api_provider_from_data,
     get_api_mode,
     get_exposed_entities,
     is_native_openai_connection,
 )
 from .memory import async_get_memory, memory_enabled
 from .model_capabilities import (
+    OutputTokenLimitError,
     capability_allowed,
     model_capability_snapshot,
     recommended_reasoning_effort,
     validate_reasoning_effort,
 )
+from .model_lifecycle import async_inherited_openai_model_notice
 from .provider_content import answer_text
 from .provider_credentials import require_provider_restore_complete
 from .provider_errors import (
     classify_config_provider_error,
+    clear_provider_authentication_rejection,
     ensure_successful_responses_result,
+    provider_authentication_snapshot,
     provider_user_message,
     request_reauthentication,
 )
+from .provider_output_budget import (
+    ProviderOutputBudget,
+    provider_array,
+    provider_record,
+)
 from .request import (
+    async_capacity_ha_snapshot,
     auxiliary_output_token_limit,
     build_provider_request_snapshot,
     conversation_tools_required,
     request_model_capabilities,
+    validate_runtime_readiness,
 )
+from .request_rules import REQUEST_RULES_UNAVAILABLE, async_get_request_rules
 from .skill_availability import skill_loader_status
 from .skills import SkillManager
-from .usage import async_get_usage, extract_usage
+from .usage import async_get_usage
 
 
 @dataclass(slots=True)
@@ -77,6 +98,7 @@ class TestCheck:
     name: str
     status: str
     message: str
+    recovery_setting: Literal["azure_model", "max_tokens"] | None = None
 
 
 @dataclass(slots=True)
@@ -91,7 +113,14 @@ class AgentTestResult:
         """Return a JSON-safe response for flows and WebSocket clients."""
         return {
             "status": self.status,
-            "checks": [asdict(check) for check in self.checks],
+            "checks": [
+                {
+                    key: value
+                    for key, value in asdict(check).items()
+                    if value is not None
+                }
+                for check in self.checks
+            ],
             "authentication_rejected": self.authentication_rejected,
         }
 
@@ -136,6 +165,8 @@ async def async_test_agent(
     hass: HomeAssistant,
     entry: ConfigEntry,
     subentry: ConfigSubentry,
+    *,
+    saved_function_options: Mapping[str, Any] | None = None,
 ) -> AgentTestResult:
     """Test one agent with local checks and at most one minimal live request."""
     checks: list[TestCheck] = []
@@ -148,70 +179,121 @@ async def async_test_agent(
     if client is None:
         checks.append(_check("Authentication", "Failed", "API client is unavailable"))
         return AgentTestResult(_overall(checks), checks)
+    authentication = getattr(client, "_eoai_authentication_snapshot", None) or (
+        provider_authentication_snapshot(entry)
+    )
     checks.append(_check("Authentication", "Passed", "API client is available"))
+
+    if CONF_CHAT_MODEL not in subentry.data:
+        notice = await async_inherited_openai_model_notice(
+            hass, entry, subentry, client=client
+        )
+        if notice is not None:
+            checks.append(_check("Inherited model", "Warning", notice))
 
     model = subentry.data.get(CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL)
     configured_mode = subentry.data.get(CONF_API_MODE, DEFAULT_API_MODE)
-    if configured_mode not in {
+    mode_valid = isinstance(configured_mode, str) and configured_mode in {
         API_MODE_AUTO,
         API_MODE_CHAT_COMPLETIONS,
         API_MODE_RESPONSES,
-    }:
-        checks.append(
-            _check("API mode", "Failed", f"Unsupported mode: {configured_mode}")
-        )
-        return AgentTestResult(_overall(checks), checks)
-    usage_provider = effective_api_provider(
-        entry.data.get(CONF_API_PROVIDER),
-        entry.data.get(CONF_BASE_URL),
-    )
-    if subentry.data.get("azure_model") and usage_provider != "azure":
+    }
+    if not mode_valid:
         checks.append(
             _check(
+                "API mode",
+                "Failed",
+                f"Unsupported mode: {configured_mode}"
+                if isinstance(configured_mode, str)
+                else "Unsupported saved API mode",
+            )
+        )
+    usage_provider = api_provider_from_data(entry.data)
+    if subentry.data.get("azure_model") and usage_provider != "azure":
+        checks.append(
+            TestCheck(
                 "Configuration",
                 "Failed",
                 "Azure underlying model is only supported with Azure; clear the setting for this provider.",
+                recovery_setting="azure_model",
             )
         )
         return AgentTestResult(_overall(checks), checks)
-    function_tools_required = getattr(
-        subentry, "subentry_type", "conversation"
-    ) == "conversation" and conversation_tools_required(subentry.data)
+    is_conversation = (
+        getattr(subentry, "subentry_type", "conversation") == "conversation"
+    )
+    selected_skills = subentry.data.get(CONF_SKILLS)
+    skills_valid = selected_skills is None or (
+        isinstance(selected_skills, (list, tuple))
+        and all(isinstance(skill, str) for skill in selected_skills)
+    )
+    function_tools_required = False
+    budget = None
     try:
-        build_provider_request_snapshot(
-            subentry.data,
-            entry.data,
-            tools_required=function_tools_required,
-            client=client,
+        budget = normalized_function_call_budget(subentry.data, allow_unlimited=True)
+        function_tools_required = is_conversation and conversation_tools_required(
+            subentry.data
         )
     except HomeAssistantError as err:
-        checks.append(_check("Saved request settings", "Failed", str(err)))
-    else:
+        checks.append(_check("Function call budget", "Failed", str(err)))
+    configured_effort = subentry.data.get(CONF_REASONING_EFFORT)
+    effort_valid = configured_effort is None or isinstance(configured_effort, str)
+    if not effort_valid:
         checks.append(
             _check(
-                "Saved request settings", "Passed", "Valid for the configured provider"
+                "Saved request settings", "Failed", "Reasoning effort must be a string"
             )
         )
-    metadata = request_model_capabilities(subentry.data, entry.data, client=client)
+    can_validate_route = mode_valid and budget is not None and effort_valid
     try:
-        with model_capability_snapshot(model, metadata):
-            effort = (
-                (
-                    subentry.data.get("reasoning_effort")
-                    or recommended_reasoning_effort(model)
+        if can_validate_route:
+            build_provider_request_snapshot(
+                subentry.data,
+                entry.data,
+                tools_required=function_tools_required,
+                client=client,
+            )
+    except (HomeAssistantError, TypeError, ValueError) as err:
+        checks.append(
+            TestCheck(
+                "Saved request settings",
+                "Failed",
+                str(err),
+                recovery_setting="max_tokens"
+                if isinstance(err.__cause__, OutputTokenLimitError)
+                else None,
+            )
+        )
+    else:
+        if can_validate_route:
+            checks.append(
+                _check(
+                    "Saved request settings",
+                    "Passed",
+                    "Valid for the configured provider",
                 )
-                if metadata["reasoning"]["supported"]
-                else None
             )
-            api_mode = get_api_mode(
-                configured_mode,
-                model,
-                getattr(subentry, "subentry_type", "conversation") == "conversation"
-                and conversation_tools_required(subentry.data),
-                effort,
-                bool(subentry.data.get(CONF_WEB_SEARCH, DEFAULT_WEB_SEARCH)),
+    metadata: Mapping[str, Any] = {}
+    api_mode = None
+    try:
+        if can_validate_route:
+            metadata = request_model_capabilities(
+                subentry.data, entry.data, client=client
             )
-    except (HomeAssistantError, ValueError) as err:
+            with model_capability_snapshot(model, metadata):
+                effort = (
+                    (configured_effort or recommended_reasoning_effort(model))
+                    if metadata["reasoning"]["supported"]
+                    else None
+                )
+                api_mode = get_api_mode(
+                    configured_mode,
+                    model,
+                    function_tools_required,
+                    effort,
+                    bool(subentry.data.get(CONF_WEB_SEARCH, DEFAULT_WEB_SEARCH)),
+                )
+    except (HomeAssistantError, TypeError, ValueError) as err:
         checks.append(
             _check(
                 "Web Search" if subentry.data.get(CONF_WEB_SEARCH) else "API mode",
@@ -219,46 +301,106 @@ async def async_test_agent(
                 str(err),
             )
         )
-        return AgentTestResult(_overall(checks), checks)
-    checks.append(_check("API mode", "Passed", api_mode.replace("_", " ").title()))
+    if api_mode is not None:
+        checks.append(_check("API mode", "Passed", api_mode.replace("_", " ").title()))
     usage_model = str(model)
     usage_api_mode = str(api_mode)
 
+    function_configuration_error: Exception | None = None
     try:
         function_count = _validate_function_schema(subentry)
         # The implementation check alone does not validate legacy JSON input
         # schemas. Keep complete configured-tool validation inside diagnostics.
         configured_tools = configured_function_tools_from_data(subentry.data)
     except Exception as err:
+        configured_tools = []
+        function_configuration_error = err
         checks.append(_check("Configuration", "Failed", str(err)))
-        return AgentTestResult(_overall(checks), checks)
-    checks.append(
-        _check("Configuration", "Passed", f"{function_count} tool schemas valid")
-    )
-    guest_mode = get_loaded_guest_mode(hass, entry.entry_id, subentry.subentry_id)
-    guest_status = (
-        guest_mode.status() if guest_mode is not None else {"state": "inactive"}
-    )
-    guest_policy = resolve_guest_policy(
-        hass,
-        subentry.data,
-        guest_mode,
-        configured_tools,
-    )
-    policy = guest_policy.as_diagnostics()
-    checks.append(
-        _check(
-            "Guest Mode",
-            "Passed",
-            (
-                f"{str(guest_status['state']).replace('_', ' ').title()}; "
-                f"{policy['readable_entity_count'] or 0} visible entities; "
-                f"{policy['configured_tool_count'] or 0} custom tools"
-                if guest_policy.guest_active
-                else "Inactive"
-            ),
+    else:
+        checks.append(
+            _check("Configuration", "Passed", f"{function_count} tool schemas valid")
         )
-    )
+    groups: list[dict[str, Any]] = []
+    group_error = None
+    if is_conversation and function_configuration_error is None:
+        try:
+            groups = (
+                safe_function_groups(saved_function_options, configured_tools)
+                if saved_function_options is not None
+                else validate_function_groups(
+                    subentry.data.get(CONF_FUNCTION_GROUPS, DEFAULT_FUNCTION_GROUPS),
+                    configured_tools,
+                )
+            )
+        except Exception as err:
+            group_error = err
+            checks.append(_check("Function Groups", "Failed", str(err)))
+        else:
+            if api_mode is not None and skills_valid:
+                try:
+                    validate_runtime_readiness(
+                        subentry.data,
+                        entry.data,
+                        client=client,
+                        ha_snapshot=(
+                            await async_capacity_ha_snapshot(hass, subentry.data, None)
+                            if any(is_ha_tool(tool) for tool in configured_tools)
+                            else None
+                        ),
+                        validated_catalogue=(configured_tools, groups),
+                    )
+                except (HomeAssistantError, TypeError, ValueError) as err:
+                    checks.append(
+                        _check("Function Tool availability", "Failed", str(err))
+                    )
+    if is_conversation:
+        try:
+            rules = await async_get_request_rules(
+                hass, entry.entry_id, subentry.subentry_id
+            )
+            if not rules.routing_available:
+                raise HomeAssistantError(REQUEST_RULES_UNAVAILABLE)
+        except Exception:
+            checks.append(_check("Request Rules", "Failed", REQUEST_RULES_UNAVAILABLE))
+        else:
+            checks.append(_check("Request Rules", "Passed", "Routing is available"))
+    try:
+        guest_mode = get_loaded_guest_mode(hass, entry.entry_id, subentry.subentry_id)
+        if guest_mode is None or not getattr(
+            guest_mode, "authoritative_available", True
+        ):
+            guest_mode = await async_get_guest_mode(
+                hass, entry.entry_id, subentry.subentry_id
+            )
+        guest_status = guest_mode.status()
+        guest_policy = resolve_guest_policy(
+            hass,
+            saved_function_options
+            if saved_function_options is not None
+            else subentry.data,
+            guest_mode,
+            configured_tools,
+        )
+        policy = guest_policy.as_diagnostics()
+        guest_message = str(guest_status["state"]).replace("_", " ").title()
+        if guest_policy.guest_active:
+            guest_message += (
+                f"; {policy['readable_entity_count'] or 0} visible entities"
+                f"; {policy['configured_tool_count'] or 0} custom tools"
+            )
+        elif guest_status["state"] == "scheduled" and guest_status.get("active_from"):
+            guest_message += f" for {guest_status['active_from']}"
+        checks.append(
+            _check(
+                "Guest Mode",
+                "Passed",
+                guest_message,
+            )
+        )
+    except Exception:
+        checks.append(
+            _check("Guest Mode", "Failed", "Guest Mode policy is unavailable")
+        )
 
     try:
         entity_count = len(get_exposed_entities(hass))
@@ -272,25 +414,27 @@ async def async_test_agent(
         )
     )
 
-    selected_skills = list(subentry.data.get(CONF_SKILLS, []) or [])
-    if not selected_skills:
+    if not skills_valid:
+        checks.append(
+            _check("Skills", "Failed", "Saved Skills must be a list of names")
+        )
+    elif not selected_skills:
         checks.append(_check("Skills", "Passed", "Disabled"))
+    elif function_configuration_error is not None:
+        checks.append(
+            _check("Skills", "Failed", "Function Tool configuration is invalid")
+        )
+    elif group_error is not None:
+        checks.append(_check("Skills", "Failed", str(group_error)))
+    elif budget is None:
+        checks.append(_check("Skills", "Failed", "Function call budget is invalid"))
     else:
         try:
-            groups = validate_function_groups(
-                subentry.data.get(CONF_FUNCTION_GROUPS, DEFAULT_FUNCTION_GROUPS),
-                configured_tools,
-            )
             loader_status = skill_loader_status(
                 selected_skills,
                 configured_tools,
                 groups,
-                max_function_calls=int(
-                    subentry.data.get(
-                        CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION,
-                        DEFAULT_MAX_FUNCTION_CALLS_PER_CONVERSATION,
-                    )
-                ),
+                max_function_calls=budget,
             )
             if not loader_status.available:
                 checks.append(
@@ -333,17 +477,25 @@ async def async_test_agent(
     if memory_enabled(subentry.data):
         try:
             memory = await async_get_memory(hass, entry.entry_id, subentry.subentry_id)
+            stats = memory.stats()
+            stored_count = stats["memory_count"]
+            needs_repair = stats.get("memory_storage_repair_required", False)
             checks.append(
                 _check(
                     "Long-term memory",
-                    "Passed",
-                    f"Available ({memory.stats()['memory_count']} stored)",
+                    "Warning" if needs_repair else "Passed",
+                    f"Read-only pending storage repair ({stored_count} readable)"
+                    if needs_repair
+                    else f"Available ({stored_count} stored)",
                 )
             )
         except Exception as err:
             checks.append(_check("Long-term memory", "Failed", type(err).__name__))
     else:
         checks.append(_check("Long-term memory", "Passed", "Disabled"))
+
+    if api_mode is None or function_configuration_error is not None:
+        return AgentTestResult(_overall(checks), checks)
 
     web_search = subentry.data.get(CONF_WEB_SEARCH, DEFAULT_WEB_SEARCH)
     with model_capability_snapshot(model, metadata):
@@ -353,7 +505,7 @@ async def async_test_agent(
                 model,
                 "web_search",
                 api_mode,
-                effort=subentry.data.get("reasoning_effort")
+                effort=configured_effort
                 or metadata.get("recommended_profile", {}).get("reasoning_effort"),
             )
             and is_native_openai_connection(entry.data, client=client)
@@ -374,7 +526,7 @@ async def async_test_agent(
             _check("Function calling", "Skipped", "Not required by this agent")
         )
 
-    noop_tool = {
+    noop_tool: dict[str, Any] = {
         "type": "function",
         "name": "configuration_test_noop",
         "description": "Schema-only compatibility test; never execute this function.",
@@ -383,18 +535,24 @@ async def async_test_agent(
             "properties": {},
             "additionalProperties": False,
         },
-        "strict": True,
     }
+    if usage_provider == "azure" or is_native_openai_connection(
+        entry.data, client=client
+    ):
+        noop_tool["strict"] = True
     usage_manager = await async_get_usage(hass, entry.entry_id, subentry.subentry_id)
     probe_budget_exhausted = False
     probe_usage = None
+    measurements = RequestTokenMeasurements()
+    request_started: float | None = None
+    request_error: BaseException | None = None
+    debug_attempt = DebugProviderAttempt(purpose="test_assistant")
     try:
         # Use the same reasoning default and validator as live requests without
         # imposing unrelated request settings on this minimal capability probe.
         with model_capability_snapshot(model, metadata):
             effort = None
             if metadata["reasoning"]["supported"]:
-                configured_effort = subentry.data.get("reasoning_effort")
                 if configured_effort is None:
                     configured_effort = recommended_reasoning_effort(model)
                 effort = validate_reasoning_effort(model, configured_effort, api_mode)
@@ -420,25 +578,9 @@ async def async_test_agent(
             }
             if tools:
                 response_kwargs.update(tools=tools, tool_choice="none")
-            response = await client.responses.create(**response_kwargs)
-            probe_usage = extract_usage(getattr(response, "usage", None))
-            probe_budget_exhausted = (
-                getattr(response, "error", None) is None
-                and getattr(response, "status", None) == "incomplete"
-                and getattr(
-                    getattr(response, "incomplete_details", None), "reason", None
-                )
-                == "max_output_tokens"
-            )
-            if not probe_budget_exhausted:
-                ensure_successful_responses_result(response)
-                content = responses_answer_text(getattr(response, "output", None) or ())
-                if not any(character.isalnum() for character in content):
-                    raise HomeAssistantError(
-                        "Responses probe did not receive a completed text reply"
-                    )
+            endpoint = client.responses
         else:
-            kwargs: dict[str, Any] = {
+            response_kwargs = {
                 "model": model,
                 "messages": [{"role": "user", "content": "Reply OK."}],
                 "stream": False,
@@ -457,7 +599,7 @@ async def async_test_agent(
                 **probe_reasoning,
             }
             if function_tools_required:
-                kwargs.update(
+                response_kwargs.update(
                     tools=[
                         {
                             "type": "function",
@@ -470,12 +612,34 @@ async def async_test_agent(
                     ],
                     tool_choice="none",
                 )
-            response = await client.chat.completions.create(**kwargs)
-            probe_usage = extract_usage(getattr(response, "usage", None))
-            choices = getattr(response, "choices", None)
-            if not choices or len(choices) != 1:
+            endpoint = client.chat.completions
+
+        request_started = time.monotonic()
+        response = await debug_attempt.create(endpoint, **response_kwargs)
+        _capture_provider_usage(measurements, getattr(response, "usage", None))
+        probe_usage = measurements.reported
+        provider_record(response, "probe response")
+        if api_mode == API_MODE_RESPONSES:
+            probe_budget_exhausted = (
+                getattr(response, "error", None) is None
+                and getattr(response, "status", None) == "incomplete"
+                and getattr(
+                    getattr(response, "incomplete_details", None), "reason", None
+                )
+                == "max_output_tokens"
+            )
+            if not probe_budget_exhausted:
+                ensure_successful_responses_result(response)
+                content = responses_answer_text(getattr(response, "output", None) or ())
+                if not any(character.isalnum() for character in content):
+                    raise HomeAssistantError(
+                        "Responses probe did not receive a completed text reply"
+                    )
+        else:
+            choices = provider_array(getattr(response, "choices", ()), "Chat choices")
+            if len(choices) != 1:
                 raise HomeAssistantError("Chat Completions probe expected one reply")
-            choice = choices[0]
+            choice = provider_record(choices[0], "Chat choice")
             finish_reason = getattr(choice, "finish_reason", None)
             if finish_reason == "content_filter":
                 raise HomeAssistantError(
@@ -483,8 +647,13 @@ async def async_test_agent(
                 )
             probe_budget_exhausted = finish_reason == "length"
             if not probe_budget_exhausted:
-                message = getattr(choice, "message", None)
-                content = answer_text(getattr(message, "content", None))
+                message = provider_record(
+                    getattr(choice, "message", None), "Chat message"
+                )
+                raw_content = getattr(message, "content", None)
+                if raw_content is not None:
+                    ProviderOutputBudget().inspect(raw_content)
+                content = answer_text(raw_content)
                 if (
                     finish_reason != "stop"
                     or getattr(message, "refusal", None)
@@ -494,6 +663,7 @@ async def async_test_agent(
                         "Chat Completions probe did not receive a completed text reply"
                     )
     except OpenAIError as err:
+        request_error = err
         is_authentication_failure = (
             classify_config_provider_error(err) == "invalid_auth"
         )
@@ -502,13 +672,6 @@ async def async_test_agent(
             # Request it first so a secondary usage-storage failure cannot suppress reauth.
             request_reauthentication(hass, entry, err)
             authentication_rejected = True
-            await usage_manager.async_record_request(
-                successful=False,
-                usage=probe_usage,
-                provider=usage_provider,
-                model=usage_model,
-                api_mode=usage_api_mode,
-            )
             authentication = next(
                 check for check in checks if check.name == "Authentication"
             )
@@ -520,13 +683,6 @@ async def async_test_agent(
                     _check("Function calling", "Failed", "Probe was rejected")
                 )
         else:
-            await usage_manager.async_record_request(
-                successful=False,
-                usage=probe_usage,
-                provider=usage_provider,
-                model=usage_model,
-                api_mode=usage_api_mode,
-            )
             message = provider_user_message(err)
             checks.append(_check("Model access", "Failed", message))
             if function_tools_required:
@@ -536,26 +692,17 @@ async def async_test_agent(
             if web_search and web_search_compatible:
                 checks.append(_check("Web Search", "Failed", message))
     except Exception as err:
-        await usage_manager.async_record_request(
-            successful=False,
-            usage=probe_usage,
-            provider=usage_provider,
-            model=usage_model,
-            api_mode=usage_api_mode,
-        )
+        request_error = err
         checks.append(_check("Model access", "Failed", str(err)))
         if function_tools_required:
             checks.append(_check("Function calling", "Failed", "Probe was rejected"))
         if web_search and web_search_compatible:
             checks.append(_check("Web Search", "Failed", str(err)))
+    except BaseException as err:
+        request_error = err
+        raise
     else:
-        await usage_manager.async_record_request(
-            successful=True,
-            usage=probe_usage,
-            provider=usage_provider,
-            model=usage_model,
-            api_mode=usage_api_mode,
-        )
+        clear_provider_authentication_rejection(hass, entry, authentication)
         checks.append(
             _check(
                 "Model access",
@@ -574,6 +721,29 @@ async def async_test_agent(
             )
         if web_search and web_search_compatible:
             checks.append(_check("Web Search", "Passed", "Hosted tool schema accepted"))
+    finally:
+        if request_started is not None:
+            duration_ms = int((time.monotonic() - request_started) * 1000)
+            debug_attempt.finish(request_error, measurements=measurements)
+            # Let Usage settle the write while preserving a pending cancellation.
+            with (
+                suppress(Exception)
+                if isinstance(request_error, asyncio.CancelledError)
+                else nullcontext()
+            ):
+                await usage_manager.async_record_request(
+                    successful=request_error is None,
+                    usage=probe_usage,
+                    provider=usage_provider,
+                    model=usage_model,
+                    api_mode=usage_api_mode,
+                    duration_ms=duration_ms,
+                    request_stage="test_assistant",
+                    error_type=type(request_error).__name__
+                    if request_error is not None
+                    else None,
+                    affects_run_success=False,
+                )
 
     return AgentTestResult(
         _overall(checks), checks, authentication_rejected=authentication_rejected

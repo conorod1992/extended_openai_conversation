@@ -59,16 +59,31 @@ from .const import (
 )
 from .guest_mode import async_get_guest_mode
 from .ha_schema import schema_for_ha
-from .helpers import get_api_mode, get_authenticated_client, is_native_openai_connection
+from .helpers import (
+    api_provider_from_data,
+    configured_api_provider,
+    get_api_mode,
+    get_authenticated_client,
+    is_native_openai_connection,
+    save_explicit_apim_provider,
+)
 from .live_subentry_updates import update_live_subentry
-from .memory import async_get_memory, memory_as_dict, memory_user_id
+from .memory import async_get_memory, memory_as_dict
 from .model_capabilities import model_capability_snapshot
+from .operational_errors import log_handled_failure
+from .provider_chat_filter import (
+    validate_azure_responses_filters,
+    validate_chat_completion_filters,
+)
 from .provider_errors import (
+    clear_provider_authentication_rejection,
     ensure_successful_responses_result,
     log_provider_failure,
+    provider_authentication_snapshot,
     provider_user_message,
     request_reauthentication,
 )
+from .provider_output_budget import ProviderOutputBudget
 from .request import (
     async_capacity_ha_snapshot,
     query_image_request_settings,
@@ -96,7 +111,7 @@ QUERY_IMAGE_SCHEMA = vol.Schema(
         vol.Required("images"): vol.All(
             cv.ensure_list,
             vol.Length(min=1, max=MAX_ATTACHMENT_COUNT),
-            [{"url": cv.string}],
+            [{vol.Required("url"): cv.string}],
         ),
         vol.Optional("max_tokens"): cv.positive_int,
         vol.Optional("azure_model"): cv.string,
@@ -321,6 +336,19 @@ async def _async_require_service_admin(hass: HomeAssistant, call: ServiceCall) -
         raise HomeAssistantError("Administrator permission is required")
 
 
+async def _async_personal_memory_owner(hass: HomeAssistant, call: ServiceCall) -> str:
+    """Require the actual calling user for personal Memory actions."""
+    user_id = call.context.user_id
+    if user_id:
+        from .scope import valid_voice_user_id
+
+        if valid_voice_user_id(user_id):
+            user = await hass.auth.async_get_user(user_id)
+            if user is not None and user.is_active and not user.system_generated:
+                return user_id
+    raise HomeAssistantError("Memory actions require an active Home Assistant user")
+
+
 async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
     """Set up services for the extended openai conversation component."""
 
@@ -344,6 +372,14 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             client = getattr(entry, "runtime_data", None)
             if client is None:
                 raise HomeAssistantError("Config entry client is unavailable")
+            client_authentication = getattr(
+                client, "_eoai_authentication_snapshot", None
+            )
+            authentication = (
+                client_authentication
+                if isinstance(client_authentication, tuple)
+                else provider_authentication_snapshot(entry)
+            )
             entry_data = getattr(entry, "data", {})
             model = call.data.get("model")
             if model is None:
@@ -370,6 +406,9 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             )
 
             if api_mode == API_MODE_RESPONSES:
+                moderate_azure = (
+                    api_provider_from_data(entry_data, client=client) == "azure"
+                )
                 messages = [
                     {
                         "role": "user",
@@ -398,6 +437,8 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
                     **request_settings,
                     store=False,
                 )
+                if moderate_azure:
+                    validate_azure_responses_filters(response, ProviderOutputBudget())
                 _ensure_complete_image_result(response, api_mode)
                 ensure_successful_responses_result(response)
             else:
@@ -431,11 +472,13 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             log_provider_failure(_LOGGER, "Image query provider request failed", err)
             if entry is not None:
                 request_reauthentication(hass, entry, err)
-            raise HomeAssistantError(
+            provider_failure = HomeAssistantError(
                 f"Error generating image: {provider_user_message(err)}"
-            ) from err
-
-        return response_dict
+            )
+        else:
+            clear_provider_authentication_rejection(hass, entry, authentication)
+            return response_dict
+        raise provider_failure from None
 
     async def change_config(call: ServiceCall) -> None:
         """Change configuration."""
@@ -463,6 +506,8 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
 
         new_data = dict(original_data)
         new_data.update(updates)
+        if CONF_API_PROVIDER in updates:
+            save_explicit_apim_provider(new_data)
         from .provider_credentials import (
             async_validate_agent_provider_request,
             incompatible_provider_agent,
@@ -483,6 +528,7 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
         if provider == "azure":
             new_data[CONF_API_PROVIDER] = provider
 
+        validation_error = None
         try:
             await get_authenticated_client(
                 hass=hass,
@@ -491,24 +537,28 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
                 api_version=new_data.get(CONF_API_VERSION),
                 organization=new_data.get(CONF_ORGANIZATION),
                 skip_authentication=new_data.get(CONF_SKIP_AUTHENTICATION, False),
-                api_provider=new_data.get(CONF_API_PROVIDER),
+                api_provider=configured_api_provider(new_data),
             )
         except OpenAIError as err:
             log_provider_failure(
                 _LOGGER, "Provider configuration validation failed", err
             )
-            raise HomeAssistantError(
+            validation_error = HomeAssistantError(
                 f"Provider configuration validation failed: {provider_user_message(err)}"
-            ) from err
+            )
+        if validation_error is not None:
+            raise validation_error from None
 
         from .request_rules import async_get_request_rules
 
         children = dict(getattr(entry, "subentries", {}))
         child_data = {key: dict(child.data) for key, child in children.items()}
         rule_revisions = []
-        endpoint_changed = any(
+        endpoint_changed = configured_api_provider(
+            original_data
+        ) != configured_api_provider(new_data) or any(
             original_data.get(key) != new_data.get(key)
-            for key in (CONF_API_PROVIDER, CONF_BASE_URL, CONF_API_VERSION)
+            for key in (CONF_BASE_URL, CONF_API_VERSION)
         )
         for child_id, child in children.items():
             if child.subentry_type not in {"conversation", "ai_task_data"}:
@@ -574,12 +624,12 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
 
     async def memory_list(call: ServiceCall) -> ServiceResponse:
         """Inspect memories in the caller's own user scope."""
+        user_id = await _async_personal_memory_owner(hass, call)
         entry_id, subentry_id = resolve_memory_agent(
             hass, call.data["config_entry"], call.data["agent_id"]
         )
         async with get_agent_maintenance_gate(hass, entry_id, subentry_id).shared():
             memory = await async_get_memory(hass, entry_id, subentry_id)
-            user_id = memory_user_id(call)
             if query := call.data.get("query"):
                 records = await memory.async_search(
                     user_id,
@@ -602,28 +652,26 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
 
     async def memory_delete(call: ServiceCall) -> ServiceResponse:
         """Delete selected memories in the caller's own user scope."""
+        user_id = await _async_personal_memory_owner(hass, call)
         entry_id, subentry_id = resolve_memory_agent(
             hass, call.data["config_entry"], call.data["agent_id"]
         )
         async with get_agent_maintenance_gate(hass, entry_id, subentry_id).shared():
             memory = await async_get_memory(hass, entry_id, subentry_id)
-            deleted = await memory.async_delete(
-                memory_user_id(call), call.data["memory_ids"]
-            )
+            deleted = await memory.async_delete(user_id, call.data["memory_ids"])
             return {"deleted": deleted}
 
     async def memory_clear(call: ServiceCall) -> ServiceResponse:
         """Clear memories only after explicit confirmation."""
         if call.data["confirm"] is not True:
             raise HomeAssistantError("Set confirm to true to clear memories")
+        user_id = await _async_personal_memory_owner(hass, call)
         entry_id, subentry_id = resolve_memory_agent(
             hass, call.data["config_entry"], call.data["agent_id"]
         )
         async with get_agent_maintenance_gate(hass, entry_id, subentry_id).shared():
             memory = await async_get_memory(hass, entry_id, subentry_id)
-            deleted = await memory.async_clear(
-                memory_user_id(call), call.data.get("category")
-            )
+            deleted = await memory.async_clear(user_id, call.data.get("category"))
             return {"deleted": deleted}
 
     async def enable_function_tools(call: ServiceCall) -> None:
@@ -745,14 +793,19 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             language=call.data.get("language", hass.config.language),
             agent_id=agent_id,
         )
+        process_error = None
         try:
             result, metadata = await agent.async_process_direct(user_input)
         except Exception as err:
             if isinstance(err, HomeAssistantError):
                 raise
-            raise HomeAssistantError(
-                f"Extended OpenAI could not process the request: {err}"
-            ) from err
+            log_handled_failure(_LOGGER, "Extended OpenAI process service failed", err)
+            process_error = HomeAssistantError(
+                "Extended OpenAI could not process the request. Check the Home Assistant logs."
+            )
+        if process_error is not None:
+            raise process_error from None
+
         speech = getattr(result.response, "speech", {}) or {}
         response_text = ""
         if isinstance(speech, Mapping):
@@ -797,7 +850,14 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
         result = await async_call_active_function(
             call.data["function"], call.data.get("arguments", {})
         )
-        return cast(ServiceResponse, {"result": result})
+        from .ha_tool_result_compat import ScheduledExecution
+
+        return cast(
+            ServiceResponse,
+            dict(result)
+            if isinstance(result, ScheduledExecution)
+            else {"result": result},
+        )
 
     hass.services.async_register(
         DOMAIN,
@@ -917,16 +977,15 @@ def _ensure_complete_image_result(response: Any, api_mode: str) -> None:
             == "max_output_tokens"
         )
     else:
-        finish_reasons = tuple(
-            field(choice, "finish_reason")
-            for choice in field(response, "choices") or []
-        )
+        choices = field(response, "choices") or []
+        finish_reasons = tuple(field(choice, "finish_reason") for choice in choices)
         if "content_filter" in finish_reasons:
             raise HomeAssistantError(
                 "Image query was blocked by the provider content filter"
             )
         exhausted = "length" in finish_reasons
         if not exhausted:
+            validate_chat_completion_filters(response, choices)
             return
     if exhausted:
         raise HomeAssistantError(

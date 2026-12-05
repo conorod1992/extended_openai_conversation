@@ -47,6 +47,7 @@ assert.equal(addUsageCalendarDays("2026-03-28", 1), "2026-03-29");
 assert.equal(addUsageCalendarDays("2026-03-29", 1), "2026-03-30");
 assert.equal(addUsageCalendarDays("2026-10-24", 1), "2026-10-25");
 assert.equal(addUsageCalendarDays("2026-10-25", 1), "2026-10-26");
+assert.equal(addUsageCalendarDays("0001-01-02", 1), "0001-01-03");
 assert.equal(localUsageDateKey(new Date("2026-03-29T23:30:00Z"), "Europe/Dublin"), "2026-03-30");
 assert.equal(localUsageDateKey(new Date("2026-10-24T23:30:00Z"), "Europe/Dublin"), "2026-10-25");
 
@@ -120,6 +121,7 @@ const paged = await loadAllUsageDays(async (startDate, endDate) => {
   return {
     days:pagedDays.filter((day) => day.date >= startDate).slice(0, 2),
     local_run_summary:pages.length > 1 ? {count:1, start_date:startDate, end_date:endDate} : null,
+    storage_warning:pages.length === 2 ? "Usage storage is unavailable" : undefined,
   };
 }, {pageSize:2,maxPages:4});
 assert.deepEqual(paged.days.map((day) => day.date), pagedDays.map((day) => day.date));
@@ -127,6 +129,18 @@ assert.deepEqual(pages, [
   ["0000-01-01", "9999-12-31"], ["2026-09-03", "9999-12-31"], ["2026-09-05", "9999-12-31"],
 ]);
 assert.equal(paged.local_run_summary, undefined, "later pages cannot supply a full-range summary");
+assert.equal(paged.storage_warning, "Usage storage is unavailable");
+const mixedGeneration = await loadAllUsageDays(async (startDate) => ({
+  days:pagedDays.filter(day => day.date >= startDate).slice(0, 3),
+  has_more:startDate < pagedDays[0].date,
+  accounting_generation:startDate < pagedDays[0].date ? "before-request" : "after-request",
+}), {pageSize:3,maxPages:3});
+assert.equal(mixedGeneration.days.length, 5);
+assert.equal(mixedGeneration.accounting_generation, undefined);
+const noEndProof = await loadAllUsageDays(async () => ({
+  days:[pagedDays[0]], accounting_generation:"ordinary",
+}));
+assert.equal(noEndProof.accounting_generation, undefined);
 
 const usageDataImplementation = await readFile(
   new URL("../custom_components/extended_openai_conversation_responses/frontend/usage-data.js", import.meta.url),
@@ -212,6 +226,57 @@ assert.deepEqual(recoveryPanel._result.load_errors, [summaryError]);
 assert.deepEqual(recoveryPanel._result.loading, {days: false, runs: true});
 assert.doesNotMatch(recoveryPanel.rendered, /Daily usage unavailable|may be stale/);
 assert.match(recoveryPanel.rendered, /Usage summary unavailable/);
+
+const allPanel = {...tablePanel, _usageHistoryWindow: "all", _call:async () => ({
+  days: [{...makeDay("0001-01-02", 0), input_tokens:0, cached_input_tokens:41}],
+  has_more:false, accounting_generation:"same",
+})};
+const fullDays = await loadUsageWindow(allPanel, "all");
+const lifetime = {...matchingLifetime, total_tokens:22};
+const fullResult = {days:fullDays, summary:{lifetime, accounting_generation:"same"}, runs:{runs:[
+  {request_count:1, run_id:"partial", total_tokens:0, cached_input_tokens:41},
+]}};
+const partialTokens = renderUsagePage(allPanel, fullResult);
+assert.match(partialTokens, /saved daily history and cumulative lifetime counters differ/);
+assert.match(partialTokens, /41 cached input · Uncached unavailable/);
+assert.match(partialTokens, /<td>—<\/td><td>41<\/td><td>—<\/td>/);
+assert.match(partialTokens, /41 cached input tokens reported\. Cache share unavailable/);
+for (const state of [
+  {...fullResult, days:{...fullDays, complete_history:false}},
+  {...fullResult, days:{...fullDays, accounting_generation:undefined}},
+  {...fullResult, summary:{lifetime, accounting_generation:"cached-older"}},
+  {...fullResult, days:{...fullDays, storage_warning:"Usage storage unavailable"}},
+  {...fullResult, load_errors:[{key:"summary", message:"Unavailable"}]},
+  {...fullResult, loading:{days:true}},
+]) {
+  assert.doesNotMatch(renderUsagePage(allPanel, state), /cumulative lifetime counters differ/);
+}
+
+const requestButton = {};
+const requestDialog = {isConnected:true, open:false, showModal() { this.open = true; }};
+const requestBody = {querySelector: () => ({})};
+const requestsPanel = {
+  ...tablePanel, _loading:() => "",
+  shadowRoot:{
+    querySelector: selector => ({
+      "#usage-request-dialog": requestDialog, "#usage-request-body": requestBody,
+      "[data-usage-all-requests]": requestButton,
+    })[selector],
+    querySelectorAll: selector => selector === "[data-usage-all-requests]" ? [requestButton] : [],
+  },
+  _call:async () => ({requests:[{
+    input_tokens:34, output_tokens:6, total_tokens:0, cached_input_tokens:17,
+    reasoning_tokens:2, tool_calls_requested:1, duration_ms:4, successful:false,
+    details:{"input_audio_tokens":8}, details_meta:{has_more:true},
+  }]}),
+};
+bindUsageDiagnostics(requestsPanel);
+await requestButton.onclick();
+assert.match(requestBody.innerHTML, /34 input.*6 output.*17 cached.*2 reasoning/);
+assert.match(requestBody.innerHTML, /— total tokens/);
+assert.match(requestBody.innerHTML, /1 tool call requested/);
+assert.match(requestBody.innerHTML, /input_audio_tokens: 8/);
+assert.match(requestBody.innerHTML, /Some provider measurements were omitted/);
 
 // The management-window feature must not replace or reinterpret Today / Month sensor semantics.
 const sensorSource = await readFile(new URL("../custom_components/extended_openai_conversation_responses/sensor.py", import.meta.url), "utf8");

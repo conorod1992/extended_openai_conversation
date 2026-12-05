@@ -5,6 +5,8 @@ from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from functools import partial
+import gc
+import sys
 from threading import get_ident
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -16,6 +18,7 @@ from custom_components.extended_openai_conversation_responses import (
 )
 from custom_components.extended_openai_conversation_responses.conversation_archive import (
     MAX_SEARCH_LIMIT,
+    MAX_SEARCH_OFFSET,
     MAX_TEXT_LENGTH,
     ArchiveSession,
     ArchiveTurn,
@@ -81,6 +84,48 @@ async def _archive():
     archive = ConversationArchive(FakeArchiveStorage(), "agent-1")
     await archive.async_initialize()
     return archive
+
+
+@pytest.mark.parametrize("acknowledged", [True, False])
+async def test_cancelled_session_write_notifies_only_after_durable_acknowledgement(
+    acknowledged,
+):
+    archive = await _archive()
+    saving, finish = asyncio.Event(), asyncio.Event()
+    notified = []
+    original_save = archive._storage.async_save_metadata
+
+    async def save(data):
+        saving.set()
+        await finish.wait()
+        await original_save(data)
+        if not acknowledged:
+            raise OSError("acknowledgement lost")
+
+    archive._storage.async_save_metadata = save
+    task = asyncio.create_task(
+        archive.async_begin_session(
+            "session-key",
+            user_scope("alice", source="test"),
+            "conversation",
+            archive_enabled=True,
+            shared_archive_enabled=False,
+            inactivity_minutes=30,
+            on_durable_write=lambda: notified.append(archive._active["session-key"]),
+        )
+    )
+    try:
+        await asyncio.wait_for(saving.wait(), 2)
+        task.cancel()
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        finish.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert len(archive._active) == 1
+    assert notified == (list(archive._active.values()) if acknowledged else [])
 
 
 async def test_expiry_hides_transcripts_before_prune_and_uses_latest_turn_after_restart(
@@ -952,6 +997,21 @@ def _session(
     )
 
 
+def test_date_range_preview_orders_different_offsets_by_absolute_instant():
+    older = replace(_session("older"), last_message_at="2026-10-25T01:45:00+01:00")
+    newer = replace(_session("newer"), last_message_at="2026-10-25T01:15:00+00:00")
+    preview = archive_module._describe_date_range_deletion(
+        [older, newer],
+        {},
+        _parse_time("2026-10-25T00:00:00+00:00"),
+        _parse_time("2026-10-26T00:00:00+00:00"),
+    )
+    assert [session["session_id"] for session in preview["sessions"]] == [
+        "newer",
+        "older",
+    ]
+
+
 def _turn(
     session_id: str = "session-1",
     *,
@@ -971,6 +1031,46 @@ def _turn(
         successful=True,
         sequence=sequence,
     )
+
+
+@pytest.mark.parametrize("cap", ["count", "base_size", "token_size"])
+def test_archive_lexical_cache_skips_entries_that_exceed_admission_budget(
+    monkeypatch, cap
+):
+    features = {}
+    monkeypatch.setattr(archive_module, "_SEARCH_FEATURES", features)
+    monkeypatch.setattr(archive_module, "_SEARCH_FEATURE_BYTES", 0)
+    turn = _turn(user_text="Find the blue running shoes", assistant_text="Hall closet")
+    combined = "find the blue running shoes hall closet"
+    expected = frozenset(archive_module._tokens(combined))
+    if cap == "count":
+        monkeypatch.setattr(archive_module, "_SEARCH_CACHE_TURNS", 0)
+    else:
+        base_size = sys.getsizeof(combined) + sys.getsizeof(expected) + 640
+        monkeypatch.setattr(
+            archive_module,
+            "_SEARCH_CACHE_BYTES",
+            1 if cap == "base_size" else base_size,
+        )
+    assert archive_module._search_features(turn) == (combined, expected)
+    assert not features
+    assert archive_module._SEARCH_FEATURE_BYTES == 0
+
+
+def test_archive_lexical_cache_releases_budget_with_the_turn(monkeypatch):
+    features = {}
+    monkeypatch.setattr(archive_module, "_SEARCH_FEATURES", features)
+    monkeypatch.setattr(archive_module, "_SEARCH_FEATURE_BYTES", 0)
+    turn = _turn()
+    key = id(turn)
+    normalized, tokens = archive_module._search_features(turn)
+    assert features[key][0]() is turn
+    assert archive_module._search_features(turn) == (normalized, tokens)
+    assert archive_module._SEARCH_FEATURE_BYTES > 0
+    del turn
+    gc.collect()
+    assert key not in features
+    assert archive_module._SEARCH_FEATURE_BYTES == 0
 
 
 async def test_initialize_salvages_valid_state_around_malformed_records() -> None:
@@ -1624,6 +1724,31 @@ def test_search_snapshot_filters_dates_ranks_phrase_and_paginates() -> None:
     assert first["results"][0]["turn_id"] != second["results"][0]["turn_id"]
 
 
+async def test_model_archive_search_distinguishes_browse_limit_from_exhaustion():
+    archive = await _archive()
+    turns = [
+        _turn(turn_id=f"match-{index}", user_text="Trailhead", sequence=index)
+        for index in range(MAX_SEARCH_OFFSET + 3)
+    ]
+    await archive.async_replace_backup([_session(turn_count=len(turns))], turns)
+
+    capped = await archive.async_search("user:alice", "Trailhead", offset=MAX_SEARCH_OFFSET, limit=1)
+    assert len(capped["results"]) == 1
+    assert capped["has_more"] is False
+    assert capped["next_offset"] is None
+    assert capped["browse_limit_reached"] is True
+
+    before = await archive.async_search("user:alice", "Trailhead", offset=MAX_SEARCH_OFFSET - 1, limit=1)
+    assert before["next_offset"] == MAX_SEARCH_OFFSET
+    assert before["has_more"] is True
+
+    exhausted = await archive.async_search("user:alice", "Trailhead", offset=MAX_SEARCH_OFFSET, limit=5)
+    assert len(exhausted["results"]) == 3
+    assert exhausted["next_offset"] is None
+    assert exhausted["has_more"] is False
+    assert not exhausted.get("browse_limit_reached")
+
+
 def test_archive_search_discards_question_filler_without_losing_literal_queries() -> None:
     session = _session(turn_count=3)
     turns = (
@@ -1761,6 +1886,18 @@ async def test_partial_initialize_retry_publishes_one_complete_generation(
 
     storage.async_load_partition = fail_once
     archive = ConversationArchive(storage, "agent-1")
+    if failure is OSError:
+        await archive.async_initialize()
+        assert archive.initialized
+        assert archive._repair_required
+        assert sum(len(turns) for turns in archive._turns.values()) == 2
+        with pytest.raises(ValueError, match="storage needs repair"):
+            await archive.async_backup_data()
+        assert len(storage.partitions) == 3
+        fresh = ConversationArchive(storage, "agent-1")
+        await fresh.async_initialize()
+        assert len((await fresh.async_backup_data())["turns"]) == 3
+        return
     with pytest.raises(failure):
         await archive.async_initialize()
     assert not archive._initialized
@@ -1930,6 +2067,66 @@ async def test_invalid_turns_counts_and_duplicates_preserve_original_generation(
     assert (await archive.async_search("user:alice", "Duplicate loses"))["results"] == []
 
 
+@pytest.mark.parametrize("conflict", ["owner", "privacy"])
+async def test_archive_quarantines_conflicting_session_id_without_purging(conflict):
+    storage = CoverageArchiveStorage()
+    original = asdict(_session(retention_state="private" if conflict == "privacy" else "retained"))
+    duplicate = asdict(_session())
+    if conflict == "owner":
+        duplicate["scope_id"] = "user:bob"
+    storage.metadata = {"sessions": [original, duplicate], "active": {"browser": "session-1"}, "partitions": ["2026-09"]}
+    storage.partitions["2026-09"] = {"turns": [asdict(_turn())]}
+    saved = deepcopy((storage.metadata, storage.partitions))
+    archive = await _coverage_archive(storage)
+    assert archive.active_session("browser") is None
+    assert archive.needs_storage_repair
+    assert archive.stats()["session_count"] == 0
+    assert (storage.metadata, storage.partitions) == saved
+
+
+@pytest.mark.parametrize("reverse_order", [False, True])
+@pytest.mark.parametrize("conflict", ["privacy", "ownership"])
+async def test_archive_quarantines_conflicting_identity_in_malformed_duplicate(
+    reverse_order, conflict
+):
+    storage = CoverageArchiveStorage()
+    first = asdict(_session(retention_state="retained" if conflict == "privacy" else "private"))
+    if conflict == "privacy":
+        broken = {**first, "retention_state": "private", "started_at": "malformed"}
+    else:
+        broken = {**first, "scope_id": "user:bob", "title": 42}
+    records = [broken, first] if reverse_order else [first, broken]
+    storage.metadata = {
+        "sessions": [*records, asdict(_session("healthy"))],
+        "active": {"browser": "session-1"},
+        "partitions": ["2026-09"],
+    }
+    storage.partitions["2026-09"] = {
+        "turns": [asdict(_turn()), asdict(_turn(turn_id="healthy-turn", session_id="healthy"))],
+    }
+    saved = deepcopy((storage.metadata, storage.partitions))
+
+    archive = await _coverage_archive(storage)
+
+    assert archive.needs_storage_repair
+    assert archive.active_session("browser") is None
+    assert archive.stats()["session_count"] == 1
+    assert archive.stats()["turn_count"] == 1
+    for scope in ("user:alice", "user:bob"):
+        with pytest.raises(ValueError, match="session not found"):
+            await archive.async_get(scope, "session-1")
+    assert (storage.metadata, storage.partitions) == saved
+    assert storage.metadata_writes == []
+    assert storage.partition_writes == []
+
+
+async def test_archive_existing_metadata_requires_sessions_collection():
+    storage = CoverageArchiveStorage()
+    assert not (await _coverage_archive(storage)).needs_storage_repair
+    storage.metadata = {"partitions": [], "active": {}}
+    assert (await _coverage_archive(storage)).needs_storage_repair
+
+
 @pytest.mark.parametrize("form", ["NFC", "NFD"])
 async def test_archive_canonical_unicode_search_preserves_original_content(form):
     import unicodedata
@@ -2046,3 +2243,28 @@ async def test_enabling_household_retention_starts_future_boundary(private):
         )
         assert archive.stats()["turn_count"] == 1
     assert "private old content" not in str(storage.metadata) + str(storage.partitions)
+
+
+async def test_archive_turn_sequence_stays_within_native_storage_range():
+    from homeassistant.helpers.json import json_bytes
+    from homeassistant.util.json import json_loads
+
+    largest = (1 << 64) - 1
+    session = _session()
+    turn = replace(_turn(), sequence=largest)
+    raw = json_loads(json_bytes({"sessions": [asdict(session)], "turns": [asdict(turn)]}))
+    sessions, turns = ConversationArchive.validate_backup_data(raw, "agent-1")
+    assert turns[0].sequence == largest
+    raw["turns"][0]["sequence"] = largest + 1
+    with pytest.raises(ValueError):
+        ConversationArchive.validate_backup_data(raw, "agent-1")
+
+    archive = await _archive()
+    await archive.async_replace_backup(sessions, turns)
+    before = await archive.async_backup_data()
+    with pytest.raises(ValueError, match="sequence exceeds storage capacity"):
+        await archive.async_record_turn(
+            session.session_id, run_id=None, user_text="input",
+            assistant_text="output", successful=True,
+        )
+    assert await archive.async_backup_data() == before

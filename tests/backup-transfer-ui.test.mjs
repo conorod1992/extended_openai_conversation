@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
+import {crc32} from "node:zlib";
 
 import {
   base64ToBytes,
@@ -27,7 +28,7 @@ for (const failDownload of [false, true]) {
     requests.push(message);
     assert.equal(message.entry_id, "entry-A");
     assert.equal(message.subentry_id, "agent-A", "chunks and cleanup retain the export's owner after switching agents");
-    if (message.action === "export_start") return {session_id:"owned-export", size:2, chunk_count:2};
+    if (message.action === "export_start") return {session_id:"owned-export", size:2, chunk_count:2, crc32:crc32(Uint8Array.of(0, 1))};
     if (message.action === "export_chunk") {
       const index = message.data.index;
       if (index === 0) {
@@ -57,7 +58,7 @@ for (const failDownload of [false, true]) {
     calls.push(message);
     assert.equal(message.type, WS_BACKUP_TRANSFER);
     if (message.action === "export_start") {
-      return {session_id: "export-1", size: source.length, chunk_count: 2, content_type: "application/zip", filename: "agent.zip"};
+      return {session_id: "export-1", size: source.length, chunk_count: 2, content_type: "application/zip", filename: "agent.zip", crc32:crc32(source)};
     }
     if (message.action === "export_chunk") {
       const start = message.data.index === 0 ? 0 : 3;
@@ -88,13 +89,25 @@ for (const failDownload of [false, true]) {
   const calls = [];
   const panel = makePanel(async (message) => {
     calls.push(message.action);
-    if (message.action === "export_start") return {session_id: "bad", size: 4, chunk_count: 1};
+    if (message.action === "export_start") return {session_id: "bad", size: 4, chunk_count: 1, crc32:0};
     if (message.action === "export_chunk") return {session_id: "bad", index: 0, offset: 1, bytes: 4, data: bytesToBase64(new Uint8Array([1, 2, 3, 4]))};
     if (message.action === "export_cancel") return {cancelled: true};
     throw new Error("unexpected action");
   });
 
   await assert.rejects(() => downloadFullBackup(panel, async () => {}), /out-of-order/);
+  assert.deepEqual(calls, ["export_start", "export_chunk", "export_cancel"]);
+}
+
+{
+  const calls = [];
+  const panel = makePanel(async ({action}) => {
+    calls.push(action);
+    if (action === "export_start") return {session_id:"bad-crc", size:2, chunk_count:1, crc32:crc32(Uint8Array.of(1, 2))};
+    if (action === "export_chunk") return {session_id:"bad-crc", index:0, offset:0, bytes:2, data:bytesToBase64([1, 3])};
+    return {cancelled:true};
+  });
+  await assert.rejects(() => downloadFullBackup(panel, () => assert.fail("Corrupt data must not be saved")), /checksum does not match/);
   assert.deepEqual(calls, ["export_start", "export_chunk", "export_cancel"]);
 }
 

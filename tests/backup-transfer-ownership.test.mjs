@@ -47,6 +47,24 @@ for (const outcome of ["committed", "uncertain", "rejected"]) {
   });
 }
 
+test("committed restore with a reload failure does not claim recovery is pending", async () => {
+  const h = harness();
+  await h.upload();
+  h.panel._eocBackupTransferCleanup();
+  h.panel._backupTransferSession = {session_id:"agent-A", owner:{entry_id:"entry-A", subentry_id:"agent-A"}};
+  h.panel._backupTransferPreviewToken = "validated";
+  h.nodes.get("#restore-transfer-apply").disabled = false;
+  h.panel._hass.callWS = async ({action}) => {
+    if (action === "import_restore") throw {code:"eoai_mutation_committed", message:"Reload failed"};
+    return {cancelled:true};
+  };
+  await h.nodes.get("#restore-transfer-apply").handlers.click();
+  const status = h.nodes.get("#restore-transfer-status");
+  assert.match(status.textContent, /Restore committed.*Reload failed.*Refresh/);
+  assert.doesNotMatch(status.textContent, /Recovery is pending/);
+  assert.equal(h.panel._backupTransferPreviewToken, null);
+});
+
 function harness(bind = bindBackupTransfer) {
   let agent = {entry_id:"entry-A", subentry_id:"agent-A"};
   const calls = [], nodes = new Map();
@@ -81,6 +99,31 @@ function harness(bind = bindBackupTransfer) {
     upload:() => nodes.get("#backup-file-transfer").handlers.change({target:{files:[new Blob(["x"])]}}),
   };
 }
+
+test("restore sends destination reference acknowledgement only after explicit confirmation", async () => {
+  const h = harness();
+  await h.upload();
+  h.panel._eocBackupTransferCleanup();
+  h.panel._backupTransferSession = {session_id:"agent-A", owner:{entry_id:"entry-A", subentry_id:"agent-A"}};
+  h.panel._backupTransferPreviewToken = "validated";
+  h.panel._backupTransferPreview = {destination_references:{warning:"Unresolved references may change Guest access or Voice Identity ownership."}};
+  h.nodes.get("#restore-transfer-sections").querySelectorAll()[0].value = "configuration";
+  const apply = h.nodes.get("#restore-transfer-apply");
+  apply.disabled = false;
+  let acknowledged = false;
+  h.panel._confirm = async (_title, warning, label) => {
+    assert.match(warning, /may change Guest access or Voice Identity ownership/);
+    assert.equal(label, "Acknowledge and restore");
+    return acknowledged;
+  };
+  await apply.handlers.click();
+  assert.equal(h.calls.filter(message => message.action === "import_restore").length, 0);
+  acknowledged = true;
+  await apply.handlers.click();
+  const [restore] = h.calls.filter(message => message.action === "import_restore");
+  assert.equal(restore.data.confirm_references, true);
+  assert.equal(restore.data.preview_token, "validated");
+});
 
 async function restoreAcknowledgementWitness(fault, bind = bindBackupTransfer) {
   const h = harness(bind), messages = [], warnings = [];
@@ -179,7 +222,7 @@ test("restore acknowledgement sensitivity detects cache errors escaping the tran
   const mutant = source.replace(guarded, 'panel._invalidateAfterMutation?.(agent.subentry_id, "backup", "restore")')
     .replace(/(from\s+["'])(\.[^"']+)(["'])/g, (_match, before, path, after) => before + new URL(path, url).href + after);
   const {bindBackupTransfer: bind} = await import(`data:text/javascript;base64,${Buffer.from(mutant).toString("base64")}`);
-  await assert.rejects(() => restoreAcknowledgementWitness("cache", bind), /consume its session|retire its preview|presentation must not reject/);
+  await assert.rejects(() => restoreAcknowledgementWitness("cache", bind), /consume its session|retire its preview|retire its old local draft|presentation must not reject/);
 });
 
 for (const cleanup of ["cancel", "picker", "preview", "navigation", "disconnect", "escape", "close"]) for (const connection of ["original", "replacement", "disconnected"]) {
@@ -230,7 +273,7 @@ for (const mode of ["full", "custom"]) for (const stage of ["export_start", "exp
       assert.equal(this, originalHass, "the original callWS receiver is retained");
       calls.push(message.action);
       const result = message.action === "export_start"
-        ? {session_id:"export-A", size:1, chunk_count:1}
+        ? {session_id:"export-A", size:1, chunk_count:1, crc32:0}
         : {session_id:"export-A", index:0, offset:0, bytes:1, data:"eA=="};
       if (message.action === stage) { ready.resolve(); await response.promise; }
       return result;
@@ -252,7 +295,7 @@ for (const originalOffline of [false, true]) test(`failed pending export keeps o
   const ready = deferred(), response = deferred(), calls = [];
   const panel = authenticatedPanel(async message => {
     calls.push(message.action);
-    if (message.action === "export_start") return {session_id:"export-A", size:1, chunk_count:1};
+    if (message.action === "export_start") return {session_id:"export-A", size:1, chunk_count:1, crc32:0};
     if (message.action === "export_chunk") { ready.resolve(); return response.promise; }
     if (originalOffline) throw Error("original connection closed");
     return {cancelled:true};

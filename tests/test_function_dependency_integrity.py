@@ -727,3 +727,50 @@ def test_function_service_case_does_not_change_function_identity(selector):
     assert recursive_function_references(manager, "EchoCase") == [{"id": "case", "name": "Case"}]
     assert recursive_function_references(manager, "echocase") == []
     assert recursive_function_references(manager, "unrelated") == []
+
+
+@pytest.mark.parametrize(
+    ("nested", "message"),
+    [
+        ({"name": "{{ later }}"}, "Missing required function input"),
+        (
+            {"name": "{{ later }}", "active": True, "unknown": 1},
+            "Unknown function input",
+        ),
+        ({"name": "{{ later }}", "active": True, "large": 1}, "at most 2 properties"),
+    ],
+)
+async def test_dynamic_array_item_retains_nested_object_shape(hass, nested, message):
+    spec = {
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "nested": {
+                                "type": "object",
+                                "properties": {
+                                    "name": {"type": "string"},
+                                    "active": {},
+                                    "large": {},
+                                },
+                                "required": ["name", "active"],
+                                "additionalProperties": False,
+                                "maxProperties": 2,
+                            }
+                        },
+                    },
+                }
+            },
+        }
+    }
+    with pytest.raises(HomeAssistantError, match=message):
+        await async_validate_static_function_arguments(
+            hass, spec, {"items": [{"nested": nested}]}
+        )
+    await async_validate_static_function_arguments(
+        hass, spec, {"items": [{"nested": {"name": "{{ later }}", "active": True}}]}
+    )

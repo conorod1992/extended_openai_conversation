@@ -2,7 +2,7 @@
   "schema_version": 1,
   "purpose": "Reviewed source-level tripwire for interactive frontend markup. Runtime reachability is exercised by tests_browser/control-reachability.spec.mjs.",
   "interactive_marker_pattern": "<(?:button|input|select|textarea|summary|a)\\\\b|<ha-selector\\\\b|role=[\\\"'](?:button|switch|checkbox|link|tab)[\\\"']",
-  "expected_total_markers": 447,
+  "expected_total_markers": 477,
   "viewports": [
     {
       "name": "small-phone",
@@ -31,57 +31,81 @@
     }
   ],
   "files": {
-    "agent-config-editor-base.js": 57,
+    "agent-config-editor-base.js": 53,
     "agent-config-help-content.js": 1,
     "agent-config-help.js": 2,
-    "agent-config-sections-capabilities.js": 1,
+    "agent-config-sections-capabilities.js": 3,
     "agent-config-sections-media.js": 13,
     "agent-config-sections-primary.js": 4,
     "agent-config-tools-base.js": 39,
-    "assistant-configuration-actions.js": 3,
+    "assistant-actions-menu.js": 3,
+    "assistant-configuration-actions.js": 6,
     "backup-transfer-shell.js": 5,
     "backup-transfer-ui.js": 5,
-    "debug-panel.js": 16,
+    "debug-panel.js": 25,
     "exposed-attributes-ui.js": 7,
     "function-add-menu.js": 4,
     "function-group-collection-repair.js": 4,
     "guest-mode-ui.js": 12,
-    "guide-page-impl.js": 5,
+    "guide-page-impl.js": 6,
     "ha-llm-tools-list.js": 3,
     "ha-llm-tools.js": 9,
     "management-actions.js": 1,
     "management-decision-guidance.js": 3,
     "management-dialogs.js": 2,
     "management-feature-status-core.js": 2,
-    "management-feature-status.js": 2,
+    "management-feature-status.js": 4,
     "management-function-repair.js": 8,
-    "management-guest-feature.js": 17,
-    "management-history-pagination.js": 6,
+    "management-guest-feature.js": 16,
+    "management-history-pagination.js": 7,
     "management-knowledge-feature.js": 7,
     "management-memory-feature.js": 8,
     "management-navigation-search.js": 3,
     "management-overview-health-clarity.js": 1,
-    "management-panel.js": 34,
+    "management-panel.js": 36,
     "management-provider-credentials.js": 6,
-    "management-renderer.js": 3,
+    "management-renderer.js": 7,
+    "management-scheduled-actions.js": 3,
     "management-temporary-memory.js": 18,
     "memory-settings-ui.js": 5,
     "model-catalog.js": 2,
-    "overview-broadcast.js": 10,
+    "overview-broadcast.js": 14,
     "overview-onboarding.js": 2,
-    "overview-page-impl.js": 3,
+    "overview-page-impl.js": 5,
     "overview-page.js": 1,
     "quiet-hours-ui.js": 9,
     "request-rules-match-test-ui.js": 2,
     "request-rules-ui-core.js": 41,
-    "request-rules-ui-impl.js": 34,
+    "request-rules-ui-impl.js": 32,
     "retention-settings-ui.js": 1,
     "unsaved-state.js": 2,
-    "usage-chart.js": 12,
-    "voice-identity-core.js": 4,
-    "voice-identity-ui.js": 8
+    "usage-chart.js": 13,
+    "voice-identity-core.js": 6,
+    "voice-identity-ui.js": 6
   },
   "conditional_controls": [
+    {
+      "source": "voice-identity-core.js",
+      "scenario": "Damaged Voice Identity fields require an explicit clear before save",
+      "selectors": [
+        "[data-clear-voice-setting=voice_default_user_id]",
+        "[data-clear-voice-setting=voice_device_mappings]"
+      ],
+      "browser_spec": "tests_browser/management-form-regressions.spec.mjs"
+    },
+    {
+      "source": "debug-panel.js",
+      "scenario": "A retained run includes a provider event, a long field and a shortened field name",
+      "selectors": [
+        "#debug-browse-run",
+        "#debug-browse-provider",
+        "#debug-download",
+        "[data-inspect]",
+        "[data-value]",
+        "[data-key]"
+      ],
+      "browser_spec": "tests_browser/request-debug-persistence.spec.mjs"
+    },
     {
       "source": "request-rules-ui-impl.js",
       "scenario": "An older Function response format requires explicit review before saving",
@@ -97,6 +121,16 @@
         "#rule-matching-repair-confirm"
       ],
       "browser_spec": "tests_browser/control-reachability.spec.mjs"
+    },
+    {
+      "source": "request-rules-ui-impl.js",
+      "scenario": "Choosing custom AI input exposes a multiline request field",
+      "selectors": [
+        "#rule-action-type",
+        "#rule-ai-input-mode",
+        "#rule-ai-input-custom"
+      ],
+      "browser_spec": "tests_browser/request-rules-editor-roundtrip.spec.mjs"
     },
     {
       "source": "management-actions.js",
@@ -147,7 +181,7 @@
     },
     {
       "source": "usage-chart.js",
-      "scenario": "Failed usage dependencies expose section reload controls",
+      "scenario": "Failed usage dependencies and stale calendar readings expose refresh controls",
       "selectors": [
         "[data-usage-retry]"
       ],
@@ -192,6 +226,68 @@
         "[data-model-data=\"reset\"]"
       ],
       "browser_spec": "tests_browser/usability-polish.spec.mjs"
+    },
+    {
+      "source": "agent-config-sections-capabilities.js",
+      "scenario": "Skills catalogue reload retains the editor selection and updates availability",
+      "selectors": [
+        "#skill-catalogue > summary",
+        "#skill-catalogue button"
+      ],
+      "browser_spec": "tests_browser/configuration-edge-semantics.spec.mjs"
+    },
+    {
+      "source": "voice-identity-ui.js",
+      "scenario": "A legacy satellite and registry device share one assignment; the administrator can select either owner or remove both.",
+      "selectors": [
+        ".keep-voice-mapping",
+        ".remove-voice-mapping"
+      ],
+      "browser_spec": "tests_browser/control-reachability.spec.mjs"
+    },
+    {
+      "source": "management-feature-status.js",
+      "scenario": "Failed live diagnostics provide provider and API mode recovery controls",
+      "selectors": [
+        "#test-result a",
+        "#test-result [data-recovery]"
+      ],
+      "browser_spec": "tests_browser/control-reachability.spec.mjs"
+    },
+    {
+      "source": "management-renderer.js",
+      "scenario": "Failed permission refresh and removed-assistant draft review",
+      "selectors": [
+        "#retry-assistant-access",
+        "[data-dismiss-recovery-copy]",
+        "[data-recovery-copy] > summary"
+      ],
+      "browser_spec": "tests_browser/control-reachability.spec.mjs"
+    },
+    {
+      "source": "overview-page-impl.js",
+      "scenario": "Full refresh and independent recovery after a failed Overview detail",
+      "selectors": [
+        "[data-overview-refresh=\"\"]",
+        "[data-overview-refresh=\"usage\"]"
+      ],
+      "browser_spec": "tests_browser/control-reachability.spec.mjs"
+    },
+    {
+      "source": "agent-config-editor-base.js",
+      "scenario": "Failed Local Handling metadata can be retried during the visit",
+      "selectors": [
+        "#retry-local-handling"
+      ],
+      "browser_spec": "tests_browser/management-lazy-ownership.spec.mjs"
+    },
+    {
+      "source": "management-panel.js",
+      "scenario": "Lazy section load failure gives a reload action alongside route retry",
+      "selectors": [
+        "#reload-frontend"
+      ],
+      "browser_spec": "tests_browser/management-lazy-ownership.spec.mjs"
     }
   ]
 }

@@ -31,7 +31,7 @@ test("browser-authored runtime route survives a Home Assistant reload", async ({
     await panel.locator("#rule-action-type").selectOption("model_routing");
     await panel.locator("#rule-model").fill("gpt-6-astra");
     await panel.locator("#rule-reasoning").selectOption("xhigh");
-    await panel.locator("#rule-continue-to-ai").check();
+    await panel.locator("#rule-action-type").selectOption("model_routing");
     await expect(panel.locator("#rule-scope")).toBeEnabled();
     await panel.locator("#rule-scope").selectOption("conversation");
     await panel.locator("#rule-save").click();
@@ -50,7 +50,7 @@ test("browser-authored runtime route survives a Home Assistant reload", async ({
     await expect(panel.locator("#rule-phrases")).toHaveValue(triggerPhrase);
     await expect(panel.locator("#rule-model")).toHaveValue("gpt-6-astra");
     await expect(panel.locator("#rule-reasoning")).toHaveValue("xhigh");
-    await expect(panel.locator("#rule-continue-to-ai")).toBeChecked();
+    await expect(panel.locator("#rule-action-type")).toHaveValue("model_routing");
     await expect(panel.locator("#rule-scope")).toHaveValue("conversation");
     if (phase === "edit") {
       await panel.locator("#rule-model").fill("gpt-5-mini");

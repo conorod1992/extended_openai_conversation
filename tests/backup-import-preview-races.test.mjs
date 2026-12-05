@@ -82,7 +82,7 @@ test("A in flight, then B and C: only C follows A and only C can enable Restore"
   assert.deepEqual(h.calls.map((call) => call.message.data.sections), [["configuration"], ["knowledge"]]);
   assert.equal(h.apply.disabled, true);
   assert.equal(h.panel._backupTransferPreview, null);
-  h.calls[1].resolve({preview: {selected_sections: ["knowledge"]}});
+  h.calls[1].resolve({preview: {selected_sections: ["knowledge"]}, preview_token:"valid"});
   await waitFor(() => h.apply.disabled === false);
   assert.deepEqual(h.panel._backupTransferPreview.selected_sections, ["knowledge"]);
 });
@@ -145,9 +145,19 @@ test("a preview error does not block a newer valid selection", async () => {
   h.select(["request_rules"]);
   assert.equal(h.apply.disabled, true);
   await waitFor(() => h.calls.length === 2);
-  h.calls[1].resolve({preview: {selected_sections: ["request_rules"]}});
+  h.calls[1].resolve({preview: {selected_sections: ["request_rules"]}, preview_token:"valid"});
   await waitFor(() => h.apply.disabled === false);
   assert.deepEqual(h.panel._backupTransferPreview.selected_sections, ["request_rules"]);
+});
+
+test("a token without a preview cannot enable Restore", async () => {
+  const h = previewHarness();
+  h.select(["configuration"]);
+  await waitFor(() => h.calls.length === 1);
+  h.calls[0].resolve({preview_token:"incomplete"});
+  await waitFor(() => h.status.textContent.includes("could not be verified"));
+  assert.equal(h.apply.disabled, true);
+  assert.equal(h.panel._backupTransferPreviewToken, null);
 });
 
 test("session replacement clears old work and accepts only the new session preview", async () => {
@@ -161,6 +171,6 @@ test("session replacement clears old work and accepts only the new session previ
   await waitFor(() => h.calls.length === 2);
   assert.equal(h.calls[1].message.data.session_id, "upload-2");
   assert.equal(h.apply.disabled, true);
-  h.calls[1].resolve({preview: {selected_sections: ["knowledge"]}});
+  h.calls[1].resolve({preview: {selected_sections: ["knowledge"]}, preview_token:"valid"});
   await waitFor(() => h.apply.disabled === false);
 });
