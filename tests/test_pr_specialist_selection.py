@@ -85,10 +85,14 @@ def test_direct_workflow_helpers_select_their_consumers():
     missing = []
     for lane, rule in expected.items():
         workflow = root / ".github/workflows" / rule["workflow"]
+        source = workflow.read_text(encoding="utf-8")
         helpers = set(
-            re.findall(
-                r"(?:ci|scripts)/[\w/.-]+\.(?:mjs|py|sh|json)\b",
-                workflow.read_text(encoding="utf-8"),
+            re.findall(r"(?:ci|scripts)/[\w/.-]+\.(?:mjs|py|sh|json)\b", source)
+        )
+        helpers.update(
+            module.replace(".", "/") + ".py"
+            for module in re.findall(
+                r"(?<!\S)-m\s+((?:ci|scripts)(?:\.\w+)+)\b", source
             )
         )
         for path in sorted(helpers):
@@ -135,6 +139,10 @@ def test_stable_environment_helpers_select_every_reconciler():
         ("ci/execution_contract.py", {BROWSER}),
         ("tests_stress/nightly_execution_contract.json", {BROWSER}),
         ("ci/historical_runtime_identity.py", {"upgrade-acceptance"}),
+        (
+            "ci/verify_release_ha_environment.py",
+            {"release-smoke", "upgrade-acceptance"},
+        ),
     ],
 )
 def test_indirect_evidence_and_runtime_helpers_select_their_consumers(path, consumers):

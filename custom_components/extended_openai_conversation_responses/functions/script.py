@@ -173,6 +173,7 @@ class _AuthorizedScriptHass:
         internal_services: frozenset[tuple[str, str]] = frozenset(),
         authorize_action: Callable[[Mapping[str, Any]], None] | None = None,
         *,
+        delayed: bool = False,
         delayed_event_user_id: str | None = None,
     ) -> None:
         self._hass = hass
@@ -182,7 +183,7 @@ class _AuthorizedScriptHass:
             exposed_entities,
             internal_services,
             authorize_action,
-            delayed=delayed_event_user_id is not None,
+            delayed=delayed,
         )
         if delayed_event_user_id is not None:
             self.bus = _AuthorizedDelayedScriptBus(hass, delayed_event_user_id)
@@ -231,15 +232,22 @@ class ScriptFunction(Function):
         )
         from ..delayed_tools import DelayedExecutionContext
 
+        delayed_context = (
+            llm_context if isinstance(llm_context, DelayedExecutionContext) else None
+        )
         delayed_event_user_id = None
-        if isinstance(llm_context, DelayedExecutionContext):
-            if llm_context.function_type == "script":
-                await llm_context.async_require_active_origin(hass)
+        if delayed_context is not None:
+            if delayed_context.function_type == "script":
+                await delayed_context.async_require_active_origin(hass)
             else:
-                await llm_context.async_require_active_user(hass)
-            delayed_event_user_id = llm_context.context.user_id
+                await delayed_context.async_require_active_user(hass)
+            delayed_event_user_id = delayed_context.context.user_id
         script_hass = _AuthorizedScriptHass(
-            hass, self, exposed_entities, delayed_event_user_id=delayed_event_user_id
+            hass,
+            self,
+            exposed_entities,
+            delayed=delayed_context is not None,
+            delayed_event_user_id=delayed_event_user_id,
         )
         script = Script(
             cast(HomeAssistant, script_hass),

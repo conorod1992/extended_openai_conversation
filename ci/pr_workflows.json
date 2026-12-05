@@ -292,6 +292,7 @@
       "tests_real_ha/test_packaged_release.py",
       "tests_real_ha/test_packaged_process_restart.py",
       ".github/workflows/release-smoke.yml",
+      "ci/verify_release_ha_environment.py",
       "ci/pr_validation.py",
       "ci/pr_workflows.json",
       ".github/workflows/pr-validation.yml"
@@ -356,6 +357,7 @@
       "ci/pr_workflows.json",
       ".github/workflows/pr-validation.yml",
       "ci/prepare_historical_runtime.sh",
+      "ci/verify_release_ha_environment.py",
       "ci/workflow_evidence.py",
       "ci/enhanced_evidence.py",
       "ci/historical_runtime_identity.py"

@@ -14,6 +14,7 @@ from custom_components.extended_openai_conversation_responses import (
     native_action_plan,
 )
 from custom_components.extended_openai_conversation_responses.const import (
+    API_MODE_CHAT_COMPLETIONS,
     DEFAULT_CONF_FUNCTION_TOOLS,
 )
 from custom_components.extended_openai_conversation_responses.delayed_tools import (
@@ -24,6 +25,9 @@ from homeassistant.components import conversation
 from homeassistant.components.group.light import LightGroup
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
 from homeassistant.components.light.const import DATA_COMPONENT as LIGHT_COMPONENT
+from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.core import Context
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from tests_real_ha.test_composite_scheduling import _tool as _composite_tool
 from tests_real_ha.test_delayed_tool_due_reauthorization import _execute_now
 from tests_real_ha.test_exact_action_timing import (
@@ -258,6 +262,77 @@ async def test_authored_confirmations_are_validated_without_reaching_the_service
         assert effects == [(_TARGET, 60)]
 
 
+@pytest.mark.parametrize("api", _APIS)
+@pytest.mark.parametrize("future", [False, True])
+@pytest.mark.parametrize("placement", ["single-ref", "row-ref"])
+async def test_referenced_native_confirmation_is_required_before_effect(
+    hass, freezer, monkeypatch, real_store_io, api, future, placement
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
+    name = tool["spec"]["name"] = "referenced_confirmation"
+    delay = _REST_TOOL["spec"]["parameters"]["properties"]["delay"]
+    properties = {
+        "domain": {"type": "string"},
+        "service": {"type": "string"},
+        "service_data": {"type": "object"},
+        "confirmed": {"const": True},
+    }
+    record_schema = {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+    definitions = {"action": record_schema}
+    anchor = {"$ref": "#/$defs/action"}
+    if placement == "single-ref":
+        tool["function"]["name"] = "execute_service_single"
+        properties["delay"] = delay
+        parameters = {**anchor, "$defs": definitions, "properties": {"delay": delay}}
+    else:
+        parameters = {
+            "type": "object",
+            "$defs": definitions,
+            "properties": {"list": {"type": "array", "items": anchor}, "delay": delay},
+            "required": ["list"],
+            "additionalProperties": False,
+        }
+    tool["spec"]["parameters"] = parameters
+    agent = await _timed_agent(hass, api, tool=tool, opt_in=False)
+    effects = await _install_timing_lights(hass, _TARGET)
+    manager = delayed_tool_manager(hass)
+    assert manager is not None
+    _, text, _ = _wire_formats(api)
+
+    for confirmed in (None, False, True):
+        action = _timing_light_action(_TARGET, brightness=62)
+        if confirmed is not None:
+            action["confirmed"] = confirmed
+        args = action if placement == "single-ref" else {"list": [action]}
+        if future:
+            args["delay"] = {"seconds": 30}
+        wire = [_wire_batch(api, (f"confirmation-{confirmed}", name, args))]
+        if confirmed:
+            wire.append(text("Accepted."))
+        _install_wire(monkeypatch, agent, wire)
+        result = await _converse(hass, agent, "Set the fixture light")
+        if confirmed is not True:
+            assert result.response.error_code
+            assert not effects and not manager._records
+            stored = await manager._store.async_load()
+            assert stored is None or stored["calls"] == []
+            continue
+        assert _speech(result) == "Accepted."
+        if future:
+            assert not effects
+            (record,) = manager._records.values()
+            assert record.due_at == "2026-12-02T22:00:30+00:00"
+            await _execute_now(hass, manager, record.call_id, freezer)
+            assert not await manager._async_execute_due(record.call_id)
+        assert effects == [(_TARGET, 62)]
+
+
 @pytest.mark.parametrize("route", ["script", "composite"])
 @pytest.mark.parametrize(
     "change",
@@ -360,6 +435,95 @@ async def test_delayed_script_rechecks_origin_before_firing_event(
             and " outcome=" in item.getMessage()
         ]
         assert len(outcomes) == 1 and outcomes[0] in {"rejected", "partial"}
+    assert (await manager._store.async_load())["calls"] == []
+    assert not await manager._async_execute_due(record.call_id)
+
+
+@pytest.mark.parametrize("route", ["script", "composite"])
+@pytest.mark.parametrize("target_state", ["available", "unexposed", "unavailable"])
+async def test_device_origin_script_records_suppressed_target_refusal(
+    hass, freezer, monkeypatch, real_store_io, route, target_state, caplog
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    script = {
+        "type": "script",
+        "sequence": [
+            {
+                "action": "light.turn_on",
+                "target": {"entity_id": _TARGET},
+                "data": {"brightness": 63},
+                "continue_on_error": True,
+            }
+        ],
+    }
+    tool = deepcopy(_REST_TOOL)
+    name = tool["spec"]["name"] = "device_origin_script"
+    tool["function"] = (
+        script
+        if route == "script"
+        else {
+            "type": "composite",
+            "scheduling": {"mode": "deferred", "targets": "dynamic"},
+            "sequence": [script],
+        }
+    )
+    api = API_MODE_CHAT_COMPLETIONS
+    agent = await _timed_agent(hass, api, tool=tool, opt_in=False)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=agent.entry.entry_id,
+        identifiers={("audit_probe", "script-origin")},
+    )
+    satellite = er.async_get(hass).async_get_or_create(
+        "assist_satellite", "audit_probe", "script-origin", device_id=device.id
+    )
+    effects = await _install_timing_lights(hass, _TARGET)
+    manager = delayed_tool_manager(hass)
+    assert manager is not None
+    _, text, _ = _wire_formats(api)
+    _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _wire_batch(api, ("scheduled", name, {"delay": {"seconds": 30}})),
+            text("Scheduled."),
+        ],
+    )
+    reply = await conversation.async_converse(
+        hass=hass,
+        text="Set the fixture light in 30 seconds",
+        conversation_id=None,
+        context=Context(),
+        language="en",
+        agent_id=agent.entry.entry_id,
+        device_id=device.id,
+        satellite_id=satellite.entity_id,
+    )
+    assert _speech(reply) == "Scheduled."
+    (record,) = manager._records.values()
+    assert record.user_id is None and record.device_id == device.id
+    assert record.satellite_id == satellite.entity_id
+    assert record.satellite_identity == ("audit_probe", "script-origin")
+    assert not effects
+
+    if target_state == "unexposed":
+        async_expose_entity(hass, conversation.DOMAIN, _TARGET, False)
+    elif target_state == "unavailable":
+        hass.states.async_set(_TARGET, STATE_UNAVAILABLE)
+    caplog.set_level(logging.INFO, logger=manager.__class__.__module__)
+    await _execute_now(hass, manager, record.call_id, freezer)
+    await hass.async_block_till_done()
+    outcomes = [
+        item.getMessage().split(" outcome=", 1)[1].split()[0]
+        for item in caplog.records
+        if item.name == manager.__class__.__module__
+        and " outcome=" in item.getMessage()
+    ]
+    if target_state == "available":
+        assert effects == [(_TARGET, 63)]
+        assert outcomes == ["successful"]
+    else:
+        assert not effects
+        assert outcomes in (["rejected"], ["partial"])
     assert (await manager._store.async_load())["calls"] == []
     assert not await manager._async_execute_due(record.call_id)
 

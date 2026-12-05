@@ -113,18 +113,23 @@ async def _async_without_authored_inputs(
         for index, action in enumerate(actions):
             if isinstance(action, Mapping) and (extra := action.keys() - fields):
                 queries["list", index] = extra
-    if not queries:
-        return arguments
-    # A name listed in properties or required may also be constrained by a
-    # pattern or branch. Validate the original values before removing any key.
+    # References and conditional requirements can reject an omitted field even
+    # when there are no extra keys to remove from the native wrapper.
     try:
         active = await hass.async_add_executor_job(
             match_native_schema_keys, parameters, validated, queries
         )
     except HomeAssistantError:
         raise NativeActionInputError(
-            "Could not match authored native inputs to the configured tool schema"
+            "Could not validate the configured native Function Tool schema"
         ) from None
+    if active is None:
+        raise NativeActionInputError(
+            "Native Function Tool input does not match its configured schema. "
+            "Provide every required input with an allowed value."
+        )
+    if not queries:
+        return arguments
     wrapper = {
         key: value for key, value in arguments.items() if key not in active.get((), ())
     }

@@ -268,10 +268,11 @@ elif op == "native_schema_keys":
 
     schema, instance = payload["schema"], payload["instance"]
     validator = Draft202012Validator(schema, registry=Registry())
-    if validator.is_valid(instance):
+    valid = validator.is_valid(instance)
+    if valid and queries:
         visit(validator, instance, ())
     # Wildcard additionalProperties alone does not declare any business fields.
-    output = {"results": [
+    output = {"valid": valid, "results": [
         key in declared[tuple(path)] for path, keys in payload["queries"] for key in keys
     ], "invalid": []}
 elif op == "sub_many":
@@ -487,8 +488,8 @@ def match_native_schema_keys(
     schema: Mapping[str, Any],
     instance: Mapping[str, Any],
     queries: dict[tuple[str | int, ...], set[str]],
-) -> dict[tuple[str | int, ...], set[str]]:
-    """Find explicit declarations at each native wrapper or action row."""
+) -> dict[tuple[str | int, ...], set[str]] | None:
+    """Validate the call and find declarations for fields outside the native wrapper."""
     ordered = [(path, sorted(keys)) for path, keys in queries.items()]
     result = _run_regex_worker(
         {
@@ -498,10 +499,15 @@ def match_native_schema_keys(
             "queries": ordered,
         }
     )
-    matches = iter(
-        _checked_search_results(result, sum(len(keys) for _, keys in ordered))
-    )
-    return {path: {key for key in keys if next(matches)} for path, keys in ordered}
+    matches = _checked_search_results(result, sum(len(keys) for _, keys in ordered))
+    if (valid := result.get("valid")) is False:
+        return None
+    if valid is not True:
+        raise HomeAssistantError(
+            "Native Function Tool schema worker returned invalid data"
+        )
+    projected = iter(matches)
+    return {path: {key for key in keys if next(projected)} for path, keys in ordered}
 
 
 def _checked_search_results(result: dict[str, Any], count: int) -> list[bool]:
