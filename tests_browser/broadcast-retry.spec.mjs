@@ -21,7 +21,7 @@ test("Broadcast completes on admission and a delayed refresh keeps the next draf
         catalog:{satellites:[{id:"assist_satellite.kitchen", name:"Kitchen"}], areas:[]}, history:[], pending:[]};
     };
   });
-  await panel.locator("#broadcast-refresh").click();
+  await panel.getByRole("button", {name:"Refresh Overview", exact:true}).click();
   await panel.locator('[data-broadcast-entity="assist_satellite.kitchen"]').check();
   const composer = panel.locator("#broadcast-message");
   await composer.fill("First announcement");
@@ -46,7 +46,7 @@ for (const changed of [false, true]) test(`Broadcast retains an uncertain operat
   await page.goto(fixtureUrl("overview"));
   const panel = page.locator("extended-openai-management-panel");
   await panel.locator("#broadcast-enabled").check();
-  await expect(panel.locator("#broadcast-refresh")).toBeVisible();
+  await expect(panel.locator(".broadcast-history")).toBeVisible();
   await panel.evaluate(host => {
     const original = host._hass.callWS.bind(host._hass);
     host._retryRequests = [];
@@ -66,7 +66,7 @@ for (const changed of [false, true]) test(`Broadcast retains an uncertain operat
       return original(request);
     };
   });
-  await panel.locator("#broadcast-refresh").click();
+  await panel.getByRole("button", {name:"Refresh Overview", exact:true}).click();
   await panel.locator('[data-broadcast-entity="assist_satellite.kitchen"]').check();
   await panel.locator("#broadcast-message").fill("Dinner");
   await panel.locator("#broadcast-send").click();
@@ -74,7 +74,7 @@ for (const changed of [false, true]) test(`Broadcast retains an uncertain operat
   await expect(panel.locator("#broadcast-retry-status")).toBeVisible();
   await expect(panel.locator("#broadcast-retry-status")).toContainText("Sending as new can repeat");
   expect(await panel.evaluate(host => host._retryRequests[0].operation_id.split(":")[1])).toBe("1236");
-  await panel.locator("#broadcast-refresh").click();
+  await panel.getByRole("button", {name:"Refresh Overview", exact:true}).click();
   await expect(panel.locator("#broadcast-retry-status")).toBeVisible();
   if (changed) await panel.locator("#broadcast-message").fill("New message");
   await panel.locator("#broadcast-send").click();
@@ -113,7 +113,7 @@ for (const bundled of [false, true]) test(`Broadcast retains admitted send owner
         return new Promise(resolve => { heldBroadcast.finish = () => resolve({id:"held-admission", targets:request.entity_ids}); });
       };
     });
-    await panel.locator("#broadcast-refresh").click();
+    await panel.getByRole("button", {name:"Refresh Overview", exact:true}).click();
     await panel.locator('[data-broadcast-entity="assist_satellite.kitchen"]').check();
     await panel.locator("#broadcast-message").fill("Retained admitted announcement");
     await panel.locator("#broadcast-send").click();
@@ -129,7 +129,7 @@ for (const bundled of [false, true]) test(`Broadcast retains admitted send owner
     await expect.poll(() => panel.evaluate(host => host._broadcastSending)).toBe(false);
     // Account changes retire cached catalogues. An authoritative refresh makes
     // the retained composer actionable without replacing its operation owner.
-    await panel.locator("#broadcast-refresh").click();
+    await panel.getByRole("button", {name:"Refresh Overview", exact:true}).click();
     await expect(panel.locator("#broadcast-send")).toBeEnabled();
     await expect(panel.locator("#broadcast-message")).toHaveValue("Retained admitted announcement");
     await panel.locator("#broadcast-send").click();
@@ -186,7 +186,7 @@ test("Broadcast recovers monitoring after losing the first post-admission read",
         }}]};
     };
   });
-  await panel.locator("#broadcast-refresh").click();
+  await panel.getByRole("button", {name:"Refresh Overview", exact:true}).click();
   await panel.locator('[data-broadcast-entity="assist_satellite.kitchen"]').check();
   const message = panel.locator("#broadcast-message");
   await message.fill("Dinner");
@@ -236,6 +236,7 @@ test("Broadcast settings restore confirmed values and show uncertainty until rea
   await expect(enabled).not.toBeChecked();
   await expect(enabled).toBeDisabled();
   await page.evaluate(() => { window.broadcastSettingsFault.recovering = true; });
+  await panel.getByRole("button", {name:"Refresh Overview", exact:true}).click();
   await expect(enabled).toBeChecked();
   await expect(enabled).toBeEnabled();
   await expect(status).toBeHidden();

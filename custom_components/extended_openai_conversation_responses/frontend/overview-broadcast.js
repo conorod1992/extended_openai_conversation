@@ -210,8 +210,8 @@ function broadcastMarkup(panel, snapshot) {
                 `<label class="broadcast-target is-selected"><input type="checkbox" data-broadcast-entity="${panel._e(id)}" checked><span><strong>${panel._e(id)}</strong><small>Unavailable · Clear to remove this recipient</small></span></label>`).join("")}
           </div></div>`}
         </fieldset>
-        <div class="actions broadcast-actions"><button id="broadcast-refresh" type="button" class="secondary compact-button">Refresh devices</button><button id="broadcast-send" type="button" ${!satellites.length || panel._broadcastSending ? "disabled" : ""}>Send broadcast</button></div>
-      </div>` : '<button id="broadcast-refresh" type="button" class="secondary compact-button">Refresh Broadcast</button>'}
+        <div class="actions broadcast-actions"><button id="broadcast-send" type="button" ${!satellites.length || panel._broadcastSending ? "disabled" : ""}>Send broadcast</button></div>
+      </div>` : ""}
     <div id="broadcast-retry" ${panel._broadcastAttempt?.uncertain || panel._broadcastAttempt?.blocked ? "" : "hidden"}>
       <p id="broadcast-retry-status" role="status">An earlier send may already have been queued. Sending as new can repeat an announcement. Recent history is cleared on restart, and the earlier announcement may already have played.</p>
       <button id="broadcast-retry-unchanged" type="button" class="secondary" ${retryableBroadcast(panel) ? "" : "hidden"} ${panel._broadcastSending ? "disabled" : ""}>Retry unchanged</button>
@@ -285,7 +285,6 @@ function bindBroadcastControls(panel, snapshot) {
     if (host) renderBroadcastCard(panel, host, latest);
   }));
   bindBroadcastTargets(panel, root);
-  root.querySelector("#broadcast-refresh")?.addEventListener("click", () => loadBroadcast(panel));
   const send = async (event, unchanged = false) => {
     if (panel._broadcastSending) return;
     const button = event.currentTarget;
@@ -342,7 +341,7 @@ function bindBroadcastControls(panel, snapshot) {
         // Read without replacing the composer or treating read failure as a send.
         const fresh = await panel._hass.callWS({type:WS_BROADCAST, action:"snapshot"});
         if (!ownsSubmission()) return;
-        if (typeof fresh?.retry_token !== "string" || !fresh.retry_token) throw Error("Broadcast could not be prepared. Refresh devices before sending.");
+        if (typeof fresh?.retry_token !== "string" || !fresh.retry_token) throw Error("Broadcast could not be prepared. Refresh Overview before sending.");
         if (!wholeHome && Array.isArray(fresh.catalog?.satellites)) {
           const available = new Set(fresh.catalog.satellites.map(satellite => satellite.id));
           if (selected.some(id => !available.has(id))) {
@@ -416,7 +415,8 @@ function preserveBroadcastFocus(panel, host) {
       : [...host.querySelectorAll("input")].find(input => satellite
         ? input.dataset.broadcastEntity === satellite
         : input.name === name && input.value === value);
-    const focus = next || host.querySelector("#broadcast-enabled, #broadcast-refresh");
+    const focus = next || host.querySelector("#broadcast-enabled")
+      || panel.shadowRoot.querySelector('[data-overview-focus="refresh"]');
     focus?.focus({preventScroll: true});
     if (next && selectionStart != null) next.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
   };
@@ -503,10 +503,7 @@ function applyBroadcastError(panel, err) {
   };
   if (!host.querySelector?.("[data-broadcast-load-error]")) {
     if (snapshot) renderBroadcastCard(panel, host, snapshot);
-    else {
-      host.innerHTML = '<div data-broadcast-load-error class="error" role="alert"></div><button id="broadcast-refresh" class="secondary" type="button">Refresh Broadcast</button>';
-      host.querySelector("#broadcast-refresh").addEventListener("click", () => loadBroadcast(panel));
-    }
+    else host.innerHTML = '<div data-broadcast-load-error class="error" role="alert"></div>';
   }
   showBroadcastReadError(panel, host);
 }
@@ -550,6 +547,7 @@ function loadBroadcast(panel, owns = () => true, options) {
 export function bindBroadcast(panel, broadcastPromise, owns = () => true) {
   ensureRouteStyle(panel);
   stopLiveStatus(panel, "broadcast");
+  if (broadcastPromise === null) return loadBroadcast(panel, owns);
   return readBroadcast(panel, () => broadcastPromise,
     () => owns() && authenticationReadIsCurrent(broadcastPromise), {reconcileSettings:false});
 }

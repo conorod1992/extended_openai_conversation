@@ -79,9 +79,13 @@ const guestWarning = status => unrestrictedGuest(status)
   ? '<div class="notice warning"><strong>Review recommended</strong><p>Guest Mode is active without configured Home Assistant exclusions.</p></div>'
   : "";
 
+function overviewRefreshButton(refreshing = false) {
+  return `<button type="button" class="secondary" data-overview-refresh="" data-overview-focus="refresh" ${refreshing ? "aria-disabled=true" : ""}>${refreshing ? "Refreshing Overview…" : "Refresh Overview"}</button>`;
+}
+
 export function renderOverview(panel, agent) {
   if (!agent) {
-    return `<section class="page-intro"><h1>Overview</h1><p>No conversation agents configured.</p></section>${broadcastCard}`;
+    return `<section class="page-intro"><h1>Overview</h1><p>No conversation agents configured.</p>${overviewRefreshButton()}</section>${broadcastCard}`;
   }
   const result = panel._result || {};
   const snapshot = result.agent || agent;
@@ -140,7 +144,7 @@ export function renderOverview(panel, agent) {
       .setup-health-footnote{display:flex;align-items:flex-start;gap:7px;margin:13px 0 0;color:var(--secondary-text-color);font-size:12px;line-height:1.45}.setup-health-footnote ha-icon{flex:0 0 auto;--mdc-icon-size:17px}
       @media (max-width:800px){.setup-health-grid{grid-template-columns:1fr}.setup-health-heading{display:grid}.setup-health-summary{min-width:0}.setup-health-check{grid-template-columns:auto minmax(0,1fr)}.setup-health-action{grid-column:2;justify-self:start}}
     </style>
-    <section class="page-intro"><h1>${panel._e(snapshot.title)}</h1><p>Review your assistant’s settings and current status.</p><button type="button" class="secondary" data-overview-refresh="" data-overview-focus="refresh" ${result.refreshing ? "aria-disabled=true" : ""}>${result.refreshing ? "Refreshing Overview…" : "Refresh Overview"}</button></section>
+    <section class="page-intro"><h1>${panel._e(snapshot.title)}</h1><p>Review your assistant’s settings and current status.</p>${overviewRefreshButton(result.refreshing)}</section>
     ${setupHealthMarkup(panel, setupHealth, `<section class="dashboard-grid" aria-label="Assistant overview">
       ${card(panel,"Assistant",`${snapshot.provider} · ${snapshot.model}`,`${runtime?.state === "error" ? "Provider needs attention" : runtime?.state === "ready" ? "Provider runtime loaded" : !panel._result ? "Loading provider status…" : "Provider status unavailable"} · ${checks.instructions?.value || "Instructions unavailable"}`,"assistant","basics","Configure","mdi:robot-outline")}
       ${card(panel,"Capabilities",`${overviewCount(snapshot.effective_function_count)

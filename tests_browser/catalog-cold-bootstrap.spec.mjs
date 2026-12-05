@@ -98,6 +98,15 @@ for(const bundled of [false,true]) {
     await expect.poll(() => panel.evaluate(host => host._busy)).toBe(false);
     await expect(panel.locator("main")).not.toHaveAttribute("aria-busy", "true");
     await expect(panel.locator(".loading,.route-error-state")).toHaveCount(0);
+    await panel.evaluate(host => host._navigate("overview"));
+    await expect(panel.locator("#broadcast-card")).toContainText("Recent broadcasts");
+    const snapshotReads = () => page.evaluate(() => browserHarness.calls.filter(
+      request => request.type.endsWith("/broadcast") && request.action === "snapshot"
+    ).length);
+    const before = await snapshotReads();
+    await panel.getByRole("button", {name:"Refresh Overview", exact:true}).click();
+    await expect.poll(snapshotReads).toBe(before + 1);
+    await expect(panel.locator("#broadcast-card").getByRole("button", {name:/refresh/i})).toHaveCount(0);
     await expectHarnessClean(page,errors);
   });
 

@@ -1500,15 +1500,17 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
 
   async _loadSectionData(silent = false, {refreshOverview = false, configurationChanged = false} = {}) {
     if (!this._canAccessView(this._page, this._subsection) || this._eocRemovedAssistant) return;
+    const view = this._viewKey();
+    const loadToken = ++this._loadToken;
+    if (view === "overview" && refreshOverview && !configurationChanged) {
+      this._eocOverviewBroadcastRefreshVisit = loadToken;
+    }
     if (!this._selectedAgent()) {
-      ++this._loadToken;
       this._result = null;
       this._error = null;
       this._busy = false;
       return this._render();
     }
-    const view = this._viewKey();
-    const loadToken = ++this._loadToken;
     const owner = captureConfigurationOwner(this);
     const ownsLoad = () => loadToken === this._loadToken && configurationSubmissionIsCurrent(this, owner);
     const cacheGeneration = this._cacheGeneration;

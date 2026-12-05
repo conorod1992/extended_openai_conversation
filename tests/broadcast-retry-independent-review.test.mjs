@@ -242,21 +242,18 @@ test("pending Broadcasts do not displace completed history", async () => {
 });
 
 
-test("the first failed Broadcast read offers a working retry", async () => {
+test("the first failed Broadcast read shows an error and recovers on an Overview refresh", async () => {
   const {panel, snapshot} = await composer(async () => {});
   const host = panel.shadowRoot.querySelector("#broadcast-card");
   delete panel._eocBroadcastSnapshotIsCurrent;
   const notice = {};
-  const retry = {addEventListener(name, listener) { this[name] = listener; }};
-  host.querySelector = selector => {
-    if (!host.innerHTML.includes("Refresh Broadcast")) return null;
-    return selector === "#broadcast-refresh" ? retry : notice;
-  };
+  host.querySelector = selector => selector === "[data-broadcast-load-error]"
+    && host.innerHTML.includes("data-broadcast-load-error") ? notice : null;
   host.innerHTML = "Loading Broadcast";
   await bindBroadcast(panel, Promise.reject(Error("connection failed")));
-  assert.match(host.innerHTML, /id="broadcast-refresh"/);
+  assert.doesNotMatch(host.innerHTML, /<button/);
   assert.match(notice.textContent, /connection failed/);
-  assert.equal(await retry.click(), snapshot);
+  assert.equal(await bindBroadcast(panel, null), snapshot);
   assert.match(host.innerHTML, /id="broadcast-message"/);
   assert.equal(panel._eocBroadcastSnapshot, snapshot);
 });
