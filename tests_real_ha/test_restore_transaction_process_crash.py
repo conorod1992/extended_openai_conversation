@@ -311,13 +311,16 @@ async def _provider_boundary(hass, entry, directory, phase, cut):
 
     async def boundary_journal(store, journal):
         verified = await original_write(store, journal)
-        if verified and journal["phase"] == ("committed" if cut in _AZURE_RESTORE_CUTS else cut):
+        if verified and journal["phase"] == cut:
             await pause()
         return verified
 
     async def boundary_config(*args):
         await original_persist(*args)
-        if cut in {"core-written", "provider-only"}:
+        if cut in _AZURE_RESTORE_CUTS:
+            assert dict(entry.data) == provider_target
+            await pause()
+        elif cut in {"core-written", "provider-only"}:
             await pause()
 
     with (
@@ -768,16 +771,24 @@ def test_provider_restore_pairs_credentials_and_assistant_across_process_kill(tm
     (tmp_path / "configuration.yaml").write_text(_configuration("Provider Pair Recovery"), encoding="utf-8")
     _run(tmp_path, "provider-seed", cut)
     _kill_at(tmp_path, "provider-restore", cut, "provider-restore-paused")
-    if cut == "azure-deleted-owner":
-        owner_id = json.loads((tmp_path / "provider-seed.json").read_text(encoding="utf-8"))["owner"]
+    if cut in _AZURE_RESTORE_CUTS:
+        owner_id = json.loads(
+            (tmp_path / "provider-seed.json").read_text(encoding="utf-8")
+        )["owner"]
         config = tmp_path / ".storage" / "core.config_entries"
         envelope = json.loads(config.read_text(encoding="utf-8"))
-        (entry,) = [item for item in envelope["data"]["entries"] if item["domain"] == DOMAIN]
+        (entry,) = [
+            item for item in envelope["data"]["entries"] if item["domain"] == DOMAIN
+        ]
+        assert entry["data"]["base_url"] == "https://release-restore.openai.azure.com"
         assert "api_provider" not in entry["data"]
-        subentries = entry["subentries"]
-        assert any(item["subentry_id"] == owner_id for item in subentries)
-        entry["subentries"] = [item for item in subentries if item["subentry_id"] != owner_id]
-        config.write_text(json.dumps(envelope), encoding="utf-8")
+        if cut == "azure-deleted-owner":
+            subentries = entry["subentries"]
+            assert any(item["subentry_id"] == owner_id for item in subentries)
+            entry["subentries"] = [
+                item for item in subentries if item["subentry_id"] != owner_id
+            ]
+            config.write_text(json.dumps(envelope), encoding="utf-8")
     _run(tmp_path, "provider-verify", cut)
 
 

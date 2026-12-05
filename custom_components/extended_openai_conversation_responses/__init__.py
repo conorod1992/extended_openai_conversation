@@ -341,7 +341,6 @@ async def async_setup_entry(
     if recovery_error is not None:
         raise recovery_error from None
 
-    _normalize_inferred_provider(hass, entry)
     authentication_snapshot = provider_authentication_snapshot(entry)
     setup_error: (
         ConfigEntryAuthFailed | ConfigEntryError | ConfigEntryNotReady | None
