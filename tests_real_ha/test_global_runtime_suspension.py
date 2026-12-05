@@ -1,9 +1,12 @@
 """HA config-entry unload/reload suspends global effects without erasing preferences."""
 
 from datetime import timedelta
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from custom_components import extended_openai_conversation_responses as integration
+from custom_components.extended_openai_conversation_responses import quiet_hours
 from custom_components.extended_openai_conversation_responses.global_runtime import (
     LOADED_ENTRIES,
 )
@@ -14,6 +17,7 @@ from custom_components.extended_openai_conversation_responses.quiet_hours import
     async_get_quiet_hours,
 )
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import CoreState
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
@@ -97,13 +101,34 @@ async def test_last_loaded_entry_unload_and_reload_preserve_global_policy(
     assert await hass.config_entries.async_unload(first.entry_id)
 
 
+async def test_last_entry_unload_does_not_restore_after_core_has_stopped(
+    hass, monkeypatch
+):
+    entry = _make_entry("Last provider", include_ai_task=False)
+    await _setup_entry(hass, entry)
+    recovery = AsyncMock()
+    monkeypatch.setattr(integration, "async_restore_saved_quiet_hours", recovery)
+    saved_manager = Mock()
+    monkeypatch.setattr(quiet_hours, "_RuntimeQuietHoursManager", saved_manager)
+
+    original_state = hass.state
+    hass.set_state(CoreState.stopped)
+    try:
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        recovery.assert_not_awaited()
+
+        # A previously queued recovery can reach the same boundary after stop.
+        await quiet_hours.async_restore_saved_quiet_hours(hass)
+        saved_manager.assert_not_called()
+    finally:
+        hass.set_state(original_state)
+
+
 @pytest.mark.parametrize("departure", ["disable", "setup_failure"])
 async def test_last_entry_unavailable_after_reload_restores_effect(
     hass, monkeypatch, departure
 ):
-    from unittest.mock import AsyncMock
-
-    from custom_components import extended_openai_conversation_responses as integration
     from homeassistant.config_entries import ConfigEntryDisabler
     from homeassistant.exceptions import ConfigEntryAuthFailed
 
@@ -144,12 +169,9 @@ async def test_last_entry_unavailable_after_reload_restores_effect(
 async def test_crash_startup_restores_without_successful_provider_setup(
     hass, monkeypatch, offline
 ):
-    from unittest.mock import AsyncMock
-
     import httpx
     from openai import AuthenticationError
 
-    from custom_components import extended_openai_conversation_responses as integration
     from custom_components.extended_openai_conversation_responses.const import (
         CONF_SKIP_AUTHENTICATION,
     )

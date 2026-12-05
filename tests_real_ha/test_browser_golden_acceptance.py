@@ -9,9 +9,11 @@ import pytest
 
 from custom_components.extended_openai_conversation_responses.const import (
     CONF_API_MODE,
+    CONF_CHAT_MODEL,
     CONF_FUNCTION_GROUPS,
     CONF_FUNCTION_TOOLS,
     CONF_MEMORY_AUTO_RETRIEVE_LIMIT,
+    CONF_REASONING_EFFORT,
 )
 from homeassistant.components import conversation
 from homeassistant.core import Context
@@ -35,7 +37,8 @@ async def test_native_shell_golden_runtime_journey(hass, real_ha_shell, monkeypa
     entry = shell["entry"]
     subentry = next(iter(entry.subentries.values()))
     hass.config_entries.async_update_subentry(entry, subentry, data={
-        **subentry.data, CONF_API_MODE: "chat_completions", CONF_FUNCTION_TOOLS: [],
+        **subentry.data, CONF_API_MODE: "chat_completions", CONF_CHAT_MODEL: "gpt-5.6",
+        CONF_REASONING_EFFORT: "none", CONF_FUNCTION_TOOLS: [],
         CONF_FUNCTION_GROUPS: [], CONF_MEMORY_AUTO_RETRIEVE_LIMIT: 3,
     })
     await hass.async_block_till_done()

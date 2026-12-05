@@ -10,8 +10,10 @@ import pytest
 from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_CHAT_COMPLETIONS,
     CONF_API_MODE,
+    CONF_CHAT_MODEL,
     CONF_FUNCTION_GROUPS,
     CONF_FUNCTION_TOOLS,
+    CONF_REASONING_EFFORT,
 )
 from homeassistant.components import conversation
 from homeassistant.core import Context, HomeAssistant
@@ -903,6 +905,8 @@ async def test_api_transition_continues_completed_tool_history_without_replay(
         include_ai_task=False,
         conversation_options={
             CONF_API_MODE: initial,
+            CONF_CHAT_MODEL: "gpt-5.6",
+            CONF_REASONING_EFFORT: "none",
             CONF_CONVERSATION_CONTINUITY: CONVERSATION_CONTINUITY_USER,
             CONF_FUNCTION_TOOLS: [tool],
         },
