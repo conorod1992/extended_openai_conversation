@@ -31,6 +31,7 @@ from homeassistant.helpers import (
 
 from .delayed_authorization import async_recheck_delayed_origin
 from .execution_arguments import SERVICE_TARGET_KEYS
+from .execution_outcomes import execution_refused
 from .ha_schema import schema_for_ha
 from .schema_errors import SCHEMA_ERRORS
 
@@ -455,15 +456,21 @@ async def prepare_service_dispatch(
             raise HomeAssistantError("Home Assistant service changed after preparation")
         raw = dict(prepared_data.raw)
         processed = dict(prepared_data.processed)
-    identity, power = await _entity_target_identity(
-        hass,
-        handler,
-        processed,
-        domain.lower(),
-        service.lower(),
-        kwargs.get("context"),
-        **({"require_active": True} if prepared_data is not None else {}),
-    )
+    try:
+        identity, power = await _entity_target_identity(
+            hass,
+            handler,
+            processed,
+            domain.lower(),
+            service.lower(),
+            kwargs.get("context"),
+            **({"require_active": True} if prepared_data is not None else {}),
+        )
+    except HomeAssistantError:
+        # Target preparation can refuse the live user before the final
+        # delayed check. Preserve that refusal if Script continues past it.
+        execution_refused()
+        raise
     await async_recheck_delayed_origin(hass)
     if (
         registry.async_services_for_domain(domain.lower()).get(service.lower())

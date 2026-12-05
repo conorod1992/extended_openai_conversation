@@ -84,5 +84,16 @@
     "ci/reconcile_stable_environment.sh",
     "tests_real_ha/conftest.py",
     "tests_real_ha/test_acceptance_lifecycle.py"
+  ],
+  "stable-ha-environment": [
+    "ci/Dockerfile.stable",
+    "ci/environment_fingerprint.py",
+    "ci/install_ha_dependencies.py",
+    "ci/install_ha_media_dependencies.py",
+    "ci/install_ha_test_plugin.py",
+    "ci/reconcile_stable_environment.sh",
+    "ci/resolve_ha_test_plugin.py",
+    "ci/verify_playwright_engine.mjs",
+    "ci/write_playwright_environment_identity.sh"
   ]
 }

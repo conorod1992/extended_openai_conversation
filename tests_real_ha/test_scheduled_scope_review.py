@@ -9,7 +9,10 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import (
     AiohttpClientMockResponse,
 )
 
-from custom_components.extended_openai_conversation_responses import native_action_plan
+from custom_components.extended_openai_conversation_responses import (
+    ha_service_compat,
+    native_action_plan,
+)
 from custom_components.extended_openai_conversation_responses.const import (
     DEFAULT_CONF_FUNCTION_TOOLS,
 )
@@ -257,7 +260,15 @@ async def test_authored_confirmations_are_validated_without_reaching_the_service
 
 @pytest.mark.parametrize("route", ["script", "composite"])
 @pytest.mark.parametrize(
-    "change", ["deactivate", "remove", "none", "continue-event", "continue-service"]
+    "change",
+    [
+        "deactivate",
+        "remove",
+        "none",
+        "continue-event",
+        "continue-service",
+        "continue-unexposed-target",
+    ],
 )
 async def test_delayed_script_rechecks_origin_before_firing_event(
     hass, freezer, monkeypatch, real_store_io, route, change, caplog
@@ -269,7 +280,8 @@ async def test_delayed_script_rechecks_origin_before_firing_event(
         "event": effect_event,
         "event_data": {"marker": "{{ wait.trigger.event.data.marker }}"},
     }
-    if change == "continue-service":
+    service_effect = change in {"continue-service", "continue-unexposed-target"}
+    if service_effect:
         effect = {
             "action": "light.turn_on",
             "target": {"entity_id": _TARGET},
@@ -297,10 +309,10 @@ async def test_delayed_script_rechecks_origin_before_firing_event(
     )
     _, manager, record, caller, _ = await _schedule(hass, tool, {})
     light_effects = (
-        await _install_timing_lights(hass, _TARGET)
-        if change == "continue-service"
-        else []
+        await _install_timing_lights(hass, _TARGET) if service_effect else []
     )
+    if change == "continue-unexposed-target":
+        async_expose_entity(hass, conversation.DOMAIN, _TARGET, False)
     caplog.set_level(logging.INFO, logger=manager.__class__.__module__)
     events = []
     hass.bus.async_listen(effect_event, events.append)
@@ -326,7 +338,7 @@ async def test_delayed_script_rechecks_origin_before_firing_event(
                 (reached, execution), return_when=asyncio.FIRST_COMPLETED
             )
             assert reached in done and not events
-            if change == "deactivate" or change.startswith("continue-"):
+            if change in {"deactivate", "continue-event", "continue-service"}:
                 await hass.auth.async_update_user(caller, is_active=False)
             elif change == "remove":
                 await hass.auth.async_remove_user(caller)
@@ -348,6 +360,84 @@ async def test_delayed_script_rechecks_origin_before_firing_event(
             and " outcome=" in item.getMessage()
         ]
         assert len(outcomes) == 1 and outcomes[0] in {"rejected", "partial"}
+    assert (await manager._store.async_load())["calls"] == []
+    assert not await manager._async_execute_due(record.call_id)
+
+
+@pytest.mark.parametrize("route", ["script", "composite"])
+@pytest.mark.parametrize("revoked", [False, True])
+async def test_delayed_script_records_suppressed_service_preparation_refusal(
+    hass, freezer, monkeypatch, real_store_io, route, revoked, caplog
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    script = {
+        "type": "script",
+        "sequence": [
+            {
+                "action": "light.turn_on",
+                "target": {"entity_id": _TARGET},
+                "data": {"brightness": 63},
+                "continue_on_error": True,
+            }
+        ],
+    }
+    tool = deepcopy(_REST_TOOL)
+    tool["spec"]["name"] = "delayed_script_service"
+    tool["function"] = (
+        script
+        if route == "script"
+        else {
+            "type": "composite",
+            "scheduling": {"mode": "deferred", "targets": "dynamic"},
+            "sequence": [script],
+        }
+    )
+    _, manager, record, caller, _ = await _schedule(hass, tool, {})
+    effects = await _install_timing_lights(hass, _TARGET)
+    caplog.set_level(logging.INFO, logger=manager.__class__.__module__)
+
+    preparing = asyncio.Event()
+    release = asyncio.Event()
+    build_identity = ha_service_compat._entity_target_identity
+
+    async def pause_before_live_lookup(*args, **kwargs):
+        # The Script has already authorized the call. Let the real HA auth
+        # lookup inside service preparation observe any revocation.
+        preparing.set()
+        await release.wait()
+        return await build_identity(*args, **kwargs)
+
+    monkeypatch.setattr(
+        ha_service_compat, "_entity_target_identity", pause_before_live_lookup
+    )
+    async with asyncio.TaskGroup() as tasks:
+        execution = tasks.create_task(
+            _execute_now(hass, manager, record.call_id, freezer)
+        )
+        reached = tasks.create_task(preparing.wait())
+        try:
+            done, _ = await asyncio.wait(
+                (reached, execution), return_when=asyncio.FIRST_COMPLETED
+            )
+            assert reached in done and not effects
+            if revoked:
+                await hass.auth.async_update_user(caller, is_active=False)
+        finally:
+            release.set()
+
+    await hass.async_block_till_done()
+    outcomes = [
+        item.getMessage().split(" outcome=", 1)[1].split()[0]
+        for item in caplog.records
+        if item.name == manager.__class__.__module__
+        and " outcome=" in item.getMessage()
+    ]
+    if revoked:
+        assert not effects
+        assert outcomes in (["rejected"], ["partial"])
+    else:
+        assert effects == [(_TARGET, 63)]
+        assert outcomes == ["successful"]
     assert (await manager._store.async_load())["calls"] == []
     assert not await manager._async_execute_due(record.call_id)
 

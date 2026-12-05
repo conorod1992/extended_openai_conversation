@@ -99,6 +99,50 @@ def test_direct_workflow_helpers_select_their_consumers():
     assert not missing
 
 
+def test_stable_environment_helpers_select_every_reconciler():
+    root = POLICY.parent.parent
+    policy = json.loads(POLICY.read_text(encoding="utf-8"))
+    reconciler = "ci/reconcile_stable_environment.sh"
+    consumers = {
+        lane
+        for lane, rule in policy.items()
+        if f"bash {reconciler}"
+        in (root / ".github/workflows" / rule["workflow"]).read_text(encoding="utf-8")
+    }
+    assert {SKEW, UPGRADE, HACS, IPV6, "generator-proofs", "release-smoke"} <= consumers
+    recipes = re.findall(
+        r"^\s*--recipe (ci/\S+)$",
+        (root / reconciler).read_text(encoding="utf-8"),
+        flags=re.MULTILINE,
+    )
+    assert "ci/environment_fingerprint.py" in recipes
+    for path in recipes:
+        plan = select([path], "develop")
+        assert all(plan[lane] for lane in consumers | {"ci-image-stable"}), path
+
+    plan = select(["ci/verify_playwright_engine.mjs"], "develop")
+    assert not plan["android-companion-app"] and not plan["ci-image-dev"]
+
+
+@pytest.mark.parametrize(
+    "path,consumers",
+    [
+        ("ci/candidate_evidence.py", {BROWSER}),
+        (
+            "ci/enhanced_evidence.py",
+            {BROWSER, "openai-sdk-compatibility", "upgrade-acceptance"},
+        ),
+        ("ci/execution_contract.py", {BROWSER}),
+        ("tests_stress/nightly_execution_contract.json", {BROWSER}),
+        ("ci/historical_runtime_identity.py", {"upgrade-acceptance"}),
+    ],
+)
+def test_indirect_evidence_and_runtime_helpers_select_their_consumers(path, consumers):
+    plan = select([path], "develop")
+    assert all(plan[lane] for lane in consumers)
+    assert not plan["ci-image-dev"] and not plan["ci-image-stable"]
+
+
 def test_selector_cli_writes_dependency_aware_plan(tmp_path, monkeypatch, capsys):
     paths, output = tmp_path / "paths.txt", tmp_path / "github-output.txt"
     paths.write_text(

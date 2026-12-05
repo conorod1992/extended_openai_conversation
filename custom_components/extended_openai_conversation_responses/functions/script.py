@@ -77,8 +77,8 @@ class _AuthorizedScriptServices:
     ) -> Any:
         # Internal rule guards/dispatchers enforce their own active-execution policy.
         targets = set()
-        if (domain, service) not in self._internal_services:
-            try:
+        try:
+            if (domain, service) not in self._internal_services:
                 targets = await ha_actions.async_authorize_ha_action(
                     self._hass,
                     domain,
@@ -87,19 +87,19 @@ class _AuthorizedScriptServices:
                     target=target,
                     context=context,
                 )
-            except HomeAssistantError:
-                if self._delayed:
-                    execution_refused()
-                raise
-        if self._function is not None:
-            self._function.validate_entity_ids(
-                self._hass,
-                sorted(targets),
-                self._exposed_entities,
-                require_available=ha_actions.action_requires_available_entities(
-                    domain, service
-                ),
-            )
+            if self._function is not None:
+                self._function.validate_entity_ids(
+                    self._hass,
+                    sorted(targets),
+                    self._exposed_entities,
+                    require_available=ha_actions.action_requires_available_entities(
+                        domain, service
+                    ),
+                )
+        except HomeAssistantError:
+            if self._delayed:
+                execution_refused()
+            raise
         if self._authorize_action is not None:
             # HA has already rendered the native action. Authorize those exact
             # execution inputs after permission lookup, immediately before dispatch.
