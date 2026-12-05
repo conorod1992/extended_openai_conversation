@@ -187,10 +187,7 @@ def _request_text(body: dict[str, Any]) -> str:
 
 
 def _memory_tool_result(
-    body: dict[str, Any],
-    api_mode: str = API_MODE_CHAT_COMPLETIONS,
-    *,
-    call_id: str = _TOOL_CALL_ID,
+    body: dict[str, Any], api_mode: str = API_MODE_CHAT_COMPLETIONS
 ) -> dict[str, Any]:
     """Decode the production Memory tool result from the second provider request."""
     if api_mode == API_MODE_RESPONSES:
@@ -198,13 +195,13 @@ def _memory_tool_result(
             item["output"]
             for item in body["input"]
             if item.get("type") == "function_call_output"
-            and item.get("call_id") == call_id
+            and item.get("call_id") == _TOOL_CALL_ID
         )
         return json.loads(json.loads(output)["result"])
     tool_message = next(
         item
         for item in body["messages"]
-        if item.get("role") == "tool" and item.get("tool_call_id") == call_id
+        if item.get("role") == "tool" and item.get("tool_call_id") == _TOOL_CALL_ID
     )
     outer = json.loads(tool_message["content"])
     return json.loads(outer["result"])
@@ -483,13 +480,16 @@ async def test_temporary_memory_search_reaches_beyond_injection_on_provider_wire
 
 @pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
 @pytest.mark.parametrize("tool_search", [False, True], ids=["automatic", "tool"])
-@pytest.mark.parametrize("with_reminder", [False, True], ids=["short", "padded"])
+@pytest.mark.parametrize(
+    "reminder",
+    ["short", "padded", "jog-prefix", "jog-suffix", "recall-prefix", "recall-suffix"],
+)
 async def test_reminder_request_preserves_memory_recall_on_provider_wire(
     hass: HomeAssistant,
     monkeypatch: Any,
     api_mode: str,
     tool_search: bool,
-    with_reminder: bool,
+    reminder: str,
 ) -> None:
     """Recall finds the authored fact even with a standalone reminder request."""
     MockUser(id=_USER_ID, name="Memory Recall Wire User", is_owner=True).add_to_hass(
@@ -500,15 +500,15 @@ async def test_reminder_request_preserves_memory_recall_on_provider_wire(
     await agent._memory.async_add(_USER_ID, fact, "general", "explicit")
 
     query = "Where is the Selene indigo laboratory envelope?"
-    queries = [query]
-    if with_reminder:
-        queries = [
-            query + " I would appreciate a quick reminder of something from before.",
-            *(variant for clause in (
-                "Could you jog my memory and help me think of what we discussed?",
-                "Can you help me recall what we said about this before?",
-            ) for variant in (f"{clause} {query}", f"{query} {clause}")),
-        ]
+    if reminder == "padded":
+        query += " I would appreciate a quick reminder of something from before."
+    elif reminder != "short":
+        kind, position = reminder.split("-")
+        clause = {
+            "jog": "Could you jog my memory and help me think of what we discussed?",
+            "recall": "Can you help me recall what we said about this before?",
+        }[kind]
+        query = f"{clause} {query}" if position == "prefix" else f"{query} {clause}"
     text_reply, tool_reply = (
         (_chat_sse_text, _chat_sse_tool_call)
         if api_mode == API_MODE_CHAT_COMPLETIONS
@@ -516,26 +516,21 @@ async def test_reminder_request_preserves_memory_recall_on_provider_wire(
     )
     answer = "It's in the locked lower drawer."
     final = text_reply(answer)
-    for index, query in enumerate(queries):
-        conversation_id = f"memory-reminder-wire-{index}"
-        if tool_search:
-            call_id = f"{_TOOL_CALL_ID}-{index}"
-            first = tool_reply(call_id, "memory_search", {"query": query})
-            wire = _install_wire(monkeypatch, agent, [first, final])
-            result = await _say(
-                hass, agent, "Find my saved records.", conversation_id=conversation_id
-            )
-            assert _speech(result) == answer
-            first_request, second_request = wire.requests
-            assert fact not in _request_text(first_request["body"])
-            returned = _memory_tool_result(second_request["body"], api_mode, call_id=call_id)
-            assert [item["content"] for item in returned["memories"]] == [fact]
-        else:
-            wire = _install_wire(monkeypatch, agent, [final])
-            result = await _say(hass, agent, query, conversation_id=conversation_id)
-            assert _speech(result) == answer
-            (request,) = wire.requests
-            assert fact in _request_text(request["body"])
+    if tool_search:
+        first = tool_reply(_TOOL_CALL_ID, "memory_search", {"query": query})
+        wire = _install_wire(monkeypatch, agent, [first, final])
+        result = await _say(hass, agent, "Find my saved records.")
+        assert _speech(result) == answer
+        first_request, second_request = wire.requests
+        assert fact not in _request_text(first_request["body"])
+        returned = _memory_tool_result(second_request["body"], api_mode)
+        assert [item["content"] for item in returned["memories"]] == [fact]
+    else:
+        wire = _install_wire(monkeypatch, agent, [final])
+        result = await _say(hass, agent, query)
+        assert _speech(result) == answer
+        (request,) = wire.requests
+        assert fact in _request_text(request["body"])
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
