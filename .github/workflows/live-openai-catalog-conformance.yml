@@ -63,10 +63,10 @@ jobs:
       PYTHONPATH: ${{ github.workspace }}
 
     steps:
-      - name: Checkout trusted branch
+      - name: Checkout requested commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: develop
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Checkout persistent coverage state

@@ -328,7 +328,10 @@ def test_gpt6_astra_uses_reasoning_model_parameter_profile() -> None:
     assert config["reasoning"] == {
         "supported": True,
         "efforts": ["low", "medium", "high", "xhigh", "max"],
-        "by_api": {"responses": {"efforts": ["low", "medium", "high", "xhigh", "max"]}, "chat_completions": {"efforts": ["low", "medium", "high", "xhigh", "max"]}},
+        "by_api": {
+            "responses": {"efforts": ["low", "medium", "high", "xhigh", "max"]},
+            "chat_completions": {"efforts": ["low", "medium", "high", "xhigh"]},
+        },
         "openai_default": None,
     }
     assert config["temperature"]["support"] == "never"

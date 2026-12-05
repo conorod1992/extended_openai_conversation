@@ -59,36 +59,33 @@ def test_wrong_metadata_type_is_rejected_from_wire_and_cache(value):
         catalog.parse_catalog(json.dumps(document).encode())
 
 
-_EFFORTS = (None, "low", "medium", "high", "xhigh", "max")
-
-
-def _tool_rule(allowed):
+def _tool_rule(allowed, efforts):
     if not allowed:
         return {"support": "never"}
-    if allowed == set(_EFFORTS):
+    if allowed == set(efforts):
         return {"support": "always"}
     if None in allowed:
         return {
             "support": "conditional",
-            "excludes": {"reasoning_effort": sorted(set(_EFFORTS) - allowed)},
+            "excludes": {"reasoning_effort": sorted(set(efforts) - allowed)},
         }
     return {"support": "conditional", "requires": {"reasoning_effort": sorted(allowed)}}
 
 
 @settings(max_examples=30)
-@given(
-    st.sampled_from(["function", "web_search"]),
-    st.sets(st.sampled_from(_EFFORTS)),
-    st.sets(st.sampled_from(_EFFORTS)),
-)
+@given(st.sampled_from(["function", "web_search"]), st.data())
 def test_tool_transition_is_compatible_exactly_when_old_combinations_are_preserved(
-    tool, allowed, updated
+    tool, choices
 ):
     before = deepcopy(catalog.BUNDLED_CATALOG)
     api = "chat_completions" if tool == "function" else "responses"
-    _record(before)["tools"][tool][api] = _tool_rule(allowed)
+    efforts = (None, *_record(before)["reasoning"]["by_api"][api]["efforts"])
+    effort_sets = st.sets(st.sampled_from(efforts))
+    allowed = choices.draw(effort_sets, label="previous")
+    updated = choices.draw(effort_sets, label="updated")
+    _record(before)["tools"][tool][api] = _tool_rule(allowed, efforts)
     after = deepcopy(before)
-    _record(after)["tools"][tool][api] = _tool_rule(updated)
+    _record(after)["tools"][tool][api] = _tool_rule(updated, efforts)
     if allowed <= updated:
         catalog.validate_catalog_transition(before, after)
     else:
@@ -189,7 +186,7 @@ def test_publication_guard_uses_the_predecessor_without_current_overlay(
         candidate["models"].remove(_record(candidate))
     elif change == "narrowed":
         _record(candidate)["reasoning"]["by_api"]["chat_completions"]["efforts"].remove(
-            "max"
+            "xhigh"
         )
     elif change == "minimum":
         candidate["compatibility"]["minimum_eoai_version"] = "6.8.2"
@@ -265,6 +262,7 @@ def test_publication_migration_only_allows_the_reviewed_effective_model(
     monkeypatch, scenario
 ):
     old = deepcopy(catalog.BUNDLED_CATALOG)
+    old["compatibility"]["minimum_eoai_version"] = "6.8.3"
     model_id = "o3-pro" if scenario == "derived-exact-id" else "gpt-6-astra"
     if scenario == "dependent-snapshot":
         old["models"].append(
@@ -286,7 +284,7 @@ def test_publication_migration_only_allows_the_reviewed_effective_model(
     if scenario == "derived-exact-id":
         metadata["limits"]["max_output_tokens"] -= 1
     else:
-        metadata["reasoning"]["by_api"]["chat_completions"]["efforts"].remove("max")
+        metadata["reasoning"]["by_api"]["chat_completions"]["efforts"].remove("xhigh")
     prepared = catalog.validate_catalog(new)
     approval = {
         "model": model_id,

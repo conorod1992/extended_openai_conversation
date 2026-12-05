@@ -6,6 +6,7 @@ import pytest
 
 from custom_components.extended_openai_conversation_responses.model_capabilities import (
     ModelCapabilityError,
+    frontend_capabilities,
     get_model_capabilities,
     normalize_output_token_limit,
     parameter_is_allowed,
@@ -32,7 +33,7 @@ def test_gpt_61_sol_requires_responses_for_tools():
         "efforts": ["low", "medium", "high", "xhigh", "max"],
         "by_api": {
             "responses": {"efforts": ["low", "medium", "high", "xhigh", "max"]},
-            "chat_completions": {"efforts": ["low", "medium", "high", "xhigh", "max"]},
+            "chat_completions": {"efforts": ["low", "medium", "high", "xhigh"]},
         },
         "openai_default": "medium",
     }
@@ -85,6 +86,39 @@ def test_gpt_61_sol_requires_responses_for_tools():
             },
             {},
         )
+
+
+@pytest.mark.parametrize(
+    "model", ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"]
+)
+def test_max_reasoning_requires_responses_for_affected_models(model):
+    evaluations = frontend_capabilities(model)["evaluations"]
+    assert evaluations["chat_completions"]["max"]["reasoning"] is False
+    assert evaluations["chat_completions"]["xhigh"]["reasoning"] is True
+    assert evaluations["responses"]["max"]["reasoning"] is True
+
+    options = {
+        "chat_model": model,
+        "api_mode": "chat_completions",
+        "reasoning_effort": "max",
+    }
+    with pytest.raises(
+        HomeAssistantError,
+        match=r"Invalid reasoning_effort 'max'.*chat_completions; allowed: low, medium, high, xhigh",
+    ):
+        build_provider_request_snapshot(options, {}, tools_required=False)
+
+    chat = build_provider_request_snapshot(
+        {**options, "reasoning_effort": "xhigh"}, {}, tools_required=False
+    )
+    assert chat.api_kwargs["reasoning_effort"] == "xhigh"
+
+    for mode in ("responses", "auto"):
+        response = build_provider_request_snapshot(
+            {**options, "api_mode": mode}, {}, tools_required=False
+        )
+        assert response.api_mode == "responses"
+        assert response.api_kwargs["reasoning"] == {"effort": "max"}
 
 
 @pytest.mark.parametrize("model", ["gpt-6-sol", "gpt-6-luna"])

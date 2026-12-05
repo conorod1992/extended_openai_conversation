@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
+import yaml
+
 from ci import live_openai_catalog_conformance as conformance
 from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_CHAT_COMPLETIONS,
@@ -18,8 +23,20 @@ def _model(model_id: str) -> dict:
     return BUNDLED_CATALOG.resolved[model_id]
 
 
-def test_assertion_mode_covers_every_api_specific_effort() -> None:
-    model = _model("gpt-5.6-luna")
+@pytest.mark.parametrize(
+    ("model_id", "additional_efforts"),
+    [
+        ("gpt-5.6-luna", ("none",)),
+        ("gpt-6-astra", ()),
+        ("gpt-6.1-sol", ()),
+        ("gpt-6.2-astra", ()),
+        ("gpt-6.2-sol", ()),
+    ],
+)
+def test_assertion_mode_covers_every_api_specific_effort(
+    model_id, additional_efforts
+) -> None:
+    model = _model(model_id)
     cases = conformance._assertion_cases_for_model(
         model,
         include_service_tiers=False,
@@ -38,8 +55,24 @@ def test_assertion_mode_covers_every_api_specific_effort() -> None:
         and "conformance:api_reasoning" in case.coverage
     }
 
-    assert chat_efforts == {"none", "low", "medium", "high", "xhigh"}
-    assert response_efforts == {"none", "low", "medium", "high", "xhigh", "max"}
+    expected_chat = {"low", "medium", "high", "xhigh", *additional_efforts}
+    assert chat_efforts == expected_chat
+    assert response_efforts == expected_chat | {"max"}
+
+
+def test_manual_conformance_runs_the_requested_commit() -> None:
+    workflow = (
+        Path(__file__).resolve().parents[1]
+        / ".github"
+        / "workflows"
+        / "live-openai-catalog-conformance.yml"
+    )
+    job = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["conformance"]
+    assert job["if"] == "github.actor == 'conorod1992'"
+    assert job["steps"][0]["with"] == {
+        "ref": "${{ github.sha }}",
+        "persist-credentials": False,
+    }
 
 
 def test_assertion_mode_covers_declared_sampling_and_web_search() -> None:

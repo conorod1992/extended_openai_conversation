@@ -37,7 +37,7 @@ def _legacy_candidate():
     candidate = _downloaded_candidate()
     # Earlier consumers compared the model-wide union and admitted this narrowing.
     candidate["models"][0]["reasoning"]["by_api"]["chat_completions"]["efforts"].remove(
-        "max"
+        "xhigh"
     )
     with pytest.raises(ValueError, match="reasoning effort choices"):
         data.validate_catalog_transition(None, candidate)
