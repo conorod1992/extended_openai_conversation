@@ -57,7 +57,7 @@ from .agent_configuration import (
 )
 from .agent_maintenance import conversation_request_lease, get_agent_maintenance_gate
 from .assistant_response import final_assistant_text
-from .broadcast_command import async_try_broadcast_command
+from .broadcast_command import async_try_broadcast_command, broadcast_guest_scope
 from .completion_events import (
     CompletionMetadata,
     completion_event_scope,
@@ -3123,6 +3123,9 @@ class ExtendedOpenAIAgentEntity(
                         self._require_current_action_targets
                     ),
                     native_read_scope(self._get_exposed_entities),
+                    broadcast_guest_scope(
+                        lambda: self._effective_guest_policy().guest_active
+                    ),
                 ):
                     return await super()._execute_function_tool(
                         resolved_tool, tool_input, llm_context, guest_entities

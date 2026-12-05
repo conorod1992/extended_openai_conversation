@@ -482,7 +482,12 @@ async def test_temporary_memory_search_reaches_beyond_injection_on_provider_wire
 @pytest.mark.parametrize("tool_search", [False, True], ids=["automatic", "tool"])
 @pytest.mark.parametrize(
     "reminder",
-    ["short", "padded", "jog-prefix", "jog-suffix", "recall-prefix", "recall-suffix"],
+    [
+        "short", "padded",
+        "jog-prefix", "jog-suffix", "recall-prefix", "recall-suffix",
+        "jog-bare-prefix", "jog-comma-suffix",
+        "recall-bare-prefix", "recall-comma-suffix",
+    ],
 )
 async def test_reminder_request_preserves_memory_recall_on_provider_wire(
     hass: HomeAssistant,
@@ -503,12 +508,19 @@ async def test_reminder_request_preserves_memory_recall_on_provider_wire(
     if reminder == "padded":
         query += " I would appreciate a quick reminder of something from before."
     elif reminder != "short":
-        kind, position = reminder.split("-")
+        kind, position = reminder.split("-", 1)
         clause = {
             "jog": "Could you jog my memory and help me think of what we discussed?",
             "recall": "Can you help me recall what we said about this before?",
         }[kind]
-        query = f"{clause} {query}" if position == "prefix" else f"{query} {clause}"
+        if position == "bare-prefix":
+            clause = clause.removesuffix("?")
+        if position.endswith("prefix"):
+            query = f"{clause} {query}"
+        elif position == "comma-suffix":
+            query = f"{query.removesuffix('?')}, {clause}"
+        else:
+            query = f"{query} {clause}"
     text_reply, tool_reply = (
         (_chat_sse_text, _chat_sse_tool_call)
         if api_mode == API_MODE_CHAT_COMPLETIONS

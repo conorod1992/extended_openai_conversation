@@ -68,7 +68,16 @@ def test_suppressed_item_prefix_remains_bounded():
     z.finish()
 
 
-def test_consecutive_citations_after_list_keep_the_same_live_boundary():
-    source = "Intro\n- https://example.test\n[example.test](https://example.test)\nNext"
+@pytest.mark.parametrize("line_break", ["\n", "\n\n", "\r\n\r\n", "\n \t\n"])
+def test_consecutive_citations_after_list_keep_the_same_live_boundary(line_break):
+    source = f"Intro{line_break}- https://example.test\n[example.test](https://example.test)\nNext"
     assert Sanitizer().process_complete(source) == "Intro Next"
-    all_splits(source, "Intro Next")
+    for chunks in (
+        list(source),
+        *([source[:split], source[split:]] for split in range(len(source) + 1)),
+    ):
+        sanitizer = Sanitizer()
+        assert (
+            "".join(sanitizer.feed(part) for part in chunks) + sanitizer.finish()
+            == "Intro Next"
+        )

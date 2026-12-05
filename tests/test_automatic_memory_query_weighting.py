@@ -81,8 +81,16 @@ async def test_standalone_reminder_request_preserves_topic_matches(automatic_rec
         "Could you jog my memory and help me think of what we discussed?",
         "Can you help me recall what we said about this before?",
     )
+    def variants(clause, topic):
+        return (
+            f"{clause} {topic}",
+            f"{topic} {clause}",
+            f"{clause.removesuffix('?')} {topic}",
+            f"{topic.removesuffix('?')}, {clause}",
+        )
+
     for query in (
-        *(variant for clause in clauses for variant in (f"{clause} {question}", f"{question} {clause}")),
+        *(variant for clause in clauses for variant in variants(clause, question)),
         f"{question} {reminder}.",
         f"{reminder}: {question}",
         f"Please help me remember something we discussed previously. {question} "
@@ -103,8 +111,7 @@ async def test_standalone_reminder_request_preserves_topic_matches(automatic_rec
 
     for query in (
         *clauses,
-        *(f"{clause} Where is Selene's turquoise compass?" for clause in clauses),
-        *(f"Where is Selene's turquoise compass? {clause}" for clause in clauses),
+        *(variant for clause in clauses for variant in variants(clause, "Where is Selene's turquoise compass?")),
         reminder,
         refresher,
         f"{refresher} Where is Selene's turquoise compass?",

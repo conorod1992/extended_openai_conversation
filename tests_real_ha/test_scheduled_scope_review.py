@@ -829,8 +829,22 @@ async def test_required_native_confirmation_checks_its_pattern_value(
 
 
 @pytest.mark.parametrize("api", _APIS)
-async def test_stock_native_call_avoids_authored_schema_worker(hass, monkeypatch, api):
-    agent = await _timed_agent(hass, api)
+@pytest.mark.parametrize("schema", ["default", "picker"])
+async def test_stock_native_call_avoids_authored_schema_worker(
+    hass, monkeypatch, api, schema
+):
+    from custom_components.extended_openai_conversation_responses.built_in_functions import (
+        BUILT_IN_FUNCTION_PRESETS,
+    )
+
+    tool = DEFAULT_CONF_FUNCTION_TOOLS[0]
+    if schema == "picker":
+        tool = next(
+            preset["tool"]
+            for preset in BUILT_IN_FUNCTION_PRESETS
+            if preset["label"] == "Execute services"
+        )
+    agent = await _timed_agent(hass, api, tool=tool)
     effects = await _install_timing_lights(hass, _TARGET)
     _, text, _ = _wire_formats(api)
 
@@ -848,7 +862,7 @@ async def test_stock_native_call_avoids_authored_schema_worker(hass, monkeypatch
                 api,
                 (
                     "stock",
-                    DEFAULT_CONF_FUNCTION_TOOLS[0]["spec"]["name"],
+                    tool["spec"]["name"],
                     {
                         "list": [_timing_light_action(_TARGET, brightness=62)],
                         "timing": _NOW,

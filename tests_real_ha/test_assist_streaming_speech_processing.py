@@ -1067,12 +1067,13 @@ async def test_actual_assist_stream_sanitizes_split_provider_deltas(
 
 
 @pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+@pytest.mark.parametrize("line_break", ["\n", "\n\n"], ids=["line-break", "blank-line"])
 async def test_live_assist_citation_list_boundary_is_chunk_independent(
-    hass, hass_ws_client, monkeypatch, api_mode
+    hass, hass_ws_client, monkeypatch, api_mode, line_break
 ):
     from homeassistant.components.conversation.chat_log import DATA_CHAT_LOGS
 
-    source = "Intro\n- https://example.test\n[example.test](https://example.test)\nNext"
+    source = f"Intro{line_break}- https://example.test\n[example.test](https://example.test)\nNext"
     agent = await _speech_agent(hass, **{CONF_API_MODE: api_mode})
     assert await async_setup_component(hass, "assist_pipeline", {})
     client = await hass_ws_client(hass)

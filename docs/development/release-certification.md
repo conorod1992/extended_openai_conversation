@@ -11,6 +11,10 @@ certifies that cohort. The release workflow performs its own packaged-install,
 upgrade, and Firefox/WebKit checks before tagging the same source SHA. It does
 not create a version commit, and there is no certification override.
 
+If GitHub release creation fails after the tag is pushed, retry Release from
+the same certified commit. The workflow reuses that tag only if it still points
+to the certified source and GitHub has no release for the version.
+
 For Scheduled Actions, retain the Real HA minimum and current compatibility
 results, the process-restart cases, and the native HA whole-installation backup
 restore result from that Full Validation cohort. The native action plan tests

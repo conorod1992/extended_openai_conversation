@@ -746,6 +746,146 @@ async def test_pending_builtin_admission_rechecks_live_policy(hass, monkeypatch,
         await manager.async_shutdown()
 
 
+@pytest.fixture
+def real_store_io():
+    """Use actual queue storage for the admission race fixture."""
+
+
+@pytest.mark.parametrize("api", ["chat_completions", "responses"])
+@pytest.mark.parametrize(
+    ("route", "change"),
+    [
+        ("immediate", "guest"),
+        ("scheduled", "guest"),
+        ("scheduled", "expired"),
+        ("deferred", "guest"),
+        ("deferred", "expired"),
+    ],
+)
+async def test_pending_native_broadcast_rechecks_admission(
+    hass, monkeypatch, freezer, real_store_io, api, route, change
+):
+    """Apply live Guest rules and the correct clock boundary at insertion."""
+    import asyncio
+
+    from custom_components.extended_openai_conversation_responses.delayed_tools import (
+        delayed_tool_manager,
+    )
+    from pytest_homeassistant_custom_component.common import MockUser
+    from tests_real_ha.test_delayed_tool_due_reauthorization import _execute_now
+    from tests_real_ha.test_exact_action_timing import (
+        _converse,
+        _timed_agent,
+        _wire_batch,
+        _wire_formats,
+    )
+    from tests_real_ha.test_provider_wire_e2e import _install_wire
+    from tests_stress.test_native_broadcast_authorization import (
+        _SATELLITE,
+        _send_broadcast_tool,
+    )
+
+    freezer.move_to("2026-12-02T22:00:00Z")
+    monkeypatch.setattr(intercom, "IDLE_STABILITY_SECONDS", 0)
+    monkeypatch.setattr(intercom, "async_call_later", lambda *_: lambda: None)
+    caller = MockUser(is_owner=True).add_to_hass(hass)
+    context = Context(user_id=caller.id)
+    tool = _send_broadcast_tool()
+    if route == "deferred":
+        tool["function"] = {
+            "type": "composite",
+            "scheduling": {"mode": "deferred", "targets": "dynamic"},
+            "sequence": [tool["function"]],
+        }
+    agent = await _timed_agent(hass, api, tool=tool)
+    manager = await async_get_intercom(hass)
+    await manager.async_set_enabled(True)
+    hass.states.async_set(
+        _SATELLITE, "idle", {ATTR_SUPPORTED_FEATURES: ANNOUNCE_FEATURE}
+    )
+    announced = []
+
+    async def announce(call):
+        announced.append((call.context.user_id, call.data["entity_id"]))
+
+    hass.services.async_register("assist_satellite", "announce", announce)
+    entered, release = asyncio.Event(), asyncio.Event()
+    authorize = intercom.async_broadcast_user
+
+    async def pause_first_authorization(*args):
+        user = await authorize(*args)
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
+        return user
+
+    monkeypatch.setattr(intercom, "async_broadcast_user", pause_first_authorization)
+    arguments = {
+        "whole_home": True,
+        "message": "Fixture announcement",
+        "timing": {"mode": "now"}
+        if route == "immediate"
+        else {"mode": "delay", "delay_seconds": 30},
+    }
+    _, text, _ = _wire_formats(api)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _wire_batch(api, ("broadcast-admission", tool["spec"]["name"], arguments)),
+            text("Done."),
+        ],
+    )
+
+    async def ask():
+        return await _converse(hass, agent, "Announce to everyone", context=context)
+
+    scheduler = delayed_tool_manager(hass)
+    assert scheduler is not None
+    record = None
+    try:
+        if route != "immediate":
+            result = await ask()
+            assert result.response.error_code is None
+            (record,) = scheduler._records.values()
+        async with asyncio.TaskGroup() as tasks:
+            execution = tasks.create_task(
+                ask()
+                if record is None
+                else _execute_now(hass, scheduler, record.call_id, freezer)
+            )
+            try:
+                # Taking over the delayed waiter advances the frozen clock by 30s.
+                reached = tasks.create_task(asyncio.wait_for(entered.wait(), 60))
+                done, _ = await asyncio.wait(
+                    (execution, reached), return_when=asyncio.FIRST_COMPLETED
+                )
+                assert reached in done
+                reached.result()
+                assert manager.history() == []
+                if change == "guest":
+                    await agent._guest_mode.async_update_trusted(indefinite=True)
+                else:
+                    freezer.move_to("2026-12-02T22:16:00Z")
+            finally:
+                release.set()
+        await hass.async_block_till_done()
+        if route == "deferred" and change == "expired":
+            assert announced == [(caller.id, _SATELLITE)]
+            (message,) = manager.history()
+            assert message["deliveries"][_SATELLITE]["status"] == "delivered"
+        else:
+            assert manager.history() == []
+            assert announced == []
+        assert not manager.pending()
+        if record is not None:
+            assert (await scheduler._store.async_load())["calls"] == []
+            assert not await scheduler._async_execute_due(record.call_id)
+            assert len(wire.requests) == 2
+    finally:
+        await manager.async_shutdown()
+
+
 @pytest.mark.parametrize("change", ["active", "deactivated", "control", "read", "busy", "expired"])
 async def test_queued_broadcast_rechecks_current_sender_authority(hass, monkeypatch, change):
     import asyncio

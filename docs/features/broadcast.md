@@ -76,7 +76,10 @@ The action and Function Tool require an explicit destination unless whole-home d
 
 When Home Assistant attaches an authenticated user, the user must be active and
 have both read and control permission for every resolved destination. A denial
-rejects the send as a whole. Unsigned Assist requests and trusted system actions
+at admission rejects the send as a whole. Before submitting each queued delivery,
+Broadcast checks the sender's active status and permissions for that satellite
+again. A delivery refused at this stage is recorded in Overview and is never
+retried. Unsigned Assist requests and trusted system actions
 do not have a Home Assistant user whose entity permissions can be checked.
 Destination eligibility, origin exclusion and the applicable EOAI policy still
 apply. A [Voice Identity](voice-identity.md) assignment supplies no Broadcast

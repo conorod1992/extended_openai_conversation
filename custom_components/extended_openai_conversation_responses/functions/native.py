@@ -611,6 +611,16 @@ class NativeFunction(Function):
         # authenticated HA user retain the existing trusted behavior.
         origin_entity_id = get_request_satellite()
         context = get_active_ha_context() or getattr(llm_context, "context", None)
+        from ..broadcast_command import require_broadcast_non_guest
+        from ..delayed_tools import DelayedExecutionContext
+
+        def validate_admission() -> None:
+            require_broadcast_non_guest()
+            if isinstance(llm_context, DelayedExecutionContext) and (
+                llm_context.function_type == "native"
+            ):
+                llm_context.require_due()
+
         result = await manager.async_send(
             request.message,
             whole_home=request.whole_home,
@@ -619,6 +629,7 @@ class NativeFunction(Function):
             origin_device_id=origin_device_id,
             source="llm_tool",
             context=context,
+            _admission_started=validate_admission,
         )
         return {
             "success": True,

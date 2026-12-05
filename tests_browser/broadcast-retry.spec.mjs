@@ -180,7 +180,10 @@ test("Broadcast recovers monitoring after losing the first post-admission read",
       if (!broadcastReadFault.sends) return snapshot;
       if (!broadcastReadFault.recovered) throw new Error("Connection lost");
       return {...snapshot, history:[{id:"admitted", message:"Dinner", created_at:new Date().toISOString(),
-        deliveries:{"assist_satellite.kitchen":{status:"uncertain", detail:"announce_timeout"}}}]};
+        deliveries:{
+          "assist_satellite.kitchen":{status:"uncertain", detail:"announce_timeout"},
+          "assist_satellite.hall":{status:"failed", detail:"authorization_refused"},
+        }}]};
     };
   });
   await panel.locator("#broadcast-refresh").click();
@@ -195,6 +198,7 @@ test("Broadcast recovers monitoring after losing the first post-admission read",
   await page.evaluate(() => { window.broadcastReadFault.recovered = true; });
   await expect(panel.locator(".broadcast-history")).toContainText("Playback uncertain");
   await expect(panel.locator(".broadcast-history")).toContainText("timed out");
+  await expect(panel.locator(".broadcast-history")).toContainText("The sender no longer has permission to announce to this satellite.");
   await expect(stale).toBeHidden();
   await expect(message).toHaveValue("Next draft");
   expect(await page.evaluate(() => window.broadcastReadFault.sends)).toBe(1);

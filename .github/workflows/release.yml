@@ -58,6 +58,13 @@ jobs:
           echo "current_version=$CURRENT_VERSION" >> "$GITHUB_OUTPUT"
           echo "version=$TARGET_VERSION" >> "$GITHUB_OUTPUT"
 
+      - name: Capture checked-out source commit
+        id: source
+        run: |
+          SOURCE_SHA="$(git rev-parse HEAD)"
+          test "$SOURCE_SHA" = "${{ github.sha }}"
+          echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+
       - name: Verify release does not already exist
         id: release_guard
         env:
@@ -65,21 +72,27 @@ jobs:
           RELEASE_REPOSITORY: ${{ github.repository }}
           CURRENT_VERSION: ${{ steps.version.outputs.current_version }}
           VERSION: ${{ steps.version.outputs.version }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
         run: |
           set -euo pipefail
-          if gh release view "$VERSION" >/dev/null 2>&1; then
-            echo "Release $VERSION already exists"
-            exit 1
-          fi
-          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null 2>&1; then
-            echo "Tag $VERSION already exists"
-            exit 1
+          TAG_REF="refs/tags/$VERSION"
+          if TAG_ROW="$(git ls-remote --exit-code --tags origin "$TAG_REF")"; then
+            if [[ "$TAG_ROW" != "$SOURCE_SHA"$'\t'"$TAG_REF" ]]; then
+              echo "Tag $VERSION already exists at a different source commit" >&2
+              exit 1
+            fi
           else
             tag_status=$?
             if [[ "$tag_status" -ne 2 ]]; then
               echo "Could not verify whether tag $VERSION exists (git ls-remote exit $tag_status)" >&2
               exit 1
             fi
+          fi
+
+          RELEASE_TAGS="$(gh api --paginate "repos/$RELEASE_REPOSITORY/releases?per_page=100" --jq '.[] | .tag_name')"
+          if grep -Fxq -- "$VERSION" <<< "$RELEASE_TAGS"; then
+            echo "Release $VERSION already exists" >&2
+            exit 1
           fi
 
           LATEST_RELEASE="$(python -m ci.release_history --repository "$RELEASE_REPOSITORY")"
@@ -105,13 +118,6 @@ jobs:
           PY
           fi
           echo "latest_release=$LATEST_RELEASE" >> "$GITHUB_OUTPUT"
-
-      - name: Capture checked-out source commit
-        id: source
-        run: |
-          SOURCE_SHA="$(git rev-parse HEAD)"
-          test "$SOURCE_SHA" = "${{ github.sha }}"
-          echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Verify exact-source certification
         env:

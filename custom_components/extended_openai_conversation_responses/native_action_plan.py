@@ -15,6 +15,7 @@ from homeassistant.core import Context, HomeAssistant, valid_entity_id
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
+from .built_in_functions import BUILT_IN_FUNCTION_PRESETS
 from .const import DEFAULT_CONF_FUNCTION_TOOLS
 from .execution_arguments import prepare_service_arguments, prepare_service_target
 from .ha_actions import (
@@ -96,6 +97,16 @@ def native_batch_has_row_timing(implementation: str | None, arguments: Any) -> b
     )
 
 
+_STOCK_EXECUTE_SERVICES_PARAMETERS = (
+    DEFAULT_CONF_FUNCTION_TOOLS[0]["spec"]["parameters"],
+    next(
+        preset["tool"]["spec"]["parameters"]
+        for preset in BUILT_IN_FUNCTION_PRESETS
+        if preset["implementation"] == _MULTI
+    ),
+)
+
+
 async def _async_without_authored_inputs(
     hass: HomeAssistant,
     implementation: str,
@@ -114,12 +125,12 @@ async def _async_without_authored_inputs(
         for index, action in enumerate(actions):
             if isinstance(action, Mapping) and (extra := action.keys() - fields):
                 queries["list", index] = extra
-    # The stock schema only uses assertions already enforced by the local
-    # coercing validator. Exact equality keeps authored contracts in isolation.
+    # Both shipped Execute services schemas use assertions already enforced
+    # by the local coercing validator. Authored contracts still run in isolation.
     if (
         not queries
         and implementation == _MULTI
-        and parameters == DEFAULT_CONF_FUNCTION_TOOLS[0]["spec"]["parameters"]
+        and parameters in _STOCK_EXECUTE_SERVICES_PARAMETERS
     ):
         return arguments
     # References and conditional requirements can reject an omitted field even

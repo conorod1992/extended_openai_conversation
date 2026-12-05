@@ -712,7 +712,9 @@ class StreamingSpeechSanitizer:
         if boundary:
             self._emit_plain(output, boundary)
 
-    def _hold_preceding_whitespace(self, output: list[str]) -> str:
+    def _hold_preceding_whitespace(
+        self, output: list[str], *, limit: int | None = None
+    ) -> str:
         """Hold emitted whitespace without rewinding consumed source characters."""
         if self._pending_list_prefix:
             # Its source prefix has already been consumed. Replaying an earlier
@@ -720,6 +722,10 @@ class StreamingSpeechSanitizer:
             return ""
         held: list[str] = []
         while output and output[-1].isspace():
+            if limit is not None:
+                if len(output[-1]) > limit:
+                    break
+                limit -= len(output[-1])
             held.append(output.pop())
         whitespace = "".join(reversed(held))
         if whitespace:
@@ -1684,11 +1690,11 @@ class StreamingSpeechSanitizer:
                         # A citation-only item has no spoken content. Keep its
                         # boundary with the prefix until the item is resolved.
                         if output and output[-1] == "\n":
-                            boundary = output.pop()
-                            if output and output[-1] == "\r":
-                                boundary = output.pop() + boundary
-                            self._pending_list_boundary = boundary
-                            self._last_output = self._last_output[: -len(boundary)]
+                            self._pending_list_boundary = (
+                                self._hold_preceding_whitespace(
+                                    output, limit=self.max_buffer_chars
+                                )
+                            )
                     self._pending_list_prefix += text[index : index + count]
                     self._pending_list_link = False
                     self._link_line_start = False

@@ -103,6 +103,7 @@ function deliveryReason(detail) {
   const reasons = {
     service_completed: "Playback confirmation depends on the satellite.",
     queue_expired: "The queue deadline passed before the announcement could start.",
+    authorization_refused: "The sender no longer has permission to announce to this satellite.",
     broadcast_disabled: "Broadcast was disabled before the announcement could start.",
     integration_removed: "Broadcast stopped before the announcement could start.",
     satellite_unavailable: "The satellite no longer reports announcement support.",

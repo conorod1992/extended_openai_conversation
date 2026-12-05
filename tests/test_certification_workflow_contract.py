@@ -121,25 +121,46 @@ def test_release_acceptance_uses_exact_fixtures_and_core_dependencies():
     os.name != "posix" or not shutil.which("bash"), reason="GitHub Bash runner"
 )
 @pytest.mark.parametrize(
-    ("remote_status", "diagnostic"),
-    [(0, "Tag 7.0.0 already exists"), (2, ""), (128, "Could not verify")],
-    ids=["off-sha-tag", "confirmed-absent", "transport-failure"],
+    ("tag", "release", "diagnostic"),
+    [
+        ("different", "absent", "Tag 7.0.0 already exists"),
+        ("absent", "absent", ""),
+        ("unreachable", "absent", "Could not verify"),
+        ("certified", "absent", ""),
+        ("certified", "exists", "Release 7.0.0 already exists"),
+        ("certified", "unreachable", "GitHub API unavailable"),
+    ],
+    ids=[
+        "off-sha-tag",
+        "confirmed-absent",
+        "git-transport-failure",
+        "retry-certified-tag",
+        "release-exists",
+        "api-transport-failure",
+    ],
 )
-def test_candidate_tag_precheck_fails_closed(tmp_path, remote_status, diagnostic):
+def test_candidate_tag_precheck_fails_closed(tmp_path, tag, release, diagnostic):
     steps = workflow("release.yml")["jobs"]["release"]["steps"]
     guard = next(step["run"] for step in steps if step.get("id") == "release_guard")
     output = tmp_path / "output"
     history = tmp_path / "history"
     fixture = """\
-gh() { return 1; }
+gh() {
+    [[ "$*" == 'api --paginate repos/owner/repo/releases?per_page=100 --jq .[] | .tag_name' ]] || return 99
+    case "$RELEASE" in
+      exists) printf '6.8.3\\n7.0.0\\n' ;;
+      absent) printf '6.8.3\\n' ;;
+      unreachable) echo 'GitHub API unavailable' >&2; return 1 ;;
+    esac
+}
 git() {
     [[ "$*" == "ls-remote --exit-code --tags origin refs/tags/7.0.0" ]] || return 99
-    if [[ "$REMOTE_STATUS" == 0 ]]; then
-        printf '%s\\trefs/tags/7.0.0\\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-    elif [[ "$REMOTE_STATUS" == 128 ]]; then
-        echo 'fatal: repository transport unavailable' >&2
-    fi
-    return "$REMOTE_STATUS"
+    case "$TAG" in
+      certified) printf '%s\\trefs/tags/7.0.0\\n' "$SOURCE_SHA" ;;
+      different) printf '%s\\trefs/tags/7.0.0\\n' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
+      absent) return 2 ;;
+      unreachable) echo 'fatal: repository transport unavailable' >&2; return 128 ;;
+    esac
 }
 python() {
     [[ "$*" == "-m ci.release_history --repository owner/repo" ]] || return 99
@@ -155,13 +176,15 @@ python() {
             "VERSION": "7.0.0",
             "CURRENT_VERSION": "7.0.0",
             "RELEASE_REPOSITORY": "owner/repo",
-            "REMOTE_STATUS": str(remote_status),
+            "SOURCE_SHA": "a" * 40,
+            "TAG": tag,
+            "RELEASE": release,
             "GITHUB_OUTPUT": str(output),
             "HISTORY_LOOKUP": str(history),
         },
         check=False,
     )
-    if remote_status == 2:
+    if not diagnostic:
         assert result.returncode == 0
         assert output.read_text() == "latest_release=\n"
         assert history.exists()
@@ -190,7 +213,10 @@ def test_release_publication_verifies_certified_tag_before_creating_release():
     release = workflow("release.yml")["jobs"]["release"]["steps"]
     certification = next(step for step in release if step.get("name") == "Verify exact-source certification")
     publish = next(step for step in release if step.get("name") == "Create GitHub release")
-    assert release.index(certification) < release.index(publish)
+    guard = next(step for step in release if step.get("id") == "release_guard")
+    source = next(step for step in release if step.get("id") == "source")
+    assert release.index(source) < release.index(guard) < release.index(certification) < release.index(publish)
+    assert guard["env"]["SOURCE_SHA"] == certification["env"]["SOURCE_SHA"]
     assert publish["env"]["RELEASE_SHA"] == certification["env"]["SOURCE_SHA"]
     command = publish["run"]
     assert 'git push origin "$RELEASE_SHA:$TAG_REF"' in command
