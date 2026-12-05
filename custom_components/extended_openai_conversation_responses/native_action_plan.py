@@ -31,7 +31,6 @@ from .ha_service_compat import (
 )
 from .regex_execution import match_native_schema_keys
 from .safety_hardening import _validate_execute_service_request
-from .schema_references import unconditional_schema_nodes
 
 _VERSION = 1
 _MULTI = "execute_service"
@@ -84,16 +83,16 @@ def adapt_native_aliases(
     return {**arguments, "list": [adapt(action) for action in arguments["list"]]}
 
 
-def _named_inputs(
-    schema: Mapping[str, Any], *, path: tuple[tuple[str, ...], ...] = ()
-) -> set[str]:
-    names: set[str] = set()
-    for node in unconditional_schema_nodes(schema, path=path):
-        if isinstance(properties := node.get("properties"), Mapping):
-            names.update(properties)
-        if isinstance(required := node.get("required"), list):
-            names.update(required)
-    return names
+def native_batch_has_row_timing(implementation: str | None, arguments: Any) -> bool:
+    """Keep row timing visible before configured inputs are projected away."""
+    return (
+        implementation == _MULTI
+        and isinstance(arguments, Mapping)
+        and isinstance(rows := arguments.get("list"), list)
+        and any(
+            isinstance(row, Mapping) and row.get("timing") is not None for row in rows
+        )
+    )
 
 
 async def _async_without_authored_inputs(
@@ -106,44 +105,35 @@ async def _async_without_authored_inputs(
     """Keep authored inputs in the validated call and out of the action wrapper."""
     fields = _FIELDS | _ALIASES
     outer_fields = fields if implementation == _SINGLE else {"list"}
-    outer_authored = _named_inputs(parameters) - outer_fields
     queries: dict[tuple[str | int, ...], set[str]] = {}
-    if extra := arguments.keys() - outer_fields - outer_authored:
+    if extra := arguments.keys() - outer_fields:
         queries[()] = extra
     actions = arguments.get("list") if implementation == _MULTI else None
-    row_authored: set[str] = set()
     if isinstance(actions, list):
-        row_authored = (
-            _named_inputs(parameters, path=(("properties", "list"), ("items",)))
-            - fields
-        )
         for index, action in enumerate(actions):
-            if isinstance(action, Mapping) and (
-                extra := action.keys() - fields - row_authored
-            ):
+            if isinstance(action, Mapping) and (extra := action.keys() - fields):
                 queries["list", index] = extra
-    active = {}
-    if queries:
-        try:
-            active = await hass.async_add_executor_job(
-                match_native_schema_keys, parameters, validated, queries
-            )
-        except HomeAssistantError:
-            raise NativeActionInputError(
-                "Could not match authored native inputs to the configured tool schema"
-            ) from None
+    if not queries:
+        return arguments
+    # A name listed in properties or required may also be constrained by a
+    # pattern or branch. Validate the original values before removing any key.
+    try:
+        active = await hass.async_add_executor_job(
+            match_native_schema_keys, parameters, validated, queries
+        )
+    except HomeAssistantError:
+        raise NativeActionInputError(
+            "Could not match authored native inputs to the configured tool schema"
+        ) from None
     wrapper = {
-        key: value
-        for key, value in arguments.items()
-        if key not in outer_authored and key not in active.get((), ())
+        key: value for key, value in arguments.items() if key not in active.get((), ())
     }
-    if isinstance(actions, list) and (row_authored or active):
+    if isinstance(actions, list):
         wrapper["list"] = [
             {
                 key: value
                 for key, value in action.items()
-                if key not in row_authored
-                and key not in active.get(("list", index), ())
+                if key not in active.get(("list", index), ())
             }
             if isinstance(action, Mapping)
             else action

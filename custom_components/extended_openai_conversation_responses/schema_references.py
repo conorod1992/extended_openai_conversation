@@ -41,35 +41,21 @@ def resolve_pointer(
 
 def unconditional_schema_nodes(
     schema: Mapping[str, Any],
-    *,
-    path: tuple[tuple[str, ...], ...] = (),
 ) -> Iterator[Mapping[str, Any]]:
-    """Follow conjunctions and local references while descending schema keywords.
-
-    Each path segment leads to a subschema. Keep its enclosing reference base
-    until a schema explicitly introduces a new resource.
-    """
-    pending = [(schema, schema, 0)]
-    seen: set[tuple[int, int, int]] = set()
+    """Follow conjunctions and local references in their enclosing resources."""
+    pending = [(schema, schema)]
+    seen: set[tuple[int, int]] = set()
     for _ in range(1024):
         if not pending:
             return
-        node, resource, depth = pending.pop()
+        node, resource = pending.pop()
         if "$id" in node:
             resource = node
-        identity = id(node), id(resource), depth
+        identity = id(node), id(resource)
         if identity in seen:
             continue
         seen.add(identity)
-        if depth == len(path):
-            yield node
-        else:
-            try:
-                child = resolve_pointer(node, path[depth])
-            except KeyError, IndexError, TypeError:
-                child = None
-            if isinstance(child, Mapping):
-                pending.append((child, resource, depth + 1))
+        yield node
         if "$ref" in node:
             try:
                 parts = local_pointer_parts(node["$ref"])
@@ -81,11 +67,11 @@ def unconditional_schema_nodes(
             except KeyError, IndexError, TypeError, ValueError:
                 target = None
             if isinstance(target, Mapping):
-                pending.append((target, resource, depth))
+                pending.append((target, resource))
         children = node.get("allOf")
         if isinstance(children, list):
             pending.extend(
-                (child, resource, depth)
+                (child, resource)
                 for child in children[:1024]
                 if isinstance(child, Mapping)
             )

@@ -215,8 +215,7 @@ async def test_authored_confirmations_are_validated_without_reaching_the_service
     effects = await _install_timing_lights(hass, _TARGET)
     _, text, _ = _wire_formats(api)
 
-    # Legacy non-strict local validation leaves $ref assertions to the provider.
-    for confirmed in (True,) if referenced else (False, True):
+    for confirmed in (False, True):
         action = _timing_light_action(_TARGET, brightness=60)
         if placement == "single":
             args = {**action, "confirmed": confirmed}
@@ -433,3 +432,134 @@ async def test_native_projects_only_fields_declared_for_the_accepted_input(
             await _execute_now(hass, manager, record.call_id, freezer)
             assert not await manager._async_execute_due(record.call_id)
         assert effects == [(_TARGET, 64)]
+
+
+@pytest.mark.parametrize("api", _APIS)
+@pytest.mark.parametrize("declaration", ["branch", "pattern"])
+async def test_authored_row_timing_holds_overlapping_writes_before_native_projection(
+    hass, freezer, monkeypatch, real_store_io, api, declaration
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
+    name = tool["spec"]["name"] = "custom_timed_lights"
+    now_schema = {"const": _NOW}
+    row_schema = {"type": "object"}
+    if declaration == "branch":
+        row_schema["anyOf"] = [
+            {"properties": {"timing": now_schema}, "required": ["timing"]},
+            {"not": {"required": ["timing"]}},
+        ]
+    else:
+        row_schema["patternProperties"] = {"^timing$": now_schema}
+    tool["spec"]["parameters"] = {
+        "type": "object",
+        "properties": {"list": {"type": "array", "items": row_schema}},
+        "required": ["list"],
+    }
+    agent = await _timed_agent(hass, api, tool=tool)
+    effects = await _install_timing_lights(hass, _TARGET, _OTHER)
+    manager = delayed_tool_manager(hass)
+    assert manager is not None
+    _, text, _ = _wire_formats(api)
+    target = _timing_light_action(_TARGET, brightness=64)
+    separate = _timing_light_action(_OTHER, brightness=81)
+
+    _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _wire_batch(
+                api,
+                ("overlap", name, {"list": [target], "timing": _NOW}),
+                (
+                    "conflict",
+                    name,
+                    {"list": [{**target, "timing": _NOW}], "timing": _LATER},
+                ),
+                (
+                    "independent",
+                    name,
+                    {"list": [{**separate, "timing": _NOW}], "timing": _NOW},
+                ),
+            )
+        ],
+    )
+    result = await _converse(hass, agent, "Set one light at 11 pm and the other now")
+    assert result.response.error_code
+    assert effects == [(_OTHER, 81)]
+    assert not manager._records
+    stored = await manager._store.async_load()
+    assert stored is None or stored["calls"] == []
+
+    _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _wire_batch(api, ("valid", name, {"list": [target], "timing": _LATER})),
+            text("Scheduled."),
+        ],
+    )
+    assert _speech(await _converse(hass, agent, "Set the fixture light at 11 pm")) == (
+        "Scheduled."
+    )
+    (record,) = manager._records.values()
+    assert record.due_at == "2026-12-02T23:00:00+00:00"
+    assert effects == [(_OTHER, 81)]
+    await _execute_now(hass, manager, record.call_id, freezer)
+    assert not await manager._async_execute_due(record.call_id)
+    assert effects == [(_OTHER, 81), (_TARGET, 64)]
+
+
+@pytest.mark.parametrize("api", _APIS)
+@pytest.mark.parametrize("future", [False, True])
+@pytest.mark.parametrize("location", ["wrapper", "row"])
+async def test_required_native_confirmation_checks_its_pattern_value(
+    hass, freezer, monkeypatch, real_store_io, api, future, location
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
+    name = tool["spec"]["name"] = "required_confirmation"
+    row = {"type": "object"}
+    parameters = {
+        "type": "object",
+        "properties": {
+            "list": {"type": "array", "items": row},
+            "delay": _REST_TOOL["spec"]["parameters"]["properties"]["delay"],
+        },
+        "required": ["list"],
+    }
+    confirmed_schema = row if location == "row" else parameters
+    confirmed_schema.setdefault("required", []).append("confirmed")
+    confirmed_schema["patternProperties"] = {"^confirmed$": {"const": True}}
+    tool["spec"]["parameters"] = parameters
+    agent = await _timed_agent(hass, api, tool=tool, opt_in=False)
+    effects = await _install_timing_lights(hass, _TARGET)
+    _, text, _ = _wire_formats(api)
+    manager = delayed_tool_manager(hass)
+    assert manager is not None
+
+    for confirmed in (False, True):
+        action = _timing_light_action(_TARGET, brightness=73)
+        args = {"list": [action]}
+        if future:
+            args["delay"] = {"seconds": 30}
+        (action if location == "row" else args)["confirmed"] = confirmed
+        wire = [_wire_batch(api, (f"confirmation-{confirmed}", name, args))]
+        if confirmed:
+            wire.append(text("Accepted."))
+        _install_wire(monkeypatch, agent, wire)
+        result = await _converse(hass, agent, "Set the fixture light")
+        if not confirmed:
+            assert result.response.error_code
+            assert not effects and not manager._records
+            stored = await manager._store.async_load()
+            assert stored is None or stored["calls"] == []
+            continue
+        assert _speech(result) == "Accepted."
+        if future:
+            assert not effects
+            (record,) = manager._records.values()
+            await _execute_now(hass, manager, record.call_id, freezer)
+            assert not await manager._async_execute_due(record.call_id)
+        assert effects == [(_TARGET, 73)]

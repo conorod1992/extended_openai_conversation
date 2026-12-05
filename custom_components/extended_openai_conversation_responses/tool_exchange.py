@@ -77,6 +77,7 @@ from .native_action_plan import (
     PreparedNativePlan,
     adapt_native_aliases,
     async_prepare_native_plan,
+    native_batch_has_row_timing,
     stock_native_implementation,
 )
 from .public_errors import sanitize_backend_error
@@ -664,6 +665,23 @@ async def _async_preflight_timing_call(
     outcome = await _async_validate_recoverable_call(
         entity, tool, call, recovery, timing_specs, timing_zone
     )
+    concrete = (
+        arguments
+        if isinstance(outcome, CorrectableToolFailure)
+        else outcome[0].tool_args
+    )
+    if intent in FUTURE_TIMING and (
+        native_batch_has_row_timing(native_name, arguments)
+        or native_batch_has_row_timing(native_name, concrete)
+    ):
+        return _TimingPreflight(
+            correctable_validation_failure(
+                ActionTimingError("Set timing once on the native Function Tool call")
+            ),
+            intent,
+            action_timing_access(entity.hass, tool, concrete).writes,
+            clarify=True,
+        )
     terminal = False
     plan = None
     refusal = None
