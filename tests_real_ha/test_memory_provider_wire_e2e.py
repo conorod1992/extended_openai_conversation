@@ -187,7 +187,10 @@ def _request_text(body: dict[str, Any]) -> str:
 
 
 def _memory_tool_result(
-    body: dict[str, Any], api_mode: str = API_MODE_CHAT_COMPLETIONS
+    body: dict[str, Any],
+    api_mode: str = API_MODE_CHAT_COMPLETIONS,
+    *,
+    call_id: str = _TOOL_CALL_ID,
 ) -> dict[str, Any]:
     """Decode the production Memory tool result from the second provider request."""
     if api_mode == API_MODE_RESPONSES:
@@ -195,13 +198,13 @@ def _memory_tool_result(
             item["output"]
             for item in body["input"]
             if item.get("type") == "function_call_output"
-            and item.get("call_id") == _TOOL_CALL_ID
+            and item.get("call_id") == call_id
         )
         return json.loads(json.loads(output)["result"])
     tool_message = next(
         item
         for item in body["messages"]
-        if item.get("role") == "tool" and item.get("tool_call_id") == _TOOL_CALL_ID
+        if item.get("role") == "tool" and item.get("tool_call_id") == call_id
     )
     outer = json.loads(tool_message["content"])
     return json.loads(outer["result"])
@@ -513,19 +516,23 @@ async def test_reminder_request_preserves_memory_recall_on_provider_wire(
     )
     answer = "It's in the locked lower drawer."
     final = text_reply(answer)
-    for query in queries:
+    for index, query in enumerate(queries):
+        conversation_id = f"memory-reminder-wire-{index}"
         if tool_search:
-            first = tool_reply(_TOOL_CALL_ID, "memory_search", {"query": query})
+            call_id = f"{_TOOL_CALL_ID}-{index}"
+            first = tool_reply(call_id, "memory_search", {"query": query})
             wire = _install_wire(monkeypatch, agent, [first, final])
-            result = await _say(hass, agent, "Find my saved records.")
+            result = await _say(
+                hass, agent, "Find my saved records.", conversation_id=conversation_id
+            )
             assert _speech(result) == answer
             first_request, second_request = wire.requests
             assert fact not in _request_text(first_request["body"])
-            returned = _memory_tool_result(second_request["body"], api_mode)
+            returned = _memory_tool_result(second_request["body"], api_mode, call_id=call_id)
             assert [item["content"] for item in returned["memories"]] == [fact]
         else:
             wire = _install_wire(monkeypatch, agent, [final])
-            result = await _say(hass, agent, query)
+            result = await _say(hass, agent, query, conversation_id=conversation_id)
             assert _speech(result) == answer
             (request,) = wire.requests
             assert fact in _request_text(request["body"])
