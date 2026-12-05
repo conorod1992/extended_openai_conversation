@@ -1102,11 +1102,7 @@ class DelayedToolManager:
                         )
                     ):
                         raise EffectOutcomeUnknown() from None
-                    if (
-                        action_timing is not None
-                        and outcome is not None
-                        and outcome.outcome == "rejected"
-                    ):
+                    if outcome is not None and outcome.outcome == "rejected":
                         raise mark_mutation_failure(
                             HomeAssistantError("Scheduled Action could not be saved"),
                             "rejected",

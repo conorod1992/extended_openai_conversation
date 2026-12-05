@@ -55,6 +55,41 @@ _SUFFIX = " Please tell me what you remember, as I cannot recall the details rig
 
 
 @pytest.mark.parametrize("automatic_recall", [False, True])
+async def test_paired_reminder_clauses_keep_only_the_strong_topic(automatic_recall):
+    memory = PersistentMemory(_Storage())
+    await memory.async_initialize()
+    target = "The Avery violet station badge is in the locked lower drawer."
+    for user, fact in (
+        ("alice", target),
+        ("alice", "Avery collects violet pigments."),
+        ("alice", "The station sells day passes."),
+        ("alice", "Observatory visitor badges are yellow."),
+        ("bob", "The Avery violet station badge is in the red cabinet."),
+    ):
+        await memory.async_add(user, fact, "general", "explicit")
+
+    question = "Where is the Avery violet station badge?"
+    prefix = "When you have a moment, could you help me think back to this?"
+    suffix = "Could you tell me what you remember about that?"
+    options = {"automatic_recall": automatic_recall, "allow_fuzzy_only": False}
+    bare = await memory.async_search("alice", question, **options)
+    assert bare[0].content == target
+    framed = f"{prefix} {question} {suffix}"
+    assert _RECALL_REQUEST_FRAMING.sub("", framed) == question
+    framed_matches = await memory.async_search("alice", framed, **options)
+    assert [item.content for item in framed_matches] == [target]
+    for query in (
+        f"{prefix} Where is Avery's turquoise compass? {suffix}",
+        f"{prefix} {suffix}",
+    ):
+        assert not await memory.async_search("alice", query, **options)
+    assert not await memory.async_search("charlie", framed, **options)
+
+    topic_bearing = "Could you tell me what you remember about that violet station badge?"
+    assert _RECALL_REQUEST_FRAMING.sub("", topic_bearing) == topic_bearing
+
+
+@pytest.mark.parametrize("automatic_recall", [False, True])
 async def test_standalone_reminder_request_preserves_topic_matches(automatic_recall):
     memory = PersistentMemory(_Storage())
     await memory.async_initialize()

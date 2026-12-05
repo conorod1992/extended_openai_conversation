@@ -2973,6 +2973,107 @@ async def test_mixed_request_keeps_independent_immediate_and_corrected_future_ac
     assert record.arguments == _TOOL_ARGUMENTS
 
 
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("recovery", [False, True])
+async def test_legacy_rejected_write_holds_overlapping_immediate_action(
+    hass, freezer, monkeypatch, api_mode, recovery
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    legacy = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
+    legacy.pop("action_timing", None)
+    legacy_name = legacy["spec"]["name"] = "execute_services_legacy"
+    agent = await _timed_agent(
+        hass, api_mode, recovery=recovery, additional_tools=(legacy,)
+    )
+    target = "light.timing_a"
+    calls = await _install_timing_lights(hass, target)
+    action = _timing_light_action(target, brightness=100)
+    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    save = AsyncMock(side_effect=OSError("private storage details"))
+    monkeypatch.setattr(manager._store, "async_save", save)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _wire_batch(
+                api_mode,
+                ("now", _NAME, {"list": [action], "timing": {"mode": "now"}}),
+                ("later", legacy_name, {"list": [action], "delay": {"seconds": 3600}}),
+            )
+        ],
+    )
+
+    result = await _converse(hass, agent, "Set the fixture light in an hour")
+    assert result.response.error_code
+    assert (
+        result.response.speech["plain"]["speech"]
+        == "Something went wrong: Scheduled Action could not be saved"
+    )
+    assert len(wire.requests) == 1
+    save.assert_awaited_once()
+    assert not manager._records
+    assert await manager._store.async_load() is None
+    assert not calls
+    assert hass.states.get(target).state == "off"
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
+@pytest.mark.parametrize("scheduled", [False, True], ids=["immediate", "scheduled"])
+@pytest.mark.parametrize(
+    "entity_id",
+    [0, False, 0.5, {"bad": "counter.selector_probe"}, [0]],
+    ids=["zero", "boolean", "float", "object", "malformed-list"],
+)
+async def test_malformed_native_selector_is_refused_before_any_effect(
+    hass, freezer, monkeypatch, api_mode, scheduled, entity_id
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    agent = await _timed_agent(hass, api_mode, opt_in=scheduled)
+    target = "counter.selector_probe"
+    assert await async_setup_component(
+        hass, "counter", {"counter": {"selector_probe": {}}}
+    )
+    area = ar.async_get(hass).async_create("Selector test zone")
+    er.async_get(hass).async_update_entity(target, area_id=area.id)
+    async_expose_entity(hass, conversation.DOMAIN, target, True)
+    dispatches = []
+    def observe_dispatch(event):
+        if event.data["domain"] == "counter":
+            dispatches.append(event.data)
+
+    hass.bus.async_listen(EVENT_CALL_SERVICE, observe_dispatch)
+    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    save = AsyncMock(wraps=manager._store.async_save)
+    monkeypatch.setattr(manager._store, "async_save", save)
+    arguments = {
+        "list": [
+            {
+                "domain": "counter",
+                "service": "increment",
+                "service_data": {"area_id": [area.id], "entity_id": entity_id},
+            }
+        ]
+    }
+    if scheduled:
+        arguments["timing"] = {"mode": "delay", "delay_seconds": 3600}
+    emit_call, _, _ = _wire_formats(api_mode)
+    wire = _install_wire(
+        monkeypatch, agent, [emit_call(_TOOL_CALL_ID, _NAME, arguments)]
+    )
+
+    result = await _converse(hass, agent, "Increment the named test counter")
+    await hass.async_block_till_done()
+    assert result.response.error_code
+    assert "list[0].service_data.entity_id" in result.response.speech["plain"]["speech"]
+    assert len(wire.requests) == 1
+    assert hass.states.get(target).state == "0"
+    assert not dispatches
+    save.assert_not_awaited()
+    assert not manager._records
+
+
 @pytest.mark.parametrize(
     "failure", ["rejected-write", "lost-ack", "uncertain", "provider"]
 )

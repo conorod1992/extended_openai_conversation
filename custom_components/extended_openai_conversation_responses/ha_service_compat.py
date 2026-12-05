@@ -30,7 +30,7 @@ from homeassistant.helpers import (
 )
 
 from .delayed_authorization import async_recheck_delayed_origin
-from .execution_arguments import SERVICE_TARGET_KEYS
+from .execution_arguments import SERVICE_TARGET_KEYS, prepare_service_target
 from .execution_outcomes import execution_refused
 from .ha_schema import schema_for_ha
 from .schema_errors import SCHEMA_ERRORS
@@ -256,6 +256,14 @@ def native_service_timing_effects(
     if not generic and not _consumes_entity_selection(
         handler.job.target, domain, service
     ):
+        return None
+    if prepared_data is None and any(
+        not isinstance(target, str)
+        for key in SERVICE_TARGET_KEYS
+        for target in prepare_service_target(data.get(key)) or ()
+    ):
+        # Refused calls can reach this advisory path with raw arguments.
+        # A malformed selector cannot prove independence from another write.
         return None
     processed = (
         prepared_data.processed

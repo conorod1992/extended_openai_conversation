@@ -483,7 +483,7 @@ async def test_temporary_memory_search_reaches_beyond_injection_on_provider_wire
 @pytest.mark.parametrize(
     "reminder",
     [
-        "short", "padded",
+        "short", "padded", "paired-framing",
         "jog-prefix", "jog-suffix", "recall-prefix", "recall-suffix",
         "jog-bare-prefix", "jog-comma-suffix",
         "recall-bare-prefix", "recall-comma-suffix",
@@ -502,10 +502,21 @@ async def test_reminder_request_preserves_memory_recall_on_provider_wire(
     )
     _, agent = await _memory_agent(hass, api_mode)
     fact = "The Selene indigo laboratory envelope is in the locked lower drawer."
-    await agent._memory.async_add(_USER_ID, fact, "general", "explicit")
-
     query = "Where is the Selene indigo laboratory envelope?"
-    if reminder == "padded":
+    if reminder == "paired-framing":
+        fact = "The Avery violet station badge is in the locked lower drawer."
+        query = (
+            "When you have a moment, could you help me think back to this? "
+            "Where is the Avery violet station badge? "
+            "Could you tell me what you remember about that?"
+        )
+        for distractor in (
+            "Avery collects violet pigments.",
+            "The station sells day passes.",
+            "Observatory visitor badges are yellow.",
+        ):
+            await agent._memory.async_add(_USER_ID, distractor, "general", "explicit")
+    elif reminder == "padded":
         query += " I would appreciate a quick reminder of something from before."
     elif reminder != "short":
         kind, position = reminder.split("-", 1)
@@ -521,6 +532,7 @@ async def test_reminder_request_preserves_memory_recall_on_provider_wire(
             query = f"{query.removesuffix('?')}, {clause}"
         else:
             query = f"{query} {clause}"
+    await agent._memory.async_add(_USER_ID, fact, "general", "explicit")
     text_reply, tool_reply = (
         (_chat_sse_text, _chat_sse_tool_call)
         if api_mode == API_MODE_CHAT_COMPLETIONS
