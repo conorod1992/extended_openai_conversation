@@ -374,9 +374,8 @@ async def test_delayed_script_records_suppressed_service_preparation_refusal(
         "type": "script",
         "sequence": [
             {
-                "action": "light.turn_on",
+                "action": "light.scheduled_fixture_turn_on",
                 "target": {"entity_id": _TARGET},
-                "data": {"brightness": 63},
                 "continue_on_error": True,
             }
         ],
@@ -394,6 +393,11 @@ async def test_delayed_script_records_suppressed_service_preparation_refusal(
     )
     _, manager, record, caller, _ = await _schedule(hass, tool, {})
     effects = await _install_timing_lights(hass, _TARGET)
+    # A method-backed entity service uses HA's permission-aware target lookup
+    # during receipt preparation. Built-in light.turn_on uses a callable.
+    hass.data[LIGHT_COMPONENT].async_register_entity_service(
+        "scheduled_fixture_turn_on", {}, "async_turn_on"
+    )
     caplog.set_level(logging.INFO, logger=manager.__class__.__module__)
 
     preparing = asyncio.Event()
@@ -436,7 +440,7 @@ async def test_delayed_script_records_suppressed_service_preparation_refusal(
         assert not effects
         assert outcomes in (["rejected"], ["partial"])
     else:
-        assert effects == [(_TARGET, 63)]
+        assert effects == [(_TARGET, None)]
         assert outcomes == ["successful"]
     assert (await manager._store.async_load())["calls"] == []
     assert not await manager._async_execute_due(record.call_id)
