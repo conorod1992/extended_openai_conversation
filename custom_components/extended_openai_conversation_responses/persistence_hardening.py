@@ -12,7 +12,7 @@ from typing import Any
 from homeassistant.helpers.storage import Store
 
 from .mutation_outcomes import mark_mutation_failure
-from .operation_settlement import async_wait_owned_cleanup
+from .operation_settlement import async_observe_owned_operation
 
 _PRIVATE_STORE_MODE = 0o600
 
@@ -82,13 +82,12 @@ async def _async_settle_transactional_save(
 
     async def settle(operation: Awaitable[object]) -> None:
         nonlocal cancellation
-        task = asyncio.ensure_future(operation)
         # The lock owner must observe both surviving writes and readbacks. A
         # second cancellation cannot abandon recovery or release the lock early.
-        interrupted = await async_wait_owned_cleanup(task)
+        outcome, interrupted = await async_observe_owned_operation(operation)
         if cancellation is None:
             cancellation = interrupted
-        task.result()
+        outcome.result()
 
     try:
         await settle(save)

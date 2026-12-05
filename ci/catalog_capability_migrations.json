@@ -1,1 +1,34 @@
-[]
+[
+  {
+    "model": "gpt-6-astra",
+    "from_catalog_version": 18,
+    "to_catalog_version": 19,
+    "before": "7a2fe730eba03e1d72e90f124aee17af1867e6de9ba1514f5079736dd3acb214",
+    "after": "6a1fc3fa0f5062d76c4a0c7d29ec8315577e6daa178a0915c9227062435988b2",
+    "reason": "Live OpenAI conformance confirmed that max reasoning requires Responses for this model."
+  },
+  {
+    "model": "gpt-6.1-sol",
+    "from_catalog_version": 18,
+    "to_catalog_version": 19,
+    "before": "5163eceda2967cc21c56350bb2f024924302325365a0fd09c0fe268d9f0acb1a",
+    "after": "02f7801976f327ef2a41970f1cb4d89472ca3e3a12af0ce706973c1b11ee2006",
+    "reason": "Live OpenAI conformance confirmed that max reasoning requires Responses for this model."
+  },
+  {
+    "model": "gpt-6.2-astra",
+    "from_catalog_version": 18,
+    "to_catalog_version": 19,
+    "before": "da498315f324a26c21eb527661f0dc3ec7ebf97ab91466ca71bacfcf5f9579ff",
+    "after": "f37b95108cfbad083609d36c6ece1b2a7e043e768ff33ecf7e204bc2ff3b2090",
+    "reason": "Live OpenAI conformance confirmed that max reasoning requires Responses for this model."
+  },
+  {
+    "model": "gpt-6.2-sol",
+    "from_catalog_version": 18,
+    "to_catalog_version": 19,
+    "before": "3fc5026ab920efbdb39fdf6325bb8133bdf61e5f251c11ba960e913ca1d479a5",
+    "after": "d5944763eea1666163710cba79a02429ccd2f667801331f41b99455add5308c2",
+    "reason": "Live OpenAI conformance confirmed that max reasoning requires Responses for this model."
+  }
+]

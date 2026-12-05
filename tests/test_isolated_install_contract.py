@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import pytest
 
-from ci.isolated_install_acceptance import validate_evidence
+from ci.isolated_install_acceptance import validate_evidence, validate_provider_recovery
 from ci.nightly_programme import programme_errors
 
 
@@ -56,6 +56,55 @@ def test_isolated_install_rejects_false_claims(fault):
         second["controls"]["callbacks"] += 1
     with pytest.raises(AssertionError):
         validate_evidence(first, second)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "local_after_restore",
+        "missing_startup_outage",
+        "model_never_failed",
+        "no_recovery",
+    ],
+)
+def test_recovery_requires_local_work_before_restoring_the_provider(fault):
+    order = [
+        "recorder-blocked",
+        "recorder-released",
+        "local-operation",
+        "provider-restored",
+    ]
+    responses = [
+        ("/v1/models", 503),
+        ("/v1/chat/completions", 503),
+        ("/v1/chat/completions", 200),
+    ]
+    if fault == "local_after_restore":
+        order[-2:] = reversed(order[-2:])
+    elif fault == "missing_startup_outage":
+        responses.pop(0)
+    elif fault == "model_never_failed":
+        responses.pop(1)
+    elif fault == "no_recovery":
+        responses.pop()
+    if fault is None:
+        validate_provider_recovery("recover-recorder-first", order, responses)
+    else:
+        with pytest.raises(AssertionError):
+            validate_provider_recovery("recover-recorder-first", order, responses)
+
+
+def test_provider_first_and_auth_readiness_remain_separate():
+    validate_provider_recovery(
+        "recover-provider-first",
+        ["recorder-blocked", "provider-restored", "recorder-released"],
+        [("/v1/models", 200), ("/v1/responses", 200)],
+    )
+    auth = [("/v1/models", 401), ("/v1/models", 200), ("/v1/responses", 200)]
+    validate_provider_recovery("auth", ["provider-restored"], auth)
+    with pytest.raises(AssertionError, match="Credentials were not revalidated"):
+        validate_provider_recovery("auth", ["provider-restored"], [auth[0], auth[2]])
 
 
 @pytest.mark.parametrize(

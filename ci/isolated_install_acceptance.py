@@ -12,6 +12,40 @@ import threading
 import time
 from typing import ClassVar
 
+_MODEL_ENDPOINTS = {"/v1/chat/completions", "/v1/responses"}
+_OUTAGE_PHASES = {"recover", "recover-recorder-first"}
+_READINESS_ORDER = {
+    "seed": [],
+    "recover": ["local-operation", "provider-restored"],
+    "recover-recorder-first": [
+        "recorder-blocked",
+        "recorder-released",
+        "local-operation",
+        "provider-restored",
+    ],
+    "recover-provider-first": [
+        "recorder-blocked",
+        "provider-restored",
+        "recorder-released",
+    ],
+    "auth": ["provider-restored"],
+}
+
+
+def validate_provider_recovery(phase, order, responses):
+    """Require the injected provider failure and the phase-specific recovery order."""
+    assert order == _READINESS_ORDER[phase], (phase, order)
+    model_statuses = [status for path, status in responses if path in _MODEL_ENDPOINTS]
+    assert 200 in model_statuses, ("Missing successful model response", phase)
+    if phase in _OUTAGE_PHASES:
+        assert ("/v1/models", 503) in responses, "Startup never saw the provider outage"
+        assert model_statuses[0] == 503, "No model call failed before recovery"
+    if phase == "auth":
+        probes = [status for path, status in responses if path == "/v1/models"]
+        assert probes and probes[0] == 401 and 200 in probes, (
+            "Credentials were not revalidated after the 401"
+        )
+
 
 def validate_evidence(first, recovered):
     """A healthy child exit alone cannot certify isolation or retained recovery."""
@@ -45,11 +79,13 @@ def validate_evidence(first, recovered):
 class Provider(BaseHTTPRequestHandler):
     mode = "healthy"
     requests: ClassVar[list[str]] = []
+    responses: ClassVar[list[tuple[str, int]]] = []
 
     def log_message(self, *args):
         pass
 
     def reply(self, status, value, content_type="application/json"):
+        type(self).responses.append((self.path, status))
         body = value.encode() if isinstance(value, str) else json.dumps(value).encode()
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -57,19 +93,23 @@ class Provider(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def reply_provider_error(self, mode):
+        self.reply(
+            401 if mode == "auth" else 503,
+            {
+                "error": {
+                    "message": "controlled provider failure",
+                    "type": "invalid_api_key" if mode == "auth" else "server_error",
+                }
+            },
+        )
+
     def do_GET(self):
         type(self).requests.append(self.path)
         if self.path == "/v1/models":
-            if self.mode != "healthy":
-                return self.reply(
-                    401 if self.mode == "auth" else 503,
-                    {
-                        "error": {
-                            "message": "controlled startup",
-                            "type": "invalid_api_key",
-                        }
-                    },
-                )
+            mode = self.mode
+            if mode != "healthy":
+                return self.reply_provider_error(mode)
             return self.reply(
                 200,
                 {
@@ -93,6 +133,9 @@ class Provider(BaseHTTPRequestHandler):
     def do_POST(self):
         type(self).requests.append(self.path)
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        mode = self.mode
+        if self.path in _MODEL_ENDPOINTS and mode != "healthy":
+            return self.reply_provider_error(mode)
         text = (
             '{"count":0}'
             if "STRUCTURED_RUNTIME" in json.dumps(body)
@@ -188,6 +231,9 @@ def run(runtime, root, phase, endpoint, evidence):
         (root / name).unlink(missing_ok=True)
     database = None
     order = []
+    response_start = len(Provider.responses)
+    observed = root / "observed.json"
+    release = root / "release"
     if phase in ("recover-recorder-first", "recover-provider-first"):
         database = sqlite3.connect(root / "home-assistant_v2.db")
         database.execute("BEGIN EXCLUSIVE")
@@ -220,11 +266,16 @@ def run(runtime, root, phase, endpoint, evidence):
                     database.close()
                     database = None
                     order.append("recorder-released")
-                if phase != "seed" and (root / "observed.json").exists():
+                if not release.exists() and observed.exists():
+                    proof = json.loads(observed.read_text())
+                    if phase in _OUTAGE_PHASES:
+                        assert proof == {"state": "loaded", "local_operation": True}
+                        order.append("local-operation")
+                    else:
+                        assert phase == "auth" and proof["state"] == "setup_error"
                     Provider.mode = "healthy"
-                    if "provider-restored" not in order:
-                        order.append("provider-restored")
-                    (root / "release").touch()
+                    order.append("provider-restored")
+                    release.touch()
                 time.sleep(0.05)
             assert child.returncode == 0, f"isolated {phase} failed: see {log.name}"
         finally:
@@ -236,9 +287,10 @@ def run(runtime, root, phase, endpoint, evidence):
                 database.close()
     source = root / "result.json"
     result = json.loads(source.read_text())
+    responses = Provider.responses[response_start:]
+    validate_provider_recovery(phase, order, responses)
     result["readiness_order"] = order
-    if phase in ("recover-recorder-first", "recover-provider-first"):
-        assert order[0] == "recorder-blocked", "Recorder stall was not exercised"
+    result["provider_responses"] = responses
     (evidence / (phase + ".json")).write_text(json.dumps(result, indent=2))
     return result
 

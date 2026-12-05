@@ -416,9 +416,6 @@ def test_transition_rejects_removed_reasoning_effort() -> None:
     candidate = _catalog()
     _model(candidate)["reasoning"]["efforts"].remove("max")
     _model(candidate)["reasoning"]["by_api"]["responses"]["efforts"].remove("max")
-    _model(candidate)["reasoning"]["by_api"]["chat_completions"]["efforts"].remove(
-        "max"
-    )
 
     with pytest.raises(ValueError, match="cannot remove reasoning effort choices"):
         data.validate_catalog_transition(None, candidate)
@@ -428,7 +425,9 @@ def test_transition_rejects_removed_api_path() -> None:
     candidate = _catalog()
     model = _model(candidate)
     model["api"]["responses"] = False
-    model["reasoning"]["by_api"]["responses"]["efforts"] = []
+    reasoning = model["reasoning"]
+    reasoning["by_api"]["responses"]["efforts"] = []
+    reasoning["efforts"] = list(reasoning["by_api"]["chat_completions"]["efforts"])
     model["auto_api"] = "chat_completions"
     model["function_calling"].update(
         responses=False, chat_completions=True, preferred_api="chat_completions"
@@ -453,9 +452,9 @@ def test_transition_rejects_removed_function_calling_support() -> None:
 
 def test_transition_protects_api_specific_efforts_even_if_union_is_unchanged() -> None:
     candidate = _catalog()
-    _model(candidate)["reasoning"]["by_api"]["chat_completions"]["efforts"].remove("max")
+    _model(candidate)["reasoning"]["by_api"]["chat_completions"]["efforts"].remove("xhigh")
 
-    with pytest.raises(ValueError, match="reasoning effort choices.*chat_completions"):
+    with pytest.raises(ValueError, match=r"reasoning effort choices.*chat_completions"):
         data.validate_catalog_transition(None, candidate)
 
 

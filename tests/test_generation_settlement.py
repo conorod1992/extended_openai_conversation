@@ -65,6 +65,37 @@ async def test_failed_internal_write_does_not_add_an_outer_failure(with_readback
     invalidate.assert_not_called()
 
 
+async def test_transaction_settlement_keeps_write_and_readback_errors_private(caplog):
+    write_error = OSError("PRIVATE-WRITE-OUTCOME")
+    read_error = OSError("PRIVATE-READBACK-OUTCOME")
+    invalidate = Mock()
+    loop = asyncio.get_running_loop()
+    debug, threshold = loop.get_debug(), loop.slow_callback_duration
+    loop.set_debug(True)
+    loop.slow_callback_duration = 0
+    try:
+        with pytest.raises(OSError) as caught:
+            await _async_settle_transactional_save(
+                AsyncMock(side_effect=write_error)(),
+                Mock(),
+                Mock(),
+                AsyncMock(side_effect=read_error),
+                invalidate,
+            )
+        assert caught.value is write_error
+    finally:
+        loop.slow_callback_duration = threshold
+        loop.set_debug(debug)
+
+    invalidate.assert_called_once_with()
+    assert any(
+        record.name == "asyncio" and record.getMessage().startswith("Executing ")
+        for record in caplog.records
+    )
+    assert "PRIVATE-WRITE-OUTCOME" not in caplog.text
+    assert "PRIVATE-READBACK-OUTCOME" not in caplog.text
+
+
 @pytest.mark.parametrize("cancel", [False, True])
 @pytest.mark.parametrize("record_failure", [False, True])
 async def test_committed_followup_failure_preserves_generation(cancel, record_failure):

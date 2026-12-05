@@ -864,15 +864,21 @@
       "gpt-4o-mini",
       "gpt-4o-mini-2024-07-18",
       "gpt-5",
+      "gpt-5-2025-08-07",
       "gpt-5-mini",
+      "gpt-5-mini-2025-08-07",
       "gpt-5-nano",
+      "gpt-5-nano-2025-08-07",
       "gpt-5-pro",
+      "gpt-5-pro-2025-10-06",
       "gpt-5.1",
+      "gpt-5.1-2025-11-13",
       "gpt-5.2",
       "gpt-5.2-pro",
       "gpt-5.4",
       "gpt-5.4-mini",
       "gpt-5.4-nano",
+      "gpt-5.4-nano-2026-03-17",
       "gpt-5.4-pro",
       "gpt-5.5",
       "gpt-5.5-pro",
@@ -885,8 +891,12 @@
       "gpt-6-sol",
       "gpt-6.1-sol",
       "gpt-6.1-terra",
+      "gpt-6.2-astra",
+      "gpt-6.2-sol",
       "o3",
-      "o3-pro"
+      "o3-2025-04-16",
+      "o3-pro",
+      "o3-pro-2025-06-10"
     ],
     "api_mode": [
       "auto",
@@ -1119,5 +1129,5 @@
       240
     ]
   },
-  "catalogue_capability_digest": "0203f214f5c442a70ec766e54151ced825d2ae6cb1cce6f07ef0c3984880eae1"
+  "catalogue_capability_digest": "1e8f34df9169714781188c7033c147c4f13dcdb6a586e298fa95f0af906bce41"
 }

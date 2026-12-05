@@ -300,20 +300,30 @@ def test_gpt_62_reasoning_and_processing_tier_request_settings(model):
 
     capabilities = frontend_capabilities(model)
     assert capabilities["service_tier_options"] == ["auto", "default", "fast", "priority", "ultrafast"]
-    options = {"chat_model": model, "reasoning_effort": "max"}
+    chat_options = {
+        "chat_model": model,
+        "api_mode": "chat_completions",
+        "reasoning_effort": "xhigh",
+    }
     chat = build_provider_request_snapshot(
-        {**options, "api_mode": "chat_completions", "service_tier": "fast"}, {}
+        {**chat_options, "service_tier": "fast"}, {}
     )
-    assert chat.api_kwargs["reasoning_effort"] == "max"
+    assert chat.api_kwargs["reasoning_effort"] == "xhigh"
     assert chat.api_kwargs["service_tier"] == "fast"
     responses = build_provider_request_snapshot(
-        {**options, "api_mode": "responses", "service_tier": "ultrafast"}, {}
+        {
+            **chat_options,
+            "api_mode": "responses",
+            "reasoning_effort": "max",
+            "service_tier": "ultrafast",
+        },
+        {},
     )
     assert responses.api_kwargs["reasoning"] == {"effort": "max"}
     assert responses.api_kwargs["service_tier"] == "ultrafast"
     with pytest.raises(HomeAssistantError, match="requires Responses for the Ultrafast"):
         build_provider_request_snapshot(
-            {**options, "api_mode": "chat_completions", "service_tier": "ultrafast"}, {}
+            {**chat_options, "service_tier": "ultrafast"}, {}
         )
 
 

@@ -157,19 +157,22 @@ async def _create_entry(hass: Any) -> Any:
         context={"source": SOURCE_USER},
     )
     assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
-        {"api_provider": "openai"},
+        {CONF_NAME: "Live OpenAI End-to-End", const.CONF_API_PROVIDER: "openai"},
     )
     assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "openai_credentials"
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
-        {
-            CONF_NAME: "Live OpenAI End-to-End",
-            CONF_API_KEY: os.environ[_API_KEY_ENV],
-            const.CONF_SKIP_AUTHENTICATION: True,
-            const.CONF_API_PROVIDER: "openai",
-        },
+        {CONF_API_KEY: os.environ[_API_KEY_ENV], "advanced_provider_settings": True},
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "openai_advanced"
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {const.CONF_SKIP_AUTHENTICATION: True},
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     entry = result["result"]

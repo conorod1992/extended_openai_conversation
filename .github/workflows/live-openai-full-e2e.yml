@@ -74,14 +74,17 @@ jobs:
           if [ "$CURRENT_ENVIRONMENT_SHA" != "$BUILT_ENVIRONMENT_SHA" ]; then
             pip install -r requirements_test.txt
             pip install --upgrade homeassistant
-            python ci/install_ha_dependencies.py               --manifest custom_components/extended_openai_conversation_responses/manifest.json
           fi
+          # A fresh HA process imports these outside the integration manifest graph.
+          python ci/install_ha_dependencies.py \
+            --manifest custom_components/extended_openai_conversation_responses/manifest.json \
+            --integration infrared --integration radio_frequency
           pip check
 
       - name: Run bounded full live OpenAI journey
         run: |
           set -euo pipefail
-          pytest tests_real_ha/test_live_openai_full_e2e.py             -v --asyncio-mode=auto --timeout=300
+          pytest tests_real_ha/test_live_openai_full_e2e.py -v --asyncio-mode=auto --timeout=300
 
       - name: Add exact-candidate workflow metadata
         if: always()

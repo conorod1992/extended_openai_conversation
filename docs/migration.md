@@ -4,8 +4,8 @@ Extended OpenAI Conversation (Responses) began as a fork of `jekalmin/extended_o
 
 ## Upgrading this fork to 7.0.0
 
-7.0.0 is in preparation. Use this checklist to plan an upgrade from the
-published 6.8.3 release of **Extended OpenAI Conversation (Responses)**.
+Use this checklist to upgrade **Extended OpenAI Conversation (Responses)**
+from 6.8.3 to 7.0.0.
 For installations of the original project, see [Side-by-side
 installation](#side-by-side-installation).
 
@@ -78,6 +78,11 @@ Explicit model choices, Azure deployments, and custom-provider defaults
 carry over. If an earlier 7.0.0 build already saved Terra on a Chat
 Completions assistant that uses tools, select a compatible model in that
 assistant’s settings.
+
+For GPT-6 Astra, GPT-6.1 Sol, GPT-6.2 Astra, and GPT-6.2 Sol, **Max**
+reasoning requires **Responses**. If an assistant uses Max with Chat
+Completions, choose **Responses** to keep Max or select **XHigh** to keep
+using Chat Completions.
 
 ### Check behaviour that changes from 6.8.3
 
