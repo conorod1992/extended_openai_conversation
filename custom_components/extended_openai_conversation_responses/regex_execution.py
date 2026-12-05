@@ -201,6 +201,79 @@ elif op == "schema_keys":
             Draft202012Validator(explicit, registry=registry), instance, explicit
         ))
     output = {"results": [key in evaluated for key in keys], "invalid": []}
+elif op == "native_schema_keys":
+    from jsonschema import Draft202012Validator
+    from referencing import Registry
+    from referencing.jsonschema import DRAFT202012
+
+    queries = {tuple(path): set(keys) for path, keys in payload["queries"]}
+    children = {}
+    for path in queries:
+        for index, key in enumerate(path):
+            children.setdefault(path[:index], set()).add(key)
+    declared = {path: set() for path in queries}
+    seen = set()
+
+    def subschema(validator, schema):
+        return validator.evolve(
+            schema=schema,
+            _resolver=validator._resolver.in_subresource(DRAFT202012.create_resource(schema)),
+        )
+
+    def visit(validator, value, path):
+        schema = validator.schema
+        if not isinstance(schema, dict) or (id(schema), path) in seen:
+            return
+        seen.add((id(schema), path))
+        if "$ref" in schema:
+            resolved = validator._resolver.lookup(schema["$ref"])
+            visit(validator.evolve(schema=resolved.contents, _resolver=resolved.resolver), value, path)
+        for keyword in ("allOf", "anyOf", "oneOf"):
+            for branch in schema.get(keyword, ()):
+                child = subschema(validator, branch)
+                if child.is_valid(value):
+                    visit(child, value, path)
+        if "if" in schema:
+            condition = subschema(validator, schema["if"])
+            matches = condition.is_valid(value)
+            if matches:
+                visit(condition, value, path)
+            selected = schema.get("then" if matches else "else")
+            if selected is not None:
+                visit(subschema(validator, selected), value, path)
+        if isinstance(value, dict):
+            properties = schema.get("properties", {})
+            patterns = schema.get("patternProperties", {})
+            if path in queries:
+                declared[path].update(set(properties) & queries[path])
+                declared[path].update(set(schema.get("required", ())) & queries[path])
+                declared[path].update(
+                    key for key in queries[path] if any(re.search(pattern, key) for pattern in patterns)
+                )
+            for key, branch in schema.get("dependentSchemas", {}).items():
+                if key in value:
+                    visit(subschema(validator, branch), value, path)
+            for key in children.get(path, ()):
+                if key in properties:
+                    visit(subschema(validator, properties[key]), value[key], (*path, key))
+                for pattern, branch in patterns.items():
+                    if re.search(pattern, key):
+                        visit(subschema(validator, branch), value[key], (*path, key))
+        elif isinstance(value, list):
+            prefix = schema.get("prefixItems", ())
+            for index in children.get(path, ()):
+                branch = prefix[index] if index < len(prefix) else schema.get("items")
+                if branch is not None:
+                    visit(subschema(validator, branch), value[index], (*path, index))
+
+    schema, instance = payload["schema"], payload["instance"]
+    validator = Draft202012Validator(schema, registry=Registry())
+    if validator.is_valid(instance):
+        visit(validator, instance, ())
+    # Wildcard additionalProperties alone does not declare any business fields.
+    output = {"results": [
+        key in declared[tuple(path)] for path, keys in payload["queries"] for key in keys
+    ], "invalid": []}
 elif op == "sub_many":
     original = payload.get("text", "")
     text = original
@@ -408,6 +481,27 @@ def match_authored_schema_keys(
         )
         if matched
     }
+
+
+def match_native_schema_keys(
+    schema: Mapping[str, Any],
+    instance: Mapping[str, Any],
+    queries: dict[tuple[str | int, ...], set[str]],
+) -> dict[tuple[str | int, ...], set[str]]:
+    """Find explicit declarations at each native wrapper or action row."""
+    ordered = [(path, sorted(keys)) for path, keys in queries.items()]
+    result = _run_regex_worker(
+        {
+            "op": "native_schema_keys",
+            "schema": schema,
+            "instance": instance,
+            "queries": ordered,
+        }
+    )
+    matches = iter(
+        _checked_search_results(result, sum(len(keys) for _, keys in ordered))
+    )
+    return {path: {key for key in keys if next(matches)} for path, keys in ordered}
 
 
 def _checked_search_results(result: dict[str, Any], count: int) -> list[bool]:

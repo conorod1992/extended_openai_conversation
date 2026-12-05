@@ -18,6 +18,7 @@ from homeassistant.helpers.script import Script, async_validate_actions_config
 from .. import ha_actions
 from ..const import DOMAIN
 from ..exceptions import EffectOutcomeUnknown
+from ..execution_outcomes import execution_refused
 from ..script_lifecycle import async_cleanup_script, async_run_script
 from ..script_structure import iter_unvalidated_script_actions
 from ..template_diagnostics import private_template_diagnostics
@@ -50,12 +51,15 @@ class _AuthorizedScriptServices:
         exposed_entities: list[dict[str, Any]],
         internal_services: frozenset[tuple[str, str]] = frozenset(),
         authorize_action: Callable[[Mapping[str, Any]], None] | None = None,
+        *,
+        delayed: bool = False,
     ) -> None:
         self._hass = hass
         self._function = function
         self._exposed_entities = exposed_entities
         self._internal_services = internal_services
         self._authorize_action = authorize_action
+        self._delayed = delayed
         self.effect_outcome_unknown = False
 
     def __getattr__(self, name: str) -> Any:
@@ -74,14 +78,19 @@ class _AuthorizedScriptServices:
         # Internal rule guards/dispatchers enforce their own active-execution policy.
         targets = set()
         if (domain, service) not in self._internal_services:
-            targets = await ha_actions.async_authorize_ha_action(
-                self._hass,
-                domain,
-                service,
-                data=service_data,
-                target=target,
-                context=context,
-            )
+            try:
+                targets = await ha_actions.async_authorize_ha_action(
+                    self._hass,
+                    domain,
+                    service,
+                    data=service_data,
+                    target=target,
+                    context=context,
+                )
+            except HomeAssistantError:
+                if self._delayed:
+                    execution_refused()
+                raise
         if self._function is not None:
             self._function.validate_entity_ids(
                 self._hass,
@@ -139,6 +148,7 @@ class _AuthorizedDelayedScriptBus:
         users = getattr(store, "_users", None)
         user = users.get(self._user_id) if isinstance(users, Mapping) else None
         if getattr(user, "is_active", False) is not True:
+            execution_refused()
             raise HomeAssistantError(
                 "Scheduled Action originating user is no longer active"
             )
@@ -167,7 +177,12 @@ class _AuthorizedScriptHass:
     ) -> None:
         self._hass = hass
         self.services = _AuthorizedScriptServices(
-            hass, function, exposed_entities, internal_services, authorize_action
+            hass,
+            function,
+            exposed_entities,
+            internal_services,
+            authorize_action,
+            delayed=delayed_event_user_id is not None,
         )
         if delayed_event_user_id is not None:
             self.bus = _AuthorizedDelayedScriptBus(hass, delayed_event_user_id)

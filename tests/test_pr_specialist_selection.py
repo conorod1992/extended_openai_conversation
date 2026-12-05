@@ -1,10 +1,11 @@
 """Specialist PR lanes follow production dependencies, not just their workflows."""
 
 import json
+import re
 
 import pytest
 
-from ci.pr_validation import main, select
+from ci.pr_validation import POLICY, main, select
 
 COMPONENT = "custom_components/extended_openai_conversation_responses/"
 SKEW = "frontend-backend-version-skew"
@@ -76,6 +77,26 @@ def test_branch_filters_and_mixed_windows_paths_are_preserved():
 
 def test_shared_group_changes_force_full_selection():
     assert all(select(["ci/pr_dependency_groups.json"], "develop").values())
+
+
+def test_direct_workflow_helpers_select_their_consumers():
+    root = POLICY.parent.parent
+    expected = json.loads(POLICY.read_text(encoding="utf-8"))
+    missing = []
+    for lane, rule in expected.items():
+        workflow = root / ".github/workflows" / rule["workflow"]
+        helpers = set(
+            re.findall(
+                r"(?:ci|scripts)/[\w/.-]+\.(?:mjs|py|sh|json)\b",
+                workflow.read_text(encoding="utf-8"),
+            )
+        )
+        for path in sorted(helpers):
+            if (root / path).is_file() and not select([path], "develop", expected)[
+                lane
+            ]:
+                missing.append((workflow.name, path))
+    assert not missing
 
 
 def test_selector_cli_writes_dependency_aware_plan(tmp_path, monkeypatch, capsys):

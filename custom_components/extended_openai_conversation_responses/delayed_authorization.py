@@ -5,6 +5,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+
+from .execution_outcomes import execution_refused
 
 _RECHECK_ORIGIN: ContextVar[Callable[[HomeAssistant], Awaitable[None]] | None] = (
     ContextVar("eoai_delayed_origin_recheck", default=None)
@@ -25,4 +28,9 @@ def bind_delayed_origin(
 async def async_recheck_delayed_origin(hass: HomeAssistant) -> None:
     """Recheck a claimed workflow's caller before submitting an effect."""
     if (recheck := _RECHECK_ORIGIN.get()) is not None:
-        await recheck(hass)
+        try:
+            await recheck(hass)
+        except HomeAssistantError:
+            # Native Script's continue_on_error can consume the exception.
+            execution_refused()
+            raise

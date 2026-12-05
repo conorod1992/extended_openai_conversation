@@ -11,7 +11,9 @@
       "custom_components/extended_openai_conversation_responses/manifest.json",
       "ci/pr_validation.py",
       "ci/pr_workflows.json",
-      ".github/workflows/pr-validation.yml"
+      ".github/workflows/pr-validation.yml",
+      "ci/install_ha_dependencies.py",
+      "ci/specialist_evidence.py"
     ]
   },
   "ci-image-dev": {
@@ -33,7 +35,9 @@
       ".github/workflows/ci-image-dev.yml",
       "ci/pr_validation.py",
       "ci/pr_workflows.json",
-      ".github/workflows/pr-validation.yml"
+      ".github/workflows/pr-validation.yml",
+      "ci/ha_core_metadata.sh",
+      "ci/ha_dev_snapshot.py"
     ]
   },
   "ci-image-stable": {
@@ -81,7 +85,10 @@
       "ci/specialist_evidence.py",
       "ci/pr_validation.py",
       "ci/pr_workflows.json",
-      ".github/workflows/pr-validation.yml"
+      ".github/workflows/pr-validation.yml",
+      "ci/install_ha_dependencies.py",
+      "ci/install_ha_test_plugin.py",
+      "ci/resolve_ha_test_plugin.py"
     ]
   },
   "docs": {
@@ -148,7 +155,13 @@
       "tests_browser/real-ha-harness.mjs",
       "tests_browser/browser-helpers.mjs",
       "playwright*.config.mjs",
-      "hacs.json"
+      "hacs.json",
+      "ci/compatibility_evidence.py",
+      "ci/enhanced_summary.py",
+      "ci/ha_core_metadata.sh",
+      "ci/ha_dev_snapshot.py",
+      "ci/prepare_playwright_host.sh",
+      "ci/run_ha_dev_pytest.py"
     ],
     "dependency-groups": [
       "frontend",
@@ -209,7 +222,9 @@
       "ci/haos_supervisor_acceptance.py",
       "ci/pr_validation.py",
       "ci/pr_workflows.json",
-      ".github/workflows/pr-validation.yml"
+      ".github/workflows/pr-validation.yml",
+      "ci/resolve_haos_image.py",
+      "ci/specialist_evidence.py"
     ]
   },
   "ipv6-only-networking-acceptance": {
@@ -277,7 +292,10 @@
       ".github/workflows/release-smoke.yml",
       "ci/pr_validation.py",
       "ci/pr_workflows.json",
-      ".github/workflows/pr-validation.yml"
+      ".github/workflows/pr-validation.yml",
+      "ci/install_ha_dependencies.py",
+      "ci/reconcile_stable_environment.sh",
+      "ci/resolve_ha_test_plugin.py"
     ]
   },
   "resource-constrained": {
@@ -288,7 +306,11 @@
       "tests_stress/test_responses_scale_fairness.py",
       "ci/pr_validation.py",
       "ci/pr_workflows.json",
-      ".github/workflows/pr-validation.yml"
+      ".github/workflows/pr-validation.yml",
+      "ci/benchmark_work_admission.py",
+      "ci/install_ha_dependencies.py",
+      "ci/install_ha_test_plugin.py",
+      "ci/resolve_ha_test_plugin.py"
     ]
   },
   "side-by-side-isolation": {
@@ -305,7 +327,10 @@
       ".github/workflows/side-by-side-isolation.yml",
       "ci/pr_validation.py",
       "ci/pr_workflows.json",
-      ".github/workflows/pr-validation.yml"
+      ".github/workflows/pr-validation.yml",
+      "ci/reconcile_stable_environment.sh",
+      "ci/resolve_ha_test_plugin.py",
+      "ci/specialist_evidence.py"
     ]
   },
   "upgrade-acceptance": {
@@ -326,7 +351,9 @@
       "custom_components/extended_openai_conversation_responses/*storage*.py",
       "ci/pr_validation.py",
       "ci/pr_workflows.json",
-      ".github/workflows/pr-validation.yml"
+      ".github/workflows/pr-validation.yml",
+      "ci/prepare_historical_runtime.sh",
+      "ci/workflow_evidence.py"
     ],
     "dependency-groups": [
       "frontend",
@@ -375,7 +402,11 @@
       ".github/workflows/openai-sdk-compatibility.yml",
       "ci/pr_validation.py",
       "ci/pr_workflows.json",
-      ".github/workflows/pr-validation.yml"
+      ".github/workflows/pr-validation.yml",
+      "ci/check_ha_manifest_constraints.py",
+      "ci/ha_core_metadata.sh",
+      "ci/reconcile_stable_environment.sh",
+      "ci/resolve_ha_test_plugin.py"
     ]
   },
   "generator-proofs": {
@@ -393,7 +424,9 @@
       "requirements_test.txt",
       "pyproject.toml",
       "custom_components/extended_openai_conversation_responses/model_capabilities.py",
-      "custom_components/extended_openai_conversation_responses/request*.py"
+      "custom_components/extended_openai_conversation_responses/request*.py",
+      "ci/reconcile_stable_environment.sh",
+      "ci/resolve_ha_test_plugin.py"
     ]
   }
 }

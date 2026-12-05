@@ -29,6 +29,7 @@ from .ha_service_compat import (
     native_service_timing_effects,
     prepare_native_service_data,
 )
+from .regex_execution import match_native_schema_keys
 from .safety_hardening import _validate_execute_service_request
 from .schema_references import unconditional_schema_nodes
 
@@ -95,35 +96,58 @@ def _named_inputs(
     return names
 
 
-def _without_authored_inputs(
-    implementation: str, arguments: Mapping[str, Any], spec: Mapping[str, Any]
+async def _async_without_authored_inputs(
+    hass: HomeAssistant,
+    implementation: str,
+    arguments: Mapping[str, Any],
+    parameters: Mapping[str, Any],
+    validated: Mapping[str, Any],
 ) -> Mapping[str, Any]:
     """Keep authored inputs in the validated call and out of the action wrapper."""
-    schema = spec.get("parameters")
-    if not isinstance(schema, Mapping):
-        return arguments
     fields = _FIELDS | _ALIASES
-    inputs = _named_inputs(schema)
-    if implementation == _SINGLE:
-        authored_only = inputs - fields
-        return {
-            key: value for key, value in arguments.items() if key not in authored_only
-        }
-    authored_only = inputs - {"list"}
+    outer_fields = fields if implementation == _SINGLE else {"list"}
+    outer_authored = _named_inputs(parameters) - outer_fields
+    queries: dict[tuple[str | int, ...], set[str]] = {}
+    if extra := arguments.keys() - outer_fields - outer_authored:
+        queries[()] = extra
+    actions = arguments.get("list") if implementation == _MULTI else None
+    row_authored: set[str] = set()
+    if isinstance(actions, list):
+        row_authored = (
+            _named_inputs(parameters, path=(("properties", "list"), ("items",)))
+            - fields
+        )
+        for index, action in enumerate(actions):
+            if isinstance(action, Mapping) and (
+                extra := action.keys() - fields - row_authored
+            ):
+                queries["list", index] = extra
+    active = {}
+    if queries:
+        try:
+            active = await hass.async_add_executor_job(
+                match_native_schema_keys, parameters, validated, queries
+            )
+        except HomeAssistantError:
+            raise NativeActionInputError(
+                "Could not match authored native inputs to the configured tool schema"
+            ) from None
     wrapper = {
-        key: value for key, value in arguments.items() if key not in authored_only
+        key: value
+        for key, value in arguments.items()
+        if key not in outer_authored and key not in active.get((), ())
     }
-    if not isinstance(actions := wrapper.get("list"), list):
-        return wrapper
-    authored_only = (
-        _named_inputs(schema, path=(("properties", "list"), ("items",))) - fields
-    )
-    if authored_only:
+    if isinstance(actions, list) and (row_authored or active):
         wrapper["list"] = [
-            {key: value for key, value in action.items() if key not in authored_only}
+            {
+                key: value
+                for key, value in action.items()
+                if key not in row_authored
+                and key not in active.get(("list", index), ())
+            }
             if isinstance(action, Mapping)
             else action
-            for action in actions
+            for index, action in enumerate(actions)
         ]
     return wrapper
 
@@ -360,12 +384,17 @@ async def async_prepare_native_plan(
     require_due: Callable[[], None] | None = None,
     fixed_targets: bool = False,
     authored_spec: Mapping[str, Any] | None = None,
+    authored_arguments: Mapping[str, Any] | None = None,
 ) -> PreparedNativePlan:
     """Prepare every member before admission or dispatch. A saved plan fixes scope."""
     from .functions.native import NativeFunction
 
-    if authored_spec is not None:
-        arguments = _without_authored_inputs(implementation, arguments, authored_spec)
+    if authored_spec is not None and isinstance(
+        parameters := authored_spec.get("parameters"), Mapping
+    ):
+        arguments = await _async_without_authored_inputs(
+            hass, implementation, arguments, parameters, authored_arguments or arguments
+        )
     fixed_targets = fixed_targets or due_at is not None or saved is not None
     records: list[dict[str, Any]]
     if saved is not None:

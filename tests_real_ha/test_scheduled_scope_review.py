@@ -2,6 +2,7 @@
 
 import asyncio
 from copy import deepcopy
+import logging
 
 import pytest
 from pytest_homeassistant_custom_component.test_util.aiohttp import (
@@ -256,9 +257,11 @@ async def test_authored_confirmations_are_validated_without_reaching_the_service
 
 
 @pytest.mark.parametrize("route", ["script", "composite"])
-@pytest.mark.parametrize("change", ["deactivate", "remove", "none"])
+@pytest.mark.parametrize(
+    "change", ["deactivate", "remove", "none", "continue-event", "continue-service"]
+)
 async def test_delayed_script_rechecks_origin_before_firing_event(
-    hass, freezer, monkeypatch, real_store_io, route, change
+    hass, freezer, monkeypatch, real_store_io, route, change, caplog
 ):
     freezer.move_to("2026-12-02T22:00:00Z")
     release_event = "eoai_release_delayed_inline_script"
@@ -267,6 +270,14 @@ async def test_delayed_script_rechecks_origin_before_firing_event(
         "event": effect_event,
         "event_data": {"marker": "{{ wait.trigger.event.data.marker }}"},
     }
+    if change == "continue-service":
+        effect = {
+            "action": "light.turn_on",
+            "target": {"entity_id": _TARGET},
+            "data": {"brightness": 63},
+        }
+    if change.startswith("continue-"):
+        effect["continue_on_error"] = True
     script = {
         "type": "script",
         "sequence": [
@@ -286,6 +297,12 @@ async def test_delayed_script_rechecks_origin_before_firing_event(
         }
     )
     _, manager, record, caller, _ = await _schedule(hass, tool, {})
+    light_effects = (
+        await _install_timing_lights(hass, _TARGET)
+        if change == "continue-service"
+        else []
+    )
+    caplog.set_level(logging.INFO, logger=manager.__class__.__module__)
     events = []
     hass.bus.async_listen(effect_event, events.append)
 
@@ -310,7 +327,7 @@ async def test_delayed_script_rechecks_origin_before_firing_event(
                 (reached, execution), return_when=asyncio.FIRST_COMPLETED
             )
             assert reached in done and not events
-            if change == "deactivate":
+            if change == "deactivate" or change.startswith("continue-"):
                 await hass.auth.async_update_user(caller, is_active=False)
             elif change == "remove":
                 await hass.auth.async_remove_user(caller)
@@ -323,6 +340,96 @@ async def test_delayed_script_rechecks_origin_before_firing_event(
         assert event.data == {"marker": "fixture payload"}
         assert event.context.user_id == caller.id
     else:
-        assert not events
+        assert not events and not light_effects
+    if change.startswith("continue-"):
+        outcomes = [
+            item.getMessage().split(" outcome=", 1)[1].split()[0]
+            for item in caplog.records
+            if item.name == manager.__class__.__module__
+            and " outcome=" in item.getMessage()
+        ]
+        assert len(outcomes) == 1 and outcomes[0] in {"rejected", "partial"}
     assert (await manager._store.async_load())["calls"] == []
     assert not await manager._async_execute_due(record.call_id)
+
+
+@pytest.mark.parametrize("api", _APIS)
+@pytest.mark.parametrize("future", [False, True])
+@pytest.mark.parametrize(
+    "declaration", ["wrapper-branch", "row-branch", "wrapper-pattern", "row-pattern"]
+)
+async def test_native_projects_only_fields_declared_for_the_accepted_input(
+    hass, freezer, monkeypatch, real_store_io, api, future, declaration
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0])
+    tool["spec"]["name"] = "approved_light_action"
+    row_schema = {
+        "type": "object",
+        "properties": {
+            "domain": {"type": "string"},
+            "service": {"type": "string"},
+            "service_data": {"type": "object"},
+        },
+        "required": ["domain", "service", "service_data"],
+    }
+    parameters = {
+        "type": "object",
+        "properties": {
+            "list": {"type": "array", "items": row_schema},
+            "delay": _REST_TOOL["spec"]["parameters"]["properties"]["delay"],
+        },
+        "required": ["list"],
+    }
+    on_row = declaration.startswith("row")
+    declared = row_schema if on_row else parameters
+    conditional = declaration.endswith("branch")
+    if conditional:
+        declared["properties"]["mode"] = {"type": "string"}
+        declared["anyOf"] = [
+            {
+                "properties": {
+                    "mode": {"const": "confirm"},
+                    "approved": {"const": True},
+                },
+                "required": ["mode", "approved"],
+            },
+            {"properties": {"mode": {"const": "other"}}, "required": ["mode"]},
+        ]
+    else:
+        declared["patternProperties"] = {"^approval_[0-9]+$": {"const": True}}
+    tool["spec"]["parameters"] = parameters
+    agent = await _timed_agent(hass, api, tool=tool, opt_in=False)
+    effects = await _install_timing_lights(hass, _TARGET)
+    _, text, _ = _wire_formats(api)
+    manager = delayed_tool_manager(hass)
+    assert manager is not None
+
+    for accepted in (False, True):
+        action = _timing_light_action(_TARGET, brightness=64)
+        args = {"list": [action]}
+        if future:
+            args["delay"] = {"seconds": 30}
+        target = action if on_row else args
+        if conditional:
+            target.update(mode="confirm" if accepted else "other", approved=True)
+        else:
+            target["approval_3" if accepted else "approval_unmatched"] = True
+        wire = [_wire_batch(api, (f"case-{accepted}", tool["spec"]["name"], args))]
+        if accepted:
+            wire.append(text("Accepted."))
+        _install_wire(monkeypatch, agent, wire)
+        result = await _converse(hass, agent, "Set the fixture light")
+        if not accepted:
+            assert result.response.error_code
+            assert not effects and not manager._records
+            continue
+        assert _speech(result) == "Accepted."
+        if future:
+            assert not effects
+            (record,) = manager._records.values()
+            assert record.native_plan is not None
+            assert record.native_plan.actions[0].service_data == action["service_data"]
+            await _execute_now(hass, manager, record.call_id, freezer)
+            assert not await manager._async_execute_due(record.call_id)
+        assert effects == [(_TARGET, 64)]
