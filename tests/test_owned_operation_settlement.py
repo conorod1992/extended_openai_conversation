@@ -180,6 +180,40 @@ async def test_cancelled_owner_reports_native_failure_without_background_error(o
         loop.set_exception_handler(previous_handler)
 
 
+@pytest.mark.parametrize("fails", [False, True])
+async def test_owned_outcome_stays_private_in_asyncio_slow_task_log(
+    owned_runner, fails, caplog
+):
+    private = "PRIVATE-OWNED-OUTCOME"
+    failure = OSError(private)
+
+    async def operation():
+        if fails:
+            raise failure
+        return private
+
+    loop = asyncio.get_running_loop()
+    debug, threshold = loop.get_debug(), loop.slow_callback_duration
+    loop.set_debug(True)
+    loop.slow_callback_duration = 0
+    try:
+        if fails:
+            with pytest.raises(OSError) as caught:
+                await owned_runner(operation)
+            assert caught.value is failure
+        else:
+            assert await owned_runner(operation) == private
+    finally:
+        loop.slow_callback_duration = threshold
+        loop.set_debug(debug)
+
+    assert any(
+        record.name == "asyncio" and record.getMessage().startswith("Executing ")
+        for record in caplog.records
+    )
+    assert private not in caplog.text
+
+
 @pytest.mark.parametrize("outcome", ["success", "failure", "cancelled"])
 @pytest.mark.parametrize("settle", [_async_settle_store_io, _async_settle_native_edit])
 async def test_already_settled_future_has_no_extra_task_or_loop_turn(settle, outcome):
