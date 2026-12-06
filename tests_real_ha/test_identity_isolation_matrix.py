@@ -20,10 +20,14 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUs
 from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_CHAT_COMPLETIONS,
     CONF_API_MODE,
+    CONF_CHAT_MODEL,
+    CONF_FUNCTION_TOOLS,
     CONF_MEMORY_MODE,
+    CONF_REASONING_EFFORT,
     CONF_SKIP_AUTHENTICATION,
     CONFIG_ENTRY_VERSION,
     DEFAULT_AI_TASK_OPTIONS,
+    DEFAULT_WORKING_DIRECTORY,
     DOMAIN,
     MEMORY_MODE_MANUAL,
     SERVICE_PROCESS,
@@ -39,10 +43,12 @@ from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
 from homeassistant.const import CONF_API_KEY, CONF_NAME
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.template import Template
 from tests_real_ha.process_harness import ensure_staged_custom_components_package
-from tests_real_ha.test_acceptance_lifecycle import _setup_entry, _subentry
+from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry, _subentry
 from tests_real_ha.test_ai_task_runtime import FakeClient
 from tests_real_ha.test_management_backend_acceptance import _admin_client
+from tests_real_ha.test_provider_wire_e2e import _chat_sse_text, _install_wire
 
 _ORIGINAL_DOMAIN = "extended_openai_conversation"
 _ORIGINAL_RELEASE = "2.0.2"
@@ -94,6 +100,67 @@ def _row(hass: HomeAssistant, entry: MockConfigEntry, domain: str):
 
 def _speech(result: Any) -> str:
     return result.response.as_dict()["speech"]["plain"]["speech"]
+
+
+async def _assert_fork_default_prompt_turn(hass, agent, agent_id):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        wire = _install_wire(monkeypatch, agent, [_chat_sse_text("Fork prompt ready")])
+        result = await conversation.async_converse(
+            hass=hass,
+            text="Check the assistant prompt",
+            conversation_id=None,
+            context=Context(),
+            language="en",
+            agent_id=agent_id,
+        )
+    assert result.response.error_code is None
+    assert _speech(result) == "Fork prompt ready"
+    assert len(wire.requests) == 1
+    messages = wire.requests[0]["body"]["messages"]
+    workspace = Path(hass.config.config_dir) / DEFAULT_WORKING_DIRECTORY
+    workspace_lines = [
+        line
+        for message in messages
+        if message["role"] in {"system", "developer"}
+        for line in message["content"].splitlines()
+        if line.startswith("- Workspace:")
+    ]
+    assert workspace_lines == [f"- Workspace: {workspace}"]
+
+
+@pytest.mark.parametrize("original_first", [False, True])
+async def test_default_prompt_owns_legacy_template_alias(hass, original_first):
+    """A competing template manager can overwrite or delete HA's shared alias."""
+    template = Template("{{ extended_openai.working_directory() }}", hass)
+    globals_ = template._env.globals
+    foreign_workspace = str(Path(hass.config.config_dir) / _ORIGINAL_DOMAIN)
+    foreign_helper = {"working_directory": lambda: foreign_workspace}
+    if original_first:
+        globals_["extended_openai"] = foreign_helper
+
+    entry = _make_entry(
+        "Prompt ownership",
+        include_ai_task=False,
+        conversation_options={
+            CONF_API_MODE: API_MODE_CHAT_COMPLETIONS,
+            CONF_CHAT_MODEL: "gpt-5.6",
+            CONF_REASONING_EFFORT: "none",
+            CONF_FUNCTION_TOOLS: [],
+        },
+    )
+    await _setup_entry(hass, entry)
+    if not original_first:
+        globals_["extended_openai"] = foreign_helper
+        assert template.async_render() == foreign_workspace
+
+    agent_id = _row(hass, entry, conversation.DOMAIN).entity_id
+    agent = conversation.async_get_agent(hass, agent_id)
+    await _assert_fork_default_prompt_turn(hass, agent, agent_id)
+
+    # The other integration's unload deletes the shared name in both orders.
+    globals_.pop("extended_openai")
+    await _assert_fork_default_prompt_turn(hass, agent, agent_id)
+    assert "extended_openai" not in globals_
 
 
 async def _catalog(client: Any) -> list[dict[str, Any]]:
@@ -475,6 +542,18 @@ async def _side_by_side_child(config_dir: Path) -> None:
             item for item in fork.subentries.values()
             if item.subentry_type == "conversation"
         )
+        assert hass.config_entries.async_update_subentry(
+            fork,
+            fork_subentry,
+            data={
+                **fork_subentry.data,
+                CONF_API_MODE: API_MODE_CHAT_COMPLETIONS,
+                CONF_CHAT_MODEL: "gpt-5.6",
+                CONF_REASONING_EFFORT: "none",
+                CONF_FUNCTION_TOOLS: [],
+            },
+        )
+        await hass.async_block_till_done()
         from custom_components.extended_openai_conversation_responses.memory import (
             async_get_memory,
         )
@@ -517,14 +596,14 @@ async def _side_by_side_child(config_dir: Path) -> None:
                 )
             )
 
-        fork_agent._async_handle_chat_log = fork_service_answer
-        response = await hass.services.async_call(
-            DOMAIN,
-            SERVICE_PROCESS,
-            {"text": "route through the fork", "agent_id": fork_conversation_id},
-            blocking=True,
-            return_response=True,
-        )
+        with patch.object(fork_agent, "_async_handle_chat_log", fork_service_answer):
+            response = await hass.services.async_call(
+                DOMAIN,
+                SERVICE_PROCESS,
+                {"text": "route through the fork", "agent_id": fork_conversation_id},
+                blocking=True,
+                return_response=True,
+            )
         assert response["response"] == "FORK_SERVICE_ROUTE_MARKER"
         with pytest.raises(HomeAssistantError):
             await hass.services.async_call(
@@ -561,6 +640,7 @@ async def _side_by_side_child(config_dir: Path) -> None:
         assert original.state is ConfigEntryState.NOT_LOADED
         assert fork.state is ConfigEntryState.LOADED
         assert conversation.async_get_agent(hass, fork_conversation_id) is fork_agent
+        await _assert_fork_default_prompt_turn(hass, fork_agent, fork_conversation_id)
         assert hass.data[DATA_PANELS]["extended-openai"] == fork_panel
         assert (
             fork_workspace / "ownership-marker.txt"

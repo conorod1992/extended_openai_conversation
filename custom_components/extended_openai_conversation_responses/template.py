@@ -30,6 +30,14 @@ TEMPLATE_SKILL_DIR = "skill_dir"
 _MISSING = object()
 
 
+def prompt_template_helpers(hass: HomeAssistant) -> dict[str, Callable[..., Any]]:
+    """Provide the fork's helper namespace without using HA's shared global."""
+    manager = hass.data.get(DOMAIN, {}).get(DATA_TEMPLATE_MANAGER)
+    if not isinstance(manager, ExtendedOpenAITemplateManager):
+        manager = ExtendedOpenAITemplateManager(hass)
+    return manager._extended_openai.copy()
+
+
 async def async_setup_templates(hass: HomeAssistant, entry_id: str) -> bool:
     """Set up template functions for one loaded config entry."""
     # This setup point runs after conversation entities have been forwarded and is
