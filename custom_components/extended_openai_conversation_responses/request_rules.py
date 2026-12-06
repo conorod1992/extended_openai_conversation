@@ -26,6 +26,7 @@ from typing import Any, NamedTuple, cast
 import unicodedata
 from urllib.parse import quote
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Context, Event, HomeAssistant, ServiceCall, callback
@@ -33,7 +34,11 @@ from homeassistant.exceptions import HomeAssistantError, TemplateError
 from homeassistant.helpers import condition as ha_condition, config_validation as cv
 from homeassistant.helpers.script import Script, async_validate_actions_config
 from homeassistant.helpers.script_variables import ScriptVariables
-from homeassistant.helpers.template import Template, is_template_string
+from homeassistant.helpers.template import (
+    Template,
+    TemplateEnvironment,
+    is_template_string,
+)
 from homeassistant.helpers.trace import StopReason, script_execution_cv
 from homeassistant.helpers.typing import UNDEFINED
 
@@ -3269,6 +3274,37 @@ async def _async_guest_functions_allowed(
     return True
 
 
+class _GuestEffectTemplate(Template):
+    """Keep Guest Rule helpers local to one HA render, including imports."""
+
+    def __init__(
+        self, source: str, hass: HomeAssistant, policy: GuestCapabilityPolicy
+    ) -> None:
+        super().__init__(source, hass)
+        from .template import TEMPLATE_EXTENDED_OPENAI, template_helpers
+
+        self._helpers = {
+            TEMPLATE_EXTENDED_OPENAI: template_helpers(hass, guest_policy=policy)
+        }
+        self._guest_environment: (
+            tuple[TemplateEnvironment, TemplateEnvironment] | None
+        ) = None
+
+    @property
+    def _env(self) -> TemplateEnvironment:
+        shared = super()._env
+        if self._guest_environment is not None and self._guest_environment[0] is shared:
+            return self._guest_environment[1]
+        # A contextless import resolves globals on its own template. Use HA's
+        # loader and sandbox with a fresh import cache for each render. Repeated
+        # imports in that render still share their module as usual.
+        environment = shared.overlay()
+        environment.globals = {**shared.globals, **self._helpers}
+        environment.template_cache = WeakValueDictionary()
+        self._guest_environment = (shared, environment)
+        return environment
+
+
 def _guest_template_reads_allowed(
     hass: HomeAssistant,
     value: Any,
@@ -3277,8 +3313,6 @@ def _guest_template_reads_allowed(
 ) -> bool:
     """Authorize the state dependencies of every local-rule template."""
     from jinja2 import meta
-
-    from homeassistant.helpers.template import Template, TemplateEnvironment
 
     if isinstance(value, Mapping):
         return all(
@@ -3292,8 +3326,8 @@ def _guest_template_reads_allowed(
     source = value.template if isinstance(value, Template) else value
     if not isinstance(source, str) or ("{{" not in source and "{%" not in source):
         return True
-    template = Template(source, hass)
-    environment = TemplateEnvironment(hass, limited=False, strict=False)
+    template = _GuestEffectTemplate(source, hass, policy)
+    environment = template._env
     unknown = (
         meta.find_undeclared_variables(environment.parse(source))
         - set(slots)
@@ -3339,10 +3373,11 @@ class _GuestReadTemplate(Template):
 
     def async_render_to_info(self, *args: Any, **kwargs: Any) -> Any:
         policy = self._policy()
-        info = self._source.async_render_to_info(*args, **kwargs)
-        if policy.guest_active and not _guest_render_info_allowed(
-            self.hass, info, policy
-        ):
+        if not policy.guest_active:
+            return self._source.async_render_to_info(*args, **kwargs)
+        source = _GuestEffectTemplate(self._source.template, self.hass, policy)
+        info = source.async_render_to_info(*args, **kwargs)
+        if not _guest_render_info_allowed(self.hass, info, policy):
             # ValueError deliberately bypasses HA's ConditionError fallback and
             # continue_on_error handling for ordinary HomeAssistantError values.
             raise _GuestTemplateDenied(GUEST_MODE_UNAVAILABLE)

@@ -42,6 +42,7 @@ from ..operation_settlement import (
     async_settle_owned_operation as _async_settle_native_edit,
 )
 from ..operational_errors import log_handled_failure
+from ..skill_availability import CANONICAL_SKILL_LOADER_PATH
 from ..skills import SkillManager
 from .base import Function
 from .exact_text import exact_text_template, render_exact_text
@@ -393,16 +394,24 @@ class ReadFileFunction(FileFunction):
         exposed_entities,
     ):
         """Read file contents."""
+        from ..template import TEMPLATE_EXTENDED_OPENAI, template_helpers
+
         path_template = function_config.get("path")
+        template_source = str(getattr(path_template, "template", ""))
+        helper = template_helpers(hass)
+        template_arguments = {TEMPLATE_EXTENDED_OPENAI: helper, **arguments}
+        # Reserve the helper in the maintained loader. Ordinary file tools
+        # retain Jinja's precedence for authored arguments over globals.
+        if template_source == CANONICAL_SKILL_LOADER_PATH:
+            template_arguments[TEMPLATE_EXTENDED_OPENAI] = helper
         page_offset = None
         if offset_template := function_config.get("page_offset"):
             try:
                 page_offset = _parse_file_page_offset(
-                    offset_template.async_render(arguments, parse_result=False)
+                    offset_template.async_render(template_arguments, parse_result=False)
                 )
             except (ValueError, HomeAssistantError) as err:
                 return backend_failure(str(err), err)
-        template_source = str(getattr(path_template, "template", ""))
 
         # Skill templates render under the publish/remove boundary. Capture the
         # actual helper lookups, rather than assuming a particular argument name.
@@ -417,7 +426,7 @@ class ReadFileFunction(FileFunction):
                 try:
                     with manager.capture_rendered_directories() as directories:
                         path_str = path_template.async_render(
-                            arguments, parse_result=False
+                            template_arguments, parse_result=False
                         )
                 except HomeAssistantError as err:
                     return backend_failure(str(err), err)
@@ -431,7 +440,9 @@ class ReadFileFunction(FileFunction):
             # A literal or comment mentioning the helper grants no Skill access.
         else:
             try:
-                path_str = path_template.async_render(arguments, parse_result=False)
+                path_str = path_template.async_render(
+                    template_arguments, parse_result=False
+                )
             except HomeAssistantError as err:
                 if "skill_dir" not in template_source:
                     raise
@@ -440,7 +451,7 @@ class ReadFileFunction(FileFunction):
         allow_dirs = self._render_allow_dirs(
             hass,
             function_config.get("allow_dir", []),
-            arguments,
+            template_arguments,
             include_defaults=not function_config.get("restrict_to_allow_dir", False),
         )
         return await self._async_read(

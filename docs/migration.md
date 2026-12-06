@@ -188,6 +188,13 @@ They do not share:
 
 This makes it possible to test the fork without immediately removing the original integration.
 
+EOAI binds its own helpers in conversation prompts, Guest Request Rule effects,
+and the [documented Read file Skill syntax](functions/file-tools.md#read-a-file).
+Plain Home Assistant automations and scripts that use the legacy `extended_openai`
+global still share that name across integrations.
+If removing the original leaves the global unavailable to an automation, reload
+the EOAI integration to register it again.
+
 ## Config entries are not migrated automatically
 
 Add **Extended OpenAI Conversation (Responses)** as a new integration and configure its conversation agents separately.

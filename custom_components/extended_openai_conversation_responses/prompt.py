@@ -149,7 +149,7 @@ def _render_template(
         rendered_template = template.Template(raw, hass)
         _TEMPLATE_CACHE[key] = rendered_template
     from .conversation import _ACTIVE_GUEST_POLICY
-    from .template import TEMPLATE_EXTENDED_OPENAI, prompt_template_helpers
+    from .template import TEMPLATE_EXTENDED_OPENAI, template_helpers
 
     token = _ACTIVE_GUEST_POLICY.set(guest_policy) if guest_policy is not None else None
     try:
@@ -162,7 +162,7 @@ def _render_template(
                         "current_device_id": current_device_id,
                         "user_input": user_input,
                         "skills": skills,
-                        TEMPLATE_EXTENDED_OPENAI: prompt_template_helpers(hass),
+                        TEMPLATE_EXTENDED_OPENAI: template_helpers(hass),
                     },
                     parse_result=False,
                 )

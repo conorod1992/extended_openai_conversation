@@ -17,6 +17,9 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUser
 
+from custom_components.extended_openai_conversation_responses import (
+    template as eoai_template,
+)
 from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_CHAT_COMPLETIONS,
     CONF_API_MODE,
@@ -32,21 +35,31 @@ from custom_components.extended_openai_conversation_responses.const import (
     MEMORY_MODE_MANUAL,
     SERVICE_PROCESS,
 )
+from custom_components.extended_openai_conversation_responses.guest_mode import (
+    GuestCapabilityPolicy,
+)
 from custom_components.extended_openai_conversation_responses.local_intents import (
     CONF_LOCAL_INTENTS_ENABLED,
 )
 from custom_components.extended_openai_conversation_responses.management_ui import (
     WS_COMMAND,
 )
+from custom_components.extended_openai_conversation_responses.request_rules import (
+    RequestRuleRuntime,
+    _guest_template_reads_allowed,
+    async_evaluate_rule,
+)
 from homeassistant.components import ai_task, conversation
+from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
 from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
 from homeassistant.const import CONF_API_KEY, CONF_NAME
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.template import Template
+from homeassistant.helpers.template import Template, async_load_custom_templates
 from tests_real_ha.process_harness import ensure_staged_custom_components_package
 from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry, _subentry
 from tests_real_ha.test_ai_task_runtime import FakeClient
+from tests_real_ha.test_cross_feature_acceptance import _rule
 from tests_real_ha.test_management_backend_acceptance import _admin_client
 from tests_real_ha.test_provider_wire_e2e import _chat_sse_text, _install_wire
 
@@ -161,6 +174,100 @@ async def test_default_prompt_owns_legacy_template_alias(hass, original_first):
     globals_.pop("extended_openai")
     await _assert_fork_default_prompt_turn(hass, agent, agent_id)
     assert "extended_openai" not in globals_
+
+
+@pytest.mark.parametrize("import_macro", [False, True])
+async def test_guest_rule_effect_owns_helper_with_live_policy(
+    hass, monkeypatch, tmp_path, import_macro
+):
+    """Guest preflight and native Script rendering each use their own authority."""
+    entry = _make_entry("Guest helper ownership", include_ai_task=False)
+    await _setup_entry(hass, entry)
+    agent_id = _row(hass, entry, conversation.DOMAIN).entity_id
+    agent = conversation.async_get_agent(hass, agent_id)
+    public = "sensor.guest_helper_public"
+    revoked = "sensor.guest_helper_revoked"
+    excluded = "sensor.guest_helper_excluded"
+    for entity_id, state in (
+        (public, "fixture-public"),
+        (revoked, "fixture-revoked"),
+        (excluded, "fixture-excluded"),
+    ):
+        hass.states.async_set(entity_id, state)
+        async_expose_entity(hass, conversation.DOMAIN, entity_id, True)
+
+    lookup = (
+        "extended_openai.exposed_entities() | map(attribute='state') | sort | join(',')"
+    )
+    template = "{{ " + lookup + " }}"
+    blocked = "{{ states('sensor.guest_helper_excluded') }}"
+    if import_macro:
+        directory = tmp_path / "custom_templates"
+        directory.mkdir()
+        (directory / "guest_helper.jinja").write_text(
+            "{% set snapshot = " + lookup + " %}"
+            "{% macro names() %}{{ snapshot }}{% endmacro %}"
+            "{% macro blocked() %}" + blocked + "{% endmacro %}",
+            encoding="utf-8",
+        )
+        await async_load_custom_templates(hass)
+        template = (
+            "{% from 'guest_helper.jinja' import names %}"
+            "{% from 'guest_helper.jinja' import names as again %}"
+            "{{ names() if names() == again() else 'inconsistent fixture' }}"
+        )
+        blocked = "{% from 'guest_helper.jinja' import blocked %}{{ blocked() }}"
+
+    shared = Template(template, hass)
+    foreign = {
+        "exposed_entities": lambda: [{"entity_id": excluded, "state": "fixture-excluded"}]
+    }
+    environment = shared._env
+    monkeypatch.setitem(environment.globals, "extended_openai", foreign)
+    # Warm HA's template and default import-module caches with the foreign result.
+    assert shared.async_render() == "fixture-excluded"
+
+    initial = GuestCapabilityPolicy(True, readable_entity_ids=frozenset({public, revoked}))
+    tightened = GuestCapabilityPolicy(True, readable_entity_ids=frozenset({public}))
+    assert not _guest_template_reads_allowed(hass, blocked, initial, {})
+    await agent._request_rules.async_create(
+        _rule(
+            "local_action",
+            {
+                "actions": [{"set_conversation_response": template}],
+                "success_response": "unused",
+                "failure_response": "Rule failed",
+            },
+            phrase="check guest helper",
+        )
+    )
+    seen = []
+    expose = eoai_template._exposed_entities
+
+    def observe(hass, policy):
+        assert environment.globals["extended_openai"] is foreign
+        entities = expose(hass, policy)
+        seen.append((policy, {entity["state"] for entity in entities}))
+        return entities
+
+    monkeypatch.setattr(eoai_template, "_exposed_entities", observe)
+    outcome = await async_evaluate_rule(
+        hass,
+        agent._request_rules,
+        RequestRuleRuntime(),
+        "check guest helper",
+        "guest-helper-fixture",
+        guest_policy=initial,
+        live_guest_policy=lambda: tightened,
+    )
+    assert outcome is not None and outcome.successful
+    assert outcome.response == "fixture-public"
+    assert seen == [
+        (initial, {"fixture-public", "fixture-revoked"}),
+        (tightened, {"fixture-public"}),
+    ]
+    assert environment.globals["extended_openai"] is foreign
+    assert shared.async_render() == "fixture-excluded"
 
 
 async def _catalog(client: Any) -> list[dict[str, Any]]:
