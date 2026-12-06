@@ -308,6 +308,29 @@ def test_ordinary_ci_does_not_replace_complete_heavy_nightly(nightly_change):
         certify(actions, SOURCE)
 
 
+@pytest.mark.parametrize("missing", [None, "static", "native"])
+def test_heavy_browser_certification_requires_both_workflow_partitions(missing):
+    actions = CohortActions()
+    nightly = actions.runs["enhanced-stress.yml"][0]
+    jobs = [
+        job
+        for job in actions.jobs[nightly["id"]]
+        if not job["name"].startswith("browser / heavy")
+    ]
+    jobs.extend(
+        {"name": f"browser / heavy / {partition}", "conclusion": "success"}
+        for partition in ("static", "native")
+        if partition != missing
+    )
+    actions.jobs[nightly["id"]] = jobs
+    if missing is None:
+        assert certify(actions, SOURCE)["enhanced-stress.yml"] == nightly["html_url"]
+    else:
+        jobs.append({"name": "browser / heavy", "conclusion": "success"})
+        with pytest.raises(RuntimeError, match="Full heavy nightly jobs are required"):
+            certify(actions, SOURCE)
+
+
 def test_unrelated_workflow_and_cancelled_or_skipped_runs_do_not_count():
     actions = CohortActions()
     actions.runs["ci.yml"][0]["workflow_id"] = 999
