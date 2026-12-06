@@ -254,6 +254,8 @@ _RECALL_COURTESY_CLAUSE = (
     rf"|{_RECALL_CONVERSATIONAL_CLAUSE}"
     r"|i\s+just\s+want\s+to\s+remember,?\s+if\s+you\s+can\s+help"
     r"|could\s+you\s+tell\s+me\s+what\s+you\s+remember\s+about\s+that"
+    r"|(?:can|could|would)\s+you\s+remind\s+me\s+what\s+we\s+went\s+over\s+"
+    r"(?:the\s+)?last\s+time\s+we\s+spoke"
     r"|(?:can|could|would)\s+you\s+give\s+me\s+a\s+"
     r"(?:(?:little|brief|quick|short)\s+)?refresher\s+(?:on|about)\s+something\s+we\s+"
     r"(?:covered|discussed|talked\s+about)\s+(?:earlier|before|previously)"

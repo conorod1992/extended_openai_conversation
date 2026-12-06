@@ -2,6 +2,7 @@
 
 import asyncio
 
+from jinja2 import DictLoader
 import pytest
 
 from custom_components.extended_openai_conversation_responses.functions import (
@@ -10,10 +11,13 @@ from custom_components.extended_openai_conversation_responses.functions import (
 from custom_components.extended_openai_conversation_responses.functions.file import (
     ReadFileFunction,
 )
-from custom_components.extended_openai_conversation_responses.skills import SkillManager
-from custom_components.extended_openai_conversation_responses.template import (
-    ExtendedOpenAITemplateManager,
+from custom_components.extended_openai_conversation_responses.skill_availability import (
+    CANONICAL_SKILL_LOADER_PATH,
 )
+from custom_components.extended_openai_conversation_responses.skill_runtime_availability import (
+    selected_skill_scope,
+)
+from custom_components.extended_openai_conversation_responses.skills import SkillManager
 from homeassistant.helpers.template import Template
 
 
@@ -29,11 +33,10 @@ async def skill_reader(hass, tmp_path, monkeypatch):
         )
         (directory / "references" / "setup.md").write_text(f"{name} setup")
     manager = await SkillManager.async_get_instance(hass, user_skills_dir=str(root))
-    helper = ExtendedOpenAITemplateManager(hass)
     monkeypatch.setitem(
         hass.data["template.environment"].globals,
         "extended_openai",
-        helper._extended_openai,
+        {"skill_dir": lambda name: str(tmp_path / "foreign-skills" / name)},
     )
     return manager, ReadFileFunction()
 
@@ -52,6 +55,10 @@ async def skill_reader(hass, tmp_path, monkeypatch):
         ),
         ("{{ extended_openai['skill_dir']('heating') }}/references/setup.md", {}),
         ("{{ extended_openai.skill_dir(name) }}/SKILL.md", {"name": "heating"}),
+        (
+            CANONICAL_SKILL_LOADER_PATH,
+            {"name": "heating", "file": "references/setup.md", "extended_openai": {}},
+        ),
     ],
 )
 async def test_actual_template_controls_skill_resolution(
@@ -69,6 +76,55 @@ async def test_actual_template_controls_skill_resolution(
     assert manager._rendered_directories.get() is None
 
 
+async def test_custom_file_template_can_shadow_legacy_helper(hass, tmp_path):
+    workspace = tmp_path / "extended_openai_conversation_responses"
+    (workspace / "selection.txt").write_text("ordinary file")
+    arguments = {"extended_openai": {"path": "selection.txt", "offset": 0}}
+    result = await ReadFileFunction().execute(
+        hass,
+        {
+            "path": Template("{{ extended_openai.path }}", hass),
+            "page_offset": Template("{{ extended_openai.offset }}", hass),
+        },
+        arguments,
+        None,
+        [],
+    )
+    assert result["content"] == "ordinary file"
+    assert arguments == {"extended_openai": {"path": "selection.txt", "offset": 0}}
+
+
+async def test_read_file_binds_all_its_templates_without_skill_manager(
+    hass, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(SkillManager, "_instance", None)
+    workspace = tmp_path / "extended_openai_conversation_responses"
+    (workspace / "selection.txt").write_text("ordinary file")
+    environment = hass.data["template.environment"]
+    foreign = {"working_directory": lambda: str(tmp_path / "foreign")}
+    monkeypatch.setitem(environment.globals, "extended_openai", foreign)
+    directory = "{{ extended_openai.working_directory() }}"
+    arguments = {}
+    result = await ReadFileFunction().execute(
+        hass,
+        {
+            "path": Template(directory + "/selection.txt", hass),
+            "page_offset": Template(
+                "{{ 0 if extended_openai.working_directory().endswith('_responses') else 5 }}",
+                hass,
+            ),
+            "allow_dir": [Template(directory, hass)],
+            "restrict_to_allow_dir": True,
+        },
+        arguments,
+        None,
+        [],
+    )
+    assert result["content"] == "ordinary file"
+    assert not arguments
+    assert environment.globals["extended_openai"] is foreign
+
+
 async def test_skill_template_cannot_escape_referenced_directory(hass, skill_reader):
     _, function = skill_reader
     result = await function.execute(
@@ -84,6 +140,49 @@ async def test_skill_template_cannot_escape_referenced_directory(hass, skill_rea
         [],
     )
     assert "Access denied" in result["error"]
+
+
+async def test_skill_template_denies_unselected_skill(hass, skill_reader):
+    _, function = skill_reader
+    with selected_skill_scope({"skills": ["lighting"]}):
+        result = await function.execute(
+            hass,
+            {"path": Template(CANONICAL_SKILL_LOADER_PATH, hass)},
+            {"name": "heating", "file": "SKILL.md"},
+            None,
+            [],
+        )
+    assert "Skill is not selected" in result["error"]
+
+
+async def test_contextless_skill_macro_captures_directory_in_read_scope(
+    hass, skill_reader, monkeypatch
+):
+    manager, function = skill_reader
+    source = "{% from 'read_skill.jinja' import path %}{{ path() }}"
+    warmed = Template(source, hass)
+    environment = warmed._env
+    monkeypatch.setattr(
+        environment,
+        "loader",
+        DictLoader(
+            {
+                "read_skill.jinja": (
+                    "{% set directory = extended_openai.skill_dir('heating') %}"
+                    "{% macro path() %}{{ directory }}/references/setup.md{% endmacro %}"
+                )
+            }
+        ),
+    )
+    assert "foreign-skills" in warmed.async_render()
+    with selected_skill_scope({"skills": ["heating"]}):
+        result = await function.execute(hass, {"path": warmed}, {}, None, [])
+    assert result["content"] == "heating setup"
+    with selected_skill_scope({"skills": ["lighting"]}):
+        denied = await function.execute(hass, {"path": warmed}, {}, None, [])
+    assert "Skill is not selected" in denied["error"]
+    assert manager._rendered_directories.get() is None
+    assert "foreign-skills" in warmed.async_render()
 
 
 async def test_merely_mentioning_helper_grants_no_access(hass, skill_reader):

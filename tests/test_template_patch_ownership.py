@@ -63,9 +63,6 @@ async def test_entries_agents_reload_and_final_unload(hass, lifecycle):
     }
     for key, environment in cached_environments.items():
         hass.data[key] = environment
-    prior = {key: {"prior": object()} for key in cached_environments}
-    for key, environment in cached_environments.items():
-        environment.globals[template.TEMPLATE_EXTENDED_OPENAI] = prior[key]
 
     assert await integration.async_setup_entry(hass, first)
     replacement = TemplateEnvironment.__init__
@@ -102,8 +99,10 @@ async def test_entries_agents_reload_and_final_unload(hass, lifecycle):
     assert TemplateEnvironment.__init__ is replacement
     assert await integration.async_unload_entry(hass, first)
     assert TemplateEnvironment.__init__ is lifecycle
-    for key, environment in cached_environments.items():
-        assert environment.globals[template.TEMPLATE_EXTENDED_OPENAI] is prior[key]
+    assert all(
+        template.TEMPLATE_EXTENDED_OPENAI not in environment.globals
+        for environment in cached_environments.values()
+    )
     assert all(template.TEMPLATE_EXTENDED_OPENAI not in e.globals for e in environments)
     assert await integration.async_unload_entry(hass, first)
     assert await integration.async_setup_entry(hass, second)
@@ -145,19 +144,31 @@ async def test_later_replacement_survives_unload_and_reload(
 
 async def test_existing_foreign_wrapper_is_restored(hass, lifecycle, monkeypatch):
     """A constructor already owned by another component remains the delegate."""
+    foreign = {"working_directory": lambda: "foreign"}
+    environment = hass.data["template.environment"]
+    environment.globals[template.TEMPLATE_EXTENDED_OPENAI] = foreign
 
     def previous(self, *args, **kwargs):
         lifecycle(self, *args, **kwargs)
-        self.globals["previous"] = True
+        self.globals[template.TEMPLATE_EXTENDED_OPENAI] = foreign
 
     monkeypatch.setattr(TemplateEnvironment, "__init__", previous)
     consumer = entry("consumer")
     await integration.async_setup_entry(hass, consumer)
     assert TemplateEnvironment.__init__ is not previous
-    assert TemplateEnvironment(hass).globals["previous"] is True
+    fresh = TemplateEnvironment(hass)
+    for candidate in (environment, fresh):
+        assert candidate.globals[template.TEMPLATE_EXTENDED_OPENAI] is foreign
+    # Foreign unload can delete the legacy alias. An EOAI render uses its own
+    # binding, and repeated entry setup must not reclaim the shared name.
+    environment.globals.pop(template.TEMPLATE_EXTENDED_OPENAI)
+    await integration.async_setup_entry(hass, consumer)
+    assert template.TEMPLATE_EXTENDED_OPENAI not in environment.globals
     await integration.async_unload_entry(hass, consumer)
     assert TemplateEnvironment.__init__ is previous
-    assert TemplateEnvironment(hass).globals["previous"] is True
+    assert template.TEMPLATE_EXTENDED_OPENAI not in environment.globals
+    assert fresh.globals[template.TEMPLATE_EXTENDED_OPENAI] is foreign
+    assert TemplateEnvironment(hass).globals[template.TEMPLATE_EXTENDED_OPENAI] is foreign
 
 
 @pytest.mark.parametrize("failure", [RuntimeError, CancelledError])

@@ -3269,6 +3269,15 @@ async def _async_guest_functions_allowed(
     return True
 
 
+def _guest_effect_template(
+    hass: HomeAssistant, source: str, policy: GuestCapabilityPolicy
+) -> Template:
+    """Bind the effect to the Guest policy of this particular render."""
+    from .template import EOAITemplate, template_helpers
+
+    return EOAITemplate(source, hass, template_helpers(hass, guest_policy=policy))
+
+
 def _guest_template_reads_allowed(
     hass: HomeAssistant,
     value: Any,
@@ -3277,8 +3286,6 @@ def _guest_template_reads_allowed(
 ) -> bool:
     """Authorize the state dependencies of every local-rule template."""
     from jinja2 import meta
-
-    from homeassistant.helpers.template import Template, TemplateEnvironment
 
     if isinstance(value, Mapping):
         return all(
@@ -3292,8 +3299,8 @@ def _guest_template_reads_allowed(
     source = value.template if isinstance(value, Template) else value
     if not isinstance(source, str) or ("{{" not in source and "{%" not in source):
         return True
-    template = Template(source, hass)
-    environment = TemplateEnvironment(hass, limited=False, strict=False)
+    template = _guest_effect_template(hass, source, policy)
+    environment = template._env
     unknown = (
         meta.find_undeclared_variables(environment.parse(source))
         - set(slots)
@@ -3339,10 +3346,11 @@ class _GuestReadTemplate(Template):
 
     def async_render_to_info(self, *args: Any, **kwargs: Any) -> Any:
         policy = self._policy()
-        info = self._source.async_render_to_info(*args, **kwargs)
-        if policy.guest_active and not _guest_render_info_allowed(
-            self.hass, info, policy
-        ):
+        if not policy.guest_active:
+            return self._source.async_render_to_info(*args, **kwargs)
+        source = _guest_effect_template(self.hass, self._source.template, policy)
+        info = source.async_render_to_info(*args, **kwargs)
+        if not _guest_render_info_allowed(self.hass, info, policy):
             # ValueError deliberately bypasses HA's ConditionError fallback and
             # continue_on_error handling for ordinary HomeAssistantError values.
             raise _GuestTemplateDenied(GUEST_MODE_UNAVAILABLE)

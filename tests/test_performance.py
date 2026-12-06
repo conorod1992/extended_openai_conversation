@@ -259,7 +259,7 @@ def test_template_cache_evicts_oldest_entry_and_reuses_compiled_template(
             assert parse_result is False
             return f"{self.raw}:{variables['ha_name']}:{variables['user_input']}"
 
-    hass = SimpleNamespace(config=SimpleNamespace(location_name="Home"))
+    hass = SimpleNamespace(config=SimpleNamespace(location_name="Home"), data={})
     monkeypatch.setattr(prompt.template, "Template", _Template)
     monkeypatch.setattr(prompt, "_TEMPLATE_CACHE_LIMIT", 1)
     prompt._TEMPLATE_CACHE.clear()

@@ -207,13 +207,21 @@ def test_default_prompt_uses_satellite_area_override(hass):
 )
 def test_default_prompt_segmentation_is_byte_identical(
     hass,
+    monkeypatch,
     skills,
     device_id,
     workspace,
     extra_system_prompt,
 ) -> None:
     """Internal cache segmentation must not change the provider-visible prompt."""
+    from custom_components.extended_openai_conversation_responses.template import (
+        ExtendedOpenAITemplateManager,
+    )
+
     _setup_area_template_registries(hass)
+    monkeypatch.setattr(
+        ExtendedOpenAITemplateManager, "_get_working_directory", lambda self: workspace
+    )
     for key in (
         "template.environment",
         "template.environment_limited",

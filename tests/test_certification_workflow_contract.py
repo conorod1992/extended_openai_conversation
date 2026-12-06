@@ -209,6 +209,50 @@ def test_release_browser_selection_matches_clean_install():
     assert "--config=playwright.cross-browser-smoke.config.mjs" in command
 
 
+@pytest.mark.parametrize(
+    ("filename", "job_id", "test_command"),
+    [
+        ("cross-browser-smoke.yml", "smoke", "playwright.cross-browser-smoke.config.mjs"),
+        ("frontend.yml", "browser-smoke", "playwright.config.mjs"),
+        (
+            "ha-browser-compatibility.yml",
+            "native-browser",
+            "tests_real_ha/test_browser_compatibility_acceptance.py",
+        ),
+        (
+            "ha-browser-compatibility.yml",
+            "cross-engine-handoff",
+            "tests_real_ha/test_browser_cross_engine_handoff_acceptance.py",
+        ),
+    ],
+)
+def test_certification_browser_jobs_use_prebuilt_matching_engines(
+    filename, job_id, test_command
+):
+    definition = workflow(filename)
+    job = definition["jobs"][job_id]
+    commands = "\n".join(step.get("run", "") for step in job["steps"])
+    runner = re.search(r"@playwright/test@(\d+\.\d+\.\d+)", commands)
+    assert runner
+    version = runner[1]
+    assert job["runs-on"] == "ubuntu-24.04"
+    if filename == "ha-browser-compatibility.yml":
+        image = definition["env"]["EOAI_PLAYWRIGHT_IMAGE"]
+        assert "bash ci/start_playwright_browser.sh" in commands
+        assert "container" not in job
+    else:
+        image = job["container"]["image"]
+    if filename == "cross-browser-smoke.yml":
+        smoke = next(step for step in job["steps"] if test_command in step.get("run", ""))
+        assert smoke["env"]["HOME"] == "/root"
+    assert re.fullmatch(
+        rf"mcr\.microsoft\.com/playwright:v{re.escape(version)}-noble@sha256:[a-f0-9]{{64}}",
+        image,
+    )
+    assert "playwright install" not in commands
+    assert test_command in commands
+
+
 def test_release_publication_verifies_certified_tag_before_creating_release():
     release = workflow("release.yml")["jobs"]["release"]["steps"]
     certification = next(step for step in release if step.get("name") == "Verify exact-source certification")

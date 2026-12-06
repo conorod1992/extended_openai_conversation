@@ -28,6 +28,7 @@ concurrency:
 env:
   HA_CORE_REPO: "home-assistant/core"
   HA_CORE_BRANCH: "dev"
+  EOAI_PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
 
 jobs:
   prepare:
@@ -71,7 +72,7 @@ jobs:
 
   native-browser:
     name: Native browser smoke (HA ${{ matrix.ha-version }} / ${{ matrix.profile || 'chromium' }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: prepare
     timeout-minutes: 25
     env:
@@ -132,11 +133,10 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
-      - name: Install the existing Playwright runner and selected browser
-        run: |
-          npm install --no-save --package-lock=false --no-audit --no-fund @playwright/test@1.63.0
-          bash ci/prepare_playwright_host.sh
-          npx playwright install --with-deps "${REAL_HA_BROWSER_PROFILE%-mobile}"
+      - name: Install Playwright test runner
+        run: npm install --no-save --package-lock=false --no-audit --no-fund @playwright/test@1.63.0
+      - name: Start prebuilt Playwright browsers
+        run: bash ci/start_playwright_browser.sh
       - name: Run one genuine native shell compatibility journey
         env:
           RUN_REAL_HA_BROWSER_COMPATIBILITY: "1"
@@ -175,7 +175,7 @@ jobs:
   cross-engine-handoff:
     if: github.event_name != 'schedule' || github.event.schedule == '45 3 * * 0'
     name: Cross-engine persisted-state handoff
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: prepare
     timeout-minutes: 45
     env:
@@ -209,11 +209,10 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
-      - name: Install Playwright and all handoff engines
-        run: |
-          npm install --no-save --package-lock=false --no-audit --no-fund @playwright/test@1.63.0
-          bash ci/prepare_playwright_host.sh
-          npx playwright install --with-deps chromium firefox webkit
+      - name: Install Playwright test runner
+        run: npm install --no-save --package-lock=false --no-audit --no-fund @playwright/test@1.63.0
+      - name: Start prebuilt Playwright browsers
+        run: bash ci/start_playwright_browser.sh
       - name: Run same-backend cross-engine round trips
         env:
           RUN_REAL_HA_CROSS_BROWSER_HANDOFF: "1"

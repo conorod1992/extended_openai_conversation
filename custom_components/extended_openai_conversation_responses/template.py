@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+import re
 from typing import TYPE_CHECKING, Any
-from weakref import WeakKeyDictionary
+from weakref import WeakSet, WeakValueDictionary
 
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.template import TemplateEnvironment
+from homeassistant.helpers.template import Template, TemplateEnvironment
 
 from .const import DEFAULT_WORKING_DIRECTORY, DOMAIN
 from .delayed_tools import async_setup_delayed_tools
@@ -19,6 +20,8 @@ from .skills import SkillManager
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from .guest_mode import GuestCapabilityPolicy
+
 _LOGGER = logging.getLogger(__name__)
 
 DATA_TEMPLATE_MANAGER = "template_manager"
@@ -27,7 +30,71 @@ TEMPLATE_EXTENDED_OPENAI = "extended_openai"
 TEMPLATE_GET_ENTITIES = "exposed_entities"
 TEMPLATE_WORKING_DIRECTORY = "working_directory"
 TEMPLATE_SKILL_DIR = "skill_dir"
-_MISSING = object()
+_TEMPLATE_LOAD_TAG = re.compile(r"{%[-+]?\s*(?:from|import|include|extends)\b")
+
+
+def template_loads_other_templates(source: str) -> bool:
+    """Identify Jinja statements that can render with their own globals."""
+    return bool(_TEMPLATE_LOAD_TAG.search(source))
+
+
+class EOAITemplate(Template):
+    """A private HA template for one render with EOAI's helper."""
+
+    def __init__(
+        self, source: str, hass: HomeAssistant, helpers: dict[str, Callable[..., Any]]
+    ) -> None:
+        super().__init__(source, hass)
+        self._helpers = helpers
+        self._private_environment: (
+            tuple[TemplateEnvironment, TemplateEnvironment] | None
+        ) = None
+
+    @property
+    def _env(self) -> TemplateEnvironment:
+        shared = super()._env
+        if (
+            self._private_environment is not None
+            and self._private_environment[0] is shared
+        ):
+            return self._private_environment[1]
+        # A contextless import resolves globals on its own template. HA still
+        # owns the loader, sandbox, RenderInfo and result parsing. Repeated
+        # imports in this render share their module as usual.
+        environment = shared.overlay()
+        environment.globals = {
+            **shared.globals,
+            TEMPLATE_EXTENDED_OPENAI: self._helpers,
+        }
+        environment.template_cache = WeakValueDictionary()
+        self._private_environment = shared, environment
+        return environment
+
+
+def template_helpers(
+    hass: HomeAssistant, *, guest_policy: GuestCapabilityPolicy | None = None
+) -> dict[str, Callable[..., Any]]:
+    """Provide EOAI's helper namespace with the policy of this render."""
+    manager = hass.data.get(DOMAIN, {}).get(DATA_TEMPLATE_MANAGER)
+    if not isinstance(manager, ExtendedOpenAITemplateManager):
+        manager = ExtendedOpenAITemplateManager(hass)
+    helpers = manager._extended_openai.copy()
+    if guest_policy is not None:
+        helpers[TEMPLATE_GET_ENTITIES] = lambda: _exposed_entities(hass, guest_policy)
+    return helpers
+
+
+def _exposed_entities(
+    hass: HomeAssistant, policy: GuestCapabilityPolicy | None
+) -> list[dict[str, Any]]:
+    entities = get_exposed_entities(hass)
+    if policy is not None and policy.guest_active:
+        return [
+            entity
+            for entity in entities
+            if policy.allows_entity_read(entity["entity_id"])
+        ]
+    return entities
 
 
 async def async_setup_templates(hass: HomeAssistant, entry_id: str) -> bool:
@@ -78,7 +145,7 @@ class ExtendedOpenAITemplateManager:
     def __init__(self, hass: HomeAssistant) -> None:
         """Initialize the template manager."""
         self.hass = hass
-        self._extended_openai = {
+        self._extended_openai: dict[str, Callable[..., Any]] = {
             TEMPLATE_GET_ENTITIES: self._get_exposed_entities,
             TEMPLATE_WORKING_DIRECTORY: self._get_working_directory,
             TEMPLATE_SKILL_DIR: self._get_skill_dir,
@@ -86,9 +153,7 @@ class ExtendedOpenAITemplateManager:
         self._original_init: Callable[..., None] | None = None
         self._replacement_init: Callable[..., None] | None = None
         self._remove_stop_listener: Callable[[], None] | None = None
-        self._environments: WeakKeyDictionary[TemplateEnvironment, Any] = (
-            WeakKeyDictionary()
-        )
+        self._environments: WeakSet[TemplateEnvironment] = WeakSet()
         self._entry_ids: set[str] = set()
 
     @property
@@ -107,15 +172,7 @@ class ExtendedOpenAITemplateManager:
     def _get_exposed_entities(self) -> list[dict[str, Any]]:
         from .conversation import _ACTIVE_GUEST_POLICY
 
-        entities = get_exposed_entities(self.hass)
-        policy = _ACTIVE_GUEST_POLICY.get()
-        if policy is not None and policy.guest_active:
-            return [
-                entity
-                for entity in entities
-                if policy.allows_entity_read(entity["entity_id"])
-            ]
-        return entities
+        return _exposed_entities(self.hass, _ACTIVE_GUEST_POLICY.get())
 
     def _get_working_directory(self) -> str:
         """Get the absolute working directory path."""
@@ -187,13 +244,11 @@ class ExtendedOpenAITemplateManager:
         )
 
     def _register_environment(self, environment: TemplateEnvironment) -> None:
-        """Remember exactly what this manager replaced in each environment."""
-        if environment in self._environments:
+        """Claim a free legacy alias and track only environments we own."""
+        if TEMPLATE_EXTENDED_OPENAI in environment.globals:
             return
-        self._environments[environment] = environment.globals.get(
-            TEMPLATE_EXTENDED_OPENAI, _MISSING
-        )
         environment.globals[TEMPLATE_EXTENDED_OPENAI] = self._extended_openai
+        self._environments.add(environment)
 
     async def _async_stop(self, _event: Any) -> None:
         """Release process globals even when HA stops without unloading entries."""
@@ -222,13 +277,10 @@ class ExtendedOpenAITemplateManager:
             remove_listener = self._remove_stop_listener
             self._remove_stop_listener = None
             remove_listener()
-        for environment, original in self._environments.items():
+        for environment in self._environments:
             if (
                 environment.globals.get(TEMPLATE_EXTENDED_OPENAI)
                 is self._extended_openai
             ):
-                if original is _MISSING:
-                    environment.globals.pop(TEMPLATE_EXTENDED_OPENAI, None)
-                else:
-                    environment.globals[TEMPLATE_EXTENDED_OPENAI] = original
+                environment.globals.pop(TEMPLATE_EXTENDED_OPENAI, None)
         self._environments.clear()

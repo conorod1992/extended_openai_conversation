@@ -155,8 +155,8 @@ def test_skill_directory_reports_unavailable_skill_state(
 
 
 @pytest.mark.asyncio
-async def test_environment_patch_restores_existing_global_and_is_idempotent(monkeypatch) -> None:
-    """Setup patches once and unload restores exactly what an environment had before."""
+async def test_environment_patch_preserves_existing_global_and_is_idempotent(monkeypatch) -> None:
+    """Setup patches once and leaves an existing global untouched."""
     hass = _hass()
     original_value = object()
     environment = _FakeTemplateEnvironment(hass)
@@ -172,7 +172,7 @@ async def test_environment_patch_restores_existing_global_and_is_idempotent(monk
     await manager.async_setup()
 
     assert _FakeTemplateEnvironment.__init__ is installed_init
-    assert environment.globals[template_module.TEMPLATE_EXTENDED_OPENAI] is manager._extended_openai
+    assert environment.globals[template_module.TEMPLATE_EXTENDED_OPENAI] is original_value
 
     await manager.async_on_unload()
 

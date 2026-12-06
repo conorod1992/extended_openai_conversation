@@ -1,4 +1,5 @@
 import {expect, test} from "@playwright/test";
+import {rm} from "node:fs/promises";
 import {openColdHaRoute, replaceNativeYaml} from "./real-ha-shell-helpers.mjs";
 import {waitForManagementRouteReady} from "../ci/frontend_latency/routes.mjs";
 
@@ -127,9 +128,13 @@ test("HA native components and actual Assist path remain compatible", async ({co
       .toEqual([{trusted:true, touches:1}]);
     const download = await downloaded;
     expect(await download.failure()).toBeNull();
-    const path = await download.path();
-    expect(path).toBeTruthy();
-    await panel.locator("#backup-file-transfer").setInputFiles(path);
+    const path = testInfo.outputPath("downloaded-backup");
+    try {
+      await download.saveAs(path);
+      await panel.locator("#backup-file-transfer").setInputFiles(path);
+    } finally {
+      await rm(path, {force: true});
+    }
     await expect(panel.locator("#restore-dialog")).toHaveJSProperty("open", true);
     await expect(panel.locator("#restore-transfer-apply")).toBeEnabled();
     // The dialog and its actions must fit the narrow viewport.

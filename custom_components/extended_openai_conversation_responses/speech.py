@@ -713,7 +713,11 @@ class StreamingSpeechSanitizer:
             self._emit_plain(output, boundary)
 
     def _hold_preceding_whitespace(
-        self, output: list[str], *, limit: int | None = None
+        self,
+        output: list[str],
+        *,
+        limit: int | None = None,
+        line_break_only: bool = False,
     ) -> str:
         """Hold emitted whitespace without rewinding consumed source characters."""
         if self._pending_list_prefix:
@@ -728,6 +732,9 @@ class StreamingSpeechSanitizer:
                 limit -= len(output[-1])
             held.append(output.pop())
         whitespace = "".join(reversed(held))
+        if line_break_only and "\n" not in whitespace:
+            output.extend(reversed(held))
+            return ""
         if whitespace:
             self._last_output = self._last_output[: -len(whitespace)]
         return whitespace
@@ -1838,6 +1845,12 @@ class StreamingSpeechSanitizer:
                 and not self._is_escaped(text, index, self._link_backslashes)
             ):
                 if index + 1 == len(text) and not final:
+                    # The next delta may make this an image and suppress the
+                    # preceding line break. Keep it pending without delaying
+                    # ordinary inline spacing for a possible exclamation.
+                    held_whitespace = self._hold_preceding_whitespace(
+                        output, line_break_only=True
+                    )
                     break
                 if index + 1 < len(text) and text[index + 1] == "[":
                     markdown_start += 1

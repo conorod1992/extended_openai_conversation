@@ -37,6 +37,23 @@ def test_images_links_malformed_escapes_and_code(source, expected):
     all_splits(source, expected)
 
 
+@pytest.mark.parametrize("line_break", ["\n", "\n\n"], ids=["line", "paragraph"])
+def test_image_introducer_keeps_preceding_boundary_pending(line_break):
+    source = f"Intro{line_break}![a photograph](https://example.com/image.png)\nNext"
+    all_splits(source, "Intro Next")
+    split = source.index("![") + 1
+    sanitizer = StreamingSpeechSanitizer()
+    first = sanitizer.feed(source[:split])
+    assert first == "Intro"
+    assert first + sanitizer.feed(source[split:]) + sanitizer.finish() == "Intro Next"
+
+
+def test_trailing_exclamation_stays_literal_without_an_image():
+    all_splits("Intro\n\n! Just punctuation\nNext", "Intro! Just punctuation\nNext")
+    all_splits("Intro\n\n![not an image]\nNext", "Intro![not an image]\nNext")
+    all_splits("Intro\n\n!", "Intro!")
+
+
 @pytest.mark.parametrize("markdown", [False, True])
 @pytest.mark.parametrize("urls", [False, True])
 def test_independent_cleanup_settings(markdown, urls):

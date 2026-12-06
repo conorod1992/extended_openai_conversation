@@ -156,6 +156,7 @@
       "ci/ha_core_metadata.sh",
       "ci/ha_dev_snapshot.py",
       "ci/prepare_playwright_host.sh",
+      "ci/start_playwright_browser.sh",
       "ci/run_ha_dev_pytest.py",
       "ci/candidate_evidence.py",
       "ci/enhanced_evidence.py",
