@@ -5,6 +5,7 @@ set -euo pipefail
 # loopback so it can load the same HTTP and WebSocket fixture endpoints.
 port=3100
 container="$(docker run --detach --rm --init --network host --ipc=host \
+  --env HOME=/root \
   --volume "$PWD/node_modules:/opt/eoai-playwright/node_modules:ro" \
   "$EOAI_PLAYWRIGHT_IMAGE" node /opt/eoai-playwright/node_modules/playwright/cli.js \
   run-server --host 127.0.0.1 --port "$port")"

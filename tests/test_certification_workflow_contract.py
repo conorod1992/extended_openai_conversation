@@ -242,6 +242,9 @@ def test_certification_browser_jobs_use_prebuilt_matching_engines(
         assert "container" not in job
     else:
         image = job["container"]["image"]
+    if filename == "cross-browser-smoke.yml":
+        smoke = next(step for step in job["steps"] if test_command in step.get("run", ""))
+        assert smoke["env"]["HOME"] == "/root"
     assert re.fullmatch(
         rf"mcr\.microsoft\.com/playwright:v{re.escape(version)}-noble@sha256:[a-f0-9]{{64}}",
         image,

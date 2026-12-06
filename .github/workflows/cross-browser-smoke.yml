@@ -69,6 +69,7 @@ jobs:
 
       - name: Run critical functional smoke journeys
         env:
+          HOME: /root
           SHIPPED_BUNDLE: "1"
         run: npx playwright test --config=playwright.cross-browser-smoke.config.mjs
 
