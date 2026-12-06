@@ -86,7 +86,7 @@ class ExtendedOpenAITemplateManager:
     def __init__(self, hass: HomeAssistant) -> None:
         """Initialize the template manager."""
         self.hass = hass
-        self._extended_openai = {
+        self._extended_openai: dict[str, Callable[..., Any]] = {
             TEMPLATE_GET_ENTITIES: self._get_exposed_entities,
             TEMPLATE_WORKING_DIRECTORY: self._get_working_directory,
             TEMPLATE_SKILL_DIR: self._get_skill_dir,
