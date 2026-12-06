@@ -234,6 +234,7 @@ def test_certification_browser_jobs_use_prebuilt_matching_engines(
     runner = re.search(r"@playwright/test@(\d+\.\d+\.\d+)", commands)
     assert runner
     version = runner[1]
+    assert job["runs-on"] == "ubuntu-24.04"
     assert re.fullmatch(
         rf"mcr\.microsoft\.com/playwright:v{re.escape(version)}-noble@sha256:[a-f0-9]{{64}}",
         job["container"]["image"],

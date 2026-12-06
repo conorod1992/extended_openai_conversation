@@ -71,7 +71,8 @@ jobs:
 
   native-browser:
     name: Native browser smoke (HA ${{ matrix.ha-version }} / ${{ matrix.profile || 'chromium' }})
-    runs-on: ubuntu-latest
+    # Match the container's Ubuntu release for the mounted Python tool cache.
+    runs-on: ubuntu-24.04
     container:
       image: mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
       options: --ipc=host
@@ -178,7 +179,7 @@ jobs:
   cross-engine-handoff:
     if: github.event_name != 'schedule' || github.event.schedule == '45 3 * * 0'
     name: Cross-engine persisted-state handoff
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     container:
       image: mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
       options: --ipc=host
