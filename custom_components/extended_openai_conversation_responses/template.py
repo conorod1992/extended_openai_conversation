@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+import re
 from typing import TYPE_CHECKING, Any
-from weakref import WeakSet
+from weakref import WeakSet, WeakValueDictionary
 
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.template import TemplateEnvironment
+from homeassistant.helpers.template import Template, TemplateEnvironment
 
 from .const import DEFAULT_WORKING_DIRECTORY, DOMAIN
 from .delayed_tools import async_setup_delayed_tools
@@ -29,6 +30,45 @@ TEMPLATE_EXTENDED_OPENAI = "extended_openai"
 TEMPLATE_GET_ENTITIES = "exposed_entities"
 TEMPLATE_WORKING_DIRECTORY = "working_directory"
 TEMPLATE_SKILL_DIR = "skill_dir"
+_TEMPLATE_LOAD_TAG = re.compile(r"{%[-+]?\s*(?:from|import|include|extends)\b")
+
+
+def template_loads_other_templates(source: str) -> bool:
+    """Identify Jinja statements that can render with their own globals."""
+    return bool(_TEMPLATE_LOAD_TAG.search(source))
+
+
+class EOAITemplate(Template):
+    """A private HA template for one render with EOAI's helper."""
+
+    def __init__(
+        self, source: str, hass: HomeAssistant, helpers: dict[str, Callable[..., Any]]
+    ) -> None:
+        super().__init__(source, hass)
+        self._helpers = helpers
+        self._private_environment: (
+            tuple[TemplateEnvironment, TemplateEnvironment] | None
+        ) = None
+
+    @property
+    def _env(self) -> TemplateEnvironment:
+        shared = super()._env
+        if (
+            self._private_environment is not None
+            and self._private_environment[0] is shared
+        ):
+            return self._private_environment[1]
+        # A contextless import resolves globals on its own template. HA still
+        # owns the loader, sandbox, RenderInfo and result parsing. Repeated
+        # imports in this render share their module as usual.
+        environment = shared.overlay()
+        environment.globals = {
+            **shared.globals,
+            TEMPLATE_EXTENDED_OPENAI: self._helpers,
+        }
+        environment.template_cache = WeakValueDictionary()
+        self._private_environment = shared, environment
+        return environment
 
 
 def template_helpers(

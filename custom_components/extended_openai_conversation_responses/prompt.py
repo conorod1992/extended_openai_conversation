@@ -141,19 +141,28 @@ def _render_template(
             include_attributes=_has_selected_values(exposed_entities),
         )
 
-    key = (id(hass), raw)
-    rendered_template = _TEMPLATE_CACHE.get(key)
-    if rendered_template is None:
-        if len(_TEMPLATE_CACHE) >= _TEMPLATE_CACHE_LIMIT:
-            _TEMPLATE_CACHE.pop(next(iter(_TEMPLATE_CACHE)))
-        rendered_template = template.Template(raw, hass)
-        _TEMPLATE_CACHE[key] = rendered_template
     from .conversation import _ACTIVE_GUEST_POLICY
-    from .template import TEMPLATE_EXTENDED_OPENAI, template_helpers
+    from .template import (
+        TEMPLATE_EXTENDED_OPENAI,
+        EOAITemplate,
+        template_helpers,
+        template_loads_other_templates,
+    )
 
     token = _ACTIVE_GUEST_POLICY.set(guest_policy) if guest_policy is not None else None
     try:
         with private_rendering_diagnostics():
+            helpers = template_helpers(hass, guest_policy=guest_policy)
+            # Guest renders must never inherit a module initialized with more
+            # authority. Owner prompts can use the ordinary cache unless they
+            # load a template which would otherwise see the shared alias.
+            rendered_template: template.Template
+            if (
+                guest_policy is not None and guest_policy.guest_active
+            ) or template_loads_other_templates(raw):
+                rendered_template = EOAITemplate(raw, hass, helpers)
+            else:
+                rendered_template = _cached_template(hass, raw)
             return str(
                 rendered_template.async_render(
                     {
@@ -162,7 +171,7 @@ def _render_template(
                         "current_device_id": current_device_id,
                         "user_input": user_input,
                         "skills": skills,
-                        TEMPLATE_EXTENDED_OPENAI: template_helpers(hass),
+                        TEMPLATE_EXTENDED_OPENAI: helpers,
                     },
                     parse_result=False,
                 )
@@ -706,6 +715,17 @@ def render_effective_prompt(
 _TEMPLATE_MARKERS = ("{{", "{%", "{#")
 _TEMPLATE_CACHE_LIMIT = 64
 _TEMPLATE_CACHE: dict[tuple[int, str], template.Template] = {}
+
+
+def _cached_template(hass: Any, source: str) -> template.Template:
+    key = (id(hass), source)
+    if (rendered_template := _TEMPLATE_CACHE.get(key)) is not None:
+        return rendered_template
+    if len(_TEMPLATE_CACHE) >= _TEMPLATE_CACHE_LIMIT:
+        _TEMPLATE_CACHE.pop(next(iter(_TEMPLATE_CACHE)))
+    rendered_template = template.Template(source, hass)
+    _TEMPLATE_CACHE[key] = rendered_template
+    return rendered_template
 
 
 def _template_requires_render(raw: str) -> bool:

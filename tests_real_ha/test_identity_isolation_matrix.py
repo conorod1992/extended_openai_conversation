@@ -22,10 +22,18 @@ from custom_components.extended_openai_conversation_responses import (
 )
 from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_CHAT_COMPLETIONS,
+    API_MODE_RESPONSES,
     CONF_API_MODE,
     CONF_CHAT_MODEL,
+    CONF_CURRENT_DATETIME_ENABLED,
+    CONF_CURRENT_DATETIME_TEMPLATE,
+    CONF_EXPOSED_ENTITIES_ENABLED,
+    CONF_EXPOSED_ENTITIES_TEMPLATE,
     CONF_FUNCTION_TOOLS,
+    CONF_GUEST_EXCLUDED_ENTITIES,
+    CONF_GUEST_POLICY_VERSION,
     CONF_MEMORY_MODE,
+    CONF_PROMPT,
     CONF_REASONING_EFFORT,
     CONF_SKIP_AUTHENTICATION,
     CONFIG_ENTRY_VERSION,
@@ -61,7 +69,11 @@ from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry, _
 from tests_real_ha.test_ai_task_runtime import FakeClient
 from tests_real_ha.test_cross_feature_acceptance import _rule
 from tests_real_ha.test_management_backend_acceptance import _admin_client
-from tests_real_ha.test_provider_wire_e2e import _chat_sse_text, _install_wire
+from tests_real_ha.test_provider_wire_e2e import (
+    _chat_sse_text,
+    _install_wire,
+    _responses_sse_text,
+)
 
 _ORIGINAL_DOMAIN = "extended_openai_conversation"
 _ORIGINAL_RELEASE = "2.0.2"
@@ -174,6 +186,112 @@ async def test_default_prompt_owns_legacy_template_alias(hass, original_first):
     globals_.pop("extended_openai")
     await _assert_fork_default_prompt_turn(hass, agent, agent_id)
     assert "extended_openai" not in globals_
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+@pytest.mark.parametrize("import_macro", [False, True])
+async def test_guest_prompt_templates_own_helper(
+    hass, monkeypatch, tmp_path, api_mode, import_macro
+):
+    """System and context prompts must filter even previously imported macros."""
+    allowed = "sensor.prompt_helper_allowed"
+    excluded = "sensor.prompt_helper_excluded"
+    for entity_id, state in (
+        (allowed, "fixture-allowed"),
+        (excluded, "fixture-excluded"),
+        ("sensor.authored_prompt_fact", "fixture-authored-fact"),
+    ):
+        hass.states.async_set(entity_id, state)
+    for entity_id in (allowed, excluded):
+        async_expose_entity(hass, conversation.DOMAIN, entity_id, True)
+
+    lookup = (
+        "extended_openai.exposed_entities() | map(attribute='state') | sort | join(',')"
+    )
+    preamble = ""
+    if import_macro:
+        directory = tmp_path / "custom_templates"
+        directory.mkdir()
+        (directory / "prompt_helper.jinja").write_text(
+            "{% set snapshot = " + lookup + " %}"
+            "{% macro names() %}{{ snapshot }}{% endmacro %}",
+            encoding="utf-8",
+        )
+        (directory / "prompt_outer.jinja").write_text(
+            "{% from 'prompt_helper.jinja' import names %}"
+            "{% macro exposed() %}{{ names() }}{% endmacro %}",
+            encoding="utf-8",
+        )
+        await async_load_custom_templates(hass)
+        preamble = "{% from 'prompt_outer.jinja' import exposed %}"
+        lookup = "exposed()"
+
+    body = "{{ " + lookup + " }}"
+    warmed = Template(preamble + body, hass)
+    foreign = {
+        "exposed_entities": lambda: [
+            {"entity_id": allowed, "state": "fixture-allowed"},
+            {"entity_id": excluded, "state": "fixture-excluded"},
+            {"entity_id": "sensor.foreign_helper", "state": "fixture-foreign"},
+        ]
+    }
+    environment = warmed._env
+    monkeypatch.setitem(environment.globals, "extended_openai", foreign)
+    assert warmed.async_render() == "fixture-allowed,fixture-excluded,fixture-foreign"
+
+    entry = _make_entry(
+        "Guest prompt ownership",
+        include_ai_task=False,
+        conversation_options={
+            CONF_API_MODE: api_mode,
+            CONF_CHAT_MODEL: "gpt-5.6",
+            CONF_REASONING_EFFORT: "none",
+            CONF_FUNCTION_TOOLS: [],
+            CONF_GUEST_POLICY_VERSION: 2,
+            CONF_GUEST_EXCLUDED_ENTITIES: [excluded],
+            CONF_PROMPT: (
+                preamble + "System helper: " + body
+                + "\nAuthored fact: {{ states('sensor.authored_prompt_fact') }}"
+            ),
+            CONF_CURRENT_DATETIME_ENABLED: True,
+            CONF_CURRENT_DATETIME_TEMPLATE: preamble + "Date helper: " + body,
+            CONF_EXPOSED_ENTITIES_ENABLED: True,
+            CONF_EXPOSED_ENTITIES_TEMPLATE: preamble + "Devices helper: " + body,
+        },
+    )
+    await _setup_entry(hass, entry)
+    agent_id = _row(hass, entry, conversation.DOMAIN).entity_id
+    agent = conversation.async_get_agent(hass, agent_id)
+    reply = (
+        _chat_sse_text if api_mode == API_MODE_CHAT_COMPLETIONS else _responses_sse_text
+    )
+    wire = _install_wire(monkeypatch, agent, [reply("Prompt ready")] * 2)
+
+    for guest_active in (False, True):
+        if guest_active:
+            await agent._guest_mode.async_update_trusted(indefinite=True)
+        result = await conversation.async_converse(
+            hass=hass,
+            text="Check the configured prompt",
+            conversation_id=None,
+            context=Context(),
+            language="en",
+            agent_id=agent_id,
+        )
+        assert result.response.error_code is None
+        assert _speech(result) == "Prompt ready"
+
+    assert len(wire.requests) == 2
+    owner, guest = (json.dumps(request["body"]) for request in wire.requests)
+    assert "fixture-excluded" not in guest
+    for request in (owner, guest):
+        assert "fixture-foreign" not in request
+        assert "Authored fact: fixture-authored-fact" in request
+    for label in ("System", "Date", "Devices"):
+        assert f"{label} helper: fixture-allowed,fixture-excluded" in owner
+        assert f"{label} helper: fixture-allowed" in guest
+    assert environment.globals["extended_openai"] is foreign
+    assert warmed.async_render() == "fixture-allowed,fixture-excluded,fixture-foreign"
 
 
 @pytest.mark.parametrize("import_macro", [False, True])

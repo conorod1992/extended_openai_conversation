@@ -2,6 +2,7 @@
 
 import asyncio
 
+from jinja2 import DictLoader
 import pytest
 
 from custom_components.extended_openai_conversation_responses.functions import (
@@ -152,6 +153,36 @@ async def test_skill_template_denies_unselected_skill(hass, skill_reader):
             [],
         )
     assert "Skill is not selected" in result["error"]
+
+
+async def test_contextless_skill_macro_captures_directory_in_read_scope(
+    hass, skill_reader, monkeypatch
+):
+    manager, function = skill_reader
+    source = "{% from 'read_skill.jinja' import path %}{{ path() }}"
+    warmed = Template(source, hass)
+    environment = warmed._env
+    monkeypatch.setattr(
+        environment,
+        "loader",
+        DictLoader(
+            {
+                "read_skill.jinja": (
+                    "{% set directory = extended_openai.skill_dir('heating') %}"
+                    "{% macro path() %}{{ directory }}/references/setup.md{% endmacro %}"
+                )
+            }
+        ),
+    )
+    assert "foreign-skills" in warmed.async_render()
+    with selected_skill_scope({"skills": ["heating"]}):
+        result = await function.execute(hass, {"path": warmed}, {}, None, [])
+    assert result["content"] == "heating setup"
+    with selected_skill_scope({"skills": ["lighting"]}):
+        denied = await function.execute(hass, {"path": warmed}, {}, None, [])
+    assert "Skill is not selected" in denied["error"]
+    assert manager._rendered_directories.get() is None
+    assert "foreign-skills" in warmed.async_render()
 
 
 async def test_merely_mentioning_helper_grants_no_access(hass, skill_reader):
