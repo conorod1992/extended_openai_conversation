@@ -97,8 +97,10 @@ HEAVY_JOBS = frozenset(
     {"prepare", "Consolidated nightly certification"}
     | {f"{campaign} / heavy" for campaign in HEAVY_CAMPAIGNS}
     | {
-        f"{browser} / heavy"
-        for browser in ("browser", "browser-firefox", "browser-webkit")
+        "browser / heavy / static",
+        "browser / heavy / native",
+        "browser-firefox / heavy",
+        "browser-webkit / heavy",
     }
     | {
         f"HA {point} / shared lifecycle contract"
