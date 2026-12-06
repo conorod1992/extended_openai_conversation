@@ -193,7 +193,9 @@ and the [documented Read file Skill syntax](functions/file-tools.md#read-a-file)
 Plain Home Assistant automations and scripts that use the legacy `extended_openai`
 global still share that name across integrations.
 If removing the original leaves the global unavailable to an automation, reload
-the EOAI integration to register it again.
+EOAI if only one EOAI config entry is loaded. If multiple EOAI entries are
+loaded, restart Home Assistant. Reloading just one entry leaves the shared
+template manager running and does not register the global again.
 
 ## Config entries are not migrated automatically
 
