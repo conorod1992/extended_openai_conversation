@@ -1071,9 +1071,34 @@ async def test_actual_assist_stream_sanitizes_split_provider_deltas(
 async def test_live_assist_citation_list_boundary_is_chunk_independent(
     hass, hass_ws_client, monkeypatch, api_mode, line_break
 ):
+    source = f"Intro{line_break}- https://example.test\n[example.test](https://example.test)\nNext"
+    await _assert_live_assist_stream_boundary(
+        hass, hass_ws_client, monkeypatch, api_mode, source, list(source)
+    )
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+@pytest.mark.parametrize("line_break", ["\n", "\n\n"], ids=["line-break", "blank-line"])
+async def test_live_assist_image_boundary_is_chunk_independent(
+    hass, hass_ws_client, monkeypatch, api_mode, line_break
+):
+    source = f"Intro{line_break}![photo](https://example.test/image.png)\nNext"
+    split = source.index("![") + 1
+    await _assert_live_assist_stream_boundary(
+        hass,
+        hass_ws_client,
+        monkeypatch,
+        api_mode,
+        source,
+        [source[:split], source[split:]],
+    )
+
+
+async def _assert_live_assist_stream_boundary(
+    hass, hass_ws_client, monkeypatch, api_mode, source, split_parts
+):
     from homeassistant.components.conversation.chat_log import DATA_CHAT_LOGS
 
-    source = f"Intro{line_break}- https://example.test\n[example.test](https://example.test)\nNext"
     agent = await _speech_agent(hass, **{CONF_API_MODE: api_mode})
     assert await async_setup_component(hass, "assist_pipeline", {})
     client = await hass_ws_client(hass)
@@ -1106,9 +1131,9 @@ async def test_live_assist_citation_list_boundary_is_chunk_independent(
         }
 
     heard = []
-    for index, parts in enumerate(([source], list(source))):
+    for index, parts in enumerate(([source], split_parts)):
         before = retained_assistant_messages()
-        conversation_id = f"live-citation-list-{index}"
+        conversation_id = f"live-speech-boundary-{index}"
         wire = _install_wire(monkeypatch, agent, [wire_reply(parts)])
         events = await _run_assist(
             client, pipeline_id=agent.entity_id, conversation_id=conversation_id

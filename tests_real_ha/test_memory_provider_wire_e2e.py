@@ -483,7 +483,7 @@ async def test_temporary_memory_search_reaches_beyond_injection_on_provider_wire
 @pytest.mark.parametrize(
     "reminder",
     [
-        "short", "padded", "paired-framing",
+        "short", "padded", "paired-framing", "last-time-prefix",
         "jog-prefix", "jog-suffix", "recall-prefix", "recall-suffix",
         "jog-bare-prefix", "jog-comma-suffix",
         "recall-bare-prefix", "recall-comma-suffix",
@@ -503,13 +503,16 @@ async def test_reminder_request_preserves_memory_recall_on_provider_wire(
     _, agent = await _memory_agent(hass, api_mode)
     fact = "The Selene indigo laboratory envelope is in the locked lower drawer."
     query = "Where is the Selene indigo laboratory envelope?"
-    if reminder == "paired-framing":
+    if reminder in {"paired-framing", "last-time-prefix"}:
         fact = "The Avery violet station badge is in the locked lower drawer."
-        query = (
-            "When you have a moment, could you help me think back to this? "
-            "Where is the Avery violet station badge? "
-            "Could you tell me what you remember about that?"
-        )
+        query = "Where is the Avery violet station badge?"
+        if reminder == "paired-framing":
+            query = (
+                "When you have a moment, could you help me think back to this? "
+                f"{query} Could you tell me what you remember about that?"
+            )
+        else:
+            query = f"Can you remind me what we went over the last time we spoke? {query}"
         for distractor in (
             "Avery collects violet pigments.",
             "The station sells day passes.",
