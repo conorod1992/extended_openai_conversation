@@ -107,11 +107,13 @@ jobs:
   browser-smoke:
     name: Browser smoke (Chromium / ${{ matrix.shard }} of 3)
     runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
+      options: --ipc=host
     needs: classify
     if: needs.classify.outputs.mocked_browser == 'true'
-    # A shard now runs over 640 cases plus the delayed-response probes; leave
-    # setup/runner margin without changing individual test timeouts or coverage.
-    timeout-minutes: 15
+    # Each shard runs hundreds of cases, with extra recovery probes on shard 1.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -128,27 +130,14 @@ jobs:
       - name: Install Playwright test runner
         run: npm install --no-save --package-lock=false --no-audit --no-fund @playwright/test@1.63.0
 
+      - name: Set up Python for the browser fixture server
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.14"
+
       - name: Check complete browser collection inventory
         if: matrix.shard == 1
         run: python3 ci/check_browser_collection.py
-
-      - name: Cache Playwright Chromium
-        id: playwright-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-chromium-1.63.0
-
-      - name: Prepare reliable Ubuntu package acquisition
-        run: bash ci/prepare_playwright_host.sh
-
-      - name: Install Chromium and system dependencies
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps chromium
-
-      - name: Install Chromium system dependencies
-        if: steps.playwright-cache.outputs.cache-hit == 'true'
-        run: npx playwright install-deps chromium
 
       - name: Run shipped frontend browser smoke tests
         env:

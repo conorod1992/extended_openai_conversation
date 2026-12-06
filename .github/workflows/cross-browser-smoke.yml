@@ -44,9 +44,12 @@ jobs:
   smoke:
     name: Shipped bundle critical paths (Chromium, Firefox, WebKit)
     runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
+      options: --ipc=host
     needs: classify
     if: needs.classify.outputs.mocked_browser == 'true'
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -56,13 +59,13 @@ jobs:
         with:
           node-version: "24"
 
+      - name: Set up Python for the browser fixture server
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.14"
+
       - name: Install Playwright test runner
         run: npm install --no-save --package-lock=false --no-audit --no-fund @playwright/test@1.63.0
-
-      - name: Install Chromium, Firefox and WebKit
-        run: |
-          bash ci/prepare_playwright_host.sh
-          npx playwright install --with-deps chromium firefox webkit
 
       - name: Run critical functional smoke journeys
         env:
