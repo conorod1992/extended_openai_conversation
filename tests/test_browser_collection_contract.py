@@ -97,7 +97,7 @@ def test_collection_uses_isolated_nonexecuting_ledgers(
     assert not (tmp_path / "caller-evidence").exists()
 
 
-def test_preflight_matches_actual_static_commands_and_runs_before_browser_install():
+def test_preflight_matches_actual_static_commands_and_runs_before_browser_tests():
     root = Path(__file__).resolve().parents[1]
     steps = yaml.safe_load(
         (root / ".github/workflows/enhanced-stress.yml").read_text(encoding="utf-8")
@@ -135,6 +135,6 @@ def test_preflight_matches_actual_static_commands_and_runs_before_browser_instal
     browser = next(
         index
         for index, step in enumerate(steps)
-        if step.get("name") == "Install Chromium and system dependencies"
+        if step.get("name") == "Run shipped frontend browser smoke tests"
     )
     assert install < preflight < browser
