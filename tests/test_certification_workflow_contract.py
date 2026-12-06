@@ -229,15 +229,22 @@ def test_release_browser_selection_matches_clean_install():
 def test_certification_browser_jobs_use_prebuilt_matching_engines(
     filename, job_id, test_command
 ):
-    job = workflow(filename)["jobs"][job_id]
+    definition = workflow(filename)
+    job = definition["jobs"][job_id]
     commands = "\n".join(step.get("run", "") for step in job["steps"])
     runner = re.search(r"@playwright/test@(\d+\.\d+\.\d+)", commands)
     assert runner
     version = runner[1]
     assert job["runs-on"] == "ubuntu-24.04"
+    if filename == "ha-browser-compatibility.yml":
+        image = definition["env"]["EOAI_PLAYWRIGHT_IMAGE"]
+        assert "bash ci/start_playwright_browser.sh" in commands
+        assert "container" not in job
+    else:
+        image = job["container"]["image"]
     assert re.fullmatch(
         rf"mcr\.microsoft\.com/playwright:v{re.escape(version)}-noble@sha256:[a-f0-9]{{64}}",
-        job["container"]["image"],
+        image,
     )
     assert "playwright install" not in commands
     assert test_command in commands

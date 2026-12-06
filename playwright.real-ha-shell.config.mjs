@@ -15,6 +15,7 @@ function artifactSuffix() {
 }
 
 const profile = process.env.REAL_HA_BROWSER_PROFILE || "chromium";
+const wsEndpoint = process.env.EOAI_PLAYWRIGHT_WS_ENDPOINT;
 const profiles = {
   chromium: devices["Desktop Chrome"], firefox: devices["Desktop Firefox"],
   webkit: devices["Desktop Safari"],
@@ -44,6 +45,7 @@ export default defineConfig({
     ? [["line"], ["html", {outputFolder: reportFolder, open: "never"}]]
     : "list",
   use: {
+    ...(wsEndpoint ? {connectOptions: {wsEndpoint}} : {}),
     screenshot: "only-on-failure",
     trace: "retain-on-failure",
   },

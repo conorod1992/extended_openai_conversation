@@ -5,6 +5,7 @@ const baseUrl = process.env.REAL_HA_FRONTEND_URL;
 const authDataRaw = process.env.REAL_HA_FRONTEND_AUTH;
 const middleName = process.env.REAL_HA_CROSS_BROWSER_MIDDLE;
 const phase = process.env.REAL_HA_CROSS_BROWSER_PHASE || "handoff";
+const wsEndpoint = process.env.EOAI_PLAYWRIGHT_WS_ENDPOINT;
 
 test.skip(!baseUrl || !authDataRaw || !middleName, "requires cross-browser genuine HA handoff harness");
 
@@ -21,7 +22,8 @@ function:
 `;
 
 async function freshEngine(name) {
-  const browser = await browserTypes[name].launch();
+  const engine = browserTypes[name];
+  const browser = wsEndpoint ? await engine.connect(wsEndpoint) : await engine.launch();
   const context = await browser.newContext({locale: "en-IE", timezoneId: "Europe/Dublin"});
   const page = await context.newPage();
   return {browser, context, page};

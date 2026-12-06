@@ -28,6 +28,7 @@ concurrency:
 env:
   HA_CORE_REPO: "home-assistant/core"
   HA_CORE_BRANCH: "dev"
+  EOAI_PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
 
 jobs:
   prepare:
@@ -71,14 +72,7 @@ jobs:
 
   native-browser:
     name: Native browser smoke (HA ${{ matrix.ha-version }} / ${{ matrix.profile || 'chromium' }})
-    # Match the container's Ubuntu release for the mounted Python tool cache.
     runs-on: ubuntu-24.04
-    container:
-      image: mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
-      options: --ipc=host
-    defaults:
-      run:
-        shell: bash
     needs: prepare
     timeout-minutes: 25
     env:
@@ -141,6 +135,8 @@ jobs:
           node-version: "24"
       - name: Install Playwright test runner
         run: npm install --no-save --package-lock=false --no-audit --no-fund @playwright/test@1.63.0
+      - name: Start prebuilt Playwright browsers
+        run: bash ci/start_playwright_browser.sh
       - name: Run one genuine native shell compatibility journey
         env:
           RUN_REAL_HA_BROWSER_COMPATIBILITY: "1"
@@ -180,12 +176,6 @@ jobs:
     if: github.event_name != 'schedule' || github.event.schedule == '45 3 * * 0'
     name: Cross-engine persisted-state handoff
     runs-on: ubuntu-24.04
-    container:
-      image: mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
-      options: --ipc=host
-    defaults:
-      run:
-        shell: bash
     needs: prepare
     timeout-minutes: 45
     env:
@@ -221,6 +211,8 @@ jobs:
           node-version: "24"
       - name: Install Playwright test runner
         run: npm install --no-save --package-lock=false --no-audit --no-fund @playwright/test@1.63.0
+      - name: Start prebuilt Playwright browsers
+        run: bash ci/start_playwright_browser.sh
       - name: Run same-backend cross-engine round trips
         env:
           RUN_REAL_HA_CROSS_BROWSER_HANDOFF: "1"
