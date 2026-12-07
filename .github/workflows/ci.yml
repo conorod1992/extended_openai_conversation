@@ -351,7 +351,7 @@ jobs:
 
   stable-test:
     name: Test (HA stable)
-    runs-on: ubuntu-latest
+    runs-on: avrea-ubuntu-latest-4-vcpu
     needs: classify
     if: needs.classify.outputs.backend == 'true'
     container:
@@ -456,7 +456,7 @@ jobs:
             tests_real_ha/test_service_effect_identity.py \
             tests_real_ha/test_service_receipt_compatibility.py \
             tests_real_ha/test_service_target_exclusions.py \
-            -n 2 \
+            -n 3 \
             --dist=loadscope \
             -q \
             --asyncio-mode=auto \
