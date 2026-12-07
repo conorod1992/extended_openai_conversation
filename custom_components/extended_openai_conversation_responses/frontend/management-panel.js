@@ -1097,6 +1097,10 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     const owner = captureConfigurationOwner(this);
     const key = JSON.stringify([owner.userId, owner.entryId, owner.agentId, owner.draftGeneration, owner.authenticationGeneration, section, action, extra]);
     if (this._pendingMutations.has(key)) return this._pendingMutations.get(key);
+    // Keep new writes out of the lane while its authoritative recovery read
+    // is in flight. Writes already queued still check uncertainty at dispatch.
+    const toolUncertainty = effects.revision === "tools" && functionUncertainty(this, owner);
+    if (toolUncertainty) return Promise.reject(toolUncertainty);
 
     const mutationTrace = effects.revision === "tools" ? {
       id: ++functionMutationSequence,
@@ -2010,8 +2014,18 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     // read resolves it, including when the current route is Retention.
     full ||= Boolean(this._eocAcknowledgedConfiguration || this._eocRestoredConfiguration);
     if (this._data?.is_admin === false || this._eocRemovedAssistant || this._eocPresentationBlocked) return;
-    const previousConfig = this._configData, previousResult = this._result;
     const readOwner = captureConfigurationOwner(this);
+    const functionTail = functionUncertainty(this, readOwner) && this._eocFunctionMutationTail;
+    if (functionTail) {
+      // Withheld writes still advance the mutation epoch as they leave the
+      // lane. Capture the read's epoch only after they have settled.
+      const visit = this._loadToken;
+      const view = this._viewKey();
+      await functionTail.catch(() => {});
+      if (this.isConnected === false || this._loadToken !== visit || this._viewKey() !== view
+          || !configurationSubmissionIsCurrent(this, readOwner)) return;
+    }
+    const previousConfig = this._configData, previousResult = this._result;
     const uncertainSave = uncertainConfigurationSave(this, readOwner);
     const uncertainFunction = functionUncertainty(this, readOwner);
     const functionEpoch = this._eocFunctionMutationEpoch || 0;
