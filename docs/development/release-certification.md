@@ -1,27 +1,29 @@
 # Release certification
 
-Release a commit that already contains its final `X.Y.Z` version in the manifest
-and generated frontend version metadata. Merge that version change to `develop`.
 Run **Full Validation** in **full** mode and **Live OpenAI release models** on
-the exact version-bumped `develop` SHA. After both succeed, dispatch **Release**
-from that same `develop` commit with the tracked version. Full Validation runs
+the current `develop` SHA. After both succeed, dispatch **Release** from that
+same `develop` commit with the intended `X.Y.Z` version. Full Validation runs
 all non-live acceptance workflows, complete historical upgrades, supported SDKs,
 heavy Enhanced campaigns, native mobile journeys, and both architectures, then
-certifies that cohort. The release workflow performs its own packaged-install,
-upgrade, and Firefox/WebKit checks before tagging the same source SHA. It does
-not create a version commit, and there is no certification override.
+certifies that cohort. Release verifies that evidence before preparing a child
+commit that changes only the manifest and frontend version values. If the
+requested version is already tracked, Release tests the certified commit itself.
+It runs Firefox/WebKit, upgrade, packaged-install, and cold-restart checks on
+the final candidate and tags that commit. The bump lives on the release tag.
+`develop` must still point to the certified source immediately before publishing.
 
 **Live OpenAI release models** is independently dispatchable on protected
 `develop` by the repository maintainer using the repository's `OPENAI_API_KEY`
 secret. Certification needs both model jobs and all five journeys to pass in
 one workflow attempt. If evidence expires or a provider outage leaves a result
 inconclusive, dispatch again on the same candidate or rerun **all jobs** in the
-live workflow. Evidence from a PR or from a previous candidate cannot certify
-the final release SHA.
+live workflow. Evidence must come from the exact `develop` SHA used as the
+release source.
 
 If GitHub release creation fails after the tag is pushed, retry Release from
-the same certified commit. The workflow reuses that tag only if it still points
-to the certified source and GitHub has no release for the version.
+the same certified `develop` SHA with the same version. The workflow recreates
+the same release commit and reuses the tag if it points to that commit and
+GitHub has no release for the version.
 
 For Scheduled Actions, retain the Real HA minimum and current compatibility
 results, the process-restart cases, and the native HA whole-installation backup
@@ -65,7 +67,7 @@ Expired/missing artifacts fail closed and require a fresh exact-source run.
 Official Home Assistant Container certification is architecture-bound. The amd64
 lane runs daily and the native ARM64 lane runs weekly; a manual dispatch runs
 both. Release certification requires successful amd64 and ARM64 jobs plus their
-separate exact-source evidence artifacts on the release SHA, so a recent run on
+separate exact-source evidence artifacts on the certified source SHA, so a recent run on
 another commit or only one architecture cannot certify a release.
 
 # Performance regression contracts

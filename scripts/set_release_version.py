@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Validate and stage an Extended OpenAI Conversation release version.
 
-Normal development keeps committed version metadata at the most recent intended
-release. The Release workflow takes the target version once, uses this helper to
-stage every tracked release-version field, commits any required bump, and creates
-the matching GitHub release.
+The Release workflow uses this helper to update every tracked release-version
+field before testing and tagging the release commit.
 """
 
 from __future__ import annotations
