@@ -10,7 +10,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any
+from typing import Any, NamedTuple
 
 import yaml
 
@@ -19,6 +19,7 @@ from homeassistant.exceptions import HomeAssistantError
 from .agent_config import (
     NATIVE_FUNCTION_IMPLEMENTATIONS,
     configured_function_tools_from_data,
+    parse_configured_function_tools,
     validate_function_groups,
     validate_function_tools,
 )
@@ -44,6 +45,16 @@ class FunctionConfigurationRepairState:
     field_updates_allowed: bool = True
 
 
+class EffectiveFunctionConfiguration(NamedTuple):
+    """Usable values and repair metadata projected from one saved candidate."""
+
+    config: dict[str, Any]
+    invalid: list[dict[str, Any]]
+    group_issues: list[dict[str, Any]]
+    raw_groups: Any
+    issue: str | None
+
+
 def editable_function_tools(options: dict[str, Any]) -> Any:
     """Return persisted Function Tools without applying the current strict schema."""
     raw = options.get(CONF_FUNCTION_TOOLS)
@@ -52,7 +63,9 @@ def editable_function_tools(options: dict[str, Any]) -> Any:
     if not isinstance(raw, str):
         return deepcopy(raw)
     try:
-        parsed = load_authored_config(raw)
+        # Share decoding with the strict reader. An empty editable field still
+        # represents an empty document instead of the legacy runtime defaults.
+        parsed = parse_configured_function_tools(options) if raw else None
     except yaml.YAMLError:
         return raw
     return [] if parsed is None else parsed
@@ -198,15 +211,17 @@ def function_tools_issue(
 
 def effective_function_configuration(
     options: dict[str, Any],
-) -> tuple[
-    dict[str, Any],
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    str | None,
-]:
+) -> EffectiveFunctionConfiguration:
     """Return a usable config while retaining metadata for quarantined siblings."""
-    state = function_configuration_repair_state(options)
+    return effective_function_configuration_from_state(
+        options, function_configuration_repair_state(options)
+    )
+
+
+def effective_function_configuration_from_state(
+    options: dict[str, Any], state: FunctionConfigurationRepairState | None
+) -> EffectiveFunctionConfiguration:
+    """Project a configuration from the repair state computed for these options."""
     safe = dict(options)
     valid = state.valid if state else function_tools_issue(options)[0]
     safe[CONF_FUNCTION_TOOLS] = dump_yaml(valid, sort_keys=False)
@@ -217,7 +232,7 @@ def effective_function_configuration(
             options.get(CONF_FUNCTION_GROUPS, DEFAULT_FUNCTION_GROUPS), valid
         )
     )
-    return (
+    return EffectiveFunctionConfiguration(
         safe,
         state.invalid if state else [],
         state.group_issues if state else [],
@@ -311,10 +326,17 @@ def function_configuration_repair_state(
     collection-wide errors still require explicit repair. Recovery snapshots may
     retain opaque input for repair without certifying it for an ordinary write.
     """
-    valid, issue = function_tools_issue(options)
-    invalid: list[dict[str, Any]] = []
-    if issue is not None:
+    if has_unavailable_native_tool(options):
+        # A removed native implementation is already a definite strict failure.
         valid, invalid, issue = isolated_function_tools(options)
+    else:
+        valid, invalid, issue, _ = resolved_function_tool_state(options)
+        if issue is not None and not invalid:
+            # Retain the tolerant fallback for collection errors and failures
+            # that only occurred during strict runtime hydration.
+            valid, invalid, issue = isolated_function_tools(options)
+        else:
+            valid, invalid = deepcopy((valid, invalid))
     field_updates_allowed = issue is None or bool(invalid)
     groups, group_issues, raw_groups = _effective_function_groups(options, valid)
     try:

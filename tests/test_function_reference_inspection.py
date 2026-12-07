@@ -2,9 +2,11 @@
 
 from copy import deepcopy
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
+from custom_components.extended_openai_conversation_responses import function_dependency_integrity as integrity
 from custom_components.extended_openai_conversation_responses.function_dependency_integrity import (
     _rule_script_actions,
     recursive_function_references,
@@ -126,7 +128,7 @@ def test_nested_locations_ignore_ordinary_payloads_and_conditions():
     assert rule == before
 
 
-def test_call_and_state_ownership_policies_are_not_accidentally_unified():
+def test_call_and_state_ownership_policies_are_not_accidentally_unified(monkeypatch):
     call = {
         "action": CASES[0][0],
         "data": {"function": "target", "config_entry": "foreign", "agent_id": "other"},
@@ -154,6 +156,20 @@ def test_call_and_state_ownership_policies_are_not_accidentally_unified():
         )
         == []
     )
+    unresolved = {
+        "id": "dynamic",
+        "name": "Unresolved",
+        "action": {"actions": [
+            {"action": CASES[0][0], "data": {"function": "{{ name }}"}},
+            {"action": CASES[2][0], "data": {"functions": "{{ names }}"}},
+        ]},
+    }
+    walk = Mock(wraps=integrity._rule_script_actions)
+    monkeypatch.setattr(integrity, "_rule_script_actions", walk)
+    assert integrity.function_delete_references(
+        SimpleNamespace(), [rule, unresolved], "target", "entry", "agent"
+    ) == ([{"id": "id", "name": "Policy"}], ["Unresolved"])
+    assert [call.args[0] for call in walk.call_args_list] == [rule, unresolved]
 
 
 def test_inspection_retains_existing_traversal_budget():

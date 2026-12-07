@@ -43,6 +43,7 @@ from .conversation_archive import (
     archive_sessions_past_retention,
     async_get_archive,
 )
+from .function_configuration_repair import FunctionConfigurationRepairState
 from .function_dependency_integrity import async_validate_request_rule_functions
 from .function_yaml import decoded_function_fields
 from .guest_mode import GuestModeManager, GuestModeSchedule, async_get_guest_mode
@@ -1441,23 +1442,30 @@ async def _async_validate_request_rule_function_dependencies(
     hass: HomeAssistant,
     request_rules: Mapping[str, Any],
     config: Mapping[str, Any],
+    *,
+    quarantine: FunctionConfigurationRepairState | None = None,
 ) -> None:
     """Apply canonical Request Rule Function validation to one combined target."""
     from .request_rules import request_rule_repair
 
     quarantined_names: set[str] = set()
-    try:
-        tools = configured_function_tools_from_data(config)
-    except HomeAssistantError, yaml.YAMLError, TypeError, ValueError:
-        from .function_configuration_repair import (
-            function_tools_issue,
-            isolated_function_tools,
-        )
+    invalid: list[dict[str, Any]] = []
+    if quarantine is not None:
+        tools, invalid = quarantine.valid, quarantine.invalid
+    else:
+        try:
+            tools = configured_function_tools_from_data(config)
+        except HomeAssistantError, yaml.YAMLError, TypeError, ValueError:
+            from .function_configuration_repair import (
+                function_tools_issue,
+                isolated_function_tools,
+            )
 
-        tools, issue = function_tools_issue(dict(config))
-        if issue is None:
-            raise
-        _valid, invalid, _isolated_issue = isolated_function_tools(dict(config))
+            tools, issue = function_tools_issue(dict(config))
+            if issue is None:
+                raise
+            _valid, invalid, _isolated_issue = isolated_function_tools(dict(config))
+    if invalid:
         quarantined_names = {
             str(item["name"])
             for item in invalid

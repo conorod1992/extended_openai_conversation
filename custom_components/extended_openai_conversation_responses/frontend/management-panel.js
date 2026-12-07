@@ -1121,7 +1121,9 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         // Resolve implicit Function Tool revisions only after this serialized
         // operation reaches the head of the queue. Explicit caller revisions
         // remain concurrency guards and must never be rewritten.
+        // An indexed repair always requires the revision of the confirmed card.
         let payload = effects.revision === "tools"
+          && !(section === "function_repair" && action === "delete_one")
           && extra.revision === undefined
           && typeof this._configData?.revision === "string"
           ? {...extra, revision: this._configData.revision}
@@ -1178,7 +1180,14 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       if (ruleMutation && requestRuleUncertainty(this, owner)) throw requestRuleUncertainty(this, owner);
       result = await this._callCore(section, action, extra, mutationTrace);
       if (ruleMutation) requireRequestRuleAcknowledgement(action, result, extra.rule_id);
-      if (toolMutation) requireFunctionAcknowledgement(result, section === "function_repair" && action === "save_groups");
+      if (section === "function_repair" && action === "delete_one") {
+        requireFunctionAcknowledgement({
+          revision:result?.revision, functions:result?.config?.functions, function_groups:result?.config?.function_groups,
+        });
+        requireMutationAcknowledgement(Array.isArray(result?.function_repair?.invalid_tools), "deleting the Function Tool");
+      } else if (toolMutation) {
+        requireFunctionAcknowledgement(result, section === "function_repair" && action === "save_groups");
+      }
       processMutationResponse(result, () => this._applyToolRevision(section, action, result, owner));
       if (
         ruleMutation

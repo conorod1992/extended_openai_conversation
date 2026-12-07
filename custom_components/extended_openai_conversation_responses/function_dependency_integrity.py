@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Collection, Mapping, Sequence
 from copy import deepcopy
+from dataclasses import dataclass
 from typing import Any, cast
 
 from homeassistant.core import HomeAssistant
@@ -41,33 +42,133 @@ def state_control_references(
         for reference in inspect_function_references(_rule_script_actions(rule)):
             if reference.field != field or reference.operation == "call":
                 continue
-            data = reference.payload
-            if data is not None and not any(_contains_template(key) for key in data):
-                target_entry = data.get("config_entry")
-                if (
-                    isinstance(target_entry, str)
-                    and not _contains_template(target_entry)
-                    and target_entry != entry_id
-                ):
-                    continue
-                target_agent = data.get("agent_id")
-                if (
-                    isinstance(target_agent, str)
-                    and not _contains_template(target_agent)
-                    and target_agent != agent_id
-                    and resolve_agent(target_agent) != (entry_id, agent_id)
-                ):
-                    continue
-                values = data.get(field, [])
-                if not _contains_template(values) and not any(
-                    value in sought
-                    for value in (values if isinstance(values, list) else [values])
-                    if isinstance(value, str)
-                ):
-                    continue
-            references.append(str(rule.get("name", rule.get("id", "unnamed rule"))))
-            break
+            if _state_control_matches(
+                reference.payload, field, sought, entry_id, agent_id, resolve_agent
+            ):
+                references.append(str(rule.get("name", rule.get("id", "unnamed rule"))))
+                break
     return references
+
+
+def _state_control_matches(
+    data: dict[str, Any] | None,
+    field: str,
+    sought: set[str],
+    entry_id: str,
+    agent_id: str,
+    resolve_agent: Callable[[str], tuple[str, str] | None],
+) -> bool:
+    if data is None or any(_contains_template(key) for key in data):
+        return True
+    target_entry = data.get("config_entry")
+    if (
+        isinstance(target_entry, str)
+        and not _contains_template(target_entry)
+        and target_entry != entry_id
+    ):
+        return False
+    target_agent = data.get("agent_id")
+    if (
+        isinstance(target_agent, str)
+        and not _contains_template(target_agent)
+        and target_agent != agent_id
+        and resolve_agent(target_agent) != (entry_id, agent_id)
+    ):
+        return False
+    values = data.get(field, [])
+    return _contains_template(values) or any(
+        value in sought
+        for value in (values if isinstance(values, list) else [values])
+        if isinstance(value, str)
+    )
+
+
+def _resolve_agent(hass: HomeAssistant, reference: str) -> tuple[str, str] | None:
+    from homeassistant.helpers import entity_registry as er
+
+    entity = er.async_get(hass).async_get(reference)
+    if (
+        entity is None
+        or entity.config_entry_id is None
+        or entity.config_subentry_id is None
+    ):
+        return None
+    return entity.config_entry_id, entity.config_subentry_id
+
+
+@dataclass
+class FunctionDeleteRules:
+    """Rule data checked for one deletion, with its source revisions."""
+
+    document: Mapping[str, Any]
+    revisions: list[tuple[Any, str]]
+
+    def require_current(self) -> None:
+        if any(manager.revision() != revision for manager, revision in self.revisions):
+            raise HomeAssistantError(
+                "Request Rules changed while validating Function Tools; reload before retrying."
+            )
+
+
+def function_delete_references(
+    hass: HomeAssistant,
+    rules: Sequence[Mapping[str, Any]],
+    name: str,
+    entry_id: str,
+    agent_id: str,
+) -> tuple[list[dict[str, str]], list[str]]:
+    """Find exact calls and conservative state controls in one local action walk."""
+    calls = []
+    controls = []
+    sought = {name}
+
+    def resolve_agent(reference: str) -> tuple[str, str] | None:
+        return _resolve_agent(hass, reference)
+
+    for rule in rules:
+        call = control = False
+        for reference in inspect_function_references(_rule_script_actions(rule)):
+            if reference.operation == "call" and reference.payload is not None:
+                call |= reference.payload.get("function") == name
+            elif reference.field == "functions" and not control:
+                control = _state_control_matches(
+                    reference.payload,
+                    "functions",
+                    sought,
+                    entry_id,
+                    agent_id,
+                    resolve_agent,
+                )
+            if call and control:
+                break
+        if call:
+            calls.append({"id": rule["id"], "name": rule["name"]})
+        if control:
+            controls.append(str(rule.get("name", rule.get("id", "unnamed rule"))))
+    return calls, controls
+
+
+async def async_require_unreferenced_function_delete(
+    hass: HomeAssistant,
+    entry: Any,
+    subentry: Any,
+    name: str,
+    *,
+    get_rules: Any,
+    local_consumers: list[str],
+    checked: FunctionDeleteRules,
+) -> None:
+    """Check cross-assistant controls after the local document was inspected."""
+    await _async_require_unreferenced_state_controls(
+        hass,
+        entry,
+        subentry,
+        {"functions": {name}},
+        get_rules=get_rules,
+        operation="remove identifiers",
+        local_consumers=local_consumers,
+        checked_revisions=checked.revisions,
+    )
 
 
 async def async_require_unreferenced_state_control_rename(
@@ -168,19 +269,13 @@ async def _async_require_unreferenced_state_controls(
     rules_manager: Any = None,
     retained_document: Mapping[str, Any] | None = None,
     operation: str,
+    local_consumers: list[str] | None = None,
+    checked_revisions: list[tuple[Any, str]] | None = None,
 ) -> None:
     """Inspect each consumer document once, against the intended final owner rules."""
-    from homeassistant.helpers import entity_registry as er
 
     def resolve_agent(reference: str) -> tuple[str, str] | None:
-        entity = er.async_get(hass).async_get(reference)
-        if (
-            entity is None
-            or entity.config_subentry_id is None
-            or entity.config_entry_id is None
-        ):
-            return None
-        return entity.config_entry_id, entity.config_subentry_id
+        return _resolve_agent(hass, reference)
 
     entries = {
         item.entry_id: item for item in hass.config_entries.async_entries(DOMAIN)
@@ -195,6 +290,11 @@ async def _async_require_unreferenced_state_controls(
                 owner.entry_id == entry.entry_id
                 and source.subentry_id == subentry.subentry_id
             )
+            if local and local_consumers is not None:
+                consumers.extend(
+                    f"{source.title}: {name}" for name in sorted(set(local_consumers))
+                )
+                continue
             if local and retained_document is not None:
                 document = retained_document
             else:
@@ -203,6 +303,8 @@ async def _async_require_unreferenced_state_controls(
                     if local and rules_manager is not None
                     else await get_rules(hass, owner.entry_id, source.subentry_id)
                 )
+                if checked_revisions is not None:
+                    checked_revisions.append((manager, manager.revision()))
                 document = await manager.async_backup_data()
             names = set()
             for field, identifiers in removed.items():

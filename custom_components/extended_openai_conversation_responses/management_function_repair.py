@@ -43,10 +43,12 @@ from .const import (
     DEFAULT_FUNCTION_GROUPS,
 )
 from .function_configuration_repair import (
+    EffectiveFunctionConfiguration,
     FunctionConfigurationRepairState,
     _function_tools_cache_key,
     editable_function_tools,
     effective_function_configuration,
+    effective_function_configuration_from_state,
     function_configuration_repair_state,
     function_tools_issue,
     has_unavailable_native_tool,
@@ -508,6 +510,7 @@ def persist_valid_function_configuration(
     *,
     extra_updates: dict[str, Any] | None = None,
     expected_revision: str | None = None,
+    prepared: function_mutations.PreparedFunctionConfiguration | None = None,
 ) -> dict[str, Any]:
     """Persist a fully valid Function Tool transition behind one revision boundary."""
     started = perf_counter()
@@ -516,7 +519,7 @@ def persist_valid_function_configuration(
     phase = perf_counter()
     from .helpers import entry_api_provider
 
-    prepared = function_mutations.prepare_valid_function_configuration(
+    prepared = prepared or function_mutations.prepare_valid_function_configuration(
         subentry.data,
         tools,
         groups,
@@ -604,14 +607,17 @@ def _safe_configuration_payload(
     *,
     data: dict[str, Any] | None = None,
     title: str | None = None,
+    effective: EffectiveFunctionConfiguration | None = None,
 ) -> dict[str, Any]:
     """Return normal management data plus quarantined Function Tool metadata."""
     from .helpers import entry_api_provider
 
     provider = entry_api_provider(entry)
     persisted = dict(subentry.data if data is None else data)
-    safe, invalid, group_issues, raw_groups, issue = effective_function_configuration(
-        persisted
+    safe, invalid, group_issues, raw_groups, issue = (
+        effective
+        if effective is not None
+        else effective_function_configuration(persisted)
     )
     config = management_loading_performance._snapshot_normalized_configuration(
         safe, provider=provider
@@ -663,6 +669,16 @@ def adopt_saved_configuration_revision(
             ),
             "uncertain",
         ) from err
+
+
+def seed_saved_repair_state(
+    subentry: Any,
+    persisted: dict[str, Any],
+    state: FunctionConfigurationRepairState | None,
+) -> None:
+    """Reuse the candidate quarantine analysis only for its committed fields."""
+    if state is not None and _same_persisted_function_fields(subentry.data, persisted):
+        persisted_config_projection(subentry).repair_state = deepcopy(state)
 
 
 def safe_configuration_payload(
@@ -924,7 +940,11 @@ def _prepare_raw_tools(
     tools: list[Any],
     groups: Any,
     extra_updates: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+) -> tuple[
+    dict[str, Any],
+    EffectiveFunctionConfiguration,
+    FunctionConfigurationRepairState | None,
+]:
     """Validate raw replacement data without normalizing untouched siblings."""
     persisted = dict(subentry.data)
     persisted[CONF_FUNCTION_TOOLS] = require_persistable_function_yaml(
@@ -940,8 +960,9 @@ def _prepare_raw_tools(
         # Recovery can retain individually invalid siblings, but must not commit
         # new collection conflicts that hide every usable Tool in the fallback.
         raise AgentConfigError(CONF_FUNCTION_TOOLS, candidate_state.issue)
-    _validated_model_request(safe_function_configuration(persisted), entry.data)
-    return persisted
+    effective = effective_function_configuration_from_state(persisted, candidate_state)
+    _validated_model_request(effective.config, entry.data)
+    return persisted, effective, candidate_state
 
 
 def _replace_group_function_name(
@@ -988,8 +1009,11 @@ async def async_function_repair(
     if not isinstance(entry_id, str) or not isinstance(subentry_id, str):
         raise HomeAssistantError("entry_id and subentry_id are required")
     entry, subentry = management_ui.entry_and_agent(hass, entry_id, subentry_id)
-    state = function_configuration_repair_state(dict(subentry.data))
     action = message.get("action")
+    if action == "delete_one":
+        state, _ = repair_state_for_projection(persisted_config_projection(subentry))
+    else:
+        state = function_configuration_repair_state(dict(subentry.data))
     if action == "save_groups":
         return await _async_save_group_collection(hass, entry, subentry, state, message)
     if state is None:
@@ -1163,37 +1187,23 @@ async def async_function_repair(
         groups = subentry.data.get(CONF_FUNCTION_GROUPS, DEFAULT_FUNCTION_GROUPS)
 
         if action == "delete_one":
-            if old_name:
-                _rules, references = await management_ui._function_reference_state(
-                    hass, entry_id, subentry_id, subentry.data, old_name
+            deletion = (
+                await management_ui._function_delete_dependencies(
+                    hass, entry, subentry, old_name
                 )
-                if references["request_rules"] or references["guest_mode"]:
-                    raise HomeAssistantError(
-                        management_ui._function_reference_error(old_name, references)
-                    )
+                if old_name
+                else None
+            )
             editable.pop(index)
             require_repair_revision(subentry, operation_revision)
-            persisted = _prepare_raw_tools(
+            persisted, effective, candidate_state = _prepare_raw_tools(
                 entry,
                 subentry,
                 editable,
                 _remove_group_function_name(groups, old_name),
             )
-            if old_name:
-                from .function_dependency_integrity import (
-                    async_validate_disappearing_identifiers,
-                )
-
-                await async_validate_disappearing_identifiers(
-                    hass,
-                    entry,
-                    subentry,
-                    subentry.data,
-                    persisted,
-                    get_rules=management_ui.async_get_request_rules,
-                    retained_document=await _rules.async_backup_data(),
-                )
-                require_repair_revision(subentry, operation_revision)
+            if deletion is not None:
+                deletion.require_current()
             payload = _safe_configuration_payload(
                 hass,
                 management_ui,
@@ -1201,9 +1211,16 @@ async def async_function_repair(
                 entry,
                 subentry,
                 data=persisted,
+                effective=effective,
             )
             update_live_subentry(hass, entry, subentry, data=persisted)
             adopt_saved_configuration_revision(subentry, persisted, payload)
+            try:
+                seed_saved_repair_state(subentry, persisted, candidate_state)
+            except Exception:
+                _LOGGER.debug(
+                    "Committed Function repair could not seed its optional cache"
+                )
         else:
             candidate = message.get("tool")
             if not isinstance(candidate, dict):
@@ -1245,7 +1262,7 @@ async def async_function_repair(
                 rules_manager=rules,
             )
             require_repair_revision(subentry, operation_revision)
-            persisted = _prepare_raw_tools(
+            persisted, effective, _candidate_state = _prepare_raw_tools(
                 entry,
                 subentry,
                 editable,
@@ -1259,6 +1276,7 @@ async def async_function_repair(
                 entry,
                 subentry,
                 data=persisted,
+                effective=effective,
             )
             update_live_subentry(hass, entry, subentry, data=persisted)
             adopt_saved_configuration_revision(subentry, persisted, payload)
