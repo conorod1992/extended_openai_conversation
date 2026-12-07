@@ -48,37 +48,105 @@ jobs:
               raise SystemExit(f"Release version must use X.Y.Z format, got {target!r}")
           if not pattern.fullmatch(current):
               raise SystemExit(f"Current tracked version is not X.Y.Z: {current!r}")
-          if target != current:
+          if tuple(map(int, target.split("."))) < tuple(map(int, current.split("."))):
               raise SystemExit(
-                  f"Release version {target} must match tracked source version "
-                  f"{current}. Commit the version bump to develop and "
-                  "certify that exact commit before publishing."
+                  f"Release version {target} cannot be older than tracked source version {current}"
               )
           PY
-          echo "current_version=$CURRENT_VERSION" >> "$GITHUB_OUTPUT"
           echo "version=$TARGET_VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Capture checked-out source commit
         id: source
+        env:
+          DISPATCH_SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
           SOURCE_SHA="$(git rev-parse HEAD)"
-          test "$SOURCE_SHA" = "${{ github.sha }}"
+          test "$SOURCE_SHA" = "$DISPATCH_SHA"
+          git fetch origin refs/heads/develop
+          DEVELOP_SHA="$(git rev-parse FETCH_HEAD)"
+          if [[ "$DEVELOP_SHA" != "$SOURCE_SHA" ]]; then
+            echo "Release was dispatched from $SOURCE_SHA but develop is now at $DEVELOP_SHA"
+            exit 1
+          fi
           echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Verify exact-source Full Validation and live OpenAI certification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          python -m ci.release_certification \
+            --repository "${{ github.repository }}" --sha "$SOURCE_SHA"
+
+      - name: Prepare versioned release commit
+        id: candidate
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          VERSION: ${{ steps.version.outputs.version }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          python scripts/set_release_version.py "$VERSION"
+          python - "$VERSION" <<'PY'
+          import subprocess
+          import sys
+
+          from scripts.set_release_version import (
+              FRONTEND_VERSION_FILE,
+              FRONTEND_VERSION_PATTERN,
+              MANIFEST,
+              ROOT,
+              VERSION_PATTERN,
+          )
+
+          version = sys.argv[1]
+          for path, pattern in (
+              (MANIFEST, VERSION_PATTERN),
+              (FRONTEND_VERSION_FILE, FRONTEND_VERSION_PATTERN),
+          ):
+              name = path.relative_to(ROOT).as_posix()
+              subprocess.run(["git", "add", "--", name], check=True)
+              original = subprocess.check_output(["git", "show", f"HEAD:{name}"]).decode()
+              expected = pattern.sub(lambda match: f"{match[1]}{version}{match[2]}", original)
+              staged = subprocess.check_output(["git", "show", f":{name}"])
+              if staged != expected.encode():
+                  raise SystemExit(f"Unexpected changes outside the version value in {name}")
+          PY
+          test -z "$(git diff --cached --summary)"
+          git diff --exit-code HEAD -- . \
+            ':(exclude)custom_components/extended_openai_conversation_responses/manifest.json' \
+            ':(exclude)custom_components/extended_openai_conversation_responses/frontend_version.py'
+
+          RELEASE_SHA="$SOURCE_SHA"
+          if ! git diff --cached --quiet; then
+            # Recreate the same commit when retrying a release whose tag already exists.
+            GIT_AUTHOR_DATE="$(git show -s --format=%cI "$SOURCE_SHA")"
+            export GIT_AUTHOR_DATE
+            export GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"
+            TREE_SHA="$(git write-tree)"
+            RELEASE_SHA="$(git commit-tree "$TREE_SHA" -p "$SOURCE_SHA" -m "chore: bump version to $VERSION")"
+            git checkout --detach "$RELEASE_SHA"
+          fi
+          echo "sha=$RELEASE_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Verify release does not already exist
         id: release_guard
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_REPOSITORY: ${{ github.repository }}
-          CURRENT_VERSION: ${{ steps.version.outputs.current_version }}
           VERSION: ${{ steps.version.outputs.version }}
-          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          RELEASE_SHA: ${{ steps.candidate.outputs.sha }}
         run: |
           set -euo pipefail
           TAG_REF="refs/tags/$VERSION"
           if TAG_ROW="$(git ls-remote --exit-code --tags origin "$TAG_REF")"; then
-            if [[ "$TAG_ROW" != "$SOURCE_SHA"$'\t'"$TAG_REF" ]]; then
-              echo "Tag $VERSION already exists at a different source commit" >&2
+            if [[ "$TAG_ROW" != "$RELEASE_SHA"$'\t'"$TAG_REF" ]]; then
+              echo "Tag $VERSION already exists at a different release commit" >&2
               exit 1
             fi
           else
@@ -97,20 +165,16 @@ jobs:
 
           LATEST_RELEASE="$(python -m ci.release_history --repository "$RELEASE_REPOSITORY")"
           if [[ -n "$LATEST_RELEASE" ]]; then
-            python - "$LATEST_RELEASE" "$CURRENT_VERSION" "$VERSION" <<'PY'
+            python - "$LATEST_RELEASE" "$VERSION" <<'PY'
           import re
           import sys
 
-          latest, current, target = sys.argv[1:4]
+          latest, target = sys.argv[1:3]
           pattern = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
-          for label, value in (("latest release", latest), ("tracked version", current), ("target", target)):
+          for label, value in (("latest release", latest), ("target", target)):
               if not pattern.fullmatch(value):
                   raise SystemExit(f"{label} is not X.Y.Z: {value!r}")
           key = lambda value: tuple(map(int, value.split(".")))
-          if key(current) < key(latest):
-              raise SystemExit(
-                  f"Tracked version {current} is older than latest published release {latest}"
-              )
           if key(target) <= key(latest):
               raise SystemExit(
                   f"Release version {target} must be newer than latest published release {latest}"
@@ -118,14 +182,6 @@ jobs:
           PY
           fi
           echo "latest_release=$LATEST_RELEASE" >> "$GITHUB_OUTPUT"
-
-      - name: Verify exact-source Full Validation and live OpenAI certification
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_SHA: ${{ steps.source.outputs.sha }}
-        run: |
-          python -m ci.release_certification \
-            --repository "${{ github.repository }}" --sha "$SOURCE_SHA"
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -167,14 +223,15 @@ jobs:
 
       - name: Build staged tracked release payload
         id: payload
+        env:
+          RELEASE_SHA: ${{ steps.candidate.outputs.sha }}
         run: |
+          set -euo pipefail
           PAYLOAD_ROOT="${RUNNER_TEMP}/release-payload"
           rm -rf "$PAYLOAD_ROOT"
           mkdir -p "$PAYLOAD_ROOT"
-          while IFS= read -r -d '' file; do
-            mkdir -p "$PAYLOAD_ROOT/$(dirname "$file")"
-            cp "$file" "$PAYLOAD_ROOT/$file"
-          done < <(git ls-files -z custom_components/extended_openai_conversation_responses)
+          git archive "$RELEASE_SHA" custom_components/extended_openai_conversation_responses \
+            | tar -x -C "$PAYLOAD_ROOT"
           echo "root=$PAYLOAD_ROOT" >> "$GITHUB_OUTPUT"
 
       - name: Stage latest published release for upgrade acceptance
@@ -274,8 +331,9 @@ jobs:
         env:
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
         run: |
-          git fetch origin develop
-          DEVELOP_SHA="$(git rev-parse origin/develop)"
+          set -euo pipefail
+          git fetch origin refs/heads/develop
+          DEVELOP_SHA="$(git rev-parse FETCH_HEAD)"
           if [[ "$DEVELOP_SHA" != "$SOURCE_SHA" ]]; then
             echo "develop moved from $SOURCE_SHA to $DEVELOP_SHA while the release was being prepared"
             echo "No version bump or release has been published. Re-run from current develop."
@@ -286,7 +344,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
-          RELEASE_SHA: ${{ steps.source.outputs.sha }}
+          RELEASE_SHA: ${{ steps.candidate.outputs.sha }}
         run: |
           set -euo pipefail
           TAG_REF="refs/tags/$VERSION"
@@ -294,7 +352,7 @@ jobs:
           git push origin "$RELEASE_SHA:$TAG_REF"
           TAG_ROW="$(git ls-remote --exit-code --tags origin "$TAG_REF")"
           if [[ "$TAG_ROW" != "$RELEASE_SHA"$'\t'"$TAG_REF" ]]; then
-            echo "Release tag $VERSION does not point to the certified release commit" >&2
+            echo "Release tag $VERSION does not point to the tested release commit" >&2
             exit 1
           fi
           gh release create "$VERSION" \

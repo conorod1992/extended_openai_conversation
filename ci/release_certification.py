@@ -1,4 +1,4 @@
-"""Certify the exact source commit before the release workflow publishes it."""
+"""Verify exact-source evidence before the release workflow prepares a candidate."""
 
 from __future__ import annotations
 

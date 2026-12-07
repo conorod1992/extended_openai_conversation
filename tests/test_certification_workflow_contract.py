@@ -156,7 +156,7 @@ gh() {
 git() {
     [[ "$*" == "ls-remote --exit-code --tags origin refs/tags/7.0.0" ]] || return 99
     case "$TAG" in
-      certified) printf '%s\\trefs/tags/7.0.0\\n' "$SOURCE_SHA" ;;
+      certified) printf '%s\\trefs/tags/7.0.0\\n' "$RELEASE_SHA" ;;
       different) printf '%s\\trefs/tags/7.0.0\\n' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
       absent) return 2 ;;
       unreachable) echo 'fatal: repository transport unavailable' >&2; return 128 ;;
@@ -174,9 +174,8 @@ python() {
         env={
             **os.environ,
             "VERSION": "7.0.0",
-            "CURRENT_VERSION": "7.0.0",
             "RELEASE_REPOSITORY": "owner/repo",
-            "SOURCE_SHA": "a" * 40,
+            "RELEASE_SHA": "a" * 40,
             "TAG": tag,
             "RELEASE": release,
             "GITHUB_OUTPUT": str(output),
@@ -253,23 +252,98 @@ def test_certification_browser_jobs_use_prebuilt_matching_engines(
     assert test_command in commands
 
 
-def test_release_publication_verifies_certified_tag_before_creating_release():
+def test_release_certifies_source_then_tests_and_publishes_versioned_candidate():
     release = workflow("release.yml")["jobs"]["release"]["steps"]
     certification = next(
         step for step in release
         if step.get("name") == "Verify exact-source Full Validation and live OpenAI certification"
     )
     publish = next(step for step in release if step.get("name") == "Create GitHub release")
+    freshness = next(step for step in release if step.get("name") == "Refuse to publish from stale develop")
     guard = next(step for step in release if step.get("id") == "release_guard")
     source = next(step for step in release if step.get("id") == "source")
-    assert release.index(source) < release.index(guard) < release.index(certification) < release.index(publish)
-    assert guard["env"]["SOURCE_SHA"] == certification["env"]["SOURCE_SHA"]
-    assert publish["env"]["RELEASE_SHA"] == certification["env"]["SOURCE_SHA"]
+    candidate = next(step for step in release if step.get("id") == "candidate")
+    payload = next(step for step in release if step.get("id") == "payload")
+    browser = next(step for step in release if step.get("name") == "Verify Firefox and WebKit critical browser paths")
+    restart = next(step for step in release if step.get("name") == "Verify clean packaged install and cold restart")
+    ordered = [source, certification, candidate, guard, browser, payload, restart, freshness, publish]
+    assert [release.index(step) for step in ordered] == sorted(
+        release.index(step) for step in ordered
+    )
+    assert 'git fetch origin refs/heads/develop' in source["run"]
+    assert 'git fetch origin refs/heads/develop' in freshness["run"]
+    for step in (certification, candidate, freshness):
+        assert step["env"]["SOURCE_SHA"] == "${{ steps.source.outputs.sha }}"
+    for step in (guard, payload, publish):
+        assert step["env"]["RELEASE_SHA"] == "${{ steps.candidate.outputs.sha }}"
+    assert 'git archive "$RELEASE_SHA"' in payload["run"]
     command = publish["run"]
     assert 'git push origin "$RELEASE_SHA:$TAG_REF"' in command
     assert command.index("git ls-remote") < command.index("gh release create")
     assert '!= "$RELEASE_SHA"' in command
     assert "--verify-tag" in command
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or not shutil.which("bash"), reason="GitHub Bash runner"
+)
+@pytest.mark.parametrize("version", ["7.0.0", "7.0.1"])
+def test_versioned_candidate_changes_only_version_values_and_can_be_recreated(tmp_path, version):
+    steps = workflow("release.yml")["jobs"]["release"]["steps"]
+    candidate = next(step for step in steps if step.get("id") == "candidate")
+    command = candidate["run"]
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    helper = Path("scripts/set_release_version.py")
+    (tmp_path / helper.parent).mkdir()
+    shutil.copyfile(ROOT / helper, tmp_path / helper)
+    component = Path("custom_components/extended_openai_conversation_responses")
+    (tmp_path / component).mkdir(parents=True)
+    manifest = component / "manifest.json"
+    frontend = component / "frontend_version.py"
+    (tmp_path / manifest).write_text(
+        '{\n  "version": "7.0.0"\n}\n', encoding="utf-8"
+    )
+    (tmp_path / frontend).write_text('FRONTEND_VERSION = "7.0.0"\n', encoding="utf-8")
+
+    git("init")
+    git("add", ".")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
+        "-c", "commit.gpgsign=false", "commit", "-m", "Certified develop source")
+    source_sha = git("rev-parse", "HEAD")
+    output = tmp_path / "output"
+    env = {
+        **os.environ,
+        **{key: value for key, value in candidate["env"].items() if key.startswith("GIT_")},
+        "SOURCE_SHA": source_sha,
+        "VERSION": version,
+        "GITHUB_OUTPUT": str(output),
+    }
+
+    def prepare():
+        result = subprocess.run(
+            ["bash", "-ec", command], cwd=tmp_path, env=env,
+            capture_output=True, text=True, check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        sha = git("rev-parse", "HEAD")
+        assert output.read_text().splitlines()[-1] == f"sha={sha}"
+        return sha
+
+    release_sha = prepare()
+    if version == "7.0.0":
+        assert release_sha == source_sha
+    else:
+        assert git("rev-list", "--parents", "-n", "1", release_sha) == f"{release_sha} {source_sha}"
+        assert set(git("diff", "--name-only", source_sha, release_sha).splitlines()) == {
+            manifest.as_posix(), frontend.as_posix()
+        }
+        assert json.loads(git("show", f"{release_sha}:{manifest.as_posix()}"))["version"] == version
+        assert f'FRONTEND_VERSION = "{version}"' in git("show", f"{release_sha}:{frontend.as_posix()}")
+    git("checkout", "--detach", source_sha)
+    assert prepare() == release_sha
 
 
 @pytest.mark.skipif(
