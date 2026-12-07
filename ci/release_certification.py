@@ -17,12 +17,28 @@ try:
     from .candidate_evidence import check_candidate, valid_sha
     from .enhanced_evidence import SCHEMA
     from .execution_contract import CONTRACT, check_execution
+    from .live_openai_evidence import (
+        LIVE_OPENAI_JOURNEYS,
+        LIVE_OPENAI_MODELS,
+        LIVE_OPENAI_REPORT,
+        LIVE_OPENAI_SCHEMA,
+        LIVE_OPENAI_WORKFLOW,
+        live_openai_artifact_name,
+    )
     from .specialist_evidence import collect_specialist
     from .validation_inventory import CERTIFICATION_WORKFLOW, TEST_WORKFLOWS
 except ImportError:
     from candidate_evidence import check_candidate, valid_sha
     from enhanced_evidence import SCHEMA
     from execution_contract import CONTRACT, check_execution
+    from live_openai_evidence import (
+        LIVE_OPENAI_JOURNEYS,
+        LIVE_OPENAI_MODELS,
+        LIVE_OPENAI_REPORT,
+        LIVE_OPENAI_SCHEMA,
+        LIVE_OPENAI_WORKFLOW,
+        live_openai_artifact_name,
+    )
     from specialist_evidence import collect_specialist
     from validation_inventory import CERTIFICATION_WORKFLOW, TEST_WORKFLOWS
 
@@ -301,10 +317,13 @@ class GitHubActions:
             )
         return workflow_id, runs
 
-    def run_jobs(self, run_id: int) -> list[dict]:
-        result = self.get(f"actions/runs/{run_id}/jobs", per_page=100)
+    def run_jobs(self, run_id: int, *, attempt: int | None = None) -> list[dict]:
+        path = f"actions/runs/{run_id}"
+        if attempt is not None:
+            path += f"/attempts/{attempt}"
+        result = self.get(f"{path}/jobs", per_page=100)
         if result.get("total_count", 0) > 100:
-            raise RuntimeError(f"Nightly run {run_id} has too many jobs to certify")
+            raise RuntimeError(f"Run {run_id} has too many jobs to certify")
         return result.get("jobs", [])
 
     def run_artifacts(self, run_id: int) -> list[dict]:
@@ -543,19 +562,110 @@ def full_validation_cohort(actions: GitHubActions, source_sha: str) -> dict[str,
     )
 
 
+def live_openai_release_run(actions: GitHubActions, source_sha: str) -> dict:
+    """Require both current-attempt jobs and reports from one trusted live run."""
+    failures = []
+    try:
+        workflow_id, runs = actions.workflow_runs(LIVE_OPENAI_WORKFLOW, source_sha)
+        for run in runs:
+            if not qualifying_run(
+                run,
+                workflow_id=workflow_id,
+                source_sha=source_sha,
+                events={"workflow_dispatch"},
+            ):
+                continue
+            try:
+                _verify_live_openai_attempt(actions, run, source_sha)
+            except Exception as exc:
+                failures.append(f"run {run.get('id')}: {exc}")
+            else:
+                return run
+    except Exception as exc:
+        failures.append(str(exc))
+    detail = "; ".join(failures) or "No completed successful run on this SHA"
+    raise RuntimeError(
+        f"Run Live OpenAI release models ({LIVE_OPENAI_WORKFLOW}) on protected "
+        f"develop at {source_sha} and rerun all matrix jobs if retrying. {detail}."
+    )
+
+
+def _verify_live_openai_attempt(
+    actions: GitHubActions, run: dict, source_sha: str
+) -> None:
+    run_id = run["id"]
+    attempt = run.get("run_attempt")
+    if type(attempt) is not int or attempt < 1:
+        raise RuntimeError("Missing or invalid workflow attempt")
+    jobs = actions.run_jobs(run_id, attempt=attempt)
+    artifacts = actions.run_artifacts(run_id)
+    for model in LIVE_OPENAI_MODELS:
+        name = f"Live release journey ({model}) / Real HA → EOAI → OpenAI tool continuation"
+        selected = [job for job in jobs if job.get("name") == name]
+        if len(selected) != 1 or any(
+            selected[0].get(key) != value
+            for key, value in {
+                "status": "completed",
+                "conclusion": "success",
+                "head_sha": source_sha,
+                "run_id": run_id,
+                "run_attempt": attempt,
+            }.items()
+        ):
+            raise RuntimeError(
+                f"Missing successful matrix job for {model} in attempt {attempt}"
+            )
+        artifact_name = live_openai_artifact_name(source_sha, attempt, model)
+        evidence = [item for item in artifacts if item.get("name") == artifact_name]
+        if len(evidence) != 1:
+            raise RuntimeError(
+                f"Missing unique live report for {model} in attempt {attempt}"
+            )
+        report = actions.artifact_json(evidence[0], LIVE_OPENAI_REPORT)
+        if not isinstance(report, dict) or any(
+            report.get(key) != value
+            for key, value in {
+                "schema": LIVE_OPENAI_SCHEMA,
+                "candidate_sha": source_sha,
+                "checkout_sha": source_sha,
+                "workflow_run_id": run_id,
+                "workflow_run_attempt": attempt,
+                "model": model,
+                "api_mode": "responses",
+                "job_status": "success",
+            }.items()
+        ):
+            raise RuntimeError(f"Stale or mismatched live report for {model}")
+        if report.get("status") != "success":
+            raise RuntimeError(f"Live report for {model} does not record success")
+        journeys = report.get("journeys")
+        if not isinstance(journeys, dict) or set(journeys) != set(LIVE_OPENAI_JOURNEYS):
+            raise RuntimeError(f"Incomplete live journey report for {model}")
+        for name in LIVE_OPENAI_JOURNEYS:
+            journey = journeys[name]
+            if not isinstance(journey, dict) or journey.get("status") != "success":
+                raise RuntimeError(f"Live journey {name} did not pass for {model}")
+    if any(job.get("conclusion") == "skipped" for job in jobs):
+        raise RuntimeError("Live workflow attempt contains a skipped job")
+
+
 def certify(actions: GitHubActions, source_sha: str) -> dict[str, str]:
     """Return evidence URLs or fail closed with the missing check classes."""
     if not valid_sha(source_sha):
         raise RuntimeError("Release source must be one full immutable commit SHA")
+    evidence = {}
+    missing = []
+    try:
+        live = live_openai_release_run(actions, source_sha)
+        evidence[LIVE_OPENAI_WORKFLOW] = live["html_url"]
+    except RuntimeError as exc:
+        missing.append(str(exc))
     try:
         cohort = full_validation_cohort(actions, source_sha)
     except Exception as exc:
-        raise RuntimeError(
-            f"Release source {source_sha} is not certified: {exc}"
-        ) from exc
-    evidence = {}
-    missing = []
-    for filename in REQUIRED_WORKFLOWS:
+        missing.append(str(exc))
+        cohort = {}
+    for filename in REQUIRED_WORKFLOWS if cohort else ():
         run = cohort[filename]
         validation_errors = []
         if filename in {

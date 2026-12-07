@@ -7,6 +7,14 @@ import pytest
 
 from ci.enhanced_evidence import SCHEMA, environment_fingerprint
 from ci.execution_contract import CONTRACT, expected_cases
+from ci.live_openai_evidence import (
+    LIVE_OPENAI_JOURNEYS,
+    LIVE_OPENAI_MODELS,
+    LIVE_OPENAI_REPORT,
+    LIVE_OPENAI_SCHEMA,
+    LIVE_OPENAI_WORKFLOW,
+    live_openai_artifact_name,
+)
 from ci.release_certification import (
     ADVISORY_SDK_LANE,
     HEAVY_CAMPAIGNS,
@@ -23,6 +31,8 @@ from ci.validation_inventory import CERTIFICATION_WORKFLOW, TEST_WORKFLOWS
 
 SOURCE = "b" * 40
 PARENT = "a" * 40
+LIVE_RUN_ID = 900
+LIVE_RUN_ATTEMPT = 2
 
 
 class FakeActions:
@@ -134,6 +144,51 @@ class FakeActions:
                     "run_id": index, "run_attempt": 1, "executed_cases": cases,
                 })
 
+        self.runs[LIVE_OPENAI_WORKFLOW] = [
+            {
+                "id": LIVE_RUN_ID,
+                "workflow_id": LIVE_RUN_ID,
+                "head_sha": SOURCE,
+                "head_branch": "develop",
+                "event": "workflow_dispatch",
+                "status": "completed",
+                "conclusion": "success",
+                "run_attempt": LIVE_RUN_ATTEMPT,
+                "html_url": f"https://example.test/actions/runs/{LIVE_RUN_ID}",
+            }
+        ]
+        self.jobs[LIVE_RUN_ID] = []
+        self.artifacts[LIVE_RUN_ID] = []
+        for model in LIVE_OPENAI_MODELS:
+            self.jobs[LIVE_RUN_ID].append(
+                {
+                    "name": f"Live release journey ({model}) / Real HA → EOAI → OpenAI tool continuation",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "head_sha": SOURCE,
+                    "run_id": LIVE_RUN_ID,
+                    "run_attempt": LIVE_RUN_ATTEMPT,
+                }
+            )
+            self._artifact(
+                LIVE_RUN_ID,
+                live_openai_artifact_name(SOURCE, LIVE_RUN_ATTEMPT, model),
+                {
+                    "schema": LIVE_OPENAI_SCHEMA,
+                    "candidate_sha": SOURCE,
+                    "checkout_sha": SOURCE,
+                    "model": model,
+                    "api_mode": "responses",
+                    "workflow_run_id": LIVE_RUN_ID,
+                    "workflow_run_attempt": LIVE_RUN_ATTEMPT,
+                    "job_status": "success",
+                    "status": "success",
+                    "journeys": {
+                        name: {"status": "success"} for name in LIVE_OPENAI_JOURNEYS
+                    },
+                },
+            )
+
     def _envelope(self, campaign, *, sdk="3.10.0", ha="2026.9.4", ha_source=None):
         identity = {
             "python": "3.14.0",
@@ -218,6 +273,7 @@ class FakeActions:
             "certification-final.json",
             "certification.json",
             "specialist-execution.json",
+            LIVE_OPENAI_REPORT,
         }
         return deepcopy(self.contents[artifact["id"]])
 
@@ -225,19 +281,91 @@ class FakeActions:
         assert source_sha == SOURCE
         if filename == "full-validation.yml":
             return 1000, self.runs.get(filename, [])
+        if filename == LIVE_OPENAI_WORKFLOW:
+            return LIVE_RUN_ID, self.runs[filename]
         if filename not in REQUIRED_WORKFLOWS:
             return 2000 + list(self.runs).index(filename), self.runs.get(filename, [])
         return REQUIRED_WORKFLOWS.index(filename) + 1, self.runs[filename]
 
-    def run_jobs(self, run_id):
+    def run_jobs(self, run_id, *, attempt=None):
+        if run_id == LIVE_RUN_ID:
+            assert attempt == LIVE_RUN_ATTEMPT
         return self.jobs[run_id]
 
 
 def test_exact_sha_with_all_certifications_passes():
     actions = CohortActions()
     assert certify(actions, SOURCE) == {
-        name: actions.runs[name][0]["html_url"] for name in REQUIRED_WORKFLOWS
+        name: actions.runs[name][0]["html_url"]
+        for name in (*REQUIRED_WORKFLOWS, LIVE_OPENAI_WORKFLOW)
     }
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("head_sha", PARENT),
+        ("head_branch", "codex/early-evidence"),
+        ("conclusion", "failure"),
+        ("status", "in_progress"),
+    ],
+)
+def test_release_requires_successful_live_run_on_final_develop_sha(field, value):
+    actions = CohortActions()
+    actions.runs[LIVE_OPENAI_WORKFLOW][0][field] = value
+    with pytest.raises(RuntimeError, match=rf"{LIVE_OPENAI_WORKFLOW}.*{SOURCE}"):
+        certify(actions, SOURCE)
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "skipped"])
+def test_green_live_run_does_not_replace_required_job_success(conclusion):
+    actions = CohortActions()
+    actions.jobs[LIVE_RUN_ID][1]["conclusion"] = conclusion
+    with pytest.raises(
+        RuntimeError, match=r"Missing successful matrix job for gpt-6\.2-astra"
+    ):
+        certify(actions, SOURCE)
+
+
+@pytest.mark.parametrize("old_attempt", [False, True])
+def test_live_attempt_requires_a_current_report_artifact(old_attempt):
+    actions = CohortActions()
+    if old_attempt:
+        actions.artifacts[LIVE_RUN_ID][1]["name"] = live_openai_artifact_name(
+            SOURCE, LIVE_RUN_ATTEMPT - 1, LIVE_OPENAI_MODELS[1]
+        )
+    else:
+        actions.artifacts[LIVE_RUN_ID].pop()
+    with pytest.raises(RuntimeError, match="Missing unique live report"):
+        certify(actions, SOURCE)
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ({"checkout_sha": PARENT}, "mismatched live report"),
+        ({"workflow_run_id": LIVE_RUN_ID - 1}, "mismatched live report"),
+        ({"workflow_run_attempt": LIVE_RUN_ATTEMPT - 1}, "mismatched live report"),
+        ({"status": "inconclusive"}, "does not record success"),
+        ({"journeys": {}}, "Incomplete live journey report"),
+    ],
+)
+def test_live_report_binds_checkout_run_attempt_and_complete_outcome(change, error):
+    actions = CohortActions()
+    artifact = actions.artifacts[LIVE_RUN_ID][1]
+    actions.contents[artifact["id"]].update(change)
+    with pytest.raises(RuntimeError, match=error):
+        certify(actions, SOURCE)
+
+
+def test_green_live_report_cannot_hide_an_inconclusive_journey():
+    actions = CohortActions()
+    artifact = actions.artifacts[LIVE_RUN_ID][1]
+    actions.contents[artifact["id"]]["journeys"]["device_state"]["status"] = (
+        "inconclusive"
+    )
+    with pytest.raises(RuntimeError, match="Live journey device_state did not pass"):
+        certify(actions, SOURCE)
 
 
 @pytest.mark.parametrize("parent_mode", ["absent", "quick"])
@@ -837,7 +965,7 @@ class CohortActions(FakeActions):
 
 
 def test_full_validation_cohort_can_certify_release():
-    assert set(certify(CohortActions(), SOURCE)) == set(REQUIRED_WORKFLOWS)
+    assert set(certify(CohortActions(), SOURCE)) == {*REQUIRED_WORKFLOWS, LIVE_OPENAI_WORKFLOW}
 
 
 @pytest.mark.parametrize(

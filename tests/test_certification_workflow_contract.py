@@ -255,7 +255,10 @@ def test_certification_browser_jobs_use_prebuilt_matching_engines(
 
 def test_release_publication_verifies_certified_tag_before_creating_release():
     release = workflow("release.yml")["jobs"]["release"]["steps"]
-    certification = next(step for step in release if step.get("name") == "Verify exact-source certification")
+    certification = next(
+        step for step in release
+        if step.get("name") == "Verify exact-source Full Validation and live OpenAI certification"
+    )
     publish = next(step for step in release if step.get("name") == "Create GitHub release")
     guard = next(step for step in release if step.get("id") == "release_guard")
     source = next(step for step in release if step.get("id") == "source")
