@@ -194,6 +194,12 @@ class ProviderOutputBudget:
         self.charge_work(weight)
         return weight
 
+    def check_reconciled_responses(self, items: list[Any]) -> None:
+        """Bound the effective output, which can retain fields from both snapshots."""
+        # Wire snapshots have already been charged for work. Count the resulting
+        # items once instead of adding them to the provisional stream total.
+        output_weight(items, MAX_OUTPUT_CHARACTERS)
+
     def _chat_tool_work(self, amount: int) -> None:
         if amount > MAX_OUTPUT_CHARACTERS:
             _exceeded()

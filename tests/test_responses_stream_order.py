@@ -168,23 +168,83 @@ async def test_terminal_function_item_cannot_contradict_completed_status(fields)
         _ = [frame async for frame in ordered_output_events(stream([done, terminal]))]
 
 
-@pytest.mark.parametrize("prior", [None, "different"])
-async def test_terminal_reasoning_enriches_missing_data_and_rejects_conflicts(prior):
-    item = SimpleNamespace(type="reasoning", id="reason", summary=[], encrypted_content=prior)
-    done = event("response.output_item.done", item=item, output_index=0)
-    terminal_item = SimpleNamespace(
-        type="reasoning", id="reason", summary=[SimpleNamespace(type="summary_text", text="summary")],
-        encrypted_content="opaque",
+@pytest.mark.parametrize("indexed", [False, True])
+async def test_terminal_reconciles_each_reasoning_item_in_a_text_response(indexed):
+    encrypted_snapshots = [
+        ("synthetic-stream", {"encrypted_content": "synthetic-final"}),
+        (None, {"encrypted_content": "synthetic-filled"}),
+        ("synthetic-omitted", {}),
+        ("synthetic-null", {"encrypted_content": None}),
+        ("synthetic-empty", {"encrypted_content": ""}),
+    ]
+    summary = [SimpleNamespace(type="summary_text", text="summary")]
+    items = [
+        SimpleNamespace(
+            type="reasoning",
+            id=f"test-reason-{i}",
+            summary=[],
+            encrypted_content=before,
+        )
+        for i, (before, _) in enumerate(encrypted_snapshots)
+    ]
+    output = [
+        SimpleNamespace(type=item.type, id=item.id, summary=summary, **after)
+        for item, (_, after) in zip(items, encrypted_snapshots, strict=True)
+    ]
+    answer = SimpleNamespace(
+        type="message",
+        id="test-answer",
+        role="assistant",
+        phase="final_answer",
+        status="completed",
+        content=[SimpleNamespace(type="output_text", text="Answer")],
     )
-    terminal = event("response.completed", response=SimpleNamespace(output=[terminal_item]))
-    frames = ordered_output_events(stream([done, terminal]))
-    if prior is None:
-        _ = [frame async for frame in frames]
-        assert item.summary == terminal_item.summary
-        assert item.encrypted_content == terminal_item.encrypted_content
-    else:
-        with pytest.raises(ProviderStreamError, match="conflicting reasoning"):
-            _ = [frame async for frame in frames]
+    done = [
+        event(
+            "response.output_item.done",
+            item=item,
+            **({"output_index": i} if indexed else {}),
+        )
+        for i, item in enumerate([*items, answer])
+    ]
+    terminal = event(
+        "response.completed", response=SimpleNamespace(output=[*output, answer])
+    )
+    frames = [frame async for frame in ordered_output_events(stream([*done, terminal]))]
+    assert [frame for frame in frames if frame.type.endswith(".done")] == done
+    assert frames[-1] is terminal
+    assert [item.summary for item in items] == [summary] * len(items)
+    assert [item.encrypted_content for item in items] == [
+        "synthetic-final",
+        "synthetic-filled",
+        "synthetic-omitted",
+        "synthetic-null",
+        "synthetic-empty",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("stream_id", "terminal_id", "summary", "error"),
+    [
+        (None, None, [], "ambiguous reasoning item id"),
+        ("", "", [], "ambiguous reasoning item id"),
+        ("test-first", "test-other", [], "terminal output conflicts"),
+        ("test-stable", "test-stable", ["different"], "conflicting reasoning metadata"),
+    ],
+)
+async def test_terminal_ciphertext_cannot_hide_other_reasoning_conflicts(
+    stream_id, terminal_id, summary, error
+):
+    item = SimpleNamespace(
+        type="reasoning", id=stream_id, summary=["summary"], encrypted_content="stream"
+    )
+    done = event("response.output_item.done", item=item, output_index=0)
+    final = SimpleNamespace(
+        type="reasoning", id=terminal_id, summary=summary, encrypted_content="final"
+    )
+    terminal = event("response.completed", response=SimpleNamespace(output=[final]))
+    with pytest.raises(ProviderStreamError, match=error):
+        _ = [frame async for frame in ordered_output_events(stream([done, terminal]))]
 
 
 async def test_unknown_indexed_extension_does_not_claim_an_output_slot():

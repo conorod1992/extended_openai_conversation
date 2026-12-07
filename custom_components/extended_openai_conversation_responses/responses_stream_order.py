@@ -101,13 +101,19 @@ def _reconcile_item_metadata(streamed: Any, terminal: Any) -> None:
         ):
             raise _malformed("conflicting function call status")
     elif kind == "reasoning":
-        for field in ("summary", "encrypted_content"):
-            before = getattr(streamed, field, None)
-            after = getattr(terminal, field, None)
-            if before and after and before != after:
-                raise _malformed("conflicting reasoning metadata")
-            if after and not before:
-                setattr(streamed, field, after)
+        summary = getattr(streamed, "summary", None)
+        final_summary = getattr(terminal, "summary", None)
+        if summary and final_summary and summary != final_summary:
+            raise _malformed("conflicting reasoning metadata")
+        encrypted = getattr(streamed, "encrypted_content", None)
+        final_encrypted = getattr(terminal, "encrypted_content", None)
+        if final_encrypted and final_encrypted != encrypted:
+            # Identity equality was checked for the entire terminal output.
+            if not getattr(streamed, "id", None):
+                raise _malformed("ambiguous reasoning item id")
+            streamed.encrypted_content = final_encrypted
+        if final_summary and not summary:
+            streamed.summary = final_summary
     elif kind == "web_search_call":
         status = getattr(terminal, "status", None)
         prior_status = getattr(streamed, "status", None)
@@ -681,6 +687,7 @@ async def ordered_output_events(
                                 _reconcile_item_metadata(streamed, terminal)
                                 if validate_native is not None:
                                     validate_native(streamed)
+                        budget.check_reconciled_responses(completed_native)
                     else:
                         # Local tool dispatch requires item lifecycle evidence.
                         # A terminal-only response can recover assistant text/refusal.
