@@ -39,7 +39,9 @@ async function prepareRepair(page, bundled, hold = null) {
             yaml:JSON.stringify(tool, null, 2), validation_error:error}] : []);
       const invalidIndexes = new Set(invalid_tools.map(item => item.index));
       return {...structuredClone(baseline), revision:state.revision,
-        config:{...structuredClone(baseline.config), functions:raw.filter((_, index) => !invalidIndexes.has(index)).map(tool => structuredClone(tool))},
+        config:{...structuredClone(baseline.config),
+          functions:raw.filter((_, index) => !invalidIndexes.has(index)).map(tool => structuredClone(tool)),
+          function_groups:structuredClone(baseline.config.function_groups || [])},
         function_repair:{invalid_tools, invalid_count:invalid_tools.length, group_issues:[],
           persisted_groups:structuredClone(baseline.config.function_groups), tools_valid:invalid_tools.length === 0,
           isolatable:invalid_tools.length > 0, validation_error:invalid_tools.length ? error : null,
@@ -451,9 +453,16 @@ for (const bundled of [false, true]) for (const invalid of [false, true]) for (c
         return original(message);
       };
     }, failCatalogue);
-    await panel.locator('.delete-invalid-tool[data-repair-index="0"]').click();
+    const deletingCard = panel.locator(".tool-card-invalid").filter({has:page.getByText("repair_a", {exact:true})});
+    const deleteButton = deletingCard.locator(".delete-invalid-tool");
+    await deleteButton.click();
     await panel.locator('#confirm-accept').click();
     await expect.poll(() => page.evaluate(() => repairOwnership.deleteEntered)).toBe(true);
+    await expect(deleteButton).toHaveText("Deleting…");
+    await expect(deleteButton).toBeDisabled();
+    await expect(deleteButton).toHaveAttribute("aria-busy", "true");
+    // Exercise the guard even if a duplicate event bypasses the disabled button.
+    await deleteButton.dispatchEvent("click");
     if (invalid) await openRepair(panel, 1);
     else {
       await panel.getByText("Show member functions", {exact:true}).click();
@@ -467,6 +476,7 @@ for (const bundled of [false, true]) for (const invalid of [false, true]) for (c
     await page.evaluate(() => repairOwnership.releaseDelete());
     await expect.poll(() => panel.evaluate(host => host._eocAgentMutations || 0)).toBe(0);
     await expect(panel.locator('#toast')).toContainText("Function Tool deleted");
+    await expect(deletingCard).toHaveCount(0);
     await expect(panel.locator('#tool-dialog')).toBeVisible();
     await expect(panel.locator('#tool-yaml')).toHaveValue(yaml);
     expect(await panel.evaluate((host, invalid) => invalid ? host._repairToolRevision : host._toolRevision, invalid)).toBe(authoredRevision);
@@ -521,6 +531,111 @@ for (const bundled of [false, true]) for (const invalid of [false, true]) for (c
     await expectHarnessClean(page, diagnostics);
   });
 }
+
+for (const failure of ["rejected", "uncertain"]) test(`repair deletion reconciles a ${failure} response without replay`, async ({page}) => {
+  const diagnostics = trackPageErrors(page);
+  const panel = await prepareRepair(page, true);
+  await panel.evaluate((host, failure) => {
+    const original = host.hass.callWS.bind(host.hass), state = repairOwnership;
+    state.deletes = [];
+    host.hass.callWS = async message => {
+      if (message.section !== "function_repair" || message.action !== "delete_one") return original(message);
+      state.deletes.push(structuredClone(message));
+      await new Promise(resolve => {state.releaseDelete = resolve;});
+      if (failure === "rejected") {
+        throw Object.assign(new Error("Request Rule still references repair_a"), {code:"invalid_request"});
+      }
+      state.raw.splice(message.index, 1);
+      state.revision = "persisted-before-disconnect";
+      throw new Error("Connection lost after saving");
+    };
+  }, failure);
+  const card = panel.locator(".tool-card-invalid").filter({has:page.getByText("repair_a", {exact:true})});
+  const button = card.locator(".delete-invalid-tool");
+  await button.click();
+  await panel.locator("#confirm-accept").click();
+  await expect(button).toHaveText("Deleting…");
+  await expect.poll(() => page.evaluate(() => repairOwnership.deletes.length)).toBe(1);
+  await page.evaluate(() => repairOwnership.releaseDelete());
+  if (failure === "rejected") {
+    await expect(panel.locator("#toast")).toContainText("Request Rule still references repair_a");
+    await expect(button).toHaveText("Delete");
+    await expect(button).toBeEnabled();
+    expect(await button.getAttribute("aria-busy")).toBeNull();
+  } else {
+    await expect(panel.locator("#toast")).toContainText("Connection lost after saving");
+    await expect(card).toHaveCount(0);
+    expect(await panel.evaluate(host => host._configData.revision)).toBe("persisted-before-disconnect");
+  }
+  await expect(panel.getByText("repair_b", {exact:true})).toBeVisible();
+  expect(await page.evaluate(() => repairOwnership.deletes.length)).toBe(1);
+  await expectHarnessClean(page, diagnostics);
+});
+
+test("lost repair deletion acknowledgement releases the queue after recovery", async ({page}) => {
+  const diagnostics = trackPageErrors(page);
+  const panel = await prepareRepair(page, true);
+  const initialRevision = await panel.evaluate(host => host._configData.revision);
+  await panel.evaluate(host => {
+    const original = host.hass.callWS.bind(host.hass), state = repairOwnership;
+    state.deletes = [];
+    state.recoveryReadStarted = false;
+    const allowFirstDelete = new Promise(resolve => {state.releaseFirstDelete = resolve;});
+    const allowRecoveryRead = new Promise(resolve => {state.releaseRecoveryRead = resolve;});
+    host.hass.callWS = async message => {
+      if (state.revision === "saved-first-delete"
+          && ((message.section === "configuration" && message.action === "get")
+            || (message.section === "function_repair" && message.action === "configuration_get"))) {
+        state.recoveryReadStarted = true;
+        await allowRecoveryRead;
+      }
+      if (message.section !== "function_repair" || message.action !== "delete_one") return original(message);
+      state.deletes.push({index:message.index, revision:message.revision});
+      if (state.deletes.length === 1) {
+        await allowFirstDelete;
+        state.raw.splice(message.index, 1);
+        state.revision = "saved-first-delete";
+        throw new Error("Connection lost after saving");
+      }
+      if (message.revision !== state.revision || message.index !== 0) {
+        throw Object.assign(new Error("Stale Function Tool"), {code:"invalid_request"});
+      }
+      state.raw.splice(message.index, 1);
+      state.revision = "saved-next-delete";
+      return {valid:true, ...state.snapshot(), agent:{...host._selectedAgent()}};
+    };
+  });
+  const card = name => panel.locator(".tool-card-invalid").filter({has:page.getByText(name, {exact:true})});
+  const first = card("repair_a").locator(".delete-invalid-tool");
+  const second = card("repair_b").locator(".delete-invalid-tool");
+  const confirm = async button => {
+    await button.click();
+    await panel.locator("#confirm-accept").click();
+  };
+  await confirm(first);
+  await expect.poll(() => page.evaluate(() => repairOwnership.deletes.length)).toBe(1);
+  await confirm(second);
+  await expect(second).toHaveText("Deleting…");
+  await page.evaluate(() => repairOwnership.releaseFirstDelete());
+  await expect.poll(() => page.evaluate(() => repairOwnership.recoveryReadStarted)).toBe(true);
+  await expect.poll(() => panel.evaluate(host => host._eocFunctionMutationTail === null)).toBe(true);
+  expect(await page.evaluate(() => repairOwnership.deletes)).toEqual([{index:0, revision:initialRevision}]);
+
+  await page.evaluate(() => repairOwnership.releaseRecoveryRead());
+  await expect(card("repair_a")).toHaveCount(0);
+  await expect(second).toBeEnabled();
+  expect(await panel.evaluate(host => host._configData.revision)).toBe("saved-first-delete");
+  expect(await page.evaluate(() => repairOwnership.deletes)).toEqual([{index:0, revision:initialRevision}]);
+
+  await confirm(second);
+  await expect(card("repair_b")).toHaveCount(0);
+  expect(await page.evaluate(() => repairOwnership.deletes)).toEqual([
+    {index:0, revision:initialRevision},
+    {index:0, revision:"saved-first-delete"},
+  ]);
+  expect(await panel.evaluate(host => host._configData.revision)).toBe("saved-next-delete");
+  await expectHarnessClean(page, diagnostics);
+});
 
 for (const bundled of [false, true]) test(`quarantine deletion keeps the confirmed snapshot's revision (${bundled ? "bundle" : "source"})`, async ({page}) => {
   const diagnostics = trackPageErrors(page);

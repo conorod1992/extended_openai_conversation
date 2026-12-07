@@ -273,16 +273,33 @@ async function saveInvalidTool(panel, button) {
   return true;
 }
 
-async function deleteInvalidTool(panel, item, button, revision = panel._result?.revision) {
+const repairDeleteKey = ({entryId, agentId, user, revision, item}) =>
+  JSON.stringify([entryId, agentId, user, revision, item?.index]);
+
+function setRepairDeletePending(button, pending) {
+  if (button.disabled === pending && button.hasAttribute("aria-busy") === pending) return;
+  button.disabled = pending;
+  button.textContent = pending ? "Deleting…" : "Delete";
+  if (pending) button.setAttribute("aria-busy", "true");
+  else button.removeAttribute("aria-busy");
+}
+
+async function deleteInvalidTool(panel, snapshot, button) {
+  const {item, revision, user} = snapshot;
+  const key = repairDeleteKey(snapshot);
+  const pending = panel._eocDeletingRepairTools ||= new Set();
+  if (button.disabled || pending.has(key)) return;
   const submission = captureConfigurationSubmission(panel);
-  const user = panel.hass?.user?.id;
   const label = item.name || `Function Tool ${Number(item.index) + 1}`;
   const confirmed = typeof panel._confirm === "function"
     ? await panel._confirm(`Delete ${label}?`, "Its retained Function Group assignment will also be removed.")
     : globalThis.confirm?.(`Delete ${label}?`) !== false;
   if (!confirmed || panel.isConnected === false || panel.hass?.user?.id !== user
-      || !configurationSubmissionIsCurrent(panel, submission)) return;
-  button.disabled = true;
+      || !configurationSubmissionIsCurrent(panel, submission) || pending.has(key)) return;
+  pending.add(key);
+  if (button.__eocRepairSnapshot && repairDeleteKey(button.__eocRepairSnapshot) === key) {
+    setRepairDeletePending(button, true);
+  }
   try {
     const saved = await panel._call("function_repair", "delete_one", {
       index: Number(item.index),
@@ -291,10 +308,36 @@ async function deleteInvalidTool(panel, item, button, revision = panel._result?.
     // The complete repair acknowledgement owns this deletion. A catalogue
     // refresh can otherwise replace an independently opened sibling editor,
     // including after a transient read failure. Keep its authoring revision.
-    await refreshAfterRepair(panel, "Function Tool deleted", saved, submission, {reload:false});
+    await refreshAfterRepair(panel, "Function Tool deleted", saved, submission, {reload:false, refresh:() => {
+      // Remove only the confirmed card while the full redraw waits for an
+      // independent dialog. The other cards keep their original revisions.
+      if (panel._viewKey() === submission.view && panel._configData?.revision === saved.revision
+          && panel.shadowRoot?.querySelector("dialog[open]")
+          && button.__eocRepairSnapshot && repairDeleteKey(button.__eocRepairSnapshot) === key) {
+        button.closest(".tool-card-invalid")?.remove();
+      }
+    }});
   } catch (err) {
-    if (configurationSubmissionIsCurrent(panel, submission)) panel._toast(`Unable to delete Function Tool: ${err.message || String(err)}`, true);
-    button.disabled = false;
+    if (!configurationSubmissionIsCurrent(panel, submission)) return;
+    if (err?.mutationOutcome === "uncertain" && panel._viewKey() === submission.view) {
+      // The serialized Function mutation lane requires an authoritative read
+      // before another write can proceed. Keep any editor or draft through it.
+      const visit = panel._loadToken;
+      try {
+        await panel._loadConfigDraft({preserveResult:true});
+        if (configurationSubmissionIsCurrent(panel, submission) && panel._viewKey() === submission.view
+            && panel._loadToken === visit && panel._result === panel._configData) panel._render();
+      } catch { /* The next authoritative read can still settle the write. */ }
+    }
+    if (configurationSubmissionIsCurrent(panel, submission)) {
+      const message = err?.mutationOutcome === "uncertain" ? "Could not confirm Function Tool deletion" : "Unable to delete Function Tool";
+      panel._toast(`${message}: ${err.message || String(err)}`, true);
+    }
+  } finally {
+    pending.delete(key);
+    panel.shadowRoot?.querySelectorAll(".delete-invalid-tool[aria-busy]").forEach(candidate => {
+      if (candidate.__eocRepairSnapshot && repairDeleteKey(candidate.__eocRepairSnapshot) === key) setRepairDeletePending(candidate, false);
+    });
   }
 }
 
@@ -317,6 +360,9 @@ function bindIsolatedRepair(panel) {
       item:byIndex.get(Number(button.dataset.repairIndex)), revision,
       agentId:panel._agentId, entryId:panel._selectedAgent?.()?.entry_id, user:panel.hass?.user?.id,
     };
+    if (!edit && button.__eocRepairSnapshot) {
+      setRepairDeletePending(button, Boolean(panel._eocDeletingRepairTools?.has(repairDeleteKey(button.__eocRepairSnapshot))));
+    }
     if (!button.__eocRepairSnapshot || button.dataset.eocBound === "true") return;
     button.dataset.eocBound = "true";
     button.addEventListener("click", () => {
@@ -324,7 +370,7 @@ function bindIsolatedRepair(panel) {
       if (!snapshot?.item || button.isConnected === false || panel.hass?.user?.id !== snapshot.user
           || !configurationSubmissionIsCurrent(panel, snapshot)) return;
       if (edit) openInvalidToolEditor(panel, snapshot.item, snapshot.revision);
-      else void deleteInvalidTool(panel, snapshot.item, button, snapshot.revision);
+      else void deleteInvalidTool(panel, snapshot, button);
     });
   });
   bindRepairAction(".edit-invalid-tool", true);

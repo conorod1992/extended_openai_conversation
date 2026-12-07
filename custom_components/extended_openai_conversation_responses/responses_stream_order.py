@@ -104,10 +104,15 @@ def _reconcile_item_metadata(streamed: Any, terminal: Any) -> None:
         for field in ("summary", "encrypted_content"):
             before = getattr(streamed, field, None)
             after = getattr(terminal, field, None)
-            if before and after and before != after:
+            if not after or before == after:
+                continue
+            if field == "encrypted_content":
+                # Identity equality was checked for the entire terminal output.
+                if not getattr(streamed, "id", None):
+                    raise _malformed("ambiguous reasoning item id")
+            elif before:
                 raise _malformed("conflicting reasoning metadata")
-            if after and not before:
-                setattr(streamed, field, after)
+            setattr(streamed, field, after)
     elif kind == "web_search_call":
         status = getattr(terminal, "status", None)
         prior_status = getattr(streamed, "status", None)
@@ -681,6 +686,7 @@ async def ordered_output_events(
                                 _reconcile_item_metadata(streamed, terminal)
                                 if validate_native is not None:
                                     validate_native(streamed)
+                        budget.check_reconciled_responses(completed_native)
                     else:
                         # Local tool dispatch requires item lifecycle evidence.
                         # A terminal-only response can recover assistant text/refusal.

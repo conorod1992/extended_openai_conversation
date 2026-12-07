@@ -421,6 +421,56 @@ async def test_native_reasoning_is_bounded_before_replay_retention(hass, monkeyp
         )
 
 
+@pytest.mark.parametrize("indexed", [False, True])
+@pytest.mark.parametrize("prior", [None, "synthetic-small"])
+@pytest.mark.parametrize("large", [1600, 2300])
+async def test_reconciled_reasoning_is_counted_once_per_item(
+    monkeypatch, indexed, prior, large
+):
+    def reasoning(id_, ciphertext):
+        return NS(type="reasoning", id=id_, summary=[], encrypted_content=ciphertext)
+
+    before = [reasoning("test-a", "a" * large), reasoning("test-b", prior)]
+    after = [reasoning("test-a", None), reasoning("test-b", "b" * large)]
+    ceiling = 4096
+    assert limits.output_weight(before, ceiling) < ceiling
+    assert limits.output_weight(after, ceiling) < ceiling
+    monkeypatch.setattr(limits, "MAX_OUTPUT_CHARACTERS", ceiling)
+    frames = [
+        NS(
+            type="response.output_item.done",
+            item=item,
+            **({"output_index": i} if indexed else {}),
+        )
+        for i, item in enumerate(before)
+    ]
+    terminal = NS(type="response.completed", response=NS(output=after))
+    ordered = ordered_output_events(source([*frames, terminal]))
+    if large == 2300:
+        with pytest.raises(ProviderStreamError, match="local safety limits"):
+            _ = [frame async for frame in ordered]
+    else:
+        assert [frame async for frame in ordered][-1] is terminal
+        assert [item.encrypted_content for item in before] == ["a" * large, "b" * large]
+
+
+async def test_reasoning_replacement_still_charges_both_wire_snapshots(monkeypatch):
+    monkeypatch.setattr(limits, "MAX_OUTPUT_CHARACTERS", 4096)
+    monkeypatch.setattr(limits, "MAX_OUTPUT_WORK", 4096)
+    before = NS(
+        type="reasoning", id="test-reason", summary=[], encrypted_content="a" * 2300
+    )
+    after = NS(
+        type="reasoning", id="test-reason", summary=[], encrypted_content="b" * 2300
+    )
+    frames = [
+        NS(type="response.output_item.done", item=before, output_index=0),
+        NS(type="response.completed", response=NS(output=[after])),
+    ]
+    with pytest.raises(ProviderStreamError, match="local safety limits"):
+        _ = [frame async for frame in ordered_output_events(source(frames))]
+
+
 def test_repeated_native_snapshots_and_refusal_completion_are_not_new_content():
     budget = limits.ProviderOutputBudget()
     item = NS(

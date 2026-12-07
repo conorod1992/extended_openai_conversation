@@ -666,13 +666,16 @@ async def test_delete_one_removes_only_broken_tool_and_its_group_reference(
 ) -> None:
     data, mixed, valid_tool = _mixed_legacy_tool_data()
     broken_name = mixed[1]["spec"]["name"]
+    sibling = deepcopy(mixed[1])
+    sibling["spec"]["name"] = "untouched_quarantined_sibling"
+    data[CONF_FUNCTION_TOOLS] = yaml.safe_dump([*mixed, sibling])
     data[CONF_FUNCTION_GROUPS] = [
         {
             "id": "repair-group",
             "name": "Repair group",
             "description": "Contains both tools",
             "loading_mode": "always",
-            "functions": [valid_tool["spec"]["name"], broken_name],
+            "functions": [valid_tool["spec"]["name"], broken_name, sibling["spec"]["name"]],
             "enabled": True,
         }
     ]
@@ -694,7 +697,7 @@ async def test_delete_one_removes_only_broken_tool_and_its_group_reference(
         lambda *_args, **_kwargs: {"id": "agent-1"},
     )
 
-    await async_function_repair(
+    saved = await async_function_repair(
         hass,
         "admin",
         True,
@@ -708,12 +711,11 @@ async def test_delete_one_removes_only_broken_tool_and_its_group_reference(
     )
 
     persisted_tools = yaml.safe_load(subentry.data[CONF_FUNCTION_TOOLS])
-    assert [tool["spec"]["name"] for tool in persisted_tools] == [
-        valid_tool["spec"]["name"]
-    ]
+    assert persisted_tools == [valid_tool, sibling]
     assert subentry.data[CONF_FUNCTION_GROUPS][0]["functions"] == [
-        valid_tool["spec"]["name"]
+        valid_tool["spec"]["name"], sibling["spec"]["name"]
     ]
+    assert saved["revision"] == repair.repair_revision(subentry)
 
 
 @pytest.mark.asyncio

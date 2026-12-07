@@ -2,14 +2,22 @@
 
 Release a commit that already contains its final `X.Y.Z` version in the manifest
 and generated frontend version metadata. Merge that version change to `develop`.
-Run **Full Validation** in **full** mode on the exact version-bumped `develop`
-SHA. After it succeeds,
-dispatch **Release** from `develop` with the same version. Full Validation runs
+Run **Full Validation** in **full** mode and **Live OpenAI release models** on
+the exact version-bumped `develop` SHA. After both succeed, dispatch **Release**
+from that same `develop` commit with the tracked version. Full Validation runs
 all non-live acceptance workflows, complete historical upgrades, supported SDKs,
 heavy Enhanced campaigns, native mobile journeys, and both architectures, then
 certifies that cohort. The release workflow performs its own packaged-install,
 upgrade, and Firefox/WebKit checks before tagging the same source SHA. It does
 not create a version commit, and there is no certification override.
+
+**Live OpenAI release models** is independently dispatchable on protected
+`develop` by the repository maintainer using the repository's `OPENAI_API_KEY`
+secret. Certification needs both model jobs and all five journeys to pass in
+one workflow attempt. If evidence expires or a provider outage leaves a result
+inconclusive, dispatch again on the same candidate or rerun **all jobs** in the
+live workflow. Evidence from a PR or from a previous candidate cannot certify
+the final release SHA.
 
 If GitHub release creation fails after the tag is pushed, retry Release from
 the same certified commit. The workflow reuses that tag only if it still points

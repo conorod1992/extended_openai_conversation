@@ -1,18 +1,33 @@
-"""Manual-only full live OpenAI journey through a genuine Home Assistant process."""
+"""Manual live OpenAI journeys through a fresh Home Assistant process."""
 
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import dataclass
+from importlib.metadata import version
+import inspect
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import socket
 import subprocess
 import sys
+import tarfile
+from time import monotonic
 from typing import Any
+from uuid import uuid4
 
 import yaml
+
+from ci.live_openai_evidence import (
+    LIVE_OPENAI_JOURNEYS,
+    LIVE_OPENAI_REPORT,
+    LIVE_OPENAI_SCHEMA,
+)
 
 DOMAIN = "extended_openai_conversation_responses"
 _CHILD_ENV = "LIVE_OPENAI_E2E_CHILD"
@@ -20,10 +35,16 @@ _CONFIG_DIR_ENV = "LIVE_OPENAI_E2E_CONFIG_DIR"
 _MODEL_ENV = "LIVE_OPENAI_E2E_MODEL"
 _API_KEY_ENV = "OPENAI_API_KEY"
 _REPORT_ENV = "LIVE_OPENAI_E2E_REPORT"
+_SHA_ENV = "LIVE_OPENAI_E2E_CHECKOUT_SHA"
+_MAX_REQUESTS = 3
+_JOURNEY_TIMEOUT = 75
+_CHILD_TIMEOUT = 960
 
 _TOOL_NAME = "fetch_live_acceptance_marker"
 _TOOL_MARKER = "EOAI_LIVE_TOOL_RESULT_7F3A"
 _KNOWLEDGE_MARKER = "EOAI_LIVE_KNOWLEDGE_CODE_K9Q2"
+_STATE_TOOL = "get_attributes"
+_LIGHTS = {"light.live_acceptance_alpha": "on", "light.live_acceptance_beta": "off"}
 
 if not os.environ.get(_CHILD_ENV):
     import pytest
@@ -32,6 +53,15 @@ if not os.environ.get(_CHILD_ENV):
         not os.environ.get(_API_KEY_ENV) or not os.environ.get(_MODEL_ENV),
         reason="manual live OpenAI acceptance only",
     )
+
+
+class JourneyFailure(AssertionError):
+    """A fixed diagnostic safe to include in a CI report."""
+
+
+def _require(condition: Any, detail: str) -> None:
+    if not condition:
+        raise JourneyFailure(detail)
 
 
 def _conversation_subentry(entry: Any) -> Any:
@@ -49,108 +79,174 @@ def _raw_client(agent: Any) -> Any:
     return client
 
 
-def _decode_request(request: Any) -> dict[str, Any]:
-    try:
-        value = json.loads(request.content)
-    except (json.JSONDecodeError, TypeError):
-        return {}
-    return value if isinstance(value, dict) else {}
+def _provider_issue(error: Exception) -> str | None:
+    from openai import OpenAIError
+
+    from custom_components.extended_openai_conversation_responses.provider_errors import (
+        provider_failure_category,
+    )
+
+    if not isinstance(error, OpenAIError):
+        return None
+    category = provider_failure_category(error)
+    if category in {
+        "provider_rate_limited",
+        "provider_unavailable",
+        "cannot_connect",
+        "insufficient_quota",
+    }:
+        return category
+    # In-stream errors can omit an HTTP status. Only accept explicit outage codes.
+    return {
+        "rate_limit_exceeded": "provider_rate_limited",
+        "server_error": "provider_unavailable",
+        "service_unavailable": "provider_unavailable",
+    }.get(getattr(error, "code", None))
+
+
+@dataclass
+class Dispatch:
+    name: str
+    call_id: str
+    arguments: dict[str, Any]
+    request_number: int
+    result: Any = None
 
 
 class ProviderTrace:
-    """Observe real OpenAI traffic while forwarding every request unchanged."""
+    """Observe requests and completed production output in memory."""
 
     def __init__(self, agent: Any) -> None:
         self.agent = agent
         self.requests: list[dict[str, Any]] = []
-        self.tool_executions: list[dict[str, Any]] = []
-        self._client = _raw_client(agent)._client
-        self._original_send = self._client.send
+        self.dispatches: list[Dispatch] = []
+        self.hosted_search_ids: set[str] = set()
+        self.provider_issue: str | None = None
+        self.failure_type: str | None = None
+        self.tool_failed = False
+        self._sdk = _raw_client(agent)
+        self._http = self._sdk._client
+        self._original_send = self._http.send
         self._original_execute = agent._execute_function_tool
+        self._original_handle = agent._async_handle_chat_log
 
     async def send(self, request: Any, *args: Any, **kwargs: Any) -> Any:
-        body = _decode_request(request)
-        self.requests.append(
-            {
-                "method": request.method,
-                "url": str(request.url),
-                "path": request.url.path,
-                "body": body,
-            }
+        _require(len(self.requests) < _MAX_REQUESTS, "Provider request budget exceeded")
+        _require(request.url.path == "/v1/responses", "Unexpected provider endpoint")
+        body = json.loads(request.content)
+        _require(
+            body.get("model") == os.environ[_MODEL_ENV]
+            and body.get("stream") is True
+            and body.get("store") is False,
+            "Expected the selected model with stateless Responses streaming",
         )
+        self.requests.append(body)
         return await self._original_send(request, *args, **kwargs)
 
-    async def execute(self, function_tool: Any, tool_input: Any, *args: Any, **kwargs: Any) -> Any:
-        self.tool_executions.append(
-            {
-                "name": tool_input.tool_name,
-                "arguments": deepcopy(tool_input.tool_args),
-            }
-        )
-        return await self._original_execute(
-            function_tool,
-            tool_input,
-            *args,
-            **kwargs,
+    async def execute(
+        self, function_tool: Any, tool_input: Any, *args: Any, **kwargs: Any
+    ) -> Any:
+        from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
+            tool_result_data,
+            tool_result_has_execution_error,
         )
 
-    def install(self) -> None:
-        self._client.send = self.send
+        dispatch = Dispatch(
+            tool_input.tool_name,
+            tool_input.id,
+            deepcopy(tool_input.tool_args),
+            len(self.requests),
+        )
+        self.dispatches.append(dispatch)
+        try:
+            result = await self._original_execute(
+                function_tool, tool_input, *args, **kwargs
+            )
+        except Exception:
+            self.tool_failed = True
+            raise
+        dispatch.result = tool_result_data(result)
+        self.tool_failed |= tool_result_has_execution_error(result)
+        return result
+
+    async def handle(self, chat_log: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            result = await self._original_handle(chat_log, *args, **kwargs)
+        except Exception as error:
+            self.failure_type = type(error).__name__
+            self.provider_issue = _provider_issue(error)
+            raise
+        for item in chat_log.content:
+            native = getattr(item, "native", None)
+            if (
+                getattr(native, "type", None) == "web_search_call"
+                and getattr(native, "status", None) == "completed"
+                and (search_id := getattr(native, "id", None))
+            ):
+                self.hosted_search_ids.add(search_id)
+        return result
+
+    @contextmanager
+    def installed(self):
+        retries = self._sdk.max_retries
+        self._sdk.max_retries = 0
+        self._http.send = self.send
         self.agent._execute_function_tool = self.execute
+        self.agent._async_handle_chat_log = self.handle
+        try:
+            yield
+        finally:
+            self._sdk.max_retries = retries
+            self._http.send = self._original_send
+            self.agent._execute_function_tool = self._original_execute
+            self.agent._async_handle_chat_log = self._original_handle
 
-    def restore(self) -> None:
-        self._client.send = self._original_send
-        self.agent._execute_function_tool = self._original_execute
-
-
-def _tool_names(body: dict[str, Any]) -> set[str]:
-    tools = body.get("tools", [])
-    names: set[str] = set()
-    for tool in tools:
-        if not isinstance(tool, dict):
-            continue
-        if tool.get("type") == "function" and isinstance(tool.get("name"), str):
-            names.add(tool["name"])
-        function = tool.get("function")
-        if isinstance(function, dict) and isinstance(function.get("name"), str):
-            names.add(function["name"])
-    return names
-
-
-def _serialized_tool_call(body: dict[str, Any], name: str) -> bool:
-    for item in body.get("input", []):
-        if isinstance(item, dict) and item.get("type") == "function_call":
-            if item.get("name") == name:
-                return True
-    for item in body.get("messages", []):
-        if not isinstance(item, dict) or item.get("role") != "assistant":
-            continue
-        for call in item.get("tool_calls", []):
-            if call.get("function", {}).get("name") == name:
-                return True
-    return False
-
-
-def _serialized_tool_result_contains(body: dict[str, Any], marker: str) -> bool:
-    serialized = json.dumps(body, ensure_ascii=False)
-    if marker not in serialized:
-        return False
-    for item in body.get("input", []):
-        if isinstance(item, dict) and item.get("type") == "function_call_output":
-            if marker in json.dumps(item, ensure_ascii=False):
-                return True
-    for item in body.get("messages", []):
-        if isinstance(item, dict) and item.get("role") == "tool":
-            if marker in json.dumps(item, ensure_ascii=False):
-                return True
-    return False
+    def prove_tool_turn(self, name: str) -> tuple[Dispatch, Any]:
+        _require(
+            [entry.name for entry in self.dispatches] == [name],
+            "Unexpected tool dispatches",
+        )
+        dispatch = self.dispatches[0]
+        _require(
+            not self.hosted_search_ids,
+            "Unexpected hosted search in a local tool journey",
+        )
+        _require(
+            dispatch.request_number == 1 and len(self.requests) == 2,
+            "Expected one provider continuation immediately after dispatch",
+        )
+        first, follow_up = self.requests
+        _require(
+            any(
+                tool.get("type") == "function" and tool.get("name") == name
+                for tool in first["tools"]
+            ),
+            "Tool was absent from the initial Responses request",
+        )
+        items = [
+            item
+            for item in follow_up["input"]
+            if item.get("call_id") == dispatch.call_id
+        ]
+        _require(
+            [item.get("type") for item in items]
+            == ["function_call", "function_call_output"],
+            "Expected one matching call and result in the next provider request",
+        )
+        call, result = items
+        _require(
+            call.get("name") == name
+            and json.loads(call["arguments"]) == dispatch.arguments,
+            "Continuation call did not match the executed tool arguments",
+        )
+        return dispatch, json.loads(result["output"])
 
 
 async def _create_entry(hass: Any) -> Any:
+    from custom_components.extended_openai_conversation_responses import const
     from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
     from homeassistant.const import CONF_API_KEY, CONF_NAME
     from homeassistant.data_entry_flow import FlowResultType
-    from custom_components.extended_openai_conversation_responses import const
 
     result = await hass.config_entries.flow.async_init(
         DOMAIN,
@@ -181,8 +277,26 @@ async def _create_entry(hass: Any) -> Any:
     return entry
 
 
-async def _configure_agent(hass: Any, entry: Any) -> tuple[Any, str, str | None]:
-    from homeassistant.components import conversation
+def _function_tool(
+    name: str, description: str, properties: dict, template: str
+) -> dict:
+    return {
+        "spec": {
+            "name": name,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "required": list(properties),
+                "additionalProperties": False,
+            },
+        },
+        "function": {"type": "template", "value_template": template},
+        "enabled": True,
+    }
+
+
+async def _configure_agent(hass: Any, entry: Any) -> tuple[Any, str]:
     from custom_components.extended_openai_conversation_responses import (
         agent_config,
         const,
@@ -192,276 +306,452 @@ async def _configure_agent(hass: Any, entry: Any) -> tuple[Any, str, str | None]
         get_model_capabilities,
         reasoning_efforts_for_api,
     )
+    from homeassistant.components import conversation
 
     subentry = _conversation_subentry(entry)
-    data = dict(subentry.data)
     model = os.environ[_MODEL_ENV]
+    api_mode = const.API_MODE_RESPONSES
     capabilities = get_model_capabilities(model)
-    profile = capabilities.get("recommended_profile", {})
-    candidates: list[tuple[str, str | None]] = []
-    preferred_api = profile.get("api")
-    preferred_effort = profile.get("reasoning_effort")
-    if isinstance(preferred_api, str):
-        candidates.append((preferred_api, preferred_effort))
-    for api_mode in ("responses", "chat_completions"):
-        if not capabilities.get("api", {}).get(api_mode):
-            continue
-        efforts = reasoning_efforts_for_api(model, api_mode) or [None]
-        candidates.extend((api_mode, effort) for effort in efforts)
-
-    selected: tuple[str, str | None] | None = None
-    for api_mode, effort in candidates:
-        if not capabilities.get("api", {}).get(api_mode):
-            continue
-        if capability_allowed(model, "function", api_mode, effort=effort):
-            selected = (api_mode, effort)
-            break
-    assert selected is not None, f"{model} has no function-capable EOAI API profile"
-    api_mode, effort = selected
-    tool = {
-        "spec": {
-            "name": _TOOL_NAME,
-            "description": (
-                "Return the deterministic live acceptance marker. "
-                "Use this when explicitly asked for the live acceptance marker."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": False,
-            },
-        },
-        "function": {
-            "type": "template",
-            "value_template": _TOOL_MARKER,
-        },
-        "enabled": True,
-    }
+    effort = capabilities.get("recommended_profile", {}).get("reasoning_effort")
+    efforts = reasoning_efforts_for_api(model, api_mode)
+    _require(
+        capabilities.get("api", {}).get(api_mode)
+        and capabilities.get("streaming")
+        and (not efforts or effort in efforts)
+        and all(
+            capability_allowed(model, tool, api_mode, effort=effort)
+            for tool in ("function", "web_search")
+        ),
+        "Model does not support the required streaming Responses profile",
+    )
+    marker = _function_tool(
+        _TOOL_NAME,
+        "Return the deterministic live acceptance marker.",
+        {},
+        _TOOL_MARKER,
+    )
+    state = _function_tool(
+        _STATE_TOOL,
+        "Read current Home Assistant states for the specified exposed entities.",
+        {"entity_id": {"type": "array", "items": {"type": "string"}}},
+        "{ {% for id in entity_id %}{{ id | to_json }}: {{ states(id) | to_json }}"
+        "{{ ',' if not loop.last }}{% endfor %} }",
+    )
     updates = {
         const.CONF_API_MODE: api_mode,
         const.CONF_CHAT_MODEL: model,
-        const.CONF_MAX_TOKENS: 192,
-        const.CONF_FUNCTION_TOOLS: yaml.safe_dump(
-            [tool],
-            sort_keys=False,
-            allow_unicode=True,
-        ),
+        const.CONF_MAX_TOKENS: 1024,
+        const.CONF_FUNCTION_TOOLS: yaml.safe_dump([marker, state], sort_keys=False),
+        const.CONF_EXPOSED_ENTITIES_ENABLED: True,
         const.CONF_KNOWLEDGE_ENABLED: True,
-        const.CONF_MEMORY_MODE: "manual",
+        const.CONF_MEMORY_MODE: const.MEMORY_MODE_MANUAL,
+        const.CONF_MEMORY_RETRIEVAL_MODE: const.MEMORY_RETRIEVAL_LEXICAL,
+        const.CONF_TEMPORARY_MEMORY: const.TEMPORARY_MEMORY_OFF,
+        const.CONF_WEB_SEARCH: True,
+        const.CONF_WEB_SEARCH_CONTEXT: "low",
         const.CONF_PROMPT: (
             "You are running a bounded integration acceptance test. "
             "Follow explicit requests to use available EOAI tools. "
             "Keep final answers concise and preserve acceptance markers exactly."
         ),
     }
+    data = dict(subentry.data)
     data.pop(const.CONF_REASONING_EFFORT, None)
     if effort is not None:
         updates[const.CONF_REASONING_EFFORT] = effort
     merged = agent_config.merge_agent_config(data, updates)
     hass.config_entries.async_update_subentry(entry, subentry, data=merged)
     await hass.async_block_till_done()
-    assert await hass.config_entries.async_reload(entry.entry_id)
+    _require(
+        await hass.config_entries.async_reload(entry.entry_id), "Agent reload failed"
+    )
     await hass.async_block_till_done()
 
     agent = conversation.async_get_agent(hass, entry.entry_id)
-    assert agent is not None
-    return agent, api_mode, effort
+    _require(
+        agent is not None, "Home Assistant did not register the conversation agent"
+    )
+    return agent, effort
 
 
-async def _converse(hass: Any, agent: Any, text: str) -> Any:
+async def _converse(hass: Any, trace: ProviderTrace, user_id: str, text: str) -> str:
     from homeassistant.components import conversation
     from homeassistant.core import Context
 
-    return await conversation.async_converse(
+    result = await conversation.async_converse(
         hass=hass,
         text=text,
         conversation_id=None,
-        context=Context(),
+        context=Context(user_id=user_id),
         language="en",
-        agent_id=agent.entry.entry_id,
+        agent_id=trace.agent.entry.entry_id,
+    )
+    _require(
+        result.response.error_code is None,
+        "Home Assistant conversation returned an error",
+    )
+    speech = result.response.as_dict().get("speech", {}).get("plain", {}).get("speech")
+    _require(isinstance(speech, str) and speech.strip(), "Missing final answer")
+    return speech
+
+
+def _result_value(payload: Any) -> Any:
+    value = payload["result"]
+    return json.loads(value) if isinstance(value, str) else value
+
+
+async def _journey_device(hass: Any, trace: ProviderTrace, user_id: str) -> None:
+    speech = await _converse(
+        hass,
+        trace,
+        user_id,
+        "Use get_attributes once with both light.live_acceptance_alpha and "
+        "light.live_acceptance_beta. Give the current states as alpha=STATE and beta=STATE.",
+    )
+    dispatch, wire = trace.prove_tool_turn(_STATE_TOOL)
+    entities = dispatch.arguments.get("entity_id")
+    _require(
+        isinstance(entities, list) and sorted(entities) == sorted(_LIGHTS),
+        "Wrong entities in state read",
+    )
+    _require(
+        _result_value(dispatch.result) == _LIGHTS,
+        "State tool returned incorrect values",
+    )
+    _require(
+        _result_value(wire) == _LIGHTS, "Continuation omitted the expected light states"
+    )
+    states = re.findall(
+        r"\b(alpha|beta)\s*[:=]\s*(on|off)\b",
+        re.sub(r"[`*]", "", speech.casefold()),
+    )
+    expected = {entity.rsplit("_", 1)[-1]: value for entity, value in _LIGHTS.items()}
+    _require(
+        len(states) == len(expected) and dict(states) == expected,
+        "Answer reported incorrect light states",
     )
 
 
-async def _journey_tool_continuation(hass: Any, agent: Any) -> dict[str, Any]:
-    trace = ProviderTrace(agent)
-    trace.install()
-    try:
-        result = await _converse(
-            hass,
-            agent,
-            (
-                f"Call the {_TOOL_NAME} tool exactly once now. "
-                "Do not answer before using it. After the tool result returns, "
-                "reply with one short sentence that includes the returned marker exactly."
+async def _journey_tool_continuation(
+    hass: Any, trace: ProviderTrace, user_id: str
+) -> None:
+    speech = await _converse(
+        hass,
+        trace,
+        user_id,
+        f"Call {_TOOL_NAME} exactly once. Then include the returned marker exactly in your answer.",
+    )
+    dispatch, wire = trace.prove_tool_turn(_TOOL_NAME)
+    expected = {"result": _TOOL_MARKER}
+    _require(dispatch.arguments == {}, "Marker tool received unexpected arguments")
+    _require(
+        dispatch.result == wire == expected,
+        "Marker tool result did not reach the continuation",
+    )
+    _require(_TOOL_MARKER in speech, "Answer omitted the Function Tool marker")
+
+
+async def _journey_memory(
+    hass: Any, trace: ProviderTrace, user_id: str, marker: str
+) -> None:
+    speech = await _converse(
+        hass,
+        trace,
+        user_id,
+        "What is my orbital lab calibration token? Reply with the token exactly.",
+    )
+    _require(
+        len(trace.requests) == 1
+        and not trace.dispatches
+        and not trace.hosted_search_ids,
+        "Expected direct persistent memory recall",
+    )
+    instructions = [
+        item
+        for item in trace.requests[0]["input"]
+        if item.get("role") in {"system", "developer"}
+    ]
+    _require(
+        marker in json.dumps(instructions),
+        "Seeded memory was absent from provider instructions",
+    )
+    _require(marker in speech, "Answer omitted the persistent memory fact")
+
+
+async def _journey_knowledge(
+    hass: Any, trace: ProviderTrace, user_id: str, source_id: str
+) -> None:
+    speech = await _converse(
+        hass,
+        trace,
+        user_id,
+        "Call knowledge_search once with query 'live retained acceptance code'. "
+        "Reply with the exact code you found.",
+    )
+    dispatch, wire = trace.prove_tool_turn("knowledge_search")
+    query = dispatch.arguments.get("query", "")
+    _require(
+        isinstance(query, str)
+        and {"acceptance", "code"}.issubset(re.findall(r"\w+", query.casefold())),
+        "Knowledge search did not query the seeded topic",
+    )
+    for payload in (dispatch.result, wire):
+        _require(
+            any(
+                item["source_id"] == source_id and _KNOWLEDGE_MARKER in item["excerpt"]
+                for item in _result_value(payload)["results"]
             ),
+            "Seeded Knowledge result was not retrieved and forwarded",
         )
-    finally:
-        trace.restore()
+    _require(_KNOWLEDGE_MARKER in speech, "Answer omitted the Knowledge fact")
 
-    assert result.response.error_code is None
-    speech = result.response.as_dict()["speech"]["plain"]["speech"]
-    assert _TOOL_MARKER in speech
-    assert len(trace.requests) >= 2
-    assert _TOOL_NAME in _tool_names(trace.requests[0]["body"])
-    assert any(
-        _serialized_tool_call(request["body"], _TOOL_NAME)
-        for request in trace.requests[1:]
+
+async def _journey_web_search(hass: Any, trace: ProviderTrace, user_id: str) -> None:
+    speech = await _converse(
+        hass,
+        trace,
+        user_id,
+        "Use hosted web search to look up NASA's Artemis program. "
+        "Give one brief sentence about its objective.",
     )
-    assert trace.tool_executions == [{"name": _TOOL_NAME, "arguments": {}}]
-    continuation = next(
-        request
-        for request in trace.requests[1:]
-        if _serialized_tool_result_contains(request["body"], _TOOL_MARKER)
+    _require(
+        len(trace.requests) == 1 and not trace.dispatches,
+        "Expected a hosted-only search",
     )
-    assert continuation["path"] in {"/v1/responses", "/v1/chat/completions"}
+    _require(
+        any(tool.get("type") == "web_search" for tool in trace.requests[0]["tools"]),
+        "Hosted web search was absent from the request",
+    )
+    _require(
+        1 <= len(trace.hosted_search_ids) <= 3,
+        "Expected between one and three completed hosted searches",
+    )
+    _require(
+        bool(re.search(r"\b(?:moon|lunar)\b", speech, re.IGNORECASE)),
+        "Answer missed the search topic",
+    )
 
-    return {
-        "provider_calls": len(trace.requests),
-        "paths": [request["path"] for request in trace.requests],
-        "tool_name": _TOOL_NAME,
-        "tool_executions": len(trace.tool_executions),
-        "continuation_contains_tool_result": True,
-        "final_response_contains_marker": True,
-    }
 
+async def _seed_journeys(hass: Any, agent: Any) -> tuple[str, str, str]:
+    from homeassistant.auth.const import GROUP_ID_ADMIN
+    from homeassistant.components.homeassistant.exposed_entities import (
+        async_expose_entity,
+    )
+    from homeassistant.helpers import entity_registry as er
 
-async def _journey_knowledge(hass: Any, agent: Any) -> dict[str, Any]:
+    user = await hass.auth.async_create_user(
+        "Live OpenAI fixture user", group_ids=[GROUP_ID_ADMIN]
+    )
+    for entity_id, state in _LIGHTS.items():
+        name = entity_id.split(".", 1)[1]
+        entry = er.async_get(hass).async_get_or_create(
+            "light", "live_acceptance", name, suggested_object_id=name
+        )
+        _require(entry.entity_id == entity_id, "Unexpected fixture light ID")
+        hass.states.async_set(entry.entity_id, state, {"friendly_name": name})
+        async_expose_entity(hass, "conversation", entry.entity_id, True)
     source = await agent._knowledge.async_create(
-        "Live acceptance retained reference",
-        "Deterministic reference used only by the manual live acceptance journey.",
+        "Live retained acceptance code",
+        "Synthetic Knowledge Library fixture.",
         f"The live retained acceptance code is {_KNOWLEDGE_MARKER}.",
     )
-
-    trace = ProviderTrace(agent)
-    trace.install()
-    try:
-        result = await _converse(
-            hass,
-            agent,
-            (
-                "Use knowledge_search to find the live retained acceptance code. "
-                "Do not guess it and do not answer before using Knowledge. "
-                "Reply with one short sentence containing the exact code you found."
-            ),
-        )
-    finally:
-        trace.restore()
-
-    assert result.response.error_code is None
-    speech = result.response.as_dict()["speech"]["plain"]["speech"]
-    assert _KNOWLEDGE_MARKER in speech
-    assert len(trace.requests) >= 2
-    assert "knowledge_search" in _tool_names(trace.requests[0]["body"])
-    assert any(
-        item["name"] == "knowledge_search"
-        for item in trace.tool_executions
+    marker = f"CALIBRATION-{uuid4().hex[:12]}"
+    saved = await agent._memory.async_add(
+        user.id,
+        f"My orbital lab calibration token is {marker}.",
+        "preferences",
+        "explicit",
     )
-    assert any(
-        _serialized_tool_result_contains(request["body"], _KNOWLEDGE_MARKER)
-        for request in trace.requests[1:]
+    _require(
+        saved["status"] == "created", "Could not seed the persistent memory record"
     )
-
-    loaded = await agent._knowledge.async_get(source.source_id)
-    assert _KNOWLEDGE_MARKER in loaded.content
-
-    return {
-        "provider_calls": len(trace.requests),
-        "paths": [request["path"] for request in trace.requests],
-        "knowledge_source_id": source.source_id,
-        "knowledge_tool_executed": True,
-        "continuation_contains_retained_marker": True,
-        "final_response_contains_marker": True,
-    }
+    return user.id, marker, source.source_id
 
 
-async def _child_main() -> None:
+async def _run_journey(
+    hass: Any, agent: Any, journey: Any, *args: Any
+) -> dict[str, Any]:
+    started = monotonic()
+    provider_calls = 0
+    for attempt in (1, 2):
+        trace = ProviderTrace(agent)
+        try:
+            with trace.installed():
+                await asyncio.wait_for(
+                    journey(hass, trace, *args), timeout=_JOURNEY_TIMEOUT
+                )
+        except Exception as error:
+            if trace.provider_issue:
+                status, detail = "inconclusive", trace.provider_issue
+            elif isinstance(error, JourneyFailure):
+                status, detail = "failed", str(error)
+                if (
+                    trace.failure_type
+                    and detail == "Home Assistant conversation returned an error"
+                ):
+                    detail += f" ({trace.failure_type})"
+            else:
+                status, detail = "failed", type(error).__name__
+        else:
+            status, detail = "success", None
+        if trace.tool_failed:
+            status, detail = "failed", "Local Function Tool execution failed"
+        provider_calls += len(trace.requests)
+        # Each attempt uses a new conversation and read-only tools. A dispatch
+        # can still expose an app failure, so preserve any failure after one.
+        if (
+            status == "inconclusive"
+            and attempt == 1
+            and not trace.dispatches
+            and detail != "insufficient_quota"
+        ):
+            await asyncio.sleep(3)
+            continue
+        return {
+            "status": status,
+            "detail": detail,
+            "attempts": attempt,
+            "provider_calls": provider_calls,
+            "duration_ms": round((monotonic() - started) * 1000),
+        }
+
+
+async def _child_main() -> dict[str, Any]:
     from homeassistant import bootstrap, runner
     from homeassistant.helpers import recorder as recorder_helper
 
+    report: dict[str, Any] = {
+        "schema": LIVE_OPENAI_SCHEMA,
+        "checkout_sha": os.environ[_SHA_ENV],
+        "model": os.environ[_MODEL_ENV],
+        "api_mode": "responses",
+        "homeassistant_version": version("homeassistant"),
+        "openai_sdk_version": version("openai"),
+        "status": "failed",
+        "journeys": {},
+    }
     config_dir = Path(os.environ[_CONFIG_DIR_ENV]).resolve()
     sys.path.insert(0, str(config_dir))
-
-    hass = await bootstrap.async_setup_hass(
-        runner.RuntimeConfig(config_dir=str(config_dir), skip_pip=False)
-    )
-    assert hass is not None
-    if recorder_helper.DATA_RECORDER not in hass.data:
-        recorder_helper.async_initialize_recorder(hass)
-    await hass.async_start()
-
+    started = monotonic()
     try:
-        entry = await _create_entry(hass)
-        agent, api_mode, effort = await _configure_agent(hass, entry)
-
-        tool = await _journey_tool_continuation(hass, agent)
-        knowledge = await _journey_knowledge(hass, agent)
-
-        report = {
-            "model": os.environ[_MODEL_ENV],
-            "api_mode": api_mode,
-            "reasoning_effort": effort,
-            "entry_id": entry.entry_id,
-            "subentry_id": agent.subentry.subentry_id,
-            "journey_a": tool,
-            "journey_b": knowledge,
-            "total_provider_calls": tool["provider_calls"] + knowledge["provider_calls"],
-        }
-        Path(os.environ[_REPORT_ENV]).write_text(
-            json.dumps(report, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
+        hass = await bootstrap.async_setup_hass(
+            runner.RuntimeConfig(config_dir=str(config_dir), skip_pip=True)
         )
-    finally:
-        await hass.async_stop()
+        _require(hass is not None, "Home Assistant boot failed")
+        if recorder_helper.DATA_RECORDER not in hass.data:
+            recorder_helper.async_initialize_recorder(hass)
+        await hass.async_start()
+        try:
+            entry = await _create_entry(hass)
+            agent, effort = await _configure_agent(hass, entry)
+            _require(
+                Path(inspect.getfile(type(agent)))
+                .resolve()
+                .is_relative_to(config_dir / "custom_components" / DOMAIN),
+                "Home Assistant did not load the archived candidate component",
+            )
+            user_id, marker, source_id = await _seed_journeys(hass, agent)
+            report["reasoning_effort"] = effort
+            journeys = {
+                "device_state": (_journey_device, (user_id,)),
+                "function_tool": (_journey_tool_continuation, (user_id,)),
+                "persistent_memory": (_journey_memory, (user_id, marker)),
+                "knowledge_library": (_journey_knowledge, (user_id, source_id)),
+                "hosted_web_search": (_journey_web_search, (user_id,)),
+            }
+            for name in LIVE_OPENAI_JOURNEYS:
+                journey, args = journeys[name]
+                report["journeys"][name] = await _run_journey(
+                    hass, agent, journey, *args
+                )
+        finally:
+            await hass.async_stop()
+        outcomes = {journey["status"] for journey in report["journeys"].values()}
+        report["status"] = (
+            "failed"
+            if "failed" in outcomes
+            else "inconclusive"
+            if "inconclusive" in outcomes
+            else "success"
+        )
+    except Exception as error:
+        report["detail"] = (
+            str(error) if isinstance(error, JourneyFailure) else type(error).__name__
+        )
+    report["duration_ms"] = round((monotonic() - started) * 1000)
+    return report
 
 
-def test_full_live_openai_eoai_journey(
-    socket_enabled: Any,
-    tmp_path: Path,
-) -> None:
-    """Boot HA in a fresh process and exercise two bounded real-provider journeys."""
-    del socket_enabled
-    repo_root = Path(__file__).resolve().parents[1]
-    config_dir = tmp_path / "ha-config"
-    destination = config_dir / "custom_components" / DOMAIN
-    destination.parent.mkdir(parents=True)
-    shutil.copytree(repo_root / "custom_components" / DOMAIN, destination)
+def _write_configuration(config_dir: Path) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
     (config_dir / "configuration.yaml").write_text(
-        "homeassistant:\n"
-        "  name: Live OpenAI End-to-End\n"
+        "homeassistant:\n  name: Live OpenAI End-to-End\n"
+        f"http:\n  server_host: 127.0.0.1\n  server_port: {port}\n"
         "recorder:\n",
         encoding="utf-8",
     )
 
-    report_path = tmp_path / "live-openai-e2e-report.json"
-    env = os.environ.copy()
-    env[_CHILD_ENV] = "1"
-    env[_CONFIG_DIR_ENV] = str(config_dir)
-    env[_REPORT_ENV] = str(report_path)
-    existing = env.get("PYTHONPATH")
-    env["PYTHONPATH"] = os.pathsep.join(
-        [str(config_dir), str(repo_root), *(existing.split(os.pathsep) if existing else [])]
-    )
 
+def test_full_live_openai_eoai_journey(tmp_path: Path) -> None:
+    """Boot Home Assistant with the tracked payload from the candidate commit."""
+    repo_root = Path(__file__).resolve().parents[1]
+    sha = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repo_root, text=True
+    ).strip()
+    assert sha == os.environ.get("GITHUB_SHA", sha)
+    config_dir = tmp_path / "ha-config"
+    config_dir.mkdir()
+    archive = tmp_path / "candidate.tar"
+    subprocess.run(
+        [
+            "git",
+            "archive",
+            "--format=tar",
+            f"--output={archive}",
+            sha,
+            f"custom_components/{DOMAIN}",
+        ],
+        cwd=repo_root,
+        check=True,
+        timeout=60,
+    )
+    with tarfile.open(archive) as payload:
+        payload.extractall(config_dir, filter="data")
+    _write_configuration(config_dir)
+    report_path = tmp_path / LIVE_OPENAI_REPORT
+    env = {
+        **os.environ,
+        _CHILD_ENV: "1",
+        _CONFIG_DIR_ENV: str(config_dir),
+        _REPORT_ENV: str(report_path),
+        _SHA_ENV: sha,
+        "PYTHONPATH": os.pathsep.join([str(config_dir), str(repo_root)]),
+    }
     result = subprocess.run(
         [sys.executable, str(Path(__file__).resolve())],
         cwd=config_dir,
         env=env,
-        text=True,
-        capture_output=True,
-        timeout=240,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=_CHILD_TIMEOUT,
         check=False,
     )
-    assert result.returncode == 0, (
-        "live OpenAI EOAI child failed\n"
-        f"stdout:\n{result.stdout}\n\nstderr:\n{result.stderr}"
+    assert result.returncode == 0 and report_path.is_file(), (
+        "Live HA process produced no report"
     )
-    assert report_path.is_file()
-
     final_report = Path(os.environ.get(_REPORT_ENV, str(report_path)))
-    final_report.parent.mkdir(parents=True, exist_ok=True)
     if final_report.resolve() != report_path.resolve():
+        final_report.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(report_path, final_report)
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["status"] == "success", json.dumps(report, sort_keys=True)
 
 
 if __name__ == "__main__" and os.environ.get(_CHILD_ENV):
-    asyncio.run(_child_main())
+    report = asyncio.run(_child_main())
+    Path(os.environ[_REPORT_ENV]).write_text(
+        json.dumps(report, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )

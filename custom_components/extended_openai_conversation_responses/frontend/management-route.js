@@ -16,6 +16,76 @@ const CONFIG_TRACE_LIMIT = 100;
 const configurationTraceEntries = [];
 let configurationTraceSequence = 0;
 
+const MAX_MEASURE_ENTRIES = 100;
+// Performance entries are global to the document, not to a panel instance.
+let performanceSequence = 0;
+
+export function performanceApi() {
+  const api = globalThis.performance;
+  return api && typeof api.mark === "function" && typeof api.measure === "function" ? api : null;
+}
+
+export function startMeasure(panel, prefix) {
+  const api = performanceApi();
+  if (!api) return null;
+  const id = `${prefix}:${++performanceSequence}`;
+  const start = `${id}:start`;
+  try {
+    api.mark(start);
+    return {api, id, start, panel};
+  } catch (_err) {
+    return null;
+  }
+}
+
+export function finishMeasure(measure, detail = null) {
+  if (!measure) return;
+  const {api, id, start, panel} = measure;
+  const end = `${id}:end`;
+  try {
+    api.mark(end);
+    try {
+      api.measure(id, {start, end, detail});
+    } catch (_err) {
+      api.measure(id, start, end);
+    }
+    panel._eocPerformanceMeasureIds ||= [];
+    panel._eocPerformanceMeasureIds.push(id);
+    while (panel._eocPerformanceMeasureIds.length > MAX_MEASURE_ENTRIES) {
+      api.clearMeasures?.(panel._eocPerformanceMeasureIds.shift());
+    }
+  } catch (_err) {
+    // Optional profiling must never turn a successful load into a UI error or
+    // replace the original failure, even if the host cleared an active mark.
+  } finally {
+    for (const name of [start, end]) {
+      try { api.clearMarks?.(name); } catch (_err) { /* Best-effort cleanup. */ }
+    }
+  }
+}
+
+export function trackAsync(panel, prefix, operation, navigation = false) {
+  const view = panel._viewKey?.() || null;
+  const measure = startMeasure(panel, prefix);
+  if (navigation) panel._eocNavigationDepth = (panel._eocNavigationDepth || 0) + 1;
+  const finish = (status) => {
+    if (navigation) panel._eocNavigationDepth = Math.max(0, (panel._eocNavigationDepth || 1) - 1);
+    finishMeasure(measure, {view, status});
+  };
+  let result;
+  try {
+    result = operation();
+  } catch (err) {
+    finish("threw");
+    throw err;
+  }
+  if (!result || typeof result.finally !== "function") {
+    finish("sync");
+    return result;
+  }
+  return result.finally(() => finish("settled"));
+}
+
 export function markConfigurationRead(event, detail) {
   const api = globalThis.performance;
   if (typeof api?.mark !== "function") return;

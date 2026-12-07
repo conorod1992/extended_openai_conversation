@@ -24,6 +24,9 @@ from custom_components.extended_openai_conversation_responses.entity import (
     ExtendedOpenAIBaseLLMEntity,
     _async_close_provider_streams,
 )
+from custom_components.extended_openai_conversation_responses.provider_errors import (
+    ProviderStreamError,
+)
 from homeassistant.components import conversation
 
 MODEL = "gpt-4.1-mini"
@@ -441,6 +444,124 @@ async def test_responses_real_sdk_serializes_and_parses_tool_round_trip(hass) ->
     assert provider_output["call_id"] == "call_response_1"
     assert json.loads(provider_output["output"]) == {"result": "on"}
     assert chat_log.content[-1].content == "The kitchen light is on."
+
+
+@pytest.mark.parametrize("conflict", [None, "arguments", "name", "summary"])
+async def test_responses_sdk_reconciles_final_ciphertext_before_tool_dispatch(
+    hass, conflict
+) -> None:
+    model = "gpt-6.2-sol"
+    args = {"entity_id": ["light.synthetic_wire_fixture"]}
+    reasoning = {
+        "type": "reasoning",
+        "id": "rs_test_wire",
+        "summary": [{"type": "summary_text", "text": "Synthetic summary"}],
+        "encrypted_content": "synthetic-stream-payload",
+    }
+    tool = {
+        "type": "function_call",
+        "id": "fc_test_wire",
+        "call_id": "call_test_wire",
+        "name": "get_attributes",
+        "arguments": json.dumps(args),
+        "status": "completed",
+    }
+    final_reasoning = {**reasoning, "encrypted_content": "synthetic-terminal-payload"}
+    final_tool = dict(tool)
+    if conflict == "summary":
+        final_reasoning["summary"] = [{"type": "summary_text", "text": "Changed"}]
+    elif conflict is not None:
+        final_tool[conflict] = "{}" if conflict == "arguments" else "unexpected_tool"
+    final_response = {
+        **_response_object("resp_test_wire", [final_reasoning, final_tool]),
+        "model": model,
+    }
+    in_progress = {
+        **final_response,
+        "status": "in_progress",
+        "output": [],
+        "usage": None,
+    }
+    frames = [
+        {"type": "response.created", "response": in_progress},
+        {"type": "response.in_progress", "response": in_progress},
+        {
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {**reasoning, "summary": [], "encrypted_content": None},
+        },
+        {"type": "response.output_item.done", "output_index": 0, "item": reasoning},
+        {
+            "type": "response.output_item.added",
+            "output_index": 1,
+            "item": {**tool, "arguments": "", "status": "in_progress"},
+        },
+        {
+            "type": "response.function_call_arguments.delta",
+            "output_index": 1,
+            "item_id": tool["id"],
+            "delta": tool["arguments"],
+        },
+        {
+            "type": "response.function_call_arguments.done",
+            "output_index": 1,
+            "item_id": tool["id"],
+            "name": tool["name"],
+            "arguments": tool["arguments"],
+        },
+        {"type": "response.output_item.done", "output_index": 1, "item": tool},
+        {"type": "response.completed", "response": final_response},
+    ]
+    first = _sse([{**frame, "sequence_number": i} for i, frame in enumerate(frames)])
+    answer = "One synthetic light is on."
+    wire = _Wire(
+        [_stream_response(first), _stream_response(_responses_text_stream(answer))]
+    )
+    client = _client(wire)
+    entity = _entity(hass, client, API_MODE_RESPONSES)
+    entity.subentry.data[CONF_CHAT_MODEL] = model
+    dispatch = entity._execute_function_tool = AsyncMock(
+        side_effect=lambda _tool, call, *_context: _tool_result(entity, call, "on")
+    )
+    chat_log = _chat_log(hass)
+    definition = _tool()
+    definition["spec"]["name"] = "get_attributes"
+    definition["spec"]["parameters"]["properties"]["entity_id"] = {
+        "type": "array",
+        "items": {"type": "string"},
+    }
+    try:
+        if conflict is not None:
+            with pytest.raises(
+                ProviderStreamError,
+                match=r"conflicting reasoning|terminal output conflicts",
+            ):
+                await entity._async_handle_chat_log(chat_log, [definition], [])
+            dispatch.assert_not_awaited()
+            assert len(wire.requests) == 1
+            return
+        await entity._async_handle_chat_log(chat_log, [definition], [])
+    finally:
+        await _close_client(client)
+
+    dispatch.assert_awaited_once()
+    _, call, *_ = dispatch.await_args.args
+    assert (call.id, call.tool_name, call.tool_args) == (
+        tool["call_id"],
+        tool["name"],
+        args,
+    )
+    assert len(wire.requests) == 2
+    replay = _json_body(wire.requests[1])["input"]
+    assert [item for item in replay if item["type"] == "reasoning"] == [final_reasoning]
+    assert [item["call_id"] for item in replay if item["type"] == "function_call"] == [
+        tool["call_id"]
+    ]
+    results = [item for item in replay if item["type"] == "function_call_output"]
+    assert len(results) == 1
+    assert results[0]["call_id"] == tool["call_id"]
+    assert json.loads(results[0]["output"]) == {"result": "on"}
+    assert chat_log.content[-1].content == answer
 
 
 async def test_chat_completions_real_sdk_serializes_and_parses_tool_round_trip(

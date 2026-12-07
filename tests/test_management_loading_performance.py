@@ -1131,7 +1131,7 @@ async def test_delete_quarantined_tools_immediately_restores_normal_get(monkeypa
         assert next_read["revision"] != current["revision"]
         if remaining:
             assert next_read["function_repair"]["invalid_count"] == remaining
-            assert next_read["_performance"]["repair_state_cache_hit"] is False
+            assert next_read["_performance"]["repair_state_cache_hit"] is True
         else:
             assert "function_repair" not in next_read
             assert next_read["config"]["functions"][0]["spec"]["name"] == "valid_phone_tool"
@@ -1522,6 +1522,7 @@ async def test_unrelated_save_preserves_quarantine_without_reisolation(
         function_repair, "_persisted_projections", function_repair.OrderedDict()
     )
     function_analysis._cached_isolated_function_tools.cache_clear()
+    function_analysis._cached_function_tool_state.cache_clear()
     from custom_components.extended_openai_conversation_responses import (
         management_configuration_guidance as guidance,
     )
@@ -1684,6 +1685,7 @@ async def test_cold_repairable_save_uses_one_quarantine_state(monkeypatch, caplo
         function_repair, "_persisted_projections", function_repair.OrderedDict()
     )
     function_analysis._cached_isolated_function_tools.cache_clear()
+    function_analysis._cached_function_tool_state.cache_clear()
     from custom_components.extended_openai_conversation_responses import (
         management_configuration_guidance as guidance,
     )

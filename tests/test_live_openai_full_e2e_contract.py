@@ -1,67 +1,105 @@
-"""Contracts for the manual-only full live OpenAI EOAI journey."""
+"""Contracts for the independently dispatched live OpenAI release lanes."""
 
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
-ROOT = Path(__file__).resolve().parents[1]
-WORKFLOW = ROOT / ".github" / "workflows" / "live-openai-full-e2e.yml"
-RELEASE_WORKFLOW = WORKFLOW.with_name("live-openai-release-models.yml")
-JOURNEY = ROOT / "tests_real_ha" / "test_live_openai_full_e2e.py"
+import pytest
+import yaml
 
+from ci.live_openai_evidence import LIVE_OPENAI_JOURNEYS, LIVE_OPENAI_MODELS
+from tests_real_ha import test_live_openai_full_e2e as live
 
-def test_full_live_openai_workflow_has_no_automatic_triggers() -> None:
-    text = WORKFLOW.read_text(encoding="utf-8")
-    trigger_block = text.split("permissions:", 1)[0]
-
-    assert "workflow_dispatch:" in trigger_block
-    assert "schedule:" not in trigger_block
-    assert "pull_request:" not in trigger_block
-    assert "push:" not in trigger_block
-    assert "release:" not in trigger_block
-    assert "github.actor == 'conorod1992'" in text
-    assert "OPENAI_API_KEY" in text
-    assert "ref: ${{ github.sha }}" in text
+WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 
 
-def test_release_models_reuse_the_exact_candidate_journey() -> None:
-    text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
-    trigger_block = text.split("permissions:", 1)[0]
-    assert trigger_block.split("on:", 1)[1].strip() == "workflow_dispatch:"
-    assert "model: [gpt-6.2-sol, gpt-6.2-astra]" in text
-    assert "fail-fast: false" in text
-    assert "uses: ./.github/workflows/live-openai-full-e2e.yml" in text
-    assert "OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}" in text
-    assert "ref: ${{ github.sha }}" in WORKFLOW.read_text(encoding="utf-8")
-    assert "live-openai-full-e2e-${{ github.sha }}-${{ inputs.model }}" in (
-        WORKFLOW.read_text(encoding="utf-8")
+def _workflow(name):
+    return yaml.load(
+        (WORKFLOWS / name).read_text(encoding="utf-8"), Loader=yaml.BaseLoader
     )
 
 
-def test_full_live_openai_journey_crosses_real_ha_and_provider_boundaries() -> None:
-    text = JOURNEY.read_text(encoding="utf-8")
+def test_release_models_reuse_the_exact_candidate_journey():
+    release = _workflow("live-openai-release-models.yml")
+    reusable = _workflow("live-openai-full-e2e.yml")
+    assert set(release["on"]) == {"workflow_dispatch"}
+    assert set(reusable["on"]) == {"workflow_dispatch", "workflow_call"}
+    caller = release["jobs"]["live"]
+    assert caller["strategy"]["matrix"]["model"] == list(LIVE_OPENAI_MODELS)
+    assert caller["strategy"]["fail-fast"] == "false"
+    assert caller["uses"] == "./.github/workflows/live-openai-full-e2e.yml"
 
-    assert "bootstrap.async_setup_hass" in text
-    assert "hass.config_entries.flow.async_init" in text
-    assert "conversation.async_converse" in text
-    assert "return await self._original_send(request, *args, **kwargs)" in text
-    assert "self.agent._execute_function_tool = self.execute" in text
+    job = reusable["jobs"]["live-e2e"]
+    for condition in (caller["if"], job["if"]):
+        assert (
+            "github.repository == 'conorod1992/extended_openai_conversation'"
+            in condition
+        )
+        assert "github.actor == 'conorod1992'" in condition
+        assert "github.ref == 'refs/heads/develop'" in condition
+        assert "github.ref_protected" in condition
+    assert "OPENAI_API_KEY" not in job["env"]
+    checkout, verification = job["steps"][:2]
+    assert checkout["with"]["ref"] == "${{ github.sha }}"
+    assert "git rev-parse HEAD" in verification["run"]
+    assert not any("release.yml" in step.get("uses", "") for step in job["steps"])
+    artifact = job["steps"][-1]
+    assert artifact["with"]["path"] == "live-openai-full-e2e-report.json"
+    assert "attempt-${{ github.run_attempt }}-" in artifact["with"]["name"]
 
 
-def test_full_live_openai_journey_proves_tool_continuation_and_retained_data() -> None:
-    text = JOURNEY.read_text(encoding="utf-8")
+def test_live_journeys_have_stable_evidence_keys_and_bounded_requests():
+    assert set(LIVE_OPENAI_JOURNEYS) == {
+        "device_state",
+        "function_tool",
+        "persistent_memory",
+        "knowledge_library",
+        "hosted_web_search",
+    }
+    assert live._MAX_REQUESTS <= 3
+    assert live._JOURNEY_TIMEOUT * 2 * len(LIVE_OPENAI_JOURNEYS) < live._CHILD_TIMEOUT
 
-    assert "_TOOL_NAME = \"fetch_live_acceptance_marker\"" in text
-    assert "_TOOL_MARKER = \"EOAI_LIVE_TOOL_RESULT_7F3A\"" in text
-    assert "trace.tool_executions ==" in text
-    assert "_serialized_tool_result_contains" in text
-    assert "knowledge_search" in text
-    assert "_KNOWLEDGE_MARKER = \"EOAI_LIVE_KNOWLEDGE_CODE_K9Q2\"" in text
-    assert "continuation_contains_retained_marker" in text
 
+@pytest.mark.parametrize(
+    ("issue", "dispatch", "tool_failed", "recovers", "expected_status", "attempts"),
+    [
+        ("provider_rate_limited", False, False, True, "success", 2),
+        ("provider_unavailable", False, False, False, "inconclusive", 2),
+        ("provider_rate_limited", True, False, False, "inconclusive", 1),
+        ("insufficient_quota", False, False, False, "inconclusive", 1),
+        (None, False, False, False, "failed", 1),
+        ("provider_unavailable", True, True, False, "failed", 1),
+    ],
+)
+async def test_live_retry_is_only_for_an_isolated_transient_provider_failure(
+    monkeypatch, issue, dispatch, tool_failed, recovers, expected_status, attempts
+):
+    monkeypatch.setattr(
+        live,
+        "ProviderTrace",
+        lambda _agent: SimpleNamespace(
+            installed=nullcontext,
+            requests=[],
+            dispatches=[dispatch] if dispatch else [],
+            failure_type=None,
+            provider_issue=None,
+            tool_failed=tool_failed,
+        ),
+    )
+    pause = AsyncMock()
+    monkeypatch.setattr(live.asyncio, "sleep", pause)
+    calls = 0
 
-def test_full_live_openai_cost_is_bounded_and_model_profile_is_validated() -> None:
-    text = JOURNEY.read_text(encoding="utf-8")
+    async def journey(_hass, trace):
+        nonlocal calls
+        calls += 1
+        trace.requests.append({})
+        if calls == 1 or not recovers:
+            trace.provider_issue = issue
+            raise live.JourneyFailure("Synthetic journey failure")
 
-    assert "CONF_MAX_TOKENS: 192" in text
-    assert "capability_allowed(model, \"function\"" in text
-    assert "reasoning_efforts_for_api" in text
-    assert "total_provider_calls" in text
+    result = await live._run_journey(None, None, journey)
+    assert result["status"] == expected_status
+    assert calls == result["attempts"] == result["provider_calls"] == attempts
+    assert pause.await_count == attempts - 1

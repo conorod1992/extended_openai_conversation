@@ -110,8 +110,11 @@ from .function_configuration_repair import (
     has_unavailable_native_tool,
 )
 from .function_dependency_integrity import (
+    FunctionDeleteRules,
     async_finish_function_rename,
+    async_require_unreferenced_function_delete,
     async_validate_request_rule_functions,
+    function_delete_references,
     group_reference_updates,
 )
 from .function_groups import get_function_group_runtime
@@ -181,6 +184,7 @@ from .management_function_quarantine import (
     inspect_function_tools,
     is_field_only_configuration_update,
     merge_unchanged_function_configuration,
+    persist_prepared_quarantined_function_configuration,
 )
 from .management_function_repair import (
     adopt_saved_configuration_revision,
@@ -189,6 +193,7 @@ from .management_function_repair import (
     group_collection_repair_metadata,
     normalized_persisted_config_snapshot,
     peek_function_tool_health,
+    persist_valid_function_configuration,
     persisted_config_projection,
     repair_state_for_projection,
     require_agent_config_revision as _require_agent_config_revision,
@@ -495,6 +500,7 @@ async def _persist_function_configuration(
     rules_manager: Any = None,
     ha_snapshot: ToolSnapshot | None = None,
     user_id: str | None = None,
+    deletion: FunctionDeleteRules | None = None,
 ) -> dict[str, Any]:
     """Persist one revision-checked tool edit without discarding quarantined siblings."""
     from .function_configuration_repair import (
@@ -505,24 +511,24 @@ async def _persist_function_configuration(
     _require_agent_config_revision(subentry, expected_revision)
     # Legacy callers may omit a revision. Still bind this operation to the state
     # used to prepare its Tool/Group edit before dependency validation yields.
-    operation_revision = persisted_config_projection(subentry).revision
-    _valid, invalid, _issue = isolated_function_tools(dict(subentry.data))
-    editable = editable_function_tools(dict(subentry.data)) if invalid else []
-    candidate_tools = [*tools, *(editable[item["index"]] for item in invalid)]
-    candidate = {
-        **subentry.data,
-        CONF_FUNCTION_TOOLS: dump_yaml(deepcopy(candidate_tools), sort_keys=False),
-        CONF_FUNCTION_GROUPS: groups,
-    }
+    projection = persisted_config_projection(subentry)
+    operation_revision = projection.revision
     from .function_configuration_mutations import (
         prepare_quarantined_function_configuration,
+        prepare_valid_function_configuration,
     )
     from .function_configuration_repair import function_configuration_repair_state
 
-    state = function_configuration_repair_state(dict(subentry.data))
+    phase = perf_counter()
+    raw = dict(subentry.data)
+    prepared = None
+    if deletion is not None:
+        state, _ = repair_state_for_projection(projection)
+    else:
+        state = function_configuration_repair_state(raw)
     if state is not None:
-        candidate = prepare_quarantined_function_configuration(
-            dict(subentry.data),
+        prepared = prepare_quarantined_function_configuration(
+            raw,
             tools,
             groups,
             state,
@@ -531,7 +537,28 @@ async def _persist_function_configuration(
             renamed_group=renamed_group,
             deleted_group=deleted_group,
             repaired_group=repaired_group,
-        ).persisted
+        )
+    elif deletion is not None:
+        prepared = prepare_valid_function_configuration(
+            raw,
+            tools,
+            groups,
+            validated_snapshot=projection.snapshot,
+            provider=entry_api_provider(entry),
+        )
+    if prepared is not None:
+        candidate = prepared.persisted
+    else:
+        _valid, invalid, _issue = isolated_function_tools(raw)
+        editable = editable_function_tools(raw) if invalid else []
+        candidate_tools = [*tools, *(editable[item["index"]] for item in invalid)]
+        candidate = {
+            **raw,
+            CONF_FUNCTION_TOOLS: dump_yaml(deepcopy(candidate_tools), sort_keys=False),
+            CONF_FUNCTION_GROUPS: groups,
+        }
+    preparation_ms = _elapsed_ms(phase)
+    phase = perf_counter()
     if ha_snapshot is None:
         ha_snapshot = await _async_capacity_ha_snapshot(hass, candidate, user_id)
     if ha_snapshot is not None:
@@ -548,8 +575,42 @@ async def _persist_function_configuration(
         candidate,
         renamed_function=renamed_function,
         rules_manager=rules_manager,
-        **({"ha_snapshot": ha_snapshot} if ha_snapshot is not None else {}),
+        ha_snapshot=ha_snapshot,
+        deletion=deletion,
+        quarantine=(
+            prepared.repair_state
+            if deletion is not None and prepared is not None
+            else None
+        ),
     )
+    if deletion is not None:
+        assert prepared is not None
+        deletion.require_current()
+        dependency_validation_ms = _elapsed_ms(phase)
+        _require_agent_config_revision(subentry, operation_revision)
+        phase = perf_counter()
+        if state is not None:
+            result = persist_prepared_quarantined_function_configuration(
+                hass, entry, subentry, prepared
+            )
+        else:
+            result = persist_valid_function_configuration(
+                hass,
+                entry,
+                subentry,
+                tools,
+                groups,
+                expected_revision=operation_revision,
+                prepared=prepared,
+            )
+        result.setdefault("_performance", {}).update(
+            {
+                "delete_preparation_ms": preparation_ms,
+                "delete_dependency_validation_ms": dependency_validation_ms,
+                "delete_commit_and_ack_ms": _elapsed_ms(phase),
+            }
+        )
+        return result
     return _tolerant_persist_function_configuration(
         hass,
         entry,
@@ -597,6 +658,49 @@ def _function_reference_error(name: str, references: dict[str, Any]) -> str:
         + "; ".join(parts)
         + ". Update those references before deleting it."
     )
+
+
+async def _function_delete_dependencies(
+    hass: HomeAssistant, entry: Any, subentry: Any, name: str
+) -> FunctionDeleteRules:
+    """Check exact local calls, Guest Mode and local or cross-assistant controls."""
+    rules = await async_get_request_rules(hass, entry.entry_id, subentry.subentry_id)
+    guest_names = subentry.data.get(CONF_GUEST_ALLOWED_FUNCTION_NAMES, [])
+    guest_mode = isinstance(guest_names, list) and name in guest_names
+    revision = rules.revision()
+    try:
+        document = await rules.async_backup_data()
+    except StorageRepairRequired:
+        # Preserve the specific rejection when a known dependency coexists
+        # with saved rule data requiring repair.
+        calls = rules.function_references(name)
+        if calls or guest_mode:
+            raise HomeAssistantError(
+                _function_reference_error(
+                    name, {"request_rules": calls, "guest_mode": guest_mode}
+                )
+            ) from None
+        raise
+    calls, controls = function_delete_references(
+        hass, document.get("rules", []), name, entry.entry_id, subentry.subentry_id
+    )
+    if calls or guest_mode:
+        raise HomeAssistantError(
+            _function_reference_error(
+                name, {"request_rules": calls, "guest_mode": guest_mode}
+            )
+        )
+    checked = FunctionDeleteRules(document, [(rules, revision)])
+    await async_require_unreferenced_function_delete(
+        hass,
+        entry,
+        subentry,
+        name,
+        get_rules=async_get_request_rules,
+        local_consumers=controls,
+        checked=checked,
+    )
+    return checked
 
 
 def _parse_import_document(
@@ -2292,26 +2396,33 @@ async def _async_validate_configuration_dependencies(
     renamed_function: tuple[str, str] | None = None,
     rules_manager: Any = None,
     ha_snapshot: ToolSnapshot | None = None,
+    deletion: FunctionDeleteRules | None = None,
+    quarantine: FunctionConfigurationRepairState | None = None,
 ) -> None:
     """Validate retained rules against the exact replacement configuration."""
     from .transfer import _async_validate_request_rule_function_dependencies
 
-    rules = rules_manager or await async_get_request_rules(
-        hass, entry.entry_id, subentry.subentry_id
-    )
-    rules_revision = rules.revision()
-    document = await rules.async_backup_data()
-    from .function_dependency_integrity import async_validate_disappearing_identifiers
+    if deletion is None:
+        rules = rules_manager or await async_get_request_rules(
+            hass, entry.entry_id, subentry.subentry_id
+        )
+        rules_revision = rules.revision()
+        document = await rules.async_backup_data()
+        from .function_dependency_integrity import (
+            async_validate_disappearing_identifiers,
+        )
 
-    await async_validate_disappearing_identifiers(
-        hass,
-        entry,
-        subentry,
-        subentry.data,
-        config,
-        get_rules=async_get_request_rules,
-        retained_document=document,
-    )
+        await async_validate_disappearing_identifiers(
+            hass,
+            entry,
+            subentry,
+            subentry.data,
+            config,
+            get_rules=async_get_request_rules,
+            retained_document=document,
+        )
+    else:
+        document = deletion.document
 
     from .request_rules import validate_saved_model_routes
 
@@ -2340,9 +2451,16 @@ async def _async_validate_configuration_dependencies(
     candidate = deepcopy(dict(config))
     if document.get("rules"):
         await _async_validate_request_rule_function_dependencies(
-            hass, document, candidate
+            hass,
+            document,
+            candidate,
+            **(
+                {"quarantine": quarantine}
+                if quarantine is not None and quarantine.invalid
+                else {}
+            ),
         )
-    if rules.revision() != rules_revision:
+    if deletion is None and rules.revision() != rules_revision:
         raise HomeAssistantError(
             "Request Rules changed while validating Function Tools; reload before retrying."
         )
@@ -2590,8 +2708,18 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
                 **group_collection_repair_metadata(dict(subentry.data)),
             },
         }
-    tools = inspect_function_tools(subentry.data)
-    groups = inspect_function_groups(subentry.data.get(CONF_FUNCTION_GROUPS, []), tools)
+    state = (
+        persisted_config_projection(subentry).repair_state
+        if action == "delete"
+        else None
+    )
+    if state is not None and state.invalid:
+        tools, groups = state.valid, state.groups
+    else:
+        tools = inspect_function_tools(subentry.data)
+        groups = inspect_function_groups(
+            subentry.data.get(CONF_FUNCTION_GROUPS, []), tools
+        )
     if action == "save":
         if "yaml" in message:
             if "tool" in message:
@@ -2745,12 +2873,8 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
         operation_revision = persisted_config_projection(subentry).revision
         projection_lookup_ms = _elapsed_ms(phase)
         phase = perf_counter()
-        _rules, references = await _function_reference_state(
-            hass, entry_id, subentry_id, subentry.data, name
-        )
+        deletion = await _function_delete_dependencies(hass, entry, subentry, name)
         reference_lookup_ms = _elapsed_ms(phase)
-        if references["request_rules"] or references["guest_mode"]:
-            raise HomeAssistantError(_function_reference_error(name, references))
         groups = [
             {
                 **group,
@@ -2767,6 +2891,7 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
             groups,
             user_id=user_id,
             expected_revision=operation_revision,
+            deletion=deletion,
         )
         performance = result.setdefault("_performance", {})
         performance.update(

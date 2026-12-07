@@ -239,3 +239,37 @@ async def test_unrelated_deletion_keeps_quarantined_group_references(hass, monke
     assert [tool["spec"]["name"] for tool in yaml.safe_load(updated["functions"])] == [
         "survivor"
     ]
+
+
+@pytest.mark.parametrize("repair", [False, True])
+async def test_single_delete_checks_cross_assistant_rules(hass, monkeypatch, repair):
+    entry, agent = _setup_entry(hass)
+    agent.data["guest_allowed_function_names"] = []
+    entry.subentries["other"] = SimpleNamespace(
+        subentry_id="other", subentry_type="conversation", title="Other"
+    )
+    if repair:
+        tools = yaml.safe_load(agent.data["functions"])
+        tools[0]["function"]["name"] = "deferred_actions.create_safe"
+        agent.data["functions"] = yaml.safe_dump(tools)
+    local = SimpleNamespace(
+        revision=lambda: "local", async_backup_data=AsyncMock(return_value={"rules": []})
+    )
+    other = await manager_for("functions", "disable", "old_tool")
+    getter = AsyncMock(side_effect=lambda _hass, _entry, assistant: local if assistant == agent.subentry_id else other)
+    monkeypatch.setattr(ui, "async_get_request_rules", getter)
+    message = {
+        "entry_id": entry.entry_id,
+        "subentry_id": agent.subentry_id,
+        "revision": persisted_config_projection(agent).revision,
+        **(
+            {"section": "function_repair", "action": "delete_one", "index": 0}
+            if repair else {"section": "tools", "action": "delete", "name": "old_tool", "confirm": True}
+        ),
+    }
+    before = deepcopy(agent.data)
+    with pytest.raises(HomeAssistantError, match="Other: Keep working"):
+        await ui.async_management_command(hass, "admin", True, message)
+    local.async_backup_data.assert_awaited_once()
+    assert agent.data == before
+    hass.config_entries.async_update_subentry.assert_not_called()

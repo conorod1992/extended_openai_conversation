@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
+import logging
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -41,7 +42,10 @@ from .management_function_repair import (
     persisted_config_projection,
     repair_revision,
     repair_state_for_projection,
+    seed_saved_repair_state,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def inspect_function_tools(data: Any) -> list[dict[str, Any]]:
@@ -219,6 +223,18 @@ def _tolerant_persist_function_configuration(
         renamed_function=renamed_function,
         repaired_group=repaired_group,
     )
+    return persist_prepared_quarantined_function_configuration(
+        hass, entry, subentry, prepared
+    )
+
+
+def persist_prepared_quarantined_function_configuration(
+    hass: HomeAssistant,
+    entry: Any,
+    subentry: Any,
+    prepared: function_mutations.PreparedFunctionConfiguration,
+) -> dict[str, Any]:
+    """Commit a prepared quarantine candidate after its caller's revision check."""
     next_state = prepared.repair_state
     metadata = (
         None
@@ -236,6 +252,10 @@ def _tolerant_persist_function_configuration(
     )
     update_live_subentry(hass, entry, subentry, data=prepared.persisted)
     revision = repair_revision(subentry)
+    try:
+        seed_saved_repair_state(subentry, prepared.persisted, next_state)
+    except Exception:
+        _LOGGER.debug("Committed Function repair could not seed its optional cache")
     return {
         "function_repair": metadata,
         "functions": prepared.tools,

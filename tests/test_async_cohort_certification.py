@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from ci.live_openai_evidence import LIVE_OPENAI_WORKFLOW
 from ci.release_certification import completed_async_cohort
 
 
@@ -49,7 +50,10 @@ def test_release_gate_reads_completed_async_cohort_instead_of_dispatch_success(
 
     actions.get = get
     if complete:
-        assert set(certify(actions, SOURCE)) == set(REQUIRED_WORKFLOWS)
+        assert set(certify(actions, SOURCE)) == {
+            *REQUIRED_WORKFLOWS,
+            LIVE_OPENAI_WORKFLOW,
+        }
     else:
         with pytest.raises(RuntimeError, match="no unique live result"):
             certify(actions, SOURCE)

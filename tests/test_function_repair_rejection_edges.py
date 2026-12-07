@@ -1,7 +1,6 @@
 """Check Function Repair rejects malformed or obsolete requests before saving."""
 
 from copy import deepcopy
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -107,11 +106,7 @@ async def test_optional_projection_rechecks_owner_after_preparation(
 async def test_named_tool_with_guest_dependency_cannot_be_deleted_in_repair(
     hass, monkeypatch
 ):
-    data, _ = _invalid_legacy_tool_data()
-    references = AsyncMock(
-        return_value=(None, {"request_rules": [], "guest_mode": ["policy"]})
-    )
-    monkeypatch.setattr(ui, "_function_reference_state", references)
+    data, tools = _invalid_legacy_tool_data()
+    data["guest_allowed_function_names"] = [tools[0]["spec"]["name"]]
     with pytest.raises(HomeAssistantError, match="Guest"):
         await _repair_command(hass, monkeypatch, data, "delete_one", index=0)
-    references.assert_awaited_once()

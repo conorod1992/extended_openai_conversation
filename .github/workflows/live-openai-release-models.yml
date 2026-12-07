@@ -10,7 +10,11 @@ permissions:
 jobs:
   live:
     name: Live release journey (${{ matrix.model }})
-    if: github.actor == 'conorod1992'
+    if: >-
+      github.repository == 'conorod1992/extended_openai_conversation' &&
+      github.actor == 'conorod1992' &&
+      github.ref == 'refs/heads/develop' &&
+      github.ref_protected
     strategy:
       fail-fast: false
       max-parallel: 1
