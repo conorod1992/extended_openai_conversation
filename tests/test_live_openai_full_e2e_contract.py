@@ -42,7 +42,13 @@ def test_release_models_reuse_the_exact_candidate_journey():
     assert "OPENAI_API_KEY" not in job["env"]
     checkout, verification = job["steps"][:2]
     assert checkout["with"]["ref"] == "${{ github.sha }}"
-    assert "git rev-parse HEAD" in verification["run"]
+    assert checkout["with"]["persist-credentials"] == "false"
+    commands = verification["run"].splitlines()
+    trust_checkout = 'git config --global --add safe.directory "$GITHUB_WORKSPACE"'
+    read_head = 'checkout_sha="$(git rev-parse HEAD)"'
+    require_exact_sha = 'test "$checkout_sha" = "$GITHUB_SHA"'
+    assert commands.index(trust_checkout) < commands.index(read_head)
+    assert commands.index(read_head) < commands.index(require_exact_sha)
     assert not any("release.yml" in step.get("uses", "") for step in job["steps"])
     artifact = job["steps"][-1]
     assert artifact["with"]["path"] == "live-openai-full-e2e-report.json"

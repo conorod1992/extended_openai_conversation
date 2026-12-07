@@ -61,6 +61,9 @@ jobs:
         id: candidate
         run: |
           set -euo pipefail
+          # Checkout uses a temporary HOME. Trust this workspace in the job's
+          # Git config so the SHA check and the test harness's git archive work.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           checkout_sha="$(git rev-parse HEAD)"
           test "$checkout_sha" = "$GITHUB_SHA"
           echo "sha=$checkout_sha" >> "$GITHUB_OUTPUT"
