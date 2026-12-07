@@ -27,6 +27,7 @@ from custom_components.extended_openai_conversation_responses.memory import (
     PersistentMemory,
     _automatic_query_weights,
     _bm25_score,
+    _recall_topic,
     _token_list,
 )
 from custom_components.extended_openai_conversation_responses.scope import user_scope
@@ -210,6 +211,65 @@ async def test_standalone_reminder_request_preserves_topic_matches(automatic_rec
         assert [item.content for item in results] == [
             "The Selene indigo laboratory envelope is in the red cabinet."
         ]
+
+
+@pytest.mark.parametrize("automatic_recall", [False, True])
+async def test_retained_reminder_variants_preserve_the_scoped_topic(automatic_recall):
+    memory = PersistentMemory(_Storage())
+    await memory.async_initialize()
+    target = "Avery amber harbor permit: cedar cabinet, locker 44."
+    for owner, fact in (
+        ("alice", target),
+        ("alice", "Avery: permit calendar inventory."),
+        ("bob", "Avery amber harbor permit: private cabinet, locker 91."),
+    ):
+        await memory.async_add(owner, fact, "general", "explicit")
+
+    plain = "Where is the Avery amber harbor permit?"
+    remind = "Could you remind me about something we talked about earlier?"
+    ask_again = "Let me ask again about something I would like to remember."
+    recall = "Can you recall what I mentioned before and tell me about it?"
+    thanks = "I would appreciate a reminder, thank you."
+    options = {
+        "automatic_recall": automatic_recall,
+        "allow_fuzzy_only": not automatic_recall,
+    }
+
+    for query in (
+        plain,
+        f"{remind} {plain}",
+        f"{plain} {thanks}",
+        f"{ask_again} {plain} {thanks}",
+        f"{recall} {plain} I just want to remember, if you can help.",
+    ):
+        matches = await memory.async_search("alice", query, **options)
+        assert [item.content for item in matches] == [target], query
+        assert not await memory.async_search("charlie", query, **options)
+
+    for query in (
+        f"{ask_again} Where is the Avery turquoise compass? {thanks}",
+        f"{ask_again} {thanks}",
+        f"{recall} Where is the silver badge? {thanks}",
+    ):
+        assert not await memory.async_search("alice", query, **options), query
+
+
+def test_extended_reminder_framing_keeps_qualifiers_and_needs_a_topic():
+    lead = "Could you remind me about something we talked about earlier"
+    tail = "I would appreciate a reminder, thank you"
+    topic = "Where was the amber permit before it moved?"
+    legacy = "Please recall the details right now."
+    assert _recall_topic(f"{lead}? {topic} {tail}.") == topic
+    assert _recall_topic(f"{lead}? {lead}? {topic} {tail}. {tail}.") == topic
+    for query in (f"{lead}? {tail}.", f"{legacy} {tail}.", f"{lead}? {legacy}"):
+        assert _recall_topic(query) == ""
+    for query in (
+        f"{lead} about the revoked permit?",
+        f"{lead}, specifically where we kept it before the move?",
+        f"{topic} {tail}, specifically for the revoked permit.",
+        f'Did she say "{tail}" in the letter?',
+    ):
+        assert _recall_topic(query) == query
 
 
 async def test_phrase_discount_preserves_admitted_score_with_surviving_anchors():

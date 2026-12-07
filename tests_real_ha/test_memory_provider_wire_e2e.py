@@ -487,6 +487,7 @@ async def test_temporary_memory_search_reaches_beyond_injection_on_provider_wire
         "jog-prefix", "jog-suffix", "recall-prefix", "recall-suffix",
         "jog-bare-prefix", "jog-comma-suffix",
         "recall-bare-prefix", "recall-comma-suffix",
+        "retained-reminder",
     ],
 )
 async def test_reminder_request_preserves_memory_recall_on_provider_wire(
@@ -521,6 +522,16 @@ async def test_reminder_request_preserves_memory_recall_on_provider_wire(
             await agent._memory.async_add(_USER_ID, distractor, "general", "explicit")
     elif reminder == "padded":
         query += " I would appreciate a quick reminder of something from before."
+    elif reminder == "retained-reminder":
+        fact = "Avery amber harbor permit: cedar cabinet, locker 44."
+        query = (
+            "Let me ask again about something I would like to remember. "
+            "Where is the Avery amber harbor permit? "
+            "I would appreciate a reminder, thank you."
+        )
+        await agent._memory.async_add(
+            _USER_ID, "Avery: permit calendar inventory.", "general", "explicit"
+        )
     elif reminder != "short":
         kind, position = reminder.split("-", 1)
         clause = {

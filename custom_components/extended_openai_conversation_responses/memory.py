@@ -269,6 +269,29 @@ _RECALL_REQUEST_FRAMING = re.compile(
     rf"|,\s*{_RECALL_CONVERSATIONAL_CLAUSE}(?:\s*[.!?])?\s*\Z",
     re.IGNORECASE,
 )
+_RECALL_STANDALONE_CLAUSE = (
+    r"(?:could\s+you\s+remind\s+me\s+about\s+something\s+we\s+talked\s+about\s+earlier"
+    r"|let\s+me\s+ask\s+again\s+about\s+something\s+i\s+would\s+like\s+to\s+remember"
+    r"|can\s+you\s+recall\s+what\s+i\s+mentioned\s+before\s+and\s+tell\s+me\s+about\s+it"
+    r"|i\s+would\s+appreciate\s+a\s+reminder,\s+thank\s+you)"
+)
+_RECALL_STANDALONE_PREFIX = re.compile(
+    rf"^(?:\s*{_RECALL_STANDALONE_CLAUSE}\s*[.!?])+\s*", re.IGNORECASE
+)
+_RECALL_STANDALONE_SUFFIX = re.compile(
+    rf"(?<=[.!?])\s+(?:{_RECALL_STANDALONE_CLAUSE}\s*[.!?]\s+)*"
+    rf"{_RECALL_STANDALONE_CLAUSE}(?:\s*[.!?])?\s*\Z",
+    re.IGNORECASE,
+)
+
+
+def _recall_topic(query: str) -> str:
+    """Extract the topic for lexical fallback after complete edge clauses."""
+    # Strip the trailing clauses first so their sentence boundary is present
+    # even when the request consists entirely of reminder clauses.
+    topic = _RECALL_STANDALONE_SUFFIX.sub("", query)
+    topic = _RECALL_REQUEST_FRAMING.sub("", topic)
+    return _RECALL_STANDALONE_PREFIX.sub("", topic)
 
 
 @dataclass(slots=True, frozen=True)
@@ -2854,7 +2877,7 @@ def _rank_memory_snapshot(
     )
     if not corpus or (not query_tokens and not (hybrid and query_embedding)):
         return []
-    topic = _RECALL_REQUEST_FRAMING.sub("", query)
+    topic = _recall_topic(query)
     topic_terms = (
         _token_list(topic)[:MAX_MEMORY_SEARCH_QUERY_TERMS] if topic != query else []
     )
