@@ -261,6 +261,7 @@ def test_extended_reminder_framing_keeps_qualifiers_and_needs_a_topic():
     legacy = "Please recall the details right now."
     assert _recall_topic(f"{lead}? {topic} {tail}.") == topic
     assert _recall_topic(f"{lead}? {lead}? {topic} {tail}. {tail}.") == topic
+    assert _recall_topic(f"{lead}? {legacy} {topic} {legacy} {tail}.") == topic
     for query in (f"{lead}? {tail}.", f"{legacy} {tail}.", f"{lead}? {legacy}"):
         assert _recall_topic(query) == ""
     for query in (
@@ -270,6 +271,34 @@ def test_extended_reminder_framing_keeps_qualifiers_and_needs_a_topic():
         f'Did she say "{tail}" in the letter?',
     ):
         assert _recall_topic(query) == query
+
+
+@pytest.mark.parametrize("automatic_recall", [False, True])
+async def test_stacked_reminder_clauses_do_not_promote_framing_matches(automatic_recall):
+    memory = PersistentMemory(_Storage())
+    await memory.async_initialize()
+    for fact in (
+        "The maintenance programme was covered earlier in the training refresher.",
+        "The rescue diver previously discussed bronze coral in the museum.",
+        "A cabin got chilly as the moment seemed to pass.",
+        "Staff should recall details about the inspection right now.",
+        "The same thing discussed before was part of the drill.",
+    ):
+        await memory.async_add("alice", fact, "general", "explicit")
+
+    lead = "When you have a moment, could you help me think back to this?"
+    middle = "Can you give me a little refresher on something we covered earlier?"
+    tail = "Let me ask again about something I would like to remember."
+    for query in (
+        f"{lead} {middle} {tail}",
+        f"{lead} {middle} {tail.removesuffix('.')}",
+    ):
+        matches = await memory.async_search(
+            "alice", query, automatic_recall=automatic_recall,
+            allow_fuzzy_only=not automatic_recall,
+        )
+        assert not matches
+        assert _recall_topic(query) == ""
 
 
 async def test_phrase_discount_preserves_admitted_score_with_surviving_anchors():

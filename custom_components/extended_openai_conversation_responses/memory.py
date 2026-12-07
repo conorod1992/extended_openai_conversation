@@ -276,22 +276,42 @@ _RECALL_STANDALONE_CLAUSE = (
     r"|i\s+would\s+appreciate\s+a\s+reminder,\s+thank\s+you)"
 )
 _RECALL_STANDALONE_PREFIX = re.compile(
-    rf"^(?:\s*{_RECALL_STANDALONE_CLAUSE}\s*[.!?])+\s*", re.IGNORECASE
+    rf"^\s*{_RECALL_STANDALONE_CLAUSE}\s*[.!?]\s*", re.IGNORECASE
 )
 _RECALL_STANDALONE_SUFFIX = re.compile(
-    rf"(?<=[.!?])\s+(?:{_RECALL_STANDALONE_CLAUSE}\s*[.!?]\s+)*"
-    rf"{_RECALL_STANDALONE_CLAUSE}(?:\s*[.!?])?\s*\Z",
+    rf"(?<=[.!?])\s+{_RECALL_STANDALONE_CLAUSE}(?:\s*[.!?])?\s*\Z",
+    re.IGNORECASE,
+)
+_RECALL_FRAMING_ONLY = re.compile(
+    rf"\s*(?:{_REMINDER_REQUEST}|{_RECALL_COURTESY_CLAUSE}|{_RECALL_STANDALONE_CLAUSE})"
+    r"(?:\s*[.!?])?\s*",
     re.IGNORECASE,
 )
 
 
-def _recall_topic(query: str) -> str:
-    """Extract the topic for lexical fallback after complete edge clauses."""
+def _strip_recall_edges(query: str) -> tuple[str, bool]:
+    """Return the remainder and whether an additional clause was removed."""
     # Strip the trailing clauses first so their sentence boundary is present
     # even when the request consists entirely of reminder clauses.
-    topic = _RECALL_STANDALONE_SUFFIX.sub("", query)
-    topic = _RECALL_REQUEST_FRAMING.sub("", topic)
-    return _RECALL_STANDALONE_PREFIX.sub("", topic)
+    without_suffix = _RECALL_STANDALONE_SUFFIX.sub("", query)
+    legacy_topic = _RECALL_REQUEST_FRAMING.sub("", without_suffix)
+    topic = _RECALL_STANDALONE_PREFIX.sub("", legacy_topic)
+    return topic, without_suffix != query or topic != legacy_topic
+
+
+def _recall_topic(query: str) -> str:
+    """Extract a substantive topic for lexical fallback."""
+    topic, stripped_standalone = _strip_recall_edges(query)
+    if not stripped_standalone:
+        return topic
+    # Stacked clauses can expose more known framing as the new topic.
+    # Each successful pass removes text from the bounded query.
+    while topic and not _RECALL_FRAMING_ONLY.fullmatch(topic):
+        remainder, _ = _strip_recall_edges(topic)
+        if remainder == topic:
+            return topic
+        topic = remainder
+    return ""
 
 
 @dataclass(slots=True, frozen=True)
