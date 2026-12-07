@@ -575,12 +575,13 @@ async def _persist_function_configuration(
         candidate,
         renamed_function=renamed_function,
         rules_manager=rules_manager,
-        **(
-            {"deletion": deletion, "quarantine": prepared.repair_state}
+        ha_snapshot=ha_snapshot,
+        deletion=deletion,
+        quarantine=(
+            prepared.repair_state
             if deletion is not None and prepared is not None
-            else {}
+            else None
         ),
-        **({"ha_snapshot": ha_snapshot} if ha_snapshot is not None else {}),
     )
     if deletion is not None:
         assert prepared is not None

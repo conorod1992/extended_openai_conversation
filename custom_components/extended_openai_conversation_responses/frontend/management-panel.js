@@ -31,7 +31,7 @@ import {bindSingleRequestSave, bindFrontendCorrectness, normalizeGuestModeTimest
 import {callMutation, captureConfigurationOwner, configurationSubmissionIsCurrent, configurationReadOvertookSubmission, mergeConfigurationRead, presentAcknowledgedMutation, processMutationResponse, requireMutationAcknowledgement, USAGE_RETENTION_FIELDS, uncertainConfigurationSave, settleConfigurationSaveRecovery} from "./configuration-acknowledgement.js";
 import {captureCatalogLoad, catalogFailureIsCurrent, catalogMayPublish} from "./management-catalog-ownership.js";
 import {capturePageRead, acceptPageRead, hasPendingPageSaveRead, retryPageSaveReadsOnTransport} from "./page-save-acknowledgement.js";
-import {loadAgentsWithOverviewPrefetch, loadRoute, syncConversationSearchOwner, bindRequestRuleSearch, applyRequestRuleSearch, warmRouteAsset, prefetchIntentRead, consumeIntentRead, consumeStoredConfigurationPrefetch, discardStoredConfigurationPrefetch, markConfigurationRead, measureConfigurationRead} from "./management-route.js";
+import {loadAgentsWithOverviewPrefetch, loadRoute, syncConversationSearchOwner, bindRequestRuleSearch, applyRequestRuleSearch, warmRouteAsset, prefetchIntentRead, consumeIntentRead, consumeStoredConfigurationPrefetch, discardStoredConfigurationPrefetch, markConfigurationRead, measureConfigurationRead, performanceApi, startMeasure, finishMeasure, trackAsync} from "./management-route.js";
 import {getConfigurationEditor, getConfigurationTools, getRouteFeature, routeAssetKind, routeFeaturesReady, isRestrictedManagementView, nonAdminOverviewKnowledgeSnapshot} from "./management-route.js";
 import {NAVIGATION, pageMetadata, routeFromPath, routePath, focusManagementSetting} from "./frontend-navigation.js";
 import {clone, same, mergeAcknowledgedDraft} from "./unsaved-state.js";
@@ -90,10 +90,7 @@ const KNOWLEDGE_LIMIT = 100000;
 const NAVIGATION_MARK_PREFIX = "extended-openai:navigation";
 const LOAD_MARK_PREFIX = "extended-openai:load-section";
 const RENDER_MARK_PREFIX = "extended-openai:render";
-const MAX_MEASURE_ENTRIES = 100;
 const COLD_MARK_PREFIX = "extended-openai:cold";
-// Performance entries are global to the document, not to a panel instance.
-let performanceSequence = 0;
 let functionMutationSequence = 0;
 const functionMutationResults = new WeakMap();
 let navigationSearchModule = null;
@@ -202,77 +199,10 @@ const CRITICAL_STYLE = `
 `;
 
 
-function performanceApi() {
-  const api = globalThis.performance;
-  return api && typeof api.mark === "function" && typeof api.measure === "function" ? api : null;
-}
-
 function performanceNow() {
   const api = globalThis.performance;
   return typeof api?.now === "function" ? api.now() : Date.now();
 }
-
-function startMeasure(panel, prefix) {
-  const api = performanceApi();
-  if (!api) return null;
-  const id = `${prefix}:${++performanceSequence}`;
-  const start = `${id}:start`;
-  try {
-    api.mark(start);
-    return {api, id, start, panel};
-  } catch (_err) {
-    return null;
-  }
-}
-
-function finishMeasure(measure, detail = null) {
-  if (!measure) return;
-  const {api, id, start, panel} = measure;
-  const end = `${id}:end`;
-  try {
-    api.mark(end);
-    try {
-      api.measure(id, {start, end, detail});
-    } catch (_err) {
-      api.measure(id, start, end);
-    }
-    panel._eocPerformanceMeasureIds ||= [];
-    panel._eocPerformanceMeasureIds.push(id);
-    while (panel._eocPerformanceMeasureIds.length > MAX_MEASURE_ENTRIES) {
-      api.clearMeasures?.(panel._eocPerformanceMeasureIds.shift());
-    }
-  } catch (_err) {
-    // Optional profiling must never turn a successful load into a UI error or
-    // replace the original failure, even if the host cleared an active mark.
-  } finally {
-    for (const name of [start, end]) {
-      try { api.clearMarks?.(name); } catch (_err) { /* Best-effort cleanup. */ }
-    }
-  }
-}
-
-function trackAsync(panel, prefix, operation, navigation = false) {
-  const view = panel._viewKey?.() || null;
-  const measure = startMeasure(panel, prefix);
-  if (navigation) panel._eocNavigationDepth = (panel._eocNavigationDepth || 0) + 1;
-  const finish = (status) => {
-    if (navigation) panel._eocNavigationDepth = Math.max(0, (panel._eocNavigationDepth || 1) - 1);
-    finishMeasure(measure, {view, status});
-  };
-  let result;
-  try {
-    result = operation();
-  } catch (err) {
-    finish("threw");
-    throw err;
-  }
-  if (!result || typeof result.finally !== "function") {
-    finish("sync");
-    return result;
-  }
-  return result.finally(() => finish("settled"));
-}
-
 
 function settledSectionResult(entries, settled) {
   const result = {};

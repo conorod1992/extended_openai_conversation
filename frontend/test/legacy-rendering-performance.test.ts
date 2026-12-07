@@ -54,10 +54,11 @@ describe("native management rendering", () => {
   it("keeps loaded main content mounted only during navigation busy renders", async () => {
     const source = await readFile(new URL("../../custom_components/extended_openai_conversation_responses/frontend/management-panel.js", import.meta.url), "utf8");
     const renderer = await readFile(new URL("../../custom_components/extended_openai_conversation_responses/frontend/management-renderer.js", import.meta.url), "utf8");
+    const route = await readFile(new URL("../../custom_components/extended_openai_conversation_responses/frontend/management-route.js", import.meta.url), "utf8");
     expect(renderer).toContain('main.setAttribute("aria-busy", "true")');
     expect(renderer).toContain("main.inert = true;");
     expect(source).toContain("main.inert = false;");
-    expect(source).toContain("panel._eocNavigationDepth = (panel._eocNavigationDepth || 0) + 1;");
+    expect(route).toContain("panel._eocNavigationDepth = (panel._eocNavigationDepth || 0) + 1;");
     expect(source).toContain("trackAsync(this, NAVIGATION_MARK_PREFIX");
     expect(source).toContain("return undefined;");
     expect(source).not.toContain("document.createDocumentFragment()");
@@ -65,7 +66,7 @@ describe("native management rendering", () => {
     expect(source).toContain("extended-openai:navigation");
     expect(source).toContain("extended-openai:load-section");
     expect(source).toContain("extended-openai:render");
-    expect(source).toContain("MAX_MEASURE_ENTRIES = 100");
+    expect(route).toContain("MAX_MEASURE_ENTRIES = 100");
     expect(source).not.toContain("initializeManagementPanel");
   });
 
