@@ -35,7 +35,8 @@ export default defineConfig({
   reporter: process.env.ENHANCED_EXECUTION_EVIDENCE === "1"
     ? [["line"], ["./ci/playwright_execution.mjs"], ["html", {outputFolder: reportFolder, open: "never"}]]
     : process.env.CI
-    ? [["line"], ["html", {outputFolder: reportFolder, open: "never"}]]
+    ? [["line"], ["html", {outputFolder: reportFolder, open: "never"}],
+       ...(process.env.EOAI_BROWSER_TIMINGS ? [["./ci/browser_benchmark_reporter.mjs"]] : [])]
     : "list",
   use: {
     baseURL: `http://127.0.0.1:${browserPort}`,

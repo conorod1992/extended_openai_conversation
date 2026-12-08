@@ -142,6 +142,7 @@ jobs:
       - name: Run shipped frontend browser smoke tests
         env:
           PLAYWRIGHT_WORKERS: "2"
+          EOAI_BROWSER_TIMINGS: frontend-browser-timings.json
         run: >-
           npx playwright test
           --config=playwright.config.mjs
@@ -160,6 +161,14 @@ jobs:
           npx playwright test --config=playwright.stress.config.mjs
           tests_browser/request-rules-matching-preview.stress.mjs
           --grep 'defaults and wording edits persist'
+
+      - name: Upload browser benchmark timings
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: frontend-browser-timings-${{ matrix.shard }}
+          path: frontend-browser-timings.json
+          if-no-files-found: error
 
       - name: Upload browser diagnostics
         if: failure()
