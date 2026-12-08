@@ -35,6 +35,31 @@ def packages():
     return {d.metadata["Name"].lower(): d.version for d in metadata.distributions()}
 
 
+async def advance_to_discovery(hass, manager, late_media):
+    """Advance the isolated process's monotonic clock to HA's registered timer."""
+    # Inspect the native interval handle to use its actual deadline, including
+    # time already spent booting. Let asyncio dispatch the scheduled job itself.
+    discovery = manager._unsubscribers[0].__self__
+    timer = discovery._timer_handle
+    assert discovery.seconds == 300 and not timer.cancelled()
+    due = timer.when()
+    loop = hass.loop
+    monotonic = loop.time
+    assert monotonic() < due - 0.01, "Discovery already became due during boot"
+
+    loop.time = lambda: due - 0.01
+    await asyncio.sleep(0)
+    assert hass.states.get(late_media).attributes["volume_level"] == 0.65
+    assert discovery._timer_handle is timer and not timer.cancelled()
+
+    # Keep monotonic time moving forward for the rest of this short-lived child.
+    offset = due - monotonic()
+    loop.time = lambda: monotonic() + offset
+    await until(lambda: hass.states.get(late_media).attributes["volume_level"] == 0.2)
+    assert discovery._timer_handle is not timer, "Native interval did not rearm"
+    print("Quiet Hours discovery fired at its five-minute deadline", flush=True)
+
+
 async def late_controls(hass, phase):
     """Registry-backed satellite fixtures arrive through native HA state events."""
     from custom_components.extended_openai_conversation_responses.quiet_hours import (
@@ -113,10 +138,9 @@ async def late_controls(hass, phase):
         hass.states.async_set(
             late_media, "idle", {"volume_level": 0.65 if phase == "recover" else 0.2}
         )
-        await until(
-            lambda: hass.states.get(late_media).attributes["volume_level"] == 0.2,
-            timeout=360,
-        )
+        if phase == "recover":
+            await advance_to_discovery(hass, manager, late_media)
+        assert hass.states.get(late_media).attributes["volume_level"] == 0.2
         assert manager.active["controls"][late_media]["original_value"] == 0.65
     await until(lambda: hass.states.get(media).attributes["volume_level"] == 0.2)
     assert manager.active["controls"][media]["original_value"] == 0.55

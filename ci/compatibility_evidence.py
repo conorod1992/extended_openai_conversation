@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from importlib.metadata import distribution
 import json
 import os
@@ -11,11 +12,11 @@ import sys
 
 try:
     from .candidate_evidence import check_candidate
-    from .enhanced_evidence import checkout_sha
+    from .enhanced_evidence import checkout_sha, write_json
     from .execution_contract import CONTRACT, check_execution, expected_cases
 except ImportError:
     from candidate_evidence import check_candidate
-    from enhanced_evidence import checkout_sha
+    from enhanced_evidence import checkout_sha, write_json
     from execution_contract import CONTRACT, check_execution, expected_cases
 
 
@@ -70,10 +71,44 @@ def main():
             raise SystemExit(f"No reviewed test selectors for {campaign}")
         print(" ".join(selectors))
         return 0
-    item = json.loads(
-        (Path(sys.argv[2]) / "certification.json").read_text(encoding="utf-8")
-    )
+    root = Path(sys.argv[2])
+    merging = sys.argv[1] == "check-minimum-shards"
+    if merging:
+        # Load both source-bound ledgers and use the same aggregation rules
+        # as isolated Enhanced campaigns, including environment identity.
+        try:
+            from .enhanced_certification import merge_partitions
+        except ImportError:
+            from enhanced_certification import merge_partitions
+
+        rows = [
+            json.loads(
+                (root / f"minimum-ha-shard-{shard}" / "certification.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            for shard in ("1", "2")
+        ]
+        item = merge_partitions(
+            rows, "minimum-ha-features", "campaign_partition", {"1", "2"}
+        )
+    else:
+        item = json.loads((root / "certification.json").read_text(encoding="utf-8"))
     errors = check_candidate(item, checkout_sha()) + check_execution(item, contract)
+    if merging:
+        cases = Counter(case["nodeid"] for case in item["execution_cases"])
+        if cases != Counter(expected_cases(contract, campaign)):
+            errors.append("Minimum HA shards must execute each reviewed case exactly once")
+        for row in rows:
+            runs = row["execution_runs"]
+            if (
+                len(runs) != 1
+                or runs[0]["runner"] != "pytest"
+                or runs[0]["exit_status"] != 0
+            ):
+                errors.append(
+                    f"Minimum HA shard {row['campaign_partition']} has no successful pytest run"
+                )
     errors += check_stable_point(
         item, os.environ.get("HA_POINT"), os.environ.get("HA_STABLE_VERSION")
     )
@@ -109,6 +144,8 @@ def main():
         errors.append(f"Expected campaign {campaign}, received {item.get('campaign')}")
     if item["status"] != "success":
         errors.append("Compatibility job did not succeed")
+    if merging and not errors:
+        write_json(root / "certification.json", item)
     print(
         json.dumps(
             {

@@ -6,6 +6,7 @@ locals, failure messages or skip reasons enter the certification artifact.
 
 from __future__ import annotations
 
+from hashlib import sha256
 import os
 from pathlib import Path
 import uuid
@@ -26,6 +27,25 @@ class ExecutionLedger:
         self.deselected.update(item.nodeid for item in items)
 
     def pytest_collection_modifyitems(self, items):
+        compatibility_shard = os.environ.get("EOAI_MINIMUM_HA_SHARD")
+        if compatibility_shard:
+            if (
+                compatibility_shard not in {"1", "2"}
+                or os.environ.get("STRESS_CAMPAIGN") != "minimum-ha-features"
+            ):
+                raise ValueError("Invalid minimum HA compatibility shard")
+            # Hash full node IDs to distribute the large parametrized timing
+            # module without depending on collection order on either runner.
+            shard_index = int(compatibility_shard) - 1
+            self.assign_items(
+                items,
+                [
+                    item
+                    for item in items
+                    if sha256(item.nodeid.encode()).digest()[0] % 2 == shard_index
+                ],
+            )
+            return
         partition = os.environ.get("EOAI_LIFETIME_PARTITION", "")
         if not partition:
             return
@@ -43,6 +63,9 @@ class ExecutionLedger:
             for item in items
             if (item.nodeid == companion) == (partition == "uninterrupted")
         ]
+        self.assign_items(items, assigned)
+
+    def assign_items(self, items, assigned):
         # Assignment is not a skipped/deselected test. The final certification
         # checks the complete, disjoint union against the independent inventory.
         removed = {item.nodeid for item in items} - {item.nodeid for item in assigned}
