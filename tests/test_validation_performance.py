@@ -9,7 +9,6 @@ from types import SimpleNamespace
 import pytest
 
 from ci.actions_schedule import (
-    ENHANCED_DAILY,
     ENHANCED_WEEKLY,
     PYTHON_CAMPAIGN_PARTITIONS,
     enhanced_plan,
@@ -155,15 +154,19 @@ def test_scheduled_matrix_preserves_original_intensities():
 
 
 @pytest.mark.parametrize(
-    "event,schedule,expected",
+    "event,schedule,intensity,expected",
     [
-        ("schedule", ENHANCED_DAILY, {("normal", "")}),
-        ("schedule", ENHANCED_WEEKLY, {("heavy", "a"), ("heavy", "b")}),
-        ("workflow_dispatch", "", {("normal", ""), ("heavy", "a"), ("heavy", "b")}),
+        ("schedule", ENHANCED_WEEKLY, "all", {("heavy", "a"), ("heavy", "b")}),
+        ("workflow_dispatch", "", "normal", {("normal", "")}),
+        ("workflow_dispatch", "", "all", {("normal", ""), ("heavy", "a"), ("heavy", "b")}),
     ],
 )
-def test_functions_uses_one_intensity_per_schedule(event, schedule, expected):
-    plan = enhanced_plan(event, schedule=schedule, campaign="functions", intensity="all")
+def test_functions_selects_the_requested_intensity_or_weekly_heavy(
+    event, schedule, intensity, expected
+):
+    plan = enhanced_plan(
+        event, schedule=schedule, campaign="functions", intensity=intensity
+    )
     rows = python_matrix(plan, scheduled=event == "schedule")
     assert {
         (row["intensity"], row["partition"])

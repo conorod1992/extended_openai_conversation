@@ -49,12 +49,11 @@ suites no longer repeat on every merge into `develop`.
 
 | Coverage | Routine cadence | Full Validation |
 | --- | --- | --- |
-| Normal Enhanced feature campaigns | All 19 Monday–Saturday; Sunday skips the duplicate functions normal run | Full heavy coverage |
-| Heavy Enhanced and long-lifetime soak | Weekly | Full |
+| Enhanced feature campaigns and long-lifetime soak | Sundays at 03:15 UTC; functions runs at heavy intensity only | Full heavy coverage |
 | Frontend latency | Nightly | Full |
 | Latest released version upgrade | Nightly and relevant PRs | Full |
 | Historical upgrade epochs | Weekly | All six epochs |
-| Stable Real HA and HA dev acceptance | Nightly and relevant PRs | Full |
+| Targeted HA stable and dev compatibility, including Real HA acceptance | Daily and relevant PRs | Full |
 | Native HA browser | Stable/dev Chromium nightly; full matrix weekly | Full |
 | Static cross-browser suite | Relevant PRs and weekly | Full |
 | Mutation, native architecture, resource constraints | Weekly | Full |
@@ -77,9 +76,8 @@ evidence. Enhanced also offers `all-except-long-lifetime` independently.
 See [Full validation](full-validation.md) for selection and reproduction commands.
 Target individual workflows for specialist troubleshooting. Its coordinator still
 waits on a runner; replacing that coordinator with asynchronous completion is a
-separate change. Measure runner minutes and missed/late detections after rollout
-before considering rotating normal Enhanced campaigns or less frequent latency
-checks.
+separate change. Measure runner minutes and late detections after the switch to
+weekly Enhanced.
 
 ## Avoiding repeated execution
 
