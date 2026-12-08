@@ -20,18 +20,27 @@ TEST_WORKFLOWS = (
     ("deployment-recovery.yml", {}),
     ("side-by-side-isolation.yml", {}),
     ("ipv6-only-networking-acceptance.yml", {}),
-    ("ha-browser-compatibility.yml", {}),
+    ("ha-browser-compatibility.yml", {"release_profile": True}),
     ("android-companion-app.yml", {}),
-    ("mutation.yml", {"campaign": "all"}),
+    ("mutation.yml", {"campaign": "contract-sensitivity"}),
     ("hacs.yaml", {}),
     ("haos-supervisor-vm-acceptance.yml", {}),
     ("official-ha-container.yml", {}),
     ("resource-constrained.yml", {}),
     ("deployment-architecture.yml", {}),
     ("docs.yml", {}),
-    ("openai-sdk-compatibility.yml", {}),
+    ("openai-sdk-compatibility.yml", {"release_profile": True}),
     ("version-check.yml", {}),
 )
+OPTIONAL_RELEASE_PLATFORMS = frozenset({
+    "android-companion-app.yml", "haos-supervisor-vm-acceptance.yml",
+})
+
+
+def release_workflow_names(workflows, platforms):
+    return set(workflows) - (OPTIONAL_RELEASE_PLATFORMS - set(platforms))
+
+
 CERTIFICATION_WORKFLOW = "nightly-programme.yml"
 
 # Every dispatched workflow that reads the moving HA Core dev branch must accept

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Full coverage or quick (skip Enhanced long-lifetime; no release certification)
+        description: Release checks with certification, or quick preflight without certification
         required: true
         type: choice
         default: quick

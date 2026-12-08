@@ -11,16 +11,15 @@ import sys
 
 from ci import full_validation as driver
 from ci.release_certification import GitHubActions
+from ci.validation_inventory import OPTIONAL_RELEASE_PLATFORMS, release_workflow_names
 
 
-def selected_workflows(mode):
+def selected_workflows(mode, platforms=OPTIONAL_RELEASE_PLATFORMS):
     if mode not in {"full", "quick"}:
         raise ValueError("Unknown validation mode")
-    return {
-        name
-        for name, _ in driver.TEST_WORKFLOWS
-        if mode == "full" or name != "generator-proofs.yml"
-    }
+    if not set(platforms) <= OPTIONAL_RELEASE_PLATFORMS:
+        raise ValueError("Unreviewed release platform workflow")
+    return release_workflow_names((name for name, _ in driver.TEST_WORKFLOWS), platforms)
 
 
 def validate_state(state, parent):
@@ -45,7 +44,7 @@ def validate_state(state, parent):
         len(names) != len(set(names))
         or len({row["run_id"] for row in state["runs"]}) != len(names)
         or set(names) & set(errors)
-        or set(names) | set(errors) != selected_workflows(state["mode"])
+        or set(names) | set(errors) != selected_workflows(state["mode"], state.get("platform_workflows", OPTIONAL_RELEASE_PLATFORMS))
     ):
         raise ValueError("Cohort launch inventory differs")
 
@@ -138,7 +137,7 @@ def result_summary(proof):
     for name, error in proof.get("launch_errors", []):
         lines.append(f"| `{name}` | launch failed | {error} |")
     if proof["mode"] == "quick":
-        lines.extend(["", "Quick mode excludes generator proofs, long-lifetime and release certification."])
+        lines.extend(["", "Quick mode runs the checks as a preflight and skips programme certification."])
     return "\n".join(lines)
 
 

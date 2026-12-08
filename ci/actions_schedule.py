@@ -29,6 +29,9 @@ CAMPAIGNS = (
     "process-chaos",
     "long-lifetime",
 )
+RELEASE_CAMPAIGNS = tuple(
+    name for name in CAMPAIGNS if name not in {"long-lifetime", "large-installation"}
+)
 PYTHON_CAMPAIGN_PARTITIONS = {
     "feature-crossroads": ("planner-seed", "planner-coverage", "live-transition", "core"),
     "process-chaos": ("restore", "process-recovery"),
@@ -53,7 +56,9 @@ def enhanced_plan(
         raise ValueError("Unreviewed stress intensity")
     if campaign == "all-except-long-lifetime":
         campaigns = [name for name in CAMPAIGNS if name != "long-lifetime"]
-    elif campaign in {"all", "browser", RELEASE_PROFILE}:
+    elif campaign == RELEASE_PROFILE:
+        campaigns = list(RELEASE_CAMPAIGNS)
+    elif campaign in {"all", "browser"}:
         campaigns = list(CAMPAIGNS)
     elif campaign == "browser-engines":
         campaigns = []

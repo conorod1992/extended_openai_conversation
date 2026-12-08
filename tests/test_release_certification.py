@@ -17,7 +17,8 @@ from ci.live_openai_evidence import (
 )
 from ci.release_certification import (
     ADVISORY_SDK_LANE,
-    HEAVY_CAMPAIGNS,
+    RELEASE_CAMPAIGNS,
+    SDK_MANIFEST_JOBS,
     HEAVY_JOBS,
     MUTATION_CAMPAIGNS,
     REQUIRED_WORKFLOWS,
@@ -94,6 +95,10 @@ class FakeActions:
                             "upgrade_source_sha": PARENT,
                         },
                     )
+                if kind == "sdk":
+                    self.jobs[index][:0] = [
+                        {"name": name, "conclusion": "success"} for name in sorted(SDK_MANIFEST_JOBS)
+                    ]
             elif filename == "mutation.yml":
                 self.jobs[index] = [
                     {
@@ -206,14 +211,11 @@ class FakeActions:
         }
 
     def _nightly(self):
-        from tests.test_validation_performance import lifetime_measurement
-
         policy = json.loads(CONTRACT.read_text(encoding="utf-8"))
         groups = [
             (campaign, "heavy", None)
             for campaign in (
-                *HEAVY_CAMPAIGNS,
-                "long-lifetime",
+                *RELEASE_CAMPAIGNS,
                 "browser",
             )
         ]
@@ -242,20 +244,11 @@ class FakeActions:
                 ],
                 measured_totals=policy.get("minimums", {}).get(campaign, {}),
             )
-            if campaign == "long-lifetime":
-                item.update(
-                    lifetime_profile="full-validation",
-                    lifetime_measurements={
-                        partition: lifetime_measurement("full-validation", partition)
-                        for partition in ("reload", "uninterrupted")
-                    },
-                )
             jobs.append(item)
         return {
             "schema": SCHEMA,
             "candidate_sha": SOURCE,
             "selected": "release",
-            "lifetime_profile": "full-validation",
             "passed": True,
             "execution_errors": [],
             "identity_errors": [],
@@ -275,7 +268,12 @@ class FakeActions:
         if path == "commits/6.8.4":
             return {"sha": PARENT}
         if path.startswith("compare/"):
-            return {"status": "diverged", "files": [{"filename": "custom_components/extended_openai_conversation_responses/memory.py"}]}
+            return {"status": "diverged", "files": [
+                {"filename": "custom_components/extended_openai_conversation_responses/provider_responses.py"},
+                {"filename": ".github/workflows/android-companion-app.yml"},
+                {"filename": ".github/workflows/haos-supervisor-vm-acceptance.yml"},
+                {"filename": "custom_components/extended_openai_conversation_responses/memory.py"},
+            ]}
         raise AssertionError(path)
 
     def run_artifacts(self, run_id):
@@ -550,7 +548,7 @@ def test_supported_sdk_lane_requires_exact_successful_environment(change):
     if change == "missing":
         actions.artifacts[8].pop(0)
     elif change == "failed":
-        actions.jobs[8][0]["conclusion"] = "failure"
+        next(job for job in actions.jobs[8] if job["name"] == "SDK wire contract / 2.21.0")["conclusion"] = "failure"
     else:
         item = actions.contents[actions.artifacts[8][0]["id"]]
         if change == "wrong_sha":
@@ -569,7 +567,7 @@ def test_advisory_sdk_failure_does_not_replace_or_block_supported_lanes():
     actions.jobs[8][-1]["conclusion"] = "failure"
     actions.artifacts[8].pop()
     assert certify(actions, SOURCE)
-    actions.jobs[8].pop(0)
+    actions.jobs[8] = [job for job in actions.jobs[8] if job["name"] != "SDK wire contract / 2.21.0"]
     with pytest.raises(RuntimeError, match=r"SDK wire contract / 2\.21\.0"):
         certify(actions, SOURCE)
 
@@ -583,8 +581,8 @@ def test_advisory_sdk_failure_does_not_replace_or_block_supported_lanes():
         "skipped_case",
         "missing_artifact",
         "missing_heavy",
-        "wrong_lifetime_profile",
-        "missing_lifetime",
+        "unexpected_lifetime",
+        "missing_runtime",
     ],
 )
 def test_release_rechecks_exact_enhanced_execution_artifact(change):
@@ -600,10 +598,10 @@ def test_release_rechecks_exact_enhanced_execution_artifact(change):
             item["execution_runs"][0]["eoai_sha"] = PARENT
     elif change == "skipped_case":
         index["jobs"][0]["execution_cases"][0]["outcome"] = "skipped"
-    elif change == "wrong_lifetime_profile":
-        index["lifetime_profile"] = "weekly"
-    elif change == "missing_lifetime":
-        index["jobs"] = [job for job in index["jobs"] if job["campaign"] != "long-lifetime"]
+    elif change == "unexpected_lifetime":
+        index["jobs"].append({**index["jobs"][0], "campaign": "long-lifetime"})
+    elif change == "missing_runtime":
+        index["jobs"] = [job for job in index["jobs"] if job["campaign"] != "runtime"]
     else:
         index["jobs"].pop(0)
     with pytest.raises(RuntimeError, match="enhanced-stress"):
@@ -1017,7 +1015,11 @@ def test_latest_only_upgrade_evidence_is_accepted_until_storage_changes(monkeypa
     actions.artifacts[run_id] = [row for row in actions.artifacts[run_id] if row["name"] == "upgrade-evidence-latest"]
 
     monkeypatch.setattr(actions, "get", lambda path: {
-        "status": "ahead", "files": [{"filename": "docs/index.md"}],
+        "status": "ahead", "files": [
+            {"filename": "docs/index.md"},
+            {"filename": ".github/workflows/android-companion-app.yml"},
+            {"filename": ".github/workflows/haos-supervisor-vm-acceptance.yml"},
+        ],
     } if path.startswith("compare/") else real_get(path))
     assert "upgrade-acceptance.yml" in certify(actions, SOURCE)
 

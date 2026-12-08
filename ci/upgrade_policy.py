@@ -55,8 +55,8 @@ def historical_path(path: str) -> bool:
     )
 
 
-def release_upgrade_policy(get, candidate_sha: str) -> tuple[tuple[str, ...], str]:
-    """Return required lanes and the exact published source for the latest lane."""
+def release_change_files(get, candidate_sha: str) -> tuple[list[dict] | None, str]:
+    """Compare a candidate with the latest published release, or flag an incomplete diff."""
     tag = get("releases/latest")["tag_name"]
     latest_sha = get(f"commits/{quote(tag, safe='')}")["sha"]
     if not valid_sha(latest_sha) or not valid_sha(candidate_sha):
@@ -70,6 +70,14 @@ def release_upgrade_policy(get, candidate_sha: str) -> tuple[tuple[str, ...], st
         or len(files) >= 300
         or comparison.get("status") not in {"ahead", "identical", "diverged"}
     ):
+        return None, latest_sha
+    return files, latest_sha
+
+
+def release_upgrade_policy(get, candidate_sha: str) -> tuple[tuple[str, ...], str]:
+    """Return required lanes and the exact published source for the latest lane."""
+    files, latest_sha = release_change_files(get, candidate_sha)
+    if files is None:
         return UPGRADE_EPOCHS, latest_sha
     for row in files:
         path = row["filename"]

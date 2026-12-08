@@ -19,6 +19,9 @@ def test_release_enhanced_drops_only_the_two_reviewed_planner_cases():
     from ci.execution_contract import CONTRACT, expected_cases
 
     plan = enhanced_plan("workflow_dispatch", campaign="release", intensity="heavy")
+    assert {"large-installation", "long-lifetime"}.isdisjoint(plan["campaigns"])
+    weekly = enhanced_plan("schedule", "15 3 * * 0")
+    assert {"large-installation", "long-lifetime"} <= set(weekly["campaigns"])
     heavy = python_matrix(plan, scheduled=False)
     release = python_matrix(plan, scheduled=False, release=True)
     assert [row["partition"] for row in heavy if row not in release] == [
@@ -85,21 +88,22 @@ def _driver(monkeypatch, tmp_path):
     spec.loader.exec_module(driver)
     monkeypatch.setattr(driver, "resolve_ha_dev_sha", Mock(return_value=DEV_SHA))
     monkeypatch.setattr(driver, "release_upgrade_policy", Mock(return_value=(("latest",), "c" * 40)))
-    monkeypatch.setattr(driver, "wait_for_lifetime_start", Mock(return_value=True))
+    monkeypatch.setattr(driver, "release_optional_checks", Mock(return_value=(frozenset(), False)))
     return driver
 
 
 @pytest.mark.parametrize("mode", ["full", "quick"])
 @pytest.mark.parametrize("failed", [False, True])
-@pytest.mark.parametrize("priority_ready", [False, True])
+@pytest.mark.parametrize("specialist_changes", [False, True])
 def test_validation_mode_dispatches_expected_inventory(
-    monkeypatch, tmp_path, mode, failed, priority_ready
+    monkeypatch, tmp_path, mode, failed, specialist_changes
 ):
     monkeypatch.setenv("FULL_VALIDATION_MODE", mode)
     driver = _driver(monkeypatch, tmp_path)
-    if priority_ready:
+    if specialist_changes:
         driver.release_upgrade_policy.return_value = (("latest", "6.2.0"), "c" * 40)
-    driver.wait_for_lifetime_start.return_value = priority_ready
+    if specialist_changes:
+        driver.release_optional_checks.return_value = (frozenset({"android-companion-app.yml"}), True)
     original = deepcopy(driver.TEST_WORKFLOWS)
     monkeypatch.setattr(driver, "api", Mock())
     dispatch = Mock(
@@ -135,18 +139,12 @@ def test_validation_mode_dispatches_expected_inventory(
     assert launched[0] == "enhanced-stress.yml"
     assert {"ios-companion-app.yml", "ios-fast-avrea.yml"}.isdisjoint(launched)
     calls = {call.args[0]: call.args[1] for call in dispatch.call_args_list}
-    expected = {name for name, _ in original}
+    expected = {name for name, _ in original} - {"android-companion-app.yml", "haos-supervisor-vm-acceptance.yml"}
+    if specialist_changes:
+        expected.add("android-companion-app.yml")
     if mode == "full" and not failed:
         expected.add(driver.CERTIFICATION_WORKFLOW)
     assert set(calls) == expected
-    assert driver.wait_for_lifetime_start.call_count == int(mode == "full")
-    if mode == "full":
-        priority = driver.wait_for_lifetime_start.call_args
-        assert priority.args[1:4] == (1, 1, driver.TARGET_SHA)
-        assert priority.args[4] == {
-            "long-lifetime / heavy / reload",
-            "long-lifetime / heavy / uninterrupted",
-        }
     for name, inputs in original:
         if name not in expected:
             continue
@@ -154,12 +152,10 @@ def test_validation_mode_dispatches_expected_inventory(
         if name in driver.HA_DEV_WORKFLOWS:
             assert actual.pop("ha_dev_sha") == DEV_SHA
         expected_inputs = dict(inputs)
-        if priority_ready and name == "upgrade-acceptance.yml":
+        if specialist_changes and name == "upgrade-acceptance.yml":
             expected_inputs["from_version"] = "all"
-        if mode == "quick" and name == "enhanced-stress.yml":
-            expected_inputs["campaign"] = "all-except-long-lifetime"
-        elif name == "enhanced-stress.yml":
-            expected_inputs["lifetime_profile"] = "full-validation"
+        if name == "openai-sdk-compatibility.yml":
+            expected_inputs["sdk_history"] = specialist_changes
         assert actual == expected_inputs
     assert programme.call_count == int(mode == "full" and not failed)
     assert original == driver.TEST_WORKFLOWS
@@ -329,7 +325,7 @@ def test_full_validation_includes_specialists_and_accounts_for_all_workflows():
     workflows = [name for name, _ in ast.literal_eval(assignment.value)]
     assert len(workflows) == len(set(workflows))
     assert dict(ast.literal_eval(assignment.value))["mutation.yml"] == {
-        "campaign": "all"
+        "campaign": "contract-sensitivity"
     }
     assert {
         "android-companion-app.yml",
