@@ -121,7 +121,7 @@ def collect(actions, candidate_sha, *, validation_ref=None, scope=None):
     with ThreadPoolExecutor(max_workers=4) as pool:
         pending = [
             pool.submit(_collect_workflow, actions, candidate_sha, workflow, validation_ref, upgrade_policy, sdk_lanes)
-            for workflow in sorted(workflows)
+            for workflow in WORKFLOWS if workflow in workflows
         ]
         # Ordered results keep the certificate deterministic; any read or
         # validation error still rejects the complete programme.

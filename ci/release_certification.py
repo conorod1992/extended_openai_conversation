@@ -392,6 +392,7 @@ def completed_async_cohort(actions, parent, launch):
                 "validation_ref",
                 "ha_dev_sha",
                 "stress_seed",
+                "platform_workflows",
                 "mode",
                 "check_id",
             )

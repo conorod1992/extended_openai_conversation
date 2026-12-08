@@ -1,6 +1,8 @@
 """The early-warning lane must follow the selected HA Core source and pin."""
 
+import json
 from pathlib import Path
+import re
 
 from packaging.requirements import InvalidRequirement
 import pytest
@@ -44,9 +46,11 @@ def test_workflow_runs_advisory_against_resolved_dev_pin():
             encoding="utf-8"
         )
     )["jobs"]["ha-dev-sdk-contract"]
-    assert {"sdk": "ha-dev-sdk-early-warning", "ha": "dev"} in job["strategy"][
-        "matrix"
-    ]["include"]
+    matrix = job["strategy"]["matrix"]["include"]
+    release, scheduled = [json.loads(value) for value in re.findall(r"'(\[.*?\])'", matrix)]
+    advisory = {"sdk": "ha-dev-sdk-early-warning", "ha": "dev"}
+    assert advisory in scheduled
+    assert advisory not in release
     steps = {step["name"]: step for step in job["steps"] if "name" in step}
     resolve = steps["Resolve Home Assistant source and constraints"]
     assert resolve["env"]["REQUESTED_HA_DEV_SHA"] == "${{ inputs.ha_dev_sha }}"
