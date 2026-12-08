@@ -148,12 +148,8 @@ def test_ios_companion_caches_expensive_build_state_across_retries():
     assert "github.sha" not in restore_derived["with"]["key"]
     assert "Logs" not in restore_derived["with"]["path"]
     assert restore_derived["with"]["path"].endswith("/ModuleCache.noindex\n")
-    identity = next(
-        step["run"]
-        for step in steps
-        if step.get("name") == "Resolve exact native build cache identity"
-    )
-    assert 'ios_companion_build.py identity "$IOS_DIR"' in identity
+    native = next(step for step in steps if step.get("id") == "ios-native")
+    assert 'ios_companion_build.py prepare "$IOS_DIR"' in native["run"]
 
     save_derived = next(
         step for step in steps if step.get("name") == "Save iOS DerivedData cache"

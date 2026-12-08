@@ -125,18 +125,13 @@ jobs:
           test "$(git -C "$IOS_DIR" rev-parse HEAD)" = "$IOS_SOURCE_SHA"
           echo "IOS_DIR=$IOS_DIR" >> "$GITHUB_ENV"
 
-      - name: Resolve exact native build cache identity
-        run: |
-          set -euo pipefail
-          python ci/ios_companion_build.py identity "$IOS_DIR"
-
       # Artifacts can be reused across immutable validation branches, including
       # when no default-branch cache is warm yet. Acceptance is always rerun.
-      - name: Restore exact compiled iOS test artifact
+      - name: Resolve native identity and restore exact compiled iOS test artifact
         id: ios-native
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python ci/ios_companion_build.py restore "$IOS_DIR"
+        run: python ci/ios_companion_build.py prepare "$IOS_DIR"
 
       - name: Restore iOS DerivedData cache
         id: ios-deriveddata-cache
@@ -209,6 +204,10 @@ jobs:
           path: ${{ env.IOS_DIR }}/eoai-source-packages
           key: ios-spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.IOS_PACKAGES_CACHE_ID }}
 
+      - name: Recheck restored artifact identity
+        if: steps.ios-native.outputs.hit == 'true'
+        run: python ci/ios_companion_build.py verify "$IOS_DIR"
+
       # Boot after lightweight action/setup work, while host preparation and
       # compilation run. Avoid first-boot contention with cache-key evaluation.
       - name: Start fresh iOS simulator in background
@@ -264,18 +263,15 @@ jobs:
             ${{ env.IOS_DIR }}/eoai-native/ModuleCache.noindex
           key: ios-e2e-deriveddata-v4-${{ runner.os }}-${{ env.IOS_INCREMENTAL_CACHE_ID }}
 
-      - name: Validate native identity and report reuse
+      - name: Report native artifact reuse
         env:
           NATIVE_REUSED: ${{ steps.ios-native.outputs.hit }}
         run: |
-          python ci/ios_companion_build.py validate "$IOS_DIR"
           {
             echo "Native build identity: $IOS_BUILD_CACHE_ID"
             echo "Compiled artifact reused: $NATIVE_REUSED"
             echo "DerivedData exact hit: ${{ steps.ios-deriveddata-cache.outputs.cache-hit }}"
             echo "Swift package exact hit: ${{ steps.ios-packages-cache.outputs.cache-hit }}"
-            TIMEFORMAT='iOS timing product disk usage: %3Rs'
-            time du -sh "$IOS_DIR/eoai-native/Build/Products"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Wait for fresh simulator and Home Assistant
