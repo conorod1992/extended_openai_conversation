@@ -8,8 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from homeassistant.helpers import entity_registry as er
-
 from custom_components.extended_openai_conversation_responses import exposed_attributes
 from custom_components.extended_openai_conversation_responses.const import (
     CONF_EXPOSED_ENTITIES_ENABLED,
@@ -23,6 +21,7 @@ from custom_components.extended_openai_conversation_responses.exposed_attributes
     _render_legacy_default,
     enrich_exposed_entities,
 )
+from homeassistant.helpers import entity_registry as er
 
 
 def _install_registry(hass, entry_id: str, entity_id: str) -> None:
@@ -139,6 +138,51 @@ def test_grouped_default_prompt_retains_nonlatin_names_without_changing_csv(
     assert next(csv.reader([lines[1]])) == ["entity_id", "name", "state", "aliases"]
     assert lines[2] == "area_id="
     assert next(csv.reader([lines[3]])) == [entity_id, expected, "on", ""]
+
+
+@pytest.mark.parametrize(
+    ("entity_id", "expected_name"),
+    [("light.bedroom", ""), ("light.lamp_plug", "Bedroom")],
+)
+def test_default_device_table_drops_only_aliases_matching_original_name(
+    hass, monkeypatch, entity_id, expected_name
+) -> None:
+    from custom_components.extended_openai_conversation_responses.prompt import (
+        _render_template,
+    )
+
+    monkeypatch.setattr(
+        exposed_attributes,
+        "get_entity_prompt_metadata",
+        lambda _hass, _entity_id: SimpleNamespace(area_id=None),
+    )
+    entities = [
+        {
+            "entity_id": entity_id,
+            "name": "Bedroom",
+            "state": "on",
+            "aliases": ["Bedroom", " Bedroom ", "bedroom", " Lamp "],
+        }
+    ]
+
+    default = _render_grouped_default(hass, entities, include_attributes=False)
+    assert next(csv.reader([default.splitlines()[3]])) == [
+        entity_id,
+        expected_name,
+        "on",
+        "bedroom/ Lamp ",
+    ]
+    assert (
+        _render_template(
+            hass,
+            "[{{ exposed_entities[0].aliases | join('/') }}]",
+            exposed_entities=entities,
+            current_device_id=None,
+            user_input=None,
+            skills=[],
+        )
+        == "[Bedroom/ Bedroom /bedroom/ Lamp ]"
+    )
 
 
 def test_legacy_default_quotes_fields_and_passes_raw_json_to_writer(

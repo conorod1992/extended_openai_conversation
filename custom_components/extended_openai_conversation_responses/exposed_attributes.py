@@ -337,12 +337,14 @@ def _render_grouped_default(
                         )
                     )
         for entity in entities:
-            aliases = entity.get("aliases") or []
+            name = entity.get("name")
+            trimmed_name = name.strip() if isinstance(name, str) else None
+            aliases = map(str, entity.get("aliases") or [])
             row: list[Any] = [
                 entity.get("entity_id", ""),
                 entity.get("prompt_name", ""),
                 entity.get("state", ""),
-                "/".join(str(alias) for alias in aliases),
+                "/".join(alias for alias in aliases if alias.strip() != trimmed_name),
             ]
             if include_attributes:
                 row.append(_attributes_json(entity))

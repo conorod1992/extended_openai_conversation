@@ -456,7 +456,7 @@ jobs:
             tests_real_ha/test_service_effect_identity.py \
             tests_real_ha/test_service_receipt_compatibility.py \
             tests_real_ha/test_service_target_exclusions.py \
-            -n 3 \
+            -n 4 \
             --dist=loadscope \
             -q \
             --asyncio-mode=auto \
