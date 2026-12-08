@@ -304,7 +304,6 @@ jobs:
           if [ "$STRESS_CAMPAIGN" = long-lifetime ]; then TEST_TIMEOUT=2400; fi
           pytest "${TEST_PATHS[@]}" -v -s --asyncio-mode=auto --log-cli-level=WARNING \
             --timeout="$TEST_TIMEOUT" --durations=20 \
-            --stress-seed="$STRESS_SEED" --stress-intensity="$STRESS_INTENSITY" \
             --show-capture=no --tb=short > enhanced-raw.log 2>&1
           RESULT=$?
           python ci/enhanced_evidence.py sanitize-log enhanced-raw.log stress-artifacts/pytest.log
