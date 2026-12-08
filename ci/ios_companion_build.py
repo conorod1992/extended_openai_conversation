@@ -325,7 +325,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=["prepare", "package", "verify", "prune", "report"],
+        choices=["identity", "prepare", "package", "verify", "prune", "report"],
     )
     parser.add_argument("checkout", type=Path)
     args = parser.parse_args()
@@ -337,11 +337,13 @@ def main() -> None:
         return
     identity = build_identity(args.checkout)
     key = identity_key(identity)
-    if args.command == "prepare":
+    if args.command in {"identity", "prepare"}:
         with open(os.environ["GITHUB_ENV"], "a") as stream:
             for name, value in cache_identities(args.checkout, identity).items():
                 stream.write(f"{name}={value}\n")
         print(f"Native identity: {key}")
+        if args.command == "identity":
+            return
         hit = restore(args.checkout, identity)
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
             stream.write(f"hit={str(hit).lower()}\n")

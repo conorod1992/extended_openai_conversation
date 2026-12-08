@@ -30,7 +30,7 @@ permissions:
 # Queue before allocating a macOS runner. A completed artifact is visible before
 # the next candidate starts, preventing duplicate cold builds across branches.
 concurrency:
-  group: ios-companion-native-xcode27
+  group: ios-companion-native-avrea-cold-benchmark
   cancel-in-progress: false
   queue: max
 
@@ -167,13 +167,13 @@ jobs:
           test "$(git -C "$IOS_DIR" rev-parse HEAD)" = "$IOS_SOURCE_SHA"
           echo "IOS_DIR=$IOS_DIR" >> "$GITHUB_ENV"
 
-      # Artifacts can be reused across immutable validation branches, including
-      # when no default-branch cache is warm yet. Acceptance is always rerun.
-      - name: Resolve native identity and restore exact compiled iOS test artifact
+      - name: Resolve exact identity for a local cold build
         id: ios-native
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python ci/ios_companion_build.py prepare "$IOS_DIR"
+        run: |
+          set -euo pipefail
+          test "$IOS_REQUIRE_NATIVE_ARTIFACT" != true
+          python ci/ios_companion_build.py identity "$IOS_DIR"
+          echo 'hit=false' >> "$GITHUB_OUTPUT"
 
       - name: Restore iOS DerivedData cache
         id: ios-deriveddata-cache
@@ -276,34 +276,11 @@ jobs:
         id: ios-native-build
         if: steps.ios-native.outputs.hit != 'true'
         working-directory: ${{ env.IOS_DIR }}
-        run: bundle exec fastlane eoai_build
+        run: env -u XCODE_XCCONFIG_FILE bundle exec fastlane eoai_build
 
       - name: Package compiled iOS test products
         if: steps.ios-native.outputs.hit != 'true' || env.IOS_WARM_ONLY == 'true' || github.event_name == 'schedule'
         run: python ci/ios_companion_build.py package "$IOS_DIR"
-
-      # Downloads do not renew artifact expiry. Weekly runs and explicit warming
-      # republish verified products even on a hit, without reusing test results.
-      - name: Publish reusable compiled iOS test artifact
-        id: ios-native-publish
-        if: steps.ios-native.outputs.hit != 'true' || env.IOS_WARM_ONLY == 'true' || github.event_name == 'schedule'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ios-native-${{ env.IOS_BUILD_CACHE_ID }}
-          path: ${{ env.IOS_DIR }}/native-products.tar
-          if-no-files-found: error
-          retention-days: 30
-          overwrite: true
-
-      - name: Save iOS DerivedData cache
-        if: github.ref_name == github.event.repository.default_branch && steps.ios-native-build.outcome == 'success' && steps.ios-deriveddata-cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ env.IOS_DIR }}/eoai-native/Build
-            ${{ env.IOS_DIR }}/eoai-native/ModuleCache.noindex
-          key: ios-e2e-deriveddata-v4-${{ runner.os }}-${{ env.IOS_INCREMENTAL_CACHE_ID }}
 
       - name: Report native artifact reuse
         env:
@@ -431,14 +408,6 @@ jobs:
             ~/Library/Logs/scan/
           if-no-files-found: warn
           retention-days: 14
-
-      # Housekeeping must never prevent the real journey or evidence upload.
-      - name: Retain two reusable native build variants
-        if: always() && steps.ios-native-publish.outcome == 'success' && github.ref_name == github.event.repository.default_branch
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python ci/ios_companion_build.py prune "$IOS_DIR"
 
       - name: Report completed step timings
         if: always()
