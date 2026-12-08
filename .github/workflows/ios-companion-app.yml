@@ -37,7 +37,7 @@ concurrency:
 jobs:
   companion:
     name: iOS Companion app smoke
-    runs-on: xcode-27
+    runs-on: avrea-macos-latest-8-vcpu
     timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
