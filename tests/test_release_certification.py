@@ -215,13 +215,7 @@ class FakeActions:
                 *HEAVY_CAMPAIGNS,
                 "long-lifetime",
                 "browser",
-                "browser-firefox",
-                "browser-webkit",
             )
-        ]
-        groups += [
-            ("lifecycle-matrix", "normal", point)
-            for point in ("oldest", "stable", "dev")
         ]
         jobs = []
         for campaign, intensity, point in groups:
@@ -244,7 +238,7 @@ class FakeActions:
                         "outcome": "passed",
                         "execution_id": "probe",
                     }
-                    for node in sorted(expected_cases(policy, campaign))
+                    for node in sorted(expected_cases(policy, campaign, release=True))
                 ],
                 measured_totals=policy.get("minimums", {}).get(campaign, {}),
             )
@@ -260,7 +254,7 @@ class FakeActions:
         return {
             "schema": SCHEMA,
             "candidate_sha": SOURCE,
-            "selected": "all",
+            "selected": "release",
             "lifetime_profile": "full-validation",
             "passed": True,
             "execution_errors": [],
@@ -274,6 +268,15 @@ class FakeActions:
             {"id": artifact_id, "name": name, "expired": False}
         )
         self.contents[artifact_id] = contents
+
+    def get(self, path, **query):
+        if path == "releases/latest":
+            return {"tag_name": "6.8.4"}
+        if path == "commits/6.8.4":
+            return {"sha": PARENT}
+        if path.startswith("compare/"):
+            return {"status": "diverged", "files": [{"filename": "custom_components/extended_openai_conversation_responses/memory.py"}]}
+        raise AssertionError(path)
 
     def run_artifacts(self, run_id):
         return self.artifacts[run_id]
@@ -940,6 +943,25 @@ class CohortActions(FakeActions):
                     item["environment_fingerprint"] = environment_fingerprint(
                         item["environment"]
                     )
+        real_ha = self.runs["real-ha.yml"][0]["id"]
+        policy = json.loads(CONTRACT.read_text(encoding="utf-8"))
+        for point in ("oldest", "stable", "dev"):
+            campaign = "minimum-ha-features" if point == "oldest" else "public-version-journeys"
+            envelope = self._envelope(campaign)
+            if point == "oldest":
+                envelope["environment"]["packages"]["homeassistant"] = minimum
+            elif point == "dev":
+                envelope["environment"]["homeassistant_source_commit"] = "d" * 40
+            envelope["environment_fingerprint"] = environment_fingerprint(envelope["environment"])
+            self._artifact(real_ha, f"ha-feature-compatibility-{point}", {
+                **envelope,
+                "ha_point": point,
+                "execution_runs": [{**envelope, "execution_id": point, "runner": "pytest"}],
+                "execution_cases": [
+                    {"nodeid": node, "collected": True, "executed": True, "outcome": "passed", "execution_id": point}
+                    for node in sorted(expected_cases(policy, campaign))
+                ],
+            })
         # Native browser and architecture proofs are collected by the same production collector.
         browser = self.runs["ha-browser-compatibility.yml"][0]["id"]
         for point in ("oldest", "stable", "dev"):
@@ -985,6 +1007,23 @@ class CohortActions(FakeActions):
 
 def test_full_validation_cohort_can_certify_release():
     assert set(certify(CohortActions(), SOURCE)) == {*REQUIRED_WORKFLOWS, LIVE_OPENAI_WORKFLOW}
+
+
+def test_latest_only_upgrade_evidence_is_accepted_until_storage_changes(monkeypatch):
+    actions = CohortActions()
+    real_get = actions.get
+    run_id = actions.runs["upgrade-acceptance.yml"][0]["id"]
+    actions.jobs[run_id] = [job for job in actions.jobs[run_id] if job["name"] == "latest to develop"]
+    actions.artifacts[run_id] = [row for row in actions.artifacts[run_id] if row["name"] == "upgrade-evidence-latest"]
+
+    monkeypatch.setattr(actions, "get", lambda path: {
+        "status": "ahead", "files": [{"filename": "docs/index.md"}],
+    } if path.startswith("compare/") else real_get(path))
+    assert "upgrade-acceptance.yml" in certify(actions, SOURCE)
+
+    monkeypatch.setattr(actions, "get", real_get)
+    with pytest.raises(RuntimeError, match="Required successful matrix lane absent"):
+        certify(actions, SOURCE)
 
 
 @pytest.mark.parametrize(

@@ -14,6 +14,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 from zipfile import ZipFile
 
 try:
+    from .actions_schedule import campaign_partitions
+    from .upgrade_policy import UPGRADE_EPOCHS, release_upgrade_policy
     from .candidate_evidence import check_candidate, valid_sha
     from .enhanced_evidence import SCHEMA
     from .execution_contract import CONTRACT, check_execution
@@ -28,6 +30,8 @@ try:
     from .specialist_evidence import collect_specialist
     from .validation_inventory import CERTIFICATION_WORKFLOW, TEST_WORKFLOWS
 except ImportError:
+    from actions_schedule import campaign_partitions
+    from upgrade_policy import UPGRADE_EPOCHS, release_upgrade_policy
     from candidate_evidence import check_candidate, valid_sha
     from enhanced_evidence import SCHEMA
     from execution_contract import CONTRACT, check_execution
@@ -77,7 +81,6 @@ MUTATION_CAMPAIGNS = (
     "function-groups",
     "contract-sensitivity",
 )
-UPGRADE_EPOCHS = ("latest", "6.8.3", "6.8.2", "6.7.0", "6.5.0", "6.3.1", "6.2.0")
 SUPPORTED_SDK_LANES = ("2.21.0", "2.45.0", "3.10.0", "3.26.0", "3.60.0")
 # Historical SDKs intentionally run against compatible historical HA snapshots.
 SUPPORTED_SDK_HA_VERSIONS = {
@@ -110,18 +113,14 @@ HEAVY_CAMPAIGNS = (
     "process-chaos",
 )
 HEAVY_JOBS = frozenset(
-    {"prepare", "Consolidated nightly certification"}
-    | {f"{campaign} / heavy" for campaign in HEAVY_CAMPAIGNS}
+    {"prepare", "Consolidated nightly certification", "External Recorder / MariaDB + PostgreSQL"}
     | {
-        "browser / heavy / static",
-        "browser / heavy / native",
-        "browser-firefox / heavy",
-        "browser-webkit / heavy",
+        f"{campaign} / heavy" + (f" / {part}" if part else "")
+        for campaign in HEAVY_CAMPAIGNS
+        for part in campaign_partitions(campaign, "heavy", release=True) or ("",)
     }
-    | {
-        f"HA {point} / shared lifecycle contract"
-        for point in ("oldest", "stable", "dev")
-    }
+    | {"browser / heavy / static", "browser / heavy / native"}
+    | {"long-lifetime / heavy / reload", "long-lifetime / heavy / uninterrupted"}
 )
 
 
@@ -153,7 +152,7 @@ def enhanced_release_errors(index: dict, source_sha: str) -> list[str]:
     if (
         index.get("schema") != SCHEMA
         or index.get("passed") is not True
-        or index.get("selected") != "all"
+        or index.get("selected") != "release"
     ):
         errors.append("Full successful enhanced certificate is required")
     if index.get("candidate_sha") != source_sha:
@@ -168,25 +167,20 @@ def enhanced_release_errors(index: dict, source_sha: str) -> list[str]:
         errors.append("Enhanced certificate must record the Full Validation soak profile")
     required = {(campaign, "heavy", None) for campaign in HEAVY_CAMPAIGNS}
     required.add(("long-lifetime", "heavy", None))
-    required |= {
-        (f"browser{suffix}", "heavy", None) for suffix in ("", "-firefox", "-webkit")
-    }
-    required |= {
-        ("lifecycle-matrix", "normal", point) for point in ("oldest", "stable", "dev")
-    }
+    required.add(("browser", "heavy", None))
     jobs = index.get("jobs", [])
     keys = [
         (item.get("campaign"), item.get("intensity"), item.get("ha_point"))
         for item in jobs
     ]
-    if not required <= set(keys) or len(keys) != len(set(keys)):
-        errors.append("Missing/duplicate required heavy or HA lifecycle evidence")
+    if set(keys) != required or len(keys) != len(required):
+        errors.append("Missing, duplicate or unreviewed release campaign evidence")
     contract = json.loads(CONTRACT.read_text(encoding="utf-8"))
     for item in jobs:
         if item.get("status") != "success" or item.get("schema") != SCHEMA:
             errors.append(f"Invalid enhanced envelope: {item.get('campaign')}")
         errors.extend(check_candidate(item, source_sha))
-        errors.extend(check_execution(item, contract, lifetime_profile="full-validation"))
+        errors.extend(check_execution(item, contract, lifetime_profile="full-validation", release=True))
     return errors
 
 
@@ -552,6 +546,8 @@ def full_validation_cohort(actions: GitHubActions, source_sha: str) -> dict[str,
                 REQUIRED_WORKFLOWS,
                 evidence,
                 full_architecture=True,
+                expected_ha_dev_sha=proof.get("ha_dev_sha"),
+                release=True,
             )
             if rejected:
                 raise RuntimeError("; ".join(rejected))
@@ -755,7 +751,11 @@ def certify(actions: GitHubActions, source_sha: str) -> dict[str, str]:
                         )
                 else:
                     kind = "upgrade" if filename == "upgrade-acceptance.yml" else "sdk"
-                    lanes = UPGRADE_EPOCHS if kind == "upgrade" else SUPPORTED_SDK_LANES
+                    if kind == "upgrade":
+                        lanes, latest_sha = release_upgrade_policy(actions.get, source_sha)
+                    else:
+                        lanes = SUPPORTED_SDK_LANES
+                        latest_sha = None
                     errors = []
                     for lane in lanes:
                         name = (
@@ -777,16 +777,10 @@ def certify(actions: GitHubActions, source_sha: str) -> dict[str, str]:
                                 f"Exactly one {kind} envelope is required for {lane}"
                             )
                             continue
-                        errors.extend(
-                            matrix_envelope_errors(
-                                actions.artifact_json(
-                                    selected[0], "workflow-evidence.json"
-                                ),
-                                source_sha,
-                                kind,
-                                lane,
-                            )
-                        )
+                        envelope = actions.artifact_json(selected[0], "workflow-evidence.json")
+                        errors.extend(matrix_envelope_errors(envelope, source_sha, kind, lane))
+                        if kind == "upgrade" and lane == "latest" and envelope.get("upgrade_source_sha") != latest_sha:
+                            errors.append("Latest upgrade evidence used a different published source")
                     # The HA dev SDK lane is deliberately advisory beyond the
                     # reviewed supported ceiling; it cannot replace a supported lane.
                 if errors:

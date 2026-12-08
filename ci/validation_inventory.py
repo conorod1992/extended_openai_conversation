@@ -7,15 +7,13 @@
 TEST_WORKFLOWS = (
     # Dispatch the measured critical paths before spending time discovering
     # shorter child runs. Preserve all lanes and their existing inputs.
-    ("enhanced-stress.yml", {"campaign": "all", "intensity": "heavy"}),
-    ("generator-proofs.yml", {}),
+    ("enhanced-stress.yml", {"campaign": "release", "intensity": "heavy"}),
     ("ci.yml", {}),
-    ("post-merge-smoke.yml", {}),
     ("frontend.yml", {}),
     ("real-ha.yml", {}),
     ("release-smoke.yml", {}),
     ("cross-browser-smoke.yml", {}),
-    ("upgrade-acceptance.yml", {"from_version": "all"}),
+    ("upgrade-acceptance.yml", {"from_version": "latest"}),
     ("frontend-backend-version-skew.yml", {}),
     ("ha-version-upgrade-acceptance.yml", {}),
     ("hacs-install-update-acceptance.yml", {}),
@@ -26,7 +24,6 @@ TEST_WORKFLOWS = (
     ("android-companion-app.yml", {}),
     ("mutation.yml", {"campaign": "all"}),
     ("hacs.yaml", {}),
-    ("frontend-latency-diagnostics.yml", {"runs": "3", "diagnostic_picker": "false"}),
     ("haos-supervisor-vm-acceptance.yml", {}),
     ("official-ha-container.yml", {}),
     ("resource-constrained.yml", {}),

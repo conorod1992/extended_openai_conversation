@@ -10,13 +10,13 @@ import sys
 from urllib.request import Request, urlopen
 
 try:
-    from .actions_schedule import CAMPAIGNS, campaign_partitions, python_matrix
+    from .actions_schedule import CAMPAIGNS, RELEASE_PROFILE, campaign_partitions, python_matrix
     from .candidate_evidence import check_candidate, valid_sha
     from .compatibility_evidence import check_ha_environment, check_stable_point
     from .enhanced_evidence import SCHEMA, write_json
     from .execution_contract import CONTRACT, check_execution, expected_cases
 except ImportError:
-    from actions_schedule import CAMPAIGNS, campaign_partitions, python_matrix
+    from actions_schedule import CAMPAIGNS, RELEASE_PROFILE, campaign_partitions, python_matrix
     from candidate_evidence import check_candidate, valid_sha
     from compatibility_evidence import check_ha_environment, check_stable_point
     from enhanced_evidence import SCHEMA, write_json
@@ -147,6 +147,7 @@ def main(root: Path) -> int:
     campaigns = json.loads(os.environ["ENHANCED_CAMPAIGNS"])
     intensities = json.loads(os.environ["ENHANCED_INTENSITIES"])
     selected = os.environ.get("ENHANCED_SELECTED", "all")
+    release = selected == RELEASE_PROFILE
     expected_profile = os.environ.get("EOAI_LIFETIME_PROFILE", "weekly")
     if selected in {"browser", "browser-engines"}:
         campaigns = []  # The Python matrix is intentionally skipped for browser-only runs.
@@ -158,9 +159,10 @@ def main(root: Path) -> int:
         for row in python_matrix(
             {"campaigns": campaigns, "intensities": intensities},
             scheduled=os.environ.get("GITHUB_EVENT_NAME") == "schedule",
+            release=release,
         )
     }
-    if selected in {"all", "all-except-long-lifetime", "browser", "diagnostics"}:
+    if selected in {"all", "all-except-long-lifetime", RELEASE_PROFILE, "browser", "diagnostics"}:
         browser_campaign = (
             "browser-diagnostics" if selected == "diagnostics" else "browser"
         )
@@ -184,7 +186,7 @@ def main(root: Path) -> int:
         assert item["schema"] == SCHEMA, path
         key = (item["campaign"], item["intensity"], item.get("ha_point"))
         if (
-            campaign_partitions(*key[:2])
+            campaign_partitions(*key[:2], release=release)
             or item.get("lifetime_partition")
             or item.get("browser_partition")
         ):
@@ -198,7 +200,7 @@ def main(root: Path) -> int:
     for key, rows in partitioned.items():
         assert key not in found, key
         campaign, intensity, _ = key
-        partitions = campaign_partitions(campaign, intensity)
+        partitions = campaign_partitions(campaign, intensity, release=release)
         if partitions:
             found[key] = merge_partitions(
                 rows,
@@ -252,7 +254,7 @@ def main(root: Path) -> int:
             else f"{'browser' if campaign == 'browser-diagnostics' else campaign} / {intensity}"
         )
         actual = conclusions.get(job_name, "unverified")
-        partitions = campaign_partitions(campaign, intensity)
+        partitions = campaign_partitions(campaign, intensity, release=release)
         if item and item.get("browser_partition") == "merged":
             partitions = ("static", "native")
         if item and item.get("lifetime_partition") == "merged":
@@ -313,7 +315,7 @@ def main(root: Path) -> int:
                 )
             )
             if selected != "diagnostics":
-                errors = check_execution(item, lifetime_profile=expected_profile)
+                errors = check_execution(item, lifetime_profile=expected_profile, release=release)
                 execution_errors.extend(errors)
                 if campaign == "long-lifetime" and not errors:
                     lifetime_profiles.add(item["lifetime_profile"])
@@ -401,7 +403,7 @@ def main(root: Path) -> int:
             "expected_cases": {
                 campaign: sorted(
                     expected_cases(
-                        json.loads(CONTRACT.read_text(encoding="utf-8")), campaign
+                        json.loads(CONTRACT.read_text(encoding="utf-8")), campaign, release=release
                     )
                 )
                 for campaign, _, _ in expected

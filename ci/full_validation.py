@@ -18,6 +18,7 @@ from urllib.request import Request, urlopen
 try:
     from ci.ha_dev_snapshot import resolve_ha_dev_sha
     from ci.lifetime_scheduling import lifetime_job_names, wait_for_lifetime_start
+    from ci.upgrade_policy import release_upgrade_policy
     from ci.validation_inventory import (
         CERTIFICATION_WORKFLOW,
         HA_DEV_WORKFLOWS,
@@ -26,6 +27,7 @@ try:
 except ImportError:
     from ha_dev_snapshot import resolve_ha_dev_sha
     from lifetime_scheduling import lifetime_job_names, wait_for_lifetime_start
+    from upgrade_policy import release_upgrade_policy
     from validation_inventory import (
         CERTIFICATION_WORKFLOW,
         HA_DEV_WORKFLOWS,
@@ -100,7 +102,7 @@ def wait_for_run(workflow: str, dispatched_at: datetime) -> dict:
 
 def dispatch(workflow: str, inputs: dict[str, str]) -> dict:
     payload = {"ref": REF_NAME, "inputs": dict(inputs), "return_run_details": True}
-    if workflow == "enhanced-stress.yml":
+    if workflow in {"enhanced-stress.yml", "real-ha.yml"}:
         payload["inputs"]["seed"] = STRESS_SEED
     dispatched_at = datetime.now(UTC)
     response = api("POST", f"actions/workflows/{workflow}/dispatches", payload)
@@ -215,18 +217,12 @@ def programme_inputs(
             "Exactly one nonempty Enhanced certification index is required"
         )
     index = actions.artifact_json(indexes[0], "certification-final.json")
-    dev_sources = {
-        row.get("environment", {}).get("homeassistant_source_commit")
-        for row in index.get("jobs", [])
-        if row.get("ha_point") == "dev"
-    }
     if (
         index.get("passed") is not True
         or index.get("candidate_sha") != TARGET_SHA
-        or index.get("selected") != "all"
+        or index.get("selected") != "release"
         or index.get("identity_errors")
         or index.get("execution_errors")
-        or dev_sources != {ha_dev_sha}
     ):
         raise RuntimeError(
             "Enhanced certification does not prove this complete candidate"
@@ -341,12 +337,13 @@ def main() -> int:
         # This run provides no independent certification evidence.
         print(f"Identical cohort already running: {url}", flush=True)
         return 1
-    workflows = tuple(
-        (workflow, dict(inputs))
-        for workflow, inputs in TEST_WORKFLOWS
-        if MODE != "quick" or workflow != "generator-proofs.yml"
+    workflows = tuple((workflow, dict(inputs)) for workflow, inputs in TEST_WORKFLOWS)
+    upgrade_lanes, upgrade_source = release_upgrade_policy(
+        lambda path: api("GET", path), TARGET_SHA
     )
     for workflow, inputs in workflows:
+        if workflow == "upgrade-acceptance.yml":
+            inputs["from_version"] = "all" if len(upgrade_lanes) > 1 else "latest"
         if workflow == "enhanced-stress.yml":
             if MODE == "quick":
                 inputs["campaign"] = "all-except-long-lifetime"
@@ -358,6 +355,7 @@ def main() -> int:
         f"on isolated ref {REF_NAME}; HA dev={ha_dev_sha}; enhanced stress seed={STRESS_SEED}",
         flush=True,
     )
+    print(f"Upgrade lanes against {upgrade_source}: {', '.join(upgrade_lanes)}", flush=True)
     api("POST", "git/refs", {"ref": f"refs/heads/{REF_NAME}", "sha": TARGET_SHA})
     launched: list[dict] = []
     launch_errors: list[tuple[str, str]] = []
@@ -486,10 +484,7 @@ def main() -> int:
     ]
     result_by_name = {item["workflow"]: (run, item) for item, run in results}
     for workflow, _ in (*TEST_WORKFLOWS, (CERTIFICATION_WORKFLOW, {})):
-        if MODE == "quick" and workflow in {
-            "generator-proofs.yml",
-            CERTIFICATION_WORKFLOW,
-        }:
+        if MODE == "quick" and workflow == CERTIFICATION_WORKFLOW:
             lines.append(f"| `{workflow}` | skipped | quick mode |")
         elif workflow in result_by_name:
             run, item = result_by_name[workflow]

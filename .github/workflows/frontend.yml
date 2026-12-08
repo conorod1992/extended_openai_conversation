@@ -227,7 +227,7 @@ jobs:
           npx playwright --version
 
       - name: Install local Playwright test runner
-        run: npm install --no-save --package-lock=false --no-audit --no-fund @playwright/test@1.63.0
+        run: npm install --no-save --package-lock=false --no-audit --no-fund @playwright/test@1.63.0 axe-core@4.11.0
 
       # Keep the fast unit fixtures out of the genuine-HA process.
       - name: Verify Python-to-JavaScript mutation acknowledgement contracts
@@ -246,12 +246,30 @@ jobs:
             --timeout=600 \
             --durations=30
 
+      - name: Scan genuine HA accessibility semantics
+        if: matrix.shard == 'management-shell-refresh'
+        env:
+          RUN_EOAI_ACCESSIBILITY: "1"
+          EOAI_LATENCY_ENVIRONMENT: latency-results/environment.json
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from ci.frontend_latency.environment import environment_identity
+
+          path = Path("latency-results/environment.json")
+          path.parent.mkdir(exist_ok=True)
+          path.write_text(json.dumps({"environment": environment_identity()}))
+          PY
+          pytest ci/frontend_latency/test_frontend_accessibility.py -q --asyncio-mode=auto --timeout=600 --tb=short
+
       - name: Upload genuine HA browser diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: frontend-real-ha-browser-diagnostics-${{ matrix.shard }}
           path: |
+            latency-results/accessibility.json
             playwright-report/
             test-results/
           if-no-files-found: warn

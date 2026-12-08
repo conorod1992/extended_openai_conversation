@@ -3,6 +3,9 @@ name: Real HA Acceptance
 on:
   workflow_call:
     inputs:
+      seed:
+        description: Optional shared lifecycle seed supplied by Full Validation
+        type: string
       ha_dev_sha:
         description: Optional immutable Home Assistant dev commit supplied by Full Validation
         type: string
@@ -11,6 +14,9 @@ on:
     - cron: "30 0 * * *"
   workflow_dispatch:
     inputs:
+      seed:
+        description: Optional shared lifecycle seed supplied by Full Validation
+        type: string
       ha_dev_sha:
         description: Optional immutable Home Assistant dev commit supplied by Full Validation
         type: string
@@ -162,6 +168,8 @@ jobs:
     needs: [classify, prepare]
     if: needs.classify.outputs.backend == 'true'
     timeout-minutes: 90
+    env:
+      STRESS_SEED: ${{ inputs.seed || github.run_id }}
     strategy:
       fail-fast: false
       matrix:

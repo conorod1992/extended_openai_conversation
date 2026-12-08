@@ -15,7 +15,7 @@ on:
         type: choice
         required: true
         default: all
-        options: [all, all-except-long-lifetime, runtime, lifecycle, ai-task, voice-intercom, archive, feature-crossroads, setup, backup, backup-transfer, persistence, request-rules, guest-security, quiet-hours, functions, provider-resilience, memory-knowledge, large-installation, browser, browser-engines, chaos, process-chaos, long-lifetime, diagnostics]
+        options: [all, release, all-except-long-lifetime, runtime, lifecycle, ai-task, voice-intercom, archive, feature-crossroads, setup, backup, backup-transfer, persistence, request-rules, guest-security, quiet-hours, functions, provider-resilience, memory-knowledge, large-installation, browser, browser-engines, chaos, process-chaos, long-lifetime, diagnostics]
       intensity:
         description: Workload multiplier
         type: choice
@@ -81,7 +81,7 @@ jobs:
           echo "Stable Home Assistant: $VERSION; compatible test plugin: $PLUGIN_VERSION" >> "$GITHUB_STEP_SUMMARY"
       - name: Resolve one published EOAI release for persistence checks
         id: release
-        if: github.event_name == 'schedule' || inputs.campaign == 'all' || inputs.campaign == 'all-except-long-lifetime' || inputs.campaign == 'persistence' || inputs.campaign == 'browser'
+        if: github.event_name == 'schedule' || inputs.campaign == 'all' || inputs.campaign == 'release' || inputs.campaign == 'all-except-long-lifetime' || inputs.campaign == 'persistence' || inputs.campaign == 'browser'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -126,7 +126,7 @@ jobs:
   persistence_runtime:
     name: Prepare isolated published-release runtime
     needs: [prepare, lifetime-start]
-    if: always() && !cancelled() && needs.prepare.result == 'success' && (github.event_name == 'schedule' || inputs.campaign == 'all' || inputs.campaign == 'all-except-long-lifetime' || inputs.campaign == 'persistence')
+    if: always() && !cancelled() && needs.prepare.result == 'success' && (github.event_name == 'schedule' || inputs.campaign == 'all' || inputs.campaign == 'release' || inputs.campaign == 'all-except-long-lifetime' || inputs.campaign == 'persistence')
     runs-on: ubuntu-latest
     outputs:
       cache_key: ${{ steps.identity.outputs.cache_key }}
@@ -515,7 +515,7 @@ jobs:
   external-recorder:
     name: External Recorder / MariaDB + PostgreSQL
     needs: [prepare, lifetime-start]
-    if: always() && !cancelled() && needs.prepare.result == 'success' && (github.event_name == 'schedule' || inputs.campaign == 'all' || inputs.campaign == 'all-except-long-lifetime' || inputs.campaign == 'functions')
+    if: always() && !cancelled() && needs.prepare.result == 'success' && (github.event_name == 'schedule' || inputs.campaign == 'all' || inputs.campaign == 'release' || inputs.campaign == 'all-except-long-lifetime' || inputs.campaign == 'functions')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     container:
@@ -581,7 +581,7 @@ jobs:
   browser:
     name: browser / ${{ matrix.intensity }}${{ inputs.campaign != 'diagnostics' && format(' / {0}', matrix.partition) || '' }}
     needs: [prepare, lifetime-start]
-    if: always() && !cancelled() && needs.prepare.result == 'success' && (github.event_name == 'schedule' || inputs.campaign == 'all' || inputs.campaign == 'all-except-long-lifetime' || inputs.campaign == 'browser' || inputs.campaign == 'diagnostics')
+    if: always() && !cancelled() && needs.prepare.result == 'success' && (github.event_name == 'schedule' || inputs.campaign == 'all' || inputs.campaign == 'release' || inputs.campaign == 'all-except-long-lifetime' || inputs.campaign == 'browser' || inputs.campaign == 'diagnostics')
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
