@@ -19,7 +19,15 @@ PERSISTED_FEATURES = re.compile(
     r"knowledge|memory|migrat|model_catalog_manager|persist|quiet_hours|"
     r"request_rules|restore|retention|scheduled_action|skills?|stor(?:age|e)|upgrad|usage"
 )
-ROOT_SCHEMAS = {"__init__.py", "const.py", "manifest.json", "agent_maintenance.py", "agent_config.py"}
+ROOT_SCHEMAS = {
+    "__init__.py", "const.py", "manifest.json", "agent_maintenance.py", "agent_config.py",
+    "live_subentry_updates.py", "provider_credentials.py", "services.py",
+}
+PERSISTENCE_CALLS = re.compile(
+    r"async_(?:migrate_entry|update_(?:entry|subentry)|(?:delay_)?save)\b|"
+    r"homeassistant\.helpers\.storage|\b(?:CONFIG_ENTRY_(?:MINOR_)?VERSION|"
+    r"STORAGE_VERSION|BACKUP_(?:SCHEMA|FORMAT|VERSION))\b"
+)
 DEPENDENCY_AND_POLICY_PATHS = {
     "hacs.json",
     "requirements_test.txt",
@@ -63,11 +71,19 @@ def release_upgrade_policy(get, candidate_sha: str) -> tuple[tuple[str, ...], st
         or comparison.get("status") not in {"ahead", "identical", "diverged"}
     ):
         return UPGRADE_EPOCHS, latest_sha
-    paths = [
-        path
-        for row in files
-        for path in (row["filename"], row.get("previous_filename"))
-        if path
-    ]
-    lanes = UPGRADE_EPOCHS if any(map(historical_path, paths)) else ("latest",)
-    return lanes, latest_sha
+    for row in files:
+        path = row["filename"]
+        previous = row.get("previous_filename")
+        if historical_path(path) or (previous and historical_path(previous)):
+            return UPGRADE_EPOCHS, latest_sha
+        # A new reader/writer may live in a module with an unrelated name.
+        # GitHub can omit patches for large changes, so require review then too.
+        if path.startswith(COMPONENT) and path.endswith(".py"):
+            patch = row.get("patch")
+            if not isinstance(patch, str) or any(
+                PERSISTENCE_CALLS.search(line[1:])
+                for line in patch.splitlines()
+                if line.startswith(("+", "-"))
+            ):
+                return UPGRADE_EPOCHS, latest_sha
+    return ("latest",), latest_sha

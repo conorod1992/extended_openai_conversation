@@ -10,6 +10,9 @@ from ci.upgrade_policy import COMPONENT, UPGRADE_EPOCHS, release_upgrade_policy
     [
         ([{"filename": "docs/index.md"}], ("latest",)),
         ([{"filename": COMPONENT + "frontend/card.css"}], ("latest",)),
+        ([{"filename": COMPONENT + "conversation.py", "patch": "+return response"}], ("latest",)),
+        ([{"filename": COMPONENT + "conversation.py", "patch": "+await store.async_save(data)"}], UPGRADE_EPOCHS),
+        ([{"filename": COMPONENT + "conversation.py"}], UPGRADE_EPOCHS),
         ([{"filename": COMPONENT + "memory.py", "status": "removed"}], UPGRADE_EPOCHS),
         ([{"filename": COMPONENT + "backup_transfer.py"}], UPGRADE_EPOCHS),
         ([{"filename": COMPONENT + "native_function_schema_migration.py"}], UPGRADE_EPOCHS),
