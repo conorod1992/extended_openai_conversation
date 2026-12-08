@@ -205,11 +205,14 @@ class FakeActions:
         }
 
     def _nightly(self):
+        from tests.test_validation_performance import lifetime_measurement
+
         policy = json.loads(CONTRACT.read_text(encoding="utf-8"))
         groups = [
             (campaign, "heavy", None)
             for campaign in (
                 *HEAVY_CAMPAIGNS,
+                "long-lifetime",
                 "browser",
                 "browser-firefox",
                 "browser-webkit",
@@ -244,11 +247,20 @@ class FakeActions:
                 ],
                 measured_totals=policy.get("minimums", {}).get(campaign, {}),
             )
+            if campaign == "long-lifetime":
+                item.update(
+                    lifetime_profile="full-validation",
+                    lifetime_measurements={
+                        partition: lifetime_measurement("full-validation", partition)
+                        for partition in ("reload", "uninterrupted")
+                    },
+                )
             jobs.append(item)
         return {
             "schema": SCHEMA,
             "candidate_sha": SOURCE,
             "selected": "all",
+            "lifetime_profile": "full-validation",
             "passed": True,
             "execution_errors": [],
             "identity_errors": [],

@@ -8,8 +8,43 @@ import pytest
 
 from ci.actions_schedule import enhanced_plan, python_matrix
 from ci.enhanced_certification import merge_lifetime_partitions
-from ci.execution_contract import CONTRACT, check_execution, expected_cases
+from ci.execution_contract import CONTRACT, LIFETIME_PROFILES, check_execution, expected_cases, lifetime_errors
 from ci.pytest_execution import ExecutionLedger
+
+
+def lifetime_measurement(profile, partition):
+    settings = LIFETIME_PROFILES[profile]
+    return {
+        "profile": profile,
+        "expiry_clock": settings["expiry_clock"],
+        "retention_interval": settings["retention_interval"],
+        "elapsed_seconds": settings["elapsed_seconds"],
+        "idle_seconds": settings["idle_seconds"],
+        "retention_callbacks": settings["retention_callbacks"],
+        "windows": 9,
+        "workload_rounds": 41,
+        "reloads": 4 if partition == "reload" else 0,
+        "expired_transfer_reclaims": 1,
+        "final_healthy_requests": 1,
+    }
+
+
+@pytest.mark.parametrize("profile", ["weekly", "full-validation"])
+def test_lifetime_evidence_checks_each_partition_and_expected_profile(profile):
+    item = {
+        "lifetime_profile": profile,
+        "lifetime_measurements": {
+            partition: lifetime_measurement(profile, partition)
+            for partition in ("reload", "uninterrupted")
+        },
+    }
+    assert not lifetime_errors(item, profile)
+    other_profile = "weekly" if profile == "full-validation" else "full-validation"
+    assert lifetime_errors(item, other_profile)
+    for key in ("profile", "expiry_clock", "retention_interval", "elapsed_seconds", "expired_transfer_reclaims"):
+        broken = deepcopy(item)
+        del broken["lifetime_measurements"]["uninterrupted"][key]
+        assert lifetime_errors(broken, profile)
 
 
 def test_lifetime_partitions_preserve_every_reviewed_node(monkeypatch):
@@ -30,6 +65,7 @@ def test_lifetime_partitions_preserve_every_reviewed_node(monkeypatch):
                 "campaign": "long-lifetime",
                 "status": "success",
                 "lifetime_partition": partition,
+                "lifetime_measurements": lifetime_measurement("weekly", partition),
                 "execution_cases": [
                     {
                         "nodeid": item.nodeid,
@@ -173,7 +209,10 @@ def test_final_gate_requires_both_isolated_jobs(
         row = lifecycle_item("stable", "2026.9.4")
         row.pop("ha_point")
         row.update(
-            campaign="long-lifetime", intensity="normal", lifetime_partition=partition
+            campaign="long-lifetime",
+            intensity="normal",
+            lifetime_partition=partition,
+            lifetime_measurements=lifetime_measurement("weekly", partition),
         )
         row["execution_runs"][0]["execution_id"] = partition
         row["execution_cases"] = [
@@ -202,6 +241,8 @@ def test_final_gate_requires_both_isolated_jobs(
         jobs["long-lifetime / normal / uninterrupted"] = companion_result
     monkeypatch.setattr(gate, "actual_jobs", lambda: jobs)
     assert gate.main(tmp_path) == expected
+    result = json.loads((tmp_path / "certification-final.json").read_text())
+    assert result["lifetime_profile"] == "weekly"
 
 
 @pytest.mark.parametrize("partition", ["reload", "uninterrupted"])

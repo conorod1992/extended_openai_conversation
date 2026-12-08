@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ci.candidate_evidence import check_candidate, valid_sha
 from ci.compatibility_evidence import check_ha_environment
-from ci.execution_contract import check_execution
+from ci.execution_contract import check_execution, lifetime_errors
 from ci.release_certification import (
     HEAVY_CAMPAIGNS,
     MUTATION_CAMPAIGNS,
@@ -144,6 +144,18 @@ def _collect_workflow(actions, candidate_sha, workflow, validation_ref):
             raise RuntimeError("Enhanced programme evidence was rejected")
         envelopes = index["jobs"]
         required_campaigns = {*HEAVY_CAMPAIGNS, "browser", "browser-firefox", "browser-webkit", "lifecycle-matrix"}
+        if validation_ref:
+            required_campaigns.add("long-lifetime")
+            lifetime = [
+                item for item in envelopes
+                if item.get("campaign") == "long-lifetime" and item.get("intensity") == "heavy"
+            ]
+            if (
+                index.get("lifetime_profile") != "full-validation"
+                or len(lifetime) != 1
+                or lifetime_errors(lifetime[0], "full-validation")
+            ):
+                raise RuntimeError("Enhanced programme does not certify the Full Validation soak profile")
         if not required_campaigns <= {item.get("campaign") for item in envelopes}:
             raise RuntimeError("Enhanced programme inventory is incomplete")
     elif workflow in {"upgrade-acceptance.yml", "openai-sdk-compatibility.yml"}:

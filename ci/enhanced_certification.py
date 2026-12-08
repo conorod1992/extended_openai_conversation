@@ -49,9 +49,14 @@ def actual_jobs() -> dict[str, str]:
 
 def merge_lifetime_partitions(rows: list[dict]) -> dict:
     """Join two isolated processes without relaxing any campaign obligations."""
-    return merge_partitions(
+    merged = merge_partitions(
         rows, "long-lifetime", "lifetime_partition", {"reload", "uninterrupted"}
     )
+    merged["lifetime_measurements"] = {
+        row["lifetime_partition"]: row.get("lifetime_measurements", {}) for row in rows
+    }
+    merged["lifetime_profile"] = merged["lifetime_measurements"]["reload"].get("profile")
+    return merged
 
 
 def merge_browser_partitions(rows: list[dict]) -> dict:
@@ -141,6 +146,7 @@ def main(root: Path) -> int:
     campaigns = json.loads(os.environ["ENHANCED_CAMPAIGNS"])
     intensities = json.loads(os.environ["ENHANCED_INTENSITIES"])
     selected = os.environ.get("ENHANCED_SELECTED", "all")
+    expected_profile = os.environ.get("EOAI_LIFETIME_PROFILE", "weekly")
     if selected in {"browser", "browser-engines"}:
         campaigns = []  # The Python matrix is intentionally skipped for browser-only runs.
     seed = os.environ["STRESS_SEED"]
@@ -225,6 +231,7 @@ def main(root: Path) -> int:
     )
     shas = set()
     execution_errors = []
+    lifetime_profiles = set()
     for key in sorted(expected):
         campaign, intensity, point = key
         item = found.get(key)
@@ -297,7 +304,10 @@ def main(root: Path) -> int:
                 )
             )
             if selected != "diagnostics":
-                execution_errors.extend(check_execution(item))
+                errors = check_execution(item, lifetime_profile=expected_profile)
+                execution_errors.extend(errors)
+                if campaign == "long-lifetime" and not errors:
+                    lifetime_profiles.add(item["lifetime_profile"])
         lines.append(
             f"| {campaign} | {point or intensity} | **{status}** | "
             f"`{item['eoai_sha'][:12]}` | `{item.get('ha_version') or '-'}` | "
@@ -313,6 +323,9 @@ def main(root: Path) -> int:
         failed = True
         lines += ["", "**Mandatory execution evidence rejected:**", ""]
         lines += [f"- {error}" for error in execution_errors]
+    lifetime_profile = next(iter(lifetime_profiles), None)
+    if lifetime_profile:
+        lines += ["", f"Lifetime soak profile: **{lifetime_profile}**"]
     if len(shas) > 1:
         failed = True
         lines += ["", "**Mixed tested SHAs: certification invalid.**"]
@@ -328,7 +341,7 @@ def main(root: Path) -> int:
         "Reproduce one row with:",
         "",
         "```sh",
-        f"gh workflow run enhanced-stress.yml -f campaign=CAMPAIGN -f intensity=INTENSITY -f seed={seed}",
+        f"gh workflow run enhanced-stress.yml -f campaign=CAMPAIGN -f intensity=INTENSITY -f seed={seed} -f lifetime_profile={expected_profile}",
         "```",
         "",
     ]
@@ -370,6 +383,7 @@ def main(root: Path) -> int:
             "selected": selected,
             "scope": scope,
             "intensities": intensities,
+            "lifetime_profile": lifetime_profile,
             "expected_rows": len(expected),
             "full_programme_passed": full_programme and not failed,
             "passed": not failed,

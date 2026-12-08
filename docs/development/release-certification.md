@@ -5,7 +5,9 @@ the current `develop` SHA. After both succeed, dispatch **Release** from that
 same `develop` commit with the intended `X.Y.Z` version. Full Validation runs
 all non-live acceptance workflows, complete historical upgrades, supported SDKs,
 heavy Enhanced campaigns, native mobile journeys, and both architectures, then
-certifies that cohort. Release verifies that evidence before preparing a child
+certifies that cohort. The Enhanced evidence records the shorter Full Validation
+soak profile and the timing and cleanup results from both partitions. Release
+verifies that evidence before preparing a child
 commit that changes only the manifest and frontend version values. If the
 requested version is already tracked, Release tests the certified commit itself.
 It runs Firefox/WebKit, upgrade, packaged-install, and cold-restart checks on

@@ -135,6 +135,8 @@ def test_validation_mode_dispatches_expected_inventory(
         expected_inputs = dict(inputs)
         if mode == "quick" and name == "enhanced-stress.yml":
             expected_inputs["campaign"] = "all-except-long-lifetime"
+        elif name == "enhanced-stress.yml":
+            expected_inputs["lifetime_profile"] = "full-validation"
         assert actual == expected_inputs
     assert programme.call_count == int(mode == "full" and not failed)
     assert original == driver.TEST_WORKFLOWS

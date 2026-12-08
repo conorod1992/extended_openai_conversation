@@ -233,7 +233,7 @@ jobs:
 
   stable:
     name: Genuine Home Assistant lifecycle (stable / ${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    runs-on: avrea-ubuntu-latest-4-vcpu
     needs: classify
     if: needs.classify.outputs.backend == 'true'
     strategy:

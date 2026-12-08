@@ -23,6 +23,11 @@ on:
         required: true
         default: normal
         options: [normal, heavy, all]
+      lifetime_profile:
+        description: Timing profile for the long-lifetime campaign
+        type: choice
+        default: weekly
+        options: [weekly, full-validation]
       seed:
         description: Optional deterministic unsigned integer seed
         type: string
@@ -227,6 +232,7 @@ jobs:
       STRESS_INTENSITY: ${{ matrix.intensity }}
       STRESS_CAMPAIGN: ${{ matrix.campaign }}
       EOAI_LIFETIME_PARTITION: ${{ matrix.partition }}
+      EOAI_LIFETIME_PROFILE: ${{ inputs.lifetime_profile || 'weekly' }}
       EOAI_CONTAINER_IMAGE: ghcr.io/${{ github.repository_owner }}/extended-openai-ci-stable:ha-stable
       EOAI_EXPECTED_HA_VERSION: ${{ needs.prepare.outputs.ha_version }}
       EOAI_EXPECTED_HA_TEST_PLUGIN_VERSION: ${{ needs.prepare.outputs.ha_test_plugin_version }}
@@ -1123,6 +1129,7 @@ jobs:
           ENHANCED_EXPECTED_HA_DEV_SHA: ${{ needs.ha-lifecycle-dev.outputs.ha_core_sha }}
           ENHANCED_CAMPAIGNS: ${{ needs.prepare.outputs.campaigns }}
           ENHANCED_INTENSITIES: ${{ needs.prepare.outputs.intensities }}
+          EOAI_LIFETIME_PROFILE: ${{ inputs.lifetime_profile || 'weekly' }}
           ENHANCED_SELECTED: ${{ inputs.campaign || 'all' }}
           ENHANCED_NEEDS: ${{ toJSON(needs) }}
           STRESS_SEED: ${{ needs.prepare.outputs.seed }}

@@ -376,6 +376,7 @@ def main() -> None:
             )
     totals: Counter[str] = Counter()
     outcomes: Counter[str] = Counter()
+    lifetime_measurements = {}
     if not files:
         lines += [
             "Selected Real HA tests report their assertions in the pytest log; no enhanced operation trace was produced.",
@@ -408,6 +409,25 @@ def main() -> None:
             lines.append("")
         for item in operations:
             if item.get("operation") == "summary" and outcome == "passed":
+                if campaign == "long-lifetime" and item.get("journey") in {
+                    "booted_process_resource_soak",
+                    "booted_process_uninterrupted_soak",
+                }:
+                    report = item["metrics"]
+                    assert not lifetime_measurements, "Duplicate lifetime process report"
+                    lifetime_measurements = {
+                        "profile": report["lifetime_profile"],
+                        "expiry_clock": report["expiry_clock"],
+                        "retention_interval": report["retention_harness_interval_seconds"],
+                        "elapsed_seconds": int(report["elapsed_seconds"]),
+                        "idle_seconds": int(report["idle_seconds"]),
+                        "retention_callbacks": report["retention_callbacks"],
+                        "windows": len(report["windows"]),
+                        "workload_rounds": report["workload_rounds"],
+                        "reloads": report["config_entry_reloads"],
+                        "expired_transfer_reclaims": report["expired_transfer_reclaims"],
+                        "final_healthy_requests": report["final_healthy_requests"],
+                    }
                 for key in COUNT_METRICS:
                     value = item.get(key)
                     if isinstance(value, int) and not isinstance(value, bool):
@@ -468,6 +488,7 @@ def main() -> None:
             **metadata,
             "browser_partition": os.environ.get("EOAI_BROWSER_PARTITION", ""),
             "lifetime_partition": os.environ.get("EOAI_LIFETIME_PARTITION", ""),
+            **({"lifetime_measurements": lifetime_measurements} if lifetime_measurements else {}),
             "tests_traced": sum(
                 1 for path in files if path.name != "certification.json"
             ),

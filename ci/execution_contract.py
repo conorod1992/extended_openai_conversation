@@ -10,6 +10,59 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / "tests_stress/nightly_execution_contract.json"
+LIFETIME_PROFILES = {
+    "full-validation": {
+        "window_seconds": 80,
+        "retention_interval": 30,
+        "expiry_clock": "controlled",
+        "elapsed_seconds": 630,
+        "idle_seconds": 500,
+        "retention_callbacks": 18,
+    },
+    "weekly": {
+        "window_seconds": 150,
+        "retention_interval": 60,
+        "expiry_clock": "real",
+        "elapsed_seconds": 1200,
+        "idle_seconds": 1000,
+        "retention_callbacks": 20,
+    },
+}
+def lifetime_errors(item, expected_profile=None):
+    profile = item.get("lifetime_profile")
+    if not isinstance(profile, str) or profile not in LIFETIME_PROFILES:
+        return ["long-lifetime: missing or unknown soak profile"]
+    if expected_profile is not None and profile != expected_profile:
+        return [f"long-lifetime: {profile!r} profile, expected {expected_profile!r}"]
+    measurements = item.get("lifetime_measurements", {})
+    if not isinstance(measurements, dict) or set(measurements) != {"reload", "uninterrupted"}:
+        return ["long-lifetime: both soak partitions must have measurements"]
+    settings = LIFETIME_PROFILES[profile]
+    errors = []
+    for partition, row in measurements.items():
+        if not isinstance(row, dict):
+            errors.append(f"long-lifetime / {partition}: missing soak measurements")
+            continue
+        if (
+            row.get("profile") != profile
+            or row.get("expiry_clock") != settings["expiry_clock"]
+            or row.get("retention_interval") != settings["retention_interval"]
+        ):
+            errors.append(f"long-lifetime / {partition}: measured timing profile differs")
+        if type(row.get("reloads")) is not int or row["reloads"] != (4 if partition == "reload" else 0):
+            errors.append(f"long-lifetime / {partition}: incorrect reload count")
+        minimums = {
+            **{name: settings[name] for name in ("elapsed_seconds", "idle_seconds", "retention_callbacks")},
+            "windows": 9,
+            "workload_rounds": 41,
+            "expired_transfer_reclaims": 1,
+            "final_healthy_requests": 1,
+        }
+        for name, minimum in minimums.items():
+            value = row.get(name)
+            if type(value) is not int or value < minimum:
+                errors.append(f"long-lifetime / {partition}: {name}={value}, required minimum {minimum}")
+    return errors
 
 
 def python_selections(workflow=None):
@@ -83,11 +136,13 @@ def expected_cases(contract, campaign):
     return python | browser
 
 
-def check_execution(item, contract=None):
+def check_execution(item, contract=None, *, lifetime_profile=None):
     contract = contract or json.loads(CONTRACT.read_text(encoding="utf-8"))
     campaign = item["campaign"]
     expected = expected_cases(contract, campaign)
     errors = []
+    if campaign == "long-lifetime":
+        errors.extend(lifetime_errors(item, lifetime_profile))
     if not expected:
         errors.append(f"{campaign}: no reviewed mandatory cases")
     by_node = defaultdict(list)
