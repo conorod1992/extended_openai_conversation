@@ -375,21 +375,22 @@ async function auditControls(page, panel, label, scopeOverride = null) {
   const openDialogs = panel.locator("dialog[open]");
   const scope = scopeOverride || (await openDialogs.count() ? openDialogs.last() : panel);
   const controls = scope.locator(CONTROL_SELECTOR);
-  const count = await controls.count();
+  const metadata = await controls.evaluateAll(elements => elements.map(element => ({
+    tag: element.tagName.toLowerCase(),
+    id: element.id || "",
+    name: element.getAttribute("name") || "",
+    aria: element.getAttribute("aria-label") || "",
+    role: element.getAttribute("role") || "",
+    type: element.getAttribute("type") || "",
+    text: (element.textContent || element.getAttribute("placeholder") || "").trim(),
+  })));
+  const count = metadata.length;
   let audited = 0;
   let intentionallyHidden = 0;
   let unavailableHostControls = 0;
 
-  for (let index = 0; index < count; index++) {
+  for (const [index, meta] of metadata.entries()) {
     const control = controls.nth(index);
-    const meta = await control.evaluate((element) => ({
-      tag: element.tagName.toLowerCase(),
-      id: element.id || "",
-      name: element.getAttribute("name") || "",
-      aria: element.getAttribute("aria-label") || "",
-      role: element.getAttribute("role") || "",
-      text: (element.textContent || element.getAttribute("placeholder") || "").trim(),
-    }));
     const identity = identityFor(index, meta);
     const visible = await control.isVisible();
     if (!visible) {
@@ -403,7 +404,8 @@ async function auditControls(page, panel, label, scopeOverride = null) {
       continue;
     }
 
-    await control.scrollIntoViewIfNeeded();
+    // Center once before checking clipping. The subsequent trial click still
+    // verifies Playwright actionability for controls that accept pointer input.
     await control.evaluate((element) => element.scrollIntoView({block: "center", inline: "nearest", behavior: "instant"}));
     const box = await control.boundingBox();
     expect(box, `${label}: ${identity} has no rendered box`).not.toBeNull();
@@ -430,7 +432,7 @@ async function auditControls(page, panel, label, scopeOverride = null) {
     const disabled = await control.isDisabled().catch(() => false);
     const trialExcluded =
       meta.tag.startsWith("ha-")
-      || (meta.tag === "input" && await control.getAttribute("type") === "file");
+      || (meta.tag === "input" && meta.type === "file");
     if (!disabled && !trialExcluded) {
       await test.step(`${label}: ${identity} receives pointer events`, async () => {
         await control.click({trial: true, timeout: 3_000});

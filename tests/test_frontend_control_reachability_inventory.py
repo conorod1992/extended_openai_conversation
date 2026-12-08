@@ -66,7 +66,7 @@ def test_reachability_campaign_covers_every_shipped_route_and_viewport_class() -
     assert min(heights) <= 640
 
     for marker in (
-        "scrollIntoViewIfNeeded",
+        "scrollIntoView({block:",
         "boundingBox",
         "click({trial: true",
         "scrollWidth",
