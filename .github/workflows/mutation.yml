@@ -36,7 +36,7 @@ concurrency:
 jobs:
   mutation:
     name: Mutation campaign (${{ matrix.campaign }})
-    runs-on: avrea-ubuntu-latest-2-vcpu
+    runs-on: ${{ matrix.campaign == 'request-rules' && 'avrea-ubuntu-latest-4-vcpu-8gb' || 'avrea-ubuntu-latest-2-vcpu' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false

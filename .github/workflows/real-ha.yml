@@ -233,7 +233,15 @@ jobs:
 
   stable:
     name: Genuine Home Assistant lifecycle (stable / ${{ matrix.shard }})
-    runs-on: avrea-ubuntu-latest-4-vcpu
+    runs-on: >-
+      ${{ contains(fromJSON('[
+      "process-restart-a",
+      "process-restart-b-active-request",
+      "process-restart-b-immediate-tool",
+      "process-restart-c-after-commit",
+      "process-restart-c-before-commit",
+      "stateful-serial"
+      ]'), matrix.shard) && 'avrea-ubuntu-latest-2-vcpu' || 'avrea-ubuntu-latest-4-vcpu' }}
     needs: classify
     if: needs.classify.outputs.backend == 'true'
     strategy:
