@@ -177,7 +177,7 @@ jobs:
 
   ha-manifest-constraints:
     name: Manifest requirements / HA ${{ matrix.track }}
-    runs-on: avrea-ubuntu-latest-2-vcpu
+    runs-on: ${{ 'avrea-ubuntu-latest-1-vcpu' }}
     timeout-minutes: 10
     strategy:
       fail-fast: false

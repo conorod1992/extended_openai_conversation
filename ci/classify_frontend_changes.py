@@ -21,6 +21,7 @@ FRONTEND_PREFIXES = (
 )
 FRONTEND_EXACT = {
     "ci/check_browser_collection.py", "ci/playwright_execution.mjs",
+    "ci/frontend_browser_shards.mjs", "ci/frontend_browser_shard_timings.json",
     "tests/test_browser_collection_contract.py",
     "tests_stress/browser_partition_contract.json",
     "tests_stress/nightly_execution_contract.json",

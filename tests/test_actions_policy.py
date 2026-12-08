@@ -6,22 +6,19 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ci.actions_schedule import (
-    CAMPAIGNS,
-    ENHANCED_DAILY,
-    ENHANCED_WEEKLY,
-    enhanced_plan,
-)
+from ci.actions_schedule import CAMPAIGNS, ENHANCED_WEEKLY, enhanced_plan
 from ci.pr_validation import POLICY, select, validation_errors
 
 
-def test_daily_preserves_every_normal_feature_campaign():
-    plan = enhanced_plan("schedule", ENHANCED_DAILY)
-    assert plan == {"campaigns": list(CAMPAIGNS[:-1]), "intensities": ["normal"]}
-    assert len(plan["campaigns"]) == 19
-    assert {"guest-security", "persistence", "functions", "request-rules"} <= set(
-        plan["campaigns"]
+def test_enhanced_schedule_is_weekly_only():
+    workflow = yaml.safe_load(
+        Path(".github/workflows/enhanced-stress.yml").read_text(encoding="utf-8")
     )
+    triggers = workflow.get("on", workflow.get(True))
+    assert triggers["schedule"] == [{"cron": ENHANCED_WEEKLY}]
+    assert "workflow_dispatch" in triggers
+    with pytest.raises(ValueError, match="Unreviewed Enhanced schedule"):
+        enhanced_plan("schedule", "15 3 * * 1-6")
 
 
 def test_weekly_and_full_validation_preserve_full_programme():

@@ -99,14 +99,20 @@ def test_collection_uses_isolated_nonexecuting_ledgers(
 
 def test_preflight_matches_actual_static_commands_and_runs_before_browser_tests():
     root = Path(__file__).resolve().parents[1]
-    steps = yaml.safe_load(
+    browser_job = yaml.safe_load(
         (root / ".github/workflows/enhanced-stress.yml").read_text(encoding="utf-8")
-    )["jobs"]["browser"]["steps"]
-    main = next(
-        step["run"]
-        for step in steps
-        if step.get("name") == "Run long-lived browser campaign"
+    )["jobs"]["browser"]
+    steps = browser_job["steps"]
+    main_step = next(
+        step for step in steps if step.get("name") == "Run long-lived browser campaign"
     )
+    assert browser_job["runs-on"] == "ubuntu-latest"
+    assert "matrix.partition == 'static'" in main_step["if"]
+    assert main_step["env"]["BROWSER_WORKERS"] == (
+        "${{ matrix.intensity == 'heavy' && '2' || '1' }}"
+    )
+    main = main_step["run"]
+    assert '--workers="$BROWSER_WORKERS"' in main
     recheck = next(
         step["run"]
         for step in steps

@@ -12,7 +12,18 @@ concurrency:
   cancel-in-progress: true
 jobs:
   proofs:
+    name: Generator proofs / ${{ matrix.proof }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - proof: completeness and reproducibility
+            test: test_covering_generator_is_valid_complete_bounded_and_reproducible
+            artifact: completeness
+          - proof: seed variation
+            test: test_seed_changes_equivalent_covering_choice
+            artifact: seeds
     timeout-minutes: 25
     container:
       image: ghcr.io/${{ github.repository_owner }}/extended-openai-ci-stable:ha-stable
@@ -34,11 +45,11 @@ jobs:
       - name: Prove generator completeness and reproducibility once
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: python -m pytest --noconftest ci/test_generated_valid_state_proofs.py -q --timeout=900 --junitxml=generator-proofs.xml
+        run: python -m pytest --noconftest ci/test_generated_valid_state_proofs.py::${{ matrix.test }} -q --timeout=900 --junitxml=generator-proofs.xml
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: generator-proofs
+          name: generator-proofs-${{ matrix.artifact }}
           path: generator-proofs.xml
           if-no-files-found: error
           retention-days: 14

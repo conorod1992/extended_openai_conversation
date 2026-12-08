@@ -1,11 +1,10 @@
-"""Select daily/weekly Enhanced work without weakening selected-case certification."""
+"""Select weekly and manually dispatched Enhanced work without weakening selected-case certification."""
 
 from __future__ import annotations
 
 import argparse
 import json
 
-ENHANCED_DAILY = "15 3 * * 1-6"
 ENHANCED_WEEKLY = "15 3 * * 0"
 CAMPAIGNS = (
     "runtime",
@@ -39,12 +38,11 @@ def enhanced_plan(
     event: str, schedule: str = "", campaign: str = "all", intensity: str = "normal"
 ) -> dict:
     if event == "schedule":
-        if schedule not in {ENHANCED_DAILY, ENHANCED_WEEKLY}:
+        if schedule != ENHANCED_WEEKLY:
             raise ValueError("Unreviewed Enhanced schedule")
-        weekly = schedule == ENHANCED_WEEKLY
         return {
-            "campaigns": list(CAMPAIGNS if weekly else CAMPAIGNS[:-1]),
-            "intensities": ["normal", "heavy"] if weekly else ["normal"],
+            "campaigns": list(CAMPAIGNS),
+            "intensities": ["normal", "heavy"],
         }
     if event != "workflow_dispatch":
         raise ValueError("Enhanced must be scheduled or explicitly dispatched")
@@ -68,17 +66,29 @@ def enhanced_plan(
     }
 
 
+def campaign_partitions(campaign: str, intensity: str) -> tuple[str, ...]:
+    if campaign == "functions" and intensity == "heavy":
+        return ("a", "b")
+    return PYTHON_CAMPAIGN_PARTITIONS.get(campaign, ())
+
+
 def python_matrix(plan: dict, *, scheduled: bool) -> list[dict]:
-    """Keep isolated campaign partitions at their original intensity."""
+    """Select Python jobs and partitions for the requested schedule or dispatch."""
     return [
         {"campaign": campaign, "intensity": intensity, "partition": partition}
         for campaign in plan["campaigns"]
         for intensity in plan["intensities"]
-        if not (scheduled and campaign == "long-lifetime" and intensity == "heavy")
+        if not (
+            scheduled
+            and (
+                (campaign == "long-lifetime" and intensity == "heavy")
+                or (campaign == "functions" and intensity == "normal")
+            )
+        )
         for partition in (
             ("reload", "uninterrupted")
             if campaign == "long-lifetime"
-            else PYTHON_CAMPAIGN_PARTITIONS.get(campaign, ("",))
+            else (campaign_partitions(campaign, intensity) or ("",))
         )
     ]
 
