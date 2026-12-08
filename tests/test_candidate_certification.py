@@ -217,6 +217,8 @@ def test_all_except_long_lifetime_still_requires_all_remaining_evidence(
 def test_final_gate_requires_every_row_of_the_actual_lifetime_matrix(
     tmp_path, monkeypatch, event, omitted, expected
 ):
+    from tests.test_validation_performance import lifetime_measurement
+
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     for key, value in {
@@ -253,6 +255,14 @@ def test_final_gate_requires_every_row_of_the_actual_lifetime_matrix(
                 ],
                 measured_totals=contract.get("minimums", {}).get(campaign, {}),
             )
+            if campaign == "long-lifetime":
+                row.update(
+                    lifetime_profile="weekly",
+                    lifetime_measurements={
+                        partition: lifetime_measurement("weekly", partition)
+                        for partition in ("reload", "uninterrupted")
+                    },
+                )
             directory = tmp_path / f"{campaign}-{intensity}"
             directory.mkdir()
             (directory / "certification.json").write_text(json.dumps(row), encoding="utf-8")
@@ -290,7 +300,7 @@ def test_real_final_gate_requires_intended_candidate_even_when_jobs_agree(
         lambda: {"runtime / normal": "success", "functions / normal": "success"},
     )
     # Execution completeness has its own negative tests; isolate candidate binding.
-    monkeypatch.setattr(gate, "check_execution", lambda _: [])
+    monkeypatch.setattr(gate, "check_execution", lambda *args, **kwargs: [])
     for campaign, sha in zip(("runtime", "functions"), shas, strict=True):
         row = {**item(sha), "campaign": campaign}
         directory = tmp_path / campaign
