@@ -37,7 +37,7 @@ def prompt_cache_context(
     effective_prompt: EffectivePrompt,
     options: Mapping[str, Any],
 ) -> PromptCacheContext | None:
-    """Return the longest deterministic leading prompt section for GPT-5.6 cache use."""
+    """Return the contiguous prefix of sections known to be stable."""
     sections = effective_prompt.sections
     if not sections:
         return None
@@ -78,7 +78,7 @@ def optimize_responses_kwargs(
     direct_openai: bool,
     cache_context: PromptCacheContext | None = None,
 ) -> dict[str, Any]:
-    """Mark only the stable system-prompt prefix as cacheable for GPT-5.6+."""
+    """Send an explicit developer breakpoint on supported Responses models."""
     context = (
         cache_context if cache_context is not None else _PROMPT_CACHE_CONTEXT.get()
     )
@@ -102,7 +102,7 @@ def optimize_responses_kwargs(
     ):
         return kwargs
     content = first["content"]
-    if not content.startswith(context.prefix):
+    if not context.prefix.strip() or not content.startswith(context.prefix):
         return kwargs
 
     suffix = content[len(context.prefix) :]
@@ -118,9 +118,9 @@ def optimize_responses_kwargs(
 
     optimized = dict(kwargs)
     optimized_input = list(input_items)
-    optimized_first = dict(first)
-    optimized_first["content"] = content_blocks
-    optimized_input[0] = optimized_first
+    # Keep both the stable guidance and fresh context at developer authority.
+    # The split is wire-only. The HA chat log retains its original system item.
+    optimized_input[0] = {**first, "role": "developer", "content": content_blocks}
     optimized["input"] = optimized_input
     optimized.setdefault("prompt_cache_key", context.key)
     optimized.setdefault(

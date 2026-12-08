@@ -19,15 +19,33 @@ from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_RESPONSES,
     CONF_API_MODE,
     CONF_CHAT_MODEL,
+    CONF_CURRENT_DATETIME_ENABLED,
+    CONF_EXPOSED_ENTITIES_ENABLED,
+    CONF_PROMPT,
+    DEFAULT_PROMPT,
 )
 from custom_components.extended_openai_conversation_responses.entity import (
     ExtendedOpenAIBaseLLMEntity,
     _async_close_provider_streams,
 )
+from custom_components.extended_openai_conversation_responses.prompt import (
+    render_effective_prompt,
+)
+from custom_components.extended_openai_conversation_responses.prompt_cache import (
+    _PROMPT_CACHE_CONTEXT,
+    PerformanceOpenAIClientProxy,
+    prompt_cache_context,
+)
 from custom_components.extended_openai_conversation_responses.provider_errors import (
     ProviderStreamError,
 )
 from homeassistant.components import conversation
+from homeassistant.core import State
+from homeassistant.helpers import (
+    area_registry as ar,
+    device_registry as dr,
+    entity_registry as er,
+)
 
 MODEL = "gpt-4.1-mini"
 
@@ -379,6 +397,154 @@ async def test_provider_stream_cleanup_closes_both_layers() -> None:
 
     transformed.aclose.assert_awaited_once_with()
     provider.close.assert_awaited_once_with()
+
+
+@pytest.mark.parametrize(
+    ("model", "direct_openai", "prompt", "skills", "explicit"),
+    [
+        ("gpt-6.2-sol", True, DEFAULT_PROMPT, [], True),
+        ("gpt-6.2-astra", True, DEFAULT_PROMPT, [], True),
+        ("gpt-6.1-terra", True, DEFAULT_PROMPT, [], True),
+        ("gpt-5.6", True, DEFAULT_PROMPT, [], True),
+        ("gpt-6.2-sol", True, "Count lights from Home Assistant.", [], True),
+        (
+            "gpt-6.2-sol",
+            True,
+            "Custom state: {{ states('light.cache_test') }}",
+            [],
+            False,
+        ),
+        (
+            "gpt-6.2-sol",
+            True,
+            "Custom state: {{ states('light.cache_test') }}",
+            [SimpleNamespace(name="lighting", description="Lighting guidance")],
+            True,
+        ),
+        ("gpt-5.5", True, DEFAULT_PROMPT, [], False),
+        ("gpt-6.2-sol", False, DEFAULT_PROMPT, [], False),
+    ],
+    ids=[
+        "sol",
+        "astra",
+        "terra",
+        "already-enabled",
+        "literal",
+        "template",
+        "template-after-guidance",
+        "old-model",
+        "proxy",
+    ],
+)
+async def test_responses_prompt_cache_keeps_only_stable_content_on_the_wire(
+    hass, freezer, model, direct_openai, prompt, skills, explicit
+) -> None:
+    wire = _Wire([_stream_response(_responses_text_stream("Done.")) for _ in range(2)])
+    client = _client(wire)
+    entity = _entity(
+        hass,
+        PerformanceOpenAIClientProxy(client, direct_openai=direct_openai),
+        API_MODE_RESPONSES,
+    )
+    options = {
+        **entity.subentry.data,
+        CONF_CHAT_MODEL: model,
+        CONF_PROMPT: prompt,
+        CONF_CURRENT_DATETIME_ENABLED: True,
+        CONF_EXPOSED_ENTITIES_ENABLED: True,
+    }
+    entity.subentry.data = options
+    hass.data[er.DATA_REGISTRY] = SimpleNamespace(async_get=lambda _entity_id: None)
+    hass.data[dr.DATA_REGISTRY] = SimpleNamespace(async_get=lambda _device_id: None)
+    hass.data[ar.DATA_REGISTRY] = SimpleNamespace(
+        async_get_area=lambda _area_id: None,
+        async_get_area_by_name=lambda _name: None,
+        async_get_areas_by_alias=lambda _alias: [],
+    )
+    question = "How many lights are on?"
+    logs = []
+    try:
+        for state, second in (("off", "00"), ("on", "02")):
+            freezer.move_to(f"2026-12-08T12:00:{second}Z")
+            light = State("light.cache_test", state, {"friendly_name": "Fixture lamp"})
+            hass.states.get.return_value = light
+            exposed = [
+                {"entity_id": light.entity_id, "name": light.name, "state": light.state}
+            ]
+            effective = render_effective_prompt(
+                hass,
+                options,
+                exposed_entities=exposed,
+                current_device_id=None,
+                user_input=SimpleNamespace(text=question),
+                skills=skills,
+                memory_scope_available=False,
+            )
+            chat_log = conversation.ChatLog(hass, f"cache-test-{state}")
+            chat_log.content[0] = conversation.SystemContent(content=effective.text)
+            chat_log.async_add_user_content(conversation.UserContent(content=question))
+            logs.append((chat_log, effective.text))
+            second_tool = _tool()
+            second_tool["spec"]["name"] = "count_devices"
+            token = _PROMPT_CACHE_CONTEXT.set(prompt_cache_context(effective, options))
+            try:
+                await entity._async_handle_chat_log(
+                    chat_log, [_tool(), second_tool], exposed
+                )
+            finally:
+                _PROMPT_CACHE_CONTEXT.reset(token)
+    finally:
+        await _close_client(client)
+
+    before, after = map(_json_body, wire.requests)
+    assert json.dumps(before["tools"]) == json.dumps(after["tools"])
+    assert [tool["name"] for tool in after["tools"]] == ["get_state", "count_devices"]
+    assert before.get("prompt_cache_key") == after.get("prompt_cache_key")
+    assert bool(after.get("prompt_cache_key")) == (
+        direct_openai and (explicit or model == "gpt-5.5")
+    )
+    suffixes = []
+    for body, (chat_log, rendered) in zip((before, after), logs, strict=True):
+        assert body["input"][1:] == [
+            {"type": "message", "role": "user", "content": question}
+        ]
+        assert chat_log.content[0].content == rendered
+        first = body["input"][0]
+        if explicit:
+            assert body["prompt_cache_options"]["mode"] == "explicit"
+            assert first["role"] == "developer"
+            head, tail = first["content"]
+            assert head["type"] == tail["type"] == "input_text"
+            assert "instructions" not in body
+            assert head["prompt_cache_breakpoint"] == {"mode": "explicit"}
+            assert "prompt_cache_breakpoint" not in tail
+            assert head["text"] + tail["text"] == rendered
+            assert "## Current date and time" not in head["text"]
+            assert "## Available Devices" not in head["text"]
+            assert "Custom state:" not in head["text"]
+            suffixes.append(tail["text"])
+        else:
+            assert "prompt_cache_options" not in body
+            assert first == {"type": "message", "role": "system", "content": rendered}
+            suffixes.append(first["content"])
+
+    if explicit:
+
+        def prefix(body):
+            first = body["input"][0]
+            return json.dumps({**first, "content": first["content"][:1]})
+
+        assert prefix(before) == prefix(after)
+    assert "T12:00:00+" in suffixes[0]
+    assert "T12:00:02+" in suffixes[1]
+    assert "T12:00:00+" not in suffixes[1]
+    assert "light.cache_test,Fixture lamp,off," in suffixes[0]
+    assert "light.cache_test,Fixture lamp,on," in suffixes[1]
+    assert "light.cache_test,Fixture lamp,off," not in suffixes[1]
+    if "{{" in prompt and prompt != DEFAULT_PROMPT:
+        assert "Custom state: off" in suffixes[0]
+        assert "Custom state: on" in suffixes[1]
+        assert "Custom state: off" not in suffixes[1]
 
 
 async def test_responses_real_sdk_serializes_and_parses_tool_round_trip(hass) -> None:

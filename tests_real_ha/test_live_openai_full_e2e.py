@@ -6,6 +6,7 @@ import asyncio
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import datetime
 from importlib.metadata import version
 import inspect
 import json
@@ -24,15 +25,17 @@ from uuid import uuid4
 import yaml
 
 from ci.live_openai_evidence import (
-    LIVE_OPENAI_JOURNEYS,
+    CACHE_JOURNEY,
     LIVE_OPENAI_REPORT,
     LIVE_OPENAI_SCHEMA,
+    live_openai_journeys,
 )
 
 DOMAIN = "extended_openai_conversation_responses"
 _CHILD_ENV = "LIVE_OPENAI_E2E_CHILD"
 _CONFIG_DIR_ENV = "LIVE_OPENAI_E2E_CONFIG_DIR"
 _MODEL_ENV = "LIVE_OPENAI_E2E_MODEL"
+_PROFILE_ENV = "LIVE_OPENAI_E2E_PROFILE"
 _API_KEY_ENV = "OPENAI_API_KEY"
 _REPORT_ENV = "LIVE_OPENAI_E2E_REPORT"
 _SHA_ENV = "LIVE_OPENAI_E2E_CHECKOUT_SHA"
@@ -45,6 +48,8 @@ _TOOL_MARKER = "EOAI_LIVE_TOOL_RESULT_7F3A"
 _KNOWLEDGE_MARKER = "EOAI_LIVE_KNOWLEDGE_CODE_K9Q2"
 _STATE_TOOL = "get_attributes"
 _LIGHTS = {"light.live_acceptance_alpha": "on", "light.live_acceptance_beta": "off"}
+_SECOND_LIGHT = "light.live_acceptance_beta"
+_CACHE_QUESTION = "How many lights are on?"
 
 if not os.environ.get(_CHILD_ENV):
     import pytest
@@ -296,7 +301,9 @@ def _function_tool(
     }
 
 
-async def _configure_agent(hass: Any, entry: Any) -> tuple[Any, str]:
+async def _configure_agent(
+    hass: Any, entry: Any, *, cache_namespace: str | None = None
+) -> tuple[Any, str]:
     from custom_components.extended_openai_conversation_responses import (
         agent_config,
         const,
@@ -355,6 +362,27 @@ async def _configure_agent(hass: Any, entry: Any) -> tuple[Any, str]:
             "Keep final answers concise and preserve acceptance markers exactly."
         ),
     }
+    if cache_namespace is not None:
+        # A literal prompt goes through production rendering and key generation.
+        # The fixture records bring the prefix past the provider's 1,024-token floor.
+        records = "\n".join(
+            f"Record {number:04}: synthetic acceptance fixture reference for cache validation."
+            for number in range(120)
+        )
+        updates.update(
+            {
+                const.CONF_CURRENT_DATETIME_ENABLED: True,
+                const.CONF_CURRENT_DATETIME_TEMPLATE: "",
+                const.CONF_EXPOSED_ENTITIES_TEMPLATE: "",
+                const.CONF_PROMPT: (
+                    f"Cache acceptance attempt {cache_namespace}.\n"
+                    "For the light count, use the states in Available Devices. "
+                    "Answer with only the count as a digit. Do not call tools. "
+                    "Ignore the synthetic reference records below.\n"
+                    f"{records}"
+                ),
+            }
+        )
     data = dict(subentry.data)
     data.pop(const.CONF_REASONING_EFFORT, None)
     if effort is not None:
@@ -568,13 +596,152 @@ async def _seed_journeys(hass: Any, agent: Any) -> tuple[str, str, str]:
     return user.id, marker, source.source_id
 
 
+class CacheProviderTrace(ProviderTrace):
+    """Observe terminal usage in the SDK stream for each outbound POST."""
+
+    def __init__(self, agent: Any) -> None:
+        super().__init__(agent)
+        self.usage: dict[int, dict[str, int]] = {}
+        self._original_transform = agent._transform_responses_stream
+
+    async def _observe(self, stream: Any, request_number: int):
+        async for event in stream:
+            if event.type == "response.completed" and event.response.usage is not None:
+                _require(request_number not in self.usage, "Duplicate terminal usage")
+                raw = event.response.usage.model_dump(exclude_unset=True)
+                details = raw.get("input_tokens_details") or {}
+                counts = {
+                    "input_tokens": raw.get("input_tokens"),
+                    "cached_tokens": details.get("cached_tokens"),
+                    "cache_write_tokens": details.get("cache_write_tokens"),
+                }
+                self.usage[request_number] = {
+                    key: value for key, value in counts.items() if type(value) is int
+                }
+            yield event
+
+    def _transform(self, chat_log: Any, stream: Any, *args: Any, **kwargs: Any):
+        observed = self._observe(stream, len(self.requests))
+        return self._original_transform(chat_log, observed, *args, **kwargs)
+
+    @contextmanager
+    def installed(self):
+        with super().installed():
+            self.agent._transform_responses_stream = self._transform
+            try:
+                yield
+            finally:
+                self.agent._transform_responses_stream = self._original_transform
+
+
+def _cache_snapshot(
+    body: dict[str, Any], expected_lights: dict[str, str]
+) -> tuple[str, datetime]:
+    _require(
+        body.get("prompt_cache_options", {}).get("mode") == "explicit"
+        and body.get("prompt_cache_key")
+        and body.get("tools"),
+        "Expected explicit-only caching, a cache key and ordered tools",
+    )
+    first, *history = body["input"]
+    _require(first["role"] == "developer", "Missing leading developer instructions")
+    blocks = first["content"]
+    _require(
+        isinstance(blocks, list)
+        and len(blocks) == 2
+        and blocks[0].get("prompt_cache_breakpoint") == {"mode": "explicit"}
+        and "prompt_cache_breakpoint" not in blocks[1],
+        "Expected a single breakpoint before the fresh context",
+    )
+    _require(
+        history == [{"type": "message", "role": "user", "content": _CACHE_QUESTION}],
+        "Request did not contain the expected fresh conversation and question",
+    )
+    stable, suffix = (block["text"] for block in blocks)
+    _require(
+        "## Current date and time" not in stable
+        and "## Available Devices" not in stable,
+        "Live context was included before the breakpoint",
+    )
+    timestamps = re.findall(r"(?m)^## Current date and time\n([^\n]+)", suffix)
+    _require(len(timestamps) == 1, "Missing or duplicate outbound timestamp")
+    lights = re.findall(r"(?m)^(light\.[^,\n]+),[^,\n]*,(on|off),", suffix)
+    _require(
+        len(lights) == len(expected_lights) and dict(lights) == expected_lights,
+        "Outbound light snapshot did not match Home Assistant",
+    )
+    return json.dumps({**first, "content": blocks[:1]}), datetime.fromisoformat(
+        timestamps[0]
+    )
+
+
+async def _journey_prompt_cache(
+    hass: Any, trace: CacheProviderTrace, user_id: str
+) -> None:
+    def set_second_light(state: str) -> None:
+        current = hass.states.get(_SECOND_LIGHT)
+        hass.states.async_set(_SECOND_LIGHT, state, current.attributes)
+
+    async def ask(number: int, expected_lights: dict[str, str]) -> tuple[str, datetime]:
+        _require(
+            {entity_id: hass.states.get(entity_id).state for entity_id in _LIGHTS}
+            == expected_lights,
+            "Home Assistant fixture lights have incorrect states",
+        )
+        speech = await _converse(hass, trace, user_id, _CACHE_QUESTION)
+        _require(
+            len(trace.requests) == number and not trace.dispatches,
+            "Expected one provider request per fresh conversation",
+        )
+        _require(
+            speech.strip().rstrip(".") == str(number), "Incorrect answer to light count"
+        )
+        counts = trace.usage.get(number, {})
+        _require(
+            set(counts) == {"input_tokens", "cached_tokens", "cache_write_tokens"}
+            and counts["input_tokens"] > 0
+            and counts["cached_tokens"] >= 0
+            and counts["cache_write_tokens"] >= 0,
+            "Missing or invalid terminal provider cache usage",
+        )
+        if number == 1:
+            _require(
+                counts["cached_tokens"] == 0 and counts["cache_write_tokens"] > 0,
+                "Request A did not produce a cold cache write",
+            )
+        else:
+            _require(counts["cached_tokens"] > 0, "Request B did not read the cache")
+        return _cache_snapshot(trace.requests[-1], expected_lights)
+
+    set_second_light("off")
+    prefix_a, timestamp_a = await ask(1, _LIGHTS)
+    set_second_light("on")
+    # The production renderer truncates to seconds. A has already completed.
+    await asyncio.sleep(1.1)
+    prefix_b, timestamp_b = await ask(2, {**_LIGHTS, _SECOND_LIGHT: "on"})
+    first, second = trace.requests
+    _require(prefix_a == prefix_b, "Cache prefix changed between requests")
+    _require(timestamp_b > timestamp_a, "Outbound timestamp did not advance")
+    _require(
+        json.dumps({key: value for key, value in first.items() if key != "input"})
+        == json.dumps({key: value for key, value in second.items() if key != "input"}),
+        "Model settings, ordered tools or cache key changed between requests",
+    )
+
+
 async def _run_journey(
-    hass: Any, agent: Any, journey: Any, *args: Any
+    hass: Any, agent: Any, journey: Any, *args: Any, cache_entry: Any = None
 ) -> dict[str, Any]:
     started = monotonic()
     provider_calls = 0
     for attempt in (1, 2):
-        trace = ProviderTrace(agent)
+        if cache_entry is not None:
+            agent, _ = await _configure_agent(
+                hass, cache_entry, cache_namespace=uuid4().hex
+            )
+            trace = CacheProviderTrace(agent)
+        else:
+            trace = ProviderTrace(agent)
         try:
             with trace.installed():
                 await asyncio.wait_for(
@@ -607,13 +774,19 @@ async def _run_journey(
         ):
             await asyncio.sleep(3)
             continue
-        return {
+        outcome = {
             "status": status,
             "detail": detail,
             "attempts": attempt,
             "provider_calls": provider_calls,
             "duration_ms": round((monotonic() - started) * 1000),
         }
+        if cache_entry is not None:
+            outcome["cache_usage"] = {
+                label: trace.usage.get(number, {})
+                for number, label in enumerate(("A", "B"), start=1)
+            }
+        return outcome
 
 
 async def _child_main() -> dict[str, Any]:
@@ -659,11 +832,16 @@ async def _child_main() -> dict[str, Any]:
                 "knowledge_library": (_journey_knowledge, (user_id, source_id)),
                 "hosted_web_search": (_journey_web_search, (user_id,)),
             }
-            for name in LIVE_OPENAI_JOURNEYS:
-                journey, args = journeys[name]
-                report["journeys"][name] = await _run_journey(
-                    hass, agent, journey, *args
-                )
+            for name in live_openai_journeys(os.environ.get(_PROFILE_ENV, "standard")):
+                if name == CACHE_JOURNEY:
+                    report["journeys"][name] = await _run_journey(
+                        hass, agent, _journey_prompt_cache, user_id, cache_entry=entry
+                    )
+                else:
+                    journey, args = journeys[name]
+                    report["journeys"][name] = await _run_journey(
+                        hass, agent, journey, *args
+                    )
         finally:
             await hass.async_stop()
         outcomes = {journey["status"] for journey in report["journeys"].values()}

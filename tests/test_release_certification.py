@@ -8,12 +8,12 @@ import pytest
 from ci.enhanced_evidence import SCHEMA, environment_fingerprint
 from ci.execution_contract import CONTRACT, expected_cases
 from ci.live_openai_evidence import (
-    LIVE_OPENAI_JOURNEYS,
     LIVE_OPENAI_MODELS,
     LIVE_OPENAI_REPORT,
     LIVE_OPENAI_SCHEMA,
     LIVE_OPENAI_WORKFLOW,
     live_openai_artifact_name,
+    live_openai_journeys,
 )
 from ci.release_certification import (
     ADVISORY_SDK_LANE,
@@ -184,7 +184,8 @@ class FakeActions:
                     "job_status": "success",
                     "status": "success",
                     "journeys": {
-                        name: {"status": "success"} for name in LIVE_OPENAI_JOURNEYS
+                        name: {"status": "success"}
+                        for name in live_openai_journeys("release")
                     },
                 },
             )

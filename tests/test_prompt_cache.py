@@ -98,6 +98,7 @@ def test_gpt_56_keeps_explicit_only_breakpoint_policy() -> None:
         "mode": "explicit",
         "ttl": "30m",
     }
+    assert optimized["input"][0]["role"] == "developer"
     assert optimized["input"][0]["content"] == [
         {
             "type": "input_text",

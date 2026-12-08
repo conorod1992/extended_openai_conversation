@@ -23,5 +23,6 @@ jobs:
     uses: ./.github/workflows/live-openai-full-e2e.yml
     with:
       model: ${{ matrix.model }}
+      release_models: true
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

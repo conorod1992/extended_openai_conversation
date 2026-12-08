@@ -881,6 +881,7 @@ async def test_explicit_prompt_cache_crosses_supported_sdk_wire(caller_options) 
         caller_options or {"mode": "explicit", "ttl": "30m"}
     )
     assert payload["metadata"] == {"purpose": "sdk-cache-contract"}
+    assert payload["input"][0]["role"] == "developer"
     assert payload["input"][0]["content"] == [
         {
             "type": "input_text",
