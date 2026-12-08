@@ -96,6 +96,16 @@ jobs:
                          if any(device["udid"] == phone for device in entries))
           print(f"iPhone 17 runtime: {runtime}")'
 
+      - name: Keep Swift packages on their pinned Git origins
+        run: |
+          set -euo pipefail
+          # A registry-form pin differs from a Git pin in Package.resolved.
+          # Override the registries on this disposable benchmark runner only.
+          for config in "$HOME/Library/org.swift.swiftpm/configuration" "$HOME/.swiftpm/configuration"; do
+            mkdir -p "$config"
+            printf '%s\n' '{"version":1,"registries":{}}' > "$config/registries.json"
+          done
+
       - name: Resolve stable Home Assistant version
         id: ha-version
         if: env.IOS_WARM_ONLY != 'true'
