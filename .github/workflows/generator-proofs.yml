@@ -1,9 +1,6 @@
-name: Generator proofs
+name: Generator proof alternatives benchmark
 on:
-  workflow_call:
   workflow_dispatch:
-  schedule:
-    - cron: "45 2 * * 0"
 permissions:
   contents: read
   packages: read
@@ -12,10 +9,21 @@ concurrency:
   cancel-in-progress: true
 jobs:
   proofs:
+    name: ${{ matrix.label }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {label: current-serial, source: 1b0fd32fa9ab512826a9b88128187e2b6e6e2230, proof: all}
+          - {label: current-split-completeness, source: 1b0fd32fa9ab512826a9b88128187e2b6e6e2230, proof: completeness}
+          - {label: current-split-seeds, source: 1b0fd32fa9ab512826a9b88128187e2b6e6e2230, proof: seeds}
+          - {label: shared-serial, source: 0d4fc10ea280b74ebc73613c1ed3bf2b110df41a, proof: all}
+          - {label: shared-split-completeness, source: 0d4fc10ea280b74ebc73613c1ed3bf2b110df41a, proof: completeness}
+          - {label: shared-split-seeds, source: 0d4fc10ea280b74ebc73613c1ed3bf2b110df41a, proof: seeds}
     timeout-minutes: 25
     container:
-      image: ghcr.io/${{ github.repository_owner }}/extended-openai-ci-stable:ha-stable
+      image: ghcr.io/${{ github.repository_owner }}/extended-openai-ci-stable:ha-stable@sha256:52c9c68811af72042155491b9c6011bb8a0023e4a480d5fad6a3d780a72bc2f1
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -24,21 +32,66 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ matrix.source }}
       - name: Reconcile test requirements
-        run: |
-          VERSION="$(python -c 'import json,urllib.request; print(json.load(urllib.request.urlopen("https://pypi.org/pypi/homeassistant/json",timeout=30))["info"]["version"])')"
-          PLUGIN_VERSION="$(python ci/resolve_ha_test_plugin.py "$VERSION")"
-          export EOAI_EXPECTED_HA_VERSION="$VERSION"
-          export EOAI_EXPECTED_HA_TEST_PLUGIN_VERSION="$PLUGIN_VERSION"
-          bash ci/reconcile_stable_environment.sh
+        env:
+          EOAI_EXPECTED_HA_VERSION: "2026.12.1"
+          EOAI_EXPECTED_HA_TEST_PLUGIN_VERSION: "0.13.370+eoai.ha2026.12.1.official.c75c9cebd"
+        run: bash ci/reconcile_stable_environment.sh
       - name: Prove generator completeness and reproducibility once
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: python -m pytest --noconftest ci/test_generated_valid_state_proofs.py -q --timeout=900 --junitxml=generator-proofs.xml
+          PROOF: ${{ matrix.proof }}
+        run: |
+          python - <<'PY'
+          from hashlib import sha256
+          import json
+          import os
+          from pathlib import Path
+          import pytest
+
+          class SuiteReporter:
+              def __init__(self):
+                  self.suites = []
+
+              def pytest_collection_modifyitems(self, items):
+                  module = items[0].module
+                  generate = module.generate
+
+                  def measured(seed, **options):
+                      suite = generate(seed, **options)
+                      cases = json.dumps(suite.cases, sort_keys=True).encode()
+                      self.suites.append({
+                          "seed": seed,
+                          "heavy": options["heavy"],
+                          "cases": len(suite.cases),
+                          "case_digest": sha256(cases).hexdigest(),
+                          "reviewed_inventory": suite.reviewed_inventory(),
+                      })
+                      return suite
+
+                  module.generate = measured
+
+              def pytest_sessionfinish(self, session, exitstatus):
+                  Path("generator-benchmark-suites.json").write_text(json.dumps(self.suites))
+
+          options = ["--noconftest", "ci/test_generated_valid_state_proofs.py",
+                     "-q", "--timeout=900", "--junitxml=generator-proofs.xml"]
+          selector = {
+              "completeness": "test_covering_generator_is_valid_complete_bounded_and_reproducible",
+              "seeds": "test_seed_changes_equivalent_covering_choice",
+          }.get(os.environ["PROOF"])
+          if selector:
+              options += ["-k", selector]
+          raise SystemExit(pytest.main(options, plugins=[SuiteReporter()]))
+          PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: generator-proofs
-          path: generator-proofs.xml
+          name: generator-proof-${{ matrix.label }}
+          path: |
+            generator-proofs.xml
+            generator-benchmark-suites.json
           if-no-files-found: error
           retention-days: 14
