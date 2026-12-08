@@ -108,11 +108,12 @@ def cache_identities(ios: Path, identity: dict) -> dict[str, str]:
         )
         if path.is_file()
     ]
+    package_identity = digest_files(locks)
     return {
         "IOS_BUILD_CACHE_ID": identity_key(identity),
         "IOS_CACHE_COMPATIBILITY": compatibility,
-        "IOS_INCREMENTAL_CACHE_ID": f"{compatibility}-{identity['ios_source_sha']}-{digest_files(locks)}",
-        "IOS_PACKAGES_CACHE_ID": digest_files(locks),
+        "IOS_INCREMENTAL_CACHE_ID": f"{compatibility}-{identity['ios_source_sha']}-{package_identity}",
+        "IOS_PACKAGES_CACHE_ID": package_identity,
         "IOS_TOOLS_CACHE_ID": f"{compatibility}-{digest_files(tools)}",
     }
 
@@ -161,20 +162,23 @@ def find_artifact(repository: str, name: str) -> dict | None:
     return None
 
 
-def validate_products(ios: Path, expected: dict) -> None:
-    bundle = ios / "eoai-native"
-    actual = json.loads((bundle / "identity.json").read_text())
+def validate_product_identity(ios: Path, expected: dict) -> None:
+    actual = json.loads((ios / "eoai-native/identity.json").read_text())
     if actual != expected:
         raise ValueError("Compiled iOS identity does not match this run")
-    products = bundle / "Build/Products"
+
+
+def validate_products(ios: Path, expected: dict) -> None:
+    validate_product_identity(ios, expected)
+    products = ios / "eoai-native/Build/Products"
     with timed("xctestrun lookup"):
-        if not list(products.glob("*.xctestrun")):
+        if next(products.glob("*.xctestrun"), None) is None:
             raise ValueError("Compiled iOS bundle has no xctestrun file")
     with timed("XCTest bundle lookup"):
-        if not list(products.rglob("*.xctest")):
+        if next(products.rglob("*.xctest"), None) is None:
             raise ValueError("Compiled iOS bundle has no XCTest bundle")
     with timed("simulator app lookup"):
-        if not list(products.rglob("*.app")):
+        if next(products.rglob("*.app"), None) is None:
             raise ValueError("Compiled iOS bundle has no simulator app")
 
 
@@ -321,7 +325,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=["identity", "restore", "package", "validate", "prune", "report"],
+        choices=["prepare", "package", "verify", "prune", "report"],
     )
     parser.add_argument("checkout", type=Path)
     args = parser.parse_args()
@@ -332,25 +336,25 @@ def main() -> None:
         report_timings(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"])
         return
     identity = build_identity(args.checkout)
-    if args.command != "identity" and os.environ.get(
-        "IOS_BUILD_CACHE_ID"
-    ) != identity_key(identity):
-        raise ValueError("Native inputs changed after resolving the build identity")
-    if args.command == "identity":
-        key = identity_key(identity)
-        # Dependencies do not change when only the UI journey changes.
+    key = identity_key(identity)
+    if args.command == "prepare":
         with open(os.environ["GITHUB_ENV"], "a") as stream:
             for name, value in cache_identities(args.checkout, identity).items():
                 stream.write(f"{name}={value}\n")
         print(f"Native identity: {key}")
-    elif args.command == "restore":
         hit = restore(args.checkout, identity)
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
             stream.write(f"hit={str(hit).lower()}\n")
-    elif args.command == "package":
+        return
+    if os.environ.get("IOS_BUILD_CACHE_ID") != key:
+        raise ValueError("Native inputs changed after resolving the build identity")
+    if args.command == "package":
         package(args.checkout, identity)
     else:
-        validate_products(args.checkout, identity)
+        # Restore already checked the extracted test products. Only the exact
+        # identity needs rechecking after preparation of the pinned checkout.
+        with timed("artifact identity recheck"):
+            validate_product_identity(args.checkout, identity)
 
 
 if __name__ == "__main__":

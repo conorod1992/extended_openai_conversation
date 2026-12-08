@@ -8,7 +8,13 @@ import pytest
 
 from ci.actions_schedule import enhanced_plan, python_matrix
 from ci.enhanced_certification import merge_lifetime_partitions
-from ci.execution_contract import CONTRACT, LIFETIME_PROFILES, check_execution, expected_cases, lifetime_errors
+from ci.execution_contract import (
+    CONTRACT,
+    LIFETIME_PROFILES,
+    check_execution,
+    expected_cases,
+    lifetime_errors,
+)
 from ci.pytest_execution import ExecutionLedger
 
 
@@ -154,18 +160,18 @@ def test_ios_cache_warms_default_branch_and_uses_exact_build_identity():
     assert triggers["push"]["branches"] == ["develop"]
     assert triggers["schedule"]
     steps = workflow["jobs"]["companion"]["steps"]
-    identity = next(
-        step["run"]
-        for step in steps
-        if step.get("name") == "Resolve exact native build cache identity"
-    )
-    assert 'python ci/ios_companion_build.py identity "$IOS_DIR"' in identity
     # Executable identity is verified by the native artifact helper. Incremental
     # caches have their own compatibility keys and intentionally allow restores.
     artifact = next(step for step in steps if step.get("id") == "ios-native")
-    assert 'ios_companion_build.py restore "$IOS_DIR"' in artifact["run"]
-    validate = next(step for step in steps if step.get("name") == "Validate native identity and report reuse")
-    assert 'ios_companion_build.py validate "$IOS_DIR"' in validate["run"]
+    assert 'ios_companion_build.py prepare "$IOS_DIR"' in artifact["run"]
+    verify = next(
+        step for step in steps if step.get("name") == "Recheck restored artifact identity"
+    )
+    assert verify["if"] == "steps.ios-native.outputs.hit == 'true'"
+    assert 'ios_companion_build.py verify "$IOS_DIR"' in verify["run"]
+    names = [step.get("name") for step in steps]
+    assert names.index("Patch pinned iOS E2E journey for EOAI") < steps.index(verify)
+    assert steps.index(verify) < names.index("Start fresh iOS simulator in background")
     restored = {
         step["with"]["key"]: step["with"]["path"]
         for step in steps

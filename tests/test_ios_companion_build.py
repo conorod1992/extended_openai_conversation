@@ -3,6 +3,7 @@
 import io
 import json
 import subprocess
+import sys
 import tarfile
 import zipfile
 
@@ -72,6 +73,23 @@ def test_identity_mismatch_or_missing_test_products_cannot_pass(tmp_path):
     (tmp_path / "eoai-native/Build/Products/Tests-UI.xctestrun").unlink()
     with pytest.raises(ValueError, match="xctestrun"):
         native.package(tmp_path, identity)
+
+
+def test_warm_recheck_rejects_changed_native_inputs_and_artifact_manifest(
+    tmp_path, monkeypatch
+):
+    identity = {"sdk": "27.0"}
+    bundle = products(tmp_path, identity)
+    monkeypatch.setattr(sys, "argv", ["ios_companion_build.py", "verify", str(tmp_path)])
+    monkeypatch.setenv("IOS_BUILD_CACHE_ID", native.identity_key(identity))
+    monkeypatch.setattr(native, "build_identity", lambda _: {"sdk": "27.1"})
+    with pytest.raises(ValueError, match="Native inputs changed"):
+        native.main()
+
+    monkeypatch.setattr(native, "build_identity", lambda _: identity)
+    (bundle / "identity.json").write_text(json.dumps({"sdk": "27.1"}))
+    with pytest.raises(ValueError, match="Compiled iOS identity"):
+        native.main()
 
 
 def test_lookup_skips_expired_wrong_workflow_and_pr_artifacts(monkeypatch):
