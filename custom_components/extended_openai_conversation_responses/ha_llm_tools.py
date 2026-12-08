@@ -16,7 +16,6 @@ from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 import hashlib
-import importlib
 import json
 import logging
 from types import ModuleType
@@ -26,6 +25,7 @@ from homeassistant.components import conversation
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er, intent, llm
+from homeassistant.helpers.importlib import async_import_module
 
 from .const import DOMAIN
 from .exceptions import EffectOutcomeUnknown, EffectReplayBlocked
@@ -600,7 +600,7 @@ async def async_discover(
     try:
         # Core's component only exists from HA 2026.8. The helper API above is
         # older and remains available without registering a manifest dependency.
-        llm_component = importlib.import_module("homeassistant.components.llm")
+        llm_component = await async_import_module(hass, "homeassistant.components.llm")
     except ImportError:
         llm_component = None
     apis = llm.async_get_apis(hass)

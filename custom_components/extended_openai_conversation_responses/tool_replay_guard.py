@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -16,6 +15,7 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant.components import conversation
+from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 
@@ -24,7 +24,9 @@ from .const import DOMAIN
 from .exceptions import EffectReplayBlocked, FunctionValidationInfrastructureError
 from .execution_arguments import _ResponseIdentity, execution_identity
 from .function_execution import (
+    _schema_contains_pattern,
     _schema_without_patterns,
+    async_validate_function_arguments,
     prepared_action_timing,
     retained_function_input,
     validate_function_arguments,
@@ -338,9 +340,15 @@ def _requires_patterned_key_classification(schema: Any) -> bool:
 
 
 def _replay_spec_needs_executor(spec: Mapping[str, Any]) -> bool:
-    """HA-owned callable normalisation stays on-loop; JSON membership does not."""
-    return "_ha_parameters" not in spec and _requires_patterned_key_classification(
-        spec.get("parameters")
+    """Detect JSON checks that must use bounded asynchronous validation."""
+    schema = spec.get("parameters")
+    return (
+        "_ha_parameters" not in spec
+        and isinstance(schema, Mapping)
+        and (
+            _schema_contains_pattern(schema)
+            or _requires_patterned_key_classification(schema)
+        )
     )
 
 
@@ -652,19 +660,20 @@ def remember_unacknowledged_calls(
         schemas.pop(oldest)
 
 
-def _patterned_replay_signature(
-    tool_input: llm.ToolInput, spec: Mapping[str, Any]
+async def _async_patterned_replay_signature(
+    hass: HomeAssistant, tool_input: llm.ToolInput, spec: Mapping[str, Any]
 ) -> str:
-    """Calculate the exact old canonical identity in a worker thread.
+    """Calculate the canonical identity with bounded regex validation.
 
-    This is the same validation/normalisation as _signature(prepared=False).
-    Unlike the old synchronous caller, unavailable regex proof is not silently
-    treated as evidence that a retry is different.
+    Pass normalized arguments to _signature and propagate regex worker failures
+    so the caller can block a replay whose equivalence could not be verified.
     """
     if isinstance(tool_input.tool_args, MalformedToolArguments):
         return _signature(tool_input)
     try:
-        arguments = validate_function_arguments(spec, tool_input.tool_args)
+        arguments = await async_validate_function_arguments(
+            hass, spec, tool_input.tool_args, distinguish_infrastructure=True
+        )
     except FunctionValidationInfrastructureError:
         raise
     except Exception as err:
@@ -725,8 +734,8 @@ async def async_was_unacknowledged_equivalent(
                 external=tool_input.external,
             )
             try:
-                actual = await asyncio.to_thread(
-                    _patterned_replay_signature, candidate, deepcopy(spec)
+                actual = await _async_patterned_replay_signature(
+                    entity.hass, candidate, deepcopy(spec)
                 )
             except FunctionValidationInfrastructureError as err:
                 raise HomeAssistantError(

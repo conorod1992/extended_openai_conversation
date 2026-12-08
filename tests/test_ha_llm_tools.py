@@ -1,11 +1,12 @@
 """HA-owned tools retain identity, isolation and the existing exchange contract."""
 
 import asyncio
-import builtins
 from copy import deepcopy
 from dataclasses import dataclass
+import importlib
 import json
 import sys
+from threading import get_ident
 from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -924,23 +925,37 @@ async def test_platform_selection_and_empty_contribution_are_isolated(hass):
 async def test_discovery_without_component_module_still_supports_custom_api(
     hass, monkeypatch
 ):
-    """Optional platform discovery must not be required for opaque custom APIs."""
+    """HA 2026.7 can discover helper APIs without retrying a blocking import."""
     api = register(hass, TestAPI(hass))
-    real_import = builtins.__import__
+    module_name = "homeassistant.components.llm"
+    real_import = importlib.import_module
+    loop_thread = get_ident()
+    import_threads = []
 
-    def import_without_component_llm(
-        name, globals=None, locals=None, fromlist=(), level=0
-    ):
-        if name == "homeassistant.components" and "llm" in fromlist:
-            raise ImportError("component unavailable")
-        return real_import(name, globals, locals, fromlist, level)
+    def import_without_component_llm(name, package=None):
+        if name == module_name:
+            import_threads.append(get_ident())
+            raise ModuleNotFoundError("component unavailable", name=name)
+        return real_import(name, package)
 
-    monkeypatch.setattr(builtins, "__import__", import_without_component_llm)
+    async def executor_job(function, *args):
+        return await asyncio.to_thread(function, *args)
+
+    hass.loop = asyncio.get_running_loop()
+    hass.async_add_import_executor_job = AsyncMock(side_effect=executor_job)
+    monkeypatch.delitem(sys.modules, module_name)
+    monkeypatch.setattr(importlib, "import_module", import_without_component_llm)
 
     snapshot = await ha_llm_tools.async_discover(hass, context())
-
     assert len(snapshot.tools) == 1
-    assert next(iter(snapshot.tools.values())).reference["api_id"] == api.id
+    reference = next(iter(snapshot.tools.values())).reference
+    assert reference["api_id"] == api.id
+
+    selected = await ha_llm_tools.async_discover(hass, context(), [reference])
+    assert list(selected.tools) == list(snapshot.tools)
+    assert snapshot.unavailable_sources == selected.unavailable_sources == []
+    assert len(import_threads) == 1
+    assert import_threads[0] != loop_thread
 
 
 # Consolidated HA LLM serializer/prompt compatibility regressions.
