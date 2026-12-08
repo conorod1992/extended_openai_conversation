@@ -990,7 +990,7 @@ def test_full_validation_cohort_can_certify_release():
 @pytest.mark.parametrize(
     "damage",
     [
-        "missing_ios",
+        "missing_child",
         "child_attempt",
         "failed_child",
         "expired",
@@ -1005,11 +1005,11 @@ def test_full_validation_cohort_can_certify_release():
 )
 def test_full_validation_cohort_rejects_incomplete_or_stale_proof(damage):
     actions = CohortActions()
-    if damage == "missing_ios":
+    if damage == "missing_child":
         actions.proof["runs"] = [
             row
             for row in actions.proof["runs"]
-            if row["workflow"] != "ios-companion-app.yml"
+            if row["workflow"] != "android-companion-app.yml"
         ]
     elif damage == "child_attempt":
         actions.runs["ci.yml"][0]["run_attempt"] = 2

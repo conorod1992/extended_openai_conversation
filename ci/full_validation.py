@@ -344,8 +344,7 @@ def main() -> int:
     workflows = tuple(
         (workflow, dict(inputs))
         for workflow, inputs in TEST_WORKFLOWS
-        if MODE != "quick"
-        or workflow not in {"ios-companion-app.yml", "generator-proofs.yml"}
+        if MODE != "quick" or workflow != "generator-proofs.yml"
     )
     for workflow, inputs in workflows:
         if workflow == "enhanced-stress.yml":
@@ -475,8 +474,8 @@ def main() -> int:
         f"Enhanced stress seed: `{STRESS_SEED}` (heavy)",
         f"Test workflows: {len(workflows)}",
         (
-            "Quick mode skips Enhanced long-lifetime, iOS, and nightly programme "
-            "release certification. This run cannot certify a release candidate."
+            "Quick mode skips Enhanced long-lifetime, generator proofs, and nightly "
+            "programme release certification. This run cannot certify a release candidate."
             if MODE == "quick"
             else "Nightly programme certification runs after all test workflows succeed."
         ),
@@ -488,7 +487,6 @@ def main() -> int:
     result_by_name = {item["workflow"]: (run, item) for item, run in results}
     for workflow, _ in (*TEST_WORKFLOWS, (CERTIFICATION_WORKFLOW, {})):
         if MODE == "quick" and workflow in {
-            "ios-companion-app.yml",
             "generator-proofs.yml",
             CERTIFICATION_WORKFLOW,
         }:

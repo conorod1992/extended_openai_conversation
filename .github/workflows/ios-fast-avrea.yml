@@ -1,0 +1,14 @@
+name: iOS Fast Avrea
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  companion:
+    uses: ./.github/workflows/ios-companion-app.yml
+    with:
+      avrea: true

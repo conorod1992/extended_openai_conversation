@@ -69,10 +69,14 @@ def python_selections(workflow=None):
     text = (workflow or ROOT / ".github/workflows/enhanced-stress.yml").read_text(
         encoding="utf-8"
     )
-    selections = {
-        campaign: paths.split()
-        for campaign, paths in re.findall(r"([a-z-]+)\) TEST_PATHS=\(([^)]+)\)", text)
-    }
+    selections = {}
+    for campaign, partition, paths in re.findall(
+        r"^ +([a-z-]+)(?::([a-z-]+))?\) TEST_PATHS=\(([^)]+)\)", text, re.M
+    ):
+        if partition:
+            selections.setdefault(campaign, []).extend(paths.split())
+        else:
+            selections[campaign] = paths.split()
     jobs = {
         "lifecycle-matrix": "ha-lifecycle-matrix",
         "browser": "browser",

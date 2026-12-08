@@ -29,6 +29,10 @@ CAMPAIGNS = (
     "process-chaos",
     "long-lifetime",
 )
+PYTHON_CAMPAIGN_PARTITIONS = {
+    "feature-crossroads": ("planner-seed", "planner-coverage", "live-transition", "core"),
+    "process-chaos": ("restore", "process-recovery"),
+}
 
 
 def enhanced_plan(
@@ -65,14 +69,16 @@ def enhanced_plan(
 
 
 def python_matrix(plan: dict, *, scheduled: bool) -> list[dict]:
-    """Keep lifetime processes on separate runners at the original intensity."""
+    """Keep isolated campaign partitions at their original intensity."""
     return [
         {"campaign": campaign, "intensity": intensity, "partition": partition}
         for campaign in plan["campaigns"]
         for intensity in plan["intensities"]
         if not (scheduled and campaign == "long-lifetime" and intensity == "heavy")
         for partition in (
-            ("reload", "uninterrupted") if campaign == "long-lifetime" else ("",)
+            ("reload", "uninterrupted")
+            if campaign == "long-lifetime"
+            else PYTHON_CAMPAIGN_PARTITIONS.get(campaign, ("",))
         )
     ]
 

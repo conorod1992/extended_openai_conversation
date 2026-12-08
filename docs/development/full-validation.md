@@ -1,13 +1,13 @@
 # Full validation
 
 Manual validation defaults to **quick**. It runs the ordinary workflows and
-heavy Enhanced campaigns, excluding iOS, long-lifetime soaks, generator proofs
+heavy Enhanced campaigns, excluding long-lifetime soaks, generator proofs
 and release certification. Use this mode while iterating. A successful quick
 run cannot certify a release.
 
-Select **full** explicitly for a settled release candidate. It retains native
-iOS acceptance, both long-lifetime partitions and the full generator proofs.
-After all 28 test workflows pass, programme certification checks both official
+Select **full** explicitly for a settled release candidate. It runs both
+long-lifetime partitions and the full generator proofs.
+After all 27 test workflows pass, programme certification checks both official
 Container architectures and the complete candidate-bound execution evidence.
 The stable HA version comes from this cohort's Enhanced certification artifact.
 HA dev is resolved once and passed to every dev consumer as an immutable SHA.
@@ -35,7 +35,7 @@ is at least an hour old and every workflow on the branch has finished. It verifi
 the ref still points to the cancelled attempt's commit. Quick runs never authorize
 a release.
 
-Full mode dispatches iOS and Enhanced first, then gives both heavy lifetime
+Full mode dispatches Enhanced first, then gives both heavy lifetime
 partitions up to ten minutes to start before dispatching the shorter workflows.
 Enhanced likewise uses a separate lifetime matrix and a start observer before
 releasing its remaining jobs. The observer waits for starts, not successful
@@ -98,9 +98,12 @@ The programme coverage guard preserves the pre-consolidation union of mandatory
 cases and all semantic minimums. Different HA versions, browser engines, and
 reload/uninterrupted lifetime processes remain separate coverage boundaries.
 Long-lifetime partitions remain scheduled weekly; daily Enhanced excludes them.
-iOS full acceptance runs weekly, on native-input pushes, explicit dispatch and
-full candidate validation. Build-only warming remains available with
-`warm_only=true`, alongside the existing exact native artifact reuse.
+**iOS Companion app acceptance** runs Mondays at 05:35 UTC on GitHub's
+standard `xcode-27` runner and can also be dispatched manually. Build-only
+warming remains available there with `warm_only=true`. **iOS Fast Avrea** is
+a separate manual workflow using `avrea-macos-27-8-vcpu` and Avrea's exact
+native bundle cache. Both workflows run the same iOS journey independently of
+Full Validation and release certification.
 
 Live OpenAI workflows remain separate because they call paid external providers.
 See [Actions execution policy](actions-policy.md) for PR selection and cadence.

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from ci import enhanced_certification as gate, enhanced_evidence as evidence
-from ci.actions_schedule import enhanced_plan
+from ci.actions_schedule import PYTHON_CAMPAIGN_PARTITIONS, enhanced_plan
 from ci.candidate_evidence import check_candidate
 from ci.execution_contract import CONTRACT, expected_cases
 
@@ -172,18 +172,34 @@ def test_all_except_long_lifetime_still_requires_all_remaining_evidence(
     for campaign in [*plan["campaigns"], "browser", "browser-firefox", "browser-webkit"]:
         if campaign == omitted:
             continue
-        row = lifecycle_item("stable", "2026.9.4")
-        row.pop("ha_point")
-        row.update(
-            campaign=campaign, intensity="heavy",
-            execution_cases=[{
-                "nodeid": node, "execution_id": "probe", "collected": True,
-                "executed": True, "outcome": "passed",
-            } for node in sorted(expected_cases(contract, campaign))],
-            measured_totals=contract.get("minimums", {}).get(campaign, {}),
-        )
-        rows.append(row)
-        jobs[f"{campaign} / heavy"] = "success"
+        partitions = PYTHON_CAMPAIGN_PARTITIONS.get(campaign, ("",))
+        nodes = sorted(expected_cases(contract, campaign))
+        for index, partition in enumerate(partitions):
+            row = lifecycle_item("stable", "2026.9.4")
+            row.pop("ha_point")
+            execution_id = f"{campaign}-{partition}" if partition else "probe"
+            row["execution_runs"][0]["execution_id"] = execution_id
+            row.update(
+                campaign=campaign,
+                intensity="heavy",
+                execution_cases=[
+                    {
+                        "nodeid": node,
+                        "execution_id": execution_id,
+                        "collected": True,
+                        "executed": True,
+                        "outcome": "passed",
+                    }
+                    for node in nodes[index::len(partitions)]
+                ],
+                measured_totals=contract["minimums"].get(campaign, {}) if index == 0 else {},
+            )
+            job_name = f"{campaign} / heavy"
+            if partition:
+                row["campaign_partition"] = partition
+                job_name += f" / {partition}"
+            rows.append(row)
+            jobs[job_name] = "success"
     for point, version in [("oldest", "2026.7.0"), ("stable", "2026.9.4"), ("dev", "2026.10.0.dev0")]:
         if point == omitted:
             continue

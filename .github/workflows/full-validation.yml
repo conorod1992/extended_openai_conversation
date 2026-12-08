@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Full coverage or quick (skip Enhanced long-lifetime and iOS; no release certification)
+        description: Full coverage or quick (skip Enhanced long-lifetime and generator proofs; no release certification)
         required: true
         type: choice
         default: quick

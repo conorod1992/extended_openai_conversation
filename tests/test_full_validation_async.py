@@ -142,6 +142,7 @@ def test_complete_quick_cohort_has_no_release_certificate(monkeypatch, tmp_path)
     assert proof["collector_run_id"] == "999"
     assert not {
         "ios-companion-app.yml",
+        "ios-fast-avrea.yml",
         "generator-proofs.yml",
         "nightly-programme.yml",
     } & {row["workflow"] for row in proof["runs"]}

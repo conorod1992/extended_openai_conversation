@@ -106,14 +106,11 @@ def test_validation_mode_dispatches_expected_inventory(
     assert driver.main() == int(failed)
     launched = [call.args[0] for call in dispatch.call_args_list]
     assert len(launched) == len(set(launched))
-    if mode == "full":
-        assert launched[:2] == ["ios-companion-app.yml", "enhanced-stress.yml"]
-    else:
-        assert launched[0] == "enhanced-stress.yml"
+    assert launched[0] == "enhanced-stress.yml"
+    assert {"ios-companion-app.yml", "ios-fast-avrea.yml"}.isdisjoint(launched)
     calls = {call.args[0]: call.args[1] for call in dispatch.call_args_list}
     expected = {name for name, _ in original}
     if mode == "quick":
-        expected.remove("ios-companion-app.yml")
         expected.remove("generator-proofs.yml")
     elif not failed:
         expected.add(driver.CERTIFICATION_WORKFLOW)
@@ -121,7 +118,7 @@ def test_validation_mode_dispatches_expected_inventory(
     assert driver.wait_for_lifetime_start.call_count == int(mode == "full")
     if mode == "full":
         priority = driver.wait_for_lifetime_start.call_args
-        assert priority.args[1:4] == (2, 1, driver.TARGET_SHA)
+        assert priority.args[1:4] == (1, 1, driver.TARGET_SHA)
         assert priority.args[4] == {
             "long-lifetime / heavy / reload",
             "long-lifetime / heavy / uninterrupted",
@@ -148,7 +145,7 @@ def test_validation_mode_dispatches_expected_inventory(
     summary = driver.SUMMARY_PATH.read_text()
     assert f"Mode: **{mode}**" in summary
     if mode == "quick":
-        assert "`ios-companion-app.yml` | skipped | quick mode" in summary
+        assert "`generator-proofs.yml` | skipped | quick mode" in summary
         assert "`nightly-programme.yml` | skipped | quick mode" in summary
 
 
@@ -306,16 +303,9 @@ def test_full_validation_includes_specialists_and_accounts_for_all_workflows():
     )
     workflows = [name for name, _ in ast.literal_eval(assignment.value)]
     assert len(workflows) == len(set(workflows))
-    assert "ios-companion-app.yml" in workflows
     assert dict(ast.literal_eval(assignment.value))["mutation.yml"] == {
         "campaign": "all"
     }
-    ios = (root / ".github/workflows/ios-companion-app.yml").read_text()
-    assert "workflow_dispatch:" in ios
-    # Default-branch cache warming coexists with candidate-bound manual runs.
-    assert 'cron: "35 5 * * 1"' in ios
-    assert "branches: [develop]" in ios
-    assert "pull_request:" not in ios
     assert {
         "android-companion-app.yml",
         "frontend-latency-diagnostics.yml",
@@ -327,6 +317,8 @@ def test_full_validation_includes_specialists_and_accounts_for_all_workflows():
     assert all((root / ".github" / "workflows" / name).is_file() for name in workflows)
     excluded = {
         "full-validation.yml",
+        "ios-companion-app.yml",
+        "ios-fast-avrea.yml",
         "full-validation-collect.yml",
         "full-validation-cleanup.yml",
         "pr-validation.yml",

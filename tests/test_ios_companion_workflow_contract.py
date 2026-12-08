@@ -23,7 +23,9 @@ def _workflow():
 def test_ios_companion_workflow_pins_upstream_source_and_exact_candidate():
     data = _workflow()
     job = data["jobs"]["companion"]
-    assert job["runs-on"] == "xcode-27"
+    assert job["runs-on"] == (
+        "${{ inputs.avrea && 'avrea-macos-27-8-vcpu' || 'xcode-27' }}"
+    )
     assert job["env"]["IOS_SOURCE_SHA"] == ("0a3002690caf19ab6267d7573390798199172146")
     checkout = next(
         step
@@ -42,19 +44,20 @@ def test_ios_companion_workflow_pins_upstream_source_and_exact_candidate():
     assert "rev-parse HEAD" in clone
 
 
-def test_ios_companion_workflow_warms_default_branch_without_pr_builds():
+def test_ios_companion_workflows_are_weekly_and_manual_only():
     data = _workflow()
     triggers = data.get("on", data.get(True))
-    assert set(triggers) == {"workflow_dispatch", "push", "schedule"}
-    assert triggers["push"] == {
-        "branches": ["develop"],
-        "paths": [
-            ".github/workflows/ios-companion-app.yml",
-            "ci/patch_ios_companion_e2e.py",
-            "ci/prepare_ios_build_tools.sh",
-            "ci/ios_companion_build.py",
-            "ci/ios_companion_runtime.py",
-        ],
+    assert set(triggers) == {"workflow_dispatch", "workflow_call", "schedule"}
+    assert "avrea" not in triggers["workflow_dispatch"]["inputs"]
+    assert triggers["workflow_call"]["inputs"]["avrea"]["default"] is False
+    fast = yaml.safe_load(
+        (ROOT / ".github/workflows/ios-fast-avrea.yml").read_text(encoding="utf-8")
+    )
+    assert fast["name"] == "iOS Fast Avrea"
+    assert set(fast.get("on", fast.get(True))) == {"workflow_dispatch"}
+    assert fast["jobs"]["companion"] == {
+        "uses": "./.github/workflows/ios-companion-app.yml",
+        "with": {"avrea": True},
     }
     assert triggers["schedule"] == [
         {"cron": "35 5 * * 1"},
@@ -148,12 +151,8 @@ def test_ios_companion_caches_expensive_build_state_across_retries():
     assert "github.sha" not in restore_derived["with"]["key"]
     assert "Logs" not in restore_derived["with"]["path"]
     assert restore_derived["with"]["path"].endswith("/ModuleCache.noindex\n")
-    identity = next(
-        step["run"]
-        for step in steps
-        if step.get("name") == "Resolve exact native build cache identity"
-    )
-    assert 'ios_companion_build.py identity "$IOS_DIR"' in identity
+    native = next(step for step in steps if step.get("id") == "github-native")
+    assert 'ios_companion_build.py prepare "$IOS_DIR"' in native["run"]
 
     save_derived = next(
         step for step in steps if step.get("name") == "Save iOS DerivedData cache"
@@ -220,10 +219,20 @@ def test_compiled_artifact_reuse_does_not_reuse_acceptance_evidence():
     assert publish["with"]["path"].endswith("/native-products.tar")
     assert publish["with"]["retention-days"] == 30
     package = next(step for step in steps if step.get("name") == "Package compiled iOS test products")
-    assert package["if"] == publish["if"]
     assert package["if"] == (
-        "steps.ios-native.outputs.hit != 'true' || env.IOS_WARM_ONLY == 'true' || github.event_name == 'schedule'"
+        "!inputs.avrea && (steps.ios-native.outputs.hit != 'true' "
+        "|| env.IOS_WARM_ONLY == 'true' || github.event_name == 'schedule')"
     )
+    assert publish["if"] == "steps.ios-native-package.outcome == 'success'"
+    restore_avrea = next(step for step in steps if step.get("id") == "avrea-native")
+    save_avrea = next(step for step in steps if step.get("name") == "Save exact Avrea native bundle")
+    assert restore_avrea["if"] == "inputs.avrea"
+    assert restore_avrea["with"] == save_avrea["with"]
+    assert "restore-keys" not in restore_avrea["with"]
+    assert "IOS_BUILD_CACHE_ID" in restore_avrea["with"]["key"]
+    verify = next(step for step in steps if step.get("id") == "ios-native")
+    assert 'ios_companion_build.py verify-cache "$IOS_DIR"' in verify["run"]
+    assert steps.index(restore_avrea) < steps.index(verify) < steps.index(build)
     assert steps.index(package) < steps.index(publish)
     prune = next(step for step in steps if step.get("name") == "Retain two reusable native build variants")
     assert prune["if"] == "always() && steps.ios-native-publish.outcome == 'success'"

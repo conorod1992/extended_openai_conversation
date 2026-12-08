@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime
 import hashlib
 import json
@@ -22,6 +23,15 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ".github/workflows/ios-companion-app.yml"
 
 
+@contextmanager
+def timed(label: str):
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        print(f"iOS timing {label}: {time.monotonic() - started:.3f}s", flush=True)
+
+
 def digest_files(paths: list[Path]) -> str:
     digest = hashlib.sha256()
     for path in paths:
@@ -31,18 +41,14 @@ def digest_files(paths: list[Path]) -> str:
 
 def build_identity(ios: Path) -> dict:
     """Everything capable of changing the native binaries or their load paths."""
-    return {
-        "schema": 2,
-        "ios_source_sha": os.environ["IOS_SOURCE_SHA"],
-        "architecture": platform.machine(),
-        "xcode": subprocess.check_output(["xcodebuild", "-version"], text=True).strip(),
-        "sdk": subprocess.check_output(
+    with timed("Xcode version"):
+        xcode = subprocess.check_output(["xcodebuild", "-version"], text=True).strip()
+    with timed("simulator SDK"):
+        sdk = subprocess.check_output(
             ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], text=True
-        ).strip(),
-        "checkout": str(ios.resolve()),
-        "configuration": "Debug",
-        "scheme": "Tests-UI",
-        "inputs": digest_files(
+        ).strip()
+    with timed("native input files"):
+        inputs = digest_files(
             [
                 ROOT / "ci/patch_ios_companion_e2e.py",
                 *[
@@ -53,7 +59,17 @@ def build_identity(ios: Path) -> dict:
                     ).splitlines()
                 ],
             ]
-        ),
+        )
+    return {
+        "schema": 2,
+        "ios_source_sha": os.environ["IOS_SOURCE_SHA"],
+        "architecture": platform.machine(),
+        "xcode": xcode,
+        "sdk": sdk,
+        "checkout": str(ios.resolve()),
+        "configuration": "Debug",
+        "scheme": "Tests-UI",
+        "inputs": inputs,
     }
 
 
@@ -92,11 +108,12 @@ def cache_identities(ios: Path, identity: dict) -> dict[str, str]:
         )
         if path.is_file()
     ]
+    package_identity = digest_files(locks)
     return {
         "IOS_BUILD_CACHE_ID": identity_key(identity),
         "IOS_CACHE_COMPATIBILITY": compatibility,
-        "IOS_INCREMENTAL_CACHE_ID": f"{compatibility}-{identity['ios_source_sha']}-{digest_files(locks)}",
-        "IOS_PACKAGES_CACHE_ID": digest_files(locks),
+        "IOS_INCREMENTAL_CACHE_ID": f"{compatibility}-{identity['ios_source_sha']}-{package_identity}",
+        "IOS_PACKAGES_CACHE_ID": package_identity,
         "IOS_TOOLS_CACHE_ID": f"{compatibility}-{digest_files(tools)}",
     }
 
@@ -145,18 +162,24 @@ def find_artifact(repository: str, name: str) -> dict | None:
     return None
 
 
-def validate_products(ios: Path, expected: dict) -> None:
-    bundle = ios / "eoai-native"
-    actual = json.loads((bundle / "identity.json").read_text())
+def validate_product_identity(ios: Path, expected: dict) -> None:
+    actual = json.loads((ios / "eoai-native/identity.json").read_text())
     if actual != expected:
         raise ValueError("Compiled iOS identity does not match this run")
-    products = bundle / "Build/Products"
-    if not list(products.glob("*.xctestrun")):
-        raise ValueError("Compiled iOS bundle has no xctestrun file")
-    if not list(products.rglob("*.xctest")):
-        raise ValueError("Compiled iOS bundle has no XCTest bundle")
-    if not list(products.rglob("*.app")):
-        raise ValueError("Compiled iOS bundle has no simulator app")
+
+
+def validate_products(ios: Path, expected: dict) -> None:
+    validate_product_identity(ios, expected)
+    products = ios / "eoai-native/Build/Products"
+    with timed("xctestrun lookup"):
+        if next(products.glob("*.xctestrun"), None) is None:
+            raise ValueError("Compiled iOS bundle has no xctestrun file")
+    with timed("XCTest bundle lookup"):
+        if next(products.rglob("*.xctest"), None) is None:
+            raise ValueError("Compiled iOS bundle has no XCTest bundle")
+    with timed("simulator app lookup"):
+        if next(products.rglob("*.app"), None) is None:
+            raise ValueError("Compiled iOS bundle has no simulator app")
 
 
 def restore(ios: Path, identity: dict) -> bool:
@@ -216,10 +239,16 @@ def restore(ios: Path, identity: dict) -> bool:
     return True
 
 
-def package(ios: Path, identity: dict) -> None:
-    bundle = ios / "eoai-native"
-    (bundle / "identity.json").write_text(json.dumps(identity, sort_keys=True) + "\n")
+def record_products(ios: Path, identity: dict) -> None:
+    (ios / "eoai-native/identity.json").write_text(
+        json.dumps(identity, sort_keys=True) + "\n"
+    )
     validate_products(ios, identity)
+
+
+def package(ios: Path, identity: dict) -> None:
+    record_products(ios, identity)
+    bundle = ios / "eoai-native"
     with tarfile.open(ios / "native-products.tar", "w") as packed:
         packed.add(bundle / "identity.json", arcname="identity.json")
         packed.add(bundle / "Build/Products", arcname="Build/Products")
@@ -302,7 +331,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=["identity", "restore", "package", "validate", "prune", "report"],
+        choices=[
+            "identity",
+            "prepare",
+            "package",
+            "record-cache",
+            "verify",
+            "verify-cache",
+            "prune",
+            "report",
+        ],
     )
     parser.add_argument("checkout", type=Path)
     args = parser.parse_args()
@@ -313,25 +351,31 @@ def main() -> None:
         report_timings(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"])
         return
     identity = build_identity(args.checkout)
-    if args.command != "identity" and os.environ.get(
-        "IOS_BUILD_CACHE_ID"
-    ) != identity_key(identity):
-        raise ValueError("Native inputs changed after resolving the build identity")
-    if args.command == "identity":
-        key = identity_key(identity)
-        # Dependencies do not change when only the UI journey changes.
+    key = identity_key(identity)
+    if args.command in {"identity", "prepare"}:
         with open(os.environ["GITHUB_ENV"], "a") as stream:
             for name, value in cache_identities(args.checkout, identity).items():
                 stream.write(f"{name}={value}\n")
         print(f"Native identity: {key}")
-    elif args.command == "restore":
+        if args.command == "identity":
+            return
         hit = restore(args.checkout, identity)
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
             stream.write(f"hit={str(hit).lower()}\n")
-    elif args.command == "package":
+        return
+    if os.environ.get("IOS_BUILD_CACHE_ID") != key:
+        raise ValueError("Native inputs changed after resolving the build identity")
+    if args.command == "package":
         package(args.checkout, identity)
-    else:
+    elif args.command == "record-cache":
+        record_products(args.checkout, identity)
+    elif args.command == "verify-cache":
         validate_products(args.checkout, identity)
+    else:
+        # Restore already checked the extracted test products. Only the exact
+        # identity needs rechecking after preparation of the pinned checkout.
+        with timed("artifact identity recheck"):
+            validate_product_identity(args.checkout, identity)
 
 
 if __name__ == "__main__":

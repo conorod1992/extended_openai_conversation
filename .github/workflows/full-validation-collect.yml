@@ -6,7 +6,6 @@ on:
   workflow_run:
     workflows:
       - "Full validation"
-      - "iOS Companion app acceptance"
       - "Enhanced nightly acceptance and stress"
       - "Generator proofs"
       - "ci"

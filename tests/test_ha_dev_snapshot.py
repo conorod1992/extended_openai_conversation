@@ -203,7 +203,7 @@ def test_full_cohort_dispatches_one_pin_to_every_dev_consumer(monkeypatch, tmp_p
     assert driver.main() == 0
     driver.wait_for_lifetime_start.assert_called_once()
     assert driver.wait_for_lifetime_start.call_args.args[1:4] == (
-        2,
+        1,
         1,
         driver.TARGET_SHA,
     )
