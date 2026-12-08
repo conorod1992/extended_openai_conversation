@@ -165,7 +165,9 @@ def test_ios_cache_warms_default_branch_and_uses_exact_build_identity():
     artifact = next(step for step in steps if step.get("id") == "ios-native")
     assert 'ios_companion_build.py prepare "$IOS_DIR"' in artifact["run"]
     verify = next(
-        step for step in steps if step.get("name") == "Recheck restored artifact identity"
+        step
+        for step in steps
+        if step.get("name") == "Recheck restored artifact identity"
     )
     assert verify["if"] == "steps.ios-native.outputs.hit == 'true'"
     assert 'ios_companion_build.py verify "$IOS_DIR"' in verify["run"]

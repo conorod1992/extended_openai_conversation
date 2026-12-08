@@ -84,36 +84,6 @@ jobs:
           restore-keys: |
             ios-ha-pip-v1-${{ runner.os }}-${{ runner.arch }}-py314-${{ steps.ha-version.outputs.version }}-
 
-      - name: Install stable Home Assistant runtime
-        id: ha-install
-        if: env.IOS_WARM_ONLY != 'true'
-        run: |
-          set -euo pipefail
-          python -m pip install "homeassistant==$EOAI_EXPECTED_HA_VERSION"
-          python ci/install_ha_dependencies.py --manifest custom_components/extended_openai_conversation_responses/manifest.json
-          python -m pip check
-
-      - name: Save Python wheel cache
-        if: github.ref_name == github.event.repository.default_branch && steps.ha-install.outcome == 'success' && steps.ha-pip-cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/Library/Caches/pip
-          key: ios-ha-pip-v1-${{ runner.os }}-${{ runner.arch }}-py314-${{ steps.ha-version.outputs.version }}-${{ env.IOS_PIP_CACHE_ID }}
-
-      - name: Start disposable Home Assistant
-        if: env.IOS_WARM_ONLY != 'true'
-        run: |
-          set -euo pipefail
-          READY="$RUNNER_TEMP/companion-ready.json"
-          python ci/companion_app_server.py \
-            --classic-dashboard \
-            --config "$RUNNER_TEMP/companion-ha" \
-            --component custom_components/extended_openai_conversation_responses \
-            --ready "$READY" \
-            > "$RUNNER_TEMP/companion-ha.log" 2>&1 &
-          echo $! > "$RUNNER_TEMP/companion-ha.pid"
-
       - name: Clone pinned Home Assistant iOS source
         run: |
           set -euo pipefail
@@ -213,6 +183,38 @@ jobs:
       - name: Start fresh iOS simulator in background
         if: env.IOS_WARM_ONLY != 'true'
         run: python ci/ios_companion_runtime.py simulator-start
+
+      # Install HA while the simulator finishes booting. Native identity checks
+      # run before boot so they do not wait on simulator initialization.
+      - name: Install stable Home Assistant runtime
+        id: ha-install
+        if: env.IOS_WARM_ONLY != 'true'
+        run: |
+          set -euo pipefail
+          python -m pip install "homeassistant==$EOAI_EXPECTED_HA_VERSION"
+          python ci/install_ha_dependencies.py --manifest custom_components/extended_openai_conversation_responses/manifest.json
+          python -m pip check
+
+      - name: Save Python wheel cache
+        if: github.ref_name == github.event.repository.default_branch && steps.ha-install.outcome == 'success' && steps.ha-pip-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/pip
+          key: ios-ha-pip-v1-${{ runner.os }}-${{ runner.arch }}-py314-${{ steps.ha-version.outputs.version }}-${{ env.IOS_PIP_CACHE_ID }}
+
+      - name: Start disposable Home Assistant
+        if: env.IOS_WARM_ONLY != 'true'
+        run: |
+          set -euo pipefail
+          READY="$RUNNER_TEMP/companion-ready.json"
+          python ci/companion_app_server.py \
+            --classic-dashboard \
+            --config "$RUNNER_TEMP/companion-ha" \
+            --component custom_components/extended_openai_conversation_responses \
+            --ready "$READY" \
+            > "$RUNNER_TEMP/companion-ha.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/companion-ha.pid"
 
       - name: Prepare pinned iOS host build tools
         id: ios-buildtools-prepare

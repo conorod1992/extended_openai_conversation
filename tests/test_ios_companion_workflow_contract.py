@@ -305,8 +305,10 @@ def test_services_start_before_compilation_but_readiness_gates_testing():
     names = [step.get("name") for step in steps]
     build = names.index("Build pinned iOS app and test runner once")
     ready = names.index("Wait for fresh simulator and Home Assistant")
-    assert names.index("Start fresh iOS simulator in background") < build
-    assert names.index("Start disposable Home Assistant") < build
+    simulator = names.index("Start fresh iOS simulator in background")
+    install = names.index("Install stable Home Assistant runtime")
+    start_ha = names.index("Start disposable Home Assistant")
+    assert simulator < install < start_ha < build
     assert build < ready < names.index("Run genuine iOS Companion journey")
     ha = steps[names.index("Start disposable Home Assistant")]["run"]
     assert "sleep" not in ha

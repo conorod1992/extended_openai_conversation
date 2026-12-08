@@ -80,7 +80,9 @@ def test_warm_recheck_rejects_changed_native_inputs_and_artifact_manifest(
 ):
     identity = {"sdk": "27.0"}
     bundle = products(tmp_path, identity)
-    monkeypatch.setattr(sys, "argv", ["ios_companion_build.py", "verify", str(tmp_path)])
+    monkeypatch.setattr(
+        sys, "argv", ["ios_companion_build.py", "verify", str(tmp_path)]
+    )
     monkeypatch.setenv("IOS_BUILD_CACHE_ID", native.identity_key(identity))
     monkeypatch.setattr(native, "build_identity", lambda _: {"sdk": "27.1"})
     with pytest.raises(ValueError, match="Native inputs changed"):
