@@ -30,7 +30,7 @@ permissions:
 # Queue before allocating a macOS runner. A completed artifact is visible before
 # the next candidate starts, preventing duplicate cold builds across branches.
 concurrency:
-  group: ios-companion-native-xcode27
+  group: ios-companion-native-avrea-benchmark
   cancel-in-progress: false
   queue: max
 
@@ -167,13 +167,33 @@ jobs:
           test "$(git -C "$IOS_DIR" rev-parse HEAD)" = "$IOS_SOURCE_SHA"
           echo "IOS_DIR=$IOS_DIR" >> "$GITHUB_ENV"
 
-      # Artifacts can be reused across immutable validation branches, including
-      # when no default-branch cache is warm yet. Acceptance is always rerun.
-      - name: Resolve native identity and restore exact compiled iOS test artifact
+      - name: Resolve exact native cache identity
+        run: python ci/ios_companion_build.py identity "$IOS_DIR"
+
+      - name: Restore exact Avrea native bundle
+        id: avrea-native-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.IOS_DIR }}/eoai-native/identity.json
+            ${{ env.IOS_DIR }}/eoai-native/Build/Products
+          key: benchmark-ios-avrea-v1-${{ env.IOS_BUILD_CACHE_ID }}
+
+      - name: Verify the exact Avrea native cache hit
         id: ios-native
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: python ci/ios_companion_build.py prepare "$IOS_DIR"
+          NATIVE_CACHE_HIT: ${{ steps.avrea-native-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [[ "$NATIVE_CACHE_HIT" == true ]]; then
+            python ci/ios_companion_build.py verify-cache "$IOS_DIR"
+            echo 'hit=true' >> "$GITHUB_OUTPUT"
+          elif [[ "$IOS_REQUIRE_NATIVE_ARTIFACT" == true ]]; then
+            echo 'Required exact Avrea cache entry unavailable' >&2
+            exit 1
+          else
+            echo 'hit=false' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Restore iOS DerivedData cache
         id: ios-deriveddata-cache
@@ -282,18 +302,15 @@ jobs:
         if: steps.ios-native.outputs.hit != 'true' || env.IOS_WARM_ONLY == 'true' || github.event_name == 'schedule'
         run: python ci/ios_companion_build.py package "$IOS_DIR"
 
-      # Downloads do not renew artifact expiry. Weekly runs and explicit warming
-      # republish verified products even on a hit, without reusing test results.
-      - name: Publish reusable compiled iOS test artifact
+      - name: Save exact Avrea native bundle
         id: ios-native-publish
-        if: steps.ios-native.outputs.hit != 'true' || env.IOS_WARM_ONLY == 'true' || github.event_name == 'schedule'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.ios-native.outputs.hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: ios-native-${{ env.IOS_BUILD_CACHE_ID }}
-          path: ${{ env.IOS_DIR }}/native-products.tar
-          if-no-files-found: error
-          retention-days: 30
-          overwrite: true
+          path: |
+            ${{ env.IOS_DIR }}/eoai-native/identity.json
+            ${{ env.IOS_DIR }}/eoai-native/Build/Products
+          key: benchmark-ios-avrea-v1-${{ env.IOS_BUILD_CACHE_ID }}
 
       - name: Save iOS DerivedData cache
         if: github.ref_name == github.event.repository.default_branch && steps.ios-native-build.outcome == 'success' && steps.ios-deriveddata-cache.outputs.cache-hit != 'true'
