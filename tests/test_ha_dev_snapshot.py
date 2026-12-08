@@ -210,10 +210,12 @@ def test_full_cohort_dispatches_one_pin_to_every_dev_consumer(monkeypatch, tmp_p
     driver.resolve_ha_dev_sha.assert_called_once_with("")
     assert dispatched.keys() >= HA_DEV_WORKFLOWS
     for name, original in TEST_WORKFLOWS:
-        assert dispatched[name] == {
-            **original,
-            **({"ha_dev_sha": DEV_SHA} if name in HA_DEV_WORKFLOWS else {}),
-        }
+        expected = dict(original)
+        if name in HA_DEV_WORKFLOWS:
+            expected["ha_dev_sha"] = DEV_SHA
+        if name == "enhanced-stress.yml":
+            expected["lifetime_profile"] = "full-validation"
+        assert dispatched[name] == expected
     assert dispatched[driver.CERTIFICATION_WORKFLOW]["ha_dev_sha"] == DEV_SHA
     assert inventory == TEST_WORKFLOWS
 
