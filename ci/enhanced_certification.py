@@ -10,13 +10,13 @@ import sys
 from urllib.request import Request, urlopen
 
 try:
-    from .actions_schedule import CAMPAIGNS
+    from .actions_schedule import CAMPAIGNS, PYTHON_CAMPAIGN_PARTITIONS
     from .candidate_evidence import check_candidate, valid_sha
     from .compatibility_evidence import check_ha_environment, check_stable_point
     from .enhanced_evidence import SCHEMA, write_json
     from .execution_contract import CONTRACT, check_execution, expected_cases
 except ImportError:
-    from actions_schedule import CAMPAIGNS
+    from actions_schedule import CAMPAIGNS, PYTHON_CAMPAIGN_PARTITIONS
     from candidate_evidence import check_candidate, valid_sha
     from compatibility_evidence import check_ha_environment, check_stable_point
     from enhanced_evidence import SCHEMA, write_json
@@ -67,9 +67,9 @@ def merge_browser_partitions(rows: list[dict]) -> dict:
 def merge_partitions(
     rows: list[dict], campaign: str, field: str, partitions: set[str]
 ) -> dict:
-    assert len(rows) == 2
+    assert len(rows) == len(partitions), f"Incorrect partition count for {campaign}"
     assert {row.get(field) for row in rows} == partitions
-    first, second = rows
+    first = rows[0]
     for key in (
         "schema",
         "campaign",
@@ -83,10 +83,8 @@ def merge_partitions(
         "source_version",
         "target_version",
     ):
-        assert first.get(key) == second.get(key), key
+        assert all(row.get(key) == first.get(key) for row in rows), key
     assert first["campaign"] == campaign
-    nodes = [{case["nodeid"] for case in row["execution_cases"]} for row in rows]
-    overlap = nodes[0] & nodes[1]
     if campaign == "browser":
         policy = json.loads(CONTRACT.read_text(encoding="utf-8"))
         inventory = json.loads(
@@ -116,7 +114,10 @@ def merge_partitions(
                     assert "skipped" in allowance.get("outcomes", [])
         # check_execution still enforces allowance expiry, review, and a genuine pass.
     else:
-        assert not overlap, "Overlapping lifetime partitions"
+        nodes = [{case["nodeid"] for case in row["execution_cases"]} for row in rows]
+        assert len(set.union(*nodes)) == sum(map(len, nodes)), (
+            f"Overlapping {campaign} partitions"
+        )
     merged = dict(first)
     merged[field] = "merged"
     merged["status"] = (
@@ -185,7 +186,11 @@ def main(root: Path) -> int:
         item = json.loads(path.read_text(encoding="utf-8"))
         assert item["schema"] == SCHEMA, path
         key = (item["campaign"], item["intensity"], item.get("ha_point"))
-        if item.get("lifetime_partition") or item.get("browser_partition"):
+        if (
+            key[0] in PYTHON_CAMPAIGN_PARTITIONS
+            or item.get("lifetime_partition")
+            or item.get("browser_partition")
+        ):
             partitioned.setdefault(key, []).append(item)
             artifact_names[key] = "isolated execution partitions"
             continue
@@ -194,11 +199,18 @@ def main(root: Path) -> int:
         artifact_names[key] = path.parent.name
     for key, rows in partitioned.items():
         assert key not in found, key
-        found[key] = (
-            merge_browser_partitions(rows)
-            if key[0] == "browser"
-            else merge_lifetime_partitions(rows)
-        )
+        campaign = key[0]
+        if campaign in PYTHON_CAMPAIGN_PARTITIONS:
+            found[key] = merge_partitions(
+                rows,
+                campaign,
+                "campaign_partition",
+                set(PYTHON_CAMPAIGN_PARTITIONS[campaign]),
+            )
+        elif campaign == "browser":
+            found[key] = merge_browser_partitions(rows)
+        else:
+            found[key] = merge_lifetime_partitions(rows)
     full_programme = (
         selected == "all"
         and set(campaigns) == set(CAMPAIGNS)
@@ -241,21 +253,19 @@ def main(root: Path) -> int:
             else f"{'browser' if campaign == 'browser-diagnostics' else campaign} / {intensity}"
         )
         actual = conclusions.get(job_name, "unverified")
-        if item and (
-            item.get("lifetime_partition") == "merged"
-            or item.get("browser_partition") == "merged"
-        ):
-            partitions = (
-                ("static", "native")
-                if campaign == "browser"
-                else ("reload", "uninterrupted")
-            )
-            partition_results = [
-                conclusions.get(f"{job_name} / {partition}", "unverified")
-                for partition in partitions
-            ]
+        partitions = PYTHON_CAMPAIGN_PARTITIONS.get(campaign, ())
+        if item and item.get("browser_partition") == "merged":
+            partitions = ("static", "native")
+        if item and item.get("lifetime_partition") == "merged":
+            partitions = ("reload", "uninterrupted")
+        if partitions:
             actual = (
-                "success" if partition_results == ["success", "success"] else "failure"
+                "success"
+                if all(
+                    conclusions.get(f"{job_name} / {part}") == "success"
+                    for part in partitions
+                )
+                else "failure"
             )
         status = (
             "success"

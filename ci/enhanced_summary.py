@@ -487,6 +487,7 @@ def main() -> None:
         {
             **metadata,
             "browser_partition": os.environ.get("EOAI_BROWSER_PARTITION", ""),
+            "campaign_partition": os.environ.get("EOAI_CAMPAIGN_PARTITION", ""),
             "lifetime_partition": os.environ.get("EOAI_LIFETIME_PARTITION", ""),
             **({"lifetime_measurements": lifetime_measurements} if lifetime_measurements else {}),
             "tests_traced": sum(

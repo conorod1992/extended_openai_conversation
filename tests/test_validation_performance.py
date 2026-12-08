@@ -2,13 +2,15 @@
 
 from copy import deepcopy
 import json
+from pathlib import Path
+import re
 from types import SimpleNamespace
 
 import pytest
 
-from ci.actions_schedule import enhanced_plan, python_matrix
-from ci.enhanced_certification import merge_lifetime_partitions
-from ci.execution_contract import CONTRACT, LIFETIME_PROFILES, check_execution, expected_cases, lifetime_errors
+from ci.actions_schedule import PYTHON_CAMPAIGN_PARTITIONS, enhanced_plan, python_matrix
+from ci.enhanced_certification import merge_lifetime_partitions, merge_partitions
+from ci.execution_contract import CONTRACT, LIFETIME_PROFILES, check_execution, expected_cases, lifetime_errors, selected
 from ci.pytest_execution import ExecutionLedger
 
 
@@ -137,6 +139,46 @@ def test_scheduled_matrix_preserves_original_intensities():
         scheduled=False,
     )
     assert len(manual) == 4
+
+
+@pytest.mark.parametrize("campaign", PYTHON_CAMPAIGN_PARTITIONS)
+def test_isolated_campaigns_preserve_the_reviewed_inventory(campaign):
+    policy = json.loads(CONTRACT.read_text(encoding="utf-8"))
+    expected = expected_cases(policy, campaign)
+    workflow = Path(__file__).resolve().parents[1] / ".github/workflows/enhanced-stress.yml"
+    parts = dict(re.findall(
+        rf"^ +{campaign}:([a-z-]+)\) TEST_PATHS=\(([^)]+)\)",
+        workflow.read_text(encoding="utf-8"),
+        re.M,
+    ))
+    matrix = python_matrix(
+        enhanced_plan("workflow_dispatch", campaign=campaign, intensity="all"),
+        scheduled=False,
+    )
+    for intensity in ("normal", "heavy"):
+        assert {row["partition"] for row in matrix if row["intensity"] == intensity} == set(parts)
+    rows = []
+    for part, selectors in parts.items():
+        cases = [
+            {"nodeid": node, "collected": True, "executed": True, "outcome": "passed"}
+            for node in sorted(expected)
+            if any(selected(node, selector) for selector in selectors.split())
+        ]
+        assert cases
+        rows.append({
+            "campaign": campaign,
+            "campaign_partition": part,
+            "status": "success",
+            "execution_cases": cases,
+        })
+    rows[0]["measured_totals"] = policy["minimums"].get(campaign, {})
+    merged = merge_partitions(rows, campaign, "campaign_partition", set(parts))
+    assert check_execution(merged, policy) == []
+    with pytest.raises(AssertionError, match="Incorrect partition count"):
+        merge_partitions(rows[:-1], campaign, "campaign_partition", set(parts))
+    rows[0]["execution_cases"].extend(rows[1]["execution_cases"])
+    with pytest.raises(AssertionError, match="Overlapping"):
+        merge_partitions(rows, campaign, "campaign_partition", set(parts))
 
 
 def test_ios_cache_warms_default_branch_and_uses_exact_build_identity():
