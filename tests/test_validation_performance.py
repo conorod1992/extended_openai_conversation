@@ -200,12 +200,11 @@ def test_ios_cache_warms_default_branch_and_uses_exact_build_identity():
         ).read_text(encoding="utf-8")
     )
     triggers = workflow.get("on", workflow.get(True))
-    assert triggers["push"]["branches"] == ["develop"]
     assert triggers["schedule"]
     steps = workflow["jobs"]["companion"]["steps"]
     # Executable identity is verified by the native artifact helper. Incremental
     # caches have their own compatibility keys and intentionally allow restores.
-    artifact = next(step for step in steps if step.get("id") == "ios-native")
+    artifact = next(step for step in steps if step.get("id") == "github-native")
     assert 'ios_companion_build.py prepare "$IOS_DIR"' in artifact["run"]
     verify = next(
         step for step in steps if step.get("name") == "Recheck restored artifact identity"
@@ -225,11 +224,14 @@ def test_ios_cache_warms_default_branch_and_uses_exact_build_identity():
         for step in steps
         if step.get("uses", "").startswith("actions/cache/save@")
     }
-    assert len(restored) == len(saved) == 4
+    assert len(restored) == len(saved) == 5
     assert restored == saved
     for step in steps:
         if step.get("uses", "").startswith("actions/cache/save@"):
-            assert "github.event.repository.default_branch" in step["if"]
+            if step["name"] == "Save exact Avrea native bundle":
+                assert step["if"] == "inputs.avrea && steps.ios-native-build.outcome == 'success'"
+            else:
+                assert "github.event.repository.default_branch" in step["if"]
 
 
 @pytest.mark.parametrize(

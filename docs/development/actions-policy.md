@@ -60,7 +60,7 @@ suites no longer repeat on every merge into `develop`.
 | Mutation, native architecture, resource constraints | Weekly | Full |
 | Recovery, IPv6, frontend/backend skew, HA upgrade, HACS lifecycle | Weekly and relevant PRs | Full |
 | Android Companion | Narrowly relevant PRs and weekly | Full |
-| iOS Companion | Weekly, native-input pushes and manual | Full |
+| iOS Companion | Weekly and manual (GitHub), manual only (Avrea) | Independent |
 | Generator proofs | Weekly and relevant PRs | Once |
 | Official HA Container | amd64 daily; both architectures weekly | Both |
 
@@ -71,7 +71,7 @@ The stable public-journey PR matrix no longer duplicates the stable acceptance
 job, and HA dev remains a scheduled compatibility signal.
 
 Full Validation defaults to `quick` for iteration. Explicit `full` mode retains
-all release-candidate coverage. Quick mode skips Enhanced long-lifetime, iOS,
+all release-candidate coverage. Quick mode skips Enhanced long-lifetime,
 generator proofs and the final release certification that requires their
 evidence. Enhanced also offers `all-except-long-lifetime` independently.
 See [Full validation](full-validation.md) for selection and reproduction commands.
@@ -84,7 +84,8 @@ checks.
 ## Avoiding repeated execution
 
 Full Validation defaults to quick mode. Full release candidates explicitly retain
-iOS, long-lifetime and generator-proof coverage. iOS acceptance is scheduled
-weekly; expensive generator proofs run weekly and for changed inputs. The
+long-lifetime and generator-proof coverage. GitHub-hosted iOS acceptance runs
+weekly, with a separate manual Avrea workflow. Generator proofs run weekly
+and for changed inputs. The
 completion listener collects results without an idle polling runner. See
 [Full validation](full-validation.md) for ownership, recovery and evidence rules.

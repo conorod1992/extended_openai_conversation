@@ -1,6 +1,5 @@
 name: iOS Companion app acceptance
 
-# Warm default-branch caches for immutable Full validation candidate branches.
 on:
   workflow_dispatch:
     inputs:
@@ -12,14 +11,12 @@ on:
         description: Fail rather than compile when a reusable native artifact is unavailable
         type: boolean
         default: false
-  push:
-    branches: [develop]
-    paths:
-      - .github/workflows/ios-companion-app.yml
-      - ci/patch_ios_companion_e2e.py
-      - ci/prepare_ios_build_tools.sh
-      - ci/ios_companion_build.py
-      - ci/ios_companion_runtime.py
+  workflow_call:
+    inputs:
+      avrea:
+        description: Use the Avrea runner and native build cache
+        type: boolean
+        default: false
   schedule:
     - cron: "35 5 * * 1"
 
@@ -30,17 +27,16 @@ permissions:
 # Queue before allocating a macOS runner. A completed artifact is visible before
 # the next candidate starts, preventing duplicate cold builds across branches.
 concurrency:
-  group: ios-companion-native-xcode27
+  group: ios-companion-native-${{ inputs.avrea && 'avrea27' || 'xcode27' }}
   cancel-in-progress: false
   queue: max
 
 jobs:
   companion:
     name: iOS Companion app smoke
-    runs-on: xcode-27
+    runs-on: ${{ inputs.avrea && 'avrea-macos-27-8-vcpu' || 'xcode-27' }}
     timeout-minutes: 120
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
       IOS_SOURCE_SHA: "0a3002690caf19ab6267d7573390798199172146"
       IOS_SOURCE_REPOSITORY: "https://github.com/home-assistant/iOS.git"
       E2E_HOME_ASSISTANT_URL: "http://localhost:8123"
@@ -63,6 +59,55 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.14"
+
+      - name: Select GitHub Xcode
+        if: "!inputs.avrea"
+        run: echo "DEVELOPER_DIR=/Applications/Xcode_27.0.app/Contents/Developer" >> "$GITHUB_ENV"
+
+      - name: Select and verify Avrea Xcode and iOS simulator
+        if: inputs.avrea
+        run: |
+          set -euo pipefail
+          sw_vers
+          printf 'Installed Xcode bundles:\n'
+          ls -d /Applications/Xcode*.app
+          unset DEVELOPER_DIR
+          selected="$(xcode-select -p 2>/dev/null || true)"
+          for developer in /Applications/Xcode_27.0.app/Contents/Developer \
+                           /Applications/Xcode_27.0.0.app/Contents/Developer \
+                           /Applications/Xcode-27.0.0.app/Contents/Developer \
+                           "$selected" /Applications/Xcode*27*.app/Contents/Developer; do
+            [[ -d "$developer" ]] || continue
+            if version="$(DEVELOPER_DIR="$developer" xcodebuild -version 2>/dev/null)" && [[ "$version" == 'Xcode 27.'* ]]; then
+              export DEVELOPER_DIR="$developer"
+              break
+            fi
+          done
+          : "${DEVELOPER_DIR:?Xcode 27 was not found on the Avrea runner}"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          echo "Selected developer directory: $DEVELOPER_DIR"
+          xcodebuild -version
+          xcrun --find clang++
+          xcrun --sdk iphonesimulator --show-sdk-version
+          xcrun simctl list devices available --json | python -c '
+          import json, sys
+          from ci.ios_companion_runtime import newest_phone
+          devices = json.load(sys.stdin)
+          phone = newest_phone(devices)
+          runtime = next(runtime for runtime, entries in devices["devices"].items()
+                         if any(device["udid"] == phone for device in entries))
+          print(f"iPhone 17 runtime: {runtime}")'
+
+      - name: Keep Swift packages on their pinned Git origins
+        if: inputs.avrea
+        run: |
+          set -euo pipefail
+          # A registry-form pin differs from a Git pin in Package.resolved.
+          # Override the registries on this disposable Avrea runner only.
+          for config in "$HOME/Library/org.swift.swiftpm/configuration" "$HOME/.swiftpm/configuration"; do
+            mkdir -p "$config"
+            printf '%s\n' '{"version":1,"registries":{}}' > "$config/registries.json"
+          done
 
       - name: Resolve stable Home Assistant version
         id: ha-version
@@ -125,13 +170,38 @@ jobs:
           test "$(git -C "$IOS_DIR" rev-parse HEAD)" = "$IOS_SOURCE_SHA"
           echo "IOS_DIR=$IOS_DIR" >> "$GITHUB_ENV"
 
-      # Artifacts can be reused across immutable validation branches, including
-      # when no default-branch cache is warm yet. Acceptance is always rerun.
-      - name: Resolve native identity and restore exact compiled iOS test artifact
-        id: ios-native
+      - name: Resolve native identity and restore exact GitHub artifact
+        id: github-native
+        if: "!inputs.avrea"
         env:
           GH_TOKEN: ${{ github.token }}
         run: python ci/ios_companion_build.py prepare "$IOS_DIR"
+
+      - name: Resolve exact Avrea native cache identity
+        if: inputs.avrea
+        run: python ci/ios_companion_build.py identity "$IOS_DIR"
+
+      - name: Restore exact Avrea native bundle
+        id: avrea-native
+        if: inputs.avrea
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.IOS_DIR }}/eoai-native/identity.json
+            ${{ env.IOS_DIR }}/eoai-native/Build/Products
+          key: ios-native-avrea-v1-${{ env.IOS_BUILD_CACHE_ID }}
+
+      - name: Verify native bundle availability
+        id: ios-native
+        env:
+          AVREA_NATIVE_HIT: ${{ steps.avrea-native.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [[ "$AVREA_NATIVE_HIT" == true ]]; then
+            python ci/ios_companion_build.py verify-cache "$IOS_DIR"
+          fi
+          echo "hit=${{ steps.github-native.outputs.hit == 'true' || steps.avrea-native.outputs.cache-hit == 'true' }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore iOS DerivedData cache
         id: ios-deriveddata-cache
@@ -237,14 +307,15 @@ jobs:
         run: bundle exec fastlane eoai_build
 
       - name: Package compiled iOS test products
-        if: steps.ios-native.outputs.hit != 'true' || env.IOS_WARM_ONLY == 'true' || github.event_name == 'schedule'
+        id: ios-native-package
+        if: "!inputs.avrea && (steps.ios-native.outputs.hit != 'true' || env.IOS_WARM_ONLY == 'true' || github.event_name == 'schedule')"
         run: python ci/ios_companion_build.py package "$IOS_DIR"
 
       # Downloads do not renew artifact expiry. Weekly runs and explicit warming
       # republish verified products even on a hit, without reusing test results.
       - name: Publish reusable compiled iOS test artifact
         id: ios-native-publish
-        if: steps.ios-native.outputs.hit != 'true' || env.IOS_WARM_ONLY == 'true' || github.event_name == 'schedule'
+        if: steps.ios-native-package.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ios-native-${{ env.IOS_BUILD_CACHE_ID }}
@@ -252,6 +323,20 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           overwrite: true
+
+      - name: Validate compiled iOS products for Avrea
+        if: inputs.avrea && steps.ios-native-build.outcome == 'success'
+        run: python ci/ios_companion_build.py record-cache "$IOS_DIR"
+
+      - name: Save exact Avrea native bundle
+        if: inputs.avrea && steps.ios-native-build.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.IOS_DIR }}/eoai-native/identity.json
+            ${{ env.IOS_DIR }}/eoai-native/Build/Products
+          key: ios-native-avrea-v1-${{ env.IOS_BUILD_CACHE_ID }}
 
       - name: Save iOS DerivedData cache
         if: github.ref_name == github.event.repository.default_branch && steps.ios-native-build.outcome == 'success' && steps.ios-deriveddata-cache.outputs.cache-hit != 'true'

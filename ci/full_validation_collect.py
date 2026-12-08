@@ -19,8 +19,7 @@ def selected_workflows(mode):
     return {
         name
         for name, _ in driver.TEST_WORKFLOWS
-        if mode == "full"
-        or name not in {"ios-companion-app.yml", "generator-proofs.yml"}
+        if mode == "full" or name != "generator-proofs.yml"
     }
 
 
@@ -139,7 +138,7 @@ def result_summary(proof):
     for name, error in proof.get("launch_errors", []):
         lines.append(f"| `{name}` | launch failed | {error} |")
     if proof["mode"] == "quick":
-        lines.extend(["", "Quick mode excludes iOS, generator proofs, long-lifetime and release certification."])
+        lines.extend(["", "Quick mode excludes generator proofs, long-lifetime and release certification."])
     return "\n".join(lines)
 
 

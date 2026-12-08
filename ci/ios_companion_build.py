@@ -239,10 +239,16 @@ def restore(ios: Path, identity: dict) -> bool:
     return True
 
 
-def package(ios: Path, identity: dict) -> None:
-    bundle = ios / "eoai-native"
-    (bundle / "identity.json").write_text(json.dumps(identity, sort_keys=True) + "\n")
+def record_products(ios: Path, identity: dict) -> None:
+    (ios / "eoai-native/identity.json").write_text(
+        json.dumps(identity, sort_keys=True) + "\n"
+    )
     validate_products(ios, identity)
+
+
+def package(ios: Path, identity: dict) -> None:
+    record_products(ios, identity)
+    bundle = ios / "eoai-native"
     with tarfile.open(ios / "native-products.tar", "w") as packed:
         packed.add(bundle / "identity.json", arcname="identity.json")
         packed.add(bundle / "Build/Products", arcname="Build/Products")
@@ -325,7 +331,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=["prepare", "package", "verify", "prune", "report"],
+        choices=[
+            "identity",
+            "prepare",
+            "package",
+            "record-cache",
+            "verify",
+            "verify-cache",
+            "prune",
+            "report",
+        ],
     )
     parser.add_argument("checkout", type=Path)
     args = parser.parse_args()
@@ -337,11 +352,13 @@ def main() -> None:
         return
     identity = build_identity(args.checkout)
     key = identity_key(identity)
-    if args.command == "prepare":
+    if args.command in {"identity", "prepare"}:
         with open(os.environ["GITHUB_ENV"], "a") as stream:
             for name, value in cache_identities(args.checkout, identity).items():
                 stream.write(f"{name}={value}\n")
         print(f"Native identity: {key}")
+        if args.command == "identity":
+            return
         hit = restore(args.checkout, identity)
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
             stream.write(f"hit={str(hit).lower()}\n")
@@ -350,6 +367,10 @@ def main() -> None:
         raise ValueError("Native inputs changed after resolving the build identity")
     if args.command == "package":
         package(args.checkout, identity)
+    elif args.command == "record-cache":
+        record_products(args.checkout, identity)
+    elif args.command == "verify-cache":
+        validate_products(args.checkout, identity)
     else:
         # Restore already checked the extracted test products. Only the exact
         # identity needs rechecking after preparation of the pinned checkout.

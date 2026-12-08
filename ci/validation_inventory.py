@@ -3,11 +3,10 @@
 # These workflows own their environments and test selection. Keep this list in
 # sync with test-bearing workflow_dispatch workflows; live API acceptance,
 # release publishing, image publishing, supplementary race amplification,
-# and maintenance are separate from this validation run.
+# iOS acceptance, and maintenance are separate from this validation run.
 TEST_WORKFLOWS = (
     # Dispatch the measured critical paths before spending time discovering
     # shorter child runs. Preserve all lanes and their existing inputs.
-    ("ios-companion-app.yml", {}),
     ("enhanced-stress.yml", {"campaign": "all", "intensity": "heavy"}),
     ("generator-proofs.yml", {}),
     ("ci.yml", {}),
