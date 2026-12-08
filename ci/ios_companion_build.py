@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime
 import hashlib
 import json
@@ -22,6 +23,15 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ".github/workflows/ios-companion-app.yml"
 
 
+@contextmanager
+def timed(label: str):
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        print(f"iOS timing {label}: {time.monotonic() - started:.3f}s", flush=True)
+
+
 def digest_files(paths: list[Path]) -> str:
     digest = hashlib.sha256()
     for path in paths:
@@ -31,18 +41,14 @@ def digest_files(paths: list[Path]) -> str:
 
 def build_identity(ios: Path) -> dict:
     """Everything capable of changing the native binaries or their load paths."""
-    return {
-        "schema": 2,
-        "ios_source_sha": os.environ["IOS_SOURCE_SHA"],
-        "architecture": platform.machine(),
-        "xcode": subprocess.check_output(["xcodebuild", "-version"], text=True).strip(),
-        "sdk": subprocess.check_output(
+    with timed("Xcode version"):
+        xcode = subprocess.check_output(["xcodebuild", "-version"], text=True).strip()
+    with timed("simulator SDK"):
+        sdk = subprocess.check_output(
             ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], text=True
-        ).strip(),
-        "checkout": str(ios.resolve()),
-        "configuration": "Debug",
-        "scheme": "Tests-UI",
-        "inputs": digest_files(
+        ).strip()
+    with timed("native input files"):
+        inputs = digest_files(
             [
                 ROOT / "ci/patch_ios_companion_e2e.py",
                 *[
@@ -53,7 +59,17 @@ def build_identity(ios: Path) -> dict:
                     ).splitlines()
                 ],
             ]
-        ),
+        )
+    return {
+        "schema": 2,
+        "ios_source_sha": os.environ["IOS_SOURCE_SHA"],
+        "architecture": platform.machine(),
+        "xcode": xcode,
+        "sdk": sdk,
+        "checkout": str(ios.resolve()),
+        "configuration": "Debug",
+        "scheme": "Tests-UI",
+        "inputs": inputs,
     }
 
 
@@ -151,12 +167,15 @@ def validate_products(ios: Path, expected: dict) -> None:
     if actual != expected:
         raise ValueError("Compiled iOS identity does not match this run")
     products = bundle / "Build/Products"
-    if not list(products.glob("*.xctestrun")):
-        raise ValueError("Compiled iOS bundle has no xctestrun file")
-    if not list(products.rglob("*.xctest")):
-        raise ValueError("Compiled iOS bundle has no XCTest bundle")
-    if not list(products.rglob("*.app")):
-        raise ValueError("Compiled iOS bundle has no simulator app")
+    with timed("xctestrun lookup"):
+        if not list(products.glob("*.xctestrun")):
+            raise ValueError("Compiled iOS bundle has no xctestrun file")
+    with timed("XCTest bundle lookup"):
+        if not list(products.rglob("*.xctest")):
+            raise ValueError("Compiled iOS bundle has no XCTest bundle")
+    with timed("simulator app lookup"):
+        if not list(products.rglob("*.app")):
+            raise ValueError("Compiled iOS bundle has no simulator app")
 
 
 def restore(ios: Path, identity: dict) -> bool:

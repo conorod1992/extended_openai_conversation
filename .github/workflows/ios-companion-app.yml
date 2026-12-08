@@ -274,7 +274,8 @@ jobs:
             echo "Compiled artifact reused: $NATIVE_REUSED"
             echo "DerivedData exact hit: ${{ steps.ios-deriveddata-cache.outputs.cache-hit }}"
             echo "Swift package exact hit: ${{ steps.ios-packages-cache.outputs.cache-hit }}"
-            du -sh "$IOS_DIR/eoai-native/Build/Products"
+            TIMEFORMAT='iOS timing product disk usage: %3Rs'
+            time du -sh "$IOS_DIR/eoai-native/Build/Products"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Wait for fresh simulator and Home Assistant
