@@ -73,6 +73,59 @@ def _patterned_tool():
     )
 
 
+@pytest.mark.parametrize("with_patterned_keys", [False, True])
+async def test_retained_string_pattern_uses_bounded_worker(
+    hass, monkeypatch, with_patterned_keys
+) -> None:
+    """Retained string patterns use isolation with or without key classification."""
+    entity, log = _entity(hass), _chat_log(hass)
+    pattern = "^ready$"
+    parameters = {
+        "type": "object",
+        "properties": {
+            "count": {"type": "integer"},
+            "status": {"type": "string", "pattern": pattern},
+        },
+        "additionalProperties": False,
+    }
+    original_args = {"count": 3, "status": "ready"}
+    if with_patterned_keys:
+        parameters["patternProperties"] = {"^extra_": {}}
+        original_args["extra_note"] = "yes"
+
+    original = _call("original", "effect", original_args)
+    replay_safety(entity).schemas[log.conversation_id] = {
+        _signature(original): {"parameters": parameters}
+    }
+    retry = _call("retry", "effect", {**original_args, "count": "3"})
+    searches = []
+    real_search = re.search
+    real_worker = regex_execution._run_regex_worker
+
+    def search_in_ha(expression, *args, **kwargs):
+        assert expression != pattern, "Retained regex evaluated inside HA"
+        return real_search(expression, *args, **kwargs)
+
+    def worker(payload):
+        if payload["op"] == "search_many":
+            searches.extend(payload["items"])
+        return real_worker(payload)
+
+    monkeypatch.setattr(re, "search", search_in_ha)
+    monkeypatch.setattr(regex_execution, "_run_regex_worker", worker)
+    assert await async_was_unacknowledged_equivalent(entity, log, retry)
+    assert searches == [{"pattern": pattern, "text": "ready", "flags": 0}]
+
+    def unavailable_worker(payload):
+        if payload["op"] == "search_many":
+            raise HomeAssistantError("Regex worker unavailable")
+        return real_worker(payload)
+
+    monkeypatch.setattr(regex_execution, "_run_regex_worker", unavailable_worker)
+    with pytest.raises(HomeAssistantError, match="Unable to verify.*replay safety"):
+        await async_was_unacknowledged_equivalent(entity, log, retry)
+
+
 async def _first_effect(hass, monkeypatch):
     """Record one real validated tool exchange and its lost acknowledgment."""
     entity, log = _entity(hass), _chat_log(hass)
@@ -332,14 +385,14 @@ async def test_patterned_replay_preserves_malformed_json_recovery_marker(
     retry = _untyped_call("retry-malformed", marker)
     _retain_calls(log, [retry])
     observed: list[Any] = []
-    previous = tool_replay_guard._patterned_replay_signature
+    previous = tool_replay_guard._async_patterned_replay_signature
 
-    def inspect_candidate(candidate, spec):
+    async def inspect_candidate(hass, candidate, spec):
         observed.append(candidate.tool_args)
-        return previous(candidate, spec)
+        return await previous(hass, candidate, spec)
 
     monkeypatch.setattr(
-        tool_replay_guard, "_patterned_replay_signature", inspect_candidate
+        tool_replay_guard, "_async_patterned_replay_signature", inspect_candidate
     )
     await async_execute_tool_exchange(
         entity,
@@ -373,18 +426,18 @@ async def test_cancelling_patterned_replay_settles_all_calls_without_dispatch(
     ]
     _retain_calls(log, pending_calls)
     entered, release, completed = Event(), Event(), Event()
-    original_worker = tool_replay_guard._patterned_replay_signature
+    original_worker = regex_execution._run_regex_worker
 
-    def held_worker(candidate, spec):
+    def held_worker(payload):
         entered.set()
         try:
             if not release.wait(5):
                 raise AssertionError("Replay worker was not released")
-            return original_worker(candidate, spec)
+            return original_worker(payload)
         finally:
             completed.set()
 
-    monkeypatch.setattr(tool_replay_guard, "_patterned_replay_signature", held_worker)
+    monkeypatch.setattr(regex_execution, "_run_regex_worker", held_worker)
     budget = FunctionCallBudget(3)
     run = asyncio.create_task(
         async_execute_tool_exchange(
