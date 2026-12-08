@@ -1,8 +1,5 @@
 # Extended OpenAI Conversation (Responses)
 
-> [!NOTE]
-> **Documentation for 7.0.0.** Check which version HACS has installed before using this guide. If you have 6.8.3, use its versioned documentation. [Published releases](https://github.com/conorod1992/extended_openai_conversation/releases) · [6.8.3 README](https://github.com/conorod1992/extended_openai_conversation/blob/6.8.3/README.md)
-
 Bring a more capable AI conversation agent to Home Assistant.
 
 Extended OpenAI Conversation connects Home Assistant Assist to the OpenAI API, or a compatible provider, and adds richer Home Assistant control, memory, web search, local request handling, custom tools, voice features, privacy controls, diagnostics, and more.
