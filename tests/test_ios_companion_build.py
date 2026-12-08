@@ -2,6 +2,7 @@
 
 import io
 import json
+from pathlib import Path
 import subprocess
 import sys
 import tarfile
@@ -46,14 +47,22 @@ def test_roundtrip_reuses_products_but_not_results_or_intermediates(
 
     monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
     monkeypatch.setenv("GITHUB_ENV", str(tmp_path / "env"))
+    monkeypatch.setenv("GH_TOKEN", "test-token")
     monkeypatch.setattr(
         native, "find_artifact", lambda *_: {"id": 123, "workflow_run": {"id": 456}}
     )
 
-    def download(command, *, stdout, check):
-        assert command[-1] == "repos/owner/repo/actions/artifacts/123/zip"
+    def download(command, *, input, text, check):
+        assert (
+            command[-1]
+            == "https://api.github.com/repos/owner/repo/actions/artifacts/123/zip"
+        )
+        assert input == 'header = "Authorization: Bearer test-token"\n'
+        assert text
         assert check
-        stdout.write(artifact_zip.read_bytes())
+        Path(command[command.index("--output") + 1]).write_bytes(
+            artifact_zip.read_bytes()
+        )
 
     monkeypatch.setattr(native.subprocess, "run", download)
     assert native.restore(destination, identity)
@@ -80,7 +89,9 @@ def test_warm_recheck_rejects_changed_native_inputs_and_artifact_manifest(
 ):
     identity = {"sdk": "27.0"}
     bundle = products(tmp_path, identity)
-    monkeypatch.setattr(sys, "argv", ["ios_companion_build.py", "verify", str(tmp_path)])
+    monkeypatch.setattr(
+        sys, "argv", ["ios_companion_build.py", "verify", str(tmp_path)]
+    )
     monkeypatch.setenv("IOS_BUILD_CACHE_ID", native.identity_key(identity))
     monkeypatch.setattr(native, "build_identity", lambda _: {"sdk": "27.1"})
     with pytest.raises(ValueError, match="Native inputs changed"):
@@ -152,10 +163,13 @@ def test_restore_rejects_tar_path_escape(tmp_path, monkeypatch):
     with zipfile.ZipFile(zipped_bytes, "w") as zipped:
         zipped.writestr("native-products.tar", archive.getvalue())
     monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GH_TOKEN", "test-token")
     monkeypatch.setattr(native, "find_artifact", lambda *_: {"id": 1})
 
-    def download(_, *, stdout, check):
-        stdout.write(zipped_bytes.getvalue())
+    def download(command, **_):
+        Path(command[command.index("--output") + 1]).write_bytes(
+            zipped_bytes.getvalue()
+        )
 
     monkeypatch.setattr(native.subprocess, "run", download)
     with pytest.raises(tarfile.OutsideDestinationError):

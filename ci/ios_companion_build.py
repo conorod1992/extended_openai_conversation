@@ -187,7 +187,8 @@ def restore(ios: Path, identity: dict) -> bool:
     repository = os.environ["GITHUB_REPOSITORY"]
     name = f"ios-native-{identity_key(identity)}"
     try:
-        artifact = find_artifact(repository, name)
+        with timed("native artifact lookup"):
+            artifact = find_artifact(repository, name)
     except (
         subprocess.CalledProcessError,
         subprocess.TimeoutExpired,
@@ -209,16 +210,40 @@ def restore(ios: Path, identity: dict) -> bool:
         return False
     with tempfile.TemporaryDirectory() as scratch:
         archive = Path(scratch) / "artifact.zip"
-        with archive.open("wb") as stream:
+        # Bound the redirected download separately from API lookup and extraction.
+        with timed("native artifact download"):
             subprocess.run(
                 [
-                    "gh",
-                    "api",
-                    f"repos/{repository}/actions/artifacts/{artifact['id']}/zip",
+                    "curl",
+                    "--disable",
+                    "--config",
+                    "-",
+                    "--fail",
+                    "--silent",
+                    "--show-error",
+                    "--location",
+                    "--connect-timeout",
+                    "15",
+                    "--max-time",
+                    "600",
+                    "--speed-limit",
+                    "32768",
+                    "--speed-time",
+                    "45",
+                    "--write-out",
+                    "Artifact HTTP %{http_code}, %{size_download} bytes in %{time_total}s\n",
+                    "--output",
+                    str(archive),
+                    f"https://api.github.com/repos/{repository}/actions/artifacts/{artifact['id']}/zip",
                 ],
-                stdout=stream,
+                input=f'header = "Authorization: Bearer {os.environ["GH_TOKEN"]}"\n',
+                text=True,
                 check=True,
             )
+        print(
+            f"Downloaded native artifact {artifact['id']}: {archive.stat().st_size} bytes",
+            flush=True,
+        )
         with zipfile.ZipFile(archive) as zipped:
             # Keep executable modes and framework symlinks inside a tar archive.
             native_tar = Path(scratch) / "native-products.tar"
