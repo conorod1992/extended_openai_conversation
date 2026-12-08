@@ -8,7 +8,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from ci.actions_schedule import PYTHON_CAMPAIGN_PARTITIONS, enhanced_plan, python_matrix
+from ci.actions_schedule import (
+    ENHANCED_DAILY,
+    ENHANCED_WEEKLY,
+    PYTHON_CAMPAIGN_PARTITIONS,
+    enhanced_plan,
+    python_matrix,
+)
 from ci.enhanced_certification import merge_lifetime_partitions, merge_partitions
 from ci.execution_contract import (
     CONTRACT,
@@ -148,7 +154,25 @@ def test_scheduled_matrix_preserves_original_intensities():
     assert len(manual) == 4
 
 
-@pytest.mark.parametrize("campaign", PYTHON_CAMPAIGN_PARTITIONS)
+@pytest.mark.parametrize(
+    "event,schedule,expected",
+    [
+        ("schedule", ENHANCED_DAILY, {("normal", "")}),
+        ("schedule", ENHANCED_WEEKLY, {("heavy", "a"), ("heavy", "b")}),
+        ("workflow_dispatch", "", {("normal", ""), ("heavy", "a"), ("heavy", "b")}),
+    ],
+)
+def test_functions_uses_one_intensity_per_schedule(event, schedule, expected):
+    plan = enhanced_plan(event, schedule=schedule, campaign="functions", intensity="all")
+    rows = python_matrix(plan, scheduled=event == "schedule")
+    assert {
+        (row["intensity"], row["partition"])
+        for row in rows
+        if row["campaign"] == "functions"
+    } == expected
+
+
+@pytest.mark.parametrize("campaign", [*PYTHON_CAMPAIGN_PARTITIONS, "functions"])
 def test_isolated_campaigns_preserve_the_reviewed_inventory(campaign):
     policy = json.loads(CONTRACT.read_text(encoding="utf-8"))
     expected = expected_cases(policy, campaign)
@@ -163,7 +187,8 @@ def test_isolated_campaigns_preserve_the_reviewed_inventory(campaign):
         scheduled=False,
     )
     for intensity in ("normal", "heavy"):
-        assert {row["partition"] for row in matrix if row["intensity"] == intensity} == set(parts)
+        partitions = {""} if campaign == "functions" and intensity == "normal" else set(parts)
+        assert {row["partition"] for row in matrix if row["intensity"] == intensity} == partitions
     rows = []
     for part, selectors in parts.items():
         cases = [

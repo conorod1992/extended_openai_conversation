@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from ci import enhanced_certification as gate, enhanced_evidence as evidence
-from ci.actions_schedule import PYTHON_CAMPAIGN_PARTITIONS, enhanced_plan
+from ci.actions_schedule import campaign_partitions, enhanced_plan
 from ci.candidate_evidence import check_candidate
 from ci.execution_contract import CONTRACT, expected_cases
 
@@ -147,7 +147,7 @@ def item(sha=SOURCE):
     }
 
 
-@pytest.mark.parametrize("omitted", [None, "runtime", "browser", "browser-webkit", "dev"])
+@pytest.mark.parametrize("omitted", [None, "runtime", "functions", "browser", "browser-webkit", "dev"])
 def test_all_except_long_lifetime_still_requires_all_remaining_evidence(
     monkeypatch, tmp_path, omitted
 ):
@@ -172,7 +172,7 @@ def test_all_except_long_lifetime_still_requires_all_remaining_evidence(
     for campaign in [*plan["campaigns"], "browser", "browser-firefox", "browser-webkit"]:
         if campaign == omitted:
             continue
-        partitions = PYTHON_CAMPAIGN_PARTITIONS.get(campaign, ("",))
+        partitions = campaign_partitions(campaign, "heavy") or ("",)
         nodes = sorted(expected_cases(contract, campaign))
         for index, partition in enumerate(partitions):
             row = lifecycle_item("stable", "2026.9.4")

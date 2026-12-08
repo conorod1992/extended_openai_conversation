@@ -10,13 +10,13 @@ import sys
 from urllib.request import Request, urlopen
 
 try:
-    from .actions_schedule import CAMPAIGNS, PYTHON_CAMPAIGN_PARTITIONS
+    from .actions_schedule import CAMPAIGNS, campaign_partitions, python_matrix
     from .candidate_evidence import check_candidate, valid_sha
     from .compatibility_evidence import check_ha_environment, check_stable_point
     from .enhanced_evidence import SCHEMA, write_json
     from .execution_contract import CONTRACT, check_execution, expected_cases
 except ImportError:
-    from actions_schedule import CAMPAIGNS, PYTHON_CAMPAIGN_PARTITIONS
+    from actions_schedule import CAMPAIGNS, campaign_partitions, python_matrix
     from candidate_evidence import check_candidate, valid_sha
     from compatibility_evidence import check_ha_environment, check_stable_point
     from enhanced_evidence import SCHEMA, write_json
@@ -154,13 +154,10 @@ def main(root: Path) -> int:
     needs = json.loads(os.environ.get("ENHANCED_NEEDS", "{}"))
     conclusions = actual_jobs()
     expected = {
-        (campaign, intensity, None)
-        for campaign in campaigns
-        for intensity in intensities
-        if not (
-            os.environ.get("GITHUB_EVENT_NAME") == "schedule"
-            and campaign == "long-lifetime"
-            and intensity == "heavy"
+        (row["campaign"], row["intensity"], None)
+        for row in python_matrix(
+            {"campaigns": campaigns, "intensities": intensities},
+            scheduled=os.environ.get("GITHUB_EVENT_NAME") == "schedule",
         )
     }
     if selected in {"all", "all-except-long-lifetime", "browser", "diagnostics"}:
@@ -187,25 +184,27 @@ def main(root: Path) -> int:
         assert item["schema"] == SCHEMA, path
         key = (item["campaign"], item["intensity"], item.get("ha_point"))
         if (
-            key[0] in PYTHON_CAMPAIGN_PARTITIONS
+            campaign_partitions(*key[:2])
             or item.get("lifetime_partition")
             or item.get("browser_partition")
         ):
             partitioned.setdefault(key, []).append(item)
             artifact_names[key] = "isolated execution partitions"
             continue
+        assert not item.get("campaign_partition"), key
         assert key not in found, key
         found[key] = item
         artifact_names[key] = path.parent.name
     for key, rows in partitioned.items():
         assert key not in found, key
-        campaign = key[0]
-        if campaign in PYTHON_CAMPAIGN_PARTITIONS:
+        campaign, intensity, _ = key
+        partitions = campaign_partitions(campaign, intensity)
+        if partitions:
             found[key] = merge_partitions(
                 rows,
                 campaign,
                 "campaign_partition",
-                set(PYTHON_CAMPAIGN_PARTITIONS[campaign]),
+                set(partitions),
             )
         elif campaign == "browser":
             found[key] = merge_browser_partitions(rows)
@@ -253,7 +252,7 @@ def main(root: Path) -> int:
             else f"{'browser' if campaign == 'browser-diagnostics' else campaign} / {intensity}"
         )
         actual = conclusions.get(job_name, "unverified")
-        partitions = PYTHON_CAMPAIGN_PARTITIONS.get(campaign, ())
+        partitions = campaign_partitions(campaign, intensity)
         if item and item.get("browser_partition") == "merged":
             partitions = ("static", "native")
         if item and item.get("lifetime_partition") == "merged":

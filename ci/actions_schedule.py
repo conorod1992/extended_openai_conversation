@@ -68,17 +68,27 @@ def enhanced_plan(
     }
 
 
+def campaign_partitions(campaign: str, intensity: str) -> tuple[str, ...]:
+    if campaign == "functions" and intensity == "heavy":
+        return ("a", "b")
+    return PYTHON_CAMPAIGN_PARTITIONS.get(campaign, ())
+
+
 def python_matrix(plan: dict, *, scheduled: bool) -> list[dict]:
-    """Keep isolated campaign partitions at their original intensity."""
+    """Select Python jobs and partitions for the requested schedule or dispatch."""
+    weekly = scheduled and "heavy" in plan["intensities"]
     return [
         {"campaign": campaign, "intensity": intensity, "partition": partition}
         for campaign in plan["campaigns"]
         for intensity in plan["intensities"]
-        if not (scheduled and campaign == "long-lifetime" and intensity == "heavy")
+        if not (
+            (scheduled and campaign == "long-lifetime" and intensity == "heavy")
+            or (weekly and campaign == "functions" and intensity == "normal")
+        )
         for partition in (
             ("reload", "uninterrupted")
             if campaign == "long-lifetime"
-            else PYTHON_CAMPAIGN_PARTITIONS.get(campaign, ("",))
+            else (campaign_partitions(campaign, intensity) or ("",))
         )
     ]
 

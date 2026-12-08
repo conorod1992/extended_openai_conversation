@@ -97,7 +97,9 @@ when selecting specialists (for example, restore recovery belongs to
 The programme coverage guard preserves the pre-consolidation union of mandatory
 cases and all semantic minimums. Different HA versions, browser engines, and
 reload/uninterrupted lifetime processes remain separate coverage boundaries.
-Long-lifetime partitions remain scheduled weekly; daily Enhanced excludes them.
+Long-lifetime partitions remain scheduled weekly. Enhanced runs functions at
+normal intensity on Monday through Saturday and runs the two heavy functions
+partitions on Sunday. Manual Enhanced runs keep their requested intensity.
 **iOS Companion app acceptance** runs Mondays at 05:35 UTC on GitHub's
 standard `xcode-27` runner and can also be dispatched manually. Build-only
 warming remains available there with `warm_only=true`. **iOS Fast Avrea** is

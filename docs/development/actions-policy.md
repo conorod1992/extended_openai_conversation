@@ -49,7 +49,7 @@ suites no longer repeat on every merge into `develop`.
 
 | Coverage | Routine cadence | Full Validation |
 | --- | --- | --- |
-| Normal Enhanced feature campaigns | All 19 nightly | Full heavy coverage |
+| Normal Enhanced feature campaigns | All 19 Monday–Saturday; Sunday skips the duplicate functions normal run | Full heavy coverage |
 | Heavy Enhanced and long-lifetime soak | Weekly | Full |
 | Frontend latency | Nightly | Full |
 | Latest released version upgrade | Nightly and relevant PRs | Full |
