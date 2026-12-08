@@ -356,11 +356,8 @@ def test_template_exposed_entities_helper_delegates(hass, monkeypatch) -> None:
 async def test_ha_llm_discovery_handles_missing_core_component(hass, monkeypatch) -> None:
     from custom_components.extended_openai_conversation_responses import ha_llm_tools
 
-    monkeypatch.setattr(
-        ha_llm_tools.importlib,
-        "import_module",
-        Mock(side_effect=ImportError("component unavailable")),
-    )
+    importer = AsyncMock(side_effect=ImportError("component unavailable"))
+    monkeypatch.setattr(ha_llm_tools, "async_import_module", importer)
     monkeypatch.setattr(ha_llm_tools.llm, "async_get_apis", Mock(return_value=[]))
     context = SimpleNamespace()
 
@@ -368,14 +365,15 @@ async def test_ha_llm_discovery_handles_missing_core_component(hass, monkeypatch
 
     assert snapshot.tools == {}
     assert snapshot.unavailable_sources == []
+    importer.assert_awaited_once_with(hass, "homeassistant.components.llm")
 
 
 @pytest.mark.asyncio
 async def test_ha_llm_discovery_empty_reference_list_short_circuits(hass, monkeypatch) -> None:
     from custom_components.extended_openai_conversation_responses import ha_llm_tools
 
-    importer = Mock()
-    monkeypatch.setattr(ha_llm_tools.importlib, "import_module", importer)
+    importer = AsyncMock()
+    monkeypatch.setattr(ha_llm_tools, "async_import_module", importer)
 
     snapshot = await ha_llm_tools.async_discover(hass, SimpleNamespace(), references=[])
 

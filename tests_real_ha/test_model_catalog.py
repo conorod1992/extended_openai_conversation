@@ -26,6 +26,7 @@ from custom_components.extended_openai_conversation_responses.request import (
     build_provider_request_snapshot,
 )
 from homeassistant.config_entries import SOURCE_USER
+from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
 from homeassistant.data_entry_flow import FlowResultType
 from tests_real_ha.test_acceptance_lifecycle import _make_entry, _setup_entry
 from tests_real_ha.test_backup_transfer_protocol import _user_token
@@ -123,6 +124,9 @@ async def test_native_ai_task_write_cannot_overlap_catalogue_reset(
         )
         assert result["type"] is FlowResultType.CREATE_ENTRY
         assert result["data"]["max_tokens"] == 600
+        # HA defers saving the new subentry. Flush it before fixture teardown.
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+        await hass.async_block_till_done()
 
 
 @pytest.mark.usefixtures("real_store_io")
