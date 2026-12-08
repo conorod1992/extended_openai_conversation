@@ -6,6 +6,7 @@ large collections have their own tests and are classified in the field contract.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from hashlib import sha256
 from itertools import combinations, product
@@ -14,6 +15,7 @@ import os
 from pathlib import Path
 import random
 from time import perf_counter
+from types import MappingProxyType
 from typing import Any
 
 from custom_components.extended_openai_conversation_responses import agent_config, const
@@ -291,18 +293,23 @@ class CoveringSuite:
         }
 
 
-def generate(seed: int, *, heavy: bool, budget: int | None = None) -> CoveringSuite:
-    """Construct one valid witness per feasible obligation, then greedily cover.
+@dataclass(frozen=True)
+class CoveringInputs:
+    """Seed-independent witnesses validated through the production request path."""
 
-    Feasibility is decided by EOAI normalization and request construction. The
-    capability-interaction core is exhausted for every pair/triple obligation;
-    infeasible partials are counted by production error, never a mirrored rule.
-    """
-    profile = os.environ.get("EOAI_GENERATOR_PROFILE") == "1"
-    timings: dict[str, float] = {}
-    generation_started = perf_counter()
+    witnesses: Mapping[str, Mapping[str, Any]]
+    required: frozenset[tuple[tuple[str, Any], ...]]
+    excluded: Mapping[str, int]
+    capability_by_model: tuple[tuple[Mapping[str, Any], ...], ...]
+
+
+def prepare_covering_inputs(
+    timings: dict[str, float] | None = None,
+) -> CoveringInputs:
+    """Enumerate feasible obligations and production exclusions once."""
+    if timings is None:
+        timings = {}
     phase_started = perf_counter()
-    rng = random.Random(seed)
     default = {key: values[0] for key, values in DIMENSIONS.items()}
     # 'auto' is not supported by every model. Use the universally valid omitted
     # tier when searching unrelated obligations; explicit tiers are still covered.
@@ -381,11 +388,40 @@ def generate(seed: int, *, heavy: bool, budget: int | None = None) -> CoveringSu
             # An obligation with no capability witness is genuinely excluded by
             # production config/request validation (within these dimensions).
     timings["obligation_witness_search_seconds"] = perf_counter() - phase_started
+    return CoveringInputs(
+        witnesses=MappingProxyType({
+            name: MappingProxyType(state) for name, state in candidates.items()
+        }),
+        required=frozenset(required),
+        excluded=MappingProxyType(excluded),
+        capability_by_model=tuple(
+            tuple(MappingProxyType(cap) for cap in capabilities)
+            for capabilities in capability_index[("chat_model",)].values()
+        ),
+    )
+
+
+def generate(
+    seed: int,
+    *,
+    heavy: bool,
+    budget: int | None = None,
+    inputs: CoveringInputs | None = None,
+) -> CoveringSuite:
+    """Generate a seeded cover of all production-feasible obligations."""
+    profile = os.environ.get("EOAI_GENERATOR_PROFILE") == "1"
+    timings: dict[str, float] = {}
+    generation_started = perf_counter()
+    if inputs is None:
+        inputs = prepare_covering_inputs(timings)
+    rng = random.Random(seed)
+    candidates = {name: dict(state) for name, state in inputs.witnesses.items()}
+    required = inputs.required
     phase_started = perf_counter()
     # Diverse valid candidates make the cover small without removing a single
     # obligation. Give each model a share of the pool, including models whose
     # valid API or reasoning combinations are rare under uniform sampling.
-    capability_by_model = tuple(capability_index[("chat_model",)].values())
+    capability_by_model = inputs.capability_by_model
     diverse = 0
     for attempt in range(6000):
         # Give the expanded catalogue enough cross-feature candidates to keep
@@ -465,7 +501,7 @@ def generate(seed: int, *, heavy: bool, budget: int | None = None) -> CoveringSu
                     break
     rng.shuffle(selected)
     suite = CoveringSuite(
-        tuple(selected), frozenset(required), excluded, exploratory_count
+        tuple(selected), required, dict(inputs.excluded), exploratory_count
     )
     if profile:
         import sys
