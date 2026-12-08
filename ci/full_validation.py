@@ -347,10 +347,12 @@ def main() -> int:
         if MODE != "quick"
         or workflow not in {"ios-companion-app.yml", "generator-proofs.yml"}
     )
-    if MODE == "quick":
-        for workflow, inputs in workflows:
-            if workflow == "enhanced-stress.yml":
+    for workflow, inputs in workflows:
+        if workflow == "enhanced-stress.yml":
+            if MODE == "quick":
                 inputs["campaign"] = "all-except-long-lifetime"
+            else:
+                inputs["lifetime_profile"] = "full-validation"
     ha_dev_sha = resolve_ha_dev_sha(os.environ.get("FULL_VALIDATION_HA_DEV_SHA", ""))
     print(
         f"Running {len(workflows)} test workflows ({MODE}) for {TARGET_SHA} "

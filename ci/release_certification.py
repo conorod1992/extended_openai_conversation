@@ -164,7 +164,10 @@ def enhanced_release_errors(index: dict, source_sha: str) -> list[str]:
         errors.append(
             "Enhanced certificate contains rejected execution/identity evidence"
         )
+    if index.get("lifetime_profile") != "full-validation":
+        errors.append("Enhanced certificate must record the Full Validation soak profile")
     required = {(campaign, "heavy", None) for campaign in HEAVY_CAMPAIGNS}
+    required.add(("long-lifetime", "heavy", None))
     required |= {
         (f"browser{suffix}", "heavy", None) for suffix in ("", "-firefox", "-webkit")
     }
@@ -183,7 +186,7 @@ def enhanced_release_errors(index: dict, source_sha: str) -> list[str]:
         if item.get("status") != "success" or item.get("schema") != SCHEMA:
             errors.append(f"Invalid enhanced envelope: {item.get('campaign')}")
         errors.extend(check_candidate(item, source_sha))
-        errors.extend(check_execution(item, contract))
+        errors.extend(check_execution(item, contract, lifetime_profile="full-validation"))
     return errors
 
 

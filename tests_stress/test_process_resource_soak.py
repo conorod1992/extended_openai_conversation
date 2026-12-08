@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 import gc
 import importlib
 from itertools import pairwise
@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from ci.execution_contract import LIFETIME_PROFILES
 from tests_real_ha.process_harness import run_python_child
 from tests_real_ha.test_packaged_process_restart import DOMAIN, _assert_packaged_module
 
@@ -43,6 +44,50 @@ _LIFETIME_FEATURES = (
     "chat_completions",
     "responses",
 )
+
+
+class TransferExpiryClock:
+    """Advance the transfer scheduler without advancing the rest of Home Assistant."""
+
+    def __init__(self, call_later):
+        self.call_later = call_later
+        self.offset = 0.0
+        self.pending = None
+
+    def monotonic(self):
+        return monotonic() + self.offset
+
+    def schedule(self, hass, delay, action):
+        deadline = self.monotonic() + delay
+
+        async def run(now):
+            self.pending = None
+            await action(now)
+
+        cancel = self.call_later(hass, delay, run)
+        self.pending = (hass, deadline, run, cancel)
+
+        def cancel_pending():
+            self.pending = None
+            cancel()
+
+        return cancel_pending
+
+    async def advance_to(self, deadline):
+        assert self.pending is not None, "Upload did not schedule an expiry callback"
+        hass, scheduled, run, cancel = self.pending
+        assert scheduled == pytest.approx(deadline, abs=1, rel=0)
+        assert self.monotonic() < deadline
+        cancel()
+        self.offset += deadline - self.monotonic()
+        finished = asyncio.Event()
+
+        async def fire(now):
+            await run(now)
+            finished.set()
+
+        self.call_later(hass, 0, fire)
+        await asyncio.wait_for(finished.wait(), 10)
 
 
 def _sample_files(root):
@@ -288,6 +333,13 @@ async def _booted_soak(config_dir, seed, scale):
     archive_module = importlib.import_module(f"custom_components.{DOMAIN}.conversation_archive")
     transfers = importlib.import_module(f"custom_components.{DOMAIN}.backup_transfer")
     long_lifetime = os.environ.get("STRESS_CAMPAIGN") == "long-lifetime"
+    profile = os.environ.get("EOAI_LIFETIME_PROFILE", "weekly") if long_lifetime else ""
+    timing = LIFETIME_PROFILES[profile] if long_lifetime else None
+    transfer_clock = (
+        TransferExpiryClock(transfers.async_call_later)
+        if timing and timing["expiry_clock"] == "controlled"
+        else None
+    )
     uninterrupted = os.environ.get("EOAI_UNINTERRUPTED_SOAK") == "1"
     lifetime_started = monotonic()
     retention_callbacks = 0
@@ -334,7 +386,9 @@ async def _booted_soak(config_dir, seed, scale):
 
         # Exercise the real scheduled callback and integration-owned cancellation.
         # Only the harness interval is accelerated; no claim of 24h elapsed time.
-        return original_interval(hass, observed, timedelta(seconds=60))
+        return original_interval(
+            hass, observed, timedelta(seconds=timing["retention_interval"])
+        )
 
     held_started, release_held = asyncio.Event(), asyncio.Event()
     provider_requests = 0
@@ -501,6 +555,7 @@ async def _booted_soak(config_dir, seed, scale):
     probe = asyncio.create_task(responsiveness_probe())
     try:
         with (
+            ExitStack() as transfer_patches,
             patch.object(helpers, "get_async_client", return_value=client),
             patch.object(archive_module, "async_track_time_interval", timed_retention),
             patch.object(
@@ -509,6 +564,11 @@ async def _booted_soak(config_dir, seed, scale):
                 AsyncMock(return_value=object()),
             ),
         ):
+            if transfer_clock:
+                transfer_patches.enter_context(patch.object(transfers, "time", transfer_clock))
+                transfer_patches.enter_context(
+                    patch.object(transfers, "async_call_later", transfer_clock.schedule)
+                )
             result = await hass.config_entries.flow.async_init(
                 DOMAIN, context={"source": SOURCE_USER}
             )
@@ -808,9 +868,8 @@ async def _booted_soak(config_dir, seed, scale):
                 feature_counts["archive"] += 1
                 await archive.async_prune(30)
                 feature_counts["maintenance"] += 1
-                # Nine windows retain the original five traffic rounds per
-                # exercised window, with shorter idle gaps in the 20-minute soak.
-                duration = 10 if window == 0 else 150 if long_lifetime else 15 * scale
+                # Both lifetime profiles retain nine windows and five rounds per load window.
+                duration = 10 if window == 0 else timing["window_seconds"] if timing else 15 * scale
                 began = monotonic()
                 rounds = 0
                 minimum_rounds = 1 if window == 0 else 5
@@ -830,7 +889,7 @@ async def _booted_soak(config_dir, seed, scale):
                     number += 1
                     rounds += 1
                     pause = (
-                        min(30, max(0, duration - (monotonic() - began)))
+                        min(timing["window_seconds"] / 5, max(0, duration - (monotonic() - began)))
                         if long_lifetime
                         else 0.15
                     )
@@ -861,13 +920,11 @@ async def _booted_soak(config_dir, seed, scale):
                     recovered, _ = await turn("Recover after cancellation")
                     assert _speech(recovered) == "Process remains responsive."
                 if long_lifetime and window == 7:
-                    # Production TTL elapses naturally during idle. The scheduled
-                    # expiry callback (or an intervening reload) reclaims the
-                    # private file without waiting for the next supported start.
-                    assert (
-                        monotonic() - abandoned_started
-                        >= transfers.TRANSFER_TTL_SECONDS
-                    )
+                    if transfer_clock:
+                        assert abandoned_path.exists()
+                        await transfer_clock.advance_to(transfers._imports(hass)[abandoned_id].expires_at)
+                    else:
+                        assert monotonic() - abandoned_started >= transfers.TRANSFER_TTL_SECONDS
                     assert abandoned_id not in transfers._imports(hass)
                     assert not abandoned_path.exists()
                     fresh = await transfers._start_import(
@@ -916,9 +973,10 @@ async def _booted_soak(config_dir, seed, scale):
                             "elapsed_seconds": monotonic() - lifetime_started,
                             "idle_seconds": idle_seconds,
                             "retention_callbacks": retention_callbacks,
-                            "retention_harness_interval_seconds": 60
-                            if long_lifetime
-                            else 86400,
+                            "retention_harness_interval_seconds": timing["retention_interval"]
+                            if timing else 86400,
+                            "lifetime_profile": profile,
+                            "expiry_clock": timing["expiry_clock"] if timing else "",
                             "expired_transfer_reclaims": expired_transfer_reclaims,
                             "feature_activity": feature_counts,
                             "management_transport": "authenticated_home_assistant_websocket",
@@ -932,10 +990,10 @@ async def _booted_soak(config_dir, seed, scale):
             final, _ = await turn("Final lifetime health request")
             assert _speech(final) == "Process remains responsive."
             if long_lifetime:
-                assert monotonic() - lifetime_started >= 1200
-                assert idle_seconds >= 1000
+                assert monotonic() - lifetime_started >= timing["elapsed_seconds"]
+                assert idle_seconds >= timing["idle_seconds"]
                 assert number >= 41
-                assert retention_callbacks >= 20
+                assert retention_callbacks >= timing["retention_callbacks"]
                 assert config_entry_reloads == (0 if uninterrupted else 4)
                 assert expired_transfer_reclaims == 1
             report = json.loads((config_dir / _REPORT).read_text(encoding="utf-8"))

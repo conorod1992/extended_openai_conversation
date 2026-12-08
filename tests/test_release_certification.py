@@ -205,11 +205,14 @@ class FakeActions:
         }
 
     def _nightly(self):
+        from tests.test_validation_performance import lifetime_measurement
+
         policy = json.loads(CONTRACT.read_text(encoding="utf-8"))
         groups = [
             (campaign, "heavy", None)
             for campaign in (
                 *HEAVY_CAMPAIGNS,
+                "long-lifetime",
                 "browser",
                 "browser-firefox",
                 "browser-webkit",
@@ -244,11 +247,20 @@ class FakeActions:
                 ],
                 measured_totals=policy.get("minimums", {}).get(campaign, {}),
             )
+            if campaign == "long-lifetime":
+                item.update(
+                    lifetime_profile="full-validation",
+                    lifetime_measurements={
+                        partition: lifetime_measurement("full-validation", partition)
+                        for partition in ("reload", "uninterrupted")
+                    },
+                )
             jobs.append(item)
         return {
             "schema": SCHEMA,
             "candidate_sha": SOURCE,
             "selected": "all",
+            "lifetime_profile": "full-validation",
             "passed": True,
             "execution_errors": [],
             "identity_errors": [],
@@ -567,6 +579,8 @@ def test_advisory_sdk_failure_does_not_replace_or_block_supported_lanes():
         "skipped_case",
         "missing_artifact",
         "missing_heavy",
+        "wrong_lifetime_profile",
+        "missing_lifetime",
     ],
 )
 def test_release_rechecks_exact_enhanced_execution_artifact(change):
@@ -582,6 +596,10 @@ def test_release_rechecks_exact_enhanced_execution_artifact(change):
             item["execution_runs"][0]["eoai_sha"] = PARENT
     elif change == "skipped_case":
         index["jobs"][0]["execution_cases"][0]["outcome"] = "skipped"
+    elif change == "wrong_lifetime_profile":
+        index["lifetime_profile"] = "weekly"
+    elif change == "missing_lifetime":
+        index["jobs"] = [job for job in index["jobs"] if job["campaign"] != "long-lifetime"]
     else:
         index["jobs"].pop(0)
     with pytest.raises(RuntimeError, match="enhanced-stress"):

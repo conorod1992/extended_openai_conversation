@@ -39,7 +39,7 @@ Full mode dispatches iOS and Enhanced first, then gives both heavy lifetime
 partitions up to ten minutes to start before dispatching the shorter workflows.
 Enhanced likewise uses a separate lifetime matrix and a start observer before
 releasing its remaining jobs. The observer waits for starts, not successful
-completion; the 20-minute reload and uninterrupted processes run concurrently
+completion. The 10–12 minute reload and uninterrupted soaks run concurrently
 with the rest of validation. Quick, daily, and browser-only selections retain
 their existing inventories and do not wait for unselected lifetime work.
 
@@ -51,11 +51,13 @@ checks continue to reject missing or failed lifetime coverage. The legacy
 asynchronous dispatcher leaves this scheduling hint to Enhanced itself.
 
 Both lifetime variants retain nine resource windows, at least 41 workload rounds,
-and the original reload, cancellation, recovery, maintenance and health checks.
-They require 20 elapsed minutes and at least 1,000 idle seconds. An abandoned
-transfer crosses its unchanged 15-minute production TTL naturally; expiry is
-checked in the penultimate window, before a fresh transfer and the final healthy
-window. Longer endurance observation belongs to the separate pre-release tester.
+and the reload, cancellation, recovery, maintenance, and health checks. The
+`full-validation` profile requires at least 630 elapsed seconds and 500 idle
+seconds per process. A controlled clock advances the transfer scheduler to the
+production 15-minute upload deadline in the penultimate window. The scheduled
+callback must reclaim the upload before a fresh transfer and the final healthy
+window. Certification records the profile and checks measurements from both
+processes. The weekly Enhanced run still crosses the deadline in real time.
 
 Fixture metadata is read in batches of eight while newest-compatible selection
 and metadata-error handling remain ordered. Programme certification collects up
