@@ -1,6 +1,6 @@
 {
   "schema_version": 8,
-  "catalog_version": 19,
+  "catalog_version": 20,
   "compatibility": {"minimum_eoai_version": "7.0.0"},
   "defaults": {
     "status": "unknown",
@@ -106,7 +106,7 @@
       "output_tokens": {"responses": "max_output_tokens", "chat_completions": "max_completion_tokens", "legacy_max_tokens": "never_send"},
       "recommended_profile": {"api": "responses", "reasoning_effort": "low", "temperature": "omit", "top_p": "omit"},
       "service_tiers": ["auto","default"],
-      "explicit_prompt_cache": false,
+      "explicit_prompt_cache": true,
       "structured_outputs": true,
       "tools": {"function": {"responses": {"support": "always"}, "chat_completions": {"support": "never"}}, "web_search": {"responses": {"support": "always"}, "chat_completions": {"support": "never"}}},
       "responses_web_search": true
@@ -127,7 +127,7 @@
       "output_tokens": {"responses": "max_output_tokens", "chat_completions": "max_completion_tokens", "legacy_max_tokens": "never_send"},
       "recommended_profile": {"api": "responses", "reasoning_effort": "low", "temperature": "omit", "top_p": "omit"},
       "service_tiers": ["auto","default","fast","priority","ultrafast"],
-      "explicit_prompt_cache": false,
+      "explicit_prompt_cache": true,
       "structured_outputs": true,
       "tools": {"function": {"responses": {"support": "always"}, "chat_completions": {"support": "never"}}, "web_search": {"responses": {"support": "always"}, "chat_completions": {"support": "never"}}},
       "responses_web_search": true
@@ -148,7 +148,7 @@
       "output_tokens": {"responses": "max_output_tokens", "chat_completions": "max_completion_tokens", "legacy_max_tokens": "never_send"},
       "recommended_profile": {"api": "responses", "reasoning_effort": "low", "temperature": "omit", "top_p": "omit"},
       "service_tiers": ["auto","default","fast","priority","ultrafast"],
-      "explicit_prompt_cache": false,
+      "explicit_prompt_cache": true,
       "structured_outputs": true,
       "tools": {"function": {"responses": {"support": "always"}, "chat_completions": {"support": "never"}}, "web_search": {"responses": {"support": "always"}, "chat_completions": {"support": "never"}}},
       "responses_web_search": true

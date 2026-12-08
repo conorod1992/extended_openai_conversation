@@ -18,12 +18,12 @@ try:
     from .enhanced_evidence import SCHEMA
     from .execution_contract import CONTRACT, check_execution
     from .live_openai_evidence import (
-        LIVE_OPENAI_JOURNEYS,
         LIVE_OPENAI_MODELS,
         LIVE_OPENAI_REPORT,
         LIVE_OPENAI_SCHEMA,
         LIVE_OPENAI_WORKFLOW,
         live_openai_artifact_name,
+        live_openai_journeys,
     )
     from .specialist_evidence import collect_specialist
     from .validation_inventory import CERTIFICATION_WORKFLOW, TEST_WORKFLOWS
@@ -32,12 +32,12 @@ except ImportError:
     from enhanced_evidence import SCHEMA
     from execution_contract import CONTRACT, check_execution
     from live_openai_evidence import (
-        LIVE_OPENAI_JOURNEYS,
         LIVE_OPENAI_MODELS,
         LIVE_OPENAI_REPORT,
         LIVE_OPENAI_SCHEMA,
         LIVE_OPENAI_WORKFLOW,
         live_openai_artifact_name,
+        live_openai_journeys,
     )
     from specialist_evidence import collect_specialist
     from validation_inventory import CERTIFICATION_WORKFLOW, TEST_WORKFLOWS
@@ -642,9 +642,10 @@ def _verify_live_openai_attempt(
         if report.get("status") != "success":
             raise RuntimeError(f"Live report for {model} does not record success")
         journeys = report.get("journeys")
-        if not isinstance(journeys, dict) or set(journeys) != set(LIVE_OPENAI_JOURNEYS):
+        required_journeys = live_openai_journeys("release")
+        if not isinstance(journeys, dict) or set(journeys) != set(required_journeys):
             raise RuntimeError(f"Incomplete live journey report for {model}")
-        for name in LIVE_OPENAI_JOURNEYS:
+        for name in required_journeys:
             journey = journeys[name]
             if not isinstance(journey, dict) or journey.get("status") != "success":
                 raise RuntimeError(f"Live journey {name} did not pass for {model}")

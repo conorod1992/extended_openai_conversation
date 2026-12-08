@@ -11,6 +11,17 @@ LIVE_OPENAI_JOURNEYS = (
 )
 LIVE_OPENAI_REPORT = "live-openai-full-e2e-report.json"
 LIVE_OPENAI_SCHEMA = 1
+CACHE_JOURNEY = "prompt_cache"
+
+
+def live_openai_journeys(profile: str) -> tuple[str, ...]:
+    if profile == "release":
+        return (*LIVE_OPENAI_JOURNEYS, CACHE_JOURNEY)
+    if profile == "cache":
+        return (CACHE_JOURNEY,)
+    if profile == "standard":
+        return LIVE_OPENAI_JOURNEYS
+    raise ValueError(f"Unknown live OpenAI profile: {profile}")
 
 
 def live_openai_artifact_name(source_sha: str, attempt: int, model: str) -> str:

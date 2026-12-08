@@ -8,7 +8,12 @@ from unittest.mock import AsyncMock
 import pytest
 import yaml
 
-from ci.live_openai_evidence import LIVE_OPENAI_JOURNEYS, LIVE_OPENAI_MODELS
+from ci.live_openai_evidence import (
+    CACHE_JOURNEY,
+    LIVE_OPENAI_JOURNEYS,
+    LIVE_OPENAI_MODELS,
+    live_openai_journeys,
+)
 from tests_real_ha import test_live_openai_full_e2e as live
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
@@ -29,6 +34,11 @@ def test_release_models_reuse_the_exact_candidate_journey():
     assert caller["strategy"]["matrix"]["model"] == list(LIVE_OPENAI_MODELS)
     assert caller["strategy"]["fail-fast"] == "false"
     assert caller["uses"] == "./.github/workflows/live-openai-full-e2e.yml"
+    assert caller["with"]["release_models"] == "true"
+    assert (
+        reusable["on"]["workflow_dispatch"]["inputs"]["prompt_cache_only"]["default"]
+        == "false"
+    )
 
     job = reusable["jobs"]["live-e2e"]
     for condition in (caller["if"], job["if"]):
@@ -64,7 +74,13 @@ def test_live_journeys_have_stable_evidence_keys_and_bounded_requests():
         "hosted_web_search",
     }
     assert live._MAX_REQUESTS <= 3
-    assert live._JOURNEY_TIMEOUT * 2 * len(LIVE_OPENAI_JOURNEYS) < live._CHILD_TIMEOUT
+    assert live_openai_journeys("release") == (*LIVE_OPENAI_JOURNEYS, CACHE_JOURNEY)
+    assert live_openai_journeys("cache") == (CACHE_JOURNEY,)
+    assert live_openai_journeys("standard") == LIVE_OPENAI_JOURNEYS
+    assert (
+        live._JOURNEY_TIMEOUT * 2 * len(live_openai_journeys("release"))
+        < live._CHILD_TIMEOUT
+    )
 
 
 @pytest.mark.parametrize(

@@ -8,12 +8,19 @@ on:
         required: true
         default: "gpt-5.6"
         type: string
+      prompt_cache_only:
+        description: "Run just the two-request prompt cache journey"
+        default: false
+        type: boolean
 
   workflow_call:
     inputs:
       model:
         required: true
         type: string
+      release_models:
+        default: false
+        type: boolean
     secrets:
       OPENAI_API_KEY:
         required: true
@@ -47,6 +54,7 @@ jobs:
         shell: bash
     env:
       LIVE_OPENAI_E2E_MODEL: ${{ inputs.model }}
+      LIVE_OPENAI_E2E_PROFILE: ${{ inputs.release_models && 'release' || inputs.prompt_cache_only && 'cache' || 'standard' }}
       LIVE_OPENAI_E2E_REPORT: ${{ github.workspace }}/live-openai-full-e2e-report.json
       PYTHONPATH: ${{ github.workspace }}
 
@@ -102,7 +110,9 @@ jobs:
           import os
           from pathlib import Path
 
-          from ci.live_openai_evidence import LIVE_OPENAI_JOURNEYS, LIVE_OPENAI_SCHEMA
+          from ci.live_openai_evidence import (
+              CACHE_JOURNEY, LIVE_OPENAI_SCHEMA, live_openai_journeys,
+          )
 
           path = Path("live-openai-full-e2e-report.json")
           payload = (
@@ -122,12 +132,25 @@ jobs:
               json.dumps(payload, indent=2, sort_keys=True) + "\n",
               encoding="utf-8",
           )
+          model = os.environ["LIVE_OPENAI_E2E_MODEL"]
+          required_journeys = live_openai_journeys(os.environ["LIVE_OPENAI_E2E_PROFILE"])
+          cache = payload["journeys"].get(CACHE_JOURNEY, {})
+          if CACHE_JOURNEY in required_journeys:
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  print(f"### {model} prompt cache", file=summary)
+                  print("| Request | Input tokens | Cached read | Cache write |", file=summary)
+                  print("| --- | ---: | ---: | ---: |", file=summary)
+                  for request in ("A", "B"):
+                      counts = cache.get("cache_usage", {}).get(request, {})
+                      values = [counts.get(key, "missing") for key in
+                                ("input_tokens", "cached_tokens", "cache_write_tokens")]
+                      print(f"| {request} | {values[0]} | {values[1]} | {values[2]} |", file=summary)
           if os.environ["JOB_STATUS"] == "success" and (
               payload.get("schema") != LIVE_OPENAI_SCHEMA
               or payload.get("checkout_sha") != os.environ["CHECKOUT_SHA"]
-              or payload.get("model") != os.environ["LIVE_OPENAI_E2E_MODEL"]
+              or payload.get("model") != model
               or payload.get("status") != "success"
-              or set(payload["journeys"]) != set(LIVE_OPENAI_JOURNEYS)
+              or set(payload["journeys"]) != set(required_journeys)
               or any(result.get("status") != "success" for result in payload["journeys"].values())
           ):
               raise SystemExit("Required live OpenAI evidence is missing or incomplete")
