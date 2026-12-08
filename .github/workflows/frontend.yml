@@ -142,10 +142,9 @@ jobs:
       - name: Run shipped frontend browser smoke tests
         env:
           PLAYWRIGHT_WORKERS: "2"
-        run: >-
-          npx playwright test
-          --config=playwright.config.mjs
-          --shard=${{ matrix.shard }}/3
+        run: |
+          node ci/frontend_browser_shards.mjs ${{ matrix.shard }} "$RUNNER_TEMP/frontend-browser-shard.txt"
+          npx playwright test --config=playwright.config.mjs --test-list "$RUNNER_TEMP/frontend-browser-shard.txt"
 
       - name: Check delayed-response navigation boundaries
         if: matrix.shard == 1
