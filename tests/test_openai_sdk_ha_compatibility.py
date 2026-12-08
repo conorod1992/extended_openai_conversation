@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 from pathlib import Path
+import re
 from threading import get_ident
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -490,7 +491,12 @@ def test_sdk_matrix_selects_compatible_ha_snapshots_and_enforces_constraints():
 
     path = Path(__file__).parents[1] / ".github/workflows/openai-sdk-compatibility.yml"
     job = yaml.safe_load(path.read_text())["jobs"]["sdk-contract"]
-    pairs = {row["sdk"]: row["ha"] for row in job["strategy"]["matrix"]["include"]}
+    matrix = job["strategy"]["matrix"]["include"]
+    selections = [json.loads(value) for value in re.findall(r"'(\[.*?\])'", matrix)]
+    assert len(selections) == 2
+    extended, minimal = selections
+    assert minimal == [{"sdk": "2.21.0", "ha": "2026.7.0"}]
+    pairs = {row["sdk"]: row["ha"] for row in extended}
     assert pairs == {"2.21.0": "2026.7.0", "2.45.0": "2026.8.0", "3.10.0": "2026.10.0", "3.26.0": "2026.11.3"}
     installs = [step.get("run", "") for step in job["steps"] if "pip install --constraint" in step.get("run", "")]
     assert len(installs) == 1
