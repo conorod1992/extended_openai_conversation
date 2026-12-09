@@ -3,18 +3,35 @@ name: OpenAI SDK Compatibility
 on:
   workflow_dispatch:
     inputs:
+      release_profile:
+        description: Use the release SDK matrix
+        type: boolean
+        default: false
+      sdk_history:
+        description: Include intermediate SDKs for provider or dependency changes
+        type: boolean
+        default: false
       ha_dev_sha:
         description: Optional immutable Home Assistant dev commit supplied by Full Validation
         type: string
         required: false
   workflow_call:
     inputs:
+      release_profile:
+        description: Use the release SDK matrix
+        type: boolean
+        default: false
+      sdk_history:
+        description: Include intermediate SDKs for provider or dependency changes
+        type: boolean
+        default: false
       ha_dev_sha:
         description: Optional immutable Home Assistant dev commit supplied by Full Validation
         type: string
         required: false
   schedule:
-    - cron: "17 4 * * *"
+    - cron: "17 4 * * 1-6"
+    - cron: "17 4 * * 0"
 
 permissions:
   contents: read
@@ -27,16 +44,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sdk: ["2.21.0", "2.45.0", "3.10.0", "3.26.0"]
-        include:
-          - sdk: "2.21.0"
-            ha: "2026.7.0"
-          - sdk: "2.45.0"
-            ha: "2026.8.0"
-          - sdk: "3.10.0"
-            ha: "2026.10.0"
-          - sdk: "3.26.0"
-            ha: "2026.11.3"
+        include: >-
+          ${{ fromJSON(((github.event_name != 'schedule' && (!inputs.release_profile || inputs.sdk_history)) || github.event.schedule == '17 4 * * 0')
+          && '[{"sdk":"2.21.0","ha":"2026.7.0"},{"sdk":"2.45.0","ha":"2026.8.0"},{"sdk":"3.10.0","ha":"2026.10.0"},{"sdk":"3.26.0","ha":"2026.11.3"}]'
+          || '[{"sdk":"2.21.0","ha":"2026.7.0"}]') }}
     container:
       image: ghcr.io/${{ github.repository_owner }}/extended-openai-ci-stable:ha-stable
       credentials:
@@ -111,11 +122,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - sdk: "3.60.0"
-            ha: 8f8659bb9b8809725b2659718ffdbe836d4a808d
-          - sdk: ha-dev-sdk-early-warning
-            ha: dev
+        include: >-
+          ${{ fromJSON(inputs.release_profile
+          && '[{"sdk":"3.60.0","ha":"8f8659bb9b8809725b2659718ffdbe836d4a808d"}]'
+          || '[{"sdk":"3.60.0","ha":"8f8659bb9b8809725b2659718ffdbe836d4a808d"},{"sdk":"ha-dev-sdk-early-warning","ha":"dev"}]') }}
     steps:
       - name: Checkout exact invocation source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

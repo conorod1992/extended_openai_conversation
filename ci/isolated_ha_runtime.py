@@ -35,7 +35,32 @@ def packages():
     return {d.metadata["Name"].lower(): d.version for d in metadata.distributions()}
 
 
-async def late_controls(hass, phase):
+async def advance_to_discovery(hass, manager, late_media):
+    """Advance the isolated process's monotonic clock to HA's registered timer."""
+    # Inspect the native interval handle to use its actual deadline, including
+    # time already spent booting. Let asyncio dispatch the scheduled job itself.
+    discovery = manager._unsubscribers[0].__self__
+    timer = discovery._timer_handle
+    assert discovery.seconds == 300 and not timer.cancelled()
+    due = timer.when()
+    loop = hass.loop
+    monotonic = loop.time
+    assert monotonic() < due - 0.01, "Discovery already became due during boot"
+
+    loop.time = lambda: due - 0.01
+    await asyncio.sleep(0)
+    assert hass.states.get(late_media).attributes["volume_level"] == 0.65
+    assert discovery._timer_handle is timer and not timer.cancelled()
+
+    # Keep monotonic time moving forward for the rest of this short-lived child.
+    offset = due - monotonic()
+    loop.time = lambda: monotonic() + offset
+    await until(lambda: hass.states.get(late_media).attributes["volume_level"] == 0.2)
+    assert discovery._timer_handle is not timer, "Native interval did not rearm"
+    print("Quiet Hours discovery fired at its five-minute deadline", flush=True)
+
+
+async def late_controls(hass, phase, *, advance_clock):
     """Registry-backed satellite fixtures arrive through native HA state events."""
     from custom_components.extended_openai_conversation_responses.quiet_hours import (
         async_get_quiet_hours,
@@ -113,6 +138,8 @@ async def late_controls(hass, phase):
         hass.states.async_set(
             late_media, "idle", {"volume_level": 0.65 if phase == "recover" else 0.2}
         )
+        if advance_clock and phase == "recover":
+            await advance_to_discovery(hass, manager, late_media)
         await until(
             lambda: hass.states.get(late_media).attributes["volume_level"] == 0.2,
             timeout=360,
@@ -199,7 +226,7 @@ async def exercise(hass, entry, endpoint):
         assert actual == expected_result, (kind, actual)
 
 
-async def exercise_local(hass, entry, root, phase):
+async def exercise_local(hass, entry, root, phase, *, advance_clock):
     from custom_components.extended_openai_conversation_responses.knowledge import (
         async_get_knowledge,
     )
@@ -207,7 +234,7 @@ async def exercise_local(hass, entry, root, phase):
         async_get_memory,
     )
 
-    controls = await late_controls(hass, phase)
+    controls = await late_controls(hass, phase, advance_clock=advance_clock)
     sub = next(
         s for s in entry.subentries.values() if s.subentry_type == "conversation"
     )
@@ -244,7 +271,7 @@ async def exercise_local(hass, entry, root, phase):
     return controls
 
 
-async def main(root, phase, endpoint, *, healthy_provider=False):
+async def main(root, phase, endpoint, *, healthy_provider=False, advance_clock=False):
     from homeassistant import bootstrap, runner
     from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 
@@ -346,7 +373,9 @@ async def main(root, phase, endpoint, *, healthy_provider=False):
             assert unavailable.response.error_code is not None, (
                 unavailable.response.as_dict()
             )
-        controls = await exercise_local(hass, entry, root, phase)
+        controls = await exercise_local(
+            hass, entry, root, phase, advance_clock=advance_clock
+        )
         if outage:
             assert entry.state is ConfigEntryState.LOADED
             assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN), (
@@ -413,5 +442,6 @@ if __name__ == "__main__":
             sys.argv[2],
             sys.argv[3],
             healthy_provider="--healthy-provider" in sys.argv[4:],
+            advance_clock="--advance-discovery-clock" in sys.argv[4:],
         )
     )

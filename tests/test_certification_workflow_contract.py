@@ -553,8 +553,13 @@ def test_existing_historical_matrix_supports_complete_dispatch_and_exact_checkou
 def test_supported_sdk_policy_matches_matrix_and_manifest_ceiling():
     jobs = workflow("openai-sdk-compatibility.yml")["jobs"]
     sdk, dev_sdk = jobs["sdk-contract"], jobs["ha-dev-sdk-contract"]
-    stable_lanes = sdk["strategy"]["matrix"]["sdk"]
-    dev_lanes = [row["sdk"] for row in dev_sdk["strategy"]["matrix"]["include"]]
+    def configured_lanes(job):
+        matrix = job["strategy"]["matrix"]["include"]
+        rows = max((json.loads(value) for value in re.findall(r"'(\[.*?\])'", matrix)), key=len)
+        return [row["sdk"] for row in rows]
+
+    stable_lanes = configured_lanes(sdk)
+    dev_lanes = configured_lanes(dev_sdk)
     assert stable_lanes + dev_lanes == [*SUPPORTED_SDK_LANES, ADVISORY_SDK_LANE]
     assert "continue-on-error" not in sdk
     assert (

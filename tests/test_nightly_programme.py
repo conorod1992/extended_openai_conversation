@@ -92,7 +92,7 @@ def test_reviewed_sdk_ha_snapshots_match_the_workflow_matrix():
     matrix = [
         row
         for name in ("sdk-contract", "ha-dev-sdk-contract")
-        for row in workflow["jobs"][name]["strategy"]["matrix"]["include"]
+        for row in max((json.loads(value) for value in __import__("re").findall(r"'(\[.*?\])'", workflow["jobs"][name]["strategy"]["matrix"]["include"])), key=len)
     ]
     assert set(SUPPORTED_SDK_HA_VERSIONS) == set(SUPPORTED_SDK_LANES)
     assert {row["sdk"]: row["ha"] for row in matrix if row["sdk"] in SUPPORTED_SDK_LANES} == SUPPORTED_SDK_HA_VERSIONS

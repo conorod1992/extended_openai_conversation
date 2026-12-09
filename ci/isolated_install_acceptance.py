@@ -239,7 +239,15 @@ def run(runtime, root, phase, endpoint, evidence):
         database.execute("BEGIN EXCLUSIVE")
     with (evidence / (phase + ".log")).open("w") as log:
         child = subprocess.Popen(
-            [runtime, "-I", str(root / "driver.py"), str(root), phase, endpoint],
+            [
+                runtime,
+                "-I",
+                str(root / "driver.py"),
+                str(root),
+                phase,
+                endpoint,
+                "--advance-discovery-clock",
+            ],
             cwd=root,
             stdout=log,
             stderr=subprocess.STDOUT,

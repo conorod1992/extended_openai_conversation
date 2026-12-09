@@ -32,13 +32,15 @@ def test_release_gate_reads_completed_async_cohort_instead_of_dispatch_success(
     actions.artifacts[999] = []
     actions._artifact(999, "full-validation-result-100-1", completed)
     actions.artifacts[999][0]["workflow_run"] = {"id": 999}
+    original_get = actions.get
 
     def get(path, **query):
         if path == "actions/artifacts":
             return {"artifacts": actions.artifacts[999] if complete else []}
         if path == "actions/workflows/full-validation-collect.yml":
             return {"id": 500}
-        assert path == "actions/runs/999"
+        if path != "actions/runs/999":
+            return original_get(path, **query)
         return {
             "id": 999,
             "workflow_id": 500,

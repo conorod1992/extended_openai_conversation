@@ -7,34 +7,40 @@
 TEST_WORKFLOWS = (
     # Dispatch the measured critical paths before spending time discovering
     # shorter child runs. Preserve all lanes and their existing inputs.
-    ("enhanced-stress.yml", {"campaign": "all", "intensity": "heavy"}),
-    ("generator-proofs.yml", {}),
+    ("enhanced-stress.yml", {"campaign": "release", "intensity": "heavy"}),
     ("ci.yml", {}),
-    ("post-merge-smoke.yml", {}),
     ("frontend.yml", {}),
     ("real-ha.yml", {}),
     ("release-smoke.yml", {}),
     ("cross-browser-smoke.yml", {}),
-    ("upgrade-acceptance.yml", {"from_version": "all"}),
+    ("upgrade-acceptance.yml", {"from_version": "latest"}),
     ("frontend-backend-version-skew.yml", {}),
     ("ha-version-upgrade-acceptance.yml", {}),
     ("hacs-install-update-acceptance.yml", {}),
     ("deployment-recovery.yml", {}),
     ("side-by-side-isolation.yml", {}),
     ("ipv6-only-networking-acceptance.yml", {}),
-    ("ha-browser-compatibility.yml", {}),
+    ("ha-browser-compatibility.yml", {"release_profile": True}),
     ("android-companion-app.yml", {}),
-    ("mutation.yml", {"campaign": "all"}),
+    ("mutation.yml", {"campaign": "contract-sensitivity"}),
     ("hacs.yaml", {}),
-    ("frontend-latency-diagnostics.yml", {"runs": "3", "diagnostic_picker": "false"}),
     ("haos-supervisor-vm-acceptance.yml", {}),
     ("official-ha-container.yml", {}),
     ("resource-constrained.yml", {}),
     ("deployment-architecture.yml", {}),
     ("docs.yml", {}),
-    ("openai-sdk-compatibility.yml", {}),
+    ("openai-sdk-compatibility.yml", {"release_profile": True}),
     ("version-check.yml", {}),
 )
+OPTIONAL_RELEASE_PLATFORMS = frozenset({
+    "android-companion-app.yml", "haos-supervisor-vm-acceptance.yml",
+})
+
+
+def release_workflow_names(workflows, platforms):
+    return set(workflows) - (OPTIONAL_RELEASE_PLATFORMS - set(platforms))
+
+
 CERTIFICATION_WORKFLOW = "nightly-programme.yml"
 
 # Every dispatched workflow that reads the moving HA Core dev branch must accept

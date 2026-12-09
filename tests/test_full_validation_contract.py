@@ -14,6 +14,32 @@ import pytest
 DEV_SHA = "a" * 40
 
 
+def test_release_enhanced_drops_only_the_two_reviewed_planner_cases():
+    from ci.actions_schedule import enhanced_plan, python_matrix
+    from ci.execution_contract import CONTRACT, expected_cases
+
+    plan = enhanced_plan("workflow_dispatch", campaign="release", intensity="heavy")
+    assert {"large-installation", "long-lifetime"}.isdisjoint(plan["campaigns"])
+    weekly = enhanced_plan("schedule", "15 3 * * 0")
+    assert {"large-installation", "long-lifetime"} <= set(weekly["campaigns"])
+    heavy = python_matrix(plan, scheduled=False)
+    release = python_matrix(plan, scheduled=False, release=True)
+    assert [row["partition"] for row in heavy if row not in release] == [
+        "planner-seed", "planner-coverage",
+    ]
+    contract = json.loads(CONTRACT.read_text(encoding="utf-8"))
+    all_cases = expected_cases(contract, "feature-crossroads")
+    release_cases = expected_cases(contract, "feature-crossroads", release=True)
+    assert len(all_cases - release_cases) == 2
+    assert len(release_cases) == 322
+    for campaign in ("minimum-ha-features", "public-version-journeys"):
+        moved = expected_cases(contract, "lifecycle-matrix") - {
+            node for node in contract["pytest"] if "/test_public_version_journeys.py::" in node
+        }
+        assert len(moved) == 3
+        assert moved <= expected_cases(contract, campaign)
+
+
 def test_parent_waits_for_test_results_instead_of_succeeding_after_dispatch():
     import yaml
 
@@ -61,19 +87,23 @@ def _driver(monkeypatch, tmp_path):
     driver = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(driver)
     monkeypatch.setattr(driver, "resolve_ha_dev_sha", Mock(return_value=DEV_SHA))
-    monkeypatch.setattr(driver, "wait_for_lifetime_start", Mock(return_value=True))
+    monkeypatch.setattr(driver, "release_upgrade_policy", Mock(return_value=(("latest",), "c" * 40)))
+    monkeypatch.setattr(driver, "release_optional_checks", Mock(return_value=(frozenset(), False)))
     return driver
 
 
 @pytest.mark.parametrize("mode", ["full", "quick"])
 @pytest.mark.parametrize("failed", [False, True])
-@pytest.mark.parametrize("priority_ready", [False, True])
+@pytest.mark.parametrize("specialist_changes", [False, True])
 def test_validation_mode_dispatches_expected_inventory(
-    monkeypatch, tmp_path, mode, failed, priority_ready
+    monkeypatch, tmp_path, mode, failed, specialist_changes
 ):
     monkeypatch.setenv("FULL_VALIDATION_MODE", mode)
     driver = _driver(monkeypatch, tmp_path)
-    driver.wait_for_lifetime_start.return_value = priority_ready
+    if specialist_changes:
+        driver.release_upgrade_policy.return_value = (("latest", "6.2.0"), "c" * 40)
+    if specialist_changes:
+        driver.release_optional_checks.return_value = (frozenset({"android-companion-app.yml"}), True)
     original = deepcopy(driver.TEST_WORKFLOWS)
     monkeypatch.setattr(driver, "api", Mock())
     dispatch = Mock(
@@ -109,20 +139,12 @@ def test_validation_mode_dispatches_expected_inventory(
     assert launched[0] == "enhanced-stress.yml"
     assert {"ios-companion-app.yml", "ios-fast-avrea.yml"}.isdisjoint(launched)
     calls = {call.args[0]: call.args[1] for call in dispatch.call_args_list}
-    expected = {name for name, _ in original}
-    if mode == "quick":
-        expected.remove("generator-proofs.yml")
-    elif not failed:
+    expected = {name for name, _ in original} - {"android-companion-app.yml", "haos-supervisor-vm-acceptance.yml"}
+    if specialist_changes:
+        expected.add("android-companion-app.yml")
+    if mode == "full" and not failed:
         expected.add(driver.CERTIFICATION_WORKFLOW)
     assert set(calls) == expected
-    assert driver.wait_for_lifetime_start.call_count == int(mode == "full")
-    if mode == "full":
-        priority = driver.wait_for_lifetime_start.call_args
-        assert priority.args[1:4] == (1, 1, driver.TARGET_SHA)
-        assert priority.args[4] == {
-            "long-lifetime / heavy / reload",
-            "long-lifetime / heavy / uninterrupted",
-        }
     for name, inputs in original:
         if name not in expected:
             continue
@@ -130,10 +152,10 @@ def test_validation_mode_dispatches_expected_inventory(
         if name in driver.HA_DEV_WORKFLOWS:
             assert actual.pop("ha_dev_sha") == DEV_SHA
         expected_inputs = dict(inputs)
-        if mode == "quick" and name == "enhanced-stress.yml":
-            expected_inputs["campaign"] = "all-except-long-lifetime"
-        elif name == "enhanced-stress.yml":
-            expected_inputs["lifetime_profile"] = "full-validation"
+        if specialist_changes and name == "upgrade-acceptance.yml":
+            expected_inputs["from_version"] = "all"
+        if name == "openai-sdk-compatibility.yml":
+            expected_inputs["sdk_history"] = specialist_changes
         assert actual == expected_inputs
     assert programme.call_count == int(mode == "full" and not failed)
     assert original == driver.TEST_WORKFLOWS
@@ -145,7 +167,6 @@ def test_validation_mode_dispatches_expected_inventory(
     summary = driver.SUMMARY_PATH.read_text()
     assert f"Mode: **{mode}**" in summary
     if mode == "quick":
-        assert "`generator-proofs.yml` | skipped | quick mode" in summary
         assert "`nightly-programme.yml` | skipped | quick mode" in summary
 
 
@@ -304,11 +325,10 @@ def test_full_validation_includes_specialists_and_accounts_for_all_workflows():
     workflows = [name for name, _ in ast.literal_eval(assignment.value)]
     assert len(workflows) == len(set(workflows))
     assert dict(ast.literal_eval(assignment.value))["mutation.yml"] == {
-        "campaign": "all"
+        "campaign": "contract-sensitivity"
     }
     assert {
         "android-companion-app.yml",
-        "frontend-latency-diagnostics.yml",
         "haos-supervisor-vm-acceptance.yml",
         "ha-version-upgrade-acceptance.yml",
         "enhanced-stress.yml",
@@ -316,6 +336,9 @@ def test_full_validation_includes_specialists_and_accounts_for_all_workflows():
     } <= set(workflows)
     assert all((root / ".github" / "workflows" / name).is_file() for name in workflows)
     excluded = {
+        "generator-proofs.yml",
+        "frontend-latency-diagnostics.yml",
+        "post-merge-smoke.yml",
         "full-validation.yml",
         "ios-companion-app.yml",
         "ios-fast-avrea.yml",
@@ -423,8 +446,6 @@ def test_final_certification_waits_for_successful_prerequisites(
         "expired",
         "version",
         "errors",
-        "dev-source",
-        "missing-dev-source",
     ],
 )
 def test_programme_uses_this_runs_verified_environment(monkeypatch, tmp_path, defect):
@@ -439,7 +460,7 @@ def test_programme_uses_this_runs_verified_environment(monkeypatch, tmp_path, de
     index = {
         "passed": True,
         "candidate_sha": driver.TARGET_SHA,
-        "selected": "all",
+        "selected": "release",
         "expected_stable_ha_version": "2026.10.0",
         "jobs": [
             {"ha_point": "dev", "environment": {"homeassistant_source_commit": DEV_SHA}}

@@ -7,9 +7,7 @@ on:
     workflows:
       - "Full validation"
       - "Enhanced nightly acceptance and stress"
-      - "Generator proofs"
       - "ci"
-      - "Post-merge stable smoke"
       - "Frontend"
       - "Real HA Acceptance"
       - "Release Artifact Smoke"
@@ -25,7 +23,6 @@ on:
       - "Android Companion app acceptance"
       - "Targeted mutation testing"
       - "hacs"
-      - "Frontend Latency Diagnostics"
       - "Home Assistant OS Supervisor VM acceptance"
       - "Official Home Assistant Container acceptance"
       - "EOAI constrained resource acceptance"

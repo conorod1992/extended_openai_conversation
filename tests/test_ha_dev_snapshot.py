@@ -201,20 +201,17 @@ def test_full_cohort_dispatches_one_pin_to_every_dev_consumer(monkeypatch, tmp_p
     )
     monkeypatch.chdir(tmp_path)
     assert driver.main() == 0
-    driver.wait_for_lifetime_start.assert_called_once()
-    assert driver.wait_for_lifetime_start.call_args.args[1:4] == (
-        1,
-        1,
-        driver.TARGET_SHA,
-    )
     driver.resolve_ha_dev_sha.assert_called_once_with("")
     assert dispatched.keys() >= HA_DEV_WORKFLOWS
     for name, original in TEST_WORKFLOWS:
+        if name in {"android-companion-app.yml", "haos-supervisor-vm-acceptance.yml"}:
+            assert name not in dispatched
+            continue
         expected = dict(original)
         if name in HA_DEV_WORKFLOWS:
             expected["ha_dev_sha"] = DEV_SHA
-        if name == "enhanced-stress.yml":
-            expected["lifetime_profile"] = "full-validation"
+        if name == "openai-sdk-compatibility.yml":
+            expected["sdk_history"] = False
         assert dispatched[name] == expected
     assert dispatched[driver.CERTIFICATION_WORKFLOW]["ha_dev_sha"] == DEV_SHA
     assert inventory == TEST_WORKFLOWS

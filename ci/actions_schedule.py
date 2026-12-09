@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 
+RELEASE_PROFILE = "release"
 ENHANCED_WEEKLY = "15 3 * * 0"
 CAMPAIGNS = (
     "runtime",
@@ -27,6 +28,9 @@ CAMPAIGNS = (
     "chaos",
     "process-chaos",
     "long-lifetime",
+)
+RELEASE_CAMPAIGNS = tuple(
+    name for name in CAMPAIGNS if name not in {"long-lifetime", "large-installation"}
 )
 PYTHON_CAMPAIGN_PARTITIONS = {
     "feature-crossroads": ("planner-seed", "planner-coverage", "live-transition", "core"),
@@ -52,6 +56,8 @@ def enhanced_plan(
         raise ValueError("Unreviewed stress intensity")
     if campaign == "all-except-long-lifetime":
         campaigns = [name for name in CAMPAIGNS if name != "long-lifetime"]
+    elif campaign == RELEASE_PROFILE:
+        campaigns = list(RELEASE_CAMPAIGNS)
     elif campaign in {"all", "browser"}:
         campaigns = list(CAMPAIGNS)
     elif campaign == "browser-engines":
@@ -66,13 +72,17 @@ def enhanced_plan(
     }
 
 
-def campaign_partitions(campaign: str, intensity: str) -> tuple[str, ...]:
+def campaign_partitions(
+    campaign: str, intensity: str, *, release: bool = False
+) -> tuple[str, ...]:
+    if release and campaign == "feature-crossroads":
+        return ("live-transition", "core")
     if campaign == "functions" and intensity == "heavy":
         return ("a", "b")
     return PYTHON_CAMPAIGN_PARTITIONS.get(campaign, ())
 
 
-def python_matrix(plan: dict, *, scheduled: bool) -> list[dict]:
+def python_matrix(plan: dict, *, scheduled: bool, release: bool = False) -> list[dict]:
     """Select Python jobs and partitions for the requested schedule or dispatch."""
     return [
         {"campaign": campaign, "intensity": intensity, "partition": partition}
@@ -88,7 +98,7 @@ def python_matrix(plan: dict, *, scheduled: bool) -> list[dict]:
         for partition in (
             ("reload", "uninterrupted")
             if campaign == "long-lifetime"
-            else (campaign_partitions(campaign, intensity) or ("",))
+            else (campaign_partitions(campaign, intensity, release=release) or ("",))
         )
     ]
 
@@ -101,7 +111,9 @@ def main() -> None:
     parser.add_argument("--intensity", default="normal")
     args = parser.parse_args()
     plan = enhanced_plan(args.event, args.schedule, args.campaign, args.intensity)
-    plan["python_matrix"] = python_matrix(plan, scheduled=args.event == "schedule")
+    plan["python_matrix"] = python_matrix(
+        plan, scheduled=args.event == "schedule", release=args.campaign == RELEASE_PROFILE
+    )
     plan["persistence_matrix"] = [
         row for row in plan["python_matrix"] if row["campaign"] == "persistence"
     ]
