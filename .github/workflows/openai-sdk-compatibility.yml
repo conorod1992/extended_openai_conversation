@@ -40,7 +40,7 @@ permissions:
 jobs:
   sdk-contract:
     name: SDK wire contract / ${{ matrix.sdk }}
-    runs-on: avrea-ubuntu-latest-2-vcpu
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
@@ -117,7 +117,7 @@ jobs:
   ha-dev-sdk-contract:
     name: SDK wire contract / ${{ matrix.sdk }}
     continue-on-error: ${{ matrix.sdk == 'ha-dev-sdk-early-warning' }}
-    runs-on: avrea-ubuntu-latest-2-vcpu
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -187,7 +187,7 @@ jobs:
 
   ha-manifest-constraints:
     name: Manifest requirements / HA ${{ matrix.track }}
-    runs-on: ${{ 'avrea-ubuntu-latest-1-vcpu' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false

@@ -357,9 +357,7 @@ jobs:
     name: ${{ matrix.campaign }} / ${{ matrix.intensity }}${{ matrix.partition && format(' / {0}', matrix.partition) || '' }}
     needs: [prepare, lifetime-start]
     if: always() && !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.python_matrix != '[]' && (github.event_name == 'schedule' || (inputs.campaign != 'browser' && inputs.campaign != 'browser-engines'))
-    runs-on: >-
-      ${{ matrix.campaign == 'process-chaos' && matrix.intensity == 'heavy' && matrix.partition == 'restore'
-      && 'avrea-ubuntu-latest-2-vcpu' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 300
     strategy:
       fail-fast: false
