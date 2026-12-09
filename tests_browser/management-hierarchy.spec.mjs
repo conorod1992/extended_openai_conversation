@@ -113,9 +113,9 @@ test("guide links belong to section introductions and open the matching topic", 
   for (const [route, topic, heading] of cases) {
     await page.goto(fixtureUrl(route));
     await expect(panel.getByRole("heading", {name: heading, exact: true})).toBeVisible();
-    const link = panel.locator(`.page-intro .guide-topic-link[data-guide-topic="${topic}"], .section-heading .guide-topic-link[data-guide-topic="${topic}"]`);
+    const link = panel.locator(`.page-intro .guide-topic-link[data-guide-topic="${topic}"], .section-heading .guide-topic-link[data-guide-topic="${topic}"], .managed-collection > .guide-topic-link[data-guide-topic="${topic}"]`);
     await expect(link).toBeVisible();
-    await expect(link).toHaveText("Learn more");
+    await expect(link).toHaveText(route.endsWith("/memories") ? "Learn about memories" : "Learn more");
     await link.click();
     await expect(page).toHaveURL(/\/extended-openai\/guide$/);
     await expect(panel.locator(`#guide-${topic}`)).toHaveJSProperty("open", true);
@@ -134,7 +134,7 @@ test("Memory and Knowledge keep status inside their owning cards", async ({page}
   const shortTerm = panel.locator("[data-temporary-feature-status]");
   await expect(shortTerm.locator(".status-value")).toHaveText("Off");
   await expect(shortTerm).toContainText("does not create new");
-  await expect(panel.locator("[data-temporary-memories] > .help")).toContainText("expiry time");
+  await expect(panel.locator("[data-temporary-memories] details .help")).toContainText("expiry time");
   const reads = await page.evaluate(() => browserHarness.calls.length);
   await panel.evaluate(host => { host._selectedAgent().temporary_memory = "balanced"; host._render(); });
   await expect(shortTerm.locator(".status-value")).toHaveText("Balanced");

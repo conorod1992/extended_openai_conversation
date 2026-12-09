@@ -109,9 +109,9 @@ const FEATURE_STATUS_STYLES = `
     .diagnostic-check.warning .diagnostic-icon,.diagnostic-summary.warning .diagnostic-icon{color:var(--warning-color,#f9ab00)}
     .diagnostic-check.failed .diagnostic-icon,.diagnostic-summary.failed .diagnostic-icon{color:var(--error-color,#db4437)}
     .diagnostic-status{font-size:12px;font-weight:600;color:var(--eoc-muted-text)}
-    .diagnostic-check.passed .diagnostic-status{color:var(--success-color,#0f9d58)}
-    .diagnostic-check.warning .diagnostic-status{color:var(--warning-color,#f9ab00)}
-    .diagnostic-check.failed .diagnostic-status{color:var(--error-color,#db4437)}
+    .diagnostic-check.passed .diagnostic-status{color:var(--eoc-success-text)}
+    .diagnostic-check.warning .diagnostic-status{color:var(--primary-text-color)}
+    .diagnostic-check.failed .diagnostic-status{color:var(--eoc-error-text)}
     .diagnostic-raw{margin-top:0;padding-top:12px}
     .diagnostic-raw pre{max-height:360px;overflow:auto;margin-bottom:0}
     @media(max-width:600px){.diagnostic-check{grid-template-columns:auto minmax(0,1fr)}.diagnostic-status{grid-column:2}}

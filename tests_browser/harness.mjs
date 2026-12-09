@@ -16,8 +16,12 @@ const requestDebugType = "extended_openai_conversation_responses/request_debug";
 const modelCatalogType = "extended_openai_conversation_responses/model_catalog";
 const credentialType = "extended_openai_conversation_responses/management/update_api_key";
 const calls = [];
-const broadcast = {enabled: false, builtin_voice_command:true, history: []};
-history.replaceState({}, "", `/extended-openai/${route}`);
+const broadcastReady = params.get("broadcast_ready") === "1";
+const broadcastSatellites = broadcastReady
+  ? [{id:"assist_satellite.kitchen", name:"Kitchen", state:"idle"}]
+  : [];
+const broadcast = {enabled: broadcastReady, builtin_voice_command:true, history: []};
+history.replaceState({}, "", `/extended-openai/${route}${location.hash}`);
 
 const hass = {
   themes: {darkMode: params.get("theme") === "dark"},
@@ -33,7 +37,7 @@ const hass = {
     if (message.type === backupTransferType) return backupTransfer(message);
     if (message.type === requestDebugType) return backend.debugCall(message);
     if (message.type === broadcastType) {
-      if (message.action === "snapshot") return {enabled: broadcast.enabled, builtin_voice_command:broadcast.builtin_voice_command, can_manage: isAdmin, retry_token:"fixture-window", catalog: {satellites: [], areas: []}, history: structuredClone(broadcast.history)};
+      if (message.action === "snapshot") return {enabled: broadcast.enabled, builtin_voice_command:broadcast.builtin_voice_command, can_manage: isAdmin, retry_token: broadcastReady ? "a".repeat(32) + ":1234" : "fixture-window", catalog: {satellites: broadcastSatellites, areas: []}, history: structuredClone(broadcast.history)};
       if (message.action === "set_enabled") {
         if (!isAdmin || typeof message.enabled !== "boolean") throw new Error("Invalid EOAI Broadcast setting request");
         broadcast.enabled = message.enabled;
@@ -48,6 +52,10 @@ const hass = {
         if (!isAdmin || !String(message.message || "").trim() || (!message.whole_home && !message.entity_ids?.length)) throw new Error("Invalid EOAI Broadcast send request");
         const item = {message: message.message, status: "queued", entity_ids: message.entity_ids || []};
         broadcast.history.unshift(item);
+        if (broadcastReady) return {
+          id:"fixture-admission",
+          targets:message.whole_home ? broadcastSatellites.map(satellite => satellite.id) : message.entity_ids,
+        };
         return structuredClone(item);
       }
       throw new Error(`Unsupported EOAI Broadcast fixture request: ${JSON.stringify(message)}`);

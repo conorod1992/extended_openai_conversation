@@ -338,10 +338,10 @@ Section card
 -> section heading
 -> short description/count
 -> create/add action
--> optional feature status
--> search/filter
+-> search and optional named filters
 -> item list
 -> empty state / pagination
+-> secondary configuration or reference details
 
 Memory and Knowledge are the canonical examples of this pattern.
 
@@ -998,15 +998,14 @@ Native HA controls are preferred partly because they already provide established
 Target at least 7:1 for normal EOAI text and 4.5:1 for large text (at least 18pt,
 or 14pt bold) in the supported default HA light and dark themes. Include labels,
 values, help, status, and unavailable-state explanations. EOAI also applies the
-target to labels and values inside its disabled controls. WCAG 2.2 criterion 1.4.6
+target to labels and values inside its disabled controls. [WCAG 2.2 criterion 1.4.6](https://www.w3.org/TR/WCAG22/#contrast-enhanced)
 exempts genuinely inactive components. Use a distinct disabled control treatment
 and keep the field explanation fully legible.
 
 Use management-theme.js text and surface tokens. Check rendered foreground and
 background colours with alpha, ancestor opacity, and theme surfaces accounted for.
 This is a product text-contrast target for EOAI-owned UI. Native HA components and
-custom themes have their own presentation. A text-contrast check does not establish
-whole-frontend WCAG AAA conformance.
+custom themes have their own presentation. Whole-frontend WCAG AAA conformance requires a separate assessment.
 
 ## 16. RESPONSIVE DESIGN
 
@@ -1023,6 +1022,12 @@ Narrow layouts may:
 ### 16.2 Preserve capability
 
 No feature should become inaccessible merely because the viewport is narrow.
+
+For long pages, mobile capability can use a different reading order from desktop.
+Lead with the task, relevant state, and the next useful control. Keep consequential
+warnings before the relevant action. Put secondary explanation in a labelled
+disclosure. Give separate tasks an addressable destination, such as Overview's
+Broadcast link, while retaining common controls near the task.
 
 ### 16.3 Avoid overflow
 
@@ -1228,7 +1233,7 @@ Before merging a frontend change, check:
 Ask:
 
 - Can a first-time user tell what this page is for from its own H1 and intro, without relying on the application brand or navigation label?
-- Can they tell what the main action is?
+- Can they reach the main task, its relevant state, and its next useful control without passing unrelated material on mobile?
 - Can they understand each ordinary setting without leaving the page?
 - Is important help next to the decision?
 - Does each heading and explanation add distinct information, with active-choice descriptions and warnings where useful?

@@ -63,14 +63,14 @@ function temporaryMemoryStatus(panel) {
 
 function renderTemporaryMemories(panel) {
   const items = panel._result?.memories || [];
-  return `<section class="content-card" data-temporary-memories data-collection-identity="${panel._e(memoryCollectionIdentity(panel))}">
-    <div class="section-heading"><div><h2>Short-term memories</h2><p>Review short-term details saved for a Personal or Shared scope. <button type="button" class="guide-topic-link guide-link" data-guide-topic="memory">Learn more</button></p></div><div class="actions"><button type="button" id="add-memory">+ Add memory</button><button type="button" class="danger" id="clear-temporary">Clear short-term memories</button></div></div>
-    <div data-temporary-feature-status>${temporaryMemoryStatus(panel)}</div>
+  return `<section class="content-card managed-collection" data-temporary-memories data-collection-identity="${panel._e(memoryCollectionIdentity(panel))}">
+    <div class="section-heading"><div><h2>Short-term memories</h2></div><div class="actions"><button type="button" id="add-memory">+ Add memory</button><button type="button" class="danger" id="clear-temporary">Clear short-term memories</button></div></div>
     ${renderMemoryViewSwitch(panel)}
-    <p class="help">Once stored, short-term memories remain until their expiry time, even if short-term memory is later turned off. Conversation and device continuity do not determine ownership.</p>
     <div data-temporary-diagnostics>${temporaryDiagnostics(panel)}</div>
     <input id="list-search" class="search" type="search" value="${panel._e(panel._query)}" placeholder="Search memories" aria-label="Search memories">
     <div class="list memory-list">${items.map(memory => temporaryMemoryCard(panel, memory)).join("")}<div data-temporary-empty>${panel._empty("No short-term memories in this scope.")}</div></div>
+    <div data-temporary-feature-status>${temporaryMemoryStatus(panel)}</div>
+    <details class="eoc-details-base"><summary>Expiry and ownership</summary><p class="help">Short-term memories remain until their expiry time, even if short-term memory is later turned off. Conversation and device continuity leave ownership unchanged.</p></details>
   </section>`;
 }
 
@@ -335,7 +335,7 @@ export function bindTemporaryMemory(panel) {
 
 export function renderTemporaryScopePicker(panel) {
   ensureTemporaryScope(panel);
-  return `<section class="scope-bar"><label><span>Show short-term memories belonging to</span><select id="scope">${temporaryScopeOptions(panel)}</select></label>${panel._data?.is_admin ? `<small>Temporary Memory ownership is limited to Personal and Shared scopes.</small>` : ""}</section>`;
+  return `<section class="scope-bar memory-scope"><label><span>Show short-term memories belonging to</span><select id="scope">${temporaryScopeOptions(panel)}</select></label>${panel._data?.is_admin ? `<small>Temporary Memory ownership is limited to Personal and Shared scopes.</small>` : ""}</section>`;
 }
 
 export {

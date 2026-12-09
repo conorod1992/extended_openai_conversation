@@ -19,7 +19,8 @@ for (const width of [390, 1600]) {
     });
     const heading = panel.getByRole("heading", {name:"Scheduled Actions", level:1});
     const menu = panel.locator(".agent-actions-menu > summary");
-    await expect(menu).toBeVisible();
+    if (width <= 800) await expect(menu).toBeHidden();
+    else await expect(menu).toBeVisible();
     const originalMenu = await menu.elementHandle();
     const dimensions = await panel.locator("#refresh-scheduled-actions").evaluate(button => {
       const main = button.closest("main").getBoundingClientRect();
@@ -77,8 +78,8 @@ test("Assistant actions open the existing import on a cold non-editor route", as
   });
   const menu = panel.locator(".agent-actions-menu > summary");
   await menu.click();
-  await expect(panel.getByRole("menuitem", {name:"Duplicate agent"})).toBeEnabled();
-  await panel.getByRole("menuitem", {name:"Import configuration"}).click();
+  await expect(panel.getByRole("button", {name:"Duplicate agent"})).toBeEnabled();
+  await panel.getByRole("button", {name:"Import configuration"}).click();
   const dialog = panel.getByRole("dialog", {name:"Import agent configuration"});
   await expect(dialog).toBeVisible();
   await dialog.getByLabel("Overwrite current agent").check();
@@ -116,7 +117,7 @@ for (const width of [390, 1600]) {
       return {gap:card.top - row.getBoundingClientRect().bottom, right:card.right - button.right,
         taglineBottom:tagline.bottom, buttonTop:button.top, introRight:intro.right, buttonLeft:button.left};
     });
-    expect(settingsLayout.gap).toBeCloseTo(30);
+    expect(settingsLayout.gap).toBeCloseTo(24);
     expect(settingsLayout.right).toBeCloseTo(0);
     if (width < 600) expect(settingsLayout.buttonTop).toBeGreaterThan(settingsLayout.taglineBottom);
     else expect(settingsLayout.buttonLeft).toBeGreaterThan(settingsLayout.introRight);
@@ -133,16 +134,16 @@ for (const width of [390, 1600]) {
       return {top:box.top + window.scrollY, gap:scope.top - box.bottom};
     });
     const longTerm = await memoriesLayout();
-    expect(longTerm.gap).toBeCloseTo(settingsLayout.gap);
+    expect(longTerm.gap).toBeCloseTo(width <= 680 ? 12 : settingsLayout.gap);
 
     await panel.getByRole("button", {name:"Short-term", exact:true}).click();
     await expect(panel.getByRole("heading", {name:"Short-term memories", exact:true})).toBeVisible();
     await expect(heading).toBeVisible();
-    await expect(intro.locator("p")).toHaveText("Review and manage saved long-term and short-term memories for the selected scope.");
+    await expect(intro.locator("h1")).toHaveText("Memories");
     expect(await originalHeading.evaluate(node => node.isConnected)).toBe(true);
     const shortTerm = await memoriesLayout();
     expect(shortTerm.top).toBeCloseTo(longTerm.top);
-    expect(shortTerm.gap).toBeCloseTo(settingsLayout.gap);
+    expect(shortTerm.gap).toBeCloseTo(width <= 680 ? 12 : settingsLayout.gap);
     await expectHarnessClean(page, errors);
   });
 }

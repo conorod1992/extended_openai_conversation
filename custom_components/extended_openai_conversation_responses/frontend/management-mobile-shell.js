@@ -3,9 +3,10 @@ import {routePath} from "./frontend-navigation.js";
 const GLOBAL_VIEWS = new Set(["guide", "capabilities/quiet-hours", "capabilities/scheduled-actions"]);
 
 export function mobileDestinations(panel, navigation) {
+  // Keep the destination links in WebKit’s default Tab order.
   const link = (page, label, section = null) => {
     const current = page === panel._page && section === panel._subsection;
-    return '<li><a href="' + routePath(page, section) + '" data-page="' + page + '"'
+    return '<li><a tabindex="0" href="' + routePath(page, section) + '" data-page="' + page + '"'
       + (section ? ' data-subsection="' + section + '"' : '')
       + (current ? ' aria-current="page"' : '') + '>' + panel._e(label) + '</a></li>';
   };

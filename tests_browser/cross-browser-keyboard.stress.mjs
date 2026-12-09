@@ -106,8 +106,12 @@ test("keyboard-only navigation, lazy routes and large-text viewport retain reach
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/\/capabilities\/guest-mode$/);
   await assertUsableFocus(page);
-  await page.keyboard.press("Shift+Tab");
+  await expect(navigation).toBeFocused();
+  await page.keyboard.press("Tab");
   await assertUsableFocus(page);
+  await expect(panel.getByRole("button", {name:"Search settings",exact:true})).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(navigation).toBeFocused();
   await testInfo.attach("keyboard-navigation", {body: JSON.stringify({layer: "fixture", viewport: 390, textScale: 2}), contentType: "application/json"});
   await expectHarnessClean(page, errors);
 });

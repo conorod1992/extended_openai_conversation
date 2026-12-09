@@ -4,25 +4,24 @@ import {broadcastAttempt, sameBroadcastPayload, retireBroadcastAttempt} from "./
 import {watchLiveStatus, stopLiveStatus} from "./management-live-status.js";
 import {captureAuthentication, authenticationReadIsCurrent} from "./authentication-presentation.js";
 const ROUTE_STYLE = `/* Overview Broadcast */
-#broadcast-card{background:color-mix(in srgb,var(--secondary-background-color) 20%,var(--card-background-color));border-color:color-mix(in srgb,var(--divider-color) 72%,var(--eoc-muted-text))}
 .broadcast-toggle-row{display:flex;justify-content:space-between;gap:18px;align-items:center;padding:16px 0;border-bottom:1px solid var(--divider-color)}
 .broadcast-toggle-row p{margin:4px 0 0;color:var(--eoc-muted-text);line-height:1.45}
-.status-pill{padding:5px 10px;border-radius:999px;background:var(--secondary-background-color);font-size:13px}.status-on{color:var(--success-color,#0f9d58)}
-.broadcast-compose{display:grid;gap:18px;margin-top:18px}
+.status-pill{padding:5px 10px;border-radius:999px;background:var(--secondary-background-color);font-size:13px}.status-on{color:var(--eoc-success-text)}
+.broadcast-compose{display:grid;gap:12px}
 .broadcast-message>span,.broadcast-destination legend{display:block;font-weight:600;margin-bottom:8px}
 .broadcast-message textarea{box-sizing:border-box;width:100%;resize:vertical;padding:10px 12px;border:1px solid var(--divider-color);border-radius:8px;background:var(--card-background-color);color:var(--primary-text-color);font:inherit}
 .broadcast-destination{border:0;padding:0;margin:0;min-width:0}
 .broadcast-mode-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .broadcast-mode-option,.broadcast-target{display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border:1px solid var(--divider-color);border-radius:10px;background:var(--card-background-color);cursor:pointer}
 .broadcast-mode-option.is-selected,.broadcast-target.is-selected{border-color:var(--primary-color);background:color-mix(in srgb,var(--primary-color) 6%,var(--card-background-color))}
-.broadcast-mode-option input,.broadcast-target input{width:18px!important;height:18px!important;min-width:18px;flex:0 0 18px;margin:2px 0 0;padding:0}
+.broadcast-mode-option input,.broadcast-target input{width:18px!important;height:18px!important;min-height:0;min-width:18px;flex:0 0 18px;margin:2px 0 0;padding:0}
 .broadcast-mode-option span,.broadcast-target span{display:grid;gap:3px;min-width:0}
 .broadcast-mode-option small,.broadcast-target small,.broadcast-target-heading small{color:var(--eoc-muted-text);font-weight:400}
 .broadcast-target-section{display:grid;gap:8px;margin-top:14px}
 .broadcast-target-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
-.broadcast-targets{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:9px}
+.broadcast-targets{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:8px}
 .broadcast-actions{justify-content:flex-end}
-.broadcast-history{margin-top:24px}.broadcast-history h3{margin:0 0 8px}
+.broadcast-history{margin-top:24px}.broadcast-history h2{margin:0 0 8px;font-size:17px}
 .broadcast-history-item{display:grid;gap:8px;padding:12px 0;border-top:1px solid var(--divider-color)}
 .broadcast-history-item>div{display:flex;justify-content:space-between;gap:14px}.broadcast-history-item small{color:var(--eoc-muted-text)}
 .broadcast-history-item ul{list-style:none;padding:0;margin:0;display:grid;gap:4px}.broadcast-history-item li{display:flex;justify-content:space-between;gap:12px}.broadcast-history-item li>div{text-align:end}
@@ -179,9 +178,8 @@ function broadcastMarkup(panel, snapshot) {
     }).join("");
     return `<article class="broadcast-history-item"><div><strong>${panel._e(item.message)}</strong><small>${panel._e(new Date(item.created_at).toLocaleString())}</small></div><ul>${deliveries}</ul></article>`;
   }).join("");
-  return `
-    <div data-broadcast-load-error class="error" role="alert" hidden></div>
-    <div class="section-heading broadcast-heading"><div><span class="section-kicker"><ha-icon icon="mdi:bullhorn-outline"></ha-icon> Home messaging</span><h2>Broadcast</h2><p>Send a spoken message to selected Assist satellites or the whole home. Busy satellites wait until they are free.</p></div></div>
+  const settings = `<details class="eoc-details-base broadcast-settings" open ${enabled ? "data-secondary" : ""}>
+      <summary>Broadcast settings</summary>
     <div class="broadcast-toggle-row" data-broadcast-setting="enabled">
       <div><strong>Enable Broadcast</strong>${enabled ? "" : "<p>Broadcast is currently off.</p>"}</div>
       ${canManage ? `<label class="switch-control" for="broadcast-enabled"><input id="broadcast-enabled" type="checkbox" role="switch" aria-label="Enable Broadcast" ${enabled ? "checked" : ""}><span class="switch-track" aria-hidden="true"></span></label>` : `<strong class="status-pill ${enabled ? "status-on" : "status-off"}">${enabled ? "On" : "Off"}</strong>`}
@@ -191,14 +189,23 @@ function broadcastMarkup(panel, snapshot) {
       ${canManage ? `<label class="switch-control" for="broadcast-builtin-voice-command"><input id="broadcast-builtin-voice-command" type="checkbox" role="switch" aria-label="Built-in voice command" ${builtinVoiceCommand ? "checked" : ""}><span class="switch-track" aria-hidden="true"></span></label>` : `<strong class="status-pill ${builtinVoiceCommand ? "status-on" : "status-off"}">${builtinVoiceCommand ? "On" : "Off"}</strong>`}
     </div>
     <p data-broadcast-settings-status role="status" hidden></p>
+    </details>`;
+  const retryNotice = `    <div id="broadcast-retry" ${panel._broadcastAttempt?.uncertain || panel._broadcastAttempt?.blocked ? "" : "hidden"}>
+      <p id="broadcast-retry-status" role="status">An earlier send may already have been queued. Sending as new can repeat an announcement. Recent history is cleared on restart, and the earlier announcement may already have played.</p>
+      <button id="broadcast-retry-unchanged" type="button" class="secondary" ${retryableBroadcast(panel) ? "" : "hidden"} ${panel._broadcastSending ? "disabled" : ""}>Retry unchanged</button>
+    </div>
+`;
+  return `
+    <div data-broadcast-load-error class="error" role="alert" hidden></div>
+    <div class="section-heading broadcast-heading"><h2>Broadcast</h2><p>Send a spoken message to Assist satellites.</p></div>
     ${enabled ? `
       <div class="broadcast-compose">
         <label class="broadcast-message"><span>Message</span><textarea id="broadcast-message" rows="3" placeholder="Dinner is ready">${panel._e(message)}</textarea></label>
         <fieldset class="broadcast-destination">
           <legend>Send to</legend>
           <div class="broadcast-mode-options" role="radiogroup" aria-label="Broadcast destination">
-            <label class="broadcast-mode-option ${wholeHome ? "is-selected" : ""}"><input type="radio" name="broadcast-destination" value="whole" ${wholeHome ? "checked" : ""}><span><strong>Whole home</strong><small>Send to every available Assist satellite.</small></span></label>
-            <label class="broadcast-mode-option ${wholeHome ? "" : "is-selected"}"><input type="radio" name="broadcast-destination" value="selected" ${wholeHome ? "" : "checked"}><span><strong>Selected satellites</strong><small>Choose one or more destinations below.</small></span></label>
+            <label class="broadcast-mode-option ${wholeHome ? "is-selected" : ""}"><input type="radio" name="broadcast-destination" value="whole" ${wholeHome ? "checked" : ""}><span><strong>Whole home</strong></span></label>
+            <label class="broadcast-mode-option ${wholeHome ? "" : "is-selected"}"><input type="radio" name="broadcast-destination" value="selected" ${wholeHome ? "" : "checked"}><span><strong>Selected satellites</strong></span></label>
           </div>
           ${wholeHome ? "" : `<div class="broadcast-target-section"><div class="broadcast-target-heading"><strong>Satellites</strong><small>${satellites.length} available</small></div><div class="broadcast-targets">
             ${satellites.map((sat) => {
@@ -210,15 +217,14 @@ function broadcastMarkup(panel, snapshot) {
                 `<label class="broadcast-target is-selected"><input type="checkbox" data-broadcast-entity="${panel._e(id)}" checked><span><strong>${panel._e(id)}</strong><small>Unavailable · Clear to remove this recipient</small></span></label>`).join("")}
           </div></div>`}
         </fieldset>
+        ${retryNotice}
+        <small>Busy satellites deliver the message when they are free.</small>
         <div class="actions broadcast-actions"><button id="broadcast-send" type="button" ${!satellites.length || panel._broadcastSending ? "disabled" : ""}>Send broadcast</button></div>
-      </div>` : ""}
-    <div id="broadcast-retry" ${panel._broadcastAttempt?.uncertain || panel._broadcastAttempt?.blocked ? "" : "hidden"}>
-      <p id="broadcast-retry-status" role="status">An earlier send may already have been queued. Sending as new can repeat an announcement. Recent history is cleared on restart, and the earlier announcement may already have played.</p>
-      <button id="broadcast-retry-unchanged" type="button" class="secondary" ${retryableBroadcast(panel) ? "" : "hidden"} ${panel._broadcastSending ? "disabled" : ""}>Retry unchanged</button>
-    </div>
+      </div>` : retryNotice}
+    ${settings}
     <div class="broadcast-history">
-      ${active.length ? `<section aria-label="Pending broadcasts"><h3>Pending broadcasts</h3>${renderItems(active)}</section>` : ""}
-      <section aria-label="Recent broadcasts"><h3>Recent broadcasts</h3>
+      ${active.length ? `<section aria-label="Pending broadcasts"><h2>Pending broadcasts</h2>${renderItems(active)}</section>` : ""}
+      <section aria-label="Recent broadcasts"><h2>Recent broadcasts</h2>
         ${history.length ? renderItems(history.slice(0, 10)) : `<p class="empty">No completed broadcasts yet.</p>`}
       </section>
     </div>`;
@@ -432,7 +438,14 @@ function showBroadcastReadError(panel, host) {
 
 function renderBroadcastCard(panel, host, snapshot) {
   const restoreFocus = preserveBroadcastFocus(panel, host);
+  const selector = "[data-broadcast-destination] .broadcast-settings[data-secondary]";
+  const previousSettings = panel.shadowRoot.querySelector(selector);
   host.innerHTML = broadcastMarkup(panel, snapshot);
+  const settings = panel.shadowRoot.querySelector(selector);
+  if (settings) {
+    settings.toggleAttribute("data-focused-view", true);
+    settings.open = previousSettings?.hasAttribute("data-focused-view") && previousSettings.open;
+  }
   bindBroadcastControls(panel, snapshot);
   showSettingsChange(panel, snapshot);
   showBroadcastReadError(panel, host);

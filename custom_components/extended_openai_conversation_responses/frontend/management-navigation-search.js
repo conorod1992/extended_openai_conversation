@@ -254,8 +254,13 @@ function bindSearch(panel, search) {
     const currentInput = panel.shadowRoot.querySelector("#settings-search");
     if (currentInput) currentInput.value = "";
     updateSettingsResults(panel);
-    panel.shadowRoot.querySelector("header")?.removeAttribute("data-mobile-search-open");
-    panel.shadowRoot.querySelector(".mobile-search-toggle")?.setAttribute("aria-expanded", "false");
+    const header = panel.shadowRoot.querySelector("header");
+    if (header?.hasAttribute("data-mobile-search-open")) {
+      header.removeAttribute("data-mobile-search-open");
+      const toggle = header.querySelector(".mobile-search-toggle");
+      toggle.setAttribute("aria-expanded", "false");
+      if (!panel.shadowRoot.activeElement) toggle.focus({preventScroll:true});
+    }
   });
 }
 

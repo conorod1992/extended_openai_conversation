@@ -34,7 +34,7 @@ for (const bundled of [false, true]) {
     await expect(panel.getByRole("button", {name:"Retry Setup health"})).toBeVisible();
     await expect(parent.locator(".configuration-health-issues")).toHaveCount(0);
     await expect(parent.locator("#overview-health-details")).not.toHaveAttribute("open");
-    await expect(panel.locator(".page-intro")).toContainText("Review your assistant’s settings and current status.");
+    await expect(panel.getByRole("heading", {name:"Overview",level:1})).toBeVisible();
     await expect(parent.locator(".dashboard-card")).toHaveCount(8);
     for (const title of ["Assistant","Capabilities","Memory & Knowledge","Conversation history","Guest Mode","Web Search","Usage","Model Data"]) {
       const card = parent.locator(".dashboard-card").filter({has:page.getByRole("heading", {name:title, exact:true})});

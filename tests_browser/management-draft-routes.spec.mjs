@@ -226,7 +226,7 @@ test("a shared save refreshes authoritative Overview health without replacing Br
   await panel.locator("#save-config").click();
   await expect(panel.locator("#toast")).toContainText("Changes saved");
   await expect.poll(() => page.evaluate(() => Boolean(window.releaseOverviewPrimary))).toBe(true);
-  await expect(panel.locator("main h1")).toHaveText("Renamed overview assistant");
+  await expect(panel.getByRole("heading", {name:"Overview",level:1})).toBeVisible();
   await expect(panel.locator("#agent option:checked")).toHaveText("Renamed overview assistant");
   await expect(panel.locator(".agent-picker small")).toContainText("gpt-4o");
   await composer.evaluate(node => { node.focus(); node.setSelectionRange(4, 4); });

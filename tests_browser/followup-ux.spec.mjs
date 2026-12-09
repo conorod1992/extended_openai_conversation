@@ -133,32 +133,32 @@ test("disabled Model and Speech explanations remain readable while their control
     const control=host.shadowRoot.querySelector("#config-temperature");
     if(!control)return null;
     const field=control.closest(".setting"),help=field.querySelector("small");
-    document.documentElement.style.setProperty("--secondary-text-color","rgb(196, 196, 196)");
+    host.style.setProperty("--eoc-muted-text","rgb(51, 51, 51)");
     return {disabled:control.disabled,controlOpacity:getComputedStyle(control).opacity,fieldOpacity:getComputedStyle(field).opacity,help:help.textContent,helpOpacity:getComputedStyle(help).opacity,helpColor:getComputedStyle(help).color};
   });
   expect(temperatureState).not.toBeNull();
   expect(temperatureState.disabled).toBe(true);
-  expect(temperatureState.controlOpacity).toBe("0.55");
+  expect(temperatureState.controlOpacity).toBe("1");
   expect(temperatureState.fieldOpacity).toBe("1");
   expect(temperatureState.help).toContain("Higher values increase variety");
   expect(temperatureState.help).toContain("Leave blank to use the provider default.");
   expect(temperatureState.helpOpacity).toBe("1");
-  expect(temperatureState.helpColor).toBe("rgb(196, 196, 196)");
+  expect(temperatureState.helpColor).toBe("rgb(51, 51, 51)");
 
   await page.goto(fixtureUrl("assistant/speech"));
   await panel.locator('[data-config="speech_processing_enabled"]').waitFor();
   const speechState=await panel.evaluate(host=>{
-    document.documentElement.style.setProperty("--secondary-text-color","rgb(196, 196, 196)");
+    host.style.setProperty("--eoc-muted-text","rgb(51, 51, 51)");
     const control=host.shadowRoot.querySelector('[data-config="speech_strip_markdown"]');
     const section=control.closest('[data-dependent="speech_processing_enabled"]'),help=section.querySelector(".subheading>p"),button=section.querySelector("#add-regex");
     return {disabled:control.disabled,sectionOpacity:getComputedStyle(section).opacity,buttonOpacity:getComputedStyle(button).opacity,help:help.textContent,helpOpacity:getComputedStyle(help).opacity,helpColor:getComputedStyle(help).color};
   });
   expect(speechState.disabled).toBe(true);
   expect(speechState.sectionOpacity).toBe("1");
-  expect(speechState.buttonOpacity).toBe("0.55");
+  expect(speechState.buttonOpacity).toBe("1");
   expect(speechState.help).toContain("Streaming speech is disabled while custom replacements are active");
   expect(speechState.helpOpacity).toBe("1");
-  expect(speechState.helpColor).toBe("rgb(196, 196, 196)");
+  expect(speechState.helpColor).toBe("rgb(51, 51, 51)");
 });
 
 test("group validation follows corrected fields and preserves unrelated server errors", async ({page}) => {

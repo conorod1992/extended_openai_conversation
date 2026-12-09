@@ -248,7 +248,7 @@ test("Broadcast renders independent terminal history beside a full active histor
   const refresh = panel.getByRole("button", {name:"Refresh Overview", exact:true});
   await expect(panel.locator("#broadcast-card").getByRole("button", {name:/refresh/i})).toHaveCount(0);
   await refresh.click();
-  await expect(panel.getByRole("heading", {name:"Refreshed assistant", exact:true})).toBeVisible();
+  await expect(panel.locator("#agent option:checked")).toHaveText("Refreshed assistant");
   await expect(panel.locator('section[aria-label="Pending broadcasts"] article')).toHaveCount(50);
   const recent = panel.locator('section[aria-label="Recent broadcasts"]');
   await expect(recent).toContainText("Earlier announcement");
@@ -262,7 +262,7 @@ test("Broadcast renders independent terminal history beside a full active histor
     overviewRefreshState.terminal = {...overviewRefreshState.terminal, message:"Next completed announcement"};
   });
   await refresh.click();
-  await expect(panel.getByRole("heading", {name:"Updated assistant", exact:true})).toBeVisible();
+  await expect(panel.locator("#agent option:checked")).toHaveText("Updated assistant");
   await expect(recent).toContainText("Next completed announcement");
   await expect(message).toHaveValue("Keep this draft");
   await expect(target).toBeChecked();
