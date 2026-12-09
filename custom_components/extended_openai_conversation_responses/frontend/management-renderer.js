@@ -1,3 +1,4 @@
+import {bindMobileShell, mobileDestinations, mobileScopeMarkup} from "./management-mobile-shell.js";
 import {captureOverviewFocus, restoreOverviewFocus} from "./overview-focus.js";
 import {updateDialogs} from "./management-dialogs.js";
 import {NAVIGATION, pageMetadata} from "./frontend-navigation.js";
@@ -103,8 +104,7 @@ function updateNavigation(panel, navigation) {
     if (active) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   });
-  const mobile = root.querySelector("#top-section-mobile");
-  if (mobile) mobile.value = panel._page;
+  updateRegion(root.querySelector("[data-mobile-destinations]"), mobileDestinations(panel, navigation));
 }
 
 // A pending route keeps its previous main content, but its destination controls
@@ -124,8 +124,6 @@ export function showPendingDestination(panel) {
     nav.hidden = local.length <= 1;
     nav.setAttribute("aria-label", `${pageMetadata(panel._page).label} sections`);
   }
-  const sectionHost = root.querySelector("#eoc-section-host");
-  updateRegion(sectionHost, local.length > 1 ? `<div class="section-selector"><label><span>${panel._e(pageMetadata(panel._page).label)} section</span><select id="local-section" tabindex="0" aria-description="${panel._e(local.find((item) => item.id === panel._subsection)?.description || "")}">${local.map((item) => `<option value="${panel._e(item.id)}" ${item.id === panel._subsection ? "selected" : ""}>${panel._e(item.label)}</option>`).join("")}</select></label></div>` : "");
   const main = root.querySelector("[data-eoc-main]");
   if (main) {
     main.setAttribute("aria-busy", "true");
@@ -139,6 +137,7 @@ function bindDynamicBase(panel) {
   if (root.__eocRouteControlsBound) return;
   root.__eocRouteControlsBound = true;
   bindAssistantActions(panel);
+  bindMobileShell(panel, nextAgent => selectAssistant(panel, nextAgent));
 
   // WebKit can wrap Tab focus to a control above the current scroll position
   // without scrolling the shadow-root page. Keep keyboard focus in view.
@@ -209,32 +208,10 @@ function bindDynamicBase(panel) {
 
   root.addEventListener("change", async (event) => {
     const control = event.target;
-    if (control?.id === "top-section-mobile") {
-      void panel._navigate(control.value);
-      return;
-    }
-    if (control?.id === "local-section") {
-      void panel._navigate(panel._page, control.value);
-      return;
-    }
     if (control?.id === "agent") {
       const nextAgent = control.value;
       control.value = panel._agentId;
-      if (!panel._data?.agents.some(agent => agent.subentry_id === nextAgent)) return;
-      if (panel._eocRemovedAssistant) {
-        if ((!panel._eocRemovedAssistant.isAdmin || panel._data?.is_admin === true)
-            && !await panel._confirm("Leave recovered draft?", "Your unsaved values stay tied to the original assistant for review.", "Choose assistant")) return;
-        panel._eocRemovedAssistant = null;
-      } else if (!await panel._confirmUnsavedNavigation(null)) return;
-      control.value = nextAgent;
-      // Editor protection belongs to the panel, not the selected assistant.
-      // The confirmed transition closed its old dialogs; future editors still
-      // need this scope even though connectedCallback will not run again.
-      retireAssistantDraft(panel,nextAgent);
-      writeOptionalStorage("extended-openai-agent", panel._agentId);
-      writeOptionalStorage("extended-openai-agent-entry", panel._selectedAgent()?.entry_id);
-      panel._applyScopes(panel._scopeCatalogCache.get(panel._scopeCatalogKey()) || panel._baseScopes);
-      await panel._loadSection();
+      await selectAssistant(panel, nextAgent);
       return;
     }
     if (control?.id === "scope") {
@@ -251,6 +228,34 @@ function bindDynamicBase(panel) {
       panel._render();
     }
   });
+}
+
+async function selectAssistant(panel, nextAgent) {
+  if (panel._eocAgentMutations || !panel._data?.agents.some(agent => agent.subentry_id === nextAgent)) return;
+  if (panel._eocRemovedAssistant) {
+    if ((!panel._eocRemovedAssistant.isAdmin || panel._data?.is_admin === true)
+        && !await panel._confirm("Leave recovered draft?", "Your unsaved values stay tied to the original assistant for review.", "Choose assistant")) return;
+    panel._eocRemovedAssistant = null;
+  } else if (!await panel._confirmUnsavedNavigation(null)) return;
+  // Editor protection belongs to the panel, not the selected assistant.
+  // The confirmed transition closed its old dialogs; future editors still
+  // need this scope even though connectedCallback will not run again.
+  retireAssistantDraft(panel, nextAgent);
+  updateAgentPicker(panel);
+  updateMobileScope(panel);
+  writeOptionalStorage("extended-openai-agent", panel._agentId);
+  writeOptionalStorage("extended-openai-agent-entry", panel._selectedAgent()?.entry_id);
+  panel._applyScopes(panel._scopeCatalogCache.get(panel._scopeCatalogKey()) || panel._baseScopes);
+  await panel._loadSection();
+}
+
+function updateMobileScope(panel) {
+  const host = panel.shadowRoot.querySelector("[data-mobile-scope]");
+  const wasFocused = host?.contains(panel.shadowRoot.activeElement);
+  updateRegion(host, mobileScopeMarkup(panel));
+  if (wasFocused && !host.contains(panel.shadowRoot.activeElement)) {
+    host.querySelector("summary")?.focus({preventScroll:true});
+  }
 }
 
 const regionMarkup = new WeakMap();
@@ -299,20 +304,14 @@ export function reconcileHistoryConfiguration(panel, markup) {
 function renderDynamicRegions(panel) {
   const root = panel.shadowRoot;
   const agent = panel._selectedAgent();
-  const local = panel._visibleSubsections();
-
   updateAgentPicker(panel, agent);
+  updateMobileScope(panel);
   updateNavigation(panel, navigationFor(panel));
   updateAgentActions(panel);
 
   updateRegion(root.querySelector("#eoc-memories-intro-host"), renderMemoriesIntro(panel));
   const scopeHost = root.querySelector("#eoc-scope-host");
   updateRegion(scopeHost, ["data-memory/conversations", "data-memory/memories"].includes(panel._viewKey()) ? panel._scopePicker() : "");
-
-  const sectionHost = root.querySelector("#eoc-section-host");
-  if (sectionHost) {
-    updateRegion(sectionHost, local.length > 1 ? `<div class="section-selector"><label><span>${panel._e(pageMetadata(panel._page).label)} section</span><select id="local-section" tabindex="0" aria-description="${panel._e(local.find((item) => item.id === panel._subsection)?.description || "")}">${local.map((item) => `<option value="${panel._e(item.id)}" ${item.id === panel._subsection ? "selected" : ""}>${panel._e(item.label)}</option>`).join("")}</select></label></div>` : "");
-  }
 
   const assistantIntroHost = root.querySelector("#eoc-assistant-intro-host");
   const assistantIntro = agent && panel._page === "assistant" ? ASSISTANT_INTRO_MARKUP : "";

@@ -47,7 +47,7 @@ function ensureStyles(panel) {
   style.dataset.eocProviderCredentials = "";
   style.textContent = `
     .eoc-provider-credential-row{display:flex;align-items:center;justify-content:space-between;gap:18px;margin-top:14px;padding:13px 0;border-top:1px solid var(--divider-color)}
-    .eoc-provider-credential-row span{display:grid;gap:3px;min-width:0}.eoc-provider-credential-row small,.eoc-provider-scope{color:var(--secondary-text-color);line-height:1.45}
+    .eoc-provider-credential-row span{display:grid;gap:3px;min-width:0}.eoc-provider-credential-row small,.eoc-provider-scope{color:var(--eoc-muted-text);line-height:1.45}
     .eoc-provider-scope{margin:12px 0 0}.eoc-auth-recovery{margin-top:14px}.eoc-auth-recovery .section-actions{margin-top:10px}
     .eoc-api-key-input{width:100%;box-sizing:border-box}.eoc-api-key-dialog-copy{margin-top:0}.eoc-api-key-error:empty{display:none}
     @media (max-width:600px){.eoc-provider-credential-row{align-items:flex-start;flex-direction:column}.eoc-provider-credential-row button{width:100%}}

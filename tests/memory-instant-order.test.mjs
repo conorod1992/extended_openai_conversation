@@ -55,7 +55,7 @@ const list = {
   children:[card, empty], firstElementChild:card, querySelectorAll:() => [card],
   querySelector:() => empty,
 };
-const controls = new Map([[".memory-list", list], ["#list-search", {addEventListener() {}}]]);
+const controls = new Map([[".memory-list", list], ["#list-search", {addEventListener() {}}], [".view-switch", {addEventListener() {}}]]);
 const listeners = new Map();
 const host = {
   isConnected:true, contains:() => true,

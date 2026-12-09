@@ -17,14 +17,14 @@ test("browser history retains the visible Assistant draft against genuine HA", a
   await expect(title).toBeVisible();
   const original = await title.inputValue();
   await title.fill("Unsaved history draft");
-  await panel.locator("#local-section").selectOption("model-responses", {force: true});
-  await expect(panel.locator("#local-section")).toHaveValue("model-responses");
+  await panel.locator(".subsection-nav button[data-subsection=" + "model-responses" + "]").click();
+  await expect(panel.locator(".subsection-nav [aria-current=page]")).toHaveAttribute("data-subsection", "model-responses");
   await page.goBack();
   await expect(page).toHaveURL(/\/assistant\/basics$/);
   await expect(title).toHaveValue("Unsaved history draft");
   await page.goForward();
   await expect(page).toHaveURL(/\/assistant\/model-responses$/);
-  await expect(panel.locator("#local-section")).toHaveValue("model-responses");
+  await expect(panel.locator(".subsection-nav [aria-current=page]")).toHaveAttribute("data-subsection", "model-responses");
   await page.goBack();
   await expect(title).toHaveValue("Unsaved history draft");
   await title.fill(original);

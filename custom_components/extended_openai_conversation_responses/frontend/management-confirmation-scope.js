@@ -1,7 +1,7 @@
 export const DECISION_GUIDANCE_STYLES = `
-    .eoc-decision-badge{display:inline-flex;align-items:center;min-height:20px;padding:2px 7px;border-radius:999px;border:1px solid var(--divider-color);background:var(--secondary-background-color);color:var(--secondary-text-color);font-size:11px;font-weight:650;line-height:1.25;white-space:nowrap}
+    .eoc-decision-badge{display:inline-flex;align-items:center;min-height:20px;padding:2px 7px;border-radius:999px;border:1px solid var(--divider-color);background:var(--secondary-background-color);color:var(--eoc-muted-text);font-size:11px;font-weight:650;line-height:1.25;white-space:nowrap}
     .eoc-decision-badge.recommended{border-color:color-mix(in srgb,var(--primary-color) 45%,var(--divider-color));color:var(--primary-text-color)}
-    .eoc-confirm-scope,.eoc-restore-scope{margin:12px 0 0;padding:10px 12px;border-radius:8px;background:var(--secondary-background-color);color:var(--secondary-text-color);line-height:1.4}
+    .eoc-confirm-scope,.eoc-restore-scope{margin:12px 0 0;padding:10px 12px;border-radius:8px;background:var(--secondary-background-color);color:var(--eoc-muted-text);line-height:1.4}
     .eoc-confirm-scope strong,.eoc-restore-scope strong{color:var(--primary-text-color)}
     .eoc-more-phrases{opacity:.8}
     .eoc-live-request-test{margin-top:16px}

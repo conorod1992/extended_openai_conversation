@@ -149,10 +149,10 @@ for (const bundled of [false, true]) {
     await expect(panel.locator("#rule-reset")).toHaveAccessibleName("Reset AI settings to defaults");
   });
 
-  test(`Memory selection is navigation and collapsed metadata round-trips untouched (${bundled})`, async ({page}) => {
+  test(`Memory selection switches views and collapsed metadata round-trips untouched (${bundled})`, async ({page}) => {
     const panel = await openDataCollection(page, "persistent", 10, bundled);
-    await expect(panel.getByRole("navigation", {name:"Memory view"})).toBeVisible();
-    const current = panel.locator('.memory-kind[aria-current="page"]');
+    await expect(panel.getByRole("group", {name:"Memory view"})).toBeVisible();
+    const current = panel.locator('.memory-kind[aria-pressed="true"]');
     await expect(current).toHaveText("Long-term"); await expect(current).toBeEnabled();
     await page.evaluate(async () => {
       Object.assign(dataCollectionBackend.state.memories[1], {subject:"Bins",key:"bins.day",valid_from:"2026-09-01T00:00:00Z"});
@@ -168,7 +168,7 @@ for (const bundled of [false, true]) {
     expect(update).toMatchObject({subject:"Bins",key:"bins.day",valid_from:"2026-09-01T00:00:00Z"});
     expect(update).not.toHaveProperty("clear_fields");
     await panel.locator('.memory-kind[data-kind="temporary"]').click();
-    await expect(panel.locator('.memory-kind[aria-current="page"]')).toHaveText("Short-term");
+    await expect(panel.locator('.memory-kind[aria-pressed="true"]')).toHaveText("Short-term");
   });
 
   test(`Capture privacy, switch state and retention consequences remain visible (${bundled})`, async ({page}) => {

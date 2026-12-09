@@ -94,7 +94,7 @@ export async function testAgent(panel) {
 
 const FEATURE_STATUS_STYLES = `
     .diagnostic-result{display:grid;gap:16px;margin:20px 0 14px}
-    .diagnostic-loading{display:flex;align-items:center;gap:10px;min-height:52px;color:var(--secondary-text-color)}
+    .diagnostic-loading{display:flex;align-items:center;gap:10px;min-height:52px;color:var(--eoc-muted-text)}
     .diagnostic-summary,.diagnostic-check{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:12px;border:1px solid var(--divider-color);border-radius:11px;padding:14px 16px}
     .diagnostic-summary{grid-template-columns:auto minmax(0,1fr);border-left:4px solid var(--divider-color);background:var(--secondary-background-color)}
     .diagnostic-summary.passed{border-left-color:var(--success-color,#0f9d58)}
@@ -104,11 +104,11 @@ const FEATURE_STATUS_STYLES = `
     .diagnostic-summary small,.diagnostic-copy small{line-height:1.4;overflow-wrap:anywhere}
     .diagnostic-checks{display:grid;gap:8px}
     .diagnostic-check{padding:12px 14px}
-    .diagnostic-icon{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;font-weight:700;background:var(--secondary-background-color);color:var(--secondary-text-color)}
+    .diagnostic-icon{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;font-weight:700;background:var(--secondary-background-color);color:var(--eoc-muted-text)}
     .diagnostic-check.passed .diagnostic-icon,.diagnostic-summary.passed .diagnostic-icon{color:var(--success-color,#0f9d58)}
     .diagnostic-check.warning .diagnostic-icon,.diagnostic-summary.warning .diagnostic-icon{color:var(--warning-color,#f9ab00)}
     .diagnostic-check.failed .diagnostic-icon,.diagnostic-summary.failed .diagnostic-icon{color:var(--error-color,#db4437)}
-    .diagnostic-status{font-size:12px;font-weight:600;color:var(--secondary-text-color)}
+    .diagnostic-status{font-size:12px;font-weight:600;color:var(--eoc-muted-text)}
     .diagnostic-check.passed .diagnostic-status{color:var(--success-color,#0f9d58)}
     .diagnostic-check.warning .diagnostic-status{color:var(--warning-color,#f9ab00)}
     .diagnostic-check.failed .diagnostic-status{color:var(--error-color,#db4437)}

@@ -116,7 +116,7 @@ test(`critical CSS prevents shell and route-title FOUC while full stylesheet is 
       titleSize: getComputedStyle(shellTitle).fontSize,
       mainDisplay: getComputedStyle(root.querySelector("main")).display,
       mainGap: getComputedStyle(root.querySelector("main")).gap,
-      mobileNav: getComputedStyle(root.querySelector(".mobile-nav")).display,
+      mobileNav: getComputedStyle(root.querySelector(".mobile-destinations")).display,
       host: rect(host),
       shell: rect(root.querySelector(".page-shell")),
       shellTitle: textRect(shellTitle),
@@ -132,7 +132,7 @@ test(`critical CSS prevents shell and route-title FOUC while full stylesheet is 
     headerDisplay:"flex",
     titleSize:"30px",
     mainDisplay:"grid",
-    mainGap:"30px",
+    mainGap:"24px",
     mobileNav:"none",
   });
   expect(before.shell.width).toBe(1380);
@@ -877,8 +877,8 @@ test("navigation acknowledges the destination while keeping useful content mount
     return {
       page: root.querySelector(".top-nav button.active")?.dataset.page,
       subsection: root.querySelector(".subsection-nav button.active")?.dataset.subsection,
-      mobilePage: root.querySelector("#top-section-mobile")?.value,
-      mobileSection: root.querySelector("#local-section")?.value,
+      mobilePage: root.querySelector("[data-mobile-destinations] [aria-current]")?.dataset.page,
+      mobileSection: root.querySelector("[data-mobile-destinations] [aria-current]")?.dataset.subsection,
       retained: main.firstElementChild === window.previousMain,
       busy: main.getAttribute("aria-busy"),
       inert: main.inert,

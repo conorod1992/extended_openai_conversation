@@ -81,7 +81,7 @@ try {
   for (const key of ["temperature","top_p"]) {
     assert.match(
       unsupportedHtml,
-      new RegExp(`class="setting is-disabled eoc-unavailable-model-setting"[^>]*data-field="${key}"`),
+      new RegExp(`class="setting eoc-scalar-field is-disabled eoc-unavailable-model-setting"[^>]*data-field="${key}"`),
       `${key} should be rendered at source as unavailable`,
     );
     assert.match(

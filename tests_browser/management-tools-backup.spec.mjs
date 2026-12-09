@@ -311,7 +311,7 @@ test("restore warns about replacing an active configuration draft only when appl
   await panel.locator('.top-nav button[data-page="assistant"]').click();
   await panel.locator('[data-config="__title"]').fill("Unsaved restore draft");
   await panel.locator('.top-nav button[data-page="usage-maintenance"]').click();
-  await panel.locator("#local-section").selectOption("backup-restore", {force: true});
+  await panel.locator(".subsection-nav button[data-subsection=" + "backup-restore" + "]").click();
   await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", false);
   await expect(panel.locator("#transfer-export-mode")).toBeEnabled();
   await expect(panel.getByText("Exports use saved configuration.", {exact: false})).toBeVisible();

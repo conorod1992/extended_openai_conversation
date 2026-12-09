@@ -1,3 +1,4 @@
+import {bindMemoryViewSwitch, renderMemoryViewSwitch} from "./memory-view-switch.js";
 import {captureConfigurationOwner, configurationSubmissionIsCurrent, presentAcknowledgedMutation, requireMutationAcknowledgement} from "./configuration-acknowledgement.js";
 import {decodeCollectionId, encodeCollectionId} from "./collection-identifiers.js";
 import {memoryLocalDateTime, memoryExpiryISO} from "./memory-datetime.js";
@@ -65,7 +66,7 @@ function renderTemporaryMemories(panel) {
   return `<section class="content-card" data-temporary-memories data-collection-identity="${panel._e(memoryCollectionIdentity(panel))}">
     <div class="section-heading"><div><h2>Short-term memories</h2><p>Review short-term details saved for a Personal or Shared scope. <button type="button" class="guide-topic-link guide-link" data-guide-topic="memory">Learn more</button></p></div><div class="actions"><button type="button" id="add-memory">+ Add memory</button><button type="button" class="danger" id="clear-temporary">Clear short-term memories</button></div></div>
     <div data-temporary-feature-status>${temporaryMemoryStatus(panel)}</div>
-    <nav class="config-jumps memory-kind-nav" aria-label="Memory view"><button type="button" class="secondary memory-kind" data-kind="persistent">Long-term</button><button type="button" class="secondary memory-kind" data-kind="temporary" aria-current="page">Short-term</button></nav>
+    ${renderMemoryViewSwitch(panel)}
     <p class="help">Once stored, short-term memories remain until their expiry time, even if short-term memory is later turned off. Conversation and device continuity do not determine ownership.</p>
     <div data-temporary-diagnostics>${temporaryDiagnostics(panel)}</div>
     <input id="list-search" class="search" type="search" value="${panel._e(panel._query)}" placeholder="Search memories" aria-label="Search memories">
@@ -314,15 +315,12 @@ export function bindTemporaryMemory(panel) {
     reconcileTemporaryMemories(panel);
     host.querySelector("#list-search").addEventListener("input", event => { panel._query = event.target.value; filterTemporaryMemories(panel); });
   }
-  delegateCollectionActions(host, ".edit-temporary-memory,.delete-temporary,.memory-kind,#clear-temporary,#add-memory", control => {
+  bindMemoryViewSwitch(panel, host);
+  delegateCollectionActions(host, ".edit-temporary-memory,.delete-temporary,#clear-temporary,#add-memory", control => {
     if (control.matches("#add-memory")) { void panel._openMemory(); return; }
     if (control.matches("#clear-temporary")) { void clearTemporaryMemories(panel, control); return; }
     if (control.matches(".delete-temporary")) void deleteTemporaryMemory(panel, decodeCollectionId(control.dataset.id), control);
-    else if (control.matches(".memory-kind")) {
-      if (control.dataset.kind === panel._memoryKind) return;
-      panel._memoryKind = control.dataset.kind; panel._query = "";
-      void panel._loadSection();
-    } else openTemporaryMemory(panel, decodeCollectionId(control.dataset.id));
+    else openTemporaryMemory(panel, decodeCollectionId(control.dataset.id));
   });
   const form = panel.shadowRoot.querySelector("#temporary-memory-form");
   if (!form || form.__eocTemporaryBound) return;

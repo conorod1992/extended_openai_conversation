@@ -464,6 +464,10 @@ export function syncAgentPicker(panel) {
   const picker = panel.shadowRoot?.querySelector?.("#agent");
   if (!picker) return;
   const pending = Number(panel._eocAgentMutations || 0);
+  const mobileChoices = panel.shadowRoot.querySelectorAll("[data-mobile-assistant]");
+  for (const choice of mobileChoices) choice.disabled = pending > 0;
+  const mobileStatus = panel.shadowRoot.querySelector("[data-assistant-switch-pending]");
+  if (mobileStatus) mobileStatus.hidden = pending === 0;
   picker.disabled = pending > 0;
   if (pending > 0) picker.setAttribute("aria-busy", "true");
   else picker.removeAttribute("aria-busy");

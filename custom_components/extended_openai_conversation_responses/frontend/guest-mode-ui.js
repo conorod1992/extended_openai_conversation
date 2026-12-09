@@ -1,3 +1,4 @@
+import {bindMemoryViewSwitch, renderMemoryViewSwitch} from "./memory-view-switch.js";
 import {adoptKeyedElements, reconcileKeyedChildren, delegateCollectionActions, setText} from "./keyed-collection.js";
 import {decodeCollectionId, encodeCollectionId} from "./collection-identifiers.js";
 import {embeddedFeatureStatusMarkup, selectedFeatureStatus} from "./management-feature-status-core.js";
@@ -274,7 +275,7 @@ const memoryStatusMarkup = panel => {
 export function renderPersistentMemories(panel) {
   const items = orderedMemoryItems(panel);
   const matches = currentMemoryMatch(panel);
-  return `<section class="content-card" data-persistent-memories data-collection-identity="${panel._e(memoryCollectionIdentity(panel))}"><div class="section-heading"><div><h2>Long-term memories</h2><p>Long-term facts the assistant can reuse in future conversations. <button type="button" class="guide-topic-link guide-link" data-guide-topic="memory">Learn more</button></p></div><button type="button" id="add-memory">+ Add memory</button></div><div data-memory-feature-status>${memoryStatusMarkup(panel)}</div><nav class="config-jumps memory-kind-nav" aria-label="Memory view"><button type="button" class="secondary memory-kind" data-kind="persistent" aria-current="page">Long-term</button><button type="button" class="secondary memory-kind" data-kind="temporary">Short-term</button></nav><input id="list-search" class="search" type="search" value="${panel._e(panel._query)}" placeholder="Search memories" aria-label="Search memories"><p class="help" role="status" data-memory-search-status></p><button type="button" class="secondary" id="retry-memory-search" hidden>Retry search</button><div class="list memory-list">${items.map(memory => memoryCard(panel, memory, matches(memory))).join("")}<div data-memory-empty>${panel._empty(panel._query.trim() ? "No memories match this search." : "No long-term memories yet.")}</div></div><div class="section-actions" data-memory-pagination ${panel._result?.has_more ? "" : "hidden"}><button type="button" class="secondary" id="load-more-memories">Load more ${browserState(panel).memoryQuery ? "matches" : "memories"}</button></div></section>`;
+  return `<section class="content-card" data-persistent-memories data-collection-identity="${panel._e(memoryCollectionIdentity(panel))}"><div class="section-heading"><div><h2>Long-term memories</h2><p>Long-term facts the assistant can reuse in future conversations. <button type="button" class="guide-topic-link guide-link" data-guide-topic="memory">Learn more</button></p></div><button type="button" id="add-memory">+ Add memory</button></div><div data-memory-feature-status>${memoryStatusMarkup(panel)}</div>${renderMemoryViewSwitch(panel)}<input id="list-search" class="search" type="search" value="${panel._e(panel._query)}" placeholder="Search memories" aria-label="Search memories"><p class="help" role="status" data-memory-search-status></p><button type="button" class="secondary" id="retry-memory-search" hidden>Retry search</button><div class="list memory-list">${items.map(memory => memoryCard(panel, memory, matches(memory))).join("")}<div data-memory-empty>${panel._empty(panel._query.trim() ? "No memories match this search." : "No long-term memories yet.")}</div></div><div class="section-actions" data-memory-pagination ${panel._result?.has_more ? "" : "hidden"}><button type="button" class="secondary" id="load-more-memories">Load more ${browserState(panel).memoryQuery ? "matches" : "memories"}</button></div></section>`;
 }
 
 function applyMemoryFilter(panel) {
@@ -344,7 +345,8 @@ function bindPersistentMemories(panel) {
     reconcilePersistentMemories(panel);
     host.querySelector("#list-search").addEventListener("input", event => { panel._query = event.target.value; filterPersistentMemories(panel); });
   }
-  delegateCollectionActions(host, "#add-memory,.edit-memory,.memory-edit-button,.delete-memory,.reassign-memory,.memory-kind,#load-more-memories,#retry-memory-search", control => {
+  bindMemoryViewSwitch(panel, host);
+  delegateCollectionActions(host, "#add-memory,.edit-memory,.memory-edit-button,.delete-memory,.reassign-memory,#load-more-memories,#retry-memory-search", control => {
     if (control.matches(".delete-memory")) void panel._deleteMemory(decodeCollectionId(control.dataset.id), false, control);
     else if (control.matches(".reassign-memory")) panel._openReassign(decodeCollectionId(control.dataset.id));
     else if (control.matches("#load-more-memories")) void loadMoreMemories(panel, control);
@@ -353,11 +355,7 @@ function bindPersistentMemories(panel) {
       const extent = query === browserState(panel).memoryQuery ? panel._result?.memories?.length : undefined;
       void runMemorySearch(panel, extent);
     }
-    else if (control.matches(".memory-kind")) {
-      if (control.dataset.kind === panel._memoryKind) return;
-      panel._memoryKind = control.dataset.kind; panel._query = "";
-      void panel._loadSection();
-    } else void panel._openMemory(decodeCollectionId(control.dataset.id));
+    else void panel._openMemory(decodeCollectionId(control.dataset.id));
   });
 }
 

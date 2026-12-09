@@ -1,0 +1,1 @@
+import"./management-core-ByAS-wUX.js";import{s as e}from"./management-temporary-memory-BlrL1T10.js";export{e as openTemporaryMemory};

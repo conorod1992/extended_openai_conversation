@@ -399,7 +399,7 @@ for (const [pageName, section, ready] of [
     await draft.fill("Preserved draft");
     if (section) {
       await panel.locator(`.top-nav button[data-page="${pageName}"]`).click();
-      await panel.locator(`#local-section`).selectOption(section, {force: true});
+      await panel.locator(".subsection-nav button[data-subsection=" + section + "]").click();
     } else await panel.locator(`.top-nav button[data-page="${pageName}"]`).click();
     await expect(panel.locator(ready)).toBeVisible();
     await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", false);
@@ -449,7 +449,7 @@ test("dirty retention projection joins the full agent draft without losing its c
   await expect(panel.locator('[data-config="__title"]')).toHaveValue("Jarvis");
   await expect(panel.locator("#dirty-state")).toBeVisible();
   await panel.locator('.top-nav button[data-page="usage-maintenance"]').click();
-  await panel.locator("#local-section").selectOption("retention", {force: true});
+  await panel.locator(".subsection-nav button[data-subsection=" + "retention" + "]").click();
   await expect(retention).toHaveValue(alternative);
   await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", false);
   await expectHarnessClean(page, errors);

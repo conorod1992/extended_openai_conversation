@@ -2,7 +2,7 @@ import {captureConfigurationOwner, configurationSubmissionIsCurrent} from "./con
 
 export function renderConfigurationActions(panel) {
   const disabled = panel._configDirty;
-  return `<details class="agent-actions-menu eoc-details-base"><summary aria-haspopup="menu">Assistant actions</summary><div role="menu"><button type="button" class="secondary" role="menuitem" id="duplicate-agent"${disabled ? " disabled" : ""}${panel._configDirty ? ' title="Save or revert the shared draft first"' : ""}>Duplicate agent</button><button type="button" class="secondary" role="menuitem" id="import-agent">Import configuration</button><p class="action-help"${panel._configDirty ? "" : " hidden"}>Duplicate agent uses the saved configuration. Save or revert your settings changes to enable it.</p></div></details>`;
+  return `<details class="agent-actions-menu eoc-details-base" data-shell-disclosure><summary aria-label="Assistant actions"><span>Assistant actions</span><span class="mobile-overflow-icon" aria-hidden="true">⋯</span></summary><div><button type="button" class="secondary" id="duplicate-agent"${disabled ? " disabled" : ""}${panel._configDirty ? ' title="Save or revert the shared draft first"' : ""}>Duplicate agent</button><button type="button" class="secondary" id="import-agent">Import configuration</button><p class="action-help"${panel._configDirty ? "" : " hidden"}>Duplicate agent uses the saved configuration. Save or revert your settings changes to enable it.</p></div></details>`;
 }
 
 // Bind the persistent shell once. The import editor stays off the page-load path.

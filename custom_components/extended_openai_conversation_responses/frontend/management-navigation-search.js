@@ -254,6 +254,8 @@ function bindSearch(panel, search) {
     const currentInput = panel.shadowRoot.querySelector("#settings-search");
     if (currentInput) currentInput.value = "";
     updateSettingsResults(panel);
+    panel.shadowRoot.querySelector("header")?.removeAttribute("data-mobile-search-open");
+    panel.shadowRoot.querySelector(".mobile-search-toggle")?.setAttribute("aria-expanded", "false");
   });
 }
 

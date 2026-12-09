@@ -92,12 +92,10 @@ test("subsection navigation keeps its description accessible without a desktop t
   await page.goto(fixtureUrl("capabilities/request-rules"));
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.getByRole("heading", {name: "Request Rules", exact: true})).toBeVisible();
-  await expect(panel.locator(".section-selector p")).toHaveCount(0);
-  await expect(panel.locator("#local-section")).toHaveAttribute("aria-description", /local commands/);
-  await expect(panel.locator(".section-selector")).toBeHidden();
+  await expect(panel.locator(".subsection-nav [aria-current=page]")).toHaveText("Request Rules");
   await page.setViewportSize({width: 390, height: 780});
-  await expect(panel.locator("#local-section")).toBeVisible();
-  await panel.locator("#local-section").selectOption("functions");
+  await panel.locator(".mobile-destinations summary").click();
+  await panel.getByRole("link", {name:"Functions", exact:true}).click();
   await expect(page).toHaveURL(/\/capabilities\/functions$/);
   await expect(panel.getByRole("heading", {name: "Function Tools & Groups"})).toBeVisible();
   await expectHarnessClean(page, errors);

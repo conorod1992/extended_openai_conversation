@@ -20,6 +20,7 @@ const broadcast = {enabled: false, builtin_voice_command:true, history: []};
 history.replaceState({}, "", `/extended-openai/${route}`);
 
 const hass = {
+  themes: {darkMode: params.get("theme") === "dark"},
   config: {time_zone: "Europe/Dublin"},
   callWS: async (message) => {
     calls.push(structuredClone(message));

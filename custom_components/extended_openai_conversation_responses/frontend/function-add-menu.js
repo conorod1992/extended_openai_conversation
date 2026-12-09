@@ -3,7 +3,7 @@ export function functionAddMenu() {
     .function-add-menu{position:fixed;inset:auto;margin:0;padding:6px;border:1px solid var(--divider-color);border-radius:var(--eoc-radius,12px);background:var(--card-background-color);color:var(--primary-text-color);box-shadow:0 4px 16px #0003;width:320px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);overflow:auto}
     .function-add-menu button{display:grid;gap:4px;width:100%;text-align:left;white-space:normal;background:transparent;color:var(--primary-text-color);padding:12px;border:0;box-shadow:none}
     .function-add-menu button:hover,.function-add-menu button:focus-visible{background:var(--secondary-background-color)}
-    .function-add-menu small{color:var(--secondary-text-color);font-weight:normal;line-height:1.4}
+    .function-add-menu small{color:var(--eoc-muted-text);font-weight:normal;line-height:1.4}
   </style><div class="actions"><button type="button" id="function-add" popovertarget="function-add-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="function-add-menu">+ Add ▾</button>
     <div id="function-add-menu" class="function-add-menu" popover role="menu" aria-label="Add tool or group">
       <button type="button" id="add-tool" role="menuitem" tabindex="-1"><strong>Function Tool</strong><small>Create a custom tool with your own configuration and instructions.</small></button>

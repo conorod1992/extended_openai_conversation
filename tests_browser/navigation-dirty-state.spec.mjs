@@ -10,8 +10,7 @@ async function beforeUnloadIsBlocked(page) {
 }
 
 async function navigateSection(panel, section) {
-  const select = panel.locator("#local-section");
-  await select.selectOption(section, {force: true});
+  await panel.locator(".subsection-nav button[data-subsection=" + section + "]").click();
 }
 
 test("Back and Forward synchronize the visible subsection and retain its draft", async ({page}) => {
@@ -20,14 +19,14 @@ test("Back and Forward synchronize the visible subsection and retain its draft",
   const panel = page.locator("extended-openai-management-panel");
   await panel.locator('[data-config="__title"]').fill("History draft");
   await navigateSection(panel, "model-responses");
-  await expect(panel.locator("#local-section")).toHaveValue("model-responses");
+  await expect(panel.locator(".subsection-nav [aria-current=page]")).toHaveAttribute("data-subsection", "model-responses");
   await page.goBack();
   await expect(page).toHaveURL(/\/assistant\/basics$/);
-  await expect(panel.locator("#local-section")).toHaveValue("basics");
+  await expect(panel.locator(".subsection-nav [aria-current=page]")).toHaveAttribute("data-subsection", "basics");
   await expect(panel.locator('[data-config="__title"]')).toHaveValue("History draft");
   await page.goForward();
   await expect(page).toHaveURL(/\/assistant\/model-responses$/);
-  await expect(panel.locator("#local-section")).toHaveValue("model-responses");
+  await expect(panel.locator(".subsection-nav [aria-current=page]")).toHaveAttribute("data-subsection", "model-responses");
   await expect(panel.getByText("Unsaved changes", {exact: true})).toBeVisible();
   await expectHarnessClean(page, errors);
 });
@@ -44,7 +43,7 @@ test("dirty navigation survives subsection changes and clears when the draft ret
   await title.fill("Navigation draft");
   await expect(panel.getByText("Unsaved changes", {exact: true})).toBeVisible();
   await expect(panel.locator('.top-nav button[data-page="assistant"]')).toHaveClass(/eoc-has-unsaved/);
-  await expect(panel.locator('#local-section option[value="basics"]')).toHaveText(/Basics\s+•$/);
+  await expect(panel.locator('.subsection-nav button[data-subsection="basics"]')).toHaveAccessibleName("Basics, has unsaved changes");
   expect(await beforeUnloadIsBlocked(page)).toBe(true);
 
   await navigateSection(panel, "prompt-context");
@@ -52,14 +51,14 @@ test("dirty navigation survives subsection changes and clears when the draft ret
   await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", false);
   await expect(panel.getByText("Unsaved changes", {exact: true})).toBeVisible();
   await expect(panel.locator('.top-nav button[data-page="assistant"]')).toHaveClass(/eoc-has-unsaved/);
-  await expect(panel.locator('#local-section option[value="basics"]')).toHaveText(/Basics\s+•$/);
+  await expect(panel.locator('.subsection-nav button[data-subsection="basics"]')).toHaveAccessibleName("Basics, has unsaved changes");
 
   await navigateSection(panel, "basics");
   await expect(page).toHaveURL(/\/extended-openai\/assistant\/basics$/);
   await panel.locator('[data-config="__title"]').fill("Jarvis");
   await expect(panel.getByText("Unsaved changes", {exact: true})).toHaveCount(0);
   await expect(panel.locator('.top-nav button[data-page="assistant"]')).not.toHaveClass(/eoc-has-unsaved/);
-  await expect(panel.locator('#local-section option[value="basics"]')).toHaveText("Basics");
+  await expect(panel.locator('.subsection-nav button[data-subsection="basics"]')).toHaveText("Basics");
   expect(await beforeUnloadIsBlocked(page)).toBe(false);
 
   await expectHarnessClean(page, pageErrors);

@@ -330,10 +330,11 @@ async function hiddenReason(control, width) {
     if (element.closest("details:not([open])")) return "closed-details";
     const popover = element.closest("[popover]");
     if (popover && !popover.matches(":popover-open")) return "closed-popover";
-    if (element.closest(".mobile-nav") && viewportWidth > 760) return "desktop-mobile-nav";
-    if (element.closest(".top-nav") && viewportWidth <= 760) return "mobile-desktop-nav";
+    if (element.closest(".mobile-destinations,.mobile-search-toggle,[data-mobile-scope]") && viewportWidth > 800) return "desktop-mobile-nav";
+    if (element.closest(".top-nav") && viewportWidth <= 800) return "mobile-desktop-nav";
     if (element.closest(".subsection-nav") && viewportWidth <= 800) return "mobile-subsection-nav";
-    if (element.closest(".section-selector") && viewportWidth >= 801) return "desktop-section-selector";
+    if (element.closest(".eoc-agent-context-row>.agent-picker") && viewportWidth <= 800) return "mobile-desktop-scope";
+    if (element.closest("header:not([data-mobile-search-open]) .eoc-global-search") && viewportWidth <= 800) return "closed-mobile-search";
     if (element.matches(".local-handling-review > summary")) return "conditional-review-summary";
     if (element.matches("ha-selector, ha-yaml-editor")
       && !customElements.get(element.localName)) return "unregistered-ha-element";

@@ -59,7 +59,7 @@ export const field = (panel, key, label, value, type = "text", description = "",
   if (presentation.visible === false) presentation = {};
   disabled = !damaged && (forceVisible || (presentation.disabled ?? disabled));
   const error = damaged ? (savedBoolean ? "Saved boolean; enter a number." : "Enter a number.") : "";
-  let result = `<div class="setting ${presentation.disabled || forceVisible ? "is-disabled eoc-unavailable-model-setting" : ""}" data-field="${key}" data-setting data-search="${panel._e(settingSearch(label, description, key, helpKey))}">${labelRow(panel, label, key, helpKey, false, value, disabled)}<input id="config-${key}" data-config="${key}" data-type="${type}" type="${type === "number" && !damaged ? "number" : "text"}" value="${panel._e(value ?? "")}" ${presentation.max ? `max="${presentation.max}"` : ""} ${presentation.models ? 'list="extended-openai-model-catalog"' : ""} ${disabled ? "disabled" : ""}>${description ? `<small>${description}</small>` : ""}<span class="field-error" data-error="${key}">${error}</span>${modelFieldNotes(panel, presentation)}</div>`;
+  let result = `<div class="setting eoc-scalar-field ${presentation.disabled || forceVisible ? "is-disabled eoc-unavailable-model-setting" : ""}" data-field="${key}" data-setting data-search="${panel._e(settingSearch(label, description, key, helpKey))}">${labelRow(panel, label, key, helpKey, false, value, disabled)}<input id="config-${key}" data-config="${key}" data-type="${type}" type="${type === "number" && !damaged ? "number" : "text"}" value="${panel._e(value ?? "")}" ${presentation.max ? `max="${presentation.max}"` : ""} ${presentation.models ? 'list="extended-openai-model-catalog"' : ""} ${disabled ? "disabled" : ""}><div class="eoc-field-detail">${description ? `<small>${description}</small>` : ""}<span class="field-error" data-error="${key}">${error}</span>${modelFieldNotes(panel, presentation)}</div></div>`;
   if (key === "memory_auto_retrieve_limit") {
     const config = panel._draft || panel._result?.config || {};
     const choices = panel._result?.options?.memory_retrieval_mode || [];
@@ -80,10 +80,10 @@ export const select = (panel, key, label, value, options, description = "", disa
   const invalidOption = invalid ? '<option value="" selected disabled data-invalid-saved-value>Invalid saved value</option>' : "";
   // Numeric choices keep numeric draft values; DOM option values are strings.
   const numeric = options.length > 0 && options.every(item => typeof choiceValue(item) === "number");
-  return `<div class="setting ${forceVisible ? "is-disabled eoc-unavailable-model-setting" : ""}" data-field="${key}" data-setting data-search="${panel._e(settingSearch(label, description, key, helpKey))}">${labelRow(panel, label, key, helpKey, false, value, disabled)}<select id="config-${key}" data-config="${key}" ${numeric ? 'data-type="number"' : ""} ${disabled ? "disabled" : ""}>${invalidOption}${options.map((item) => {
+  return `<div class="setting eoc-scalar-field ${forceVisible ? "is-disabled eoc-unavailable-model-setting" : ""}" data-field="${key}" data-setting data-search="${panel._e(settingSearch(label, description, key, helpKey))}">${labelRow(panel, label, key, helpKey, false, value, disabled)}<select id="config-${key}" data-config="${key}" ${numeric ? 'data-type="number"' : ""} ${disabled ? "disabled" : ""}>${invalidOption}${options.map((item) => {
     const choice = choiceValue(item);
     return option(panel, choice, invalid ? undefined : value, friendlySettingValue(key, choice) || (typeof item === "string" ? null : item.label), presentation.disabledOption?.(choice));
-  }).join("")}</select>${description ? `<small>${description}</small>` : ""}<span class="field-error" data-error="${key}"></span>${modelFieldNotes(panel, presentation)}</div>`;
+  }).join("")}</select><div class="eoc-field-detail">${description ? `<small>${description}</small>` : ""}<span class="field-error" data-error="${key}"></span>${modelFieldNotes(panel, presentation)}</div></div>`;
 };
 export const toggle = (panel, key, label, value, description = "", disabled = false, helpKey = null) => {
   const state = key === "web_search" ? webSearchControlState(panel) : {disabled:false, note:""};

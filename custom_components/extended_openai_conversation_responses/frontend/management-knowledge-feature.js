@@ -185,7 +185,7 @@ export function renderKnowledge(panel) {
   const readOnly = knowledgeSourcesReadOnly(panel._result);
   const add = readOnly ? "" : '<button type="button" id="add-source">+ Add source</button>';
   const repair = readOnly ? '<p class="notice warning"><strong>Read-only library.</strong> You can view and copy readable sources while Knowledge storage is being repaired.</p>' : "";
-  return `<section class="content-card" data-knowledge-collection data-collection-identity="${panel._e(identity(panel))}"><div class="section-heading"><div><h2>Sources</h2><p data-source-count>${countText(sources)}</p></div>${add}</div>${repair}${knowledgeAvailabilityMarkup(panel)}<input id="list-search" class="search" type="search" value="${panel._e(panel._query)}" placeholder="Filter by title or description" aria-label="Filter Knowledge sources"><div class="list knowledge-list">${sources.map(source => sourceCard(panel, source)).join("")}<div data-source-empty>${panel._empty(emptySourcesText(readOnly))}</div></div></section>`;
+  return `<section class="content-card" data-knowledge-collection data-collection-identity="${panel._e(identity(panel))}"><div class="section-heading"><div><h2>Sources</h2><p data-source-count>${countText(sources)}</p></div>${add}</div>${repair}${knowledgeAvailabilityMarkup(panel)}<input id="list-search" class="search" type="search" value="${panel._e(panel._query)}" placeholder="Search knowledge sources" aria-label="Search knowledge sources"><div class="list knowledge-list">${sources.map(source => sourceCard(panel, source)).join("")}<div data-source-empty>${panel._empty(emptySourcesText(readOnly))}</div></div></section>`;
 }
 
 const emptySourcesText = readOnly => readOnly

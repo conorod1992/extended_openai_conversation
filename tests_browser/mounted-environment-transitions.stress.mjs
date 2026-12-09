@@ -102,7 +102,8 @@ test("touch-first coarse-pointer context exposes all important actions without h
     await panel.locator(".rule-close").first().tap();
     await expect(panel.locator("#rule-dialog")).not.toBeVisible();
 
-    await panel.locator("#local-section").selectOption("functions");
+    await panel.locator(".mobile-destinations summary").tap();
+    await panel.getByRole("link", {name:"Functions", exact:true}).tap();
     await expect(page).toHaveURL(/\/extended-openai\/capabilities\/functions$/);
     await expect(panel.locator("#function-add")).toBeVisible();
     await expectHarnessClean(page, errors);

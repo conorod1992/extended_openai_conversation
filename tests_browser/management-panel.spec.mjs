@@ -168,12 +168,11 @@ test("mobile layout exposes working responsive navigation", async ({page}) => {
 
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.getByRole("heading", {name: "Guide", exact: true})).toBeVisible();
-  await expect(panel.locator("header #settings-search")).toBeVisible();
-  await expect(panel.locator(".eoc-agent-context-row #agent")).toBeVisible();
+  await expect(panel.getByRole("button", {name:"Search settings", exact:true})).toBeVisible();
+  await expect(panel.locator(".eoc-agent-context-row")).toBeHidden();
   await expect(panel.locator(".top-nav")).toBeHidden();
-  await expect(panel.locator("#top-section-mobile")).toBeVisible();
-
-  await panel.locator("#top-section-mobile").selectOption("capabilities");
+  await panel.locator(".mobile-destinations summary").click();
+  await panel.getByRole("link", {name:"Home Assistant & local handling", exact:true}).click();
   await expect(page).toHaveURL(/\/extended-openai\/capabilities\/home-assistant$/);
   await expect(panel.getByRole("heading", {name: "Home Assistant & local handling", exact: true})).toBeVisible();
 

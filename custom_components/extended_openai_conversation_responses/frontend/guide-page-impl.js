@@ -1,21 +1,21 @@
 const ROUTE_STYLE = `/* Guide route */
 .guide-quick-start{display:grid;gap:12px;background:color-mix(in srgb,var(--secondary-background-color) 24%,var(--card-background-color))}
 .guide-quick-start h2{margin:0;font-size:19px}
-.guide-quick-start>p{margin:0;color:var(--secondary-text-color);line-height:1.5}
+.guide-quick-start>p{margin:0;color:var(--eoc-muted-text);line-height:1.5}
 .guide-quick-tasks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:4px}
-.guide-quick-card{display:grid;grid-template-columns:auto 1fr;align-content:start;gap:3px 11px;min-height:0;padding:15px 16px;text-align:left;color:var(--primary-text-color);background:var(--card-background-color);border:1px solid color-mix(in srgb,var(--divider-color) 72%,var(--secondary-text-color));border-radius:10px}
+.guide-quick-card{display:grid;grid-template-columns:auto 1fr;align-content:start;gap:3px 11px;min-height:0;padding:15px 16px;text-align:left;color:var(--primary-text-color);background:var(--card-background-color);border:1px solid color-mix(in srgb,var(--divider-color) 72%,var(--eoc-muted-text));border-radius:10px}
 .guide-quick-card:hover{border-color:var(--primary-color);background:color-mix(in srgb,var(--primary-color) 4%,var(--card-background-color))}
 .guide-quick-icon{grid-row:1/3;display:grid;place-items:center;width:34px;height:34px;border-radius:9px;background:color-mix(in srgb,var(--primary-color) 10%,var(--card-background-color));color:var(--eoc-accent-text)}
 .guide-quick-icon ha-icon{--mdc-icon-size:20px}
 .guide-quick-card strong{font-size:14px}
-.guide-quick-card small{font-weight:400;line-height:1.45;color:var(--secondary-text-color)}
+.guide-quick-card small{font-weight:400;line-height:1.45;color:var(--eoc-muted-text)}
 .guide-groups{display:grid;gap:28px}
 .guide-group{display:grid;gap:10px}
 .guide-group-heading{padding:0 4px 10px;border-bottom:1px solid var(--divider-color)}
 .guide-group-heading h2{margin:0;font-size:18px}
-.guide-group-heading p{margin:5px 0 0;color:var(--secondary-text-color);line-height:1.5}
+.guide-group-heading p{margin:5px 0 0;color:var(--eoc-muted-text);line-height:1.5}
 .guide-topics{display:grid;grid-template-columns:1fr;gap:9px}
-.guide-topic{margin:0;padding:0 22px;border:1px solid color-mix(in srgb,var(--divider-color) 76%,var(--secondary-text-color));background:var(--card-background-color);scroll-margin-top:18px;box-shadow:0 1px 2px rgba(0,0,0,.035)}
+.guide-topic{margin:0;padding:0 22px;border:1px solid color-mix(in srgb,var(--divider-color) 76%,var(--eoc-muted-text));background:var(--card-background-color);scroll-margin-top:18px;box-shadow:0 1px 2px rgba(0,0,0,.035)}
 .guide-topic[open]{border-color:color-mix(in srgb,var(--primary-color) 30%,var(--divider-color))}
 .guide-topic summary{padding:17px 0}
 .guide-topic summary>span{display:grid;gap:5px}
