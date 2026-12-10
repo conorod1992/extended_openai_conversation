@@ -108,7 +108,7 @@ import{f as e,h as t,l as n,o as r,s as i}from"./overview-snapshot-DSrR-8zi.js";
           <button type="button" class="secondary mobile-search-toggle" aria-label="Search settings" aria-expanded="false" aria-controls="settings-search">Search</button>
           ${Un(this)}
         </header>
-        <div class="eoc-agent-context-row" aria-label="Assistant context">
+        <div class="eoc-agent-context-row">
           <div data-mobile-scope>${Oe(this)}</div>
           <label class="agent-picker" ${!e&&!(this._eocRemovedAssistant&&this._data?.agents?.length)||Ue(this)?`hidden`:``}><span>Editing assistant</span><select id="agent">${(this._data?.agents||[]).map(e=>`<option value="${this._e(e.subentry_id)}" ${e.subentry_id===this._agentId?`selected`:``}>${this._e(e.title)}</option>`).join(``)}</select>${e?`<small>${this._e(e.provider)} · ${this._e(e.model)}</small>`:``}</label>
           <div id="eoc-agent-actions-host" class="eoc-agent-actions" ${r?``:`hidden`}>${r}</div>
