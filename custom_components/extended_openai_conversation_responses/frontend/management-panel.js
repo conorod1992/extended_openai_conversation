@@ -28,7 +28,7 @@ import {
 import {cacheTimestampIsFresh, readSectionCache, writeSectionCache, pruneCacheTimes, SCOPE_CACHE_TTL_MS, CLEAN_CONFIG_TTL_MS} from "./management-cache.js";
 import {bindPanelDialogs, knowledgeSourceAvailabilityControl, updateDialogs, setDialogBaseline, dialogState} from "./management-dialogs.js";
 import {knowledgeSourcesReadOnly} from "./knowledge-presentation.js";
-import {renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileHistoryConfiguration} from "./management-renderer.js";
+import {renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileHistoryConfiguration, revealActiveSubsection} from "./management-renderer.js";
 import {renderConfigurationActions} from "./assistant-actions-menu.js";
 import {bindSingleRequestSave, bindFrontendCorrectness, normalizeGuestModeTimestamp, syncAgentPicker, refreshConfigurationErrors, syncSharedConfigurationBar} from "./management-actions.js";
 import {callMutation, captureConfigurationOwner, configurationSubmissionIsCurrent, configurationReadOvertookSubmission, mergeConfigurationRead, presentAcknowledgedMutation, processMutationResponse, requireMutationAcknowledgement, USAGE_RETENTION_FIELDS, uncertainConfigurationSave, settleConfigurationSaveRecovery} from "./configuration-acknowledgement.js";
@@ -969,6 +969,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       this._eocNavigationRevision = (this._eocNavigationRevision || 0) + 1;
       nav.hidden = !markup;
       nav.setAttribute("aria-label", `${pageMetadata(this._page).label} sections`);
+      revealActiveSubsection(nav);
     }
   }
 

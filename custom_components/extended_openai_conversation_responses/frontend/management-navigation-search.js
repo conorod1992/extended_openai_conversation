@@ -4,6 +4,7 @@ import {friendlySettingLabel, friendlySettingValue, settingSearchAliases} from "
 import {cacheTimestampIsFresh, CLEAN_CONFIG_TTL_MS} from "./management-cache.js";
 import {pageMetadata} from "./frontend-navigation.js";
 import {SETTINGS_INDEX} from "./management-settings-index.js";
+import {modelProviderForPanel} from "./model-catalog.js";
 
 export function buildSettingsSearchProjection(settings = SETTINGS_INDEX) {
   return settings.map((item, index) => {
@@ -109,7 +110,7 @@ function visibleSettings(panel) {
   return searchProjectedSettings(panel._settingsSearchQuery).filter((item) => {
     if (!panel._canAccessView(item.page, item.section)) return false;
     if (item.configKey && panel._data?.is_admin === false) return false;
-    return true;
+    return item.configKey !== "azure_model" || modelProviderForPanel(panel, fullConfiguration(panel)) === "azure";
   });
 }
 

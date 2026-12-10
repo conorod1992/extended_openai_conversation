@@ -168,7 +168,9 @@ async def test_real_assist_pipeline_local_preference_precedes_guest_policy(
     status = await guest_status()
     assert status["status"]["currently_active"] is True
     assert status["pipeline_conflict_check"] is True
-    assert status["pipeline_conflicts"] == [{"id": pipeline.id, "name": "Visitor Assist"}]
+    assert status["pipeline_conflicts"] == [
+        {"id": pipeline.id, "name": "Visitor Assist"}
+    ]
 
     upstream = await _assist_intent(hass, pipeline.id, None, phrase)
     assert upstream["processed_locally"] is True
@@ -192,7 +194,7 @@ async def test_real_assist_pipeline_local_preference_precedes_guest_policy(
 
 
 async def test_guest_pipeline_diagnostic_tracks_live_legacy_alias_owner(
-    hass, monkeypatch
+    hass, hass_ws_client, monkeypatch
 ):
     entry = _make_entry("Visitor", include_ai_task=False)
     entry.add_to_hass(hass)
@@ -243,10 +245,31 @@ async def test_guest_pipeline_diagnostic_tracks_live_legacy_alias_owner(
     legacy = await create("Legacy", entry.entry_id, True)
     await create("Local handling disabled", entry.entry_id, False)
 
-    assert conflicts(other_id) == {direct.id}
-    assert conflicts(owner_id) == {legacy.id}
+    administrator = await _admin_client(hass, hass_ws_client)
+
+    async def guest_check(assistant_id):
+        result = await _management_call(
+            administrator,
+            entry=entry,
+            section="guest_mode",
+            action="get",
+            subentry_id=assistant_id,
+        )
+        return result["pipeline_conflict_check"], {
+            pipeline["id"] for pipeline in result["pipeline_conflicts"]
+        }
+
+    assert await guest_check(other_id) == (True, {direct.id})
+    assert await guest_check(owner_id) == (True, {legacy.id})
+    # The legacy owner is known and belongs to a different assistant.
+    await async_update_pipeline(hass, direct, prefer_local_intents=False)
+    assert await guest_check(other_id) == (True, set())
+    await async_update_pipeline(hass, direct, prefer_local_intents=True)
+
     conversation.async_unset_agent(hass, entry)
     assert conversation.async_get_agent(hass, entry.entry_id) is None
+    assert await guest_check(owner_id) == (False, set())
+    assert await guest_check(other_id) == (False, {direct.id})
     assert conflicts(owner_id) == set()
     assert conflicts(other_id) == {direct.id}
 

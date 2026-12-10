@@ -163,7 +163,9 @@ async def test_unresolved_targeted_broadcast_blocks_greedy_whole_home_intent(
 
     result = await async_try_handle_local_intent(
         hass,
-        cast(Any, SimpleNamespace(text="Broadcast to Granny's room that dinner is ready")),
+        cast(
+            Any, SimpleNamespace(text="Broadcast to Granny's room that dinner is ready")
+        ),
         cast(Any, SimpleNamespace()),
         {CONF_LOCAL_INTENTS_ENABLED: True},
         guest_active=False,
@@ -431,6 +433,43 @@ def test_pipeline_conflicts_tolerate_unavailable_pipeline_state(
     assert conflicting_assist_pipelines(hass, "entry", "agent") == []
 
 
+@pytest.mark.parametrize("lookup_raises", [False, True])
+def test_unresolved_legacy_pipeline_preserves_known_conflicts(
+    hass, monkeypatch: pytest.MonkeyPatch, lookup_raises: bool
+) -> None:
+    monkeypatch.setattr(
+        local_intents, "_conversation_entity_id", lambda *_args: "conversation.agent"
+    )
+    monkeypatch.setattr(
+        local_intents,
+        "_get_assist_pipelines",
+        lambda _hass: [
+            SimpleNamespace(
+                id="legacy",
+                name="Legacy",
+                conversation_engine="entry",
+                prefer_local_intents=True,
+            ),
+            SimpleNamespace(
+                id="known",
+                name="Known",
+                conversation_engine="conversation.agent",
+                prefer_local_intents=True,
+            ),
+        ],
+    )
+
+    def lookup(*_args):
+        if lookup_raises:
+            raise RuntimeError("Legacy registration unavailable")
+        return SimpleNamespace(entity_id=None)
+
+    monkeypatch.setattr(conversation, "async_get_agent", lookup)
+    result = local_intents.inspect_assist_pipeline_conflicts(hass, "entry", "agent")
+    assert result.complete is False
+    assert result.conflicts == [{"id": "known", "name": "Known"}]
+
+
 def test_conversation_entity_resolution_returns_none_when_no_agent_matches(
     hass, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -544,7 +583,17 @@ def test_broadcast_is_never_eligible_for_generic_delegation(exclusions):
 
 
 def test_catalog_hides_broadcast_unless_retaining_saved_opt_out(hass, monkeypatch):
-    monkeypatch.setattr(ha_intent, "async_get", lambda _: [SimpleNamespace(intent_type="HassBroadcast"), SimpleNamespace(intent_type="HassTurnOn")])
+    monkeypatch.setattr(
+        ha_intent,
+        "async_get",
+        lambda _: [
+            SimpleNamespace(intent_type="HassBroadcast"),
+            SimpleNamespace(intent_type="HassTurnOn"),
+        ],
+    )
     assert [row["intent"] for row in registered_intent_catalog(hass)] == ["HassTurnOn"]
     saved = registered_intent_catalog(hass, ["HassBroadcast"])
-    assert next(row for row in saved if row["intent"] == "HassBroadcast")["available"] is False
+    assert (
+        next(row for row in saved if row["intent"] == "HassBroadcast")["available"]
+        is False
+    )

@@ -500,8 +500,10 @@ input::placeholder,textarea::placeholder{color:var(--eoc-muted-text);opacity:1}
 .quiet-link{display:inline-flex;align-items:center;justify-self:start;min-height:42px;color:var(--eoc-accent-text);text-underline-offset:3px}
 .overview-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}
 .broadcast-back{display:none}
-[data-broadcast-destination] > :not(.overview-page-intro,#broadcast-card,style),
-[data-broadcast-destination] > .overview-page-intro > :not(h1,.broadcast-back){display:none}
+/* Suppress the Overview dashboard while keeping route feedback and recovery in flow. */
+[data-broadcast-destination] > :is(#eoc-getting-started,.overview-warnings,.configuration-health),
+[data-broadcast-destination] > .overview-page-intro > :is(.overview-actions,.broadcast-shortcut,[data-overview-refresh]),
+[data-broadcast-destination] > .eoc-overview-snapshot-intro > small{display:none}
 [data-broadcast-destination] .broadcast-back{display:inline-flex}
 [data-broadcast-destination] .broadcast-heading,
 .page-shell:has([data-broadcast-destination]) > .eoc-agent-context-row{display:none}

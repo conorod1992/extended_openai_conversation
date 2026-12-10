@@ -57,9 +57,11 @@ export function observeCatalogGeneration(panel, result = {}, forceInvalidate = f
   panel._invalidateCleanConfiguration?.(panel._draftAgentId || panel._agentId);
 }
 
-export function modelProviderForPanel(panel) {
-  return panel._draft?.api_provider || panel._result?.api_provider || panel._configData?.api_provider
-    || (panel._draft?.azure_model || panel._configData?.config?.azure_model ? "azure" : "openai");
+export function modelProviderForPanel(panel, configuration = null) {
+  const draft = panel._draftAgentId && panel._draftAgentId !== panel._agentId ? null : panel._draft;
+  return draft?.api_provider || configuration?.api_provider || panel._result?.api_provider || panel._configData?.api_provider
+    || panel._selectedAgent?.()?.provider?.toLowerCase()
+    || (draft?.azure_model || panel._configData?.config?.azure_model ? "azure" : "openai");
 }
 
 export function capabilityModelForPanel(panel, config) {

@@ -109,23 +109,23 @@ function updateNavigation(panel, navigation) {
   updateRegion(root.querySelector("[data-mobile-destinations]"), mobileDestinations(panel, navigation));
 }
 
+// Scroll only the strip, once when the destination markup changes.
+export function revealActiveSubsection(nav) {
+  const current = nav.querySelector('[aria-current="page"]');
+  if (!current || nav.scrollWidth <= nav.clientWidth) return;
+  const {left, right} = current.getBoundingClientRect();
+  const start = nav.getBoundingClientRect().left + nav.clientLeft;
+  const end = start + nav.clientWidth;
+  nav.scrollLeft += Math.floor(Math.min(0, left - start)) + Math.ceil(Math.max(0, right - end));
+}
+
 // A pending route keeps its previous main content, but its destination controls
 // must acknowledge the navigation before either code or data arrives.
 export function showPendingDestination(panel) {
   const root = panel.shadowRoot;
   if (!root?.querySelector("[data-eoc-persistent-shell]")) return;
   updateNavigation(panel, navigationFor(panel));
-  const local = panel._visibleSubsections();
-  const nav = root.querySelector(".subsection-nav");
-  if (nav) {
-    const markup = local.map((item) => `<button type="button" data-subsection="${panel._e(item.id)}" class="${item.id === panel._subsection ? "active" : ""}" ${item.id === panel._subsection ? 'aria-current="page"' : ""}>${panel._e(item.label)}</button>`).join("");
-    if (nav._eocMarkup !== markup) {
-      nav.innerHTML = markup;
-      nav._eocMarkup = markup;
-    }
-    nav.hidden = local.length <= 1;
-    nav.setAttribute("aria-label", `${pageMetadata(panel._page).label} sections`);
-  }
+  panel._enhanceSubsectionNavigation();
   const main = root.querySelector("[data-eoc-main]");
   if (main) {
     main.setAttribute("aria-busy", "true");

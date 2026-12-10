@@ -5,6 +5,7 @@ import {createStateBackend} from "/tests_browser/harness-state.mjs";
 const params = new URLSearchParams(location.search);
 const route = params.get("route") || (location.pathname.startsWith("/extended-openai/") ? location.pathname.slice("/extended-openai/".length) : "guide");
 const isAdmin = params.get("admin") !== "0";
+let failCatalogueOnce = params.get("fail_catalogue_once") === "1";
 const predefine = params.get("predefine") === "1";
 const agentCount = params.get("agents") === "0" ? 0 : Math.max(1, Math.min(100, Number.parseInt(params.get("agents") || "1", 10) || 1));
 const backend = createStateBackend({partialOverview: params.get("partial") === "1", failConfigurationOnce: params.get("fail_config_once") === "1", seedConversations: params.get("seed_conversations") === "1", seedUsageBoundary: params.get("usage_boundary") === "1", seedQuietReplacement: params.get("quiet_replacement") === "1"});
@@ -29,6 +30,10 @@ const hass = {
   callWS: async (message) => {
     calls.push(structuredClone(message));
     if (message.type === managementType && message.action === "agents" && !message.section) {
+      if (failCatalogueOnce) {
+        failCatalogueOnce = false;
+        throw new Error("Initial assistant catalogue unavailable");
+      }
       const primary = backend.agent();
       return {is_admin: isAdmin, agents: Array.from({length:agentCount}, (_, index) => index === 0 ? primary : {
         ...primary, entry_id:`scale-entry-${index}`, subentry_id:`scale-agent-${index}`, title:`Scale agent ${index}`,

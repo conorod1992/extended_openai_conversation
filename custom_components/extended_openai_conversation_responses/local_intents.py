@@ -11,7 +11,7 @@ from hassil.recognize import RecognizeResult
 
 from homeassistant.components import conversation
 from homeassistant.components.conversation import ChatLog, ConversationInput
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, valid_entity_id
 from homeassistant.helpers import entity_registry as er, intent as ha_intent
 
 from .ha_permissions import async_local_entity_reads_allowed
@@ -223,23 +223,32 @@ def conflicting_assist_pipelines(
     hass: HomeAssistant, entry_id: str, subentry_id: str
 ) -> list[dict[str, str]]:
     """Return Assist pipelines that can consume local intents before this agent."""
-    return inspect_assist_pipeline_conflicts(hass, entry_id, subentry_id) or []
+    return inspect_assist_pipeline_conflicts(hass, entry_id, subentry_id).conflicts
+
+
+@dataclass(frozen=True, slots=True)
+class AssistPipelineConflictCheck:
+    """Confirmed conflicts and whether all relevant pipelines could be checked."""
+
+    conflicts: list[dict[str, str]]
+    complete: bool
 
 
 def inspect_assist_pipeline_conflicts(
     hass: HomeAssistant, entry_id: str, subentry_id: str
-) -> list[dict[str, str]] | None:
-    """Distinguish a cleared check from an unavailable pipeline or agent catalogue."""
+) -> AssistPipelineConflictCheck:
+    """Check Assist pipeline ownership without treating missing data as clear."""
     try:
         pipelines = _get_assist_pipelines(hass)
         if not pipelines:
-            return []
+            return AssistPipelineConflictCheck([], complete=True)
         entity_id = _conversation_entity_id(hass, entry_id, subentry_id)
         if entity_id is None:
-            return None
+            return AssistPipelineConflictCheck([], complete=False)
     except ImportError, KeyError, RuntimeError, TypeError:
-        return None
+        return AssistPipelineConflictCheck([], complete=False)
     engines = {entity_id}
+    complete = True
     if any(
         pipeline.conversation_engine == entry_id and pipeline.prefer_local_intents
         for pipeline in pipelines
@@ -248,13 +257,20 @@ def inspect_assist_pipeline_conflicts(
             owner = conversation.async_get_agent(hass, entry_id)
         except KeyError, RuntimeError, TypeError, ValueError:
             owner = None
-        if getattr(owner, "entity_id", None) == entity_id:
+        owner_id = getattr(owner, "entity_id", None)
+        complete = (
+            isinstance(owner_id, str)
+            and owner_id.startswith("conversation.")
+            and valid_entity_id(owner_id)
+        )
+        if owner_id == entity_id:
             engines.add(entry_id)
-    return [
+    conflicts = [
         {"id": pipeline.id, "name": pipeline.name}
         for pipeline in pipelines
         if pipeline.conversation_engine in engines and pipeline.prefer_local_intents
     ]
+    return AssistPipelineConflictCheck(conflicts, complete=complete)
 
 
 def local_handling_snapshot(
