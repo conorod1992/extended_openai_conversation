@@ -61,14 +61,14 @@ export const HELP_METADATA = Object.freeze({
     paragraphs: ["Durable facts persist across conversations, separate from archive/history.", "Credentials and sensitive facts are allowed within modes and permissions. Values may enter prompts/embeddings, private exports and opt-in debugging. Memory is not a secrets vault."],
     items: [
       { term: "Off", text: "Persistent memory is disabled for this agent." },
-      { term: "Manual", text: "Memories are stored only when explicitly requested or added through the memory tools or UI." },
+      { term: "Manual", text: "The assistant changes personal memories only when you ask. You can also manage them in Memories. This request-only rule is called Explicit for shared household memories." },
       { term: "Automatic", text: "The agent may also save useful durable facts automatically, within the configured mode and access permissions." },
     ],
     keywords: "persistent remembered durable facts across conversations manual automatic safety history archive",
     href: `${DOCS_ROOT}/features/persistent-memory.md`,
   }),
   temporary_memory: Object.freeze({
-    title: "Temporary memory",
+    title: "Short-term memory",
     paragraphs: ["Temporary facts are owner-scoped and expire in local time. Sensitive content may enter prompts, private exports and opt-in debugging."],
     items: [
       { term: "Off", text: "No temporary facts are automatically created or injected." },
@@ -124,7 +124,7 @@ export const HELP_METADATA = Object.freeze({
     title: "Shared household memory",
     items: [
       { term: "Disabled", text: "Persistent memory is unavailable in the shared household scope." },
-      { term: "Explicit", text: "Shared memories may be added only by an explicit request or through the memory UI." },
+      { term: "Explicit", text: "The assistant changes shared memories only when you ask. You can also manage them in Memories. This matches the request-only rule in personal Manual mode." },
       { term: "Automatic", text: "The agent may also save durable shared facts automatically when the agent's Memory mode permits it." },
     ],
     keywords: "household persistent memory disabled explicit automatic shared facts",

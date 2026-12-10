@@ -140,7 +140,7 @@ test("real browser saves General Settings through the genuine HA backend", async
   let panel = page.locator("extended-openai-management-panel");
   const title = panel.locator('[data-config="__title"]');
   await expect(title).toBeVisible();
-  await expect(panel.locator('[data-config="chat_model"]')).toBeVisible();
+  await expect(panel.locator("#config-max_tokens")).toBeVisible();
 
   await title.fill("Browser Real HA Saved");
   await expect(panel.getByText("Unsaved changes", {exact: true})).toBeVisible();
@@ -566,12 +566,13 @@ test("real browser saves Guest and Quiet Hours policy payloads through HA", asyn
 test("real browser full backup restores cross-feature state through genuine HA", async ({page}) => {
   const pageErrors = trackPageErrors(page);
 
-  await page.goto(realFixtureUrl("assistant/basics"));
+  await page.goto(realFixtureUrl("assistant/model-responses"));
   let panel = page.locator("extended-openai-management-panel");
-  const originalModel = await panel.locator('[data-config="chat_model"]').inputValue();
+  const model = panel.locator('[data-config="chat_model"]');
+  const originalModel = await model.inputValue();
+  await panel.locator('.subsection-nav button[data-subsection="basics"]').click();
   await panel.locator('[data-config="__title"]').fill("Real HA backup source");
   await expect(panel.locator('[data-config="__title"]')).toHaveValue("Real HA backup source");
-  await expect(panel.locator('[data-config="chat_model"]')).toHaveValue(originalModel);
   await panel.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(panel.getByText("Unsaved changes", {exact: true})).toHaveCount(0);
 
@@ -638,6 +639,8 @@ test("real browser full backup restores cross-feature state through genuine HA",
   await page.goto(realFixtureUrl("assistant/basics"));
   panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator('[data-config="__title"]')).toHaveValue("Real HA backup source");
+  await panel.locator('.subsection-nav button[data-subsection="model-responses"]').click();
+  await expect(model).toHaveValue(originalModel);
 
   await page.goto(realFixtureUrl("data-memory/memories"));
   panel = page.locator("extended-openai-management-panel");

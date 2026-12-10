@@ -88,7 +88,7 @@ export const GUIDE_TOPICS = [
     terms: "memory comparison context temporary persistent archive knowledge remember data retention difference",
     body: [
       {type: "p", text: "Several features can make the assistant seem as though it “remembers” something, but they work in different ways. Using the right one keeps requests smaller and makes it clearer what information is being stored."},
-      {type: "list", items: ["Conversation context keeps the recent back-and-forth so normal follow-up questions make sense.","Temporary memory stores useful facts that should automatically stop being active at a particular expiry time.","Persistent memory stores longer-lasting facts or preferences that may be useful in future conversations.","Conversation archive stores previous discussions so you can review them and, if enabled, let the assistant search them later.","Knowledge Library stores larger reference material that the assistant can search when it needs information from it."]},
+      {type: "list", items: ["Conversation context keeps the recent back-and-forth so normal follow-up questions make sense.","Short-term memory stores useful facts that should automatically stop being active at a particular expiry time.","Persistent memory stores longer-lasting facts or preferences that may be useful in future conversations.","Conversation archive stores previous discussions so you can review them and, if enabled, let the assistant search them later.","Knowledge Library stores larger reference material that the assistant can search when it needs information from it."]},
       {type: "note", title: "Use the simplest option that fits", text: "If a fact only matters until tomorrow, temporary memory is usually better than permanent memory. A long manual belongs in Knowledge rather than memory. A normal follow-up question usually only needs conversation continuity."},
       {type: "p", text: "The comparison table at the bottom of this Guide shows these five features side by side."},
       {type: "docs-link", path: "features/persistent-memory/", text: "Persistent Memory and retrieval"},
@@ -103,7 +103,7 @@ export const GUIDE_TOPICS = [
     body: [
       {type: "p", text: "Persistent memory is best for information that is likely to remain useful over time, such as preferences, stable facts, recurring personal context or anything else you would otherwise need to repeat regularly."},
       {type: "heading", text: "Choose how memories are saved"},
-      {type: "list", items: ["Off disables persistent-memory tools and automatic retrieval; existing records remain stored and manageable until you delete them.","Manual lets the model create, update or delete a fact when it interprets a user request to do so.","Automatic also allows the model to save useful facts, update them after clear corrections and remove obsolete facts."]},
+      {type: "list", items: ["Off disables persistent-memory tools and automatic retrieval; existing records remain stored and manageable until you delete them.","Manual lets the assistant change personal memories only when you ask. The household setting calls this same rule Explicit.","Automatic also allows the model to save useful facts, update them after clear corrections and remove obsolete facts."]},
       {type: "p", text: "Automatically include memories limits recall on the first eligible model-handled turn, using its effective AI input. Local-only commands do not select the bundle. That selected set is then reused for the conversation rather than choosing memories again after every message. Set this to 0 if you prefer memories to be used only when the assistant deliberately searches for them using its memory tools."},
       {type: "p", text: "Keyword matching finds memories locally using similar words. Keyword + meaning can also find memories with similar meaning, using the configured Embedding model. This sends memory content/metadata and search queries, including initial automatic and later memory-tool searches, to the configured provider and may add API charges. If embeddings are unavailable, Extended OpenAI uses keyword matching."},
       {type: "note", title: "What makes a good persistent memory?", text: "Save reusable facts and preferences. Memory accepts sensitive content and can send it to the provider or include it in private backups and debug captures. Keep passwords and secrets in a dedicated vault."},
@@ -114,16 +114,16 @@ export const GUIDE_TOPICS = [
   },
   {
     id: "temporary-memory",
-    title: "Temporary memory",
-    summary: "Temporary memory keeps short-lived information available for a limited time and then lets it expire automatically.",
+    title: "Short-term memory",
+    summary: "Short-term memory keeps short-lived information available for a limited time and then lets it expire automatically.",
     terms: "temporary short term memory expiry expiring reminder current visitor package until tomorrow",
     body: [
-      {type: "p", text: "Temporary memory is useful when the assistant should know something for a while, but the information should not become a permanent fact."},
+      {type: "p", text: "Short-term memory is useful when the assistant should know something for a while, but the information should not become a permanent fact."},
       {type: "list", items: ["“We have a guest staying until Sunday.”","“The car is in the garage until tomorrow afternoon.”","“For the next week, use the temporary work address.”"]},
       {type: "p", text: "Recent, unexpired Short-term memories from the allowed scopes can be added to model requests automatically, even when unrelated to the question. To see them, open Memories and select Short-term."},
-      {type: "note", title: "An expiry time is not a reminder", text: "Temporary memory does not schedule a notification or cause the assistant to contact you when the expiry time arrives. The expiry only decides how long the information remains available as memory."},
+      {type: "note", title: "An expiry time is not a reminder", text: "Short-term memory does not schedule a notification or cause the assistant to contact you when the expiry time arrives. The expiry only decides how long the information remains available as memory."},
       {type: "p", text: "Use persistent memory when information should remain until you change or delete it. Use conversation continuity when the information only needs to last for the current discussion."},
-      {type: "docs-link", path: "features/temporary-memory/", text: "Temporary Memory modes and expiry"},
+      {type: "docs-link", path: "features/temporary-memory/", text: "Short-term memory modes and expiry"},
     ],
     action: {label: "Open Memories", page: "data-memory", section: "memories"},
   },
@@ -345,7 +345,7 @@ export const GUIDE_TOPICS = [
       {type: "p", text: "Speech cleanup can remove Markdown formatting, link destinations and bare URLs, suppress empty or address-only citation labels, and keep readable labels and citation numbers."},
       {type: "p", text: "Built-in cleanup can work while a reply is streaming, so speech can start before the answer finishes. Home Assistant shares that stream with live text, so on-screen text can show the cleaned reply too."},
       {type: "note", title: "Custom replacements wait for the completed response", text: "Custom regular-expression replacements run only after the response is complete, so enabling any custom replacement disables progressive TTS for that response. If a replacement fails or takes too long, Extended OpenAI simply uses the speech text from before the custom replacements instead of speaking a partly modified result."},
-      {type: "docs-link", path: "features/speech-processing/", text: "Speech processing and preview"},
+      {type: "docs-link", path: "features/speech-processing/", text: "Clean responses for speech and preview"},
     ],
     action: {label: "Configure speech", page: "assistant", section: "speech"},
   },
@@ -426,7 +426,7 @@ export const GUIDE_TOPICS = [
 
 export const MEMORY_COMPARISON = [
   ["Conversation context","Natural follow-up questions during an ongoing discussion","Until the session ends, continuity expires, a fresh conversation is requested or Home Assistant restarts","Carried into the relevant follow-up conversation"],
-  ["Temporary memory","Facts that are useful only for a limited time","Until the memory's expiry time","Recent eligible records can be added to the model request automatically"],
+  ["Short-term memory","Facts that are useful only for a limited time","Until the memory's expiry time","Recent eligible records can be added to the model request automatically"],
   ["Persistent memory","Stable facts and preferences that are worth reusing later","Until you change or delete them","Selected on the first eligible AI turn or retrieved when needed"],
   ["Conversation archive","Reviewing or searching previous discussions","For the archive retention period you have configured","Previous conversations are searched only when archive access or archive search is used"],
   ["Knowledge Library","Larger reference material such as manuals, policies or project notes","Until you delete the source","Searched when needed, with only the relevant source content retrieved"],

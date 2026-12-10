@@ -702,7 +702,8 @@ test("shipped management panel loads and persists one configuration change insid
   // Genuine HA owns authentication, routing, custom-panel registration, and the
   // websocket. This test proves only that integration boundary plus one real save.
   let panel = await openAssistantFromOverview(page);
-  await expect(panel.locator('[data-config="chat_model"]')).toBeVisible();
+  await expect(panel.getByRole("heading", {name:"General", level:1})).toBeVisible();
+  await expect(panel.locator("#config-max_tokens")).toBeVisible();
 
   const title = panel.locator('[data-config="__title"]');
   await title.fill("Real HA shell saved");
