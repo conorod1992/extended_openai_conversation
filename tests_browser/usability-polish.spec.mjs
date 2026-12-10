@@ -35,8 +35,8 @@ for (const bundled of [false, true]) {
     await expect(parent.locator(".configuration-health-issues")).toHaveCount(0);
     await expect(parent.locator("#overview-health-details")).not.toHaveAttribute("open");
     await expect(panel.getByRole("heading", {name:"Overview",level:1})).toBeVisible();
-    await expect(parent.locator(".dashboard-card")).toHaveCount(8);
-    for (const title of ["Assistant","Capabilities","Memory & Knowledge","Conversation history","Guest Mode","Web Search","Usage","Model Data"]) {
+    await expect(parent.locator(".dashboard-card")).toHaveCount(6);
+    for (const title of ["Assistant","Capabilities","Memory & Knowledge","Conversation history","Guest Mode","Usage"]) {
       const card = parent.locator(".dashboard-card").filter({has:page.getByRole("heading", {name:title, exact:true})});
       await expect(card.locator("button")).toBeVisible();
       await expect(card.locator("button")).toBeEnabled();
@@ -47,7 +47,7 @@ for (const bundled of [false, true]) {
     await expect(parent.locator('[data-health-check="knowledge"]')).toContainText("2 sources");
     await expect(parent.locator(".setup-health-check-error,.setup-health-check-warning")).toHaveCount(0);
     await parent.locator('.dashboard-action[data-page="assistant"]').click();
-    await expect(panel.locator('[data-config="chat_model"]')).toBeVisible();
+    await expect(panel.locator('[data-config="__title"]')).toBeVisible();
     await expectHarnessClean(page, errors);
   });
 
@@ -57,9 +57,9 @@ for (const bundled of [false, true]) {
     const panel = page.locator("extended-openai-management-panel");
     const parent = panel.getByRole("region", {name:"Configuration and health", exact:true});
     await expect(parent.getByRole("heading", {name:"Configuration & health", level:2, exact:true})).toBeVisible();
-    await expect(parent.locator(".dashboard-card")).toHaveCount(8);
+    await expect(parent.locator(".dashboard-card")).toHaveCount(6);
     await expect(parent.locator("#overview-health-details")).not.toHaveAttribute("open");
-    for (const title of ["Assistant","Capabilities","Memory & Knowledge","Conversation history","Guest Mode","Web Search","Usage","Model Data"]) {
+    for (const title of ["Assistant","Capabilities","Memory & Knowledge","Conversation history","Guest Mode","Usage"]) {
       const card = parent.locator(".dashboard-card").filter({has:page.getByRole("heading", {name:title, exact:true})});
       await expect(card.locator("button")).toBeVisible();
     }

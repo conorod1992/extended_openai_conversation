@@ -441,6 +441,11 @@ export function bindRequestRulesCore(panel,{openEditor,activateSafeTester,activa
         }
         return;
       }
+      const menu = button.closest(".rule-move-menu");
+      if (menu) {
+        menu.open = false;
+        menu.querySelector("summary")?.focus({preventScroll:true});
+      }
       if(button.matches(".rule-duplicate")){
         button.disabled=true;
         try{await runRuleCollectionMutation(panel,operation,"duplicate",{rule_id:id},result=>{applyRequestRuleMutation(panel,"duplicate",result,{ruleId:id});panel._toast("Request Rule duplicated");},"Unable to duplicate Request Rule");}

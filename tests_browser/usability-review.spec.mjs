@@ -19,6 +19,11 @@ test("Quiet Hours is global and names its draft when leaving", async ({page}) =>
   await expect(confirm).not.toContainText("Jarvis");
   await confirm.getByRole("button", {name:"Cancel", exact:true}).click();
   expect(await enabled.isChecked()).toBe(!original);
+  await panel.getByRole("button", {name:"Guide", exact:true}).click();
+  await confirm.locator("#confirm-accept").click();
+  await expect(page).toHaveURL(/\/guide$/);
+  await page.goBack();
+  await expect(enabled).toBeChecked({checked:original});
   expect(await page.evaluate(() => browserHarness.calls.filter(call => call.section === "quiet_hours" && call.action === "save"))).toEqual([]);
 });
 

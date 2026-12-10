@@ -176,7 +176,7 @@ test("Request Rule deletion releases the surface for an immediate update and nav
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator(".request-rule-card")).toHaveCount(1);
 
-  await panel.locator(".request-rule-card .rule-duplicate").click();
+  await clickRuleAction(panel.locator(".request-rule-card .rule-duplicate"));
   await expect(panel.locator(".request-rule-card")).toHaveCount(2);
 
   await holdFirstMutation(page, "request_rules", "delete");
@@ -334,7 +334,7 @@ test("a failed Request Rule update leaves a different rule action usable", async
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("capabilities/request-rules"));
   const panel = page.locator("extended-openai-management-panel");
-  await panel.locator(".request-rule-card .rule-duplicate").click();
+  await clickRuleAction(panel.locator(".request-rule-card .rule-duplicate"));
   await expect(panel.locator(".request-rule-card")).toHaveCount(2);
 
   await page.evaluate(() => {

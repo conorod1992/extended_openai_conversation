@@ -237,7 +237,7 @@ test("large route styles arrive with their lazy feature and keep mobile layouts"
   expect(coldRadius).toBe("0px");
 
   await panel.evaluate(host => host._navigate("capabilities", "functions"));
-  await expect(panel.locator(".function-group-card").first()).toBeVisible();
+  await expect(panel.locator(".function-group-card:visible").first()).toBeVisible();
   const functions = await panel.evaluate(host => ({
     radius:getComputedStyle(host.shadowRoot.querySelector(".function-group-card")).borderTopLeftRadius,
     heading:getComputedStyle(host.shadowRoot.querySelector(".function-group-heading")).display,
@@ -259,7 +259,7 @@ test("large route styles arrive with their lazy feature and keep mobile layouts"
   ).display)).toBe("grid");
 
   await panel.evaluate(host => host._navigate("overview"));
-  await panel.getByRole("link", {name:"Send a broadcast",exact:true}).click();
+  await panel.getByRole("link", {name:"Set up Broadcast",exact:true}).click();
   await expect(panel.locator(".broadcast-toggle-row")).toHaveCount(2);
   await expect(panel.locator(".broadcast-toggle-row").nth(0)).toBeVisible();
   await expect(panel.locator(".broadcast-toggle-row").nth(1)).toBeVisible();

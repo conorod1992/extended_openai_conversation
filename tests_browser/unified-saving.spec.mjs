@@ -164,7 +164,7 @@ for (const [kind, view, open, field, section, action] of [
   });
 }
 
-for (const [view, field] of [["assistant/basics", '[data-config="__title"]'], ["capabilities/guest-mode", "#guest-controls-enabled"], ["capabilities/quiet-hours", "#qh-enabled"], ["capabilities/request-rules", "#rules-default-word-forms"]]) {
+for (const [view, field] of [["assistant/basics", '[data-config="__title"]'], ["capabilities/guest-mode", "#guest-controls-enabled"], ["capabilities/request-rules", "#rules-default-word-forms"]]) {
   test(`${view}: agent switching asks before discarding`, async ({page}) => {
     await page.goto(fixtureUrl(view)); const panel = panelFor(page);
     await expect(panel.locator(field)).toBeAttached();

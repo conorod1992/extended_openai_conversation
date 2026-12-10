@@ -77,8 +77,8 @@ export function updateAgentPicker(panel, agent = panel._selectedAgent?.()) {
   const picker = root?.querySelector?.(".agent-picker");
   const select = picker?.querySelector("#agent");
   if (!picker || !select) return;
-  picker.hidden = !agent || globalManagementView(panel);
   const agents = panel._data?.agents || [];
+  picker.hidden = (!agent && !(panel._eocRemovedAssistant && agents.length)) || globalManagementView(panel);
   const signature = agents.map((item) => `${item.subentry_id}:${item.title}`).join("|");
   if (select.dataset.eocAgentSignature !== signature) {
     select.innerHTML = agents.map((item) => `<option value="${panel._e(item.subentry_id)}">${panel._e(item.title)}</option>`).join("");

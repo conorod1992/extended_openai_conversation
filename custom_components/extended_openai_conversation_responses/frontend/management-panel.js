@@ -2296,7 +2296,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         </header>
         <div class="eoc-agent-context-row" aria-label="Assistant context">
           <div data-mobile-scope>${mobileScopeMarkup(this)}</div>
-          <label class="agent-picker" ${!agent || globalManagementView(this) ? "hidden" : ""}><span>Editing assistant</span><select id="agent">${(this._data?.agents || []).map((a) => `<option value="${this._e(a.subentry_id)}" ${a.subentry_id === this._agentId ? "selected" : ""}>${this._e(a.title)}</option>`).join("")}</select>${agent ? `<small>${this._e(agent.provider)} · ${this._e(agent.model)}</small>` : ""}</label>
+          <label class="agent-picker" ${(!agent && !(this._eocRemovedAssistant && this._data?.agents?.length)) || globalManagementView(this) ? "hidden" : ""}><span>Editing assistant</span><select id="agent">${(this._data?.agents || []).map((a) => `<option value="${this._e(a.subentry_id)}" ${a.subentry_id === this._agentId ? "selected" : ""}>${this._e(a.title)}</option>`).join("")}</select>${agent ? `<small>${this._e(agent.provider)} · ${this._e(agent.model)}</small>` : ""}</label>
           <div id="eoc-agent-actions-host" class="eoc-agent-actions" ${configurationActions ? "" : "hidden"}>${configurationActions}</div>
         </div>
         <nav class="top-nav" aria-label="Management sections">${navigation.map((item) => `<button type="button" data-page="${item.id}" class="${item.id === this._page ? "active" : ""}" ${item.id === this._page ? 'aria-current="page"' : ""}>${item.label}</button>`).join("")}</nav>

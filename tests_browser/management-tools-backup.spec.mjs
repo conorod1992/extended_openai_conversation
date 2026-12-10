@@ -77,7 +77,7 @@ test("agent A restore completion preserves agent B's pending Overview", async ({
   await expect.poll(() => panel.evaluate(host => host._backupRestoreOperations.size)).toBe(0);
   await page.evaluate(() => pendingOverviewB.splice(0).forEach(resolve => resolve()));
   await expect(panel.getByRole("heading", {name:"Overview", level:1})).toBeVisible();
-  await expect(panel.locator('[data-overview-section="basics"]')).toContainText("assistant-b-model");
+  await expect.poll(() => panel.evaluate(host => host._result?.agent?.model)).toBe("assistant-b-model");
   await expect(panel.locator("#agent")).toHaveValue("scale-agent-1");
   await expect(panel.locator("#agent option:checked")).toHaveText("Assistant B’s confirmed Overview");
   await expectHarnessClean(page, errors);

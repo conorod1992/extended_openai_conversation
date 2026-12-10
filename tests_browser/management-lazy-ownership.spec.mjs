@@ -897,7 +897,7 @@ test("incomplete full configuration replies retain the draft and require recover
   await save.click();
   await expect(panel.locator("#toast")).toContainText("did not confirm");
   await expect(limit).toHaveValue("1321");
-  await expect(panel.locator('[data-config="continue_conversation"]')).toHaveValue("never");
+  await expect(panel.locator('[data-config="__title"]')).toHaveValue("Jarvis");
   await save.click();
   await expect(panel.locator("#toast")).toContainText("invalid assistant configuration");
   await expect(limit).toHaveValue("1321");

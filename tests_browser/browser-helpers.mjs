@@ -62,6 +62,7 @@ export async function openFunctionAddMenu(panel, action) {
   await item.click();
 }
 export async function revealRuleAction(action) {
+  await expect(action).toBeAttached();
   const menu = action.locator("xpath=ancestor::details[contains(@class,'rule-move-menu')]");
   if (await menu.count() && !await menu.evaluate(node => node.open)) await menu.locator("summary").click();
 }
