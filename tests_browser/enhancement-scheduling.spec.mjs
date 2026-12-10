@@ -2,7 +2,7 @@ import {expect, test} from "@playwright/test";
 import {fixtureUrl} from "./browser-helpers.mjs";
 
 test("guidance responds to its dependencies without rescanning for unrelated draft changes", async ({page}) => {
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   await expect(page.locator('extended-openai-management-panel [data-config="chat_model"]')).toBeVisible();
   const counts = await page.evaluate(async () => {
     const {enhanceConfigurationGuidance} = await import("/custom_components/extended_openai_conversation_responses/frontend/management-configuration-guidance.js");
@@ -39,7 +39,7 @@ test("guidance responds to its dependencies without rescanning for unrelated dra
 });
 
 for (const query of ["", "conversation timeout"]) test(`unchanged renders skip enhancement queries and content replacement invalidates them (query: ${query})`, async ({page}) => {
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   await expect(page.locator('extended-openai-management-panel [data-config="chat_model"]')).toBeVisible();
   const result = await page.evaluate((query) => {
     const {panel} = window.browserHarness;

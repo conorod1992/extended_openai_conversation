@@ -766,6 +766,10 @@ Save behaviour should be consistent across similar sections.
 
 When one draft spans several sections, explain the scope of Save and Discard where ambiguity matters. Consequential destructive changes retained in that draft must still be made clear at the actual commit action, even when the user saves from another section. Cancelling a required confirmation must preserve the draft.
 
+Use the shared save bar as an in-flow footer. Let its rendered height reserve
+space when text or actions wrap. Verify the last field and off-route validation
+focus at narrow widths and enlarged text.
+
 ### 9.7 Dirty state
 
 Unsaved changes should be clearly indicated in relevant navigation/context.

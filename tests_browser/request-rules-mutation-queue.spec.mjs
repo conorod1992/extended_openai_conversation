@@ -1,3 +1,4 @@
+import {clickRuleAction} from "./browser-helpers.mjs";
 import {expect, test} from "@playwright/test";
 import {acceptConfirmation, expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
 
@@ -81,7 +82,7 @@ test("move followed by duplicate uses the post-move revision and preserves both 
   await a.locator('.rule-move[data-direction="up"]').click();
   await expect.poll(() => page.evaluate(() => ruleMutationGate.started.length)).toBe(1);
 
-  await b.locator(".rule-duplicate").click();
+  await clickRuleAction(b.locator(".rule-duplicate"));
   await page.waitForTimeout(50);
   expect(await page.evaluate(() => ruleMutationGate.started.length)).toBe(1);
 
@@ -181,7 +182,7 @@ test("Request Rule delete cannot be submitted twice after confirmation", async (
   const card = panel.locator(".request-rule-card").filter({hasText:"Delete once"});
   await gateFirstRequestRuleMutation(page);
 
-  await card.locator(".rule-delete").click();
+  await clickRuleAction(card.locator(".rule-delete"));
   await acceptConfirmation(panel);
   await expect.poll(() => page.evaluate(() => ruleMutationGate.started.length)).toBe(1);
   const button = card.locator(".rule-delete");

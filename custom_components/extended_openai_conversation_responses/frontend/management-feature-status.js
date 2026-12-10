@@ -15,9 +15,10 @@ export function diagnosticResultMarkup(panel, result) {
   const rows = checks.map((check) => {
     const status = diagnosticStatusMeta(check?.status);
     const field = check?.recovery_setting;
-    const route = field === "max_tokens" || field === "azure_model" ? `assistant/basics/config-${field}` : {
-      "API mode":"assistant/basics/config-api_mode",
-      "Model access":"assistant/basics/config-chat_model",
+    const route = field === "max_tokens" ? "assistant/basics/config-max_tokens"
+      : field === "azure_model" ? "assistant/model-responses/config-azure_model" : {
+      "API mode":"assistant/model-responses/config-api_mode",
+      "Model access":"assistant/model-responses/config-chat_model",
       "Saved request settings":"assistant/model-responses",
       "Configuration":"capabilities/functions",
       "Function calling":"capabilities/functions",

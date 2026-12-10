@@ -1,6 +1,7 @@
 import {broadcastShortcut, overviewTitle} from "./overview-destination.js";
 import {OVERVIEW_DETAILS, overviewCount} from "./overview-snapshot.js";
 import {buildSetupHealth} from "./overview-health.js";
+import {assistantSetup} from "./assistant-actions-menu.js";
 
 function card(panel, title, status, detail, page, section, action, icon, tone = "neutral", warning = "") {
   return `<article class="dashboard-card dashboard-tone-${tone}" data-overview-section="${section}"><div class="dashboard-card-main"><span class="dashboard-icon" aria-hidden="true"><ha-icon icon="${panel._e(icon)}"></ha-icon></span><div><h3>${panel._e(title)}</h3><strong>${panel._e(String(status))}</strong><p>${panel._e(detail)}</p>${warning ? `<p role="status">${panel._e(warning)}</p>` : ""}</div></div>${panel._canAccessView?.(page, section) === false ? "" : `<button type="button" class="secondary dashboard-action" data-overview-focus="dashboard:${section}" data-page="${page}" data-subsection="${section}">${action}</button>`}</article>`;
@@ -86,7 +87,7 @@ function overviewRefreshButton(refreshing = false) {
 
 export function renderOverview(panel, agent) {
   if (!agent) {
-    return `<section class="page-intro overview-page-intro">${overviewTitle}<p>No conversation agents configured.</p>${broadcastShortcut}${overviewRefreshButton()}</section>${broadcastCard}`;
+    return `<section class="page-intro overview-page-intro">${overviewTitle}${assistantSetup(panel)}${broadcastShortcut}${overviewRefreshButton()}</section>${broadcastCard}`;
   }
   const result = panel._result || {};
   const snapshot = result.agent || agent;
@@ -95,7 +96,6 @@ export function renderOverview(panel, agent) {
   const retentionDays = conversations.archive_retention_days;
   const setupHealth = buildSetupHealth(result.setup_health);
   const checks = Object.fromEntries(setupHealth.checks.map(check => [check.id, check]));
-  const web = checks.web_search;
   const guest = result.loading?.guest_mode ? {} : snapshot.guest_mode || {};
   const loadErrors = result.load_errors || [];
   const metadataErrors = (snapshot.metadata_errors || []).filter(issue =>
@@ -156,19 +156,18 @@ export function renderOverview(panel, agent) {
         .configuration-health .setup-health-summary{padding:0;border:0}
         .setup-health-grid{grid-template-columns:1fr}.setup-health-heading{display:grid}.setup-health-summary{min-width:0}.setup-health-check{grid-template-columns:auto minmax(0,1fr)}.setup-health-action{grid-column:2;justify-self:start}}
     </style>
-    <section class="page-intro overview-page-intro">${overviewTitle}<p>${panel._e(snapshot.provider)} · ${panel._e(snapshot.model)}</p><div class="overview-actions">${broadcastShortcut}${overviewRefreshButton(result.refreshing)}</div></section>
+    <section class="page-intro overview-page-intro">${overviewTitle}<div class="overview-actions">${broadcastShortcut}${panel._data?.is_admin ? '<button type="button" class="quiet inline-route" data-page="capabilities" data-subsection="scheduled-actions">Scheduled Actions</button>' : ""}${overviewRefreshButton(result.refreshing)}</div></section>
     <section class="overview-warnings" aria-label="Actionable warnings" ${warnings.length || unrestrictedGuest(guest) ? "" : "hidden"}><div data-overview-guest-warning>${guestWarning(guest)}</div>${warnings.map(({key, label, partial}) => `<div class="notice warning"><strong>Review recommended</strong><p>${panel._e(label)} ${partial ? "is partially available." : "could not be loaded."}</p>${loadErrors.some(issue => issue.key === key) ? `<button type="button" class="secondary" data-overview-focus="retry:${panel._e(key)}" data-overview-refresh="${Object.hasOwn(OVERVIEW_DETAILS, key) ? key : ""}" ${loading(key) ? "aria-disabled=true" : ""}>Retry ${panel._e(label)}</button>` : ""}</div>`).join("")}</section>
     ${setupHealthMarkup(panel, setupHealth, `<section class="dashboard-grid" aria-label="Assistant overview">
-      ${card(panel,"Assistant",`${snapshot.provider} · ${snapshot.model}`,`${runtime?.state === "error" ? "Provider needs attention" : runtime?.state === "ready" ? "Provider runtime loaded" : !panel._result ? "Loading provider status…" : "Provider status unavailable"} · ${checks.instructions?.value || "Instructions unavailable"}`,"assistant","basics","Configure","mdi:robot-outline")}
+      ${card(panel,"Assistant",snapshot.title || agent.title,`${runtime?.state === "error" ? "Provider needs attention" : runtime?.state === "ready" ? "Provider runtime loaded" : !panel._result ? "Loading provider status…" : "Provider status unavailable"} · ${checks.instructions?.value || "Instructions unavailable"}`,"assistant","basics","Configure","mdi:robot-outline")}
       ${card(panel,"Capabilities",`${overviewCount(snapshot.effective_function_count)
         ? `${snapshot.effective_function_count.toLocaleString()} configured functions`
         : overviewCount(snapshot.function_count) && !failed("setup_health") ? `${snapshot.function_count.toLocaleString()} individually enabled`
           : loading("setup_health") ? "Loading…" : "Function count unavailable"} · ${overviewCount(snapshot.function_group_count) ? `${snapshot.function_group_count.toLocaleString()} group${snapshot.function_group_count === 1 ? "" : "s"}` : "Group count unavailable"}`,`${checks.home_assistant_exposure?.value || "Assist exposure unavailable"}${repairTools ? ` · ${checks.function_tools.value}` : ""}`,"capabilities","home-assistant","Manage","mdi:tools")}
       ${card(panel,"Memory & Knowledge",`Long-term memory ${memoryStatus} · Knowledge ${knowledgeStatus}`,`${countText("memory", snapshot.memory_count, snapshot.memory_count === 1 ? "memory" : "memories", "Memory")} · ${countText("knowledge", snapshot.knowledge_total_source_count ?? snapshot.knowledge_source_count, "Knowledge sources", "Knowledge")}`,"data-memory","memories","Manage","mdi:brain")}
       ${card(panel,"Conversation history",archiveEnabled == null ? "Archive status unavailable" : archiveEnabled ? "Archive enabled" : "Archive disabled",Number.isInteger(retentionDays) ? `Retention: ${retentionDays} days` : "Retention unavailable","data-memory","conversations","View","mdi:message-text-clock-outline",archiveTone)}
-      ${card(panel,"Guest Mode",guestStatus,loading("guest_mode") ? "Loading current Guest Mode status." : "Integration-enforced visitor access and data restrictions.","capabilities","guest-mode","Configure","mdi:account-lock-outline",guestTone)}
+      ${card(panel,"Guest Mode",guestStatus,guest.currently_active ? "Restrictions are in effect." : "","capabilities","guest-mode","Configure","mdi:account-lock-outline",guestTone)}
       ${card(panel,"Usage",usageStatus,usageDetail,"usage-maintenance","usage","View","mdi:chart-line",usage.storage_warning || usage.totals_available === false ? "warning" : "neutral",usage.storage_warning || (usage.totals_available === false ? "Stored totals could be incomplete." : ""))}
-      ${card(panel,"Web Search",web?.value || (!panel._result ? "Loading…" : "Status unavailable"),web?.detail || (!panel._result ? "Checking Web Search availability." : "Web Search status could not be loaded."),web?.action?.page || "capabilities",web?.action?.subsection || "web-skills","Configure","mdi:web",web?.state === "warning" ? "warning" : web?.state === "ready" ? "positive" : "neutral")}
     </section>`)}
     ${broadcastCard}`;
 }

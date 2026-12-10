@@ -166,6 +166,7 @@ function broadcastMarkup(panel, snapshot) {
   const message = panel._broadcastMessage || "";
   const enabled = snapshot.enabled === true;
   const canManage = snapshot.can_manage === true;
+  const historyLevel = panel.shadowRoot.querySelector("[data-broadcast-destination]") ? 2 : 3;
   const builtinVoiceCommand = snapshot.builtin_voice_command !== false;
   const active = snapshot.pending || [];
   const history = snapshot.terminal_history
@@ -197,7 +198,8 @@ function broadcastMarkup(panel, snapshot) {
 `;
   return `
     <div data-broadcast-load-error class="error" role="alert" hidden></div>
-    <div class="section-heading broadcast-heading"><h2>Broadcast</h2><p>Send a spoken message to Assist satellites.</p></div>
+    <div class="section-heading broadcast-heading"><h2>Broadcast</h2></div>
+    <p class="help">Applies to all assistants. Settings changes save immediately.</p>
     ${enabled ? `
       <div class="broadcast-compose">
         <label class="broadcast-message"><span>Message</span><textarea id="broadcast-message" rows="3" placeholder="Dinner is ready">${panel._e(message)}</textarea></label>
@@ -223,8 +225,8 @@ function broadcastMarkup(panel, snapshot) {
       </div>` : retryNotice}
     ${settings}
     <div class="broadcast-history">
-      ${active.length ? `<section aria-label="Pending broadcasts"><h2>Pending broadcasts</h2>${renderItems(active)}</section>` : ""}
-      <section aria-label="Recent broadcasts"><h2>Recent broadcasts</h2>
+      ${active.length ? `<section aria-label="Pending broadcasts"><h3 data-broadcast-history-heading aria-level="${historyLevel}">Pending broadcasts</h3>${renderItems(active)}</section>` : ""}
+      <section aria-label="Recent broadcasts"><h3 data-broadcast-history-heading aria-level="${historyLevel}">Recent broadcasts</h3>
         ${history.length ? renderItems(history.slice(0, 10)) : `<p class="empty">No completed broadcasts yet.</p>`}
       </section>
     </div>`;
@@ -493,6 +495,9 @@ function applyBroadcastSnapshot(panel, snapshot, {authoritative = true} = {}) {
   panel._eocBroadcastSnapshot = snapshot;
   panel._eocBroadcastSnapshotVisit = panel._loadToken;
   panel._eocBroadcastSnapshotIsCurrent = captureAuthentication(panel);
+  const shortcut = panel.shadowRoot.querySelector(".broadcast-shortcut");
+  if (shortcut) shortcut.textContent = snapshot.enabled === true ? "Send a broadcast"
+    : snapshot.enabled === false && snapshot.can_manage === true ? "Set up Broadcast" : "Broadcast";
   if (previous && host.querySelector?.(".broadcast-history")) {
     reconcileBroadcastPoll(panel, host, previous, snapshot);
   } else renderBroadcastCard(panel, host, snapshot);

@@ -27,8 +27,12 @@ export function freshGuestPolicyDraft(config = {}) {
   });
 }
 
+export function guestSwitch(id, label, checked) {
+  return `<label class="config-toggle" for="${id}"><span>${label}</span><span class="switch-control"><input id="${id}" type="checkbox" role="switch" ${checked ? "checked" : ""}><span class="switch-track" aria-hidden="true"></span></span></label>`;
+}
+
 export function renderGuestWebSearchSetting(config = {}) {
-  return `<div class="guest-hosted-capabilities"><label class="toggle"><span>Allow hosted Web Search</span><input id="guest-web-search" type="checkbox" ${config.guest_web_search ? "checked" : ""}></label><p class="help">Off by default. When enabled, Guest Mode may expose hosted Web Search only when this agent's provider, API mode, and Web Search configuration support it.</p></div>`;
+  return `<div class="guest-hosted-capabilities">${guestSwitch("guest-web-search", "Allow hosted Web Search", config.guest_web_search)}<p class="help">The assistant can use hosted Web Search only when its provider, API format, and Web Search settings support it.</p></div>`;
 }
 
 

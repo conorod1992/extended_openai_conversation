@@ -47,7 +47,7 @@ test("unrelated collection invalidation releases mounted model-data controls wit
 
 for (const boundary of ["check", "retry", "baseline", "replacement", "rejected-replacement", "reattach"]) for (const explicitChoice of [false, true]) test(`pending model preparation survives ${boundary}, explicit effort=${explicitChoice}`, async ({page}) => {
   const errors = trackPageErrors(page);
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   const panel = page.locator("extended-openai-management-panel");
   await expect.poll(() => panel.evaluate(host => Boolean(host._modelCatalogData))).toBe(true);
   await panel.evaluate(host => {
@@ -86,7 +86,7 @@ for (const boundary of ["check", "retry", "baseline", "replacement", "rejected-r
     };
   });
   await panel.locator('[data-config="chat_model"]').fill("gpt-5");
-  await panel.locator('[data-config="max_tokens"]').focus();
+  await panel.locator('[data-config="api_mode"]').focus();
   await expect.poll(() => page.evaluate(() => Boolean(window.pendingModelWaiting))).toBe(true);
   await panel.evaluate(host => host._navigate("assistant", "model-responses"));
   const effort = panel.locator('[data-config="reasoning_effort"]');
@@ -149,7 +149,7 @@ for (const boundary of ["check", "retry", "baseline", "replacement", "rejected-r
 
 test("late model validation tolerates a destination route's pending result", async ({page}) => {
   const errors = trackPageErrors(page);
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   const panel = page.locator("extended-openai-management-panel");
   await expect.poll(() => panel.evaluate(host => Boolean(host._modelCatalogData))).toBe(true);
   await panel.evaluate(host => {
@@ -171,7 +171,7 @@ test("late model validation tolerates a destination route's pending result", asy
     };
   });
   await panel.locator('[data-config="chat_model"]').fill("gpt-5");
-  await panel.locator('[data-config="max_tokens"]').focus();
+  await panel.locator('[data-config="api_mode"]').focus();
   await expect.poll(() => page.evaluate(() => Boolean(window.navigationValidationWaiting))).toBe(true);
   await panel.evaluate(host => {void host._navigate("data-memory", "knowledge");});
   await expect.poll(() => page.evaluate(() => Boolean(window.navigationKnowledgeWaiting))).toBe(true);
@@ -189,7 +189,7 @@ test("late model validation tolerates a destination route's pending result", asy
 
 for (const activation of ["save", "check", "tab"]) test(`deferred model presentation preserves native activation and current defaults: ${activation}`, async ({page}) => {
   const errors = trackPageErrors(page);
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   const panel = page.locator("extended-openai-management-panel");
   await expect.poll(() => panel.evaluate(host => Boolean(host._modelCatalogData))).toBe(true);
   await panel.evaluate(host => {
@@ -219,10 +219,11 @@ for (const activation of ["save", "check", "tab"]) test(`deferred model presenta
     };
   });
   await panel.locator('[data-config="chat_model"]').fill("gpt-5-mini");
-  await panel.locator('[data-config="max_tokens"]').focus();
+  await panel.locator('[data-config="api_mode"]').focus();
   await expect.poll(() => page.evaluate(() => Boolean(window.activationModelWaiting))).toBe(true);
   await panel.evaluate(host => host._navigate("assistant", "model-responses"));
   await expect.poll(() => page.evaluate(() => window.activationModelLookups)).toBe(2);
+  await panel.getByText("Advanced provider options", {exact:true}).evaluate(node => { node.parentElement.open = true; });
   const tier = panel.locator('[data-config="service_tier"]');
   await tier.focus();
   await tier.evaluate(node => {window.activationTier = node;});
@@ -241,6 +242,7 @@ for (const activation of ["save", "check", "tab"]) test(`deferred model presenta
     await expect.poll(() => page.evaluate(() => browserHarness.calls.filter(message => message.type.endsWith("/model_catalog") && message.action === "check").length)).toBe(1);
     await expect(panel.locator('[data-config="reasoning_effort"]')).toHaveValue("low");
   } else {
+    await panel.getByText("Advanced provider options", {exact:true}).evaluate(node => { node.parentElement.open = true; });
     const next = panel.locator('[data-config="shorten_tool_call_id"]');
     await next.evaluate(node => {window.activationNext = node;});
     await tier.press("Tab");
@@ -255,7 +257,7 @@ for (const activation of ["save", "check", "tab"]) test(`deferred model presenta
 
 test("cold model catalogue preserves an active selector until blur then publishes derived controls", async ({page}) => {
   const errors = trackPageErrors(page);
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   const panel = page.locator("extended-openai-management-panel");
   await expect.poll(() => panel.evaluate(host => Boolean(host._modelCatalogData))).toBe(true);
   await panel.evaluate(async host => {
@@ -274,6 +276,7 @@ test("cold model catalogue preserves an active selector until blur then publishe
     window.coldModelDraft = JSON.stringify(host._draft);
   });
   await expect.poll(() => page.evaluate(() => Boolean(window.coldModelLookupWaiting))).toBe(true);
+  await panel.getByText("Advanced provider options", {exact:true}).evaluate(node => { node.parentElement.open = true; });
   const tier = panel.locator('[data-config="service_tier"]');
   await tier.focus();
   await tier.evaluate(node => {window.coldModelTier = node;});
@@ -291,7 +294,7 @@ test("cold model catalogue preserves an active selector until blur then publishe
 
 for (const intent of ["default", "select", "reset"]) test(`late original model lookup preserves a later reasoning choice across navigation: intent=${intent}`, async ({page}) => {
   const errors = trackPageErrors(page);
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator('[data-config="chat_model"]')).toBeVisible();
   await expect.poll(() => panel.evaluate(host => Boolean(host._modelCatalogData))).toBe(true);
@@ -325,7 +328,7 @@ for (const intent of ["default", "select", "reset"]) test(`late original model l
     };
   });
   await panel.locator('[data-config="chat_model"]').fill("gpt-5-mini");
-  await panel.locator('[data-config="max_tokens"]').focus();
+  await panel.locator('[data-config="api_mode"]').focus();
   await expect.poll(() => page.evaluate(() => Boolean(window.originalModelLookupWaiting))).toBe(true);
   await panel.evaluate(host => host._navigate("assistant", "model-responses"));
   const effort = panel.locator('[data-config="reasoning_effort"]');
@@ -354,7 +357,7 @@ for (const intent of ["default", "select", "reset"]) test(`late original model l
 
 for (const coldCatalog of [false, true]) test(`saved baseline refresh keeps reasoning availability tied to the retained draft: cold=${coldCatalog}`, async ({page}) => {
   const errors = trackPageErrors(page);
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   const host = page.locator("extended-openai-management-panel");
   await expect(host.locator('[data-config="chat_model"]')).toBeVisible();
   await expect.poll(() => page.evaluate(() => Boolean(window.browserHarness.panel._modelCatalogData))).toBe(true);
@@ -406,7 +409,7 @@ for (const coldCatalog of [false, true]) test(`saved baseline refresh keeps reas
 
 for (const supported of [true, false]) test(`late model change refreshes API choices while tokens stay focused: supported=${supported}`, async ({page}) => {
   const errors = trackPageErrors(page);
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   const host = page.locator("extended-openai-management-panel");
   const model = host.locator('[data-config="chat_model"]');
   const tokens = host.locator('[data-config="max_tokens"]');
@@ -461,7 +464,7 @@ for (const supported of [true, false]) test(`late model change refreshes API cho
 
 test("first and subsequent edits retain the draft, read no other controls and propagate normally", async ({page}) => {
   const errors = trackPageErrors(page);
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   const host = page.locator("extended-openai-management-panel");
   await expect(host.locator('[data-config="__title"]')).toBeVisible();
   const result = await page.evaluate(() => {
@@ -490,7 +493,7 @@ test("first and subsequent edits retain the draft, read no other controls and pr
 });
 
 test("returning to baseline restores saved-state actions without rebuilding the form", async ({page}) => {
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   const host = page.locator("extended-openai-management-panel");
   const title = host.locator('[data-config="__title"]');
   await expect(title).toBeVisible();
@@ -520,7 +523,7 @@ test("Skills uses newline parsing on every edit, preserving commas in names", as
 });
 
 test("delegation owns dynamically inserted controls once across input and change", async ({page}) => {
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   await expect(page.locator('extended-openai-management-panel [data-config="__title"]')).toBeVisible();
   const result = await page.evaluate(async () => {
     const {bindConfigurationInputs} = await import("/custom_components/extended_openai_conversation_responses/frontend/configuration-inputs.js");
@@ -541,7 +544,7 @@ test("delegation owns dynamically inserted controls once across input and change
 });
 
 test("model selection has one lookup/validation path and retains reasoning defaults", async ({page}) => {
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   const model = page.locator('extended-openai-management-panel [data-config="chat_model"]');
   await expect(model).toBeVisible();
   await expect.poll(() => page.evaluate(() => Boolean(window.browserHarness.panel._modelCatalogData))).toBe(true);
@@ -567,7 +570,7 @@ test("model selection has one lookup/validation path and retains reasoning defau
 });
 
 test("a late model catalog response does not redirect typing from the title into the model", async ({page}) => {
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   const panel = page.locator("extended-openai-management-panel");
   const title = panel.locator('[data-config="__title"]');
   const model = panel.locator('[data-config="chat_model"]');
@@ -607,7 +610,7 @@ for (const scenario of [
   {name:"HA default to Conditional", key:"continue_conversation", before:"ha_default", after:"conditional", disabled:true},
 ]) test(`committed tool compatibility edit refreshes API choices: ${scenario.name}`, async ({page}) => {
   const errors = trackPageErrors(page);
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   const host = page.locator("extended-openai-management-panel");
   await expect(host.locator('[data-config="chat_model"]')).toBeVisible();
   await expect.poll(() => page.evaluate(() => Boolean(window.browserHarness.panel._modelCatalogData))).toBe(true);

@@ -84,7 +84,7 @@ test("inactive Local Handling summarizes saved exclusions and restores the edita
   await expect(choices.locator("[data-local-intent-choice]:visible")).toHaveCount(0);
   await expect(choices.locator('[data-local-intent-exclusion][value="HassTurnOn"]')).toBeChecked();
   await expect(choices.locator('[data-local-intent-exclusion][value="HassSetTimer"]')).toBeChecked();
-  const delayPreference = panel.getByRole("switch", {name:"Use EOAI for delayed actions"});
+  const delayPreference = panel.getByRole("switch", {name:"Send delayed actions to Function Tools"});
   await expect(delayPreference).toBeChecked();
   await expect(delayPreference).toBeEnabled();
   await expect.poll(()=>panel.evaluate(host=>host._draft.local_intent_exclusions)).toEqual(["HassTurnOn","HassSetTimer"]);

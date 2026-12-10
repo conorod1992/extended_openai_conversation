@@ -123,7 +123,7 @@ async def async_inherited_openai_model_notice(
         return (
             f"This assistant still inherits {DEFAULT_CHAT_MODEL}. An enabled "
             "Request Rule is incompatible with the automatic model upgrade. "
-            "Review Request Rules and select a compatible current model in Assistant → Basics."
+            "Review Request Rules and select a compatible current model in Assistant → Model & provider."
         )
     return None
 
@@ -246,7 +246,7 @@ def retirement_message(lifecycle: dict[str, Any]) -> str:
     when = f" on {shutdown}" if shutdown else ""
     return (
         f"The configured model {model} appears to have been retired by OpenAI{when}. "
-        "Select a different model for this assistant in Model & responses."
+        "Select a different model for this assistant in Model & provider."
     )
 
 
@@ -354,7 +354,7 @@ def log_deprecation_once(
     replacement = "Select a replacement before shutdown."
     if lifecycle.get("shutdown_reached"):
         suffix = f"; the announced API shutdown date was {shutdown}"
-        replacement = "Select a current model in Model & responses."
+        replacement = "Select a current model in Model & provider."
     if rule_id is not None:
         _LOGGER.warning(
             'Request Rule %s for assistant "%s" routes to deprecated model %s%s. Update or disable the model override in Request Rules.',

@@ -167,6 +167,7 @@ async def test_real_assist_pipeline_local_preference_precedes_guest_policy(
 
     status = await guest_status()
     assert status["status"]["currently_active"] is True
+    assert status["pipeline_conflict_check"] is True
     assert status["pipeline_conflicts"] == [{"id": pipeline.id, "name": "Visitor Assist"}]
 
     upstream = await _assist_intent(hass, pipeline.id, None, phrase)
@@ -176,7 +177,9 @@ async def test_real_assist_pipeline_local_preference_precedes_guest_policy(
     assert hass.states.get(target).state == "off"
 
     await async_update_pipeline(hass, pipeline, prefer_local_intents=False)
-    assert (await guest_status())["pipeline_conflicts"] == []
+    clear_status = await guest_status()
+    assert clear_status["pipeline_conflict_check"] is True
+    assert clear_status["pipeline_conflicts"] == []
     hass.states.async_set(target, "on", {"friendly_name": "Calibration lamp"})
     restricted = await _assist_intent(hass, pipeline.id, None, phrase)
     assert restricted["processed_locally"] is False

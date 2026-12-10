@@ -67,7 +67,7 @@ export function renderOverviewSnapshot(panel, agent) {
   if (!agent) return panel._loading();
   const guest = agent?.guest_mode || {};
   const guestState = panel._titleCase?.(String(guest.state || "unavailable").replaceAll("_", " ")) || String(guest.state || "unavailable");
-  return `<section class="page-intro overview-page-intro eoc-overview-snapshot-intro">${overviewTitle}<p>${panel._e(agent.provider)} · ${panel._e(agent.model)}</p><small role="status">Detailed health, usage, and stored-data counts are still loading.</small>${broadcastShortcut}</section>
+  return `<section class="page-intro overview-page-intro eoc-overview-snapshot-intro">${overviewTitle}<small role="status">Detailed health, usage, and stored-data counts are still loading.</small>${broadcastShortcut}</section>
     <section class="content-card configuration-health"><div class="section-heading"><h2>Configuration & health</h2></div><section class="dashboard-grid eoc-overview-snapshot" aria-label="Assistant overview" aria-busy="true">
       ${snapshotCard(panel, "Assistant", `${agent?.provider || "Unknown"} · ${agent?.model || "Unknown"}`, "Model, responses, conversation behavior, prompt, and voice.", "assistant", "basics", "Configure")}
       ${snapshotCard(panel, "Capabilities", `${agent?.effective_function_count == null
@@ -76,8 +76,6 @@ export function renderOverviewSnapshot(panel, agent) {
       ${snapshotCard(panel, "Memory & Knowledge", overviewMemoryStatus(agent), "Stored memory and Knowledge counts are loading.", "data-memory", "memories", "Manage")}
       ${snapshotCard(panel, "Conversation history", agent?.archive_enabled ? "Archive enabled" : "Archive disabled", "Retention details are loading.", "data-memory", "conversations", "View")}
       ${snapshotCard(panel, "Guest Mode", guestState, "Integration-enforced visitor access and data restrictions.", "capabilities", "guest-mode", "Configure")}
-      ${snapshotCard(panel, "Web Search", "Loading…", "Checking availability.", "capabilities", "web-skills", "Configure")}
-      ${snapshotCard(panel, "Model Data", "Loading…", "Checking capability data.", "assistant", "model-responses", "View")}
       ${snapshotCard(panel, "Usage", "Loading usage…", "Today's and monthly token totals are loading.", "usage-maintenance", "usage", "View")}
     </section></section>`;
 }

@@ -40,7 +40,7 @@ assert.match(html, /class="rule-safe-label">Safe preview/);
 assert.match(html, /Good night/);
 assert.match(html, /#1 <span class="rule-group-chip">Ungrouped/);
 assert.match(html, /id="rule-group-filter"/);
-assert.match(html, /Evaluated in the order shown/);
+assert.match(html, /Rules run in order/);
 assert.doesNotMatch(html, /rule-group-section/);
 const sensitiveRule = {...panel._result.rules[0], sensitive_matching_warning:true,
   matching_behavior:"custom", matching:{word_forms:false,wording_alternatives:false}};
@@ -118,7 +118,7 @@ assert.match(literalHtml, /<h3>Home Assistant sentence pattern<\/h3>/);
 assert.match(literalHtml, /<span>Home Assistant sentence pattern<\/span>/);
 assert.match(literalHtml, /1 trigger phrase · Equals · Default matching/);
 assert.equal((literalHtml.match(/Equals/g) || []).length, 1, "matching method is shown once, not repeated on each phrase");
-assert.match(html, /class="rule-move-menu"><summary aria-label="Move Good night">Move<\/summary>/);
+assert.match(html, /class="rule-move-menu"><summary aria-label="Move Good night">Move or more<\/summary>/);
 assert.match(bindingSource, /Captured values:/);
 assert.match(bindingSource, /enabled:previous\?\.enabled\?\?true/);
 assert.match(bindingSource, /selector = \{action:\{\}\}/);

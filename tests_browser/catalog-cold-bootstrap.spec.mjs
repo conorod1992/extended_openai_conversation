@@ -94,7 +94,7 @@ for(const bundled of [false,true]) {
       old.remove();
       const next=document.createElement("extended-openai-management-panel");parent.append(next);next.hass=hass;
     });
-    await expect(panel.locator("main")).toContainText("No conversation agents configured.");
+    await expect(panel.locator("main")).toContainText("No assistants configured.");
     await expect.poll(() => panel.evaluate(host => host._busy)).toBe(false);
     await expect(panel.locator("main")).not.toHaveAttribute("aria-busy", "true");
     await expect(panel.locator(".loading,.route-error-state")).toHaveCount(0);

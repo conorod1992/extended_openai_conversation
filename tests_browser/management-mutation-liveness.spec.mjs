@@ -1,3 +1,4 @@
+import {clickRuleAction} from "./browser-helpers.mjs";
 import {expect, test} from "@playwright/test";
 import {acceptConfirmation, expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
 import {openDataCollection} from "./data-collection-helpers.mjs";
@@ -179,7 +180,7 @@ test("Request Rule deletion releases the surface for an immediate update and nav
   await expect(panel.locator(".request-rule-card")).toHaveCount(2);
 
   await holdFirstMutation(page, "request_rules", "delete");
-  await panel.locator(".request-rule-card").nth(1).locator(".rule-delete").click();
+  await clickRuleAction(panel.locator(".request-rule-card").nth(1).locator(".rule-delete"));
   await acceptConfirmation(panel);
   await waitForHeldMutation(page);
 
@@ -361,7 +362,7 @@ test("a failed Request Rule update leaves a different rule action usable", async
   const deletesBefore = await page.evaluate(() => browserHarness.calls.filter(
     (call) => call.section === "request_rules" && call.action === "delete",
   ).length);
-  await panel.locator(".request-rule-card").nth(1).locator(".rule-delete").click();
+  await clickRuleAction(panel.locator(".request-rule-card").nth(1).locator(".rule-delete"));
   await acceptConfirmation(panel);
   await expect.poll(() => page.evaluate((count) => browserHarness.calls.filter(
     (call) => call.section === "request_rules" && call.action === "delete",

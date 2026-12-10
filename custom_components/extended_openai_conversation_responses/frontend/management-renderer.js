@@ -1,15 +1,17 @@
-import {bindMobileShell, mobileDestinations, mobileScopeMarkup} from "./management-mobile-shell.js";
+import {bindMobileShell, globalManagementView, mobileDestinations, mobileScopeMarkup} from "./management-mobile-shell.js";
 import {captureOverviewFocus, restoreOverviewFocus} from "./overview-focus.js";
 import {updateDialogs} from "./management-dialogs.js";
 import {NAVIGATION, pageMetadata} from "./frontend-navigation.js";
 import {writeOptionalStorage} from "./browser-storage.js";
 import {retireAssistantDraft} from "./management-catalog-ownership.js";
-import {bindAssistantActions} from "./assistant-actions-menu.js";
-
-export const ASSISTANT_INTRO_MARKUP = '<section class="page-intro assistant-parent-intro"><h1>Assistant settings</h1><p>Configure how this assistant responds, handles conversations, uses context, and works with voice.</p></section>';
+import {assistantSetup, bindAssistantActions} from "./assistant-actions-menu.js";
 
 export function renderMemoriesIntro(panel) {
-  return panel._viewKey() === "data-memory/memories" ? '<section class="page-intro memories-intro"><h1>Memories</h1></section>' : "";
+  if (panel._viewKey() !== "data-memory/memories") return "";
+  return '<section class="page-intro memories-intro"><h1>Memories</h1>'
+    + (panel._canAccessView?.("data-memory", "memory-settings") !== false
+      ? '<button type="button" class="quiet inline-route" data-page="data-memory" data-subsection="memory-settings">Memory settings</button>' : "")
+    + '</section>';
 }
 
 export function renderManagementRoute(panel, agent) {
@@ -33,11 +35,10 @@ function renderRouteContent(panel, agent) {
     return panel._empty("Administrator permission is required for this section.");
   }
   if (panel._error) return panel._routeError(panel._error);
-  if (!agent && !["overview", "guide", "capabilities/quiet-hours"].includes(panel._viewKey())) {
-    return panel._empty("No conversation agents configured.");
-  }
   if (panel._busy) return panel._loadingContent?.(agent) || panel._loading();
-  return panel._content(agent);
+  if (!agent && !["overview", "guide", "capabilities/quiet-hours"].includes(panel._viewKey())) return assistantSetup(panel);
+  const section = panel._page === "assistant" && pageMetadata("assistant").sections.find(item => item.id === panel._subsection);
+  return (section ? `<section class="page-intro"><h1>${section.label}</h1><p>${section.description} Changes save together.</p></section>` : "") + panel._content(agent);
 }
 
 function recoveryValues(panel, copy) {
@@ -76,6 +77,7 @@ export function updateAgentPicker(panel, agent = panel._selectedAgent?.()) {
   const picker = root?.querySelector?.(".agent-picker");
   const select = picker?.querySelector("#agent");
   if (!picker || !select) return;
+  picker.hidden = !agent || globalManagementView(panel);
   const agents = panel._data?.agents || [];
   const signature = agents.map((item) => `${item.subentry_id}:${item.title}`).join("|");
   if (select.dataset.eocAgentSignature !== signature) {
@@ -196,7 +198,7 @@ function bindDynamicBase(panel) {
     }
     const routeButton = target?.closest?.(".inline-route");
     if (routeButton) {
-      void panel._navigate(routeButton.dataset.page, routeButton.dataset.subsection);
+      void panel._navigate(routeButton.dataset.page, routeButton.dataset.subsection, {focus:routeButton.dataset.target});
       return;
     }
     const guideButton = target?.closest?.(".guide-topic-link");
@@ -312,12 +314,6 @@ function renderDynamicRegions(panel) {
   updateRegion(root.querySelector("#eoc-memories-intro-host"), renderMemoriesIntro(panel));
   const scopeHost = root.querySelector("#eoc-scope-host");
   updateRegion(scopeHost, ["data-memory/conversations", "data-memory/memories"].includes(panel._viewKey()) ? panel._scopePicker() : "");
-
-  const assistantIntroHost = root.querySelector("#eoc-assistant-intro-host");
-  const assistantIntro = agent && panel._page === "assistant" ? ASSISTANT_INTRO_MARKUP : "";
-  if (assistantIntroHost && assistantIntroHost.innerHTML !== assistantIntro) {
-    updateRegion(assistantIntroHost, assistantIntro);
-  }
 
   const main = root.querySelector("[data-eoc-main]") || root.querySelector("main");
   if (main) main.toggleAttribute("data-eoc-guide-layout", panel._page === "guide");

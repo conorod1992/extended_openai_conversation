@@ -114,7 +114,6 @@ test("general configuration survives a fresh panel load and a rejected save can 
   let panel = page.locator("extended-openai-management-panel");
   const title = panel.locator('[data-config="__title"]');
   await expect(title).toHaveValue("Jarvis");
-  await expect(panel.locator('[data-config="chat_model"]')).toHaveValue("gpt-5-mini");
 
   await title.fill("Kitchen Jarvis");
   await expect(panel.getByText("Unsaved changes", {exact: true})).toBeVisible();

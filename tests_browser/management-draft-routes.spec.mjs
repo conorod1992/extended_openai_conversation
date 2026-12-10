@@ -399,7 +399,8 @@ for (const [pageName, section, ready] of [
     await draft.fill("Preserved draft");
     if (section) {
       await panel.locator(`.top-nav button[data-page="${pageName}"]`).click();
-      await panel.locator(".subsection-nav button[data-subsection=" + section + "]").click();
+      if (section === "retention") await panel.locator("main [data-subsection=retention]").click();
+      else await panel.locator(".subsection-nav button[data-subsection=" + section + "]").click();
     } else await panel.locator(`.top-nav button[data-page="${pageName}"]`).click();
     await expect(panel.locator(ready)).toBeVisible();
     await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", false);

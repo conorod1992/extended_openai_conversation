@@ -6,9 +6,10 @@ export function functionAddMenu() {
     .function-add-menu small{color:var(--eoc-muted-text);font-weight:normal;line-height:1.4}
   </style><div class="actions"><button type="button" id="function-add" popovertarget="function-add-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="function-add-menu">+ Add ▾</button>
     <div id="function-add-menu" class="function-add-menu" popover role="menu" aria-label="Add tool or group">
-      <button type="button" id="add-tool" role="menuitem" tabindex="-1"><strong>Function Tool</strong><small>Create a custom tool with your own configuration and instructions.</small></button>
+      <button type="button" id="add-tool" role="menuitem" tabindex="-1"><strong>Function Tool</strong><small>Start with an example or choose a built-in template.</small></button>
       <button type="button" id="add-ha-tools" role="menuitem" tabindex="-1"><strong>Home Assistant tool</strong><small>Use a tool provided by Home Assistant or another integration.</small></button>
       <button type="button" id="add-group" role="menuitem" tabindex="-1"><strong>Group</strong><small>Organise related tools together.</small></button>
+      <button type="button" id="add-tool-yaml" role="menuitem" tabindex="-1"><strong>Paste YAML</strong><small>Start with an empty YAML editor.</small></button>
     </div></div>`;
 }
 

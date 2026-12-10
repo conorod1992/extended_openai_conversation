@@ -1,3 +1,4 @@
+import {clickRuleAction} from "./browser-helpers.mjs";
 import {expect, test} from "@playwright/test";
 import {acceptConfirmation, exerciseConfigurationDraftTransition, expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
 import {waitForManagementRouteReady} from "../ci/frontend_latency/routes.mjs";
@@ -130,7 +131,7 @@ for (const seed of seeds) {
       await expect(panel.locator("#rule-dialog")).not.toBeVisible();
       model.rules.push(`Seed ${seed} rule`);
       const rule = panel.locator(".request-rule-card").filter({hasText:model.rules[0]});
-      await rule.locator(".rule-duplicate").click({timeout:10000});
+      await clickRuleAction(rule.locator(".rule-duplicate"), {timeout:10000});
       await expect.poll(() => page.evaluate(() => window.browserHarness.getState().requestRules.rules.length)).toBe(3);
       const copy = `${model.rules[0]} copy`;
       expect(await page.evaluate(() => window.browserHarness.getState().requestRules.rules.at(-1).name)).toBe(copy);
@@ -140,7 +141,7 @@ for (const seed of seeds) {
       await copied.locator('.rule-move[data-direction="up"]').click();
       model.rules.reverse();
       await checkpoint();
-      await copied.locator(".rule-delete").click();
+      await clickRuleAction(copied.locator(".rule-delete"));
       await acceptConfirmation(panel);
       model.rules.shift();
       await checkpoint();

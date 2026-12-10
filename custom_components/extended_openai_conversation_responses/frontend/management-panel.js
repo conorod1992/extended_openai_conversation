@@ -1,6 +1,6 @@
 import {syncOverviewBroadcastDestination} from "./overview-destination.js";
 import {MANAGEMENT_THEME} from "./management-theme.js";
-import {mobileDestinations, mobileScopeMarkup} from "./management-mobile-shell.js";
+import {globalManagementView, mobileDestinations, mobileScopeMarkup} from "./management-mobile-shell.js";
 import {showFrontendAssetFailure} from "./frontend-assets-ui.js";
 import {functionUncertainty, requireFunctionAcknowledgement, markFunctionUncertainty, settleFunctionRead} from "./function-acknowledgement.js";
 import {clearRequestRuleUncertainty, requestRuleUncertainty, requireRequestRuleAcknowledgement, markUncertainRuleMutation} from "./request-rule-acknowledgement.js";
@@ -28,7 +28,7 @@ import {
 import {cacheTimestampIsFresh, readSectionCache, writeSectionCache, pruneCacheTimes, SCOPE_CACHE_TTL_MS, CLEAN_CONFIG_TTL_MS} from "./management-cache.js";
 import {bindPanelDialogs, knowledgeSourceAvailabilityControl, updateDialogs, setDialogBaseline, dialogState} from "./management-dialogs.js";
 import {knowledgeSourcesReadOnly} from "./knowledge-presentation.js";
-import {ASSISTANT_INTRO_MARKUP, renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileHistoryConfiguration} from "./management-renderer.js";
+import {renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileHistoryConfiguration} from "./management-renderer.js";
 import {renderConfigurationActions} from "./assistant-actions-menu.js";
 import {bindSingleRequestSave, bindFrontendCorrectness, normalizeGuestModeTimestamp, syncAgentPicker, refreshConfigurationErrors, syncSharedConfigurationBar} from "./management-actions.js";
 import {callMutation, captureConfigurationOwner, configurationSubmissionIsCurrent, configurationReadOvertookSubmission, mergeConfigurationRead, presentAcknowledgedMutation, processMutationResponse, requireMutationAcknowledgement, USAGE_RETENTION_FIELDS, uncertainConfigurationSave, settleConfigurationSaveRecovery} from "./configuration-acknowledgement.js";
@@ -185,6 +185,12 @@ const CRITICAL_STYLE = `${MANAGEMENT_THEME}
   @media (min-width:680px) and (max-width:1100px){.dashboard-grid{grid-template-columns:1fr}}
   .loading{display:flex;align-items:center;justify-content:center;gap:10px;min-height:130px;color:var(--eoc-muted-text)}
   .spinner{width:20px;height:20px;border:2px solid var(--divider-color);border-top-color:var(--primary-color);border-radius:50%}
+  @media (800px < width <= 1050px){
+    .page-shell>header{gap:16px;margin-bottom:16px}
+    .top-nav{margin-bottom:16px}
+    .subsection-nav{flex-wrap:nowrap;overflow-x:auto;padding-block:4px}
+    .subsection-nav button{flex:none}
+  }
   @media (max-width:800px){
     header{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;align-items:center;margin-bottom:12px}
     .header-navigation{display:flex;align-items:center;gap:4px}
@@ -927,7 +933,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
   }
 
   _configurationActions() {
-    return this._data?.is_admin === true && this._selectedAgent() ? renderConfigurationActions(this) : "";
+    return this._data?.is_admin === true && this._selectedAgent() && !globalManagementView(this) ? renderConfigurationActions(this) : "";
   }
 
   _canAccessView(page, subsection = null) {
@@ -2198,6 +2204,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       if (view === "capabilities/functions") getRouteFeature(view)?.bindFunctionRepair(this);
       if (view === "usage-maintenance/request-debug") getRouteFeature(view)?.bindManagementDebug(this);
       if (view === "usage-maintenance/diagnostics") getRouteFeature(view)?.enhanceDiagnostics(this);
+      if (view === "assistant/model-responses") getRouteFeature(view)?.enhanceProviderSettings(this);
       if (preserve) return undefined;
       return result;
     } finally {
@@ -2289,14 +2296,13 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
         </header>
         <div class="eoc-agent-context-row" aria-label="Assistant context">
           <div data-mobile-scope>${mobileScopeMarkup(this)}</div>
-          <label class="agent-picker"><span>Conversation agent</span><select id="agent">${(this._data?.agents || []).map((a) => `<option value="${this._e(a.subentry_id)}" ${a.subentry_id === this._agentId ? "selected" : ""}>${this._e(a.title)}</option>`).join("")}</select>${agent ? `<small>${this._e(agent.provider)} · ${this._e(agent.model)}</small>` : ""}</label>
+          <label class="agent-picker" ${!agent || globalManagementView(this) ? "hidden" : ""}><span>Editing assistant</span><select id="agent">${(this._data?.agents || []).map((a) => `<option value="${this._e(a.subentry_id)}" ${a.subentry_id === this._agentId ? "selected" : ""}>${this._e(a.title)}</option>`).join("")}</select>${agent ? `<small>${this._e(agent.provider)} · ${this._e(agent.model)}</small>` : ""}</label>
           <div id="eoc-agent-actions-host" class="eoc-agent-actions" ${configurationActions ? "" : "hidden"}>${configurationActions}</div>
         </div>
         <nav class="top-nav" aria-label="Management sections">${navigation.map((item) => `<button type="button" data-page="${item.id}" class="${item.id === this._page ? "active" : ""}" ${item.id === this._page ? 'aria-current="page"' : ""}>${item.label}</button>`).join("")}</nav>
         <nav class="subsection-nav" aria-label="${this._e(pageMetadata(this._page).label)} sections" ${local.length > 1 ? "" : "hidden"}>${local.length > 1 ? local.map((item) => `<button type="button" data-subsection="${this._e(item.id)}" class="${item.id === this._subsection ? "active" : ""}" ${item.id === this._subsection ? 'aria-current="page"' : ""}>${this._e(item.label)}</button>`).join("") : ""}</nav>
         <div id="eoc-memories-intro-host">${renderMemoriesIntro(this)}</div>
         <div id="eoc-scope-host">${["data-memory/conversations", "data-memory/memories"].includes(this._viewKey()) ? this._scopePicker() : ""}</div>
-        <div id="eoc-assistant-intro-host">${agent && this._page === "assistant" ? ASSISTANT_INTRO_MARKUP : ""}</div>
         <div class="section-layout">
           <main data-eoc-main ${this._page === "guide" ? 'data-eoc-guide-layout=""' : ""}>${this._eocMainMarkup}</main>
         </div>

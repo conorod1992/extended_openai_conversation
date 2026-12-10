@@ -94,7 +94,7 @@ test("group assignment no-match search can clear without changing selections",as
 test("timeout preset and request-local tool budget have accurate names",async({page})=>{
   await page.goto(fixtureUrl("assistant/conversation"));
   const panel=page.locator("extended-openai-management-panel");
-  await expect(panel.getByRole("combobox",{name:"Conversation timeout preset",exact:true})).toBeVisible();
+  await expect(panel.getByRole("combobox",{name:"Resume recent context for preset",exact:true})).toBeVisible();
   await page.goto(fixtureUrl("assistant/basics"));
   const advanced = panel.locator("details.general-advanced");
   await expect(advanced.locator("summary")).toBeVisible();

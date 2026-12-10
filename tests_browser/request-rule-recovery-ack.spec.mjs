@@ -1,3 +1,4 @@
+import {clickRuleAction} from "./browser-helpers.mjs";
 import {expect, test} from "@playwright/test";
 import {acceptConfirmation, fixtureUrl, expectHarnessClean, trackPageErrors} from "./browser-helpers.mjs";
 
@@ -28,7 +29,7 @@ for (const fault of ["missing", "wrong identity", "lost"]) for (const action of 
       await panel.locator("#rule-action-type").selectOption("model_routing");
       await panel.locator("#rule-model").fill("gpt-5-mini");
       await panel.locator("#rule-save").click();
-    } else if (action === "duplicate") await panel.locator(".rule-duplicate").click();
+    } else if (action === "duplicate") await clickRuleAction(panel.locator(".rule-duplicate"));
     else await panel.locator(".rule-enabled").uncheck();
     const count = action === "update" ? 1 : 2;
     await expect.poll(() => page.evaluate(() => browserHarness.getState().requestRules.rules.length)).toBe(count);
@@ -120,9 +121,9 @@ test("queued Rule mutations stop at an uncertain predecessor without replay", as
     };
   });
   await expect(panel.locator(".rule-duplicate")).toHaveCount(2);
-  await panel.locator(".rule-duplicate").first().click();
+  await clickRuleAction(panel.locator(".rule-duplicate").first());
   await expect.poll(() => page.evaluate(() => queuedWrites)).toBe(1);
-  await panel.locator(".rule-duplicate").nth(1).click();
+  await clickRuleAction(panel.locator(".rule-duplicate").nth(1));
   await expect.poll(() => panel.evaluate(host => host._pendingMutations.size)).toBe(2);
   await page.evaluate(() => releaseQueuedReply());
   await panel.evaluate(async host => {await host._eocRequestRuleMutationTail?.catch(() => {});});
@@ -140,7 +141,7 @@ test("failed Rule recovery blocks writes until an authoritative read", async ({p
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("capabilities/request-rules", bundle ? "&bundle=1" : ""));
   const panel = page.locator("extended-openai-management-panel");
-  await expect(panel.locator(".rule-duplicate")).toBeVisible();
+  await expect(panel.locator(".rule-move-menu > summary")).toBeVisible();
   await panel.evaluate(host => {
     window.recoveryUnavailable = false;
     window.failedRecoveryWrites = 0;
@@ -155,7 +156,7 @@ test("failed Rule recovery blocks writes until an authoritative read", async ({p
       return result;
     };
   });
-  await panel.locator(".rule-duplicate").click();
+  await clickRuleAction(panel.locator(".rule-duplicate"));
   await expect(panel.getByRole("button", {name:"Retry", exact:true})).toBeVisible();
   expect(await page.evaluate(() => browserHarness.getState().requestRules.rules.length)).toBe(2);
   await page.evaluate(() => {window.recoveryUnavailable = false;});

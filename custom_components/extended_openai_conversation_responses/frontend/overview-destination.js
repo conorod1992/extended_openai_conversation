@@ -7,6 +7,9 @@ export function syncOverviewBroadcastDestination(panel, moveFocus = false) {
   const title = main.querySelector(".overview-page-intro h1");
   const heading = active ? "Broadcast" : "Overview";
   if (title && title.textContent !== heading) title.textContent = heading;
+  for (const section of main.querySelectorAll("[data-broadcast-history-heading]")) {
+    section.setAttribute("aria-level", active ? "2" : "3");
+  }
   const settings = main.querySelector(".broadcast-settings[data-secondary]");
   if (settings && changed) {
     settings.open = !active;
@@ -17,7 +20,7 @@ export function syncOverviewBroadcastDestination(panel, moveFocus = false) {
   }
 }
 
-export const broadcastShortcut = '<a tabindex="0" class="quiet-link broadcast-shortcut" data-overview-focus="broadcast-shortcut" href="/extended-openai/overview#broadcast">Send a broadcast</a>';
+export const broadcastShortcut = '<a tabindex="0" class="quiet-link broadcast-shortcut" data-overview-focus="broadcast-shortcut" href="/extended-openai/overview#broadcast">Broadcast</a>';
 
 export const overviewTitle = '<h1 tabindex="-1" data-overview-focus="broadcast-title">Overview</h1>'
   + '<a tabindex="0" class="quiet-link broadcast-back" data-overview-focus="broadcast-back" href="/extended-openai/overview#overview">Back to Overview</a>';

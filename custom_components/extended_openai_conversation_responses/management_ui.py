@@ -169,7 +169,7 @@ from .local_intents import (
     CONF_LOCAL_INTENT_EXCLUSIONS,
     CONF_LOCAL_INTENTS_ENABLED,
     _conversation_entity_id,
-    conflicting_assist_pipelines,
+    inspect_assist_pipeline_conflicts,
     local_handling_snapshot,
 )
 from .management_browser import async_browse_memories
@@ -1305,9 +1305,9 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
             ),
         }
         if is_admin:
-            primary_result["pipeline_conflicts"] = conflicting_assist_pipelines(
-                hass, entry_id, subentry_id
-            )
+            conflicts = inspect_assist_pipeline_conflicts(hass, entry_id, subentry_id)
+            primary_result["pipeline_conflicts"] = conflicts or []
+            primary_result["pipeline_conflict_check"] = conflicts is not None
             if damaged_fields := guest_policy_repair_fields(subentry.data):
                 primary_result["policy_repair"] = list(damaged_fields)
         return primary_result

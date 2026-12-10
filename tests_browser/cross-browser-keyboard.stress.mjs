@@ -177,6 +177,9 @@ test("keyboard-only Request Rule journey creates, edits and deletes a routing ru
   operations.push("edited");
   await expect(card.locator(".rule-edit")).toBeFocused();
 
+  const moveMenu = card.locator(".rule-move-menu > summary");
+  await tabTo(page, moveMenu);
+  await page.keyboard.press("Enter");
   await tabTo(page, card.locator(".rule-delete"));
   await page.keyboard.press("Enter");
   await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", true);

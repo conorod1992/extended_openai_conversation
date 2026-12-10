@@ -7,7 +7,7 @@ for (const [label, key] of [["Current date/time format", "current_datetime_templ
     await page.goto(fixtureUrl("overview"));
     const panel = page.locator("extended-openai-management-panel");
     await panel.locator("#settings-search").fill(label);
-    await panel.getByRole("option").filter({hasText: label}).click();
+    await panel.getByRole("option").filter({hasText: key === "exposed_entities_template" ? "Exposed entity context format" : label}).click();
     await expect(panel.locator("details.advanced-context-formatting")).toHaveJSProperty("open", true);
     await expect(panel.locator(`textarea[data-config="${key}"]`)).toBeFocused();
     await expectHarnessClean(page, errors);

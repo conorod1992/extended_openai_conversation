@@ -2,7 +2,7 @@ import {expect, test} from "@playwright/test";
 import {fixtureUrl, trackPageErrors, expectHarnessClean} from "./browser-helpers.mjs";
 
 async function prepare(page, bundled, {baselineModel = "gpt-5.2", initialEffort = "xhigh"} = {}) {
-  await page.goto(fixtureUrl("assistant/basics", bundled ? "&bundle=1" : ""));
+  await page.goto(fixtureUrl("assistant/model-responses", bundled ? "&bundle=1" : ""));
   const panel = page.locator("extended-openai-management-panel");
   await expect.poll(() => panel.evaluate(host => Boolean(host._modelCatalogData))).toBe(true);
   await panel.evaluate(async (host, {baselineModel, initialEffort}) => {

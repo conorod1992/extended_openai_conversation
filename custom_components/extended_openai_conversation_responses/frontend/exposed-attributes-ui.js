@@ -109,7 +109,7 @@ export function renderExposedAttributeSettings(panel) {
     <style>
       .exposed-attribute-settings{display:grid;gap:14px;padding:16px 0 4px;border-top:1px solid var(--divider-color)}
       #exposed-entity-picker{--secondary-text-color:var(--primary-text-color)}
-      .exposed-attribute-heading{display:flex;justify-content:space-between;gap:18px;align-items:start}.exposed-attribute-heading h3,.exposed-attribute-heading p{margin:0}.exposed-attribute-heading p{margin-top:5px;color:var(--eoc-muted-text);line-height:1.45}
+      .exposed-attribute-heading{display:flex;justify-content:space-between;gap:18px;align-items:start}.exposed-attribute-heading h2,.exposed-attribute-heading p{margin:0}.exposed-attribute-heading p{margin-top:5px;color:var(--eoc-muted-text);line-height:1.45}
       .exposed-picker-wrap{display:grid;gap:6px}.exposed-picker-wrap>label{font-weight:600}.exposed-picker-wrap small{color:var(--eoc-muted-text);line-height:1.4}.exposed-picker-fallback{width:100%;min-height:42px}
       .exposed-attribute-editor{display:grid;gap:10px;padding:14px;border:1px solid var(--divider-color);border-radius:10px;background:var(--card-background-color)}
       .exposed-editor-heading{display:flex;align-items:start;justify-content:space-between;gap:16px}.exposed-editor-heading>div{display:grid;gap:2px}.exposed-editor-heading small{color:var(--eoc-muted-text)}
@@ -120,7 +120,7 @@ export function renderExposedAttributeSettings(panel) {
       .exposed-inactive-notice{padding:12px 14px;border:1px solid var(--divider-color);border-radius:9px;background:var(--secondary-background-color)}.exposed-inactive-notice strong,.exposed-inactive-notice p{margin:0}.exposed-inactive-notice p{margin-top:4px;color:var(--eoc-muted-text)}
       @media(max-width:680px){.exposed-attribute-grid{grid-template-columns:1fr}.exposed-saved-preference,.exposed-attribute-heading,.exposed-configured-entity,.exposed-editor-heading{display:grid}.exposed-saved-preference button,.exposed-configured-actions{width:100%}.exposed-configured-actions button{flex:1}}
     </style>
-    <div class="exposed-attribute-heading"><div><h3>Additional entity attributes</h3><p>Select extra state attributes to include with automatic exposed-device context. Values are read live for each request, and only entities exposed to Assist are eligible.</p></div></div>
+    <div class="exposed-attribute-heading"><div><h2>Additional entity attributes</h2><p>Select extra state attributes to include with automatic exposed-device context. Values are read live for each request, and only entities exposed to Assist are eligible.</p></div></div>
     ${refreshFailed ? `<div class="exposed-catalog-error" role="status"><strong>Unable to refresh Assist exposure.</strong><p>${catalogAvailable ? "Showing the last known catalogue; entity exposure may have changed." : "The current entity catalogue is unavailable."} You can continue editing configuration.</p><button type="button" class="secondary" data-retry-exposed-catalog>Retry exposure refresh</button></div>` : ""}
     ${!automaticContextEnabled ? `<div class="exposed-inactive-notice"><strong>Inactive while automatic entity context is off</strong><p>Your selections are preserved and can still be edited here, but Extended OpenAI will not add these attributes while you manage entity context manually in your prompt.</p></div>` : ""}
     ${!catalogAvailable

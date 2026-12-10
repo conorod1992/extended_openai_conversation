@@ -1,6 +1,8 @@
 import {routePath} from "./frontend-navigation.js";
 
-const GLOBAL_VIEWS = new Set(["guide", "capabilities/quiet-hours", "capabilities/scheduled-actions"]);
+export function globalManagementView(panel) {
+  return ["guide", "capabilities/quiet-hours"].includes(panel._viewKey?.()) && !panel._eocRemovedAssistant;
+}
 
 export function mobileDestinations(panel, navigation) {
   // Keep the destination links in WebKit’s default Tab order.
@@ -22,7 +24,7 @@ export function mobileDestinations(panel, navigation) {
 export function mobileScopeMarkup(panel) {
   const agent = panel._selectedAgent();
   const recovering = Boolean(panel._eocRemovedAssistant);
-  if (!recovering && (!agent || GLOBAL_VIEWS.has(panel._viewKey()))) return "";
+  if (!recovering && (!agent || globalManagementView(panel))) return "";
   const agents = panel._data?.agents || [];
   if (!agents.length) return "";
   const title = panel._e(agent?.title || "Choose assistant");

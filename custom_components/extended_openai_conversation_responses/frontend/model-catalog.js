@@ -58,7 +58,7 @@ export function observeCatalogGeneration(panel, result = {}, forceInvalidate = f
 }
 
 export function modelProviderForPanel(panel) {
-  return panel._result?.api_provider || panel._configData?.api_provider
+  return panel._draft?.api_provider || panel._result?.api_provider || panel._configData?.api_provider
     || (panel._draft?.azure_model || panel._configData?.config?.azure_model ? "azure" : "openai");
 }
 

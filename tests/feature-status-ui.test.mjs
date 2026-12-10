@@ -90,5 +90,5 @@ assert.match(diagnostics, /Show raw diagnostic data/);
 assert.match(diagnostics, /&lt;script&gt;/);
 assert.doesNotMatch(diagnostics, /<script>/);
 assert.match(diagnostics, /authentication_rejected/);
-assert.match(diagnostics, /data-recovery="assistant\/basics\/config-azure_model"/);
+assert.match(diagnostics, /data-recovery="assistant\/model-responses\/config-azure_model"/);
 assert.match(diagnostics, /data-recovery="assistant\/basics\/config-max_tokens"/);

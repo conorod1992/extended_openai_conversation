@@ -256,8 +256,6 @@ export function renderUsageDiagnostics(panel, result = {}) {
       </div>
       <div class="usage-diagnostic-columns">
         <section class="usage-diagnostic-panel"><h3>Token mix</h3><div class="usage-facts">
-          <div class="usage-fact"><span>Input</span><strong>${formatUsageNumber(tokenTotal(summary.input_tokens))}</strong></div>
-          <div class="usage-fact"><span>Output</span><strong>${formatUsageNumber(tokenTotal(summary.output_tokens))}</strong></div>
           <div class="usage-fact"><span>Cached input</span><strong>${formatUsageNumber(tokenTotal(summary.cached_input_tokens))}</strong></div>
           <div class="usage-fact"><span>Reasoning</span><strong>${formatUsageNumber(tokenTotal(summary.reasoning_tokens))}</strong></div>
           <div class="usage-fact"><span>Average total / run</span><strong>${summary.average_tokens_per_run === null || (!summary.run_total_tokens && summary.run_request_count) ? "Unavailable" : formatUsageNumber(summary.average_tokens_per_run)}</strong></div>
@@ -375,11 +373,11 @@ export function renderUsagePage(panel, result = {}) {
   return `<style>
       .usage-range-card{display:grid;gap:var(--eoc-peer-gap)}.usage-range-header{display:flex;align-items:end;justify-content:space-between;gap:12px}.usage-range-copy{display:grid;gap:6px}.usage-range-copy h2,.usage-range-copy p{margin:0}.usage-range-copy p{color:var(--eoc-muted-text)}.usage-range-control{min-width:190px}.usage-range-control select{width:100%;min-height:42px}.usage-history-note{line-height:1.5}.usage-history-note strong{display:block;margin-bottom:4px}
       @media(max-width:680px){.usage-range-header{display:grid}.usage-range-control{min-width:0;width:100%}}
-    </style><section class="page-intro"><h1>Usage</h1></section><div data-eoc-usage-warnings>${usageWarnings(panel, result)}</div>
+    </style><section class="page-intro"><h1>Usage</h1>${panel._data?.is_admin ? '<button type="button" class="quiet inline-route" data-page="usage-maintenance" data-subsection="retention" aria-label="Manage usage data retention">Usage data retention</button>' : ""}</section><div data-eoc-usage-warnings>${usageWarnings(panel, result)}</div>
     <section class="content-card usage-range-card"><div class="usage-range-header"><div class="usage-range-copy"><h2>Usage period</h2><small>${panel._e(historyRangeLabel(history))}</small></div><label class="usage-range-control">History window<select id="usage-window">${options}</select></label></div>
     ${(dailyState.message || summaryState.message) ? `<p class="help" role="status">${panel._e([dailyState.message, summaryState.message].filter(Boolean).join(" "))}${staleWindow && !dailyState.loading && !dailyState.failed ? ' <button type="button" class="secondary" data-usage-retry>Refresh usage history</button>' : ""}</p>` : ""}
     <div class="metric-grid compact summary-metrics">
-      ${panel._metric(history.label, dailyState.available ? aggregateTokens(summary.total_tokens, summary.api_request_count) : "—", dailyState.available ? cachedMeta(summary.cached_input_tokens, summary.api_request_count) : "Daily usage unavailable")}
+      ${panel._metric("Total tokens", dailyState.available ? aggregateTokens(summary.total_tokens, summary.api_request_count) : "—", dailyState.available ? cachedMeta(summary.cached_input_tokens, summary.api_request_count) : "Daily usage unavailable")}
       ${panel._metric("Input tokens", dailyState.available ? aggregateTokens(summary.input_tokens, summary.api_request_count) : "—", dailyState.available ? `${formatUsageNumber(aggregateTokens(summary.output_tokens, summary.api_request_count))} output` : "Daily usage unavailable")}
       ${panel._metric("Provider requests", dailyState.available ? summary.api_request_count || 0 : "—", dailyState.available ? `${formatUsageNumber(summary.run_count || 0)} conversation runs` : "Daily usage unavailable")}
       ${panel._metric("Lifetime tokens", summaryState.available ? aggregateTokens(lifetime.total_tokens, lifetime.api_request_count) : "—", summaryState.available ? "Separate cumulative counter" : "Usage summary unavailable")}
@@ -390,7 +388,7 @@ export function renderUsagePage(panel, result = {}) {
     <section class="usage-history-note help"><strong>Daily usage history: ${panel._e(availableText)}</strong><p>You’re viewing ${panel._e(selectedText)}. Older daily history is loaded only when you choose a longer history range. “All available” means all stored daily history.</p>${lifetimeDiffers ? "<p>The saved daily history and cumulative lifetime counters differ. Older activity can be present in lifetime totals without a daily record.</p>" : ""}</section>
     <div data-eoc-usage-diagnostics>${renderUsageDiagnostics(panel, result)}</div>
     <section class="content-card"><div class="card-heading"><div><h2>Recent runs</h2><p>This table shows saved individual runs. Changing the history range above does not load additional detailed records.</p></div>${panel._data?.is_admin ? `<button type="button" class="secondary" data-usage-all-requests>Browse retained requests</button>` : ""}</div><div class="table"><table><thead><tr>${["Completed", "Total", "Cached input", "Uncached", "Requests", "Duration", "Result", "Details"].map((header) => `<th>${header}</th>`).join("")}</tr></thead><tbody data-eoc-usage-runs>${usageRecentRows(panel, result)}</tbody></table></div></section>
-    ${panel._data?.is_admin ? `<section class="content-card"><div class="card-heading"><h2>Manage usage history</h2></div><div class="section-actions"><button type="button" class="secondary inline-route" data-page="usage-maintenance" data-subsection="retention">Configure retention</button><button type="button" id="clear-details" class="danger secondary-danger">Clear recent details</button></div><small>Deleting detailed records keeps daily and lifetime usage totals.</small></section>` : ""}`;
+    ${panel._data?.is_admin ? `<section class="content-card"><div class="card-heading"><h2>Manage usage history</h2></div><div class="section-actions"><button type="button" id="clear-details" class="danger secondary-danger">Clear recent details</button></div><small>Deleting detailed records keeps daily and lifetime usage totals.</small></section>` : ""}`;
 }
 
 export function bindUsageDiagnostics(panel) {

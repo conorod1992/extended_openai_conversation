@@ -42,7 +42,7 @@ function saveBar(panel) {
 }
 
 export function renderRetentionSettings(panel) {
-  return `<section class="page-intro"><h1>Usage data retention</h1></section><div class="content-card retention-surface">
+  return `<section class="page-intro"><h1>Usage</h1><button type="button" class="quiet inline-route" data-page="usage-maintenance" data-subsection="usage">Back to usage summary</button></section><div class="content-card retention-surface">
     <section id="config-retention" data-config-section data-search="usage history retention request run details totals">
       <div class="card-heading"><div>
         <h2>Retention periods</h2>

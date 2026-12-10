@@ -462,7 +462,7 @@ test("search into a cold configuration route retains focus until its assets arri
   const panel = page.locator("extended-openai-management-panel");
   await panel.locator("#settings-search").pressSequentially("assistant name");
   await expect.poll(() => panel.locator(".search-results").getAttribute("data-search-query")).toBe("assistant name");
-  await panel.locator(".settings-result").filter({hasText: "Agent name"}).first().click();
+  await panel.locator(".settings-result").filter({hasText: "Assistant name"}).first().click();
   await expect.poll(() => requested).toBe(true);
   release();
   await expect(panel.locator('[data-config="__title"]')).toBeFocused();
@@ -527,7 +527,7 @@ test("embedded Debug pins its assistant and binds paged view/copy once", async (
     await panel._navigate("usage-maintenance","request-debug");
   });
   const debug = page.locator("extended-openai-debug-panel");
-  await expect(debug.locator('[data-view="debug-one"]')).toBeVisible();
+  await expect(debug.locator('[data-view="debug-one"]:visible')).toBeVisible();
   await expect(debug.locator("#agent")).not.toBeVisible();
   const runs = await page.evaluate(() => window.lazyDebugCalls.filter((call)=>call.action === "runs"));
   expect(runs).toHaveLength(1);
@@ -539,7 +539,7 @@ test("embedded Debug pins its assistant and binds paged view/copy once", async (
     window.lazyDebugCopies = [];
     debug._copyText = async (text) => { window.lazyDebugCopies.push(text); };
   });
-  await debug.locator('[data-view="debug-one"]').click();
+  await debug.locator('[data-view="debug-one"]:visible').click();
   await expect(debug.locator("#debug-provider-status")).toHaveText("Provider requests 1\u20135 of 10");
   await debug.locator("#debug-provider-next").click();
   await expect(debug.locator("#debug-provider-status")).toHaveText("Provider requests 6\u201310 of 10");
@@ -592,7 +592,7 @@ test("credential diagnostics result handler is disposed on disconnect and restor
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("usage-maintenance/diagnostics"));
   const panel = page.locator("extended-openai-management-panel");
-  await expect(panel.locator("#eoc-change-api-key")).toBeVisible();
+  await expect(panel.locator("#eoc-credentials-recovery")).toBeVisible();
   const result = await page.evaluate(async () => {
     const {panel} = window.browserHarness;
     const handler = panel._eocProviderCredentialResultHandler;

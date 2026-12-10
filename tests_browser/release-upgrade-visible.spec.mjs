@@ -13,7 +13,7 @@ const realFixtureUrl = (route) =>
 
 test("migrated release settings render, save, and reload through the candidate UI", async ({page}) => {
   const pageErrors = trackPageErrors(page);
-  await page.goto(realFixtureUrl("assistant/basics"));
+  await page.goto(realFixtureUrl("assistant/model-responses"));
 
   let panel = page.locator("extended-openai-management-panel");
   const title = panel.locator('[data-config="__title"]');
@@ -42,7 +42,7 @@ test("migrated release settings render, save, and reload through the candidate U
   expect(saveActions).toContain("get");
   expect(saveActions).toContain("save");
 
-  await page.goto(realFixtureUrl("assistant/basics"));
+  await page.goto(realFixtureUrl("assistant/model-responses"));
   panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator('[data-config="__title"]')).toHaveValue(savedTitle);
   await expect(panel.locator('[data-config="chat_model"]')).toHaveValue(expectedModel);

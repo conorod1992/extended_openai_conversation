@@ -244,7 +244,7 @@ for(const bundled of [false,true]) {
 
   test(`old catalog membership cannot regress a later assistant save (${bundled ? "bundle" : "source"})`, async ({page}) => {
     const errors=trackPageErrors(page);
-    await page.goto(fixtureUrl("assistant/basics",`&agents=2${bundled ? "&bundle=1" : ""}`));
+    await page.goto(fixtureUrl("assistant/model-responses",`&agents=2${bundled ? "&bundle=1" : ""}`));
     const panel=page.locator("extended-openai-management-panel");
     await expect(panel.locator('[data-config="max_tokens"]')).toHaveValue("1200");
     await holdDuplicateCatalog(page,panel);

@@ -118,7 +118,8 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # bytes. Retain the independent management-entry and CSS ceilings.
 # Request Rule group counts and defaults add 299 bytes of total JavaScript.
 # Native Home Assistant sidebar access adds about 1 kB to the management shell.
-CEILINGS = {"javascript": 971_500, "css": 65_000, "management_entry": 132_050}
+# Usability follow-up adds grouped settings, scoped actions, and mobile request summaries.
+CEILINGS = {"javascript": 979_500, "css": 65_000, "management_entry": 132_400}
 
 
 def measure(dist: Path) -> dict[str, int]:

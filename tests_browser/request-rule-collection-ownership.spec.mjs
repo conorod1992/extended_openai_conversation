@@ -1,3 +1,4 @@
+import {clickRuleAction} from "./browser-helpers.mjs";
 import {expect, test} from "@playwright/test";
 import {expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
 
@@ -52,9 +53,9 @@ async function dispatch(panel, action) {
     await cardFor(panel).locator(".rule-move-menu summary").click();
     await cardFor(panel).locator('.rule-move[data-direction="bottom"]').click();
   } else if (action === "toggle") await cardFor(panel).locator(".rule-enabled").uncheck();
-  else if (action === "duplicate") await cardFor(panel).locator(".rule-duplicate").click();
+  else if (action === "duplicate") await clickRuleAction(cardFor(panel).locator(".rule-duplicate"));
   else {
-    await cardFor(panel).locator(".rule-delete").click();
+    await clickRuleAction(cardFor(panel).locator(".rule-delete"));
     await panel.locator("#confirm-accept").click();
   }
 }
@@ -145,7 +146,7 @@ for (const bundled of [false, true]) {
         });
         await panel.locator("#rule-groups-manage").click();
         await panel.locator(".rule-group-delete").first().click();
-      } else await cardFor(panel).locator(".rule-delete").click();
+      } else await clickRuleAction(cardFor(panel).locator(".rule-delete"));
       await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", true);
       await panel.evaluate(async (host, {kind, change}) => {
         if (change === "authentication ABA") {
@@ -174,7 +175,7 @@ for (const bundled of [false, true]) {
           const remove = panel.locator(".rule-group-delete").first();
           if (!await remove.isVisible()) await panel.locator("#rule-groups-manage").click();
           await remove.click();
-        } else await cardFor(panel).locator(".rule-delete").click();
+        } else await clickRuleAction(cardFor(panel).locator(".rule-delete"));
         await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", true);
         await panel.locator("#confirm-accept").click();
         await expect.poll(() => page.evaluate(() => ruleCollectionOwner.records.length)).toBe(1);
@@ -282,7 +283,7 @@ for (const bundled of [false, true]) {
     const {panel, errors} = await prepare(page, bundled, "toggle-duplicate");
     await cardFor(panel).locator(".rule-enabled").uncheck();
     await expect.poll(() => page.evaluate(() => ruleCollectionOwner.records.length)).toBe(1);
-    await cardFor(panel).locator(".rule-duplicate").click();
+    await clickRuleAction(cardFor(panel).locator(".rule-duplicate"));
     expect(await page.evaluate(() => ruleCollectionOwner.records.length)).toBe(1);
     await release(page);
     await expect.poll(() => page.evaluate(() => ruleCollectionOwner.records.length)).toBe(2);

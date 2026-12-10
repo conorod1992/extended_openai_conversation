@@ -41,5 +41,6 @@ function addScopeNode(container, className, agentLabel, subject = "") {
 export function enhanceConfirmationScope(panel, subject = "") {
   const dialog = panel.shadowRoot?.querySelector("#confirm-dialog");
   const body = dialog?.querySelector(".dialog-body");
-  addScopeNode(body, "eoc-confirm-scope", assistantScopeLabel(panel._selectedAgent?.()), subject);
+  const agent = panel._viewKey?.() === "capabilities/quiet-hours" ? null : panel._selectedAgent?.();
+  addScopeNode(body, "eoc-confirm-scope", assistantScopeLabel(agent), subject);
 }

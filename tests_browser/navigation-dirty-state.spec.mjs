@@ -43,7 +43,7 @@ test("dirty navigation survives subsection changes and clears when the draft ret
   await title.fill("Navigation draft");
   await expect(panel.getByText("Unsaved changes", {exact: true})).toBeVisible();
   await expect(panel.locator('.top-nav button[data-page="assistant"]')).toHaveClass(/eoc-has-unsaved/);
-  await expect(panel.locator('.subsection-nav button[data-subsection="basics"]')).toHaveAccessibleName("Basics, has unsaved changes");
+  await expect(panel.locator('.subsection-nav button[data-subsection="basics"]')).toHaveAccessibleName("General, has unsaved changes");
   expect(await beforeUnloadIsBlocked(page)).toBe(true);
 
   await navigateSection(panel, "prompt-context");
@@ -51,14 +51,14 @@ test("dirty navigation survives subsection changes and clears when the draft ret
   await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", false);
   await expect(panel.getByText("Unsaved changes", {exact: true})).toBeVisible();
   await expect(panel.locator('.top-nav button[data-page="assistant"]')).toHaveClass(/eoc-has-unsaved/);
-  await expect(panel.locator('.subsection-nav button[data-subsection="basics"]')).toHaveAccessibleName("Basics, has unsaved changes");
+  await expect(panel.locator('.subsection-nav button[data-subsection="basics"]')).toHaveAccessibleName("General, has unsaved changes");
 
   await navigateSection(panel, "basics");
   await expect(page).toHaveURL(/\/extended-openai\/assistant\/basics$/);
   await panel.locator('[data-config="__title"]').fill("Jarvis");
   await expect(panel.getByText("Unsaved changes", {exact: true})).toHaveCount(0);
   await expect(panel.locator('.top-nav button[data-page="assistant"]')).not.toHaveClass(/eoc-has-unsaved/);
-  await expect(panel.locator('.subsection-nav button[data-subsection="basics"]')).toHaveText("Basics");
+  await expect(panel.locator('.subsection-nav button[data-subsection="basics"]')).toHaveText("General");
   expect(await beforeUnloadIsBlocked(page)).toBe(false);
 
   await expectHarnessClean(page, pageErrors);

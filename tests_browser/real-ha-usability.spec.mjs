@@ -120,7 +120,7 @@ test("shared Save cancellation preserves real usage details and confirmed disabl
   await panel.locator('[data-retention-config="usage_request_retention_days"]').selectOption("0");
   await panel.locator('[data-retention-config="usage_run_retention_days"]').selectOption("0");
   await panel.getByRole("button", {name:/^Assistant(?:,|$)/}).click();
-  await panel.getByRole("button", {name:"Basics", exact:true}).click();
+  await panel.getByRole("button", {name:"General", exact:true}).click();
   await panel.locator("#save-config").click();
   await expect(panel.locator("#confirm-message")).toContainText("all request details and all run details");
   await panel.locator("#confirm-cancel").click();

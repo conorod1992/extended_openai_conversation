@@ -78,11 +78,11 @@ test("Assistant actions open the existing import on a cold non-editor route", as
   });
   const menu = panel.locator(".agent-actions-menu > summary");
   await menu.click();
-  await expect(panel.getByRole("button", {name:"Duplicate agent"})).toBeEnabled();
+  await expect(panel.getByRole("button", {name:"Duplicate assistant"})).toBeEnabled();
   await panel.getByRole("button", {name:"Import configuration"}).click();
-  const dialog = panel.getByRole("dialog", {name:"Import agent configuration"});
+  const dialog = panel.getByRole("dialog", {name:"Import assistant configuration"});
   await expect(dialog).toBeVisible();
-  await dialog.getByLabel("Overwrite current agent").check();
+  await dialog.getByLabel("Overwrite Jarvis").check();
   await dialog.getByLabel("Exported JSON or YAML").fill("Reviewed configuration");
   await dialog.getByRole("button", {name:"Validate & preview"}).click();
   await expect(dialog.getByRole("button", {name:"Import", exact:true})).toBeEnabled();

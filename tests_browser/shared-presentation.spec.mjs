@@ -60,18 +60,20 @@ for (const [mode,colors] of Object.entries(themes)) {
     },{mode,colors});
     await page.goto(fixtureUrl("assistant/basics","&theme=" + mode));
     const panel = page.locator(panelTag);
-    const controls = panel.locator(".general-grid :is(#config-__title,#config-chat_model,#config-max_tokens)");
-    await expect(controls).toHaveCount(3);
+    const controls = panel.locator(".general-grid :is(#config-__title,#config-max_tokens)");
+    await expect(controls).toHaveCount(2);
     const rows = await controls.evaluateAll(nodes => nodes.map(node => {
       const box = node.getBoundingClientRect();
       return {y:box.y,height:box.height};
     }));
     expect(rows[1]).toEqual(rows[0]);
-    expect(rows[2]).toEqual(rows[0]);
 
-    for (const selector of [".general-grid label[for=config-__title]","#config-chat_model",'[data-field="max_tokens"] small']) {
+    for (const selector of [".general-grid label[for=config-__title]",'[data-field="max_tokens"] small']) {
       expect(await contrast(panel.locator(selector)),selector).toBeGreaterThanOrEqual(7);
     }
+
+    await page.goto(fixtureUrl("assistant/model-responses","&theme=" + mode));
+    expect(await contrast(panel.locator("#config-chat_model"))).toBeGreaterThanOrEqual(7);
 
     await page.goto(fixtureUrl("capabilities/web-skills","&theme=" + mode));
     const webSearch = panel.locator("#config-web_search");

@@ -20,29 +20,11 @@ test("Assistant parent introduction stays between subsection navigation and the 
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("assistant/basics"));
   const panel = page.locator("extended-openai-management-panel");
-  const intro = panel.locator("#eoc-assistant-intro-host .page-intro");
-  await expect(intro.getByRole("heading", {name:"Assistant settings"})).toBeVisible();
-  const firstIntro = await intro.evaluate(node => { window.__assistantIntro = node; return node.textContent; });
-  expect(firstIntro).toContain("responds");
-  const callsBefore = await page.evaluate(() => browserHarness.calls.filter(call => call.section === "configuration" && call.action === "get").length);
-  for (const subsection of ["conversation", "voice", "basics"]) {
-    await panel.locator(`.subsection-nav button[data-subsection="${subsection}"]`).click();
-    if (subsection === "voice") {
-      await expect(panel.locator(".voice-policy-card.supporting-panel").first()).toBeVisible();
-    } else {
-      await expect(panel.locator(".config-section-heading").first()).toBeVisible();
-    }
-    await expect(panel.locator(".page-intro")).toHaveCount(1);
-    expect(await panel.evaluate(host => {
-      const root = host.shadowRoot;
-      const introNode = root.querySelector("#eoc-assistant-intro-host .page-intro");
-      const main = root.querySelector("[data-eoc-main]");
-      return introNode === window.__assistantIntro
-        && Boolean(root.querySelector(".subsection-nav").compareDocumentPosition(introNode) & Node.DOCUMENT_POSITION_FOLLOWING)
-        && Boolean(introNode.compareDocumentPosition(main?.firstElementChild) & Node.DOCUMENT_POSITION_FOLLOWING);
-    })).toBe(true);
+  for (const [section, title] of [["basics","General"], ["conversation","Conversation"], ["voice","Voice & identity"], ["speech","Spoken response"], ["model-responses","Model & provider"]]) {
+    await panel.locator(".subsection-nav button[data-subsection=" + section + "]").click();
+    await expect(panel.getByRole("heading", {name:title, level:1, exact:true})).toBeVisible();
+    await expect(panel.locator("main h1")).toHaveCount(1);
   }
-  expect(await page.evaluate(() => browserHarness.calls.filter(call => call.section === "configuration" && call.action === "get").length)).toBe(callsBefore);
   await expectHarnessClean(page, errors);
 });
 
@@ -50,10 +32,10 @@ test("routed views own the semantic H1 while product branding stays outside the 
   const errors = trackPageErrors(page);
   const panel = page.locator("extended-openai-management-panel");
   const cases = [
-    ["capabilities/functions", "Functions"],
+    ["capabilities/functions", "Function Tools"],
     ["data-memory/memories", "Memories"],
     ["usage-maintenance/usage", "Usage"],
-    ["usage-maintenance/backup-restore", "Export, Backup, Import & Restore"],
+    ["usage-maintenance/backup-restore", "Backup & Restore"],
     ["capabilities/home-assistant", "Home Assistant & local handling"],
   ];
   for (const [route, heading] of cases) {
@@ -82,7 +64,7 @@ test("Web search and retention use contextual page introductions without repeati
   await expect(panel.locator("[data-eoc-main] > .page-intro").getByRole("heading", {name:"Web search & Skills"})).toBeVisible();
   await expect(panel.locator("#config-capabilities .config-section-heading")).toHaveCount(0);
   await page.goto(fixtureUrl("usage-maintenance/retention"));
-  await expect(panel.locator("[data-eoc-main] > .page-intro").getByRole("heading", {name:"Usage data retention"})).toBeVisible();
+  await expect(panel.locator("[data-eoc-main] > .page-intro").getByRole("heading", {name:"Usage", level:1})).toBeVisible();
   await expect(panel.locator("#config-retention .card-heading").getByRole("heading", {name:"Retention periods"})).toBeVisible();
   await expectHarnessClean(page, errors);
 });
@@ -95,7 +77,7 @@ test("subsection navigation keeps its description accessible without a desktop t
   await expect(panel.locator(".subsection-nav [aria-current=page]")).toHaveText("Request Rules");
   await page.setViewportSize({width: 390, height: 780});
   await panel.locator(".mobile-destinations summary").click();
-  await panel.getByRole("link", {name:"Functions", exact:true}).click();
+  await panel.getByRole("link", {name:"Function Tools", exact:true}).click();
   await expect(page).toHaveURL(/\/capabilities\/functions$/);
   await expect(panel.getByRole("heading", {name: "Function Tools & Groups"})).toBeVisible();
   await expectHarnessClean(page, errors);

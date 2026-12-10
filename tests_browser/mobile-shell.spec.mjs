@@ -38,7 +38,7 @@ test("mobile destinations and settings aliases work with the keyboard and preser
   expect(await destinations.evaluate(menu => menu.scrollWidth)).toBe(await destinations.evaluate(menu => menu.clientWidth));
   const guest = destinations.getByRole("group", {name:"Capabilities", exact:true}).getByRole("link", {name:"Guest Mode", exact:true});
   await expect(guest).toHaveAttribute("href", "/extended-openai/capabilities/guest-mode");
-  await expect(destinations.getByRole("link", {name:/^Basics/})).toHaveAttribute("aria-current", "page");
+  await expect(destinations.getByRole("link", {name:/^General/})).toHaveAttribute("aria-current", "page");
   await guest.focus();
   await page.keyboard.press("Escape");
   await expect(navigation).toBeFocused();

@@ -1,3 +1,4 @@
+import {clickRuleAction} from "./browser-helpers.mjs";
 import {expect, test} from "@playwright/test";
 import {acceptConfirmation, browserToolYaml, expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
 
@@ -261,7 +262,7 @@ test("full backup and restore round-trips settings, memories, rules, tools, and 
   await page.goto(fixtureUrl("capabilities/request-rules"));
   panel = page.locator("extended-openai-management-panel");
   card = panel.locator(".request-rule-card").filter({hasText: "Baseline rule"});
-  await card.locator(".rule-delete").click();
+  await clickRuleAction(card.locator(".rule-delete"));
   await acceptConfirmation(panel);
 
   await page.goto(fixtureUrl("capabilities/functions"));

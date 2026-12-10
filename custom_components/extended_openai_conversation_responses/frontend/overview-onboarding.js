@@ -6,7 +6,7 @@ const STORAGE_PREFIX = `extended-openai-getting-started-v${STORAGE_VERSION}`;
 const fallbackReviews = new Map();
 
 const STEP_ACTIONS = {
-  assistant_model: {page: "assistant", subsection: "basics", target: "config-chat_model"},
+  assistant_model: {page: "assistant", subsection: "model-responses", target: "config-chat_model"},
   instructions: {page: "assistant", subsection: "prompt-context", target: "prompt-editor"},
   home_assistant_access: {page: "capabilities", subsection: "home-assistant", target: ""},
   connection_test: {page: "usage-maintenance", subsection: "diagnostics", target: ""},
