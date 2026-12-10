@@ -46,9 +46,10 @@ from .action_timing import (
 )
 from .agent_config import normalized_context_threshold, normalized_function_call_budget
 from .assistant_response import (
+    UnspokenProviderText,
+    async_add_provider_delta_content_stream,
     classify_provider_output,
     final_assistant_answer,
-    provider_output_presentation,
     responses_answer_text,
     responses_leave_tool_results_unanswered,
     separate_assistant_messages,
@@ -1835,6 +1836,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 if before_provider_request is not None:
                     before_provider_request()
                 request_started = time.monotonic()
+                output_consumed = False
                 try:
                     if api_mode == API_MODE_RESPONSES:
                         response = await debug_attempt.create(
@@ -1896,8 +1898,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         try:
                             async for (
                                 content
-                            ) in chat_log.async_add_delta_content_stream(
-                                self.entity_id, transformed_stream
+                            ) in async_add_provider_delta_content_stream(
+                                chat_log, self.entity_id, transformed_stream
                             ):
                                 if isinstance(content, conversation.AssistantContent):
                                     native = getattr(content, "native", None)
@@ -1907,6 +1909,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                         pending_tool_calls.extend(content.tool_calls)
                         finally:
                             chat_log.delta_listener = listener
+                        output_consumed = True
                         debug_attempt.consumed()
                         if api_mode == API_MODE_RESPONSES and not pending_tool_calls:
                             new_output = [
@@ -1952,6 +1955,19 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     usage_run = current_run() if callable(current_run) else None
                     run_id = getattr(usage_run, "run_id", None)
                     invocation = _ACTIVE_INVOCATION.get()
+                    if api_mode == API_MODE_RESPONSES and not output_consumed:
+                        # HA Dev can append queued output before the reader reports
+                        # the provider error. A failed round cannot supply replay
+                        # items, but any tool calls already recorded need results.
+                        retained = [
+                            content
+                            for content in chat_log.content
+                            if id(content) in existing_content_ids
+                            or not isinstance(content, conversation.AssistantContent)
+                            or content.tool_calls
+                        ]
+                        if len(retained) != len(chat_log.content):
+                            replace_chat_log_content(chat_log, retained)
                     append_unresolved_tool_results(
                         chat_log,
                         self.entity_id,
@@ -3073,8 +3089,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     result, request_usage
                 ),
             )
+        output_kind = "answer"
         async with (
-            provider_output_presentation(chat_log) as select_output,
             aclosing(
                 ordered_output_events(
                     normalized,
@@ -3090,7 +3106,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 event_count += 1
                 event_type = getattr(event, "type", "")
                 if event_type == "response.output_item.added":
-                    select_output(event.item)
+                    output_kind = classify_provider_output(event.item)
                     item_type = getattr(event.item, "type", "")
                     if item_type == "message":
                         message.start(event.item)
@@ -3111,7 +3127,11 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     "response.content_part.done",
                 }:
                     if text := message.observe(event):
-                        yield {"content": text}
+                        yield {
+                            "content": text
+                            if output_kind == "answer"
+                            else UnspokenProviderText(text)
+                        }
                     continue
 
                 if event_type == "response.output_text.annotation.added":
@@ -3160,9 +3180,13 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             getattr(item, "phase", None) is not None
                             or not message.opened
                         ):
-                            select_output(item)
+                            output_kind = classify_provider_output(item)
                         for text in message.complete(item):
-                            yield {"content": text}
+                            yield {
+                                "content": text
+                                if output_kind == "answer"
+                                else UnspokenProviderText(text)
+                            }
                         # Preserve native replay only when the provider supplied
                         # the message body. Legacy markers often carry no body.
                         if getattr(item, "content", None) is not None:
@@ -3258,7 +3282,6 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             # Some legacy streams provide a single implicit plain
                             # text answer and a response-level terminal frame.
                             yield {"role": "assistant"}
-                            select_output(None)
                             for text in message.remaining():
                                 yield {"content": text}
                     if event_type == "response.incomplete":

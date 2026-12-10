@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Iterator, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncGenerator, AsyncIterable, Iterator, Sequence
+from contextlib import aclosing, contextmanager
 from typing import Any, Literal
 
 from homeassistant.components import conversation
@@ -69,39 +69,36 @@ def responses_answer_text(output: Sequence[Any]) -> str:
     )
 
 
-@asynccontextmanager
-async def provider_output_presentation(
-    chat_log: Any,
-) -> AsyncIterator[Callable[[Any], None]]:
-    """Filter listener text while ChatLog keeps the complete original stream.
+class UnspokenProviderText(str):
+    """Keep commentary in HA history while identifying its listener delta."""
 
-    HA excludes native metadata from listener deltas. Bind its interpretation
-    before yielding the item's text. The Responses assembler resolves ambiguous
-    opening phases before yielding text to this listener.
-    """
-    listener = getattr(chat_log, "delta_listener", None)
-    kind: ProviderOutputKind = "answer"
 
-    def select(item: Any) -> None:
-        nonlocal kind
-        kind = classify_provider_output(item)
+async def async_add_provider_delta_content_stream(
+    chat_log: conversation.ChatLog,
+    agent_id: str,
+    stream: AsyncIterable[
+        conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
+    ],
+) -> AsyncGenerator[conversation.AssistantContent | conversation.ToolResultContent]:
+    """Filter speech until HA has finished consuming the provider stream."""
+    listener = chat_log.delta_listener
 
     def present(log: Any, delta: dict[str, Any]) -> None:
-        if kind != "answer":
-            delta = {
-                key: value
-                for key, value in delta.items()
-                if key not in {"content", "thinking_content"}
-            }
+        if isinstance(delta.get("content"), UnspokenProviderText):
+            delta = {key: value for key, value in delta.items() if key != "content"}
         if delta and listener is not None:
             listener(log, delta)
 
     if listener is not None:
         chat_log.delta_listener = present
     try:
-        yield select
+        async with aclosing(
+            chat_log.async_add_delta_content_stream(agent_id, stream)
+        ) as updates:
+            async for content in updates:
+                yield content
     finally:
-        if listener is not None and chat_log.delta_listener is present:
+        if chat_log.delta_listener is present:
             chat_log.delta_listener = listener
 
 

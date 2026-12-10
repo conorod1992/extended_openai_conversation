@@ -120,8 +120,8 @@ async def output_witness(hass, *, cleanup, phase, completed=False):
 
     async def consume():
         with async_streaming_speech_cleanup(log, speech_options(cleanup)):
-            async for _ in log.async_add_delta_content_stream(
-                obj.entity_id, obj._transform_responses_stream(log, source())
+            async for _ in assistant_response.async_add_provider_delta_content_stream(
+                log, obj.entity_id, obj._transform_responses_stream(log, source())
             ):
                 pass
 
@@ -314,10 +314,9 @@ async def test_classifier_sensitivity_detects_spoken_commentary(hass, monkeypatc
         await output_witness(hass, cleanup=False, phase="final_answer")
 
 
-@pytest.mark.parametrize("cancel", [False, True])
-async def test_listener_restored_after_generator_close_and_cancel(hass, cancel):
+async def test_listener_restored_after_stream_consumer_cancellation(hass):
     obj, _ = entity(hass, [])
-    log = conversation.ChatLog(hass, f"listener-{cancel}")
+    log = conversation.ChatLog(hass, "listener-cancellation")
 
     def listener(*_):
         pass
@@ -330,17 +329,16 @@ async def test_listener_restored_after_generator_close_and_cancel(hass, cancel):
         entered.set()
         await asyncio.Event().wait()
 
-    stream = obj._transform_responses_stream(log, source())
-    assert await anext(stream) == {"role": "assistant"}
+    stream = assistant_response.async_add_provider_delta_content_stream(
+        log, obj.entity_id, obj._transform_responses_stream(log, source())
+    )
+    pending = asyncio.create_task(anext(stream))
+    await entered.wait()
     assert log.delta_listener is not listener
-    if cancel:
-        pending = asyncio.create_task(anext(stream))
-        await entered.wait()
-        pending.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await pending
-    else:
-        await stream.aclose()
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    await stream.aclose()
     assert log.delta_listener is listener
 
 
@@ -360,7 +358,9 @@ async def test_consumer_failure_does_not_resurrect_a_disposed_speech_wrapper(has
         pytest.raises(RuntimeError, match="listener failed"),
         async_streaming_speech_cleanup(log, speech_options(True)),
     ):
-        async for _ in log.async_add_delta_content_stream(obj.entity_id, stream):
+        async for _ in assistant_response.async_add_provider_delta_content_stream(
+            log, obj.entity_id, stream
+        ):
             pass
     assert log.delta_listener is listener
     # Production closes provider generators after the consumer/speech scope has
@@ -424,7 +424,10 @@ async def test_conditional_fallback_preserves_only_a_displayable_draft(
             with pytest.raises(HomeAssistantError, match="without assistant output"):
                 await obj._async_handle_chat_log(log, [], [], conditional_continue=True)
         else:
-            assert await obj._async_handle_chat_log(log, [], [], conditional_continue=True) is None
+            assert (
+                await obj._async_handle_chat_log(log, [], [], conditional_continue=True)
+                is None
+            )
     expected = "The switch is on." if has_draft_answer else ""
     assert final_assistant_text(log.content) == "".join(heard) == expected
     assert [
@@ -450,8 +453,8 @@ async def test_role_boundary_flushes_previous_answer_without_spoken_progress(has
         separate_assistant_messages(log, enabled=True),
         async_streaming_speech_cleanup(log, speech_options(True)),
     ):
-        async for _ in log.async_add_delta_content_stream(
-            obj.entity_id, obj._transform_responses_stream(log, events(output))
+        async for _ in assistant_response.async_add_provider_delta_content_stream(
+            log, obj.entity_id, obj._transform_responses_stream(log, events(output))
         ):
             pass
     assert "".join(delta.get("content", "") for delta in heard) == "Answer *\n\nLast."
@@ -535,7 +538,8 @@ async def test_phase_only_on_completed_item_keeps_commentary_out_of_speech(hass)
     log = conversation.ChatLog(hass, "phase-after-delta")
     heard = []
     log.delta_listener = lambda _log, delta: heard.append(delta.get("content", ""))
-    async for _ in log.async_add_delta_content_stream(
+    async for _ in assistant_response.async_add_provider_delta_content_stream(
+        log,
         obj.entity_id,
         obj._transform_responses_stream(log, FakeStream(frames)),
     ):
