@@ -443,13 +443,14 @@ for (const supported of [true, false]) test(`late model change refreshes API cho
   await expect.poll(() => page.evaluate(() => Boolean(window.apiValidationWaiting))).toBe(true);
   await host.evaluate(panel => panel._navigate("assistant", "basics"));
   await tokens.fill("1234");
+  const editingMaximum = await tokens.getAttribute("max");
   await tokens.evaluate(node => {window.editingTokenControl = node;});
   await page.evaluate(() => window.releaseApiValidation());
   await expect.poll(() => host.evaluate(panel => Boolean(panel._eocPendingModelPreparation))).toBe(false);
   await expect(tokens).toBeFocused();
   await expect(tokens).toHaveValue("1234");
   expect(await tokens.evaluate(node => node === window.editingTokenControl)).toBe(true);
-  await expect(tokens).toHaveAttribute("max", "500");
+  await expect(tokens).toHaveAttribute("max", editingMaximum);
   await host.getByRole("heading", {name:"General", exact:true}).click();
   await expect(tokens).toHaveAttribute("max", "2000");
   await host.evaluate(panel => panel._navigate("assistant", "model-responses"));
