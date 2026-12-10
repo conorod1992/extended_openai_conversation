@@ -160,8 +160,11 @@ const CRITICAL_STYLE = `${MANAGEMENT_THEME}
   .eoc-agent-context-row .agent-picker{width:min(390px,100%);min-width:0;margin:0}
   .eoc-agent-context-row .agent-picker.eoc-agent-context{min-width:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none}
   .eoc-agent-actions{display:grid;justify-items:end;gap:5px;margin-left:auto}
-  nav{display:flex;overflow:auto;border-bottom:1px solid var(--divider-color);margin-bottom:28px}
-  .top-nav{overflow:visible}
+  .top-nav{display:flex;overflow:visible;border-bottom:1px solid var(--divider-color);margin-bottom:28px}
+  .header-navigation,.ha-sidebar-control,.ha-sidebar-control ha-menu-button:not(:defined),
+  .ha-sidebar-control ha-menu-button:defined+button{display:none}
+  :host([data-ha-sidebar]) .header-navigation{display:flex;align-items:center}
+  :host([data-ha-sidebar]) .ha-sidebar-control{display:block}
   nav button{background:transparent;color:var(--eoc-muted-text);border-radius:0;padding:13px 18px;white-space:nowrap}
   nav button.active{color:var(--eoc-accent-text);border-bottom:3px solid var(--primary-color)}
   .subsection-nav{display:flex;gap:8px;flex-wrap:wrap;overflow:visible;border:0;margin:0 0 12px;padding:0}
@@ -184,6 +187,7 @@ const CRITICAL_STYLE = `${MANAGEMENT_THEME}
   .spinner{width:20px;height:20px;border:2px solid var(--divider-color);border-top-color:var(--primary-color);border-radius:50%}
   @media (max-width:800px){
     header{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;align-items:center;margin-bottom:12px}
+    .header-navigation{display:flex;align-items:center;gap:4px}
     .mobile-destinations,.mobile-search-toggle,.mobile-product-title,[data-mobile-scope]{display:block}
     .page-heading{text-align:center}
     .page-heading .product-title,.eoc-agent-context-row>.agent-picker,.top-nav,.subsection-nav,
@@ -287,6 +291,19 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
 
   get hass() { return this._hass; }
 
+  get narrow() { return this._narrow ?? false; }
+
+  set narrow(value) {
+    this._narrow = value;
+    this._syncHaSidebar();
+  }
+
+  _syncHaSidebar() {
+    const hass = this._hass;
+    this.toggleAttribute?.("data-ha-sidebar", Boolean(hass && !hass.kioskMode
+      && !hass.auth?.external?.config?.hasSidebar && (this.narrow || hass.dockedSidebar === "always_hidden")));
+  }
+
   get _eocAuthenticationGeneration() { return this._eocAuthentication?.generation || 0; }
 
   set hass(value) {
@@ -316,6 +333,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     }
     const wasBlocked = this._eocPresentationBlocked;
     this._hass = value;
+    this._syncHaSidebar();
     updateAuthenticationPresentation(this, previousUser);
     const downgrade = observedAdmin === false && this._data?.is_admin === true;
     const upgrade = !changed && previousAdmin === false && observedAdmin === true && this._data?.is_admin === false;
@@ -2258,10 +2276,13 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     shell.innerHTML = `
       <div class="page-shell" data-eoc-persistent-shell>
         <header>
-          <details class="mobile-destinations" data-shell-disclosure>
-            <summary>Navigate</summary>
-            <nav class="mobile-destination-list" aria-label="Settings destinations" data-mobile-destinations>${mobileDestinations(this, navigation)}</nav>
-          </details>
+          <div class="header-navigation">
+            <span class="ha-sidebar-control"><ha-menu-button></ha-menu-button><button type="button" class="secondary ha-sidebar-fallback" aria-label="Sidebar toggle">☰</button></span>
+            <details class="mobile-destinations" data-shell-disclosure>
+              <summary>Navigate</summary>
+              <nav class="mobile-destination-list" aria-label="Settings destinations" data-mobile-destinations>${mobileDestinations(this, navigation)}</nav>
+            </details>
+          </div>
           <div class="page-heading"><div class="product-title">Extended OpenAI</div><span class="mobile-product-title">EOAI</span></div>
           <button type="button" class="secondary mobile-search-toggle" aria-label="Search settings" aria-expanded="false" aria-controls="settings-search">Search</button>
           ${settingsSearchShellMarkup(this)}

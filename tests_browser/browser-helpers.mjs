@@ -1,6 +1,6 @@
 import {expect} from "@playwright/test";
 
-export const fixtureUrl = (route, extra = "") => `/tests_browser/fixture.html?route=${route}${extra}${process.env.SHIPPED_BUNDLE === "1" ? "&bundle=1" : ""}`;
+export const fixtureUrl = (route, extra = "") => `/tests_browser/fixture.html?route=${route}${process.env.SHIPPED_BUNDLE === "1" ? "&bundle=1" : ""}${extra}`;
 
 // Account changes open a fresh authoring session; keep the old detached source
 // alive so held acknowledgements still exercise their real ownership guards.

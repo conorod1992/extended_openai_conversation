@@ -63,6 +63,9 @@ export function bindMobileShell(panel, selectAssistant) {
   root.addEventListener("click", event => {
     const target = event.target;
     dismissOutside(target);
+    if (target.closest?.(".ha-sidebar-fallback")) {
+      target.dispatchEvent(new CustomEvent("hass-toggle-menu", {bubbles:true, composed:true}));
+    }
     const search = target.closest?.(".mobile-search-toggle");
     if (search) setSearch(search, search.getAttribute("aria-expanded") !== "true", true);
     const assistant = target.closest?.("[data-mobile-assistant]");

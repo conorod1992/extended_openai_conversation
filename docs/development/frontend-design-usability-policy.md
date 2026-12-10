@@ -929,8 +929,10 @@ Avoid important features that exist only:
 ### 13.4 Mobile navigation
 
 Reuse the management renderer and management-mobile-shell.js. The mobile toolbar
-shows product identity and separate Navigate and Search controls. Navigate opens
-one grouped list of addressable destinations with a current-page marker. Search opens
+shows product identity and separate Navigate and Search controls. Keep the native
+Home Assistant sidebar toggle separate and use the host's narrow flag to show it
+when the sidebar is collapsed. Navigate opens a single scrollable column of
+grouped, addressable destinations with a current-page marker. Search opens
 the same indexed settings lookup as desktop. Editing assistant belongs beside the
 routed view, where it identifies or changes scope. Show it as text for a single
 eligible assistant and omit it on global mobile views. Assistant-wide actions belong

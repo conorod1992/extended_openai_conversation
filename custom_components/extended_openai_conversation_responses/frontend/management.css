@@ -411,6 +411,7 @@ input::placeholder,textarea::placeholder{color:var(--eoc-muted-text);opacity:1}
   font-weight:700;
 }
 .mobile-destinations,.mobile-search-toggle,.mobile-product-title,.mobile-overflow-icon,[data-mobile-scope]{display:none}
+.ha-sidebar-fallback{width:44px;min-height:44px;padding:0;font-size:20px}
 @media (max-width:800px) {
   .page-shell>header {
     position:relative;
@@ -466,6 +467,7 @@ input::placeholder,textarea::placeholder{color:var(--eoc-muted-text);opacity:1}
     background:var(--eoc-surface);
     box-shadow:0 12px 32px var(--shadow-color,rgba(0,0,0,.25));
   }
+  .mobile-destination-list{display:block}
   .mobile-destination-list ul{margin:0;padding:0;list-style:none}
   .mobile-destination-list>div{border-top:1px solid var(--divider-color);padding-block:8px}
   .mobile-destination-list>div>strong{display:block;padding:4px 10px;color:var(--eoc-muted-text);font-size:.875em}

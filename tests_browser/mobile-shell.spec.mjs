@@ -11,8 +11,11 @@ test("mobile destinations and settings aliases work with the keyboard and preser
   const panel = page.locator(panelTag);
   const title = panel.locator('[data-config="__title"]');
   await title.fill("Keep this assistant draft");
+  await panel.evaluate(host => { host.narrow = true; });
   const navigation = panel.locator(".mobile-destinations summary");
   const search = panel.getByRole("button", {name:"Search settings", exact:true});
+  await expect(panel.getByRole("button", {name:"Sidebar toggle", exact:true})).toBeInViewport();
+  await expect(search).toBeInViewport();
   await expect(panel.locator(".top-nav,.subsection-nav,.agent-picker")).toHaveCount(3);
   await expect(panel.locator(".top-nav")).toBeHidden();
   await expect(panel.locator(".subsection-nav")).toBeHidden();
@@ -22,6 +25,17 @@ test("mobile destinations and settings aliases work with the keyboard and preser
   await navigation.focus();
   await page.keyboard.press("Enter");
   const destinations = panel.getByRole("navigation", {name:"Settings destinations"});
+  const rows = await destinations.locator(":scope > *").evaluateAll(groups => groups.map(group => {
+    const {left, top, width} = group.getBoundingClientRect();
+    return {left, top, width};
+  }));
+  expect(rows.length).toBeGreaterThan(2);
+  for (const [index, row] of rows.entries()) {
+    expect(row.left).toBeCloseTo(rows[0].left);
+    expect(row.width).toBeCloseTo(rows[0].width);
+    if (index) expect(row.top).toBeGreaterThan(rows[index - 1].top);
+  }
+  expect(await destinations.evaluate(menu => menu.scrollWidth)).toBe(await destinations.evaluate(menu => menu.clientWidth));
   const guest = destinations.getByRole("group", {name:"Capabilities", exact:true}).getByRole("link", {name:"Guest Mode", exact:true});
   await expect(guest).toHaveAttribute("href", "/extended-openai/capabilities/guest-mode");
   await expect(destinations.getByRole("link", {name:/^Basics/})).toHaveAttribute("aria-current", "page");
@@ -61,6 +75,26 @@ test("mobile destinations and settings aliases work with the keyboard and preser
   await expect(panel.locator("[data-mobile-scope]")).toBeHidden();
   await expect(query).toBeHidden();
   await expectHarnessClean(page, errors);
+});
+
+test("the Home Assistant menu follows the host narrow flag and sends the sidebar event", async ({page}) => {
+  await page.setViewportSize({width:840,height:780});
+  await page.goto(fixtureUrl("overview"));
+  const panel = page.locator(panelTag);
+  const sidebar = panel.getByRole("button", {name:"Sidebar toggle", exact:true});
+  await expect(panel.getByRole("heading", {name:"Overview", level:1})).toBeVisible();
+  await expect(sidebar).toBeHidden();
+  await panel.evaluate(host => {
+    window.addEventListener("hass-toggle-menu", event => {
+      host.dataset.sidebarEvent = String(event.bubbles && event.composed);
+    }, {once:true});
+    host.narrow = true;
+  });
+  await expect(sidebar).toBeVisible();
+  await sidebar.press("Enter");
+  await expect(panel).toHaveAttribute("data-sidebar-event", "true");
+  await panel.evaluate(host => { host.narrow = false; });
+  await expect(sidebar).toBeHidden();
 });
 
 test.describe("touch navigation and assistant editing scope", () => {
