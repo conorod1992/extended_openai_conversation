@@ -1968,6 +1968,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         ]
                         if len(retained) != len(chat_log.content):
                             replace_chat_log_content(chat_log, retained)
+                        # The reader can enqueue a native call before failing,
+                        # and HA can append it after the producer's downgrade.
+                        downgrade_native_response_output(chat_log, existing_content_ids)
                     append_unresolved_tool_results(
                         chat_log,
                         self.entity_id,
