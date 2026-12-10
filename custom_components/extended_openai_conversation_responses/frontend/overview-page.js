@@ -69,7 +69,7 @@ export function renderOverviewSnapshot(panel, agent) {
   const guestState = panel._titleCase?.(String(guest.state || "unavailable").replaceAll("_", " ")) || String(guest.state || "unavailable");
   return `<section class="page-intro overview-page-intro eoc-overview-snapshot-intro">${overviewTitle}<small role="status">Detailed health, usage, and stored-data counts are still loading.</small>${broadcastShortcut}</section>
     <section class="content-card configuration-health"><div class="section-heading"><h2>Configuration & health</h2></div><section class="dashboard-grid eoc-overview-snapshot" aria-label="Assistant overview" aria-busy="true">
-      ${snapshotCard(panel, "Assistant", `${agent?.provider || "Unknown"} · ${agent?.model || "Unknown"}`, "Model, responses, conversation behavior, prompt, and voice.", "assistant", "basics", "Configure")}
+      ${snapshotCard(panel, "Assistant", agent.title, "Detailed configuration is loading.", "assistant", "basics", "Configure")}
       ${snapshotCard(panel, "Capabilities", `${agent?.effective_function_count == null
         ? (agent?.function_count == null ? "Loading…" : `${Number(agent.function_count).toLocaleString()} individually enabled`)
         : `${Number(agent.effective_function_count).toLocaleString()} available functions`} · ${agent?.function_group_count == null ? "Unknown" : Number(agent.function_group_count).toLocaleString()} groups`, "Home Assistant access, custom functions, and visitor restrictions.", "capabilities", "home-assistant", "Manage")}

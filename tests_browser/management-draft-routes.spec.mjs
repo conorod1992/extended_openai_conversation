@@ -184,6 +184,7 @@ test("a shared save refreshes authoritative Overview health without replacing Br
   await page.goto(fixtureUrl("assistant/basics", "&bundle=1"));
   const panel = page.locator("extended-openai-management-panel");
   await panel.locator('[data-config="__title"]').fill("Renamed overview assistant");
+  await panel.evaluate(host => host._navigate("assistant", "model-responses"));
   const model = panel.locator('[data-config="chat_model"]');
   await model.fill("gpt-4o");
   await model.press("Tab");
@@ -232,7 +233,7 @@ test("a shared save refreshes authoritative Overview health without replacing Br
   await composer.evaluate(node => { node.focus(); node.setSelectionRange(4, 4); });
   await page.evaluate(() => window.releaseOverviewPrimary());
   await expect(panel.locator(".dashboard-card").filter({has:page.getByRole("heading", {name:"Assistant", exact:true})}).locator("strong"))
-    .toContainText("gpt-4o");
+    .toHaveText("Renamed overview assistant");
   await expect(panel.locator("#eoc-getting-started")).toContainText("gpt-4o");
   await expect(panel.locator('[data-health-check="provider_runtime"] strong')).toContainText("gpt-4o");
   await expect(panel.locator('[data-health-check="model_lifecycle"]')).toHaveCount(0);

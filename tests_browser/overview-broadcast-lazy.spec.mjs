@@ -16,10 +16,10 @@ test("Overview snapshot is usable while the full implementation is still loading
   await requested;
 
   await expect(panel.locator(".eoc-overview-snapshot")).toBeVisible();
-  await expect(panel.locator(".dashboard-card")).toHaveCount(8);
+  await expect(panel.locator(".dashboard-card")).toHaveCount(6);
   const assistantCard = panel.locator(".dashboard-card").first();
   await expect(assistantCard.locator("h3")).not.toBeEmpty();
-  await expect(assistantCard.locator("strong")).toContainText("·");
+  await expect(assistantCard.locator("strong")).toHaveText("Jarvis");
   await expect(assistantCard.locator("button[data-page='assistant'][data-subsection='basics']")).toBeVisible();
   await expect(panel.locator(".setup-health")).toHaveCount(0);
   expect(await page.evaluate(() =>
@@ -443,7 +443,7 @@ test("Overview Model Data retains one Azure operation across remounts and recove
     };
     return host._navigate("overview");
   });
-  await expect(panel.locator('[data-overview-section="basics"]')).toContainText("current-azure-deployment");
+  await expect.poll(() => panel.evaluate(host => host._result?.agent?.model)).toBe("current-azure-deployment");
   const card = panel.locator("[data-eoc-model-data-card]");
   const apply = card.getByRole("button", {name:"Apply v12"});
   await expect(apply).toBeVisible();
@@ -461,7 +461,8 @@ test("Overview Model Data retains one Azure operation across remounts and recove
   await expect(apply).toBeVisible();
   expect(await page.evaluate(() => modelOperations.requests.filter(request => request.action === "apply").length)).toBe(1);
   await apply.click();
-  await expect(card).toContainText("Catalogue v12");
+  await expect.poll(() => panel.evaluate(host => host._modelCatalogData?.catalog_version)).toBe(12);
+  await expect(card).toHaveCount(0);
   const requests = await page.evaluate(() => modelOperations.requests.filter(request => request.action === "apply"));
   expect(requests.map(({provider, model}) => [provider, model])).toEqual([
     ["azure", "gpt-5-mini"], ["azure", "gpt-5-mini"],
@@ -569,7 +570,8 @@ test("a retired Model Data operation wakes the later Overview visit and abandons
   await page.goto(fixtureUrl("overview"));
   const panel = page.locator("extended-openai-management-panel");
   const card = panel.locator("[data-eoc-model-data-card]");
-  await expect(card).toContainText("Catalogue v1");
+  await expect.poll(() => panel.evaluate(host => host._modelCatalogData?.catalog_version)).toBe(1);
+  await expect(card).toHaveCount(0);
   await panel.evaluate(async host => {
     const call = host.hass.callWS.bind(host.hass);
     window.modelSettlement = {applies:0, lookups:0, applied:false, primary:0};
@@ -607,7 +609,8 @@ test("a retired Model Data operation wakes the later Overview visit and abandons
   await expect.poll(() => page.evaluate(() => Boolean(modelSettlement.releaseOldGuest))).toBe(true);
   const before = await page.evaluate(() => modelSettlement.lookups);
   await page.evaluate(() => modelSettlement.finish());
-  await expect(card).toContainText("Catalogue v3");
+  await expect.poll(() => panel.evaluate(host => host._modelCatalogData?.catalog_version)).toBe(3);
+  await expect(card).toHaveCount(0);
   const guest = panel.locator('[data-overview-section="guest-mode"]');
   await expect(guest).toContainText("Scheduled");
   await page.evaluate(async () => { modelSettlement.releaseOldGuest(); await new Promise(requestAnimationFrame); });

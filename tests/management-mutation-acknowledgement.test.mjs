@@ -425,7 +425,7 @@ test("duplicate's lost response remains uncertain without an automatic second cr
   bindSavedConfigurationActions(panel, panel.shadowRoot);
   await button.click({currentTarget:button});
   assert.equal(created, 1);
-  assert.match(panel.toasts.at(-1)[0], /Unable to duplicate agent: .*outcome is unknown/);
+  assert.match(panel.toasts.at(-1)[0], /Unable to duplicate assistant: .*outcome is unknown/);
   assert.equal(panel._eocRequestDiagnostics.at(-1).status, "uncertain");
   assert.equal(button.disabled, false);
 });
