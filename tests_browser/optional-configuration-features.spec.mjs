@@ -35,7 +35,7 @@ test("saved device assignments hydrate after the Voice policy core and survive r
   });
   await page.goto(fixtureUrl("assistant/basics"));
   const panel = page.locator("extended-openai-management-panel");
-  await expect(panel.locator('[data-config="chat_model"]')).toBeVisible();
+  await expect(panel.locator('[data-config="__title"]')).toBeVisible();
   await panel.evaluate(async (host) => {
     host._draft.voice_scope_policy = "device_mapping";
     host._draft.voice_device_mappings = {"device-kitchen": "user:test-user"};
@@ -71,7 +71,7 @@ test("a delayed mapping module cannot decorate a later route", async ({page}) =>
   await panel.locator('[data-config="voice_scope_policy"]').selectOption("device_mapping");
   await expect.poll(() => Boolean(release)).toBe(true);
   await panel.evaluate((host) => host._navigate("assistant", "basics"));
-  await expect(panel.locator('[data-config="chat_model"]')).toBeVisible();
+  await expect(panel.locator('[data-config="__title"]')).toBeVisible();
   release();
   await expect(panel.locator("#voice-mappings")).toHaveCount(0);
   expect(await panel.evaluate((host) => host._viewKey())).toBe("assistant/basics");

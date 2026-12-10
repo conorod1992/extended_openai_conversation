@@ -439,19 +439,22 @@ for (const supported of [true, false]) test(`late model change refreshes API cho
   const choice = host.locator('[data-config="api_mode"] option[value="chat_completions"]');
   await expect(choice).toHaveJSProperty("disabled", supported);
   await model.fill(supported ? "gpt-4o" : "gpt-5.4-pro");
-  await tokens.focus();
+  await model.press("Tab");
   await expect.poll(() => page.evaluate(() => Boolean(window.apiValidationWaiting))).toBe(true);
+  await host.evaluate(panel => panel._navigate("assistant", "basics"));
   await tokens.fill("1234");
   await tokens.evaluate(node => {window.editingTokenControl = node;});
   await page.evaluate(() => window.releaseApiValidation());
-  await expect(choice).toHaveJSProperty("disabled", !supported);
-  if (!supported) await expect(host.locator('[data-field="api_mode"] .capability-note')).toContainText("not supported");
+  await expect.poll(() => host.evaluate(panel => Boolean(panel._eocPendingModelPreparation))).toBe(false);
   await expect(tokens).toBeFocused();
   await expect(tokens).toHaveValue("1234");
   expect(await tokens.evaluate(node => node === window.editingTokenControl)).toBe(true);
   await expect(tokens).toHaveAttribute("max", "500");
   await host.getByRole("heading", {name:"General", exact:true}).click();
   await expect(tokens).toHaveAttribute("max", "2000");
+  await host.evaluate(panel => panel._navigate("assistant", "model-responses"));
+  await expect(choice).toHaveJSProperty("disabled", !supported);
+  if (!supported) await expect(host.locator('[data-field="api_mode"] .capability-note')).toContainText("not supported");
   expect(await host.evaluate(panel => JSON.stringify({functions:panel._draft.functions, groups:panel._draft.function_groups}) === window.apiDraftBefore)).toBe(true);
   if (supported) {
     const api = host.locator('[data-config="api_mode"]');
@@ -464,7 +467,7 @@ for (const supported of [true, false]) test(`late model change refreshes API cho
 
 test("first and subsequent edits retain the draft, read no other controls and propagate normally", async ({page}) => {
   const errors = trackPageErrors(page);
-  await page.goto(fixtureUrl("assistant/model-responses"));
+  await page.goto(fixtureUrl("assistant/basics"));
   const host = page.locator("extended-openai-management-panel");
   await expect(host.locator('[data-config="__title"]')).toBeVisible();
   const result = await page.evaluate(() => {
@@ -493,7 +496,7 @@ test("first and subsequent edits retain the draft, read no other controls and pr
 });
 
 test("returning to baseline restores saved-state actions without rebuilding the form", async ({page}) => {
-  await page.goto(fixtureUrl("assistant/model-responses"));
+  await page.goto(fixtureUrl("assistant/basics"));
   const host = page.locator("extended-openai-management-panel");
   const title = host.locator('[data-config="__title"]');
   await expect(title).toBeVisible();
@@ -523,7 +526,7 @@ test("Skills uses newline parsing on every edit, preserving commas in names", as
 });
 
 test("delegation owns dynamically inserted controls once across input and change", async ({page}) => {
-  await page.goto(fixtureUrl("assistant/model-responses"));
+  await page.goto(fixtureUrl("assistant/basics"));
   await expect(page.locator('extended-openai-management-panel [data-config="__title"]')).toBeVisible();
   const result = await page.evaluate(async () => {
     const {bindConfigurationInputs} = await import("/custom_components/extended_openai_conversation_responses/frontend/configuration-inputs.js");
@@ -570,14 +573,13 @@ test("model selection has one lookup/validation path and retains reasoning defau
 });
 
 test("a late model catalog response does not redirect typing from the title into the model", async ({page}) => {
-  await page.goto(fixtureUrl("assistant/model-responses"));
+  await page.goto(fixtureUrl("assistant/basics"));
   const panel = page.locator("extended-openai-management-panel");
   const title = panel.locator('[data-config="__title"]');
-  const model = panel.locator('[data-config="chat_model"]');
   await expect(title).toBeVisible();
   await expect.poll(() => page.evaluate(() => Boolean(window.browserHarness.panel._modelCatalogData))).toBe(true);
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  const originalModel = await model.inputValue();
+  const originalModel = await panel.evaluate(host => host._draft.chat_model);
   await page.evaluate(() => {
     const {panel} = window.browserHarness;
     const call = panel._hass.callWS.bind(panel._hass);
@@ -591,16 +593,16 @@ test("a late model catalog response does not redirect typing from the title into
   await title.fill("Late catalog title");
   await expect.poll(() => page.evaluate(() => window.browserHarness.panel.shadowRoot.activeElement?.dataset.config)).toBe("__title");
   await page.evaluate(() => window.resolveLateCatalog());
-  await expect(panel.locator('[data-config="api_mode"] option[value="chat_completions"]')).toHaveJSProperty("disabled", true);
+  await expect.poll(() => panel.evaluate(host => host._modelCatalogData?.model_capabilities?.api?.chat_completions)).toBe(false);
   await page.keyboard.insertText("!");
   const typedTitle = await title.inputValue();
   expect(typedTitle).toMatch(/^(?:!Late catalog title|Late catalog title!)$/);
-  await expect(model).toHaveValue(originalModel);
+  expect(await panel.evaluate(host => host._draft.chat_model)).toBe(originalModel);
   await expect.poll(() => page.evaluate(() => window.browserHarness.panel.shadowRoot.activeElement?.dataset.config)).toBe("__title");
   await title.press("Tab");
   await expect.poll(() => page.evaluate(() => window.browserHarness.panel._modelCatalogData?.requested_model)).toBe(originalModel);
   await expect(title).toHaveValue(typedTitle);
-  await expect(model).toHaveValue(originalModel);
+  expect(await panel.evaluate(host => host._draft.chat_model)).toBe(originalModel);
 });
 
 for (const scenario of [
@@ -631,23 +633,24 @@ for (const scenario of [
   const api = host.locator('[data-config="api_mode"]');
   const choice = api.locator('option[value="chat_completions"]');
   await expect(choice).toHaveJSProperty("disabled", !scenario.disabled);
+  await host.evaluate((panel, key) => panel._navigate("assistant", key === "continue_conversation" ? "speech" : "basics"), scenario.key);
+  await page.evaluate(() => { window.compatibilityRenders = 0; });
   const control = host.locator(`[data-config="${scenario.key}"]`);
   await control.locator('xpath=ancestor::details').evaluateAll((details) => details.forEach((node) => { node.open = true; }));
   if (scenario.key === "max_function_calls_per_conversation") {
     await control.fill(String(scenario.after));
     // Numeric keystrokes update the draft without replacing the form.
     expect(await page.evaluate(() => window.compatibilityRenders)).toBe(0);
-    await expect(choice).toHaveJSProperty("disabled", !scenario.disabled);
     await control.press("Tab");
   } else {
     await control.selectOption(scenario.after);
   }
+  expect(await page.evaluate(() => window.compatibilityRenders)).toBeGreaterThan(0);
+  await host.evaluate(panel => panel._navigate("assistant", "model-responses"));
   await expect(choice).toHaveJSProperty("disabled", scenario.disabled, {timeout:2000});
   expect(await page.evaluate(() => window.browserHarness.panel._draft === window.compatibilityDraft)).toBe(true);
   expect(await page.evaluate(() => window.compatibilityRenders)).toBeGreaterThan(0);
   if (!scenario.disabled) {
-    const advanced = host.locator("details.general-advanced");
-    if (!await advanced.evaluate((node) => node.open)) await advanced.locator(":scope > summary").click();
     await api.selectOption("chat_completions");
     await expect(api).toHaveValue("chat_completions");
   }

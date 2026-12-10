@@ -57,8 +57,9 @@ async function prepare(page, bundled) {
 }
 
 async function beginModelChange(page, panel, explicitEffort, enterParameters = true) {
+  await panel.evaluate(host => host._navigate("assistant", "model-responses"));
   await panel.locator('[data-config="chat_model"]').fill("gpt-5");
-  await panel.locator('[data-config="max_tokens"]').focus();
+  await panel.locator('[data-config="api_mode"]').focus();
   await expect.poll(() => page.evaluate(() => Boolean(window.ackModelWaiting))).toBe(true);
   if (enterParameters) {
     await panel.evaluate(host => host._navigate("assistant", "model-responses"));
@@ -99,6 +100,7 @@ for (const bundled of [false, true]) test.describe(bundled ? "production model p
     const errors = trackPageErrors(page);
     const panel = await prepare(page, bundled);
     await page.evaluate(() => {window.holdOlderConfigurationSave = true;});
+    await panel.evaluate(host => host._navigate("assistant", "basics"));
     await panel.locator('[data-config="max_tokens"]').fill("1300");
     await panel.locator("#save-config").click();
     await expect.poll(() => page.evaluate(() => Boolean(window.olderConfigurationSaveWaiting))).toBe(true);

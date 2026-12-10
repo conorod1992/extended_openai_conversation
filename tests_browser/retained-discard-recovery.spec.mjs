@@ -37,8 +37,9 @@ for (const bundled of [false, true]) for (const modelDraft of [false, true]) tes
   await source.locator("#import-cancel").click();
   await source.locator('[data-config="max_tokens"]').fill("999");
   if (modelDraft) {
+    await source.evaluate(host => host._navigate("assistant", "model-responses"));
     await source.locator('[data-config="chat_model"]').fill("gpt-4o");
-    await source.locator('[data-config="max_tokens"]').focus();
+    await source.locator('[data-config="api_mode"]').focus();
     await expect.poll(() => source.evaluate(host => Boolean(host._eocModelIntent) && !host._eocPendingModelPreparation)).toBe(true);
   }
   await target.evaluate(async host => {document.querySelector("#discard-source").remove(); await host._loadSection(true);});
@@ -58,12 +59,14 @@ for (const bundled of [false, true]) for (const modelDraft of [false, true]) tes
       next.id="model-source"; next.hass=host.hass; document.body.append(next);
     });
     const modelSource=page.locator("#model-source");
+    await modelSource.evaluate(host => host._navigate("assistant", "model-responses"));
     await expect(modelSource.locator('[data-config="chat_model"]')).toBeVisible();
     await modelSource.locator('[data-config="chat_model"]').fill("gpt-4.1");
-    await modelSource.locator('[data-config="max_tokens"]').focus();
+    await modelSource.locator('[data-config="api_mode"]').focus();
     await expect.poll(() => modelSource.evaluate(host => Boolean(host._eocModelIntent) && !host._eocPendingModelPreparation)).toBe(true);
     await target.evaluate(async host => {document.querySelector("#model-source").remove(); await host._loadSection(true);});
     await expect(target.locator("dialog[data-eoc-recovered-editor][open]")).toHaveCount(0);
+    await target.evaluate(host => host._navigate("assistant", "model-responses"));
     await expect(target.locator('[data-config="chat_model"]')).toHaveValue("gpt-4.1");
   }
   await target.locator("#save-config").click();

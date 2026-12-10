@@ -244,13 +244,14 @@ for(const bundled of [false,true]) {
 
   test(`old catalog membership cannot regress a later assistant save (${bundled ? "bundle" : "source"})`, async ({page}) => {
     const errors=trackPageErrors(page);
-    await page.goto(fixtureUrl("assistant/model-responses",`&agents=2${bundled ? "&bundle=1" : ""}`));
+    await page.goto(fixtureUrl("assistant/basics",`&agents=2${bundled ? "&bundle=1" : ""}`));
     const panel=page.locator("extended-openai-management-panel");
     await expect(panel.locator('[data-config="max_tokens"]')).toHaveValue("1200");
     await holdDuplicateCatalog(page,panel);
     await panel.locator("#agent").selectOption("scale-agent-1");
     await expect.poll(() => panel.evaluate(host => !host._busy && host._agentId === "scale-agent-1")).toBe(true);
     await panel.locator('[data-config="__title"]').fill("B saved after catalog started");
+    await panel.evaluate(host => host._navigate("assistant", "model-responses"));
     await panel.locator('[data-config="chat_model"]').fill("gpt-4.1");
     await panel.locator('[data-config="chat_model"]').press("Tab");
     await expect.poll(() => panel.evaluate(host => !host._eocPendingModelPreparation)).toBe(true);

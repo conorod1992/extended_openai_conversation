@@ -119,7 +119,7 @@ for(const bundled of [false,true]) {
     const destination = change === "assistant" ? "assistant/basics" : "guide";
     await page.evaluate(path => {
       history.replaceState({}, "", "/extended-openai/" + path);
-      history.pushState({}, "", "/extended-openai/overview");
+      history.pushState({}, "", path === "guide" ? "/extended-openai/assistant/basics" : "/extended-openai/overview");
     }, destination);
     await page.goBack();
     await expect.poll(() => panel.evaluate(host => host._viewKey())).toBe(destination);

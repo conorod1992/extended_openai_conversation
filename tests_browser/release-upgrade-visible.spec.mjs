@@ -13,16 +13,17 @@ const realFixtureUrl = (route) =>
 
 test("migrated release settings render, save, and reload through the candidate UI", async ({page}) => {
   const pageErrors = trackPageErrors(page);
-  await page.goto(realFixtureUrl("assistant/model-responses"));
+  await page.goto(realFixtureUrl("assistant/basics"));
 
   let panel = page.locator("extended-openai-management-panel");
   const title = panel.locator('[data-config="__title"]');
   const model = panel.locator('[data-config="chat_model"]');
 
   await expect(title).toBeVisible();
-  await expect(model).toBeVisible();
   await expect(title).toHaveValue(expectedTitle);
+  await panel.locator('.subsection-nav button[data-subsection="model-responses"]').click();
   await expect(model).toHaveValue(expectedModel);
+  await panel.locator('.subsection-nav button[data-subsection="basics"]').click();
 
   await title.fill(savedTitle);
   await expect(panel.getByText("Unsaved changes", {exact: true})).toBeVisible();
@@ -42,10 +43,11 @@ test("migrated release settings render, save, and reload through the candidate U
   expect(saveActions).toContain("get");
   expect(saveActions).toContain("save");
 
-  await page.goto(realFixtureUrl("assistant/model-responses"));
+  await page.goto(realFixtureUrl("assistant/basics"));
   panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator('[data-config="__title"]')).toHaveValue(savedTitle);
-  await expect(panel.locator('[data-config="chat_model"]')).toHaveValue(expectedModel);
+  await panel.locator('.subsection-nav button[data-subsection="model-responses"]').click();
+  await expect(model).toHaveValue(expectedModel);
   await expect(panel.locator("#agent option:checked")).toHaveText(savedTitle);
 
   const reloadActions = await page.evaluate(() =>

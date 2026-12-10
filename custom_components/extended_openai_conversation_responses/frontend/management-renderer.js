@@ -342,7 +342,15 @@ function renderDynamicRegions(panel) {
     if (updateOverview) captureOverviewFocus(panel, main);
     else panel._eocOverviewFocus = null;
     const preserveBroadcast = updateOverview && updateOverviewAroundBroadcast(main, markup);
-    if (!preserveBroadcast) main.innerHTML = markup;
+    if (!preserveBroadcast) {
+      const open = new Set(route === panel._eocRenderedRoute
+        ? [...main.querySelectorAll("details[data-keep-disclosure][open]")].map(node => node.dataset.keepDisclosure)
+        : []);
+      main.innerHTML = markup;
+      for (const disclosure of main.querySelectorAll("details[data-keep-disclosure]")) {
+        if (open.has(disclosure.dataset.keepDisclosure)) disclosure.open = true;
+      }
+    }
     delete main.dataset.eocInitialLoading;
     panel._eocMainRevision = (panel._eocMainRevision || 0) + 1;
     panel._eocMainMarkup = markup;

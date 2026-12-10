@@ -383,7 +383,7 @@ for (const bundled of [false, true]) {
     const fetched = name => assets.some(file => file === `${name}.js` || file.startsWith(`${name}-`));
     await page.goto(fixtureUrl("assistant/basics", bundled ? "&bundle=1" : ""));
     const panel = page.locator("extended-openai-management-panel");
-    await expect(panel.locator('[data-config="chat_model"]')).toBeVisible();
+    await expect(panel.locator('[data-config="__title"]')).toBeVisible();
     expect(fetched("agent-config-sections-primary")).toBe(true);
     expect(fetched("management-settings-index")).toBe(false);
     for (const family of ["media", "capabilities", "maintenance"]) {

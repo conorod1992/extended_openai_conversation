@@ -10,7 +10,7 @@ async function prepare(page, bundled, {sourceRetention, sourceModel = false} = {
   if (sourceModel) {
     await panel.evaluate(host => host._navigate("assistant", "model-responses"));
     await panel.locator('[data-config="chat_model"]').fill("gpt-4o");
-    await panel.locator('[data-config="max_tokens"]').focus();
+    await panel.locator('[data-config="api_mode"]').focus();
     await expect.poll(() => panel.evaluate(host => Boolean(host._eocPendingModelPreparation))).toBe(false);
   }
   await panel.evaluate(host => host._navigate("usage-maintenance", "retention"));
@@ -122,7 +122,7 @@ for (const bundled of [false, true]) test(`assistant recovery ignores cleared mo
   await panel.locator("#agent").selectOption("scale-agent-1");
   await expect.poll(() => panel.evaluate(host => !host._busy && host._agentId === "scale-agent-1")).toBe(true);
   await panel.locator('[data-config="chat_model"]').fill("gpt-4o");
-  await panel.locator('[data-config="max_tokens"]').focus();
+  await panel.locator('[data-config="api_mode"]').focus();
   await expect.poll(() => panel.evaluate(host => Boolean(host._eocPendingModelPreparation))).toBe(false);
   await panel.evaluate(host => host._navigate("assistant", "prompt-context"));
   await panel.locator('[data-config="prompt"]').fill("B retained model draft");
@@ -151,7 +151,7 @@ for (const bundled of [false, true]) test(`assistant recovery ignores cleared mo
       };
     });
     await panel.locator('[data-config="chat_model"]').fill("gpt-5");
-    await panel.locator('[data-config="max_tokens"]').focus();
+    await panel.locator('[data-config="api_mode"]').focus();
     await expect.poll(() => page.evaluate(() => Boolean(oldModelLookupEntered))).toBe(true);
 
   }
