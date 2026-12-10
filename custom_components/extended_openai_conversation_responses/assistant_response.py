@@ -81,7 +81,7 @@ async def async_add_provider_delta_content_stream(
     ],
 ) -> AsyncGenerator[conversation.AssistantContent | conversation.ToolResultContent]:
     """Filter speech until HA has finished consuming the provider stream."""
-    listener = chat_log.delta_listener
+    listener = getattr(chat_log, "delta_listener", None)
 
     def present(log: Any, delta: dict[str, Any]) -> None:
         if isinstance(delta.get("content"), UnspokenProviderText):
@@ -98,7 +98,7 @@ async def async_add_provider_delta_content_stream(
             async for content in updates:
                 yield content
     finally:
-        if chat_log.delta_listener is present:
+        if listener is not None and chat_log.delta_listener is present:
             chat_log.delta_listener = listener
 
 

@@ -5,7 +5,7 @@ from functools import wraps
 from inspect import signature
 from pathlib import Path
 import sys
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import DEFAULT, AsyncMock, MagicMock
 
 # Add config directory to path for custom_components imports
 config_dir = Path(__file__).parent.parent
@@ -72,8 +72,14 @@ def hass(tmp_path: Path, monkeypatch) -> MagicMock:
     hass.states.get = MagicMock(return_value=MagicMock(state="on"))
     hass.states.async_all = MagicMock(return_value=[])
     hass.config_entries.async_wait_initialized = AsyncMock()
-    # HA Dev uses async_create_task to run the native ChatLog delta reader.
-    hass.async_create_task.side_effect = asyncio.create_task
+    def create_chat_log_task(coro, *, name=None, **kwargs):
+        # The native stream needs its reader and tool workers. Other mocked
+        # subsystems retain independent control of when their workers run.
+        if name and name.startswith(("chat_log_stream_", "llm_tool_")):
+            return asyncio.create_task(coro, name=name, **kwargs)
+        return DEFAULT
+
+    hass.async_create_task.side_effect = create_chat_log_task
     hass.async_create_background_task.side_effect = (
         lambda coro, name, **_kwargs: asyncio.create_task(coro, name=name)
     )
