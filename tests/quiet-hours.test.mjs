@@ -114,7 +114,7 @@ test("renders schedule semantics and automation hooks in plain language", () => 
   assert.match(html, /Caps louder satellites/);
   assert.match(html, /Caps louder satellites/);
   assert.match(html, /when Quiet Hours starts or they become available/);
-  assert.match(html, /Your later volume changes are kept/);
+  assert.match(html, /Later volume changes by you or automations are kept/);
   assert.match(html, /Unchanged speakers restore their original volume/);
   assert.match(html, /up to its original volume/);
   assert.match(html, /Other audio is affected too/);
