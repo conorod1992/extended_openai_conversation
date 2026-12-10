@@ -333,6 +333,9 @@ async function hiddenReason(control, width) {
     if (element.closest(".mobile-destinations,.mobile-search-toggle,[data-mobile-scope]") && viewportWidth > 800) return "desktop-mobile-nav";
     if (element.closest(".top-nav") && viewportWidth <= 800) return "mobile-desktop-nav";
     if (element.closest(".subsection-nav") && viewportWidth <= 800) return "mobile-subsection-nav";
+    if (element.matches(".ha-sidebar-fallback") && !element.getRootNode().host.hasAttribute("data-ha-sidebar")) {
+      return "host-sidebar-unavailable";
+    }
     if (element.closest(".eoc-agent-context-row>.agent-picker") && viewportWidth <= 800) return "mobile-desktop-scope";
     if (element.closest("header:not([data-mobile-search-open]) .eoc-global-search") && viewportWidth <= 800) return "closed-mobile-search";
     if (element.closest(".broadcast-back")) return "closed-broadcast-destination";
@@ -493,6 +496,7 @@ test.describe("all rendered controls remain reachable across shipped routes and 
             () => panel.evaluate((host) => host._viewKey?.()),
             {message: `${viewport.name}/${route}: route did not settle`},
           ).toBe(route);
+          await panel.evaluate((host, narrow) => { host.narrow = narrow; }, viewport.width <= 800);
 
           if (route === "capabilities/quiet-hours") {
             await expect(panel.getByRole("button", {name:"Use replacement satellite"})).toBeVisible();
