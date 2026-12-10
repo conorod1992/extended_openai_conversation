@@ -574,10 +574,10 @@ test("model selection has one lookup/validation path and retains reasoning defau
 });
 
 test("a late model catalog response does not redirect typing from the title into the model", async ({page}) => {
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   const panel = page.locator("extended-openai-management-panel");
   const title = panel.locator('[data-config="__title"]');
-  await expect(title).toBeVisible();
+  await expect(panel.locator('[data-config="chat_model"]')).toBeVisible();
   await expect.poll(() => page.evaluate(() => Boolean(window.browserHarness.panel._modelCatalogData))).toBe(true);
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const originalModel = await panel.evaluate(host => host._draft.chat_model);
@@ -585,25 +585,30 @@ test("a late model catalog response does not redirect typing from the title into
     const {panel} = window.browserHarness;
     const call = panel._hass.callWS.bind(panel._hass);
     panel._hass.callWS = (message) => message.type.endsWith("/model_catalog")
-      ? new Promise((resolve, reject) => { window.resolveLateCatalog = () => call(message).then(result => resolve({...result, model_capabilities:{api:{responses:true, chat_completions:false}}}), reject); })
+      ? new Promise((resolve, reject) => { window.resolveLateCatalog = () => call(message).then(result => {
+        window.lateCatalogReturned = true;
+        resolve({...result, model_capabilities:{api:{responses:true, chat_completions:false}}});
+      }, reject); })
       : call(message);
     panel._modelCatalogData = null;
     panel._render();
   });
   await expect.poll(() => page.evaluate(() => typeof window.resolveLateCatalog)).toBe("function");
+  await panel.evaluate(host => host._navigate("assistant", "basics"));
   await title.fill("Late catalog title");
   await expect.poll(() => page.evaluate(() => window.browserHarness.panel.shadowRoot.activeElement?.dataset.config)).toBe("__title");
   await page.evaluate(() => window.resolveLateCatalog());
-  await expect.poll(() => panel.evaluate(host => host._modelCatalogData?.model_capabilities?.api?.chat_completions)).toBe(false);
+  await expect.poll(() => page.evaluate(() => window.lateCatalogReturned)).toBe(true);
   await page.keyboard.insertText("!");
   const typedTitle = await title.inputValue();
   expect(typedTitle).toMatch(/^(?:!Late catalog title|Late catalog title!)$/);
   expect(await panel.evaluate(host => host._draft.chat_model)).toBe(originalModel);
   await expect.poll(() => page.evaluate(() => window.browserHarness.panel.shadowRoot.activeElement?.dataset.config)).toBe("__title");
   await title.press("Tab");
-  await expect.poll(() => page.evaluate(() => window.browserHarness.panel._modelCatalogData?.requested_model)).toBe(originalModel);
   await expect(title).toHaveValue(typedTitle);
-  expect(await panel.evaluate(host => host._draft.chat_model)).toBe(originalModel);
+  await panel.evaluate(host => host._navigate("assistant", "model-responses"));
+  expect(await panel.evaluate(host => host._draftTitle)).toBe(typedTitle);
+  await expect(panel.locator('[data-config="chat_model"]')).toHaveValue(originalModel);
 });
 
 for (const scenario of [

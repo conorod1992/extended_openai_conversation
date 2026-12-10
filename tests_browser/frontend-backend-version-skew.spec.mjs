@@ -76,14 +76,14 @@ test("old tab cannot overwrite a newer candidate save", async ({context, request
   await newPage.goto(fixtureUrl({client: "new"}));
   newPanel = newPage.locator("extended-openai-management-panel");
   await expect(newPanel.locator('[data-config="__title"]')).toHaveValue(authoritativeTitle);
-  await newPanel.locator('button[data-subsection="model-responses"]:visible').click();
+  await newPanel.locator('.subsection-nav button[data-subsection="model-responses"]').click();
   await expect(newPanel.locator('[data-config="chat_model"]')).toHaveValue(expectedModel);
 
   // Reloading Tab A onto the candidate frontend converges to the same backend state.
   await oldPage.goto(fixtureUrl({client: "old-reloaded"}));
   oldPanel = oldPage.locator("extended-openai-management-panel");
   await expect(oldPanel.locator('[data-config="__title"]')).toHaveValue(authoritativeTitle);
-  await oldPanel.locator('button[data-subsection="model-responses"]:visible').click();
+  await oldPanel.locator('.subsection-nav button[data-subsection="model-responses"]').click();
   await expect(oldPanel.locator('[data-config="chat_model"]')).toHaveValue(expectedModel);
 
   const oldCalls = await oldPage.evaluate(() => window.browserHarness.calls);
