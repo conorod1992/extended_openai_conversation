@@ -28,6 +28,10 @@ export const SETTING_LOOKUP = Object.freeze({
     "label": "Correct safe tool-call errors automatically",
     "aliases": "correct safe tool-call errors automatically lets the assistant correct and retry safe tool-call mistakes when no action could already have started. tool function error recovery retry safe function_tool_error_recovery"
   },
+  "camera_inspection": {
+    "label": "Enable camera inspection",
+    "aliases": "enable camera inspection allows the assistant to send a still from a camera exposed to assist to openai. camera inspection still snapshot parcel door vision assist camera_inspection"
+  },
   "continue_conversation": {
     "label": "Listen for a follow-up",
     "aliases": "listen for a follow-up whether home assistant keeps listening after a response. continue conversation follow up voice continue_conversation"
