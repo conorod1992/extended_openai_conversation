@@ -12,6 +12,10 @@ on:
         description: "Run just the two-request prompt cache journey"
         default: false
         type: boolean
+      hosted_tool_search_benchmark:
+        description: "Run the Sol benchmark on the dedicated benchmark branch"
+        default: false
+        type: boolean
       camera:
         description: "Run just the camera transport probe, or the probe and real HA camera turn"
         required: false
@@ -40,6 +44,75 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  hosted-tool-search-benchmark:
+    if: >-
+      github.repository == 'conorod1992/extended_openai_conversation' &&
+      github.actor == 'conorod1992' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/codex/hosted-tool-search-benchmark' &&
+      inputs.hosted_tool_search_benchmark && inputs.model == 'gpt-6.2-sol'
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    container:
+      image: ghcr.io/${{ github.repository_owner }}/extended-openai-ci-stable:ha-stable
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      LIVE_OPENAI_E2E_MODEL: gpt-6.2-sol
+      LIVE_OPENAI_E2E_PROFILE: hosted-tool-search
+      LIVE_OPENAI_E2E_REPORT: ${{ github.workspace }}/hosted-tool-search-report.json
+      PYTHONPATH: ${{ github.workspace }}
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Reconcile established live runner dependencies
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git rev-parse HEAD
+          python ci/install_ha_dependencies.py \
+            --manifest custom_components/extended_openai_conversation_responses/manifest.json \
+            --integration infrared --integration radio_frequency
+          pip check
+      - name: Run bounded synthetic EOAI turns
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          if [ -z "${OPENAI_API_KEY:-}" ]; then
+            echo "::error::Repository secret OPENAI_API_KEY is not configured."
+            exit 1
+          fi
+          pytest tests_real_ha/test_live_openai_full_e2e.py -q --noconftest -p pytest_timeout --timeout=1020
+      - name: Publish sanitised results
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          from pathlib import Path
+          from tests_real_ha.live_hosted_tool_search import summary
+
+          path = Path(os.environ["LIVE_OPENAI_E2E_REPORT"])
+          if path.exists():
+              payload = json.loads(path.read_text())
+              print(f"Checkout SHA: `{payload['checkout_sha']}`")
+              if "benchmark" in payload:
+                  print(summary(payload["benchmark"]))
+          PY
+      - name: Upload sanitised results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: hosted-tool-search-results
+          path: hosted-tool-search-report.json
+
   camera:
     name: Camera Responses continuation / SDK ${{ matrix.sdk }}
     if: >-
