@@ -218,6 +218,23 @@
     ]
   },
   {
+    "owner": "recorder_pause_history",
+    "classification": "best_effort_or_coalesced",
+    "guarantee": "Home Assistant coalesces confirmed Recorder enablement changes into an atomic file and flushes pending evidence on orderly shutdown. Unreadable or discarded evidence limits targeted history coverage.",
+    "stores": [
+      {
+        "module": "recorder_state_history.py",
+        "constructor": "_RecorderPauseStore",
+        "count": 1
+      }
+    ],
+    "evidence": [
+      "tests_real_ha/test_recorder_pause_restart.py::test_recorder_pause_and_rejected_attempts_across_process_restart",
+      "tests/test_state_history.py::test_bad_pause_store_is_unavailable_without_overwriting_it",
+      "tests/test_state_history.py::test_evicted_pause_boundaries_leave_coverage_unknown"
+    ]
+  },
+  {
     "owner": "backup_restore_journal",
     "classification": "transactional_durable",
     "guarantee": "Journal writes use explicit disk read-back because HA Store can swallow WriteError; a process-fresh strict reader verifies decisions and preserves unreadable evidence; unresolved journals quarantine their exact assistant until recovery converges.",
