@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
+import re
 from typing import Any, Literal
 
 from homeassistant.components import conversation
@@ -20,6 +21,21 @@ from .provider_output_budget import (
 type ProviderOutputKind = Literal[
     "answer", "commentary", "reasoning", "hosted_tool", "replay_only"
 ]
+
+OUTPUT_CUTOFF_NOTICE = "I hit the response limit. Say 'continue' if you want the rest."
+_COMPLETE_TEXT = re.compile(r"[.!?。\uff01\uff1f](?=\s|$)|\n")
+
+
+def completed_cutoff_prefix(text: str) -> str:
+    """Keep complete prose or lines before the provider stopped mid-answer."""
+    end = 0
+    for boundary in _COMPLETE_TEXT.finditer(text):
+        end = boundary.end()
+    answer = text[:end].strip()
+    # A cut-off Markdown fence is not a completed text or code block.
+    if answer.count("```") % 2:
+        answer = answer[: answer.rfind("```")].rstrip()
+    return answer
 
 
 def classify_provider_output(item: Any) -> ProviderOutputKind:

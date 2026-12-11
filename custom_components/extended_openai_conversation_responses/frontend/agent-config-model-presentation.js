@@ -74,6 +74,20 @@ export function modelFieldPresentation(panel, key, value) {
   const data = catalog?.requested_model === capabilityModelForPanel(panel, config)
     && (!catalog.requested_provider || catalog.requested_provider === modelProviderForPanel(panel)) ? catalog : null;
   const metadata = modelCapabilitiesForDraft(panel);
+  if (key === "response_verbosity") {
+    const effort = config.reasoning_effort ?? metadata.recommended_profile?.reasoning_effort ?? "null";
+    const route = config.api_mode === "auto"
+      ? metadata.auto_paths?.[`${effort}:${Number(toolsRequired(config))}:${Number(Boolean(config.web_search))}`]
+      : config.api_mode;
+    const direct = panel?._result?.hosted_web_search_provider_supported
+      ?? panel?._configData?.hosted_web_search_provider_supported;
+    const supported = direct === true
+      && metadata.supports_response_verbosity === true && route === "responses";
+    return supported ? {} : {
+      disabled: true,
+      note: "Available on supported models using direct OpenAI Responses. Your saved preference is kept.",
+    };
+  }
   if (key === "chat_model" && data) {
     const note = metadata.status === "deprecated"
       ? `Deprecated model. It remains selected for this existing configuration and will not be changed automatically.${metadata.lifecycle_note ? ` ${metadata.lifecycle_note}` : ""}`
@@ -148,6 +162,23 @@ export function modelFieldNotes(panel, presentation) {
 // Catalogue work can finish after focus moves to another editable field. Keep
 // the mounted API selector current without replacing controls or moving focus.
 export function refreshApiModePresentation(panel) {
+  const verbosity = panel.shadowRoot?.querySelector?.('[data-config="response_verbosity"]');
+  if (verbosity) {
+    const state = modelFieldPresentation(panel, "response_verbosity", verbosity.value);
+    verbosity.disabled = Boolean(state.disabled);
+    const field = verbosity.closest("[data-setting]");
+    let note = field.querySelector(".capability-note");
+    if (state.note) {
+      if (!note) {
+        note = document.createElement("small");
+        note.className = "capability-note";
+        field.append(note);
+      }
+      note.textContent = state.note;
+    } else {
+      note?.remove();
+    }
+  }
   const control = panel.shadowRoot?.querySelector?.('[data-config="api_mode"]');
   if (!control) return;
   const presentation = modelFieldPresentation(panel, "api_mode", control.value);

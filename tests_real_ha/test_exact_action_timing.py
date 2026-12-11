@@ -40,6 +40,10 @@ from custom_components.extended_openai_conversation_responses.ha_llm_tools impor
 from custom_components.extended_openai_conversation_responses.local_intents import (
     CONF_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI,
 )
+from custom_components.extended_openai_conversation_responses.management_ui import (
+    async_management_command,
+    persisted_config_projection,
+)
 from custom_components.extended_openai_conversation_responses.management_request_preview import (
     async_preview_effective_request,
 )
@@ -2487,14 +2491,21 @@ async def test_recognised_future_request_stops_explicit_now(hass, monkeypatch):
         monkeypatch,
         agent,
         [
-            _responses_sse_tool_call(
-                tool_arguments={**_TOOL_ARGUMENTS, "timing": {"mode": "now"}}
-            ),
+            _responses_sse_tool_call(tool_arguments=arguments)
+            for arguments in (
+                {**_TOOL_ARGUMENTS, "timing": {"mode": "now"}},
+                _TOOL_ARGUMENTS,
+            )
         ],
     )
-    result = await _converse(hass, agent, "Turn off the light in 20 minutes")
-    assert "This request requires a future action" in str(wire.requests[0]["body"])
-    assert result.response.error_code
+    for _ in range(2):
+        result = await _converse(hass, agent, "Turn off the light in 20 minutes")
+        assert result.response.error_code
+    assert len(wire.requests) == 2
+    assert all(
+        "This request requires a future action" in str(request["body"])
+        for request in wire.requests
+    )
     assert not calls
     assert not hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]._records
 
@@ -3199,13 +3210,22 @@ async def test_exact_and_legacy_jobs_dispatch_from_saved_queue(
         _NAME, {**_TOOL_ARGUMENTS, "delay": {"seconds": 20}}, rule_context
     )
     (legacy,) = manager._records.values()
-    options = dict(agent.subentry.data)
-    tool = {**deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0]), "action_timing": True}
-    options[CONF_FUNCTION_TOOLS] = [tool]
-    normalized = normalize_agent_config(options)
-    hass.config_entries.async_update_subentry(
-        agent.entry, agent.subentry, data=normalized
+    admin = await hass.auth.async_create_user("Timing admin", group_ids=["system-admin"])
+    upgraded = await async_management_command(
+        hass,
+        admin.id,
+        True,
+        {
+            "section": "tools",
+            "action": "upgrade_timing",
+            "entry_id": entry_id,
+            "subentry_id": agent.subentry.subentry_id,
+            "revision": persisted_config_projection(agent.subentry).revision,
+            "name": _NAME,
+        },
     )
+    assert upgraded["functions"][0]["action_timing"]
+    assert manager._records == {legacy.call_id: legacy}
     await hass.async_block_till_done()
     assert await hass.config_entries.async_reload(entry_id)
     await hass.async_block_till_done()

@@ -165,12 +165,16 @@ function functionGroupAssignment(panel, tool, index) {
   return `<label class="function-group-assignment-control${current?.enabled === false ? " is-disabled-group" : ""}" title="${panel._e(title)}"><span class="sr-only">Function group for ${panel._e(name)}</span><ha-icon class="function-group-assignment-icon" icon="mdi:folder-outline" aria-hidden="true"></ha-icon><select class="function-group-assignment" data-index="${index}" aria-label="Function group for ${panel._e(name)}">${assignmentOptions(panel, groups, current?.id || "")}</select></label>`;
 }
 
+function showTimingUpgrade(panel, tool) {
+  return !tool.action_timing && panel._result?.timing_upgrade_tools?.includes(tool.spec?.name);
+}
+
 function functionToolCard(panel, tool, allTools) {
   const index = allTools.indexOf(tool);
   const assignment = functionGroupAssignment(panel, tool, index);
   if (isHALlmTool(tool)) return renderHAToolCard(panel, tool, index, assignment);
   const enabled = isFunctionToolEnabled(tool);
-  return `<article class="list-card tool-card ${enabled ? "" : "is-disabled"}" data-tool-key="${panel._e(tool.spec?.name || "")}" data-tool-index="${index}" data-tool-search="${panel._e(`${tool.spec?.name || ""} ${tool.spec?.description || ""} ${tool.function?.type || ""} ${enabled ? "enabled" : "disabled"}`.toLowerCase())}"><div class="card-main"><div class="tool-title"><h4>${panel._e(tool.spec?.name||"Unnamed tool")}</h4><span class="type-badge">${panel._e(tool.function?.type||"Unknown type")}</span>${enabled ? "" : '<span class="disabled-badge">Disabled</span>'}</div><p class="description">${panel._e(tool.spec?.description||"No description")}</p>${assignment}</div><div class="actions tool-card-actions"><label class="tool-enabled-control"><span>Enabled</span><span class="switch-control"><input class="tool-enabled" data-index="${index}" type="checkbox" role="switch" aria-label="Enable ${panel._e(tool.spec?.name||"Function Tool")}" ${enabled ? "checked" : ""}><span class="switch-track" aria-hidden="true"></span></span></label><button type="button" class="secondary edit-tool" data-index="${index}">Edit</button><button type="button" class="secondary duplicate-tool" data-index="${index}">Duplicate</button><button type="button" class="danger delete-tool" data-index="${index}">Delete</button></div></article>`;
+  return `<article class="list-card tool-card ${enabled ? "" : "is-disabled"}" data-tool-key="${panel._e(tool.spec?.name || "")}" data-tool-index="${index}" data-tool-search="${panel._e(`${tool.spec?.name || ""} ${tool.spec?.description || ""} ${tool.function?.type || ""} ${enabled ? "enabled" : "disabled"}`.toLowerCase())}"><div class="card-main"><div class="tool-title"><h4>${panel._e(tool.spec?.name||"Unnamed tool")}</h4><span class="type-badge">${panel._e(tool.function?.type||"Unknown type")}</span>${enabled ? "" : '<span class="disabled-badge">Disabled</span>'}</div><p class="description">${panel._e(tool.spec?.description||"No description")}</p>${assignment}</div><div class="actions tool-card-actions"><label class="tool-enabled-control"><span>Enabled</span><span class="switch-control"><input class="tool-enabled" data-index="${index}" type="checkbox" role="switch" aria-label="Enable ${panel._e(tool.spec?.name||"Function Tool")}" ${enabled ? "checked" : ""}><span class="switch-track" aria-hidden="true"></span></span></label>${showTimingUpgrade(panel, tool) ? `<button type="button" class="secondary upgrade-tool-timing" data-index="${index}">Upgrade to timing-aware Execute services</button>` : ""}<button type="button" class="secondary edit-tool" data-index="${index}">Edit</button><button type="button" class="secondary duplicate-tool" data-index="${index}">Duplicate</button><button type="button" class="danger delete-tool" data-index="${index}">Delete</button></div></article>`;
 }
 
 function functionGroupCard(panel, group, tools) {
@@ -254,7 +258,7 @@ export function reconcileTools(panel, {repairCards} = {}) {
   tools.forEach((tool, index) => {
     const name = tool.spec?.name || "";
     const info = isHALlmTool(tool) && panel._haCatalogAgent === panel._agentId ? panel._haCatalog?.saved?.[name] : null;
-    const record = keyedElement(state.tools, name, JSON.stringify([tool, info]), () => functionToolCard(panel, tool, tools));
+    const record = keyedElement(state.tools, name, JSON.stringify([tool, info, showTimingUpgrade(panel, tool)]), () => functionToolCard(panel, tool, tools));
     const card = record.node;
     record.indices ||= [card, ...card.querySelectorAll("[data-index]")];
     for (const node of record.indices) setAttribute(node, node === card ? "data-tool-index" : "data-index", index);
@@ -391,6 +395,22 @@ function bindToolCollection(panel) {
     const index = collectionToolIndex(panel, button);
     const tool = panel._draft.functions[index];
     if (!tool) return;
+    if (button.matches(".upgrade-tool-timing")) {
+      const submission = captureConfigurationSubmission(panel);
+      button.disabled = true;
+      try {
+        const result = await panel._call("tools", "upgrade_timing", {name: tool.spec.name, revision: submission.revision});
+        await completeFunctionMutation(panel, result, submission, "Execute services upgraded", () => {
+          panel._render();
+          panel.shadowRoot.querySelector(`[data-tool-key="${CSS.escape(tool.spec.name)}"] .edit-tool`)?.focus();
+        });
+      } catch (error) {
+        if (configurationSubmissionIsCurrent(panel, submission)) panel._toast(error.message || String(error), true);
+      } finally {
+        button.disabled = false;
+      }
+      return;
+    }
     if (button.matches(".edit-tool")) return openTool(panel, index);
     if (button.matches(".duplicate-tool")) {
       const copy = clone(tool);
@@ -477,7 +497,7 @@ function functionAcknowledgement(result) {
 }
 
 export function synchronizePersistedFunctions(panel, result, submission = captureConfigurationSubmission(panel)) {
-  if (!reconcileConfigurationAcknowledgement(panel, functionAcknowledgement(result), submission, {fields:["functions", "function_groups"], metadata:["function_repair"]})) return false;
+  if (!reconcileConfigurationAcknowledgement(panel, functionAcknowledgement(result), submission, {fields:["functions", "function_groups"], metadata:["function_repair", "timing_upgrade_tools"]})) return false;
   panel._result = panel._configData;
   return true;
 }
@@ -486,7 +506,7 @@ function completeFunctionMutation(panel, result, submission, message, refresh = 
   requireMutationAcknowledgement(typeof result?.revision === "string" && result.revision.length > 0
     && Array.isArray(result.functions) && Array.isArray(result.function_groups), "saving Function configuration");
   return completeConfigurationAcknowledgement(panel, functionAcknowledgement(result), submission, {
-    fields:["functions", "function_groups"], metadata:["function_repair"], message, response:result,
+    fields:["functions", "function_groups"], metadata:["function_repair", "timing_upgrade_tools"], message, response:result,
     refresh:() => {
       if (!panel._viewKey || panel._viewKey() === "capabilities/functions") panel._result = panel._configData;
       return refresh();

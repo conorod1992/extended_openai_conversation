@@ -509,7 +509,9 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
                     {
                         "subentry_type": "conversation",
                         "data": _new_agent_options(
-                            agent_config_defaults(), data, client=client
+                            agent_config_defaults(new_assistant=True),
+                            data,
+                            client=client,
                         ),
                         "title": DEFAULT_CONVERSATION_NAME,
                         "unique_id": None,
@@ -637,7 +639,7 @@ class ExtendedOpenAISubentryFlowHandler(ConfigSubentryFlow):
     ) -> SubentryFlowResult:
         """Add a subentry."""
         self.options = _new_agent_options(
-            agent_config_defaults(),
+            agent_config_defaults(new_assistant=True),
             self._get_entry().data,
             client=getattr(self._get_entry(), "runtime_data", None),
         )

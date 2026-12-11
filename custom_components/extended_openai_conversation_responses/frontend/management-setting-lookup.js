@@ -36,6 +36,10 @@ export const SETTING_LOOKUP = Object.freeze({
     "label": "Listen for a follow-up",
     "aliases": "listen for a follow-up whether home assistant keeps listening after a response. continue conversation follow up voice continue_conversation"
   },
+  "response_verbosity": {
+    "label": "Response verbosity",
+    "aliases": "response verbosity prefer shorter or fuller answers on supported models. verbose concise detail answer length response_verbosity"
+  },
   "temperature": {
     "label": "Response creativity (temperature)",
     "aliases": "response creativity (temperature) controls how varied supported model responses may be. temperature creative predictable temperature"

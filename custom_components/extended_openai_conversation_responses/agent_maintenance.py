@@ -310,5 +310,6 @@ async def management_command_lease(
             and bool(config.keys() & SHORTCUT_CONFIG_FIELDS)
         )
     )
+    needs_exclusive |= message.get("section") == "tools" and action == "upgrade_timing"
     async with gate.exclusive() if needs_exclusive else gate.shared():
         yield

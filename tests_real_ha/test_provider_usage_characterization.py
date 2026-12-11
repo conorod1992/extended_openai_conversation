@@ -228,7 +228,10 @@ async def test_public_stream_usage_matches_accounting_storage_and_diagnostics(
     monkeypatch.setattr(manager, "async_record_request", record)
     wire = _install_wire(monkeypatch, agent, [_body(mode, kind, limited)])
     result = await _say(hass, agent)
-    assert (result.response.error_code is not None) == limited
+    assert result.response.error_code is None
+    if limited:
+        assert "I hit the response limit" in result.response.as_dict()["speech"]["plain"]["speech"]
+        assert not result.continue_conversation
     assert len(wire.requests) == len(captured) == len(manager.requests) == 1
     expected = _provider_expected(kind)
     for key in (
@@ -275,7 +278,10 @@ async def test_later_empty_terminal_preserves_genuine_snapshot(
     agent = await _agent(hass, mode)
     _install_wire(monkeypatch, agent, [_body(mode, kind, limited, prior_full=True)])
     result = await _say(hass, agent)
-    assert (result.response.error_code is not None) == limited
+    assert result.response.error_code is None
+    if limited:
+        assert "I hit the response limit" in result.response.as_dict()["speech"]["plain"]["speech"]
+        assert not result.continue_conversation
     expected = _provider_expected("full" if kind in {"missing", "zero"} else kind)
     if kind == "output":
         # The partial report supplies its own total but omits the known input.

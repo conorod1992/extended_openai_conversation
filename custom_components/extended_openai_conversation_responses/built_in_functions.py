@@ -6,6 +6,7 @@ from copy import deepcopy
 from typing import Any
 
 from .action_timing import ACTION_TIMING_OPTION
+from .native_function_schema_migration import stock_execute_services_schema
 from .resource_limits import MAX_NATIVE_SERVICE_ACTIONS
 from .safety_hardening import (
     MAX_HISTORY_ENTITY_IDS,
@@ -291,6 +292,47 @@ BUILT_IN_FUNCTION_PRESETS: tuple[dict[str, Any], ...] = (
         "Return the current Home Assistant user's display name.",
     ),
 )
+
+
+def execute_services_preset() -> dict[str, Any]:
+    """Return a detached copy of the maintained timing-aware preset."""
+    return deepcopy(
+        next(
+            preset["tool"]
+            for preset in BUILT_IN_FUNCTION_PRESETS
+            if preset["implementation"] == "execute_service"
+        )
+    )
+
+
+def can_upgrade_execute_services(tool: dict[str, Any]) -> bool:
+    """Offer the upgrade only on an unmodified batch action contract."""
+    return tool.get(ACTION_TIMING_OPTION) is not True and (
+        stock_execute_services_schema(tool)
+        or (
+            tool.get("function") == {"type": "native", "name": "execute_service"}
+            and isinstance(spec := tool.get("spec"), dict)
+            and not (spec.keys() - {"name", "description", "strict", "parameters"})
+            and spec.get("strict") is False
+            and spec.get("parameters")
+            == execute_services_preset()["spec"]["parameters"]
+        )
+    )
+
+
+def timing_upgrade_tools(tools: Any) -> list[str]:
+    """Project backend-verified eligibility without changing authored cards."""
+    return (
+        [
+            tool["spec"]["name"]
+            for tool in tools
+            if isinstance(tool, dict)
+            and can_upgrade_execute_services(tool)
+            and isinstance(tool["spec"].get("name"), str)
+        ]
+        if isinstance(tools, list)
+        else []
+    )
 
 
 def built_in_function_catalog(

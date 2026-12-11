@@ -165,9 +165,10 @@ class FunctionValidationInfrastructureError(HomeAssistantError):
 class TokenLengthExceededError(HomeAssistantError):
     """Provider reported a length ceiling, with or without a configured cap."""
 
-    def __init__(self, token: int | None) -> None:
+    def __init__(self, token: int | None, *, partial_answer: str = "") -> None:
         """Retain the effective request limit, if one was actually sent."""
         self.token = token
+        self.partial_answer = partial_answer
         super().__init__(str(self))
 
     def __str__(self) -> str:

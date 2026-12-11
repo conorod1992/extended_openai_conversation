@@ -261,6 +261,32 @@ def _migrate_statistics_schema(tool: dict[str, Any]) -> bool:
     return True
 
 
+def stock_execute_services_schema(tool: dict[str, Any]) -> bool:
+    """Recognize the exact historical or already-migrated batch schema."""
+    spec = tool.get("spec")
+    if (
+        not isinstance(spec, dict)
+        or tool.get("function") != {"type": "native", "name": "execute_service"}
+        or spec.keys() - {"name", "description", "parameters", "strict"}
+    ):
+        return False
+    shape = {
+        key: value for key, value in spec.items() if key not in {"name", "description"}
+    }
+    for parameters in (
+        _LEGACY_DEFAULT_EXECUTE_SERVICE_PARAMETERS,
+        _LEGACY_PRESET_EXECUTE_SERVICE_PARAMETERS,
+    ):
+        legacy = {"parameters": parameters}
+        candidate = {"spec": legacy}
+        if shape == legacy:
+            return True
+        _migrate_service_schema(candidate, "execute_service")
+        if shape == candidate["spec"]:
+            return True
+    return False
+
+
 def migrate_legacy_stock_native_function_tools(
     tools: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], bool]:

@@ -19,6 +19,7 @@ export const SETTINGS_INDEX = [
   ]),
 
   ...settingsFor("assistant", "model-responses", [
+    ["Response verbosity", "Prefer shorter or fuller answers on supported models.", "verbose concise detail answer length", "response_verbosity"],
     ["Response creativity (temperature)", "Controls how varied supported model responses may be.", "temperature creative predictable", "temperature", {capability:"supports_temperature"}],
     ["Response diversity (Top P)", "Controls how widely a supported model samples possible words.", "top p diversity sampling", "top_p", {capability:"supports_top_p"}],
     ["Reasoning effort", "How much work a supported model spends on difficult tasks.", "reasoning thinking effort", "reasoning_effort", {capability:"supports_reasoning_effort"}],

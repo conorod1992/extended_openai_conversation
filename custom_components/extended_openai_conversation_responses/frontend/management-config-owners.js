@@ -9,6 +9,7 @@ export const CONFIG_OWNER_BY_KEY = Object.freeze({
   "function_tool_error_recovery": "assistant/basics",
   "camera_inspection": "assistant/basics",
   "continue_conversation": "assistant/basics",
+  "response_verbosity": "assistant/model-responses",
   "temperature": "assistant/model-responses",
   "top_p": "assistant/model-responses",
   "reasoning_effort": "assistant/model-responses",

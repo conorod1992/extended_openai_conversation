@@ -9,6 +9,7 @@ import httpx
 from openai import AuthenticationError
 import pytest
 import voluptuous as vol
+import yaml
 
 from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 from homeassistant.const import CONF_API_KEY, CONF_NAME
@@ -558,6 +559,8 @@ async def test_conversation_subentry_add_uses_real_subentry_manager(
         created = entry.subentries[new_ids.pop()]
         assert created.subentry_type == "conversation"
         assert created.data[CONF_SKILLS] == ["weather"]
+        assert yaml.safe_load(created.data["functions"])[0]["action_timing"] is True
+        assert created.data["response_verbosity"] == "default"
     finally:
         await _unload_entry(hass, entry)
 
