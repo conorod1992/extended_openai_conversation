@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from contextlib import suppress
 from datetime import timedelta
 import json
@@ -11,6 +12,9 @@ from pathlib import Path
 import pytest
 import voluptuous as vol
 
+from custom_components.extended_openai_conversation_responses.agent_config import (
+    configured_function_tools_from_data,
+)
 from custom_components.extended_openai_conversation_responses.const import (
     API_MODE_CHAT_COMPLETIONS,
     API_MODE_RESPONSES,
@@ -30,6 +34,10 @@ from custom_components.extended_openai_conversation_responses.ha_schema import (
 from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
     is_tool_result_content,
     tool_result_data,
+)
+from custom_components.extended_openai_conversation_responses.native_action_plan import (
+    NativeAction,
+    NativeActionPlan,
 )
 from custom_components.extended_openai_conversation_responses.strict_store import (
     PropagatingWriteStore,
@@ -59,6 +67,7 @@ _TARGET = "light.planned_target"
 _OTHER = "light.planned_other"
 _NOW = {"mode": "now"}
 _LATER = {"mode": "at", "local_time": "2026-12-02T23:00:00"}
+_DUE_AT = "2026-12-02T23:00:00+00:00"
 
 
 @pytest.fixture
@@ -68,6 +77,133 @@ def real_store_io():
 
 def _call(call_id, timing, *actions):
     return call_id, _NAME, {"list": list(actions), "timing": timing}
+
+
+@pytest.fixture
+def saved_action():
+    return NativeAction(
+        domain="light",
+        service="turn_on",
+        service_data={"entity_id": [_TARGET], "brightness": 55},
+        scope=((_TARGET, None),),
+        effect_identity="a" * 64,
+    )
+
+
+@pytest.mark.parametrize(
+    ("implementation", "count"), [("execute_service_single", 1), ("execute_service", 2)]
+)
+def test_stored_native_plan_round_trip(saved_action, implementation, count):
+    plan = NativeActionPlan(implementation, _DUE_AT, (saved_action,) * count)
+    persisted = json.loads(json.dumps(plan.as_dict()))
+    assert NativeActionPlan.from_storage(persisted, _DUE_AT) == plan
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        pytest.param({"version": True}, "native plan", id="boolean-version"),
+        pytest.param({"version": 2}, "native plan", id="unknown-version"),
+        pytest.param(
+            {"due_at": "2026-12-03T23:00:00+00:00"}, "native plan", id="due-time-mismatch"
+        ),
+        pytest.param(
+            {"implementation": "execute_service_single"},
+            "single-service plan",
+            id="single-with-two-actions",
+        ),
+    ],
+)
+def test_stored_native_plan_rejects_malformed_header(saved_action, changes, message):
+    plan = NativeActionPlan("execute_service", _DUE_AT, (saved_action, saved_action))
+    with pytest.raises(ValueError, match=message):
+        NativeActionPlan.from_storage({**plan.as_dict(), **changes}, _DUE_AT)
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        pytest.param({"extra": True}, "native record", id="unexpected-field"),
+        pytest.param({"service_data": []}, "native record", id="invalid-service-data"),
+        pytest.param(
+            {"domain": "LIGHT"},
+            "native record is not normalized",
+            id="noncanonical-domain",
+        ),
+        pytest.param({"scope": [_TARGET]}, "target scope", id="wrong-scope-shape"),
+        pytest.param({"scope": [["invalid", None]]}, "target scope", id="bad-entity-id"),
+        pytest.param(
+            {"scope": [[_TARGET, None], [_TARGET, "another-registry-id"]]},
+            "target scope is not normalized",
+            id="duplicate-entity",
+        ),
+        pytest.param(
+            {"scope": [[_TARGET, None], [_OTHER, None]]},
+            "target scope is not normalized",
+            id="unsorted-entities",
+        ),
+        pytest.param({"effect_identity": "z" * 64}, "effect identity", id="bad-digest"),
+    ],
+)
+def test_stored_native_plan_rejects_malformed_action(saved_action, changes, message):
+    plan = NativeActionPlan("execute_service", _DUE_AT, (saved_action,)).as_dict()
+    plan["actions"][0].update(changes)
+    with pytest.raises(ValueError, match=message):
+        NativeActionPlan.from_storage(plan, _DUE_AT)
+
+
+@pytest.mark.parametrize("api", _APIS)
+async def test_budget_refusal_settles_future_and_held_action(
+    hass, freezer, monkeypatch, real_store_io, api
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    agent = await _timed_agent(hass, api, max_function_calls=1)
+    effects = await _install_timing_lights(hass, _TARGET, _OTHER, initially_on=True)
+    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    _, text, _ = _wire_formats(api)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _wire_batch(
+                api,
+                _call("held", _NOW, _timing_light_action(_TARGET, service="turn_off")),
+                _call("independent", _NOW, _timing_light_action(_OTHER, brightness=80)),
+                _call("future", _LATER, _timing_light_action(_TARGET, brightness=55)),
+            ),
+            text("The future action could not be scheduled."),
+        ],
+    )
+
+    reply = await _converse(hass, agent, "Turn one light off now and back on at 11 pm")
+    assert reply.response.error_code is None
+    assert effects == [(_OTHER, 80)]
+    assert hass.states.get(_TARGET).state == "on"
+    assert not manager._records
+    assert not (await manager._store.async_load() or {}).get("calls")
+
+    _, continuation = wire.requests
+    assert _wire_result(api, continuation, "independent")["result"][0]["success"]
+    assert _wire_result(api, continuation, "future")["result"] == {
+        "status": "not_executed",
+        "reason": "not executed: request Function Tool limit reached",
+    }
+    held = _wire_result(api, continuation, "held")["result"]
+    assert held["status"] == "error"
+    session = hass.data[DATA_CHAT_SESSION][reply.conversation_id]
+    with conversation.async_get_chat_log(hass, session) as log:
+        retained = [
+            call.id
+            for item in log.content
+            if isinstance(item, conversation.AssistantContent)
+            for call in item.tool_calls or ()
+        ]
+        results = [
+            item.tool_call_id for item in log.content if is_tool_result_content(item)
+        ]
+    expected = {"held": 1, "independent": 1, "future": 1}
+    assert Counter(retained) == Counter(results) == expected
 
 
 @pytest.mark.parametrize("api", _APIS)
@@ -355,6 +491,48 @@ async def _close_waiters(manager):
             await task
 
 
+async def test_corrupt_native_plan_is_discarded_without_legacy_dispatch(
+    hass, freezer, real_store_io, saved_action
+):
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    agent = await _timed_agent(hass, API_MODE_RESPONSES)
+    effects = await _install_timing_lights(hass, _TARGET, _OTHER)
+    (definition,) = configured_function_tools_from_data(agent.subentry.data)
+
+    def legacy_call(call_id, target):
+        return DelayedToolCall(
+            call_id,
+            agent.entry.entry_id,
+            agent.subentry.subentry_id,
+            _NAME,
+            {"list": [_timing_light_action(target, brightness=55)]},
+            _DUE_AT,
+            dt_util.utcnow().isoformat(),
+            definition_fingerprint=tool_definition_fingerprint(definition),
+        )
+
+    # The arguments and fingerprint are valid for legacy execution.
+    corrupt = legacy_call("corrupt", _TARGET).as_dict()
+    corrupt["native_plan"] = NativeActionPlan(
+        "execute_service", _DUE_AT, (saved_action,)
+    ).as_dict()
+    corrupt["native_plan"]["actions"][0]["effect_identity"] = "invalid"
+    healthy = legacy_call("healthy", _OTHER)
+    store = Store(hass, 2, DELAYED_TOOL_STORAGE_KEY, private=True, atomic_writes=True)
+    await store.async_save({"calls": [corrupt, healthy.as_dict()]})
+
+    restored = DelayedToolManager(hass)
+    await restored.async_setup()
+    assert restored._records == {healthy.call_id: healthy}
+    invalidate_store_cache(store)
+    assert (await store.async_load())["calls"] == [healthy.as_dict()]
+
+    await _execute_now(hass, restored, healthy.call_id, freezer)
+    assert not await restored._async_execute_due("corrupt")
+    assert effects == [(_OTHER, 55)]
+
+
 @pytest.mark.parametrize("api", _APIS)
 async def test_native_queue_upgrade_restore_and_older_reader(
     hass, freezer, monkeypatch, real_store_io, api
@@ -366,10 +544,6 @@ async def test_native_queue_upgrade_restore_and_older_reader(
     initial = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
     _, text, _ = _wire_formats(api)
     legacy_due = (dt_util.utcnow() + timedelta(hours=2)).isoformat()
-    from custom_components.extended_openai_conversation_responses.agent_config import (
-        configured_function_tools_from_data,
-    )
-
     (definition,) = configured_function_tools_from_data(agent.subentry.data)
     legacy = DelayedToolCall(
         "saved-legacy-id",
