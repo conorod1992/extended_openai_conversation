@@ -29,6 +29,9 @@ from custom_components.extended_openai_conversation_responses.request import (
 from custom_components.extended_openai_conversation_responses.scheduled_action_tools import (
     scheduled_action_tools,
 )
+from custom_components.extended_openai_conversation_responses.simple_request_rules import (
+    shortcut_creation_tool,
+)
 from custom_components.extended_openai_conversation_responses.temporary_memory import (
     temporary_memory_tools,
 )
@@ -93,6 +96,7 @@ def test_generated_tool_definitions_match_runtime_policy() -> None:
         *memory_tools(),
         *temporary_memory_tools(),
         *scheduled_action_tools(),
+        shortcut_creation_tool(),
         guest_mode_restrict_tool(),
         build_loader_tool([]),
         START_FRESH_CONVERSATION_TOOL,

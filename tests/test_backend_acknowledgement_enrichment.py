@@ -96,6 +96,7 @@ async def test_configuration_projection_failure_has_correct_write_outcome(
 ):
     from copy import deepcopy
     from custom_components.extended_openai_conversation_responses import (
+        live_subentry_updates,
         management_loading_performance as loading,
     )
     from custom_components.extended_openai_conversation_responses.management_function_repair import (
@@ -107,14 +108,14 @@ async def test_configuration_projection_failure_has_correct_write_outcome(
     hass = _hass(entry)
     writes = []
 
-    def write(hass, entry, subentry, *, data, **kwargs):
+    def write(hass, entry, subentry, *, data, title=None):
         writes.append(deepcopy(data))
         subentry.data = deepcopy(data)
-        if "title" in kwargs:
-            subentry.title = kwargs["title"]
+        if title is not None:
+            subentry.title = title
         return True
 
-    monkeypatch.setattr(management_ui, "update_configuration_subentry", write)
+    monkeypatch.setattr(live_subentry_updates, "update_configuration_subentry", write)
 
     def fail(*args, **kwargs):
         raise ValueError("projection witness")
