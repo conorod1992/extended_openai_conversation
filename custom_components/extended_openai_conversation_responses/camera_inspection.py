@@ -25,7 +25,7 @@ from homeassistant.components.homeassistant.exposed_entities import (
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, valid_entity_id
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import area_registry
+from homeassistant.helpers import area_registry, entity_registry
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
@@ -76,6 +76,7 @@ class CameraFrame:
     retrieved_at: str
     width: int
     height: int
+    registry_id: str | None
 
 
 def _current_camera(hass: HomeAssistant, entity_id: str) -> camera.Camera | None:
@@ -85,6 +86,11 @@ def _current_camera(hass: HomeAssistant, entity_id: str) -> camera.Camera | None
         return get_camera_from_entity_id(hass, entity_id)
     except HomeAssistantError, KeyError:
         return None
+
+
+def _registry_id(hass: HomeAssistant, entity_id: str) -> str | None:
+    entry = entity_registry.async_get(hass).async_get(entity_id)
+    return entry.id if entry is not None else None
 
 
 async def async_camera_read_allowed(
@@ -106,7 +112,11 @@ async def async_frame_readable(
     if not await async_camera_read_allowed(hass, user_id, frame.entity_id):
         return False
     source = frame.source()
-    return source is not None and _current_camera(hass, frame.entity_id) is source
+    return (
+        source is not None
+        and _current_camera(hass, frame.entity_id) is source
+        and _registry_id(hass, frame.entity_id) == frame.registry_id
+    )
 
 
 def _available_camera(hass: HomeAssistant, entity_id: str) -> camera.Camera | None:
@@ -155,12 +165,18 @@ def _prepare_image(data: bytes) -> tuple[bytes, int, int]:
 
 
 async def _async_acquire(
-    hass: HomeAssistant, entity_id: str, source: camera.Camera
+    hass: HomeAssistant,
+    entity_id: str,
+    source: camera.Camera,
+    registry_id: str | None,
+    deadline: float,
 ) -> CameraFrame | str:
     from homeassistant.components.camera import async_get_image
 
     try:
         still = await async_get_image(hass, entity_id, timeout=CAMERA_FETCH_SECONDS)
+        if monotonic() >= deadline:
+            return "camera_timeout"
         retrieved_at = dt_util.utcnow().isoformat()
         data, width, height = await hass.async_add_executor_job(
             _prepare_image, still.content
@@ -170,7 +186,9 @@ async def _async_acquire(
     except Exception:
         # Camera errors can contain private URLs or vendor credentials.
         return "still_unavailable"
-    return CameraFrame(entity_id, ref(source), data, retrieved_at, width, height)
+    return CameraFrame(
+        entity_id, ref(source), data, retrieved_at, width, height, registry_id
+    )
 
 
 def camera_tool(
@@ -249,6 +267,7 @@ class CameraInspection:
             self.diagnostics["outcome"] = "invalid_camera"
             return None
         started = monotonic()
+        deadline = started + CAMERA_FETCH_SECONDS
         self._valid_until = started + _CAMERA_EGRESS_SECONDS
         self.diagnostics.update(camera=entity_id, detail=CAMERA_DETAIL)
         try:
@@ -264,16 +283,21 @@ class CameraInspection:
             # HA's floor catches task cancellation internally. Wait under our own
             # deadline, keeping the slot occupied until capture/decoding finishes.
             task = asyncio.create_task(
-                _async_acquire(self.hass, entity_id, source), context=Context()
+                _async_acquire(
+                    self.hass,
+                    entity_id,
+                    source,
+                    _registry_id(self.hass, entity_id),
+                    deadline,
+                ),
+                context=Context(),
             )
             jobs[entity_id] = task
             task.add_done_callback(
                 lambda _: jobs.pop(entity_id, None), context=Context()
             )
-            done, _ = await asyncio.wait(
-                {task}, timeout=CAMERA_FETCH_SECONDS - (monotonic() - started)
-            )
-            if not done or monotonic() >= started + CAMERA_FETCH_SECONDS:
+            done, _ = await asyncio.wait({task}, timeout=deadline - monotonic())
+            if not done or monotonic() >= deadline:
                 raise TimeoutError
             result = task.result()
             if isinstance(result, str):
@@ -301,6 +325,7 @@ class CameraInspection:
             source is not None
             and monotonic() < self._valid_until
             and await self._authorize(frame.entity_id) is source
+            and _registry_id(self.hass, frame.entity_id) == frame.registry_id
             and monotonic() < self._valid_until
         )
 
