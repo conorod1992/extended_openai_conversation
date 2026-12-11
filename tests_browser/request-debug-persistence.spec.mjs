@@ -7,13 +7,16 @@ test("Request debugging capture policy persists across a fresh panel", async ({p
   let debug = page.locator("extended-openai-debug-panel");
   await expect(debug.locator("#enabled")).toBeEnabled();
   await expect(debug.locator("#enabled")).not.toBeChecked();
+  await expect(debug.locator("#capture-camera-frames")).toBeDisabled();
   await debug.locator("#enabled").check();
   await expect(debug.locator("#enabled")).toBeChecked();
+  await debug.locator("#capture-camera-frames").check();
   await debug.locator("#limit").selectOption("25");
-  await expect.poll(() => page.evaluate(() => window.browserHarness.getState().requestDebug)).toMatchObject({enabled: true, limit: 25});
+  await expect.poll(() => page.evaluate(() => window.browserHarness.getState().requestDebug)).toMatchObject({enabled: true, limit: 25, capture_camera_frames: true});
   await page.goto(fixtureUrl("usage-maintenance/request-debug"));
   debug = page.locator("extended-openai-debug-panel");
   await expect(debug.locator("#enabled")).toBeChecked();
+  await expect(debug.locator("#capture-camera-frames")).toBeChecked();
   await expect(debug.locator("#limit")).toHaveValue("25");
   await expectHarnessClean(page, errors);
 });
@@ -26,6 +29,15 @@ test("Request debugging browses retained fields and downloads the full capture",
     contentType: "application/json",
     headers: {"Content-Disposition": 'attachment; filename="request-debug-capture.json"'},
     body: '{"run":{}}',
+  }));
+  await page.context().route("**" + downloadPath + "/with_camera_frame", route => route.fulfill({
+    contentType: "application/json",
+    headers: {"Content-Disposition": 'attachment; filename="request-debug-camera.json"'},
+    body: '{"camera_frame":{}}',
+  }));
+  await page.context().route("**" + downloadPath + "/camera_preview", route => route.fulfill({
+    contentType: "image/gif",
+    body: Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64"),
   }));
   await page.goto(fixtureUrl("usage-maintenance/request-debug"));
   const debug = page.locator("extended-openai-debug-panel");
@@ -43,7 +55,7 @@ test("Request debugging browses retained fields and downloads the full capture",
             model_cache_status:"unavailable"},
         ]};
       }
-      if (message.action === "get") return {trace:{debug_id:"capture", provider_requests:[{}]}};
+      if (message.action === "get") return {trace:{debug_id:"capture", provider_requests:[{}]}, camera_frame_available:true};
       if (message.action === "inspect") {
         if (!message.path.length) return {entries:[{index:0, name:"payload", kind:"text", key_truncated:true}]};
         if (message.key) return {text:"Complete payload key"};
@@ -51,7 +63,8 @@ test("Request debugging browses retained fields and downloads the full capture",
           ? {text:"<private payload>", previous_offset:0}
           : {text:"First part", next_offset:4096};
       }
-      if (message.action === "download") return {path};
+      if (message.action === "download") return {path: message.include_camera_frame ? path + "/with_camera_frame" : path};
+      if (message.action === "camera_preview") return {path: path + "/camera_preview"};
       return original(message);
     };
   }, downloadPath);
@@ -61,6 +74,10 @@ test("Request debugging browses retained fields and downloads the full capture",
   await expect(rows.nth(1).getByRole("cell").nth(3)).toHaveText("—");
   const replaced = rows.filter({hasText:"New HA session"});
   await replaced.getByRole("button", {name:"View", exact:true}).click();
+  await debug.locator("#debug-camera-preview").click();
+  await expect(debug.locator("#debug-camera img")).toBeVisible();
+  const includeFrame = debug.getByRole("checkbox", {name:"Include camera frame in download"});
+  await expect(includeFrame).not.toBeChecked();
   await debug.getByRole("button", {name:"Browse run"}).click();
   await debug.getByRole("button", {name:"Read full key"}).click();
   await expect(debug.locator("#debug-inspect")).toContainText("Complete payload key");
@@ -76,5 +93,9 @@ test("Request debugging browses retained fields and downloads the full capture",
   const downloaded = page.waitForEvent("download");
   await debug.getByRole("button", {name:"Download retained capture"}).click();
   expect((await downloaded).suggestedFilename()).toBe("request-debug-capture.json");
+  await includeFrame.check();
+  const downloadedFrame = page.waitForEvent("download");
+  await debug.getByRole("button", {name:"Download retained capture"}).click();
+  expect((await downloadedFrame).suggestedFilename()).toBe("request-debug-camera.json");
   await expectHarnessClean(page, errors);
 });

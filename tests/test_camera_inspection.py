@@ -3,6 +3,7 @@
 import asyncio
 from base64 import b64decode
 from hashlib import sha256
+from inspect import unwrap
 from io import BytesIO
 import json
 from types import SimpleNamespace
@@ -160,7 +161,7 @@ def _agent(hass, streams):
 
 @pytest.mark.parametrize("capture", [False, True])
 @pytest.mark.parametrize("user_id", [None, "signed-in"])
-async def test_image_only_on_wire_once(hass, still, capture, user_id):
+async def test_image_only_on_wire_once(hass, still, capture, user_id, request):
     entity, chat, create, sdk = _agent(
         hass, [_calls(_camera_call()), _answer(), _answer()]
     )
@@ -172,6 +173,7 @@ async def test_image_only_on_wire_once(hass, still, capture, user_id):
             entity, {"text": "Is there a parcel?"}, None
         ) as trace,
     ):
+        request.addfinalizer(trace.clear_camera_frame)
         decision = await entity._async_handle_chat_log(
             chat,
             [WRITE_TOOL],
@@ -333,7 +335,15 @@ async def test_camera_action_boundary(hass, still, order):
 
 @pytest.mark.parametrize(
     "reason",
-    ["source_size", "pixel_limit", "placeholder", "invalid_image", "dark_frame"],
+    [
+        "source_size",
+        "pixel_limit",
+        "placeholder",
+        "invalid_image",
+        "dark_frame",
+        "animated_image",
+        "payload_size",
+    ],
 )
 def test_unusable_images_are_rejected(monkeypatch, reason):
     data = _image()
@@ -345,10 +355,60 @@ def test_unusable_images_are_rejected(monkeypatch, reason):
         monkeypatch.setattr(inspection, "_PLACEHOLDER_DIGEST", sha256(data).hexdigest())
     elif reason == "invalid_image":
         data = b"invalid"
+    elif reason == "animated_image":
+        buffer = BytesIO()
+        with (
+            Image.new("RGB", (4, 4), "red") as first,
+            Image.new("RGB", (4, 4), "blue") as second,
+        ):
+            first.save(buffer, "PNG", save_all=True, append_images=[second])
+        data = buffer.getvalue()
+    elif reason == "payload_size":
+        monkeypatch.setattr(inspection, "MAX_CAMERA_PAYLOAD_BYTES", 1)
     else:
         data = _image(color=(0, 0, 0), size=(90, 90))
     with pytest.raises(inspection._UnusableImage, match=reason):
         inspection._prepare_image(data)
+
+
+@pytest.mark.parametrize(
+    "failure,outcome",
+    [
+        ("bad_image", "invalid_image"),
+        ("camera_exception", "still_unavailable"),
+        ("replaced_camera", "camera_denied_or_unavailable"),
+    ],
+)
+async def test_acquisition_failure_has_a_fixed_diagnostic(
+    hass, still, failure, outcome
+):
+    source = still.source
+    if failure == "bad_image":
+        still.fetch.return_value = SimpleNamespace(content=b"invalid still")
+    elif failure == "camera_exception":
+        still.fetch.side_effect = HomeAssistantError("private camera URL")
+    else:
+        still.source = Mock(available=True, is_on=True)
+
+    result = await inspection._async_acquire(
+        hass, ENTITY, source, still.registry_id, inspection.monotonic() + 2
+    )
+    assert result == outcome
+    assert still.fetch.await_count == (0 if failure == "replaced_camera" else 1)
+
+
+@pytest.mark.parametrize(
+    "error", [HomeAssistantError("Missing source"), KeyError(ENTITY)]
+)
+def test_missing_camera_source_or_registry_entry(hass, monkeypatch, error):
+    lookup = Mock(side_effect=error)
+    monkeypatch.setattr(camera, "get_camera_from_entity_id", lookup)
+    assert inspection._current_camera(hass, ENTITY) is None
+    lookup.assert_called_once_with(hass, ENTITY)
+    registry = Mock()
+    registry.async_get.return_value = None
+    monkeypatch.setattr(inspection.entity_registry, "async_get", lambda _: registry)
+    assert inspection._registry_id(hass, ENTITY) is None
 
 
 @pytest.mark.parametrize("cancel", [True, False])
@@ -444,7 +504,9 @@ async def test_retained_frame_expires_independently_of_diagnostics(
     assert manager.get_capture(trace.debug_id) is trace
 
 
-async def test_http_export_explicit_and_server_authorized(hass, still, monkeypatch):
+async def test_http_export_explicit_and_server_authorized(
+    hass, still, monkeypatch, request
+):
     class DownloadResponse:
         def __init__(self, *, headers):
             self.headers = headers
@@ -464,6 +526,7 @@ async def test_http_export_explicit_and_server_authorized(hass, still, monkeypat
     manager = debug.get_debug_manager(hass, "provider", "assistant")
     manager.configure(enabled=True, capture_camera_frames=True)
     with debug.request_debug_trace(entity, {}, None) as trace:
+        request.addfinalizer(trace.clear_camera_frame)
         await entity._async_handle_chat_log(
             chat, [], EXPOSED, camera_route_is_current=lambda: True
         )
@@ -477,6 +540,47 @@ async def test_http_export_explicit_and_server_authorized(hass, still, monkeypat
     still.user.permissions.check_entity.return_value = False
     denied = await view.get(*args, "with_camera_frame")
     assert "camera_frame" not in json.loads(b"".join(denied.chunks))
+
+
+async def test_websocket_camera_links_require_current_frame_access(
+    hass, still, monkeypatch, request
+):
+    entity, chat, _, _ = _agent(hass, [_calls(_camera_call()), _answer()])
+    manager = debug.get_debug_manager(hass, "provider", "assistant")
+    manager.configure(enabled=True, capture_camera_frames=True)
+    with debug.request_debug_trace(entity, {}, None) as trace:
+        request.addfinalizer(trace.clear_camera_frame)
+        await entity._async_handle_chat_log(
+            chat, [], EXPOSED, camera_route_is_current=lambda: True
+        )
+    monkeypatch.setattr(
+        debug_ui, "async_sign_path", lambda _, path, *args, **kwargs: path
+    )
+    connection = Mock(user=still.user, refresh_token_id="refresh-token")
+    handler = unwrap(debug_ui.websocket_request_debug)
+    message = {
+        "id": 1,
+        "entry_id": "provider",
+        "subentry_id": "assistant",
+        "debug_id": trace.debug_id,
+    }
+    await handler(hass, connection, {**message, "action": "get"})
+    assert connection.send_result.call_args.args[1]["camera_frame_available"] is True
+    await handler(hass, connection, {**message, "action": "camera_preview"})
+    assert connection.send_result.call_args.args[1]["path"].endswith("/camera_preview")
+    await handler(
+        hass,
+        connection,
+        {**message, "action": "download", "include_camera_frame": True},
+    )
+    assert connection.send_result.call_args.args[1]["path"].endswith(
+        "/with_camera_frame"
+    )
+    still.user.permissions.check_entity.return_value = False
+    await handler(hass, connection, {**message, "action": "camera_preview"})
+    connection.send_error.assert_called_once_with(
+        1, "invalid_request", "Camera frame is unavailable"
+    )
 
 
 async def test_provider_rejection_never_leaks_or_retains_wire_image(
