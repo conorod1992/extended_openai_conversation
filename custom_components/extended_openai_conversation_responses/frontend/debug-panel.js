@@ -224,7 +224,9 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
     if (camera) {
       camera.hidden = true;
       camera.querySelector("input").checked = false;
-      camera.querySelector("img").removeAttribute("src");
+      const image = camera.querySelector("img");
+      image.hidden = true;
+      image.removeAttribute("src");
     }
     if (inspector) {
       inspector.hidden = true;

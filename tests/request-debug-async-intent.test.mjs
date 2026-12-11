@@ -154,3 +154,54 @@ test("Debug distinguishes capture loss, presentation limits, and unavailable dia
   await host._viewRun("run-id");
   assert.equal(status.textContent, "No provider requests · Management view truncated · Some diagnostics unavailable");
 });
+
+test("A camera preview requires current debug access and export opt-in resets per run", async () => {
+  const host = panel();
+  const image = {hidden: false, src: "previous", removeAttribute() { delete this.src; }};
+  const include = {checked: true};
+  const camera = {hidden: false, querySelector: selector => selector === "img" ? image : include};
+  const nodes = {
+    "#debug-dialog": {open: true},
+    "#debug-dialog-title": {},
+    "#debug-json": {},
+    "#copy-debug-log": {dataset: {}},
+    "#debug-camera": camera,
+    "#debug-camera img": image,
+    "#debug-provider-status": {},
+  };
+  host.shadowRoot.querySelector = selector => nodes[selector];
+  host._getRun = async () => ({trace: {}, camera_frame_available: true});
+  await host._viewRun("allowed");
+  assert.equal(camera.hidden, false);
+  assert.equal(image.src, undefined);
+  assert.equal(image.hidden, true);
+  assert.equal(include.checked, false);
+
+  const calls = [];
+  globalThis.location = {origin: "https://home.example"};
+  globalThis.document = {createElement: () => ({click() {}})};
+  host._call = async (action, options) => {
+    calls.push({action, ...options});
+    return {path: "/api/extended_openai_conversation_responses/request_debug/entry/assistant/run/camera_preview"};
+  };
+  const button = {isConnected: true};
+  try {
+    await host._previewCamera(button);
+    assert.match(image.src, /camera_preview$/);
+    await host._download(button);
+    include.checked = true;
+    await host._download(button);
+    assert.deepEqual(calls, [
+      {action: "camera_preview", debug_id: "allowed"},
+      {action: "download", debug_id: "allowed"},
+      {action: "download", debug_id: "allowed", include_camera_frame: true},
+    ]);
+    host._getRun = async () => ({trace: {}});
+    await host._viewRun("denied");
+    assert.equal(camera.hidden, true);
+    assert.equal(image.src, undefined);
+  } finally {
+    delete globalThis.location;
+    delete globalThis.document;
+  }
+});

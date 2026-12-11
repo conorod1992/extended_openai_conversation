@@ -55,3 +55,11 @@ The recorder checks a bounded prefix of the configured connection credential and
 The run outcome describes the assistant request. The JSON reports capture loss, deliberate credential redaction, intentionally omitted embedding vectors, and unavailable measurements separately. **Presentation truncated** refers to the visible preview. The download includes the material that survived capture limits and redaction.
 
 Provider payload character counts and digests describe credential-redacted JSON. A missing measurement means the recorder could not measure that value within its limits. Token estimates use characters divided by four. Input and tool breakdowns based on partial payloads are marked partial. Usage from the provider remains separate.
+
+## Camera frames
+
+For [camera inspection](home-assistant-access.md#camera-inspection-in-assist), Request Debugging shows the selected camera, retrieval time, prepared dimensions, image detail, and acquisition or send outcome. The general request payload and its digests use the text receipt. The camera continuation omits generic raw provider events.
+
+Turn on **Capture camera frames** before reproducing a turn to retain the exact prepared JPEG sent to OpenAI. This option is off by default and camera inspection works with it off. Frames are held in memory for up to 15 minutes under the same capture limits. **Clear captures**, turning off **Capture camera frames**, and restarting Home Assistant remove them.
+
+In the debug run, **Preview camera frame** shows the submitted image when your account still has read access to the original camera. The download normally contains only the diagnostic data. Select **Include camera frame in download** to include the exact JPEG as Base64 in the JSON file. Home Assistant checks permissions again when serving the preview or download. A downloaded file is outside Home Assistant access controls.

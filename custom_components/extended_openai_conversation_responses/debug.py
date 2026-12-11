@@ -1081,7 +1081,12 @@ class DebugTrace:
             return
         event: dict[str, Any] = {"phase": phase, "at_ms": self.elapsed_ms()}
         if details is not None:
-            budget = _CaptureBudget(2_048, credentials=self._budget.credentials)
+            detail_limit = (
+                4_096
+                if phase in {"camera_acquisition", "camera_continuation"}
+                else 2_048
+            )
+            budget = _CaptureBudget(detail_limit, credentials=self._budget.credentials)
             event["details"] = _jsonable(details, budget=budget)
             if budget.truncated or budget.redacted:
                 event["details_truncated"] = budget.truncated
