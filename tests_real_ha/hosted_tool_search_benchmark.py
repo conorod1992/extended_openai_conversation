@@ -171,6 +171,7 @@ class BenchmarkTrace(ProviderTrace):
         self.outbound_tools = []
         self.replayed_discovery = []
         self.discovery = []
+        self.safe_failure = None
         self._original_create = self._sdk.responses.create
         self._original_transform = agent._transform_responses_stream
         self._original_usage = agent._usage.async_record_request
@@ -306,6 +307,14 @@ class BenchmarkTrace(ProviderTrace):
                             item.get("execution") == "server",
                             "Discovery was not server-executed",
                         )
+                        if item["type"] == "tool_search_output":
+                            discovered = {
+                                tool["name"] for tool in wire_tools(item["tools"])
+                            }
+                            _require(
+                                discovered <= ALLOWED - {STATUS},
+                                "Hosted discovery returned an unadmitted function",
+                            )
                         pending.append(item)
                         found.append(item["type"])
                     else:
@@ -352,6 +361,9 @@ class BenchmarkTrace(ProviderTrace):
         chat_log.delta_listener = speech_listener
         try:
             return await super().handle(chat_log, *args, **kwargs)
+        except JourneyFailure as error:
+            self.safe_failure = str(error)
+            raise
         finally:
             chat_log.delta_listener = original_listener
 
@@ -605,6 +617,9 @@ async def prove_denied(agent):
     from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
         tool_result_data,
     )
+    from custom_components.extended_openai_conversation_responses.model_tool_results import (
+        local_function_results,
+    )
     from homeassistant.helpers import llm
 
     # Exercise the real latest-config execution gate with a forged call to the
@@ -616,19 +631,26 @@ async def prove_denied(agent):
         and not policy.allows_configured_tool(DENIED),
         "Guest Mode did not resolve the expected fixture allowlist",
     )
-    result = await agent._execute_function_tool(
-        tool_definition(DENIED),
-        llm.ToolInput(
-            id="benchmark-denied",
-            tool_name=DENIED,
-            tool_args=arguments(DENIED),
-            external=True,
-        ),
-        None,
-        [],
+    forbidden = next(
+        tool
+        for tool in agent._get_configured_function_tools()
+        if tool["spec"]["name"] == DENIED
     )
+    with local_function_results():
+        result = await agent._execute_function_tool(
+            forbidden,
+            llm.ToolInput(
+                id="benchmark-denied",
+                tool_name=DENIED,
+                tool_args=arguments(DENIED),
+                external=True,
+            ),
+            None,
+            [],
+        )
+    denial = tool_result_data(result)["result"]
     _require(
-        '"guest_mode"' in json.dumps(tool_result_data(result)),
+        denial.get("status") == "denied" and denial.get("reason") == "guest_mode",
         "Forbidden tool was not denied",
     )
 
@@ -688,6 +710,7 @@ async def turn(hass, trace, case_name, previous_id, sample):
         "failure": failure,
         "provider_issue": trace.provider_issue,
         "failure_type": trace.failure_type,
+        "trace_failure": trace.safe_failure,
         **trace.measurements(),
     }
 
