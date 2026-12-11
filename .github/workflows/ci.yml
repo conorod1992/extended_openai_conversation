@@ -412,10 +412,12 @@ jobs:
             tests_real_ha/test_backup_restore_atomicity.py \
             tests_real_ha/test_backup_restore_delayed_tool_collision.py \
             tests_real_ha/test_backup_restore_live_runtime_refresh.py \
+            tests_real_ha/test_composite_scheduling.py \
             tests_real_ha/test_config_flow_lifecycle_contracts.py \
             tests_real_ha/test_conversation_contract_remediation.py \
             tests_real_ha/test_delayed_tool_due_reauthorization.py \
             tests_real_ha/test_entry_point_contract_matrix.py \
+            tests_real_ha/test_exact_action_timing.py \
             tests_real_ha/test_execution_result_lifecycle_contracts.py \
             tests_real_ha/test_followup_audit_contracts.py \
             tests_real_ha/test_guest_admission_failure.py \
@@ -428,6 +430,7 @@ jobs:
             tests_real_ha/test_management_typed_yaml.py \
             tests_real_ha/test_memory_intent_provider_wire.py \
             tests_real_ha/test_model_catalog.py \
+            tests_real_ha/test_native_action_plan.py \
             tests_real_ha/test_native_yaml_management_acceptance.py \
             tests_real_ha/test_optional_startup_ownership.py \
             tests_real_ha/test_persistence_lifecycle_remediation.py \
