@@ -10,6 +10,10 @@ Native Function Tools are implemented by Extended OpenAI. Open **Extended OpenAI
 | `send_broadcast` | Queue a spoken message for a destination or, with `whole_home`, all eligible Assist Satellites except the origin. |
 | `add_automation` | Register an automation from a complete YAML configuration. Review this permission carefully and monitor the integration's automation-registration event. |
 | `get_history` | Retrieve history for Assist-exposed entities over an optional ISO 8601 time range. |
+| `get_time_in_state` | Measure observed elapsed time in a raw state for one entity. |
+| `get_last_state_change` | Find the latest confirmed raw-state transition, optionally into a particular state. |
+| `state_occurred_within_range` | Check whether one entity was in a raw state at any point in a window. |
+| `count_state_entries` | Count confirmed transitions into a raw state for one entity. |
 | `get_energy` | Read Home Assistant energy dashboard configuration and preferences. |
 | `get_statistics` | Retrieve long-term statistics for statistic IDs and a required time range. Entity-backed IDs must be exposed; external integration statistics are also supported. |
 | `get_user_from_user_id` | Return the current authenticated Home Assistant user's display name; no user ID is supplied by the model. |
@@ -65,6 +69,29 @@ Keep the existing schema and tool name when editing, importing, or restoring one
 History and hourly/5-minute Statistics reads allow 1,000 database rows, including helper reads. Daily, weekly, monthly and yearly Statistics allow up to 25,000 underlying database rows across the whole request, so hourly inputs can be reduced by Home Assistant into a small aggregate result. All Statistics results remain limited to 1,000 aggregate records. The shared byte limits remain 256,000 raw text bytes, 8,000 characters per state/attribute cell, and 24,000 UTF-8 bytes in the serialized result.
 
 Oversized requests fail explicitly without returning a partial series. Reduce the number of IDs or the number of requested calendar periods. Home Assistant expands coarse-period dates to calendar boundaries: shortening dates within the same year does not reduce an annual query's work. A coarser period can reduce the output, but not the underlying hourly work. Queries, Home Assistant aggregation/conversion and size checking run in Recorder's executor. SQL limits bound raw reads before conversion; final record and byte limits apply after aggregation.
+
+### Targeted state history
+
+Add the four targeted tools from **Insert Built-in Function** as needed. They use the same Assist exposure, Home Assistant read permission, and Guest Mode rules as `get_history`. Use `get_history` when you need a timeline or historical attributes.
+
+| Assist question | Function Tool | Result |
+|---|---|---|
+| “How long was the garage door open yesterday?” | `get_time_in_state` | `observed_seconds_in_state` includes trustworthy time carried into the window. Qualify a partial result as observed duration. |
+| “When did the bedroom window last open?” | `get_last_state_change` | `change` includes the timestamp and both raw states. `change_status` is `confirmed`, `latest_observed`, `none`, or `unknown`. A later gap can hide a newer transition. |
+| “Was the garage door open at any point yesterday?” | `state_occurred_within_range` | `occurred` is JSON `true` for positive evidence, `false` for a covered window with no match, or `null` for unknown. |
+| “How many times did the garage door open yesterday?” | `count_state_entries` | `observed_count` includes changes from a different known state. A carried-in state contributes zero entries. A partial count can miss entries. |
+
+Each tool takes one resolved `entity_id`, a case-sensitive raw `state` such as `on` for a door binary sensor, and ISO 8601 `start_time` and `end_time`. The built-in device context can show `on (Open)` to help identify the correct raw value. In `get_last_state_change`, omit `state` to match any confirmed transition. Supply both timestamps or omit both to search the preceding seven elapsed days. Every result reports the effective UTC window and flags a defaulted window.
+
+The start is inclusive and the end is exclusive. A transition at the start needs a trustworthy previous state. Attribute-only updates and repeated writes of the same state contribute zero entries. An unchanged, recorded open state can cover a whole day with zero entries. Elapsed time follows absolute timestamps, so a local day can span 23 or 25 hours.
+
+`coverage.status` is `complete`, `partial`, or `failed`. `coverage.observed_seconds` is the duration supported by known states. `coverage.issues` gives reasons when coverage is incomplete. `unknown`, `unavailable`, and entity removal interrupt known-state coverage and transition counting. An explicit `unknown` or `unavailable` query can still report recorded presence or elapsed time for that literal HA status. A failed query returns JSON `null` for duration, count, or presence, and an `unknown` change status.
+
+Recorder stores writes. EOAI can carry a starting observation through a quiet period inside a supported Recorder run. It uses run boundaries, Recorder disable and enable calls observed during the current process or retained in the database, and linked state rows to identify interruptions. Following a restart or a broken chain, the first known observation can establish presence and start a new interval. Retention and manual purges can remove baselines or rows. A crash leaves the tail of its run unverified beyond the last linked observations. EOAI waits briefly for a Recorder commit barrier and qualifies recent intervals when that barrier cannot complete. Answers use committed history.
+
+Recorder cannot certify the physical device state between reports. Its stored data also cannot expose every silent loss of events, such as an unlogged recording pause, dropped writes, or an out-and-back change while the device is disconnected. A complete result means EOAI could account for the full window using retained Recorder evidence with no detected gap.
+
+Explicit windows are limited to 31 elapsed days. A query reads up to 4,096 in-window state rows plus boundary observations. If it hits the row limit, the results cover the observed prefix and report `row_limit`. A query also bounds Recorder run and pause metadata. Shorter windows can help when a rapidly changing entity reaches these limits.
 
 ## Automation creation and Broadcast
 

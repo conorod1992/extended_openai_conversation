@@ -48,11 +48,13 @@ The preferences are part of the normal agent configuration, so saving, duplicati
 
 ## Prompt representation
 
-With no selected live attributes, the maintained exposed-device representation is unchanged.
+The built-in prompt keeps the raw Home Assistant state and adds a distinct display label when Home Assistant provides one in its configured language. A motion binary sensor may show `on (Detected)` and a lock-class binary sensor may show `on (Unlocked)`. A `lock.*` entity uses the translation for its own domain. Missing labels leave the raw value visible. `unknown` and `unavailable` appear as reported.
 
-When selected values are available, the maintained representation adds a compact `attributes` column containing JSON for configured entities. Unconfigured entities do not gain attribute values.
+Numeric states include the reported unit when available, such as `70.2 °F`. The reading keeps its original digits. When you select `unit_of_measurement` explicitly, the unit appears once in the `attributes` column. **Include exposed devices** controls whether the automatic device context is sent.
 
-Custom prompt or exposed-device templates receive the same enriched `exposed_entities` data. An entity has an `attributes` mapping only when one or more selected values are currently available for that request. For example:
+When selected values are available, the built-in representation adds a compact `attributes` column containing JSON for configured entities.
+
+Custom prompt and exposed-device templates receive raw states in `exposed_entities`. An entity has an `attributes` mapping when one or more selected values are currently available for that request.
 
 ```jinja
 {% for entity in exposed_entities %}

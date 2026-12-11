@@ -7,7 +7,12 @@ from typing import Any
 
 from .action_timing import ACTION_TIMING_OPTION
 from .resource_limits import MAX_NATIVE_SERVICE_ACTIONS
-from .safety_hardening import MAX_HISTORY_ENTITY_IDS, MAX_STATISTIC_SPAN_BY_PERIOD
+from .safety_hardening import (
+    MAX_HISTORY_ENTITY_IDS,
+    MAX_HISTORY_SPAN,
+    MAX_STATISTIC_SPAN_BY_PERIOD,
+)
+from .state_history_contract import LAST_STATE_LOOKBACK_DAYS
 
 _SERVICE_DATA_DESCRIPTION = (
     "Any valid Home Assistant service data accepted by the selected service. Include "
@@ -60,6 +65,47 @@ def _preset(
             **({ACTION_TIMING_OPTION: True} if action_timing else {}),
         },
     }
+
+
+def _state_history_preset(
+    label: str, name: str, description: str, *, last_change: bool = False
+) -> dict[str, Any]:
+    properties = {
+        "entity_id": {
+            "type": "string",
+            "description": "One resolved Assist-exposed entity ID.",
+        },
+        "state": {
+            "type": "string",
+            "description": (
+                "Exact raw HA state, for example on in 'on (Open)' for a door binary sensor. "
+                "Use the device context and entity domain. "
+                + (
+                    "Omit to match any known raw state transition."
+                    if last_change
+                    else "Use the raw value without the label or unit."
+                )
+            ),
+        },
+        "start_time": {
+            "type": "string",
+            "description": "Inclusive ISO 8601 start time.",
+        },
+        "end_time": {"type": "string", "description": "Exclusive ISO 8601 end time."},
+    }
+    if last_change:
+        description += (
+            f" Supply both times for an explicit window or omit both to search the last "
+            f"{LAST_STATE_LOOKBACK_DAYS} days. The result states the effective window."
+        )
+    return _preset(
+        label,
+        name,
+        description
+        + f" Explicit windows may span at most {MAX_HISTORY_SPAN.days} days. Use get_history for timelines or historical attributes.",
+        properties,
+        ["entity_id"] if last_change else list(properties),
+    )
 
 
 BUILT_IN_FUNCTION_PRESETS: tuple[dict[str, Any], ...] = (
@@ -172,6 +218,27 @@ BUILT_IN_FUNCTION_PRESETS: tuple[dict[str, Any], ...] = (
             "no_attributes": {"type": "boolean"},
         },
         ["entity_ids"],
+    ),
+    _state_history_preset(
+        "Get time in state",
+        "get_time_in_state",
+        "Find how long the entity was in a raw state during the window, including a trustworthy carried-in state. Describe partial duration as observed only.",
+    ),
+    _state_history_preset(
+        "Get last state change",
+        "get_last_state_change",
+        "Find the latest confirmed change between known raw states, optionally into a target state. If change_status is latest_observed, a later change could be missing. Distinguish none from unknown.",
+        last_change=True,
+    ),
+    _state_history_preset(
+        "Check whether a state occurred",
+        "state_occurred_within_range",
+        "Check whether the entity was in the raw state at any time in the window, including a trustworthy carried-in state. occurred is true, false, or null for unknown.",
+    ),
+    _state_history_preset(
+        "Count state entries",
+        "count_state_entries",
+        "Count confirmed transitions from a different known raw state into the target state. A carried-in state contributes zero entries. Report partial counts as observed only.",
     ),
     _preset(
         "Get energy configuration",

@@ -263,7 +263,11 @@ from .mutation_outcomes import mutation_failure
 from .operation_settlement import async_settle_owned_operation, async_wait_owned_cleanup
 from .operational_errors import log_handled_failure
 from .persistence_hardening import StorageRepairRequired
-from .prompt import admitted_prompt_tools, render_effective_prompt
+from .prompt import (
+    admitted_prompt_tools,
+    async_prepare_exposed_entity_context,
+    render_effective_prompt,
+)
 from .prompt_cache import _PROMPT_CACHE_CONTEXT, prompt_cache_context
 from .regex_execution import async_process_speech_text
 from .request import assemble_integration_function_tools, ha_tool_discovery_references
@@ -1833,6 +1837,9 @@ class ExtendedOpenAIAgentEntity(
         )
 
         record_debug_phase("prompt_preparation")
+        await async_prepare_exposed_entity_context(
+            self.hass, self.subentry.data, exposed_entities
+        )
         system_prompt = ""
         last_prompt_variant: tuple[frozenset[str], bool, bool, bool] | None = None
 
