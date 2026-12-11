@@ -442,6 +442,24 @@ class ResponseMessageText:
         for _, part in sorted(self.parts.items()):
             yield from part.remaining()
 
+    def cutoff_text(self) -> str:
+        """Return contiguous answer text from the current validated item."""
+        if self.phase not in (None, "final_answer") or self.role not in (
+            None,
+            "assistant",
+        ):
+            return ""
+        text = []
+        for expected, (index, part) in enumerate(sorted(self.parts.items())):
+            if expected != index or part.kind != "output_text":
+                break
+            text.append(
+                part.snapshot if part.snapshot is not None else "".join(part.chunks)
+            )
+            if part.snapshot is None:
+                break
+        return "".join(text)
+
 
 _TEXT_EVENTS = {
     "response.output_text.delta",

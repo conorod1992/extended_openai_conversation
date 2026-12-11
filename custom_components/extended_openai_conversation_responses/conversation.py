@@ -1922,6 +1922,7 @@ class ExtendedOpenAIAgentEntity(
                 request_options=request_options,
                 prompt_for_admitted_tools=prompt_for_admitted_tools,
                 camera_route_is_current=_ACTIVE_CAMERA_ROUTE.get(),
+                recover_output_cutoff=True,
             )
             continuation_accepted = True
         except asyncio.CancelledError:
@@ -1950,7 +1951,10 @@ class ExtendedOpenAIAgentEntity(
             if not continuation_accepted:
                 remember_unacknowledged_calls(self, chat_log, existing_content_ids)
 
-        clear_unacknowledged_calls(self, chat_log.conversation_id)
+        if conditional_decision == "output_limit":
+            remember_unacknowledged_calls(self, chat_log, existing_content_ids)
+        else:
+            clear_unacknowledged_calls(self, chat_log.conversation_id)
         clear_entity_retirement_failure(self)
 
         # Fire conversation finished event
@@ -1981,7 +1985,9 @@ class ExtendedOpenAIAgentEntity(
                 if requested_conversation_reset() is not None
                 else chat_log.conversation_id
             ),
-            continue_conversation=_resolve_continue_conversation(
+            continue_conversation=False
+            if conditional_decision == "output_limit"
+            else _resolve_continue_conversation(
                 continue_mode,
                 original_text.strip().endswith(("?", ";", "\uff1f")),
                 conditional_decision,

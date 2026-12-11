@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -170,6 +170,25 @@ async def async_update_shortcut_configuration(
     title: str | None = None,
 ) -> bool:
     """Verify permission changes through Core's config store before admitting readers."""
+    from .shortcut_policy import shortcut_configuration_key
+
+    if shortcut_configuration_key(subentry.data) == shortcut_configuration_key(data):
+        return update_configuration_subentry(
+            hass, entry, subentry, data=data, title=title
+        )
+
+    async def write() -> bool:
+        return update_configuration_subentry(
+            hass, entry, subentry, data=data, title=title
+        )
+
+    return await async_verify_subentry_write(hass, entry, subentry, write)
+
+
+async def async_verify_subentry_write[T](
+    hass: Any, entry: Any, subentry: Any, write: Callable[[], Awaitable[T]]
+) -> T:
+    """Settle an exclusive config update through Core's verified storage path."""
     from homeassistant.exceptions import HomeAssistantError
 
     from .agent_maintenance import get_agent_maintenance_gate
@@ -178,18 +197,11 @@ async def async_update_shortcut_configuration(
         async_persist_config_entries,
         persisted_subentry_matches,
     )
-    from .shortcut_policy import shortcut_configuration_key
 
     previous, previous_title = subentry.data, subentry.title
-    if shortcut_configuration_key(previous) == shortcut_configuration_key(data):
-        return update_configuration_subentry(
-            hass, entry, subentry, data=data, title=title
-        )
     gate = get_agent_maintenance_gate(hass, entry.entry_id, subentry.subentry_id)
     if not gate.owns_exclusive():
-        raise HomeAssistantError(
-            "Shortcut permissions require an exclusive configuration save"
-        )
+        raise HomeAssistantError("This configuration change requires an exclusive save")
 
     async def verify(config: Mapping[str, Any], expected_title: str) -> None:
         await async_persist_config_entries(
@@ -197,21 +209,20 @@ async def async_update_shortcut_configuration(
             lambda stored: persisted_subentry_matches(
                 stored, entry.entry_id, subentry.subentry_id, expected_title, config
             ),
-            "Shortcut permissions could not be durably verified",
+            "The assistant configuration could not be durably verified",
         )
 
-    async def write() -> bool:
+    async def settle() -> T:
         try:
-            live = update_configuration_subentry(
-                hass, entry, subentry, data=data, title=title
-            )
-            await verify(data, title if title is not None else previous_title)
+            result = await write()
+            await verify(subentry.data, subentry.title)
         except Exception:
-            update_configuration_subentry(
-                hass, entry, subentry, data=previous, title=previous_title
-            )
-            await verify(previous, previous_title)
+            if subentry.data is not previous or subentry.title != previous_title:
+                update_configuration_subentry(
+                    hass, entry, subentry, data=previous, title=previous_title
+                )
+                await verify(previous, previous_title)
             raise
-        return live
+        return result
 
-    return await async_settle_owned_operation(write())
+    return await async_settle_owned_operation(settle())

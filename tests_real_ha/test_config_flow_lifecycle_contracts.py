@@ -99,7 +99,7 @@ async def test_user_flow_persists_exact_provider_data_and_default_subentries(
     assert dict(entry.data) == submitted
     assert entry.options == {}
     by_type = {item.subentry_type: item for item in entry.subentries.values()}
-    assert dict(by_type["conversation"].data) == agent_config_defaults()
+    assert dict(by_type["conversation"].data) == agent_config_defaults(new_assistant=True)
     assert dict(by_type["ai_task_data"].data) == dict(DEFAULT_AI_TASK_OPTIONS)
 
     authenticate.assert_awaited_once()

@@ -16,10 +16,7 @@ export const SETTINGS_INDEX = [
   ]),
 
   ...settingsFor("assistant", "model-responses", [
-    ["Change API key", "Replace the key for this provider connection.", "credentials authentication provider options", null, {target:"eoc-change-api-key"}],
-    ["Chat model", "Provider model used for responses.", "model provider model responses model parameters basics", "chat_model", {format:"text"}],
-    ["Azure underlying model", "Underlying model ID used to select capabilities for a custom Azure deployment name.", "azure deployment capabilities underlying model", "azure_model", {format:"text"}],
-    ["Provider API format", "How requests are formatted for the configured provider.", "api responses chat completions auto provider format", "api_mode"],
+    ["Response verbosity", "Prefer shorter or fuller answers on supported models.", "verbose concise detail answer length", "response_verbosity"],
     ["Response creativity (temperature)", "Controls how varied supported model responses may be.", "temperature creative predictable", "temperature", {capability:"supports_temperature"}],
     ["Response diversity (Top P)", "Controls how widely a supported model samples possible words.", "top p diversity sampling", "top_p", {capability:"supports_top_p"}],
     ["Reasoning effort", "How much work a supported model spends on difficult tasks.", "reasoning thinking effort", "reasoning_effort", {capability:"supports_reasoning_effort"}],

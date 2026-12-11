@@ -83,6 +83,7 @@ from .const import (
     CONF_MEMORY_RETRIEVAL_MODE,
     CONF_PROMPT,
     CONF_REASONING_EFFORT,
+    CONF_RESPONSE_VERBOSITY,
     CONF_SERVICE_TIER,
     CONF_SHARED_ARCHIVE_ENABLED,
     CONF_SHARED_MEMORY_MODE,
@@ -175,6 +176,7 @@ from .const import (
     MEMORY_MODES,
     MEMORY_RETRIEVAL_MODES,
     REASONING_EFFORT_OPTIONS,
+    RESPONSE_VERBOSITY_OPTIONS,
     SERVICE_TIER_OPTIONS,
     SHARED_MEMORY_MODES,
     SHORTCUT_CREATION_POLICIES,
@@ -289,6 +291,7 @@ AGENT_CONFIG_DEFAULTS = MappingProxyType(
         CONF_TOP_P: DEFAULT_TOP_P,
         CONF_TEMPERATURE: DEFAULT_TEMPERATURE,
         CONF_REASONING_EFFORT: DEFAULT_REASONING_EFFORT,
+        CONF_RESPONSE_VERBOSITY: "default",
         CONF_SERVICE_TIER: DEFAULT_SERVICE_TIER,
         CONF_FUNCTION_TOOLS: dump_yaml(DEFAULT_CONF_FUNCTION_TOOLS, sort_keys=False),
         CONF_FUNCTION_GROUPS: list(DEFAULT_FUNCTION_GROUPS),
@@ -624,9 +627,18 @@ def project_agent_config_transfer(
     return result
 
 
-def agent_config_defaults() -> dict[str, Any]:
+def agent_config_defaults(*, new_assistant: bool = False) -> dict[str, Any]:
     """Return an isolated copy of authoritative defaults."""
-    return deepcopy(dict(AGENT_CONFIG_DEFAULTS))
+    result = deepcopy(dict(AGENT_CONFIG_DEFAULTS))
+    if new_assistant:
+        from .built_in_functions import execute_services_preset
+
+        preset = execute_services_preset()
+        preset["spec"]["name"] = DEFAULT_CONF_FUNCTION_TOOLS[0]["spec"]["name"]
+        result[CONF_FUNCTION_TOOLS] = dump_yaml(
+            [preset, *deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[1:])], sort_keys=False
+        )
+    return result
 
 
 def _choice(value: Any, label: str | None = None) -> dict[str, Any]:
@@ -640,6 +652,10 @@ def _choice(value: Any, label: str | None = None) -> dict[str, Any]:
 def agent_config_options() -> dict[str, list[dict[str, Any]]]:
     """Return authoritative option metadata for the management frontend."""
     return {
+        CONF_RESPONSE_VERBOSITY: [
+            _choice(value, "Provider default" if value == "default" else None)
+            for value in RESPONSE_VERBOSITY_OPTIONS
+        ],
         CONF_API_MODE: [
             _choice(item["key"], str(item["label"])) for item in API_MODE_OPTIONS
         ],
@@ -1599,6 +1615,7 @@ def normalize_agent_config(
     validate_agent_sampling_values(result)
 
     choices: dict[str, list[Any]] = {
+        CONF_RESPONSE_VERBOSITY: list(RESPONSE_VERBOSITY_OPTIONS),
         CONF_SHORTCUT_CREATION: list(SHORTCUT_CREATION_POLICIES),
         CONF_API_MODE: [item["key"] for item in API_MODE_OPTIONS],
         CONF_CONTINUE_CONVERSATION: CONTINUE_CONVERSATION_OPTIONS,

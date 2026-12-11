@@ -27,6 +27,7 @@ from .const import (
     CONF_MAX_TOKENS,
     CONF_MEMORY_ENABLED,
     CONF_REASONING_EFFORT,
+    CONF_RESPONSE_VERBOSITY,
     CONF_SERVICE_TIER,
     CONF_SKILLS,
     CONF_TEMPERATURE,
@@ -46,6 +47,7 @@ from .const import (
     DEFAULT_TOP_P,
     DEFAULT_WEB_SEARCH,
     DEFAULT_WEB_SEARCH_CONTEXT,
+    RESPONSE_VERBOSITY_OPTIONS,
     TEMPORARY_MEMORY_OFF,
 )
 from .conversation_archive import archive_tools
@@ -653,6 +655,7 @@ def build_provider_request_snapshot(
     model_capabilities: Mapping[str, Any] | None = None,
     responses_required: bool = False,
     client: Any = None,
+    allow_response_verbosity: bool = True,
 ) -> ProviderRequestSnapshot:
     """Build validated/normalized settings used by the live OpenAI request."""
     from .agent_config import (
@@ -736,6 +739,14 @@ def build_provider_request_snapshot(
 
             if api_mode == API_MODE_RESPONSES:
                 api_kwargs["store"] = False
+                verbosity = options.get(CONF_RESPONSE_VERBOSITY)
+                if (
+                    allow_response_verbosity
+                    and verbosity in RESPONSE_VERBOSITY_OPTIONS[1:]
+                    and capabilities.get("supports_response_verbosity") is True
+                    and is_native_openai_connection(entry_data, client=client)
+                ):
+                    api_kwargs["text"] = {"verbosity": verbosity}
             elif capabilities["streaming"]:
                 api_kwargs["stream_options"] = {"include_usage": True}
 

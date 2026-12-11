@@ -1,0 +1,1 @@
+import"./management-core-wpFtqMpv.js";import{s as e}from"./management-temporary-memory-BmtA-4nL.js";export{e as openTemporaryMemory};

@@ -66,7 +66,11 @@ from .backup import (
     async_create_backup,
     async_restore_backup,
 )
-from .built_in_functions import built_in_function_catalog
+from .built_in_functions import (
+    built_in_function_catalog,
+    can_upgrade_execute_services,
+    timing_upgrade_tools,
+)
 from .const import (
     AGENT_CONFIG_EXPORT_VERSION,
     CONF_CHAT_MODEL,
@@ -161,6 +165,7 @@ from .knowledge import (
 )
 from .live_subentry_updates import (
     async_update_shortcut_configuration,
+    async_verify_subentry_write,
     update_configuration_subentry,
     update_live_subentry,
 )
@@ -2105,6 +2110,9 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
             "revision": revision,
             "server_epoch": _MANAGEMENT_SERVER_EPOCH,
             "config": config,
+            "timing_upgrade_tools": timing_upgrade_tools(
+                config.get(CONF_FUNCTION_TOOLS)
+            ),
             "configuration_repair": configuration_repair,
             "defaults": defaults,
             "options": options,
@@ -2794,6 +2802,33 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
         groups = inspect_function_groups(
             subentry.data.get(CONF_FUNCTION_GROUPS, []), tools
         )
+    if action == "upgrade_timing":
+        revision = message.get("revision")
+        name = message.get("name")
+        if not isinstance(revision, str) or not revision or not isinstance(name, str):
+            raise HomeAssistantError("Reload the saved Function Tools before upgrading")
+        _require_agent_config_revision(subentry, revision)
+        tool = next((item for item in tools if item["spec"]["name"] == name), None)
+        if tool is None or not can_upgrade_execute_services(tool):
+            raise HomeAssistantError(
+                "Only a stock Execute services card without Action Timing can be upgraded"
+            )
+        # Keep the authored schema and implementation byte-for-byte equivalent.
+        # Saved Request Rules use that schema; pending jobs fingerprint it.
+        tool["action_timing"] = True
+
+        async def persist() -> dict[str, Any]:
+            return await _persist_function_configuration(
+                hass,
+                entry,
+                subentry,
+                tools,
+                groups,
+                user_id=user_id,
+                expected_revision=revision,
+            )
+
+        return await async_verify_subentry_write(hass, entry, subentry, persist)
     if action == "save":
         if "yaml" in message:
             if "tool" in message:
@@ -3998,6 +4033,12 @@ async def async_management_command(
     async with management_command_lease(hass, message):
         lease_ms = _elapsed_ms(started) if started is not None else None
         result = await _async_management_request(hass, user_id, is_admin, message)
+    if (
+        message.get("section") == "tools"
+        and isinstance(result.get("functions"), list)
+        and "revision" in result
+    ):
+        result["timing_upgrade_tools"] = timing_upgrade_tools(result["functions"])
     if started is not None:
         performance = result.get("_performance")
         if isinstance(performance, dict):

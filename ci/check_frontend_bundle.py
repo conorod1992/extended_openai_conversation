@@ -119,7 +119,9 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # Request Rule group counts and defaults add 299 bytes of total JavaScript.
 # Shortcut permissions, the HA user picker and restore disclosures take the
 # total from 970,098 to 976,707 bytes. The entry and CSS limits stay fixed.
-CEILINGS = {"javascript": 976_750, "css": 65_000, "management_entry": 131_650}
+# The stock timing upgrade and model verbosity selector add 2,295 JS bytes.
+# Keep the independent entry and CSS ceilings unchanged.
+CEILINGS = {"javascript": 979_050, "css": 65_000, "management_entry": 131_650}
 
 
 def measure(dist: Path) -> dict[str, int]:

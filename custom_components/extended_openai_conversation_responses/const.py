@@ -552,6 +552,8 @@ SERVICE_TIER_OPTIONS = ["auto", "default", "flex", "fast", "priority", "ultrafas
 
 # Reasoning Effort options (extended levels are handled separately)
 CONF_REASONING_EFFORT = "reasoning_effort"
+CONF_RESPONSE_VERBOSITY = "response_verbosity"
+RESPONSE_VERBOSITY_OPTIONS = ("default", "low", "medium", "high")
 DEFAULT_REASONING_EFFORT = "low"
 REASONING_EFFORT_OPTIONS = ["low", "medium", "high"]
 
