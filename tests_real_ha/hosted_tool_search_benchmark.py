@@ -280,9 +280,12 @@ class BenchmarkTrace(ProviderTrace):
         return response
 
     async def observe(self, stream, request_number):
+        discovery_indexes = set()
         async for event in stream:
             if event.type.startswith("response.tool_search"):
                 self.last_event = "tool_search stream event"
+                if self.arm == "B":
+                    continue
             elif event.type in {
                 "response.output_item.added",
                 "response.output_item.done",
@@ -294,6 +297,9 @@ class BenchmarkTrace(ProviderTrace):
                     if kind in SEARCH_ITEMS | {"reasoning", "function_call", "message"}
                     else "other",
                 ]
+                if self.arm == "B" and kind in SEARCH_ITEMS:
+                    discovery_indexes.add(event.output_index)
+                    continue
             if event.type == "response.output_item.done":
                 item = event.item
                 if (
@@ -321,7 +327,8 @@ class BenchmarkTrace(ProviderTrace):
                 )
                 self.usage.append(usage)
                 output = [
-                    item.model_dump(exclude_unset=True) for item in response.output
+                    item.model_dump(exclude_unset=True, by_alias=True)
+                    for item in response.output
                 ]
                 self.outputs.append(output)
                 pending = []
@@ -352,6 +359,41 @@ class BenchmarkTrace(ProviderTrace):
                     "Search had no following response item to anchor replay",
                 )
                 self.discovery.append(found)
+                if self.arm == "B" and discovery_indexes:
+                    _require(
+                        discovery_indexes
+                        == {
+                            index
+                            for index, item in enumerate(output)
+                            if item["type"] in SEARCH_ITEMS
+                        },
+                        "Hosted stream and terminal discovery items disagree",
+                    )
+                    # The stock EOAI stream parser settles function and message
+                    # slots. Project the hosted-only slots out of that view and
+                    # retain their original items separately for stateless replay.
+                    event = event.model_copy(
+                        update={
+                            "response": response.model_copy(
+                                update={
+                                    "output": [
+                                        item
+                                        for index, item in enumerate(response.output)
+                                        if index not in discovery_indexes
+                                    ],
+                                }
+                            ),
+                        }
+                    )
+            if (
+                self.arm == "B"
+                and (index := getattr(event, "output_index", None)) is not None
+            ):
+                if index in discovery_indexes:
+                    continue
+                shift = sum(discovery < index for discovery in discovery_indexes)
+                if shift:
+                    event = event.model_copy(update={"output_index": index - shift})
             yield event
 
     def transform(self, chat_log, stream, *args, **kwargs):
