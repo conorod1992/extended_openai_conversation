@@ -329,7 +329,11 @@ async def async_load_exposed_state_translations(
 def _prompt_state(hass: HomeAssistant, entity: dict[str, Any]) -> Any:
     """Render the raw value with the same metadata used by state_translated."""
     raw = entity.get("state", "")
-    if not isinstance(raw, str) or raw in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+    if (
+        not isinstance(hass, HomeAssistant)
+        or not isinstance(raw, str)
+        or raw in (STATE_UNKNOWN, STATE_UNAVAILABLE)
+    ):
         return raw
     state = hass.states.get(entity["entity_id"])
     if not isinstance(state, State) or state.state != raw:

@@ -170,11 +170,18 @@ async def test_actual_recorder_boundary_updates_truncation_and_raw_timeline(
     assert [row["state"] for row in raw[0]] == ["on", "on"]
     assert [row["attributes"]["test_value"] for row in raw[0]] == [1, 1]
 
-    monkeypatch.setattr(history, "MAX_STATE_HISTORY_ROWS", 2)
-    last = await _read(hass, "get_last_state_change", start, end)
+    with monkeypatch.context() as patch:
+        patch.setattr(history, "MAX_STATE_HISTORY_ROWS", 2)
+        last = await _read(hass, "get_last_state_change", start, end)
     assert last["change_status"] == "latest_observed"
     assert last["coverage"]["issues"] == ["row_limit"]
     assert last["coverage"]["observed_seconds"] == 5
+
+    # A bounded run read can fail while a committed target observation remains.
+    monkeypatch.setattr(history, "_MAX_COVERAGE_ROWS", 0)
+    observed = await _read(hass, "state_occurred_within_range", start, end)
+    assert observed["occurred"] is True
+    assert observed["coverage"]["issues"] == ["coverage_limit"]
 
 
 async def test_recorder_commit_barrier_and_unverified_tail(hass, freezer, monkeypatch):
