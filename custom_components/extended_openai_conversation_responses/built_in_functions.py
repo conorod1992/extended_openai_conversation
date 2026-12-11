@@ -157,9 +157,10 @@ BUILT_IN_FUNCTION_PRESETS: tuple[dict[str, Any], ...] = (
         "Execute services",
         "execute_service",
         (
-            "Execute one or more Home Assistant services on exposed targets. Supply "
-            "service-specific fields inside service_data when the requested action "
-            "needs them."
+            "Run Home Assistant actions on exposed targets, including actions that "
+            "return data. Supply action-specific fields inside service_data. For "
+            "a forecast, call weather.get_forecasts with an exposed weather entity "
+            "and set service_data.type to hourly or daily, as supported by the entity."
         ),
         {
             "list": {
