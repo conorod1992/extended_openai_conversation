@@ -2750,6 +2750,7 @@
     "tests_real_ha/test_recorder_pause_restart.py::test_recorder_pause_and_rejected_attempts_across_process_restart",
     "tests_real_ha/test_targeted_history_and_prompt.py::test_rejected_recorder_controls_preserve_live_and_retained_coverage",
     "tests_real_ha/test_targeted_history_and_prompt.py::test_excluded_history_and_actual_assist_and_ha_read_boundaries",
+    "tests_real_ha/test_targeted_history_and_prompt.py::test_device_prompt_renders_live_floors_only_for_visible_areas",
     "tests_real_ha/test_targeted_history_and_prompt.py::test_device_prompt_uses_real_cold_ha_translation_and_units[en-Detected]",
     "tests_real_ha/test_targeted_history_and_prompt.py::test_device_prompt_uses_real_cold_ha_translation_and_units[de-Erkannt]",
     "tests_real_ha/test_target_registry_mutation_race.py::test_recreated_entity_with_same_friendly_name_and_new_id_stays_distinct",
