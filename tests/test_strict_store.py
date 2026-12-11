@@ -178,8 +178,11 @@ async def test_cancelled_scoped_io_keeps_restore_excluded_until_settlement(
     assert restore_entered.is_set() and gate._active_readers == 0
 
 
-async def test_delayed_callback_waits_before_entering_ha_store_writer(monkeypatch):
-    """A deferred flush cannot hold HA's writer lock while waiting for restore."""
+@pytest.mark.parametrize("owned_payload", [False, True])
+async def test_delayed_callback_waits_before_entering_ha_store_writer(
+    monkeypatch, owned_payload
+):
+    """Writes wait before taking HA's writer lock and keep their admitted data."""
     from contextvars import Context
 
     from custom_components.extended_openai_conversation_responses.agent_maintenance import (
@@ -194,20 +197,25 @@ async def test_delayed_callback_waits_before_entering_ha_store_writer(monkeypatc
     store._recovery_gate = gate
     attempted, base_entered = asyncio.Event(), asyncio.Event()
     wait_for = gate._condition.wait_for
+    payload = {"data": {"generation": 1}}
+    args = (payload,) if owned_payload else ()
 
     async def observed_wait(predicate):
         if gate._writer_active:
             attempted.set()
         return await wait_for(predicate)
 
-    async def base_writer(_self):
+    async def base_writer(_self, *forwarded):
+        assert len(forwarded) == len(args)
+        if owned_payload:
+            assert forwarded[0] is payload
         base_entered.set()
 
     monkeypatch.setattr(gate._condition, "wait_for", observed_wait)
     monkeypatch.setattr(Store, "_async_handle_write_data", base_writer)
     async with gate.exclusive():
         callback = asyncio.create_task(
-            store._async_handle_write_data(), context=Context()
+            store._async_handle_write_data(*args), context=Context()
         )
         queued = asyncio.create_task(attempted.wait())
         await asyncio.wait({callback, queued}, return_when=asyncio.FIRST_COMPLETED)
