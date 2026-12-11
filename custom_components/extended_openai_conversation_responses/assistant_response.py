@@ -70,6 +70,14 @@ def classify_provider_output(item: Any) -> ProviderOutputKind:
     return "replay_only"
 
 
+def is_confirmed_final_answer(item: Any) -> bool:
+    """Identify a provider-marked assistant answer."""
+    phase = (
+        item.get("phase") if isinstance(item, dict) else getattr(item, "phase", None)
+    )
+    return phase == "final_answer" and classify_provider_output(item) == "answer"
+
+
 def responses_answer_text(output: Sequence[Any]) -> str:
     """Read completed assistant answer parts, including unphased text."""
     output = provider_array(output, "response output", max_items=MAX_OUTPUT_ITEMS)
@@ -105,9 +113,7 @@ async def provider_output_presentation(
     def select(item: Any) -> None:
         nonlocal kind, final_answer
         kind = classify_provider_output(item)
-        final_answer = (
-            kind == "answer" and getattr(item, "phase", None) == "final_answer"
-        )
+        final_answer = is_confirmed_final_answer(item)
 
     def present(log: Any, delta: dict[str, Any]) -> None:
         if kind != "answer":

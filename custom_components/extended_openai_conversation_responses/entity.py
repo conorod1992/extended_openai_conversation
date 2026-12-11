@@ -52,6 +52,7 @@ from .assistant_response import (
     classify_provider_output,
     completed_cutoff_prefix,
     final_assistant_answer,
+    is_confirmed_final_answer,
     provider_output_presentation,
     responses_answer_text,
     responses_leave_tool_results_unanswered,
@@ -1945,10 +1946,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     if FINAL_ANSWER_DELTA in delta:
                         delta = dict(delta)
                         confirmed_final = delta.pop(FINAL_ANSWER_DELTA)
-                        if confirmed_final and not final_speech:
+                        if staged is not None and confirmed_final and not final_speech:
                             # An earlier unphased message can be a preamble.
                             # Give the confirmed answer its own presentation boundary.
-                            assert staged is not None
                             staged.clear()
                             delta.setdefault("role", "assistant")
                         final_speech = confirmed_final
@@ -2014,8 +2014,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             moderate_azure=moderate_azure and streaming,
                             **({"answer_only": True} if camera_finalizing else {}),
                             **(
-                                {"mark_final_answers": True}
-                                if staged_speech is not None
+                                {"prefer_confirmed_answers": True}
+                                if recover_cutoff and tools
                                 else {}
                             ),
                         )
@@ -3421,7 +3421,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         reasoning_route: str | None = None,
         moderate_azure: bool = False,
         answer_only: bool = False,
-        mark_final_answers: bool = False,
+        prefer_confirmed_answers: bool = False,
     ) -> AsyncGenerator[
         conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
     ]:
@@ -3439,7 +3439,11 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     reasoning_route=reasoning_route,
                     moderate_azure=moderate_azure,
                     **({"answer_only": True} if answer_only else {}),
-                    **({"mark_final_answers": True} if mark_final_answers else {}),
+                    **(
+                        {"prefer_confirmed_answers": True}
+                        if prefer_confirmed_answers
+                        else {}
+                    ),
                 )
             ) as events:
                 async for delta in events:
@@ -3464,7 +3468,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         reasoning_route: str | None = None,
         moderate_azure: bool = False,
         answer_only: bool = False,
-        mark_final_answers: bool = False,
+        prefer_confirmed_answers: bool = False,
     ) -> AsyncGenerator[
         conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
     ]:
@@ -3475,7 +3479,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         terminal_event_seen = False
         incomplete_item_error: ProviderStreamError | None = None
         completed_calls: list[llm.ToolInput] = []
-        completed_answers: list[str] = []
+        completed_answers: list[tuple[bool, str]] = []
+        confirmed_answer_seen = False
         action_seen = False
         event_count = 0
         normalized = normalized_responses_stream(chat_log, result, request_usage)
@@ -3491,7 +3496,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             )
         async with (
             provider_output_presentation(
-                chat_log, mark_final_answers=mark_final_answers
+                chat_log, mark_final_answers=prefer_confirmed_answers
             ) as select_output,
             aclosing(
                 ordered_output_events(
@@ -3536,6 +3541,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     action_seen |= item_type == "function_call"
                     if item_type == "message":
                         message.start(event.item)
+                        confirmed_answer_seen |= is_confirmed_final_answer(event.item)
                     if item_type in {
                         "message",
                         "function_call",
@@ -3606,10 +3612,14 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             select_output(item)
                         for text in message.complete(item):
                             yield {"content": text}
+                        confirmed = is_confirmed_final_answer(
+                            item
+                        ) or is_confirmed_final_answer(message)
+                        confirmed_answer_seen |= confirmed
                         if classify_provider_output(item) == "answer" and (
                             text := message.cutoff_text()
                         ):
-                            completed_answers.append(text)
+                            completed_answers.append((confirmed, text))
                         # Preserve native replay only when the provider supplied
                         # the message body. Legacy markers often carry no body.
                         if getattr(item, "content", None) is not None:
@@ -3727,19 +3737,44 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                     getattr(item, "type", None) == "function_call"
                                     for item in output
                                 ):
-                                    answers = [
-                                        *completed_answers,
-                                        completed_cutoff_prefix(message.cutoff_text()),
+                                    answer_items = [
+                                        item
+                                        for item in output
+                                        if getattr(item, "type", None) == "message"
+                                        and classify_provider_output(item) == "answer"
                                     ]
+                                    # A marked final answer supersedes unmarked
+                                    # preambles in tool-capable rounds, even
+                                    # when the marked answer has no usable text.
+                                    confirmed_only = prefer_confirmed_answers and (
+                                        confirmed_answer_seen
+                                        or any(
+                                            map(is_confirmed_final_answer, answer_items)
+                                        )
+                                    )
+                                    answers = [
+                                        text
+                                        for confirmed, text in completed_answers
+                                        if confirmed or not confirmed_only
+                                    ]
+                                    if not confirmed_only or is_confirmed_final_answer(
+                                        message
+                                    ):
+                                        answers.append(
+                                            completed_cutoff_prefix(
+                                                message.cutoff_text()
+                                            )
+                                        )
                                     if not any(answers):
                                         answers = [
                                             completed_cutoff_prefix(
                                                 answer_text(item.content)
                                             )
-                                            for item in output
-                                            if getattr(item, "type", None) == "message"
-                                            and classify_provider_output(item)
-                                            == "answer"
+                                            for item in answer_items
+                                            if (
+                                                not confirmed_only
+                                                or is_confirmed_final_answer(item)
+                                            )
                                             and getattr(item, "content", None)
                                         ]
                                     partial_answer = "\n\n".join(filter(None, answers))

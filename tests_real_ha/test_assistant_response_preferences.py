@@ -345,6 +345,70 @@ async def test_assist_cutoff_notice_does_not_repeat_streamed_answer(
     assert len(wire.requests) == 1
 
 
+async def test_assist_waits_for_chat_completions_answer_with_tools_enabled(
+    hass,
+    hass_ws_client,
+    monkeypatch,
+):
+    agent = await _speech_agent(hass)
+    answer = "Start with a clean filter."
+    opening = json.loads(_chat_sse_text(answer + " ").splitlines()[0][6:])
+    terminal = deepcopy(opening)
+    opening["choices"][0]["finish_reason"] = None
+    terminal["choices"][0]["delta"] = {}
+    terminal_sent = False
+    speech_after_terminal = []
+    requests = []
+
+    class SplitReply(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            nonlocal terminal_sent
+            yield f"data: {json.dumps(opening)}\n\n".encode()
+            terminal_sent = True
+            yield f"data: {json.dumps(terminal)}\n\ndata: [DONE]\n\n".encode()
+
+    async def send(request, **_kwargs):
+        body = json.loads(request.content)
+        assert any(
+            tool["function"]["name"] == "execute_services" for tool in body["tools"]
+        )
+        requests.append(body)
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=SplitReply(),
+            request=request,
+        )
+
+    handle = agent._async_handle_chat_log
+
+    async def observe(chat_log, *args, **kwargs):
+        listener = chat_log.delta_listener
+        assert listener is not None
+
+        def observe_delta(log, delta):
+            if delta.get("content"):
+                speech_after_terminal.append(terminal_sent)
+            listener(log, delta)
+
+        chat_log.delta_listener = observe_delta
+        try:
+            return await handle(chat_log, *args, **kwargs)
+        finally:
+            chat_log.delta_listener = listener
+
+    monkeypatch.setattr(agent, "_async_handle_chat_log", observe)
+    monkeypatch.setattr(_raw_client(agent)._client, "send", send)
+    events = await _run_assist(
+        await hass_ws_client(hass),
+        pipeline_id=agent.entity_id,
+        conversation_id="tool-capable-chat-answer",
+    )
+    assert speech_after_terminal and all(speech_after_terminal)
+    assert _progressive_text(events).strip() == _final_speech(events) == answer
+    assert len(requests) == 1
+
+
 @pytest.mark.parametrize("cutoff", [False, True], ids=["completed", "cutoff"])
 async def test_assist_streams_confirmed_final_answer_with_tools_before_terminal(
     hass,
@@ -423,6 +487,80 @@ async def test_assist_streams_confirmed_final_answer_with_tools_before_terminal(
     else:
         assert progress.strip() == _final_speech(events) == answer
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize("complete_sentence", [True, False], ids=["usable", "empty"])
+async def test_assist_responses_cutoff_discards_unmarked_preamble_before_final(
+    hass,
+    hass_ws_client,
+    monkeypatch,
+    complete_sentence,
+):
+    agent = await _speech_agent(hass, api_mode=API_MODE_RESPONSES)
+    preamble = "I can look into that."
+    sentence = "Start with a clean filter."
+    final_text = f"{sentence} Then check the" if complete_sentence else "Start with a"
+
+    def frames(text):
+        return [
+            json.loads(line.removeprefix("data: "))
+            for line in _responses_sse_text(text).decode().splitlines()
+            if line.startswith("data: ")
+        ]
+
+    preliminary = frames(preamble)[:3]
+    opening, delta, _, terminal = frames(final_text)
+    opening["item"].update(id="msg-final", phase="final_answer")
+    delta["item_id"] = "msg-final"
+    for index, frame in enumerate((opening, delta), start=3):
+        frame.update(output_index=1, sequence_number=index)
+    terminal.update(type="response.incomplete", sequence_number=5)
+    response = terminal["response"]
+    response["output"][0].update(
+        id="msg-final", phase="final_answer", status="incomplete"
+    )
+    response["output"].insert(0, preliminary[-1]["item"])
+    response.update(
+        status="incomplete",
+        incomplete_details={"reason": "max_output_tokens"},
+    )
+    body = "".join(
+        f"data: {json.dumps(frame)}\n\n"
+        for frame in [*preliminary, opening, delta, terminal]
+    ).encode()
+    wire = _install_wire(
+        monkeypatch, agent, [body, _responses_sse_text("A follow-up.")]
+    )
+    client = await hass_ws_client(hass)
+    events = await _run_assist(
+        client,
+        pipeline_id=agent.entity_id,
+        conversation_id="cutoff-after-preamble",
+    )
+    assert preamble not in _progressive_text(events)
+    expected = (
+        f"{sentence} {OUTPUT_CUTOFF_NOTICE}"
+        if complete_sentence
+        else OUTPUT_LIMIT_MESSAGE
+    )
+    assert _final_speech(events).split() == expected.split()
+    assert len(wire.requests) == 1
+    assert any(
+        tool["name"] == "execute_services" for tool in wire.requests[0]["body"]["tools"]
+    )
+
+    intent_end = next(event for event in events if event["type"] == "intent-end")
+    conversation_id = intent_end["data"]["intent_output"]["conversation_id"]
+    followup = await _run_assist(
+        client,
+        pipeline_id=agent.entity_id,
+        conversation_id=conversation_id,
+        text="What can I do next?",
+    )
+    assert _final_speech(followup) == "A follow-up."
+    history = json.dumps(wire.requests[1]["body"]["input"])
+    assert preamble not in history
+    assert (sentence in history) is complete_sentence
 
 
 async def test_cutoff_of_conditional_finalizer_drops_draft_and_never_replays_action(
