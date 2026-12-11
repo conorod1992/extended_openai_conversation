@@ -25,6 +25,77 @@ for (const bundled of [false, true]) {
     await expectHarnessClean(page, errors);
   });
 
+  test(`focused Broadcast exposes the removed assistant recovery picker (${bundled})`, async ({page}) => {
+    await page.setViewportSize({width:390, height:844});
+    await page.goto(fixtureUrl("overview", bundle + "&broadcast_ready=1&agents=2#broadcast"));
+    const panel = page.locator(panelTag);
+    const message = panel.getByRole("textbox", {name:"Message"});
+    await expect(message).toBeVisible();
+    await expect(panel.locator(".eoc-agent-context-row")).toBeHidden();
+    await message.fill("Keep this broadcast draft");
+    await panel.getByRole("radio", {name:"Whole home", exact:true}).check();
+    await panel.evaluate(async host => {
+      const removed = host._agentId;
+      host.hass.user = {id:"broadcast-recovery-owner", is_admin:true};
+      // Seed an owned assistant draft in the same visit as the Broadcast draft.
+      host._draftAgentId = removed;
+      host._draft = {max_tokens:1571};
+      host._configDirty = true;
+      const call = host.hass.callWS.bind(host.hass);
+      host.hass.callWS = async request => {
+        const result = await call(request);
+        return request.action === "agents"
+          ? {...result, agents:result.agents.filter(agent => agent.subentry_id !== removed)}
+          : result;
+      };
+      await host._loadAgents(removed);
+    });
+    const recovery = panel.getByRole("region", {name:"Assistant removed"});
+    await expect(recovery.getByRole("textbox")).toHaveValue(/"max_tokens": 1571/);
+    const picker = panel.locator(".mobile-scope-picker summary");
+    await expect(picker).toBeVisible();
+    await picker.click();
+    await panel.getByRole("button", {name:/Scale agent 1.*gpt/}).click();
+    await panel.locator("#confirm-accept").click();
+    await expect(recovery).toHaveCount(0);
+    await expect(page).toHaveURL(/\/overview#broadcast$/);
+    await expect(message).toHaveValue("Keep this broadcast draft");
+    await expect(panel.getByRole("radio", {name:"Whole home", exact:true})).toBeChecked();
+    await expect(panel.locator(".eoc-agent-context-row")).toBeHidden();
+    await panel.locator("[data-recovery-copy] summary").click();
+    await expect(panel.locator("[data-recovery-copy] textarea")).toHaveValue(/"max_tokens": 1571/);
+  });
+
+  test(`subsection strip reveals Guest Mode when widening from mobile (${bundled})`, async ({page}) => {
+    await page.setViewportSize({width:390, height:900});
+    await page.goto(fixtureUrl("capabilities/guest-mode", bundle));
+    const panel = page.locator(panelTag);
+    const strip = panel.locator(".subsection-nav");
+    const active = strip.locator('[aria-current="page"]');
+    await expect(active).toHaveText("Guest Mode");
+    await expect(strip).toBeHidden();
+    const heading = panel.getByRole("heading", {name:"Guest Mode", level:1});
+    await heading.evaluate(node => {
+      node.tabIndex = -1;
+      node.focus({preventScroll:true});
+    });
+    const originalY = await page.evaluate(() => window.scrollY);
+    await page.setViewportSize({width:820, height:900});
+    await expect.poll(() => active.evaluate(node => {
+      const nav = node.parentElement;
+      const start = nav.getBoundingClientRect().left + nav.clientLeft;
+      const {left, right} = node.getBoundingClientRect();
+      return left >= start - 1 && right <= start + nav.clientWidth + 1;
+    })).toBe(true);
+    await expect(heading).toBeFocused();
+    expect(await page.evaluate(() => window.scrollY)).toBe(originalY);
+    await strip.evaluate(node => { node.scrollLeft = 0; });
+    await page.setViewportSize({width:850, height:900});
+    await expect.poll(() => page.evaluate(() => innerWidth)).toBe(850);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(strip).toHaveJSProperty("scrollLeft", 0);
+  });
+
   test(`intermediate subsection strip reveals deep links and history (${bundled})`, async ({page}) => {
     await page.setViewportSize({width:820, height:900});
     await page.goto(fixtureUrl("capabilities/guest-mode", bundle));

@@ -28,7 +28,7 @@ import {
 import {cacheTimestampIsFresh, readSectionCache, writeSectionCache, pruneCacheTimes, SCOPE_CACHE_TTL_MS, CLEAN_CONFIG_TTL_MS} from "./management-cache.js";
 import {bindPanelDialogs, knowledgeSourceAvailabilityControl, updateDialogs, setDialogBaseline, dialogState} from "./management-dialogs.js";
 import {knowledgeSourcesReadOnly} from "./knowledge-presentation.js";
-import {renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileHistoryConfiguration, revealActiveSubsection} from "./management-renderer.js";
+import {bindManagementNavigation, renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileHistoryConfiguration, revealActiveSubsection} from "./management-renderer.js";
 import {renderConfigurationActions} from "./assistant-actions-menu.js";
 import {bindSingleRequestSave, bindFrontendCorrectness, normalizeGuestModeTimestamp, syncAgentPicker, refreshConfigurationErrors, syncSharedConfigurationBar} from "./management-actions.js";
 import {callMutation, captureConfigurationOwner, configurationSubmissionIsCurrent, configurationReadOvertookSubmission, mergeConfigurationRead, presentAcknowledgedMutation, processMutationResponse, requireMutationAcknowledgement, USAGE_RETENTION_FIELDS, uncertainConfigurationSave, settleConfigurationSaveRecovery} from "./configuration-acknowledgement.js";
@@ -526,16 +526,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     const retry = Boolean(this._eocCatalogBootstrap?.interrupted);
     this._eocCatalogBootstrap = null;
     this._markColdLifecycle("connected");
-    if (!this._onHistoryNavigation) {
-      this._onHistoryNavigation = () => {
-        const path = window.location.pathname;
-        if (path !== "/extended-openai" && !path.startsWith("/extended-openai/")) return;
-        this.route = this._route;
-        syncOverviewBroadcastDestination(this, true);
-      };
-      window.addEventListener("popstate", this._onHistoryNavigation);
-      window.addEventListener("hashchange", this._onHistoryNavigation);
-    }
+    bindManagementNavigation(this);
     // Home Assistant can assign properties before custom-element upgrade. Replay
     // own properties so the class setters receive the values after definition.
     for (const name of ["hass", "route"]) {
@@ -579,11 +570,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     this._resolveConfirm(false);
     retainPanelDrafts(this);
     stopDraftRecovery(this);
-    if (this._onHistoryNavigation) {
-      window.removeEventListener("popstate", this._onHistoryNavigation);
-      window.removeEventListener("hashchange", this._onHistoryNavigation);
-      this._onHistoryNavigation = null;
-    }
+    this._eocNavigationCleanup?.();
     pauseLiveStatus(this);
     getRouteFeature("status")?.retireDiagnostics(this);
     getRouteFeature("usage-maintenance/diagnostics")?.stopDiagnosticsWatch(this);

@@ -506,7 +506,7 @@ input::placeholder,textarea::placeholder{color:var(--eoc-muted-text);opacity:1}
 [data-broadcast-destination] > .eoc-overview-snapshot-intro > small{display:none}
 [data-broadcast-destination] .broadcast-back{display:inline-flex}
 [data-broadcast-destination] .broadcast-heading,
-.page-shell:has([data-broadcast-destination]) > .eoc-agent-context-row{display:none}
+.page-shell:has([data-broadcast-destination] .broadcast-compose) > .eoc-agent-context-row{display:none}
 .broadcast-settings{margin-top:var(--eoc-peer-gap)}
 @media(max-width:800px){
   main:not([data-broadcast-destination]) > #broadcast-card{display:none}

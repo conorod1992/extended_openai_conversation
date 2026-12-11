@@ -1,3 +1,4 @@
+import {syncOverviewBroadcastDestination} from "./overview-destination.js";
 import {bindMobileShell, globalManagementView, mobileDestinations, mobileScopeMarkup} from "./management-mobile-shell.js";
 import {captureOverviewFocus, restoreOverviewFocus} from "./overview-focus.js";
 import {updateDialogs} from "./management-dialogs.js";
@@ -109,9 +110,33 @@ function updateNavigation(panel, navigation) {
   updateRegion(root.querySelector("[data-mobile-destinations]"), mobileDestinations(panel, navigation));
 }
 
-// Scroll only the strip, once when the destination markup changes.
+export function bindManagementNavigation(panel) {
+  if (panel._eocNavigationCleanup) return;
+  const historyNavigation = () => {
+    const path = window.location.pathname;
+    if (path !== "/extended-openai" && !path.startsWith("/extended-openai/")) return;
+    panel.route = panel._route;
+    syncOverviewBroadcastDestination(panel, true);
+  };
+  // Match the horizontal strip layout in management.css. Entering this range
+  // reveals the current tab once and leaves subsequent manual scrolling alone.
+  const stripLayout = window.matchMedia?.("(800px < width <= 1050px)");
+  const revealOnEntry = event => {
+    if (event.matches) revealActiveSubsection(panel.shadowRoot?.querySelector(".subsection-nav"));
+  };
+  window.addEventListener("popstate", historyNavigation);
+  window.addEventListener("hashchange", historyNavigation);
+  stripLayout?.addEventListener("change", revealOnEntry);
+  panel._eocNavigationCleanup = () => {
+    window.removeEventListener("popstate", historyNavigation);
+    window.removeEventListener("hashchange", historyNavigation);
+    stripLayout?.removeEventListener("change", revealOnEntry);
+    panel._eocNavigationCleanup = null;
+  };
+}
+
 export function revealActiveSubsection(nav) {
-  const current = nav.querySelector('[aria-current="page"]');
+  const current = nav?.querySelector('[aria-current="page"]');
   if (!current || nav.scrollWidth <= nav.clientWidth) return;
   const {left, right} = current.getBoundingClientRect();
   const start = nav.getBoundingClientRect().left + nav.clientLeft;
