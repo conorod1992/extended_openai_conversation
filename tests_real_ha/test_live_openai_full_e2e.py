@@ -475,6 +475,7 @@ async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
     from homeassistant.components import camera
     from homeassistant.components.homeassistant.exposed_entities import (
         async_expose_entity,
+        async_should_expose,
     )
 
     class FixtureCamera(camera.Camera):
@@ -485,7 +486,9 @@ async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
             self._attr_name = name
             self._attr_unique_id = name
             self._attr_supported_features = (
-                camera.CameraEntityFeature.STREAM if stream_path else 0
+                camera.CameraEntityFeature.STREAM
+                if stream_path
+                else camera.CameraEntityFeature(0)
             )
             self.jpeg = jpeg
             self.stream_path = stream_path
@@ -517,6 +520,7 @@ async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
             await hass.async_add_executor_job(_encode_camera_stream, frame, stream_path)
         fixture = FixtureCamera(f"{location} Camera", frame, stream_path)
         await hass.data[camera.DATA_COMPONENT].async_add_entities([fixture])
+        await hass.async_block_till_done()
         async_expose_entity(hass, "conversation", fixture.entity_id, True)
         await hass.async_block_till_done()
         trace = ProviderTrace(agent)
@@ -525,6 +529,31 @@ async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
             "caller": "unsigned" if stream_backed else "signed in",
         }
         try:
+            state = hass.states.get(fixture.entity_id)
+            measurements.update(
+                ha_entity_state=state.state if state else None,
+                assist_exposed=async_should_expose(
+                    hass, "conversation", fixture.entity_id
+                ),
+                ha_user_can_read=user.permissions.check_entity(
+                    fixture.entity_id, "read"
+                ),
+            )
+            registered = camera.get_camera_from_entity_id(hass, fixture.entity_id)
+            _require(
+                registered is fixture and fixture.available,
+                "Fixture camera is unavailable",
+            )
+            if stream_backed:
+                # The public camera helper can return immediately before a cold
+                # stream has a keyframe. Simulate an already-running HA stream.
+                stream = await fixture.async_create_stream()
+                _require(stream is not None, "Could not create fixture stream")
+                async with asyncio.timeout(12):
+                    warm_frame = await stream.async_get_image(
+                        wait_for_next_keyframe=True
+                    )
+                _require(bool(warm_frame), "Could not warm the fixture stream")
             with trace.installed():
                 started = monotonic()
                 speech = await _converse(

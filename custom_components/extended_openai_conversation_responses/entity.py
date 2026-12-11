@@ -2251,7 +2251,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             tool_result={
                                 "result": (
                                     f"Still retrieved at {frame.retrieved_at}. "
-                                    "Capture time unknown. Image available only on the current continuation."
+                                    "Capture time unknown. Frame scoped to the turn that requested it."
                                     if frame is not None
                                     else "No usable camera still was retrieved. "
                                     f"Outcome: {inspection.diagnostics['outcome']}."
