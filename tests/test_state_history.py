@@ -3,6 +3,7 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import NamedTuple
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -198,6 +199,118 @@ def test_no_entry_at_restart_even_with_a_preceding_row_and_matching_recorder_lin
     assert _result("get_last_state_change", rows, spans)["change_status"] == "unknown"
     assert _result("state_occurred_within_range", rows, spans)["occurred"] is True
     assert _result("get_time_in_state", rows, spans)["observed_seconds_in_state"] == 30
+
+
+def _at(offset):
+    return _BASE + timedelta(seconds=offset)
+
+
+class _Run(NamedTuple):
+    start: datetime
+    end: datetime | None
+    closed_incorrect: bool
+
+
+@pytest.mark.parametrize(
+    "runs,markers,stopped,spans,issues",
+    [
+        ([], [], False, [], {"outside_recorder_runs"}),
+        (
+            [(_at(-20), _at(20), True), (_at(40), _at(70), False)],
+            [],
+            False,
+            [(-20, 20, "unclean_shutdown"), (40, 70, None)],
+            {"outside_recorder_runs"},
+        ),
+        (
+            [(_at(0), _at(45), False), (_at(30), None, False)],
+            [],
+            False,
+            [],
+            {"recorder_runs_unverified"},
+        ),
+        (
+            [(_at(-20), None, False)],
+            [(10, "disable"), (20, "disable"), (35, "enable")],
+            False,
+            [(-20, 10, None), (35, 120, None)],
+            {"recording_interrupted"},
+        ),
+        (
+            [(_at(-20), None, False)],
+            [(35, "enable")],
+            False,
+            [(35, 120, None)],
+            {"recording_interrupted"},
+        ),
+        (
+            [(_at(-20), None, False)],
+            [(35, "disable")],
+            True,
+            [(-20, 35, None)],
+            {"recording_interrupted"},
+        ),
+        (
+            [(_at(-20), None, False)],
+            [],
+            True,
+            [],
+            {"recording_interrupted"},
+        ),
+    ],
+)
+def test_recorder_run_and_pause_metadata(
+    runs, markers, stopped, spans, issues, monkeypatch
+):
+    session = Mock()
+    session.execute.return_value.all.return_value = [_Run(*run) for run in runs]
+    monkeypatch.setattr(history, "_pause_markers", lambda *_: [])
+    snapshot = history.RecorderSnapshot(
+        _at(120),
+        True,
+        stopped,
+        False,
+        tuple((_START + at, service) for at, service in markers),
+    )
+    expected = [
+        history.RecordingSpan(_START + left, _START + right, issue)
+        for left, right, issue in spans
+    ]
+    assert history._recording_spans(session, _BASE, _at(100), snapshot) == (
+        expected,
+        issues,
+    )
+
+
+@pytest.mark.parametrize("reader", ["runs", "markers"])
+def test_run_and_pause_metadata_read_has_a_row_budget(reader, monkeypatch):
+    session = Mock()
+    session.execute.return_value.all.return_value = [Mock(), Mock()]
+    monkeypatch.setattr(history, "_MAX_COVERAGE_ROWS", 1)
+    with pytest.raises(history._CoverageLimit):
+        if reader == "runs":
+            history._recording_spans(
+                session,
+                _BASE,
+                _at(100),
+                history.RecorderSnapshot(_at(120), True, False, False),
+            )
+        else:
+            history._pause_markers(session, _START, _START + 100)
+
+
+def test_future_window_has_an_unverified_tail_without_sql():
+    instance = Mock()
+    name = "state_occurred_within_range"
+    result = history._read_evidence(
+        instance,
+        name,
+        state_history_request(name, _ARGS),
+        history.RecorderSnapshot(_at(-1), True, False, False),
+    )
+    assert result["occurred"] is None
+    assert result["coverage"]["issues"] == ["unverified_tail"]
+    instance.get_session.assert_not_called()
 
 
 @pytest.mark.parametrize(
