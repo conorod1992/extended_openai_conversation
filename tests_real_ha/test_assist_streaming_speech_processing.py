@@ -1027,6 +1027,7 @@ async def _run_assist(
     conversation_id: str,
     text: str = "Give me the streaming speech test response",
     end_stage: str = "intent",
+    on_event=None,
 ) -> list[dict[str, Any]]:
     """Run the public HA Assist websocket pipeline and collect its real events."""
     await client.send_json_auto_id(
@@ -1050,6 +1051,8 @@ async def _run_assist(
             message = await client.receive_json()
             event = message["event"]
             events.append(event)
+            if on_event is not None:
+                on_event(event)
             if event["type"] == "run-end":
                 return events
 
