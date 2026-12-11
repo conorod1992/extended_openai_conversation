@@ -259,12 +259,9 @@ class _Run(NamedTuple):
         ),
     ],
 )
-def test_recorder_run_and_pause_metadata(
-    runs, markers, stopped, spans, issues, monkeypatch
-):
+def test_recorder_run_and_pause_metadata(runs, markers, stopped, spans, issues):
     session = Mock()
     session.execute.return_value.all.return_value = [_Run(*run) for run in runs]
-    monkeypatch.setattr(history, "_pause_markers", lambda *_: [])
     snapshot = history.RecorderSnapshot(
         _at(120),
         True,
@@ -282,21 +279,64 @@ def test_recorder_run_and_pause_metadata(
     )
 
 
-@pytest.mark.parametrize("reader", ["runs", "markers"])
-def test_run_and_pause_metadata_read_has_a_row_budget(reader, monkeypatch):
+def test_recorder_run_metadata_read_has_a_row_budget(monkeypatch):
     session = Mock()
     session.execute.return_value.all.return_value = [Mock(), Mock()]
     monkeypatch.setattr(history, "_MAX_COVERAGE_ROWS", 1)
     with pytest.raises(history._CoverageLimit):
-        if reader == "runs":
-            history._recording_spans(
-                session,
-                _BASE,
-                _at(100),
-                history.RecorderSnapshot(_at(120), True, False, False),
-            )
-        else:
-            history._pause_markers(session, _START, _START + 100)
+        history._recording_spans(
+            session,
+            _BASE,
+            _at(100),
+            history.RecorderSnapshot(_at(120), True, False, False),
+        )
+
+
+def test_evicted_pause_boundaries_leave_coverage_unknown(monkeypatch):
+    session = Mock()
+    session.execute.return_value.all.return_value = [_Run(_at(-20), None, False)]
+    monkeypatch.setattr(history, "_MAX_COVERAGE_ROWS", 2)
+    snapshot = history.RecorderSnapshot(
+        _at(120),
+        True,
+        False,
+        False,
+        ((_START, "disable"), (_START + 1, "enable"), (_START + 10, "disable")),
+    )
+    assert history._recording_spans(session, _BASE, _at(100), snapshot) == (
+        [],
+        {"coverage_limit"},
+    )
+
+
+def test_pause_sampler_bounds_transitions_and_resets_the_baseline_on_replacement(
+    monkeypatch,
+):
+    now = -10
+    monkeypatch.setattr(history.dt_util, "utcnow", lambda: _at(now))
+    instance = SimpleNamespace(enabled=True)
+    pauses = history._RecorderPauses()
+    pauses.observe(instance)
+    now = 5
+    pauses.observe(instance)
+    now = 20
+    instance.enabled = False
+    pauses.observe(instance)
+    now = 30
+    instance.enabled = True
+    pauses.observe(instance)
+    # A replacement Recorder has its own run and needs its own baseline.
+    replacement = SimpleNamespace(enabled=False)
+    now = 45
+    pauses.observe(replacement)
+    now = 55
+    replacement.enabled = True
+    pauses.observe(replacement)
+    assert list(pauses.markers) == [
+        (_START + 5, "disable"),
+        (_START + 30, "enable"),
+        (_START + 55, "enable"),
+    ]
 
 
 def test_future_window_has_an_unverified_tail_without_sql():

@@ -17,14 +17,7 @@ from sqlalchemy.orm import Session
 from homeassistant.components import recorder
 from homeassistant.components.recorder.const import SupportedDialect
 from homeassistant.components.recorder.core import Recorder
-from homeassistant.components.recorder.db_schema import (
-    EventData,
-    Events,
-    EventTypes,
-    RecorderRuns,
-    States,
-    StatesMeta,
-)
+from homeassistant.components.recorder.db_schema import RecorderRuns, States, StatesMeta
 from homeassistant.components.recorder.models.time import process_timestamp
 from homeassistant.components.recorder.tasks import SynchronizeTask
 from homeassistant.components.recorder.util import session_scope
@@ -40,36 +33,57 @@ _MAX_COVERAGE_ROWS = 256
 _COMMIT_TIMEOUT_SECONDS = 1.0
 _NON_OBSERVABLE = {None, STATE_UNKNOWN, STATE_UNAVAILABLE}
 _PAUSES_KEY = f"{DOMAIN}.recorder_pauses"
-_PAUSE_SERVICES = {"enable", "disable"}
+_PAUSE_SERVICES = ("enable", "disable")
 
-# HA emits compact call_service data and can omit empty service_data. Exact
-# hashed lookups avoid scanning unrelated service payloads.
-_PAUSE_PAYLOADS = {
-    payload: service
-    for service in _PAUSE_SERVICES
-    for payload in (
-        f'{{"domain":"recorder","service":"{service}"}}',
-        f'{{"domain":"recorder","service":"{service}","service_data":{{}}}}',
+
+@dataclass(slots=True)
+class _RecorderPauses:
+    """Bounded samples of actual Recorder enablement in this process."""
+
+    markers: deque[tuple[float, str]] = field(
+        default_factory=lambda: deque(maxlen=_MAX_COVERAGE_ROWS + 1)
     )
-}
+    instance: Recorder | None = None
+    enabled: bool = True
+    checked_at: float = 0.0
+
+    @callback
+    def observe(self, instance: Recorder) -> None:
+        now = dt_util.utcnow().timestamp()
+        enabled = instance.enabled
+        if self.instance is instance and self.enabled != enabled:
+            # The last enabled sample bounds the beginning of a possible gap.
+            # Only a new enabled sample establishes the resumption.
+            self.markers.append(
+                (now, "enable") if enabled else (self.checked_at, "disable")
+            )
+        self.instance = instance
+        self.enabled = enabled
+        self.checked_at = now
 
 
 @callback
 def async_track_recorder_pauses(hass: HomeAssistant) -> None:
-    """Keep pause boundaries observed during this process, even if writes stop."""
+    """Sample Recorder in response to service requests and history reads."""
     if _PAUSES_KEY in hass.data:
         return
-    pauses: deque[tuple[float, str]] = deque(maxlen=_MAX_COVERAGE_ROWS + 1)
+    pauses = _RecorderPauses()
 
     @callback
     def observe(event: Event) -> None:
-        service = event.data.get("service")
         if (
-            event.data.get("domain") == "recorder"
-            and isinstance(service, str)
-            and service in _PAUSE_SERVICES
+            event.data.get("domain") != "recorder"
+            or event.data.get("service") not in _PAUSE_SERVICES
         ):
-            pauses.append((event.time_fired_timestamp, service))
+            return
+        try:
+            instance = recorder.get_instance(hass)
+        except KeyError:
+            return
+        # The bus event precedes authorization. Read the actual flag on both
+        # sides of the dispatch opportunity, including back-to-back calls.
+        pauses.observe(instance)
+        hass.loop.call_soon(pauses.observe, instance)
 
     hass.bus.async_listen(EVENT_CALL_SERVICE, observe)
     hass.data[_PAUSES_KEY] = pauses
@@ -112,49 +126,13 @@ class RecorderSnapshot:
 
 
 class _CoverageLimit(Exception):
-    """Recorder run or pause metadata exceeded the bounded read."""
-
-
-def _pause_markers(
-    session: Session, start: float, end: float
-) -> list[tuple[float, str]]:
-    data_ids = select(EventData.data_id).where(
-        EventData.hash.in_(
-            [
-                EventData.hash_shared_data_bytes(payload.encode())
-                for payload in _PAUSE_PAYLOADS
-            ]
-        ),
-        EventData.shared_data.in_(_PAUSE_PAYLOADS),
-    )
-    markers = session.execute(
-        select(Events.time_fired_ts, EventData.shared_data)
-        .join(EventData, Events.data_id == EventData.data_id)
-        .where(
-            Events.data_id.in_(data_ids),
-            Events.event_type_id
-            == select(EventTypes.event_type_id)
-            .where(EventTypes.event_type == EVENT_CALL_SERVICE)
-            .scalar_subquery(),
-            Events.time_fired_ts >= start,
-            Events.time_fired_ts < end,
-        )
-        .order_by(Events.time_fired_ts, Events.event_id)
-        .limit(_MAX_COVERAGE_ROWS + 1)
-    ).all()
-    if len(markers) > _MAX_COVERAGE_ROWS:
-        raise _CoverageLimit
-    return [
-        (stamp, _PAUSE_PAYLOADS[payload])
-        for stamp, payload in markers
-        if stamp is not None and payload is not None
-    ]
+    """Recorder run metadata exceeded the bounded read."""
 
 
 def _recording_spans(
     session: Session, start: datetime, end: datetime, snapshot: RecorderSnapshot
 ) -> tuple[list[RecordingSpan], set[str]]:
-    """Use run boundaries and durable pause evidence to limit continuity."""
+    """Use Recorder run boundaries and sampled pauses to limit continuity."""
     runs = session.execute(
         select(RecorderRuns.start, RecorderRuns.end, RecorderRuns.closed_incorrect)
         .where(
@@ -170,16 +148,9 @@ def _recording_spans(
         return [], {"outside_recorder_runs"}
 
     upper = snapshot.through.timestamp()
-    markers = _pause_markers(
-        session,
-        process_timestamp(runs[0].start).timestamp(),
-        min(upper, process_timestamp(runs[-1].end).timestamp())
-        if runs[-1].end
-        else upper,
-    )
-    markers = sorted(
-        dict.fromkeys((*snapshot.pauses, *markers)), key=lambda marker: marker[0]
-    )
+    # Persisted call_service events describe attempts, including rejected
+    # calls. Only observed changes to Recorder's live flag can split a run.
+    markers = sorted(snapshot.pauses, key=lambda marker: marker[0])
     marker_times = [stamp for stamp, _ in markers]
     issues: set[str] = set()
     spans: list[RecordingSpan] = []
@@ -217,8 +188,8 @@ def _recording_spans(
                 if paused_at is None:
                     paused_at = stamp
                 continue
-            # An enable can be saved even when the disable was discarded by
-            # Recorder. Without a starting marker this preceding span is opaque.
+            # Tracking can begin while Recorder is already disabled.
+            # Without a known starting bound this preceding span is opaque.
             if paused_at is not None and left < paused_at:
                 segments.append(RecordingSpan(left, paused_at))
             if (
@@ -499,6 +470,9 @@ async def async_state_history(
         instance = recorder.get_instance(hass)
     except KeyError:
         return _summarize(name, request, issues={"recorder_unavailable"}, failed=True)
+    pauses: _RecorderPauses | None = hass.data.get(_PAUSES_KEY)
+    if pauses is not None:
+        pauses.observe(instance)
     excluded = not recorder.is_entity_recorded(hass, request.entity_id)
     stopped = not (instance.recording and instance.enabled)
     committed = False
@@ -513,6 +487,8 @@ async def async_state_history(
             committed = True
         except TimeoutError:
             pass
+        if pauses is not None:
+            pauses.observe(instance)
         stopped = not (instance.recording and instance.enabled)
         authorize()
     try:
@@ -526,7 +502,7 @@ async def async_state_history(
                 committed,
                 stopped,
                 excluded,
-                tuple(hass.data.get(_PAUSES_KEY, ())),
+                tuple(pauses.markers) if pauses is not None else (),
             ),
         )
     except HomeAssistantError, OSError, RuntimeError, SQLAlchemyError:
