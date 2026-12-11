@@ -57,7 +57,6 @@ from .assistant_response import (
     responses_answer_text,
     responses_leave_tool_results_unanswered,
     separate_assistant_messages,
-    superseded_preambles,
     tag_provider_delta,
 )
 from .camera_inspection import (
@@ -2060,27 +2059,35 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         tool_round = bool(tools) and request_purpose == "conversation"
                         try:
                             with provider_output_presentation(
-                                chat_log, stage_unconfirmed=tool_round
-                            ) as commit_speech:
-                                async with aclosing(
-                                    chat_log.async_add_delta_content_stream(
-                                        self.entity_id, transformed_stream
-                                    )
-                                ) as updates:
-                                    async for content in updates:
-                                        if isinstance(
-                                            content, conversation.AssistantContent
+                                chat_log,
+                                mark_final_answers=bool(recover_cutoff and tools),
+                            ):
+                                async for (
+                                    content
+                                ) in chat_log.async_add_delta_content_stream(
+                                    self.entity_id, transformed_stream
+                                ):
+                                    if isinstance(
+                                        content, conversation.AssistantContent
+                                    ):
+                                        native = getattr(content, "native", None)
+                                        if (
+                                            getattr(native, "type", "")
+                                            == "web_search_call"
                                         ):
-                                            native = getattr(content, "native", None)
-                                            if (
-                                                getattr(native, "type", "")
-                                                == "web_search_call"
-                                            ):
-                                                request_usage.record_web_search()
-                                            if content.tool_calls:
-                                                pending_tool_calls.extend(
-                                                    content.tool_calls
-                                                )
+                                            request_usage.record_web_search()
+                                        if content.tool_calls:
+                                            pending_tool_calls.extend(
+                                                content.tool_calls
+                                            )
+                        except BaseException:
+                            if api_mode == API_MODE_RESPONSES:
+                                # Core can drain queued deltas after the provider
+                                # parser has raised in its reader task.
+                                downgrade_native_response_output(
+                                    chat_log, existing_content_ids
+                                )
+                            raise
                         finally:
                             chat_log.delta_listener = listener
                         output_consumed = True
@@ -3556,9 +3563,6 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 ),
             )
         async with (
-            provider_output_presentation(
-                chat_log, mark_final_answers=prefer_confirmed_answers
-            ) as select_output,
             aclosing(
                 ordered_output_events(
                     normalized,
@@ -3672,7 +3676,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         if not message.opened:
                             yield display_delta({"role": "assistant"})
                         for text in message.complete(item):
-                            yield {"content": text}
+                            yield display_delta({"content": text})
                         confirmed = is_confirmed_final_answer(
                             item
                         ) or is_confirmed_final_answer(message)
@@ -3785,9 +3789,10 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         if message.parts:
                             # Some legacy streams provide a single implicit plain
                             # text answer and a response-level terminal frame.
-                            yield {"role": "assistant"}
+                            presentation_item = None
+                            yield display_delta({"role": "assistant"})
                             for text in message.remaining():
-                                yield {"content": text}
+                                yield display_delta({"content": text})
                     if event_type == "response.incomplete":
                         reason = (
                             responses_incomplete_reason(response) or "unknown reason"
