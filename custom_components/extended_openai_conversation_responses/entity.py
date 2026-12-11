@@ -53,6 +53,15 @@ from .assistant_response import (
     responses_leave_tool_results_unanswered,
     separate_assistant_messages,
 )
+from .camera_inspection import (
+    CAMERA_ANSWER_INSTRUCTIONS,
+    CAMERA_IMAGE_TOKEN_BUDGET,
+    CAMERA_MODELS,
+    CAMERA_TOOL,
+    CameraContinuation,
+    CameraInspection,
+    camera_tool,
+)
 from .composite_scheduling import (
     DEFERRED,
     PREPARED,
@@ -1235,6 +1244,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             [FunctionToolAdmission], dict[str, Any] | None
         ]
         | None = None,
+        camera_route_is_current: Callable[[], bool] | None = None,
     ) -> bool | None:
         """Generate an answer for the chat log with streaming support."""
         from .provider_credentials import require_provider_restore_complete
@@ -1437,6 +1447,35 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             )
             model = str(api_kwargs["model"])
             api_mode = provider_snapshot.api_mode
+
+            def camera_egress_allowed() -> bool:
+                latest = self.hass.config_entries.async_get_entry(self.entry.entry_id)
+                return bool(
+                    camera_route_is_current is not None
+                    and latest is self.entry
+                    and latest.subentries.get(self.subentry.subentry_id)
+                    is self.subentry
+                    and latest.data == provider_entry_data
+                    and self._client is provider_client
+                    and str(provider_client.base_url).rstrip("/")
+                    == "https://api.openai.com/v1"
+                    and not current_snapshot().require_positive_delay
+                    and camera_route_is_current()
+                )
+
+            inspection = (
+                CameraInspection(self.hass, camera_egress_allowed)
+                if camera_route_is_current is not None
+                and api_mode == API_MODE_RESPONSES
+                and model in CAMERA_MODELS
+                and is_native_openai_connection(
+                    provider_entry_data, client=provider_client
+                )
+                and camera_egress_allowed()
+                else None
+            )
+            camera_finalizing = False
+            camera_continuation: CameraContinuation | None = None
             summary_provider = (
                 ContextSummaryProvider(
                     provider_client,
@@ -1626,6 +1665,27 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 if force_finalizer_only:
                     tools = _format_tools([CONTINUE_CONVERSATION_TOOL], api_mode)
                     tool_choice = "required"
+                camera_name_in_use = (
+                    any(tool["spec"]["name"] == CAMERA_TOOL for tool in candidates)
+                    if inspection is not None
+                    else False
+                )
+                camera_advertised = False
+                if camera_finalizing:
+                    tools = []
+                elif (
+                    inspection is not None
+                    and n_requests == 0
+                    and not camera_name_in_use
+                    and not function_call_budget.exhausted
+                    and (limit is None or len(tools) < limit)
+                    and camera_egress_allowed()
+                    and (offered_camera := camera_tool(self.hass, exposed_entities))
+                    is not None
+                ):
+                    definition, inspection.choices = offered_camera
+                    tools = [*tools, definition]
+                    camera_advertised = True
                 validate_provider_tool_count(len(tools), limit)
                 tool_kwargs: dict[str, Any] = {}
                 if tools:
@@ -1751,8 +1811,11 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 round_estimate = await asyncio.to_thread(
                     estimate_input, messages, tool_kwargs.get("tools")
                 )
+                if camera_continuation is not None:
+                    round_estimate += CAMERA_IMAGE_TOKEN_BUDGET
                 if (
-                    round_estimate > threshold
+                    not camera_finalizing
+                    and round_estimate > threshold
                     and len(partition_history(chat_log.content).turns) > 1
                 ):
                     await self._truncate_message_history(
@@ -1837,12 +1900,39 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 request_started = time.monotonic()
                 try:
                     if api_mode == API_MODE_RESPONSES:
-                        response = await debug_attempt.create(
-                            provider_client.responses,
-                            input=messages,
-                            **api_kwargs,
-                            **tool_kwargs,
-                        )
+                        if camera_finalizing:
+                            answer_kwargs = {
+                                key: value
+                                for key, value in api_kwargs.items()
+                                if key != "include"
+                            }
+                            answer_kwargs.update(store=False)
+                            try:
+                                response = await debug_attempt.create(
+                                    provider_client.responses,
+                                    input=[
+                                        *messages,
+                                        {
+                                            "role": "developer",
+                                            "content": CAMERA_ANSWER_INSTRUCTIONS,
+                                        },
+                                    ],
+                                    camera=camera_continuation,
+                                    **answer_kwargs,
+                                )
+                            finally:
+                                camera_continuation = None
+                                if inspection is not None:
+                                    record_debug_phase(
+                                        "camera_continuation", inspection.diagnostics
+                                    )
+                        else:
+                            response = await debug_attempt.create(
+                                provider_client.responses,
+                                input=messages,
+                                **api_kwargs,
+                                **tool_kwargs,
+                            )
                         response_events = response
                         if streaming:
                             provider_stream = cast(AsyncStream[Any], response)
@@ -1857,6 +1947,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             effective_output_limit=effective_output_limit,
                             reasoning_route=reasoning_route,
                             moderate_azure=moderate_azure and streaming,
+                            **({"answer_only": True} if camera_finalizing else {}),
                         )
                     else:
                         response = await debug_attempt.create(
@@ -1891,7 +1982,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         ) as speech_presentation,
                     ):
                         listener = getattr(chat_log, "delta_listener", None)
-                        if conditional_continue:
+                        if conditional_continue and not camera_finalizing:
                             chat_log.delta_listener = None
                         try:
                             async for (
@@ -1933,9 +2024,13 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                         if id(item) in draft_content_ids
                                     ]
                                 )
-                                if not conditional_continue or (
-                                    finalization_retry_attempted
-                                    and draft_answer is None
+                                if (
+                                    camera_finalizing
+                                    or not conditional_continue
+                                    or (
+                                        finalization_retry_attempted
+                                        and draft_answer is None
+                                    )
                                 ):
                                     raise missing_answer
                         if speech_presentation is not None and not streaming:
@@ -1945,6 +2040,12 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                 self.hass, chat_log
                             )
                 except BaseException as err:
+                    if camera_finalizing and not isinstance(
+                        err, asyncio.CancelledError
+                    ):
+                        err = HomeAssistantError(
+                            "OpenAI could not complete the camera inspection"
+                        )
                     duration_ms = int((time.monotonic() - request_started) * 1000)
                     debug_attempt.finish(err, measurements=request_usage)
                     stage = "initial" if n_requests == 0 else "after_tool"
@@ -2011,6 +2112,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             routing_rule=invocation.routing_rule,
                             retained_routing_rules=invocation.retained_routing_rules,
                         )
+                    if camera_finalizing:
+                        raise err from None
                     raise
                 else:
                     duration_ms = int((time.monotonic() - request_started) * 1000)
@@ -2060,6 +2163,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         transformed_stream, provider_stream
                     )
 
+                if camera_finalizing:
+                    break
+
                 if (
                     api_mode != API_MODE_RESPONSES
                     and not pending_tool_calls
@@ -2087,6 +2193,83 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         ", ".join(call.tool_name for call in pending_tool_calls),
                     )
                 round_tool_calls = list(pending_tool_calls)
+                camera_call = (
+                    next(
+                        (
+                            call
+                            for call in round_tool_calls
+                            if call.tool_name == CAMERA_TOOL
+                        ),
+                        None,
+                    )
+                    if inspection is not None and not camera_name_in_use
+                    else None
+                )
+                if camera_call is not None:
+                    validate_retained_tool_calls(
+                        self,
+                        chat_log,
+                        round_tool_calls,
+                        request_config_data=request_config_data,
+                        existing_content_ids=existing_content_ids,
+                    )
+                    camera_finalizing = True
+                    continuation_decision = False
+                    if not camera_advertised or len(round_tool_calls) != 1:
+                        inspection.diagnostics["outcome"] = "mixed_or_late_camera_call"
+                        append_unresolved_tool_results(
+                            chat_log,
+                            self.entity_id,
+                            round_tool_calls,
+                            failed_call_id=camera_call.id,
+                            error=HomeAssistantError(
+                                "Camera inspection must be the only tool in a turn. "
+                                "Ask for inspection and actions in separate requests."
+                            ),
+                            existing_content_ids=existing_content_ids,
+                        )
+                    else:
+                        try:
+                            frame = await inspection.acquire(camera_call.tool_args)
+                        except BaseException as err:
+                            append_unresolved_tool_results(
+                                chat_log,
+                                self.entity_id,
+                                round_tool_calls,
+                                error=err,
+                                existing_content_ids=existing_content_ids,
+                            )
+                            raise
+                        finally:
+                            record_debug_phase(
+                                "camera_acquisition", inspection.diagnostics
+                            )
+                        result = make_tool_result_content(
+                            agent_id=self.entity_id,
+                            tool_call_id=camera_call.id,
+                            tool_name=CAMERA_TOOL,
+                            tool_result={
+                                "result": (
+                                    f"Still retrieved at {frame.retrieved_at}. "
+                                    "Capture time unknown. Image available only on the current continuation."
+                                    if frame is not None
+                                    else "No usable camera still was retrieved. "
+                                    f"Outcome: {inspection.diagnostics['outcome']}."
+                                )
+                            },
+                            error=frame is None,
+                        )
+                        chat_log.async_add_assistant_content_without_tools(result)
+                        if frame is not None:
+                            camera_continuation = CameraContinuation(
+                                inspection,
+                                frame,
+                                camera_call.id,
+                                serialize_model_tool_result(result),
+                            )
+                            del frame
+                    messages = responses_input(chat_log.content)
+                    continue
                 if force_finalizer_only:
                     unexpected = next(
                         (
@@ -2379,7 +2562,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         prepared_current,
                         tool_kwargs.get("tools"),
                     )
-            if observed_input_tokens > threshold:
+            if not camera_finalizing and observed_input_tokens > threshold:
                 await self._truncate_message_history(
                     chat_log,
                     observed_input_tokens=observed_input_tokens,
@@ -3012,6 +3195,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         effective_output_limit: int | None = None,
         reasoning_route: str | None = None,
         moderate_azure: bool = False,
+        answer_only: bool = False,
     ) -> AsyncGenerator[
         conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
     ]:
@@ -3028,6 +3212,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     effective_output_limit=effective_output_limit,
                     reasoning_route=reasoning_route,
                     moderate_azure=moderate_azure,
+                    **({"answer_only": True} if answer_only else {}),
                 )
             ) as events:
                 async for delta in events:
@@ -3051,6 +3236,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         effective_output_limit: int | None = None,
         reasoning_route: str | None = None,
         moderate_azure: bool = False,
+        answer_only: bool = False,
     ) -> AsyncGenerator[
         conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
     ]:
@@ -3089,6 +3275,27 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             async for event in events:
                 event_count += 1
                 event_type = getattr(event, "type", "")
+                if answer_only:
+                    if event_type in {
+                        "error",
+                        "response.error",
+                        "response.failed",
+                        "response.incomplete",
+                    }:
+                        raise HomeAssistantError(
+                            "OpenAI could not complete the camera answer"
+                        )
+                    if event_type in {
+                        "response.output_item.added",
+                        "response.output_item.done",
+                    }:
+                        item_type = getattr(event.item, "type", "")
+                        if item_type == "reasoning":
+                            continue
+                        if item_type != "message":
+                            raise HomeAssistantError(
+                                "OpenAI returned an action during a camera answer"
+                            )
                 if event_type == "response.output_item.added":
                     select_output(event.item)
                     item_type = getattr(event.item, "type", "")

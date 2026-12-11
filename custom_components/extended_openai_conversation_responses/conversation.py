@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import replace
@@ -68,6 +68,7 @@ from .const import (
     CONF_ARCHIVE_MODEL_SEARCH_ENABLED,
     CONF_ARCHIVE_RETENTION_DAYS,
     CONF_ARCHIVE_SESSION_TIMEOUT_MINUTES,
+    CONF_CAMERA_INSPECTION,
     CONF_CHAT_MODEL,
     CONF_CONTINUE_CONVERSATION,
     CONF_CONVERSATION_CONTINUITY,
@@ -358,6 +359,9 @@ _ACTIVE_RUNTIME_RECONCILED: ContextVar[bool] = ContextVar(
 )
 _ACTIVE_REQUEST_CONFIG_DATA: ContextVar[Any | None] = ContextVar(
     "extended_openai_active_request_config_data", default=None
+)
+_ACTIVE_CAMERA_ROUTE: ContextVar[Callable[[], bool] | None] = ContextVar(
+    "extended_openai_active_camera_route", default=None
 )
 
 
@@ -1277,6 +1281,7 @@ class ExtendedOpenAIAgentEntity(
                 rule_request: object | None = None
                 lifecycle_token: ConversationLifecycleToken | None = None
                 request_successful = False
+                camera_route_token = _ACTIVE_CAMERA_ROUTE.set(None)
                 turn_token = _ACTIVE_TURN.set(
                     ConversationTurnContext(
                         scope=scope,
@@ -1472,6 +1477,43 @@ class ExtendedOpenAIAgentEntity(
                             if self._request_rule_runtime is not None
                             else dict(self.subentry.data)
                         )
+                        guest = self._guest_mode
+                        if (
+                            request_options.get(CONF_CAMERA_INSPECTION) is True
+                            and guest is not None
+                            and guest.authoritative_available
+                        ):
+                            guest_epoch = guest.access_epoch
+                            config_data = self.subentry.data
+                            rules = self._request_rules
+                            revision = rules.revision() if rules is not None else None
+                            override = (
+                                evaluation.request_override if evaluation else None
+                            )
+
+                            def camera_route_is_current() -> bool:
+                                return bool(
+                                    self.subentry.data is config_data
+                                    and self._guest_mode is guest
+                                    and guest.authoritative_available
+                                    and guest.access_epoch is guest_epoch
+                                    and self._request_rules is rules
+                                    and (rules is None or rules.revision() == revision)
+                                    and self._request_rule_runtime is rule_runtime
+                                    and (
+                                        rule_runtime is None
+                                        or rule_runtime.effective_options(
+                                            config_data,
+                                            rule_session_key,
+                                            override,
+                                            timeout_minutes,
+                                        )
+                                        == request_options
+                                    )
+                                    and not self._effective_guest_policy().guest_active
+                                )
+
+                            _ACTIVE_CAMERA_ROUTE.set(camera_route_is_current)
                         if evaluation is not None and request_rule_changes_routing(
                             evaluation.match.rule
                         ):
@@ -1590,6 +1632,7 @@ class ExtendedOpenAIAgentEntity(
                                     if lifecycle_token is not None:
                                         end_conversation_lifecycle(lifecycle_token)
                     finally:
+                        _ACTIVE_CAMERA_ROUTE.reset(camera_route_token)
                         _ACTIVE_TURN.reset(turn_token)
 
     async def _async_dispatch_message(
@@ -1860,6 +1903,11 @@ class ExtendedOpenAIAgentEntity(
                 ),
                 request_options=request_options,
                 prompt_for_admitted_tools=prompt_for_admitted_tools,
+                **(
+                    {"camera_route_is_current": camera_route}
+                    if (camera_route := _ACTIVE_CAMERA_ROUTE.get()) is not None
+                    else {}
+                ),
             )
             continuation_accepted = True
         except asyncio.CancelledError:

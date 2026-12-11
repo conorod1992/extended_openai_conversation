@@ -60,6 +60,7 @@ entity_id,name,state,area_id,aliases
 ```
 """
 CONF_CONTINUE_CONVERSATION = "continue_conversation"
+CONF_CAMERA_INSPECTION = "camera_inspection"
 CONTINUE_CONVERSATION_DEFAULT = "ha_default"
 CONTINUE_CONVERSATION_ALWAYS = "always"
 CONTINUE_CONVERSATION_CONDITIONAL = "conditional"

@@ -412,6 +412,12 @@ class GuestModeManager:
             return None
         return self._continuity_epoch
 
+    @property
+    def access_epoch(self) -> object:
+        """Invalidate in-flight private reads across a Guest Mode transition."""
+        self.is_active()
+        return self._continuity_epoch
+
     def is_active(self, now: Any | None = None) -> bool:
         return bool(self.status(now)["currently_active"])
 
