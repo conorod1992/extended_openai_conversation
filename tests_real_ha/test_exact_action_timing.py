@@ -22,6 +22,7 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONF_FUNCTION_GROUPS,
     CONF_FUNCTION_TOOL_ERROR_RECOVERY,
     CONF_FUNCTION_TOOLS,
+    CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION,
     DEFAULT_CONF_FUNCTION_TOOLS,
     DOMAIN,
     FUNCTION_GROUP_LOADER_TOOL_NAME,
@@ -2266,6 +2267,7 @@ async def _timed_agent(
     prefer_delayed=False,
     recovery=False,
     additional_tools=(),
+    max_function_calls=None,
 ):
     tool = deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[0] if tool is None else tool)
     if opt_in:
@@ -2296,6 +2298,11 @@ async def _timed_agent(
                 CONF_FUNCTION_TOOL_ERROR_RECOVERY: recovery,
                 CONF_FUNCTION_TOOLS: [tool, *additional_tools],
                 CONF_FUNCTION_GROUPS: groups,
+                **(
+                    {CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION: max_function_calls}
+                    if max_function_calls is not None
+                    else {}
+                ),
             }
         ),
     )
