@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from .const import FUNCTION_GROUP_LOADER_TOOL_NAME
+from .state_history_contract import STATE_HISTORY_TOOLS
 
 FUNCTION_TOOL_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 CONTINUE_CONVERSATION_TOOL_NAME = "set_continue_conversation"
@@ -95,13 +96,20 @@ NATIVE_FUNCTION_IMPLEMENTATIONS = frozenset(
         "get_statistics",
         "get_user_from_user_id",
         "send_broadcast",
+        *STATE_HISTORY_TOOLS,
     }
 )
 
 # Configured native tools can use custom names. Trust these implementations by
 # their internal name and leave runtime ownership with the configured catalogue.
 _READ_ONLY_NATIVE_IMPLEMENTATIONS = frozenset(
-    {"get_history", "get_energy", "get_statistics", "get_user_from_user_id"}
+    {
+        "get_history",
+        "get_energy",
+        "get_statistics",
+        "get_user_from_user_id",
+        *STATE_HISTORY_TOOLS,
+    }
 )
 
 

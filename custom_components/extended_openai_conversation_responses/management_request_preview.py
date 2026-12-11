@@ -45,7 +45,11 @@ from .ha_llm_tools import ToolSnapshot, async_discover, preview_context
 from .helpers import get_exposed_entities
 from .knowledge import get_loaded_knowledge
 from .memory import get_loaded_memory, memory_enabled
-from .prompt import admitted_prompt_tools, render_effective_prompt
+from .prompt import (
+    admitted_prompt_tools,
+    async_prepare_exposed_entity_context,
+    render_effective_prompt,
+)
 from .request import (
     assemble_integration_function_tools,
     build_provider_request_snapshot,
@@ -308,6 +312,7 @@ async def async_preview_effective_request(
                 can_load_skill_group,
             )
         )
+        await async_prepare_exposed_entity_context(hass, options, exposed_entities)
         preview = render_effective_prompt(
             hass,
             options,

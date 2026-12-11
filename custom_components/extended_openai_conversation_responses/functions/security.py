@@ -9,6 +9,8 @@ from typing import Any
 from homeassistant.helpers.script_variables import ScriptVariables
 from homeassistant.helpers.template import Template
 
+from ..state_history_contract import STATE_HISTORY_TOOLS
+
 
 class FunctionSecurity(IntEnum):
     """Increasingly difficult capability classes for Guest enforcement."""
@@ -20,7 +22,7 @@ class FunctionSecurity(IntEnum):
 
 
 _DIRECT_NATIVE = {"execute_service", "execute_service_single"}
-_SCOPED_READ_NATIVE = {"get_history", "get_statistics"}
+_SCOPED_READ_NATIVE = {"get_history", "get_statistics", *STATE_HISTORY_TOOLS}
 _INDIRECT_DOMAINS = {"script", "automation", "scene"}
 _MAX_CLASSIFICATION_DEPTH = 12
 

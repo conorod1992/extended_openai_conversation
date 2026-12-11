@@ -58,6 +58,7 @@ from ..native_action_plan import (
 from ..native_read_scope import current_native_read_entities
 from ..operational_errors import log_handled_failure
 from ..recorder_budget import bounded_history, bounded_statistics
+from ..recorder_state_history import async_state_history
 from ..request_origin import get_request_satellite
 from ..safety_hardening import (
     _async_require_admin,
@@ -65,6 +66,7 @@ from ..safety_hardening import (
     _validate_execute_service_request,
     _validate_history_request,
 )
+from ..state_history_contract import STATE_HISTORY_TOOLS, state_history_request
 from ..yaml_serialization import SecretReference, dump_yaml, validate_yaml_structure
 from .base import Function
 
@@ -577,6 +579,19 @@ class NativeFunction(Function):
             return await self.get_history(
                 hass, function_config, arguments, llm_context, exposed_entities
             )
+        if name in STATE_HISTORY_TOOLS:
+            request = state_history_request(name, arguments)
+
+            def authorize() -> None:
+                self.validate_entity_ids(
+                    hass,
+                    [request.entity_id],
+                    current_native_read_entities(hass, exposed_entities),
+                    require_available=False,
+                )
+
+            authorize()
+            return await async_state_history(hass, name, request, authorize)
         if name == "get_energy":
             return await self.get_energy(
                 hass, function_config, arguments, llm_context, exposed_entities
