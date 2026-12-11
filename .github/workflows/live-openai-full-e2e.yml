@@ -102,7 +102,7 @@ jobs:
       - name: Install real HA and camera integration dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libturbojpeg0
+          sudo apt-get install -y --no-install-recommends ffmpeg libturbojpeg0
           python -m pip install "homeassistant==${{ matrix.ha }}" pytest brotli
           python ci/install_ha_dependencies.py \
             --manifest custom_components/extended_openai_conversation_responses/manifest.json \

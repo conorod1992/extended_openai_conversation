@@ -519,29 +519,29 @@ async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
     class FixtureCamera(camera.Camera):
         _attr_should_poll = False
 
-        def __init__(self, name: str, jpeg: bytes, stream_path: Path | None) -> None:
+        def __init__(self, name: str, jpeg: bytes, stream_url: str | None) -> None:
             super().__init__()
             self._attr_name = name
             self._attr_unique_id = name
             self._attr_supported_features = (
                 camera.CameraEntityFeature.STREAM
-                if stream_path
+                if stream_url
                 else camera.CameraEntityFeature(0)
             )
             self.jpeg = jpeg
-            self.stream_path = stream_path
+            self.stream_url = stream_url
             self.native_fetches = 0
 
         @property
         def use_stream_for_stills(self) -> bool:
-            return self.stream_path is not None
+            return self.stream_url is not None
 
         async def async_camera_image(self, width=None, height=None):
             self.native_fetches += 1
             return self.jpeg
 
         async def stream_source(self):
-            return str(self.stream_path) if self.stream_path else None
+            return self.stream_url
 
     user = await hass.auth.async_create_user(
         "Live synthetic camera tester", group_ids=[GROUP_ID_ADMIN]
@@ -553,10 +553,14 @@ async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
         marker = uuid4().hex[:5].upper()
         frame = synthetic_frame(marker)
         stream_path = None
+        stream_url = None
         if stream_backed:
             stream_path = Path(hass.config.path("synthetic-camera-fixture.mp4"))
             await hass.async_add_executor_job(_encode_camera_stream, frame, stream_path)
-        fixture = FixtureCamera(f"{location} Camera", frame, stream_path)
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as reservation:
+                reservation.bind(("127.0.0.1", 0))
+                stream_url = f"udp://127.0.0.1:{reservation.getsockname()[1]}"
+        fixture = FixtureCamera(f"{location} Camera", frame, stream_url)
         await hass.data[camera.DATA_COMPONENT].async_add_entities([fixture])
         await hass.async_block_till_done()
         async_expose_entity(hass, "conversation", fixture.entity_id, True)
@@ -569,6 +573,7 @@ async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
             else "signed in",
         }
         captures_before = {run["debug_id"] for run in debug.summaries()}
+        publisher = None
         try:
             state = hass.states.get(fixture.entity_id)
             measurements.update(
@@ -587,7 +592,26 @@ async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
             )
             if stream_backed:
                 # The public camera helper can return immediately before a cold
-                # stream has a keyframe. Simulate an already-running HA stream.
+                # stream has a keyframe. Simulate a continuous, already-running
+                # camera with a loopback-only publisher and HA's real decoder.
+                publisher = await asyncio.create_subprocess_exec(
+                    "ffmpeg",
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-stream_loop",
+                    "-1",
+                    "-re",
+                    "-i",
+                    str(stream_path),
+                    "-c:v",
+                    "copy",
+                    "-f",
+                    "mpegts",
+                    f"{stream_url}?pkt_size=1316",
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
                 stream = await fixture.async_create_stream()
                 _require(stream is not None, "Could not create fixture stream")
                 async with asyncio.timeout(12):
@@ -683,6 +707,16 @@ async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
                 "provider_failure_type": trace.failure_type,
                 "provider_calls": len(trace.requests),
             }
+        finally:
+            if fixture.stream is not None:
+                await fixture.stream.stop()
+            if publisher is not None and publisher.returncode is None:
+                publisher.terminate()
+                try:
+                    await asyncio.wait_for(publisher.wait(), timeout=5)
+                except TimeoutError:
+                    publisher.kill()
+                    await publisher.wait()
         captures = debug.summaries()
         if (
             captures
