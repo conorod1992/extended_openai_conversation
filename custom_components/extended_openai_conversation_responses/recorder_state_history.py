@@ -8,6 +8,7 @@ from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+import logging
 from typing import Any
 
 from sqlalchemy import or_, select, text
@@ -27,7 +28,12 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
+from .operational_errors import log_handled_failure
+from .persistence_hardening import StorageRepairRequired
 from .state_history_contract import MAX_STATE_HISTORY_ROWS, StateHistoryRequest
+from .strict_store import PropagatingWriteStore
+
+_LOGGER = logging.getLogger(__name__)
 
 _MAX_COVERAGE_ROWS = 256
 _COMMIT_TIMEOUT_SECONDS = 1.0
@@ -36,16 +42,57 @@ _PAUSES_KEY = f"{DOMAIN}.recorder_pauses"
 _PAUSE_SERVICES = ("enable", "disable")
 
 
+class _RecorderPauseStore(PropagatingWriteStore):
+    """Keep corrupted pause evidence from becoming an empty history."""
+
+    _null_payload_label = "Recorder pause history"
+
+
+def _valid_stamp(value: object) -> bool:
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and -253402300800 <= value <= 253402300800
+    )
+
+
 @dataclass(slots=True)
 class _RecorderPauses:
-    """Bounded samples of actual Recorder enablement in this process."""
+    """Keep bounded confirmed enablement changes across HA restarts."""
 
     markers: deque[tuple[float, str]] = field(
-        default_factory=lambda: deque(maxlen=_MAX_COVERAGE_ROWS + 1)
+        default_factory=lambda: deque(maxlen=_MAX_COVERAGE_ROWS)
     )
+    store: _RecorderPauseStore | None = None
+    available: bool = True
+    discarded_through: float | None = None
     instance: Recorder | None = None
     enabled: bool = True
     checked_at: float = 0.0
+
+    def restore(self, data: dict[str, Any]) -> None:
+        markers, discarded = data.get("markers"), data.get("discarded_through")
+        if (
+            not isinstance(markers, list)
+            or len(markers) > _MAX_COVERAGE_ROWS
+            or any(
+                not isinstance(marker, list)
+                or len(marker) != 2
+                or not _valid_stamp(marker[0])
+                or marker[1] not in _PAUSE_SERVICES
+                for marker in markers
+            )
+            or (discarded is not None and not _valid_stamp(discarded))
+        ):
+            raise StorageRepairRequired("Recorder pause history")
+        self.markers.extend((stamp, service) for stamp, service in markers)
+        self.discarded_through = discarded
+
+    def _payload(self) -> dict[str, Any]:
+        return {
+            "markers": [list(marker) for marker in self.markers],
+            "discarded_through": self.discarded_through,
+        }
 
     @callback
     def observe(self, instance: Recorder) -> None:
@@ -54,20 +101,39 @@ class _RecorderPauses:
         if self.instance is instance and self.enabled != enabled:
             # The last enabled sample bounds the beginning of a possible gap.
             # Only a new enabled sample establishes the resumption.
+            if len(self.markers) == self.markers.maxlen:
+                stamp, _ = self.markers.popleft()
+                self.discarded_through = (
+                    stamp
+                    if self.discarded_through is None
+                    else max(stamp, self.discarded_through)
+                )
             self.markers.append(
                 (now, "enable") if enabled else (self.checked_at, "disable")
             )
+            if self.store is not None and self.available:
+                self.store.async_delay_save(self._payload)
         self.instance = instance
         self.enabled = enabled
         self.checked_at = now
 
 
-@callback
-def async_track_recorder_pauses(hass: HomeAssistant) -> None:
-    """Sample Recorder in response to service requests and history reads."""
+async def async_setup_recorder_pauses(hass: HomeAssistant) -> None:
+    """Load retained pause evidence before sampling Recorder."""
     if _PAUSES_KEY in hass.data:
         return
-    pauses = _RecorderPauses()
+    store = _RecorderPauseStore(hass, 1, _PAUSES_KEY, private=True, atomic_writes=True)
+    pauses = _RecorderPauses(store=store)
+    try:
+        data = await store.async_load()
+        if data is not None:
+            if not isinstance(data, dict):
+                raise StorageRepairRequired("Recorder pause history")
+            pauses.restore(data)
+        pauses.available = not store._load_empty
+    except (HomeAssistantError, OSError, StorageRepairRequired) as err:
+        pauses.available = False
+        log_handled_failure(_LOGGER, "Recorder pause history could not be loaded", err)
 
     @callback
     def observe(event: Event) -> None:
@@ -123,6 +189,8 @@ class RecorderSnapshot:
     stopped: bool
     excluded: bool
     pauses: tuple[tuple[float, str], ...] = ()
+    discarded_pause_through: float | None = None
+    pause_history_available: bool = True
 
 
 class _CoverageLimit(Exception):
@@ -133,6 +201,8 @@ def _recording_spans(
     session: Session, start: datetime, end: datetime, snapshot: RecorderSnapshot
 ) -> tuple[list[RecordingSpan], set[str]]:
     """Use Recorder run boundaries and sampled pauses to limit continuity."""
+    if not snapshot.pause_history_available:
+        return [], {"pause_history_unavailable"}
     runs = session.execute(
         select(RecorderRuns.start, RecorderRuns.end, RecorderRuns.closed_incorrect)
         .where(
@@ -171,7 +241,10 @@ def _recording_spans(
         if active and snapshot.excluded:
             issues.add("excluded")
             continue
-        if active and len(snapshot.pauses) > _MAX_COVERAGE_ROWS:
+        if (
+            snapshot.discarded_pause_through is not None
+            and left <= snapshot.discarded_pause_through
+        ):
             issues.add("coverage_limit")
             continue
         tail_issue = "unclean_shutdown" if crashed else None
@@ -503,6 +576,8 @@ async def async_state_history(
                 stopped,
                 excluded,
                 tuple(pauses.markers) if pauses is not None else (),
+                pauses.discarded_through if pauses is not None else None,
+                pauses is None or pauses.available,
             ),
         )
     except HomeAssistantError, OSError, RuntimeError, SQLAlchemyError:
