@@ -1138,6 +1138,11 @@ async def _child_main() -> dict[str, Any]:
         await hass.async_start()
         try:
             entry = await _create_entry(hass)
+            if os.environ.get(_PROFILE_ENV) == "hosted-tool-search":
+                from tests_real_ha.hosted_tool_search_benchmark import run_benchmark
+
+                await run_benchmark(hass, entry, config_dir, report)
+                return report
             camera_turn = os.environ.get(_PROFILE_ENV) == _CAMERA_PROFILE
             agent, effort = await _configure_agent(hass, entry, camera_turn=camera_turn)
             _require(

@@ -40,6 +40,59 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  hosted-tool-search-benchmark:
+    name: Hosted tool search / three-way EOAI benchmark
+    if: >-
+      github.repository == 'conorod1992/extended_openai_conversation' &&
+      github.actor == 'conorod1992' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/codex/benchmark-hosted-tool-search' &&
+      inputs.model == 'gpt-6.2-sol' &&
+      !inputs.prompt_cache_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      LIVE_OPENAI_E2E_MODEL: gpt-6.2-sol
+      LIVE_OPENAI_E2E_PROFILE: hosted-tool-search
+      LIVE_OPENAI_E2E_REPORT: ${{ github.workspace }}/hosted-tool-search-report.json
+      PYTHONPATH: ${{ github.workspace }}
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+    steps:
+      - name: Checkout exact benchmark candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify checked-out candidate
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.14"
+      - name: Reconcile real HA dependencies
+        run: |
+          python -m pip install "homeassistant==2026.12.2" pytest pytest-timeout brotli
+          python ci/install_ha_dependencies.py \
+            --manifest custom_components/extended_openai_conversation_responses/manifest.json \
+            --integration openai_conversation --integration infrared --integration radio_frequency
+          python -m pip check
+      - name: Run bounded live EOAI benchmark
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          test -n "$OPENAI_API_KEY"
+          python -m pytest -q tests_real_ha/test_live_openai_full_e2e.py --noconftest -p pytest_timeout --timeout=1020
+      - name: Print sanitized results table
+        if: always() && hashFiles('hosted-tool-search-report.json') != ''
+        run: python -m tests_real_ha.hosted_tool_search_benchmark "$LIVE_OPENAI_E2E_REPORT" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload sanitized benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: hosted-tool-search-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: hosted-tool-search-report.json
+          if-no-files-found: error
+          retention-days: 14
+
   camera:
     name: Camera Responses continuation / SDK ${{ matrix.sdk }}
     if: >-
