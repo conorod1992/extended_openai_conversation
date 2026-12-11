@@ -403,6 +403,13 @@ def _summarize(
         else evidence.latest_gap_end
     )
     complete = gap_end == float("-inf") and not truncated and not failed
+    if name == "state_occurred_within_range" and any(
+        start <= row.time < end and row.state in _NON_OBSERVABLE for row in rows
+    ):
+        # Presence includes points with no elapsed time, for example two
+        # observations with the same timestamp during a recovery.
+        complete = False
+        evidence.issues.add("unknown_or_unavailable")
     if not complete and not evidence.issues:
         evidence.issues.add("missing_baseline")
     result: dict[str, Any] = {
