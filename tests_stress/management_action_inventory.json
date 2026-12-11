@@ -793,13 +793,16 @@
         "serialize",
         "set_enabled",
         "starter",
+        "upgrade_timing",
         "validate",
         "validate_current",
         "validate_yaml"
       ],
       "evidence": [
         "tests_stress/test_function_provider_wire.py",
-        "tests_browser/real-ha-backend.spec.mjs"
+        "tests_browser/real-ha-backend.spec.mjs",
+        "tests_real_ha/test_assistant_response_preferences.py",
+        "tests_real_ha/test_exact_action_timing.py"
       ],
       "semantic_classes": {
         "built_in_catalog": "read_only",
@@ -812,6 +815,7 @@
         "serialize": "validation_or_preview",
         "set_enabled": "durable_mutation",
         "starter": "read_only",
+        "upgrade_timing": "durable_mutation",
         "validate": "validation_or_preview",
         "validate_current": "validation_or_preview",
         "validate_yaml": "validation_or_preview"
@@ -827,6 +831,7 @@
         "serialize": "admin_only",
         "set_enabled": "admin_only",
         "starter": "admin_only",
+        "upgrade_timing": "admin_only",
         "validate": "admin_only",
         "validate_current": "admin_only",
         "validate_yaml": "admin_only"
@@ -842,6 +847,7 @@
         "serialize": "tests_real_ha/test_native_yaml_management_acceptance.py::test_native_yaml_validate_save_readback_atomic_rejection_and_recovery",
         "set_enabled": "tests/test_pr15_function_tool_config_references.py::test_tool_disable_remains_allowed_and_reports_references",
         "starter": "tests/test_management_agent_config.py::test_function_tool_yaml_operations_require_admin",
+        "upgrade_timing": "tests_real_ha/test_assistant_response_preferences.py::test_upgrade_revision_failure_retry_and_references",
         "validate": "tests/test_management_ui.py::test_function_tool_validation_and_save_boundaries",
         "validate_current": "tests/test_management_ui.py::test_function_tool_validation_and_save_boundaries",
         "validate_yaml": "tests_real_ha/test_native_yaml_management_acceptance.py::test_native_yaml_validate_save_readback_atomic_rejection_and_recovery"
@@ -876,6 +882,11 @@
           "boundary": "config_entry_reload",
           "evidence": "tests_real_ha/test_browser_golden_acceptance.py::test_native_shell_golden_runtime_journey",
           "outcome": "Disabled native-authored tool remains unavailable to the provider after reload."
+        },
+        "upgrade_timing": {
+          "boundary": "config_entry_reload",
+          "evidence": "tests_real_ha/test_exact_action_timing.py::test_exact_and_legacy_jobs_dispatch_from_saved_queue",
+          "outcome": "The upgraded callable schedules an exact-time job after reload and the pre-upgrade legacy job still dispatches."
         }
       }
     },
