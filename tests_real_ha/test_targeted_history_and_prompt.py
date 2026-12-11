@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 from pytest_homeassistant_custom_component.common import MockUser
+from sqlalchemy import select
 
 from custom_components.extended_openai_conversation_responses import (
     prompt,
@@ -41,8 +42,12 @@ from homeassistant.auth.permissions.const import CAT_ENTITIES, POLICY_READ
 from homeassistant.auth.permissions.entities import ENTITY_ENTITY_IDS
 from homeassistant.components import conversation, recorder
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
+from homeassistant.components.recorder.db_schema import EventData, Events, EventTypes
 from homeassistant.components.recorder.tasks import SynchronizeTask
+from homeassistant.components.recorder.util import session_scope
+from homeassistant.const import EVENT_CALL_SERVICE
 from homeassistant.core import Context
+from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import entity_registry as er, translation
 from homeassistant.helpers.template import Template
 from homeassistant.setup import async_setup_component
@@ -272,6 +277,74 @@ async def test_real_entity_purge_removes_the_carried_baseline(hass, freezer):
     count = await _read(hass, "count_state_entries", start, end)
     assert count["observed_count"] == 0
     assert count["coverage"]["status"] == "partial"
+
+
+async def test_rejected_recorder_controls_preserve_live_and_retained_coverage(
+    hass, freezer, monkeypatch
+):
+    freezer.move_to("2026-11-01T22:00:00Z")
+    instance = await _start_recorder(hass)
+    user = MockUser(
+        is_owner=False, groups=[Group(id="recorder-reader", name="Reader", policy={})]
+    )
+    user.add_to_hass(hass)
+    start = dt_util.utcnow() + timedelta(minutes=1)
+    end = start + timedelta(seconds=80)
+    freezer.move_to(start - timedelta(seconds=1))
+    hass.states.async_set(_GARAGE, "off")
+    for service, offset in (("disable", 20), ("enable", 30)):
+        freezer.move_to(start + timedelta(seconds=offset))
+        with pytest.raises(Unauthorized):
+            await hass.services.async_call(
+                "recorder", service, blocking=True, context=Context(user_id=user.id)
+            )
+        assert instance.enabled and instance.recording
+    change_time = start + timedelta(seconds=40)
+    freezer.move_to(change_time)
+    hass.states.async_set(_GARAGE, "on")
+    freezer.move_to(end + timedelta(seconds=1))
+    await _commit(hass, instance)
+
+    def saved_attempts():
+        with session_scope(session=instance.get_session(), read_only=True) as session:
+            return session.scalars(
+                select(Events.time_fired_ts)
+                .join(EventData, Events.data_id == EventData.data_id)
+                .join(EventTypes, Events.event_type_id == EventTypes.event_type_id)
+                .where(
+                    EventTypes.event_type == EVENT_CALL_SERVICE,
+                    EventData.shared_data.contains('"domain":"recorder"'),
+                    Events.time_fired_ts >= start.timestamp(),
+                    Events.time_fired_ts < end.timestamp(),
+                )
+                .order_by(Events.time_fired_ts)
+            ).all()
+
+    assert await instance.async_add_executor_job(saved_attempts) == [
+        (start + timedelta(seconds=offset)).timestamp() for offset in (20, 30)
+    ]
+
+    async def read_all():
+        return [
+            await _read(hass, "get_time_in_state", start, end),
+            await _read(hass, "count_state_entries", start, end),
+            await _read(hass, "get_last_state_change", start, end),
+            await _read(hass, "state_occurred_within_range", start, end, "never_seen"),
+        ]
+
+    live = await read_all()
+    assert all(
+        item["coverage"] == {"status": "complete", "observed_seconds": 80, "issues": []}
+        for item in live
+    )
+    assert live[0]["observed_seconds_in_state"] == 40
+    assert live[1]["observed_count"] == 1
+    assert live[2]["change_status"] == "confirmed"
+    assert live[2]["change"]["time"] == change_time.isoformat()
+    assert live[3]["occurred"] is False
+    # A query with only retained evidence likewise sees both saved attempts.
+    monkeypatch.delitem(hass.data, history._PAUSES_KEY)
+    assert await read_all() == live
 
 
 async def test_excluded_history_and_actual_assist_and_ha_read_boundaries(

@@ -2730,6 +2730,7 @@
     "tests_real_ha/test_targeted_history_and_prompt.py::test_recorder_commit_barrier_and_unverified_tail",
     "tests_real_ha/test_targeted_history_and_prompt.py::test_recorder_pause_and_reenable_cannot_invent_a_transition",
     "tests_real_ha/test_targeted_history_and_prompt.py::test_real_entity_purge_removes_the_carried_baseline",
+    "tests_real_ha/test_targeted_history_and_prompt.py::test_rejected_recorder_controls_preserve_live_and_retained_coverage",
     "tests_real_ha/test_targeted_history_and_prompt.py::test_excluded_history_and_actual_assist_and_ha_read_boundaries",
     "tests_real_ha/test_targeted_history_and_prompt.py::test_device_prompt_uses_real_cold_ha_translation_and_units[en-Detected]",
     "tests_real_ha/test_targeted_history_and_prompt.py::test_device_prompt_uses_real_cold_ha_translation_and_units[de-Erkannt]",
