@@ -117,7 +117,9 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # Usage restore impact and Archive page recovery bring total JS to 970,480
 # bytes. Retain the independent management-entry and CSS ceilings.
 # Request Rule group counts and defaults add 299 bytes of total JavaScript.
-CEILINGS = {"javascript": 970_800, "css": 65_000, "management_entry": 131_650}
+# Shortcut permissions, the HA user picker and restore disclosures take the
+# total from 970,098 to 976,707 bytes. The entry and CSS limits stay fixed.
+CEILINGS = {"javascript": 976_750, "css": 65_000, "management_entry": 131_650}
 
 
 def measure(dist: Path) -> dict[str, int]:
