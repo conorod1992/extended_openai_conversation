@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Iterator, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 import re
 from typing import Any, Literal
 
@@ -26,6 +26,7 @@ OUTPUT_LIMIT_MESSAGE = "I hit the response limit."
 OUTPUT_CUTOFF_NOTICE = f"{OUTPUT_LIMIT_MESSAGE} Say 'continue' if you want the rest."
 # Internal listener metadata. The cutoff presentation removes it before delivery.
 FINAL_ANSWER_DELTA = "_eoc_final_answer"
+_OUTPUT_KIND_DELTA = "_eoc_output_kind"
 _COMPLETE_TEXT = re.compile(r"[.!?。\uff01\uff1f](?=\s|$)|\n")
 
 
@@ -96,41 +97,39 @@ def responses_answer_text(output: Sequence[Any]) -> str:
     )
 
 
-@asynccontextmanager
-async def provider_output_presentation(
+def tag_provider_delta(delta: Mapping[str, Any], item: Any) -> dict[str, Any]:
+    """Carry the presentation phase with a delta across HA's stream queue."""
+    return {
+        **delta,
+        _OUTPUT_KIND_DELTA: classify_provider_output(item),
+        FINAL_ANSWER_DELTA: is_confirmed_final_answer(item),
+    }
+
+
+@contextmanager
+def provider_output_presentation(
     chat_log: Any, *, mark_final_answers: bool = False
-) -> AsyncIterator[Callable[[Any], None]]:
-    """Filter listener text while ChatLog keeps the complete original stream.
-
-    HA excludes native metadata from listener deltas. Bind its interpretation
-    before yielding the item's text. The Responses assembler resolves ambiguous
-    opening phases before yielding text to this listener.
-    """
+) -> Iterator[None]:
+    """Filter listener text while ChatLog keeps the complete original stream."""
     listener = getattr(chat_log, "delta_listener", None)
-    kind: ProviderOutputKind = "answer"
-    final_answer = False
-
-    def select(item: Any) -> None:
-        nonlocal kind, final_answer
-        kind = classify_provider_output(item)
-        final_answer = is_confirmed_final_answer(item)
 
     def present(log: Any, delta: dict[str, Any]) -> None:
-        if kind != "answer":
-            delta = {
-                key: value
-                for key, value in delta.items()
-                if key not in {"content", "thinking_content"}
-            }
+        if _OUTPUT_KIND_DELTA in delta:
+            delta = dict(delta)
+            kind = delta.pop(_OUTPUT_KIND_DELTA)
+            final_answer = delta.pop(FINAL_ANSWER_DELTA)
+            if kind != "answer":
+                delta.pop("content", None)
+                delta.pop("thinking_content", None)
+            if delta and mark_final_answers:
+                delta[FINAL_ANSWER_DELTA] = final_answer
         if delta and listener is not None:
-            if mark_final_answers:
-                delta = {**delta, FINAL_ANSWER_DELTA: final_answer}
             listener(log, delta)
 
     if listener is not None:
         chat_log.delta_listener = present
     try:
-        yield select
+        yield
     finally:
         if listener is not None and chat_log.delta_listener is present:
             chat_log.delta_listener = listener
