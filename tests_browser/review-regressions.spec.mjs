@@ -25,6 +25,23 @@ for (const bundled of [false, true]) {
     await expectHarnessClean(page, errors);
   });
 
+  test(`focused Broadcast setup has global scope at mobile and desktop widths (${bundled})`, async ({page}) => {
+    await page.setViewportSize({width:390, height:844});
+    await page.goto(fixtureUrl("overview", bundle + "&agents=2#broadcast"));
+    const panel = page.locator(panelTag);
+    const scope = panel.locator(".eoc-agent-context-row");
+    const toggle = panel.getByRole("switch", {name:"Enable Broadcast"});
+    await expect(toggle).toBeVisible();
+    await expect(toggle).not.toBeChecked();
+    await expect(panel.getByText(/Applies to all assistants/)).toBeVisible();
+    await expect(scope).toBeHidden();
+    await page.setViewportSize({width:1280, height:900});
+    await expect(toggle).toBeVisible();
+    await expect(scope).toBeHidden();
+    await panel.getByRole("link", {name:"Back to Overview"}).click();
+    await expect(scope).toBeVisible();
+  });
+
   test(`focused Broadcast exposes the removed assistant recovery picker (${bundled})`, async ({page}) => {
     await page.setViewportSize({width:390, height:844});
     await page.goto(fixtureUrl("overview", bundle + "&broadcast_ready=1&agents=2#broadcast"));
@@ -54,6 +71,9 @@ for (const bundled of [false, true]) {
     await expect(recovery.getByRole("textbox")).toHaveValue(/"max_tokens": 1571/);
     const picker = panel.locator(".mobile-scope-picker summary");
     await expect(picker).toBeVisible();
+    await page.setViewportSize({width:1280, height:900});
+    await expect(panel.getByLabel("Editing assistant")).toBeVisible();
+    await page.setViewportSize({width:390, height:844});
     await picker.click();
     await panel.getByRole("button", {name:/Scale agent 1.*gpt/}).click();
     await panel.locator("#confirm-accept").click();

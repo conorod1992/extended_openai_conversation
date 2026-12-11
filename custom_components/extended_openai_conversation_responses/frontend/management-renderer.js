@@ -30,7 +30,7 @@ function renderRouteContent(panel, agent) {
   if (panel._eocRemovedAssistant) {
     const recovery = panel._eocRemovedAssistant;
     const mayReview = !recovery.isAdmin || panel._data?.is_admin === true;
-    return `<section class="content-card" aria-label="Assistant removed"><h1>Assistant removed</h1><p>The selected assistant is no longer available. Choose an available assistant to continue.</p>${mayReview ? recoveryValues(panel, recovery) : ""}</section>`;
+    return `<section class="content-card" data-assistant-recovery aria-label="Assistant removed"><h1>Assistant removed</h1><p>The selected assistant is no longer available. Choose an available assistant to continue.</p>${mayReview ? recoveryValues(panel, recovery) : ""}</section>`;
   }
   if (panel._canAccessView?.(panel._page, panel._subsection) === false && panel._data?.is_admin === false) {
     return panel._empty("Administrator permission is required for this section.");
