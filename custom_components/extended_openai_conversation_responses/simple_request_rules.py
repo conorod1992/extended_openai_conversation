@@ -1,0 +1,211 @@
+"""Backend admission for directly created, immediate Request Rules."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any, TypedDict
+
+from homeassistant.components import conversation
+from homeassistant.components.homeassistant.exposed_entities import async_should_expose
+from homeassistant.core import Context, HomeAssistant, valid_entity_id
+from homeassistant.exceptions import HomeAssistantError
+
+from .agent_maintenance import get_agent_maintenance_gate
+from .const import DOMAIN
+from .guest_mode import GuestModeDenied, async_get_guest_mode
+from .native_action_plan import async_prepare_native_plan, require_current_action
+from .request_rules import (
+    MAX_RULE_NAME_LENGTH,
+    REQUEST_RULES_UNAVAILABLE,
+    async_get_request_rules,
+)
+from .safety_hardening import async_require_authenticated_admin
+
+_SUPPORTED_ACTIONS = {
+    "light.turn_on",
+    "light.turn_off",
+    "media_player.turn_on",
+    "media_player.turn_off",
+}
+_MAX_ACTIONS = 5
+
+
+class CreatedRequestRule(TypedDict):
+    """Receipt for a committed rule."""
+
+    rule_id: str
+    description: str
+
+
+def _native_records(actions: Any) -> list[dict[str, Any]]:
+    if not isinstance(actions, list) or not 1 <= len(actions) <= _MAX_ACTIONS:
+        raise HomeAssistantError(f"Provide 1 to {_MAX_ACTIONS} immediate actions")
+    records = []
+    for action in actions:
+        if not isinstance(action, Mapping) or action.keys() - {
+            "action",
+            "entity_id",
+            "data",
+        }:
+            raise HomeAssistantError(
+                "Each action accepts only action, entity_id and data"
+            )
+        name, entity_id = action.get("action"), action.get("entity_id")
+        if not isinstance(name, str) or name not in _SUPPORTED_ACTIONS:
+            raise HomeAssistantError("Unsupported simple Request Rule action")
+        domain, service = name.split(".")
+        if (
+            not isinstance(entity_id, str)
+            or not valid_entity_id(entity_id)
+            or entity_id.partition(".")[0] != domain
+        ):
+            raise HomeAssistantError(
+                "Each action requires one concrete entity ID in its domain"
+            )
+        data = action.get("data", {})
+        allowed = {"brightness_pct"} if name == "light.turn_on" else set()
+        if not isinstance(data, Mapping) or data.keys() - allowed:
+            raise HomeAssistantError(f"Unsupported arguments for {name}")
+        if "brightness_pct" in data:
+            brightness = data["brightness_pct"]
+            if type(brightness) is not int or not 1 <= brightness <= 100:
+                raise HomeAssistantError(
+                    "brightness_pct must be an integer from 1 to 100"
+                )
+        records.append(
+            {
+                "domain": domain,
+                "service": service,
+                "service_data": {**data, "entity_id": entity_id},
+            }
+        )
+    return records
+
+
+async def async_create_simple_request_rule(
+    hass: HomeAssistant,
+    entry_id: str,
+    subentry_id: str,
+    *,
+    context: Context | None,
+    phrase: str,
+    actions: list[dict[str, Any]],
+) -> CreatedRequestRule:
+    """Save an enabled literal shortcut for an active HA admin outside Guest Mode.
+
+    Pass the actual HA request context and the selected conversation agent.
+    Pass one to five actions with an "action" service name, one Assist-exposed
+    "entity_id", and optional "data". Lights and media players support turn_on
+    and turn_off. Only light.turn_on accepts an integer brightness_pct from
+    1 to 100 in data. The rule runs locally on later invocation.
+    """
+    user = await async_require_authenticated_admin(
+        hass, context, "Request Rule creation"
+    )
+    async with get_agent_maintenance_gate(hass, entry_id, subentry_id).shared():
+        entry = hass.config_entries.async_get_entry(entry_id)
+        subentry = (
+            entry.subentries.get(subentry_id)
+            if entry and entry.domain == DOMAIN
+            else None
+        )
+        if (
+            entry is None
+            or subentry is None
+            or subentry.subentry_type != "conversation"
+        ):
+            raise HomeAssistantError("Select an EOAI conversation agent")
+        source = subentry.data
+        guest_mode = await async_get_guest_mode(hass, entry_id, subentry_id)
+
+        def check_access() -> None:
+            if not guest_mode.authoritative_available or guest_mode.is_active():
+                raise GuestModeDenied(
+                    "Request Rule creation is unavailable in Guest Mode"
+                )
+            if not user.is_active or not user.is_admin:
+                raise HomeAssistantError(
+                    "Request Rule creation requires an active Home Assistant administrator"
+                )
+
+        check_access()
+        if not isinstance(phrase, str) or not (phrase := phrase.strip()):
+            raise HomeAssistantError("A literal trigger phrase is required")
+        records = _native_records(actions)
+        entity_ids = {record["service_data"]["entity_id"] for record in records}
+
+        def check_exposure() -> None:
+            if any(
+                not async_should_expose(hass, conversation.DOMAIN, entity_id)
+                for entity_id in entity_ids
+            ):
+                raise HomeAssistantError("Each target must be exposed to Assist")
+
+        check_exposure()
+        prepared = await async_prepare_native_plan(
+            hass,
+            "execute_service",
+            {"list": records},
+            context,
+            [{"entity_id": entity_id} for entity_id in entity_ids],
+            fixed_targets=True,
+        )
+        script_actions = []
+        descriptions = []
+        for item, record in zip(prepared.actions, records, strict=True):
+            entity_id = record["service_data"]["entity_id"]
+            if {target for target, _ in item.action.scope} != {entity_id}:
+                raise HomeAssistantError(
+                    "Each action must resolve to its one concrete target"
+                )
+            data = {
+                key: value
+                for key, value in record["service_data"].items()
+                if key != "entity_id"
+            }
+            script_actions.append(
+                {
+                    "action": f"{item.action.domain}.{item.action.service}",
+                    "target": {"entity_id": entity_id},
+                    "data": data,
+                }
+            )
+            description = f"{item.action.service.replace('_', ' ')} {entity_id}"
+            if "brightness_pct" in data:
+                description += f" at {data['brightness_pct']}% brightness"
+            descriptions.append(description)
+        rules = await async_get_request_rules(hass, entry_id, subentry_id)
+
+        def check_configuration() -> None:
+            check_access()
+            if (
+                hass.config_entries.async_get_entry(entry_id) is not entry
+                or entry.subentries.get(subentry_id) is not subentry
+                or subentry.data is not source
+            ):
+                raise HomeAssistantError(
+                    "Assistant configuration changed; please retry"
+                )
+            if not rules.routing_available:
+                raise HomeAssistantError(REQUEST_RULES_UNAVAILABLE)
+            check_exposure()
+            for item in prepared.actions:
+                require_current_action(hass, item)
+
+        rule = await rules.async_create(
+            {
+                "name": phrase[:MAX_RULE_NAME_LENGTH],
+                "phrases": [phrase],
+                "match_type": "equals",
+                "matching_behavior": "custom",
+                "matching": {"word_forms": False, "wording_alternatives": False},
+                "action_type": "local_action",
+                "action": {"actions": script_actions},
+            },
+            check_configuration=check_configuration,
+            unclaimed_phrase=phrase,
+        )
+    return {
+        "rule_id": rule["id"],
+        "description": f"{phrase!r} will {', then '.join(descriptions)}.",
+    }

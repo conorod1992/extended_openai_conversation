@@ -940,6 +940,7 @@ class RequestRules:
         *,
         expected_revision: str | None = None,
         check_configuration: Callable[[], None] | None = None,
+        unclaimed_phrase: str | None = None,
     ) -> dict[str, Any]:
         """Create a Rule, checking its prepared configuration under the write lock."""
         if not isinstance(value, Mapping):
@@ -957,6 +958,20 @@ class RequestRules:
             self._require_group(rule)
             if any(item["id"] == rule["id"] for item in self._rules):
                 raise ValueError("rule id already exists")
+            if unclaimed_phrase is not None:
+                # Check the committed matcher while no create, edit or move
+                # can change precedence. Conditional matches can intercept a
+                # future invocation even if their conditions are false now.
+                try:
+                    conflict = await asyncio.to_thread(self.match, unclaimed_phrase)
+                except SentenceMatchLimitError as err:
+                    raise HomeAssistantError(
+                        "Could not check the trigger for Request Rule conflicts"
+                    ) from err
+                if conflict is not None:
+                    raise HomeAssistantError(
+                        f"Trigger conflicts with Request Rule {conflict.rule['name']!r}"
+                    )
             await asyncio.to_thread(
                 _validate_total_pattern_states,
                 [*self._rules, rule],
