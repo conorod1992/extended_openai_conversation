@@ -556,3 +556,25 @@ async def test_responses_cutoff_discards_provisional_text_and_incomplete_call(
     assert _speech(result) == OUTPUT_LIMIT_MESSAGE
     assert not calls
     assert len(wire.requests) == 1
+
+
+async def test_responses_cutoff_with_only_whitespace_gets_plain_limit(
+    hass,
+    monkeypatch,
+):
+    agent = await _agent(hass, API_MODE_RESPONSES)
+    frames = [
+        json.loads(line.removeprefix("data: "))
+        for line in _responses_sse_text("   ").decode().splitlines()
+        if line.startswith("data: ")
+    ]
+    terminal = frames[-1]
+    terminal["type"] = "response.incomplete"
+    terminal["response"].update(
+        status="incomplete",
+        incomplete_details={"reason": "max_output_tokens"},
+    )
+    body = "".join(f"data: {json.dumps(frame)}\n\n" for frame in frames).encode()
+    wire = _install_wire(monkeypatch, agent, [body])
+    assert _speech(await _say(hass, agent, "What should I do?")) == OUTPUT_LIMIT_MESSAGE
+    assert len(wire.requests) == 1
