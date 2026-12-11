@@ -6,7 +6,7 @@ import asyncio
 from base64 import b64decode
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from importlib.metadata import version
 import inspect
@@ -462,6 +462,44 @@ def _encode_camera_stream(frame: bytes, path: Path) -> None:
             video.mux(packet)
 
 
+async def _unsigned_assist_intent(hass: Any, agent: Any, text: str) -> str:
+    """Run Core's Assist intent stage on a synthetic, unauthenticated transcript."""
+    from homeassistant.components.assist_pipeline.pipeline import (
+        PipelineEventType,
+        PipelineInput,
+        PipelineRun,
+        PipelineStage,
+        async_get_pipeline,
+    )
+    from homeassistant.core import Context
+    from homeassistant.helpers import chat_session
+
+    events = []
+    with chat_session.async_get_chat_session(hass) as session:
+        run = PipelineRun(
+            hass=hass,
+            context=Context(),
+            pipeline=replace(
+                async_get_pipeline(hass),
+                conversation_engine=agent.entity_id,
+                conversation_language="en",
+                prefer_local_intents=False,
+            ),
+            start_stage=PipelineStage.INTENT,
+            end_stage=PipelineStage.INTENT,
+            event_callback=events.append,
+        )
+        await PipelineInput(run=run, session=session, intent_input=text).execute(
+            validate=True
+        )
+    _require(
+        not any(event.type == PipelineEventType.ERROR for event in events),
+        "Assist intent pipeline returned an error",
+    )
+    (end,) = [event for event in events if event.type == PipelineEventType.INTENT_END]
+    return end.data["intent_output"]["response"]["speech"]["plain"]["speech"]
+
+
 async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
     """Use Core's native and stream-backed snapshot paths with synthetic media."""
     from ci.probe_camera_continuation import synthetic_frame
@@ -526,8 +564,11 @@ async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
         trace = ProviderTrace(agent)
         measurements: dict[str, Any] = {
             "source": "synthetic stream" if stream_backed else "synthetic native",
-            "caller": "unsigned" if stream_backed else "signed in",
+            "caller": "unsigned Assist intent pipeline"
+            if stream_backed
+            else "signed in",
         }
+        captures_before = {run["debug_id"] for run in debug.summaries()}
         try:
             state = hass.states.get(fixture.entity_id)
             measurements.update(
@@ -556,11 +597,14 @@ async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
                 _require(bool(warm_frame), "Could not warm the fixture stream")
             with trace.installed():
                 started = monotonic()
-                speech = await _converse(
-                    hass,
-                    trace,
-                    None if stream_backed else user.id,
-                    f"Is there a parcel at the {location}? If you can read its label, include the five-character code.",
+                question = (
+                    f"Is there a parcel at the {location}? "
+                    "If you can read its label, include the five-character code."
+                )
+                speech = (
+                    await _unsigned_assist_intent(hass, agent, question)
+                    if stream_backed
+                    else await _converse(hass, trace, user.id, question)
                 )
                 turn_ms = round((monotonic() - started) * 1000)
             measurements["duration_ms"] = turn_ms
@@ -640,7 +684,11 @@ async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
                 "provider_calls": len(trace.requests),
             }
         captures = debug.summaries()
-        if captures and (latest := debug.get_capture(captures[0]["debug_id"])):
+        if (
+            captures
+            and captures[0]["debug_id"] not in captures_before
+            and (latest := debug.get_capture(captures[0]["debug_id"]))
+        ):
             outcomes[location]["camera_diagnostics"] = [
                 phase
                 for phase in latest.timeline
