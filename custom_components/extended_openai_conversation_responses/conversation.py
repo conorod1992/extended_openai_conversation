@@ -1903,11 +1903,7 @@ class ExtendedOpenAIAgentEntity(
                 ),
                 request_options=request_options,
                 prompt_for_admitted_tools=prompt_for_admitted_tools,
-                **(
-                    {"camera_route_is_current": camera_route}
-                    if (camera_route := _ACTIVE_CAMERA_ROUTE.get()) is not None
-                    else {}
-                ),
+                camera_route_is_current=_ACTIVE_CAMERA_ROUTE.get(),
             )
             continuation_accepted = True
         except asyncio.CancelledError:

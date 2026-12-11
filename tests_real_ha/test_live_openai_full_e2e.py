@@ -376,6 +376,11 @@ async def _configure_agent(
                 const.CONF_KNOWLEDGE_ENABLED: False,
                 const.CONF_MEMORY_MODE: const.MEMORY_MODE_OFF,
                 const.CONF_WEB_SEARCH: False,
+                const.CONF_PROMPT: (
+                    "You are a Home Assistant voice assistant. Use the camera inspection "
+                    "tool when the user asks what is visible at a named camera location. "
+                    "Keep your answer concise and preserve visible codes exactly."
+                ),
             }
         )
     if cache_namespace is not None:
@@ -515,6 +520,10 @@ async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
         async_expose_entity(hass, "conversation", fixture.entity_id, True)
         await hass.async_block_till_done()
         trace = ProviderTrace(agent)
+        measurements: dict[str, Any] = {
+            "source": "synthetic stream" if stream_backed else "synthetic native",
+            "caller": "unsigned" if stream_backed else "signed in",
+        }
         try:
             with trace.installed():
                 started = monotonic()
@@ -525,31 +534,42 @@ async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
                     f"Is there a parcel at the {location}? If you can read its label, include the five-character code.",
                 )
                 turn_ms = round((monotonic() - started) * 1000)
-            _require(
-                marker in speech.upper(), "Answer did not read the image-only code"
+            measurements["duration_ms"] = turn_ms
+            _require(bool(trace.requests), "No provider request")
+            choices = next(
+                (
+                    tool
+                    for tool in trace.requests[0].get("tools", [])
+                    if tool.get("name") == CAMERA_TOOL
+                ),
+                None,
             )
+            _require(choices is not None, "Camera tool was not advertised")
+            measurements["offered_cameras"] = choices["parameters"]["properties"][
+                "entity_id"
+            ]["enum"]
             _require(
                 len(trace.requests) == 2,
                 "Expected two provider calls in one conversation turn",
             )
-            first, final = trace.requests
-            _require(
-                any(tool.get("name") == CAMERA_TOOL for tool in first.get("tools", [])),
-                "Camera tool was not advertised",
-            )
+            final = trace.requests[-1]
             _require(
                 not final.get("tools") and not trace.dispatches,
                 "Camera answer had executable tools",
             )
-            (call,) = [
-                item for item in final["input"] if item.get("name") == CAMERA_TOOL
-            ]
+            calls = [item for item in final["input"] if item.get("name") == CAMERA_TOOL]
+            _require(len(calls) == 1, "Provider did not select one camera")
+            (call,) = calls
             (result,) = [
                 item
                 for item in final["input"]
                 if item.get("type") == "function_call_output"
                 and item["call_id"] == call["call_id"]
             ]
+            _require(
+                isinstance(result["output"], list),
+                "Camera tool returned a text-only receipt",
+            )
             (image,) = [
                 part for part in result["output"] if part["type"] == "input_image"
             ]
@@ -572,20 +592,17 @@ async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
                 image["image_url"] not in json.dumps(capture.as_dict()),
                 "Camera image leaked into generic Request Debugging",
             )
+            _require(
+                marker in speech.upper(), "Answer did not read the image-only code"
+            )
             outcomes[location] = {
+                **measurements,
                 "status": "success",
-                "source": "synthetic stream" if stream_backed else "synthetic native",
-                "caller": "unsigned" if stream_backed else "signed in",
-                "duration_ms": turn_ms,
-                "diagnostics": [
-                    phase
-                    for phase in capture.timeline
-                    if phase["phase"] in {"camera_acquisition", "camera_continuation"}
-                ],
                 "provider_continuation_ms": capture.provider_requests[-1].duration_ms,
             }
         except Exception as error:
             outcomes[location] = {
+                **measurements,
                 "status": "failed",
                 "detail": str(error)
                 if isinstance(error, JourneyFailure)
@@ -593,6 +610,15 @@ async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
                 "provider_failure_type": trace.failure_type,
                 "provider_calls": len(trace.requests),
             }
+        captures = debug.summaries()
+        if captures and (latest := debug.get_capture(captures[0]["debug_id"])):
+            outcomes[location]["camera_diagnostics"] = [
+                phase
+                for phase in latest.timeline
+                if phase["phase"].startswith("camera_")
+            ]
+        outcomes[location]["native_fetches"] = fixture.native_fetches
+        outcomes[location]["stream_created"] = fixture.stream is not None
     return outcomes
 
 

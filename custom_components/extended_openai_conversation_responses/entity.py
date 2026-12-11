@@ -2205,7 +2205,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     if inspection is not None and not camera_name_in_use
                     else None
                 )
-                if camera_call is not None:
+                if camera_call is not None and inspection is not None:
                     validate_retained_tool_calls(
                         self,
                         chat_log,
