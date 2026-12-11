@@ -30,6 +30,7 @@ export function configKeyForControl(control) {
 export function configurationControlValue(control) {
   const key = control.dataset?.config || control.dataset?.memoryConfig;
   const {value} = control;
+  if (key === "shortcut_creators") return JSON.parse(value || "[]");
   if (control.id === "voice-mappings") {
     try {
       const mapping = JSON.parse(value || "{}");

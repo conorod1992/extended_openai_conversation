@@ -391,6 +391,8 @@ export function restorePreviewSummaryLines(preview = {}) {
   for (const issue of preview.compatibility_warnings || []) summary.push(issue.summary);
   const ownershipNotice = ownershipMergeNotice(preview);
   if (ownershipNotice) summary.push(ownershipNotice);
+  const shortcutNotice = shortcutGrantText(preview.shortcut_creation?.restored);
+  if (sections.has("configuration") && shortcutNotice) summary.push(shortcutNotice);
   return summary;
 }
 
@@ -434,6 +436,7 @@ function updateUserScopeMappingUI(panel, preview) {
   const resolved = plan.resolved && typeof plan.resolved === "object" ? plan.resolved : {};
   const users = Array.isArray(plan.destination_users) ? plan.destination_users : [];
   const voiceSources = new Set(plan.voice_source_user_ids || []);
+  const shortcutSources = new Set(plan.shortcut_source_user_ids || []);
   const ineligibleVoiceUsers = new Set(plan.ineligible_voice_destination_user_ids || []);
   fieldset.hidden = false;
   list.innerHTML = required.map((source) => {
@@ -444,7 +447,10 @@ function updateUserScopeMappingUI(panel, preview) {
       const label = String(user?.name || id);
       return `<option value="${panel._e(id)}" ${id === selected ? "selected" : ""}>${panel._e(label)}</option>`;
     }).join("");
-    return `<label class="setting"><span class="setting-copy"><strong>Source user ${panel._e(source)}</strong><small>Choose who should own this restored personal data.</small></span><select data-user-scope-source="${panel._e(source)}"><option value="">Choose a destination user…</option>${options}</select></label>`;
+    const help = shortcutSources.has(source)
+      ? "The destination user receives this source user's shortcut creation access and any selected personal data."
+      : "Choose the destination for this source user's restored configuration or personal data.";
+    return `<label class="setting"><span class="setting-copy"><strong>Source user ${panel._e(source)}</strong><small>${help}</small></span><select data-user-scope-source="${panel._e(source)}"><option value="">Choose a destination user…</option>${options}</select></label>`;
   }).join("");
   list.querySelectorAll("[data-user-scope-source]").forEach((control) => {
     control.addEventListener("change", () => void refreshImportPreview(panel));
@@ -723,11 +729,12 @@ export function bindBackupTransfer(panel) {
     const retentionNotice = restoreRetentionNotice(panel._backupTransferPreview);
     const ownershipNotice = ownershipMergeNotice(panel._backupTransferPreview);
     const usageNotice = usageClearNotice(panel._backupTransferPreview);
+    const shortcutNotice = shortcutGrantText(panel._backupTransferPreview?.shortcut_creation?.restored);
     if (panel._confirm) {
       const losesDraft = panel._configDirty && panel._draftAgentId === panel._agentId && sections.includes("configuration");
       const confirmed = await panel._confirm(
         "Restore selected sections?",
-        [`Replace ${labels} for this agent.`, restoreProvider && "This replaces the provider connection and credentials for all its agents.", losesDraft && "Unsaved configuration changes will be lost.", usageNotice, retentionNotice, ownershipNotice, referenceAcknowledgement].filter(Boolean).join(" "),
+        [`Replace ${labels} for this agent.`, restoreProvider && "This replaces the provider connection and credentials for all its agents.", losesDraft && "Unsaved configuration changes will be lost.", usageNotice, retentionNotice, ownershipNotice, referenceAcknowledgement, shortcutNotice].filter(Boolean).join(" "),
         referenceAcknowledgement ? "Acknowledge and restore" : retentionNotice ? "Restore and delete" : "Restore",
       );
       if (!confirmed) return;
@@ -824,3 +831,4 @@ export function bindBackupTransfer(panel) {
     }
   });
 }
+import {shortcutGrantText} from "./shortcut-settings.js";

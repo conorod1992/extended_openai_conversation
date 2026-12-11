@@ -43,6 +43,7 @@ export function initializeVoiceUserPicker(panel, picker, value, onReady) {
   const connection = connectionFor(hass);
   if (!hass?.callWS) { picker.removeEventListener("value-changed", markEdited); pickerInitializations.delete(picker); return; }
   const agentId = panel._agentId;
+  const view = panel._viewKey?.();
   const authenticated = captureAuthentication(panel);
   const user = hass.user?.id;
   let request = userRequests.get(connection);
@@ -55,7 +56,7 @@ export function initializeVoiceUserPicker(panel, picker, value, onReady) {
   }
   return Promise.all([ensureVoiceUserPicker(picker.ownerDocument), request.promise]).then(([, users]) => {
     if (!authenticated() || !picker.isConnected || panel._agentId !== agentId
-        || panel._viewKey?.() !== "assistant/voice" || connectionFor(hassFor(panel)) !== connection) return;
+        || panel._viewKey?.() !== view || connectionFor(hassFor(panel)) !== connection) return;
     if (!Array.isArray(users)) throw new Error("The Home Assistant user list is unavailable.");
     panel._voiceUsersAuthenticated = authenticated;
     panel._voiceUsers = users;

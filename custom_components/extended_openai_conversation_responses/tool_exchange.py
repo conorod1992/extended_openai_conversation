@@ -796,6 +796,9 @@ async def _async_validate_recoverable_call(
         return tool_input, None
 
     function = function_tool.get("function", {})
+    if function.get("type") == "simple_request_rule":
+        # Preserve the exact argument shapes for shortcut admission.
+        return tool_input, None
     if function.get("type") == "guest_mode":
         from .guest_mode import validate_guest_activation_arguments
 

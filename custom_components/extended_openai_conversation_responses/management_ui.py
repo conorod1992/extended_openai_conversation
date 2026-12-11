@@ -160,9 +160,9 @@ from .knowledge import (
     validate_source_id,
 )
 from .live_subentry_updates import (
+    async_update_shortcut_configuration,
     update_configuration_subentry,
     update_live_subentry,
-    write_configuration_subentry,
 )
 from .local_intents import (
     CONF_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI,
@@ -252,6 +252,11 @@ from .request_rules import (
 from .scope import SHARED_HOUSEHOLD_SCOPE_ID
 from .script_payload import set_effective_service_field
 from .secret_redaction import is_redacted_secret
+from .shortcut_policy import (
+    SHORTCUT_CONFIG_FIELDS,
+    shortcut_creator_ids,
+    shortcut_grant_summary,
+)
 from .strict_json import check_document_unicode
 from .temporary_memory import async_get_temporary_memory, temporary_memory_as_dict
 from .transfer import async_inspect_legacy_management_backup
@@ -1553,6 +1558,7 @@ async def async_backup_command(request: _ManagementRequest) -> dict[str, Any]:
                 "destination_validated": False,
                 "title": prepared.title,
                 "summary": prepared.summary(),
+                "shortcut_creation": shortcut_grant_summary(prepared.config or {}),
                 **({"destination_references": references} if references else {}),
                 **({"compatibility_warnings": compatibility} if compatibility else {}),
             }
@@ -1584,6 +1590,69 @@ class _PreparedConfigurationWrite:
     repair_state: FunctionConfigurationRepairState | None
     cached_tools: list[dict[str, Any]] | None
     repair_issues: dict[str, str]
+
+
+async def _async_validate_shortcut_users(
+    hass: HomeAssistant, config: Mapping[str, Any]
+) -> None:
+    """Validate selected creators against actual active HA users."""
+    for user_id in shortcut_creator_ids(config):
+        user = await hass.auth.async_get_user(user_id)
+        if user is None or not user.is_active or user.system_generated:
+            raise AgentConfigError(
+                "shortcut_creators",
+                "Choose active Home Assistant users. Use Backup & Restore to map users from another installation.",
+            )
+
+
+async def _async_add_configured_assistant(
+    hass: HomeAssistant, entry: Any, subentry: ConfigSubentry
+) -> None:
+    """Keep copied or imported grants behind the new assistant's write boundary."""
+    from .agent_maintenance import get_agent_maintenance_gate
+    from .restore_recovery import (
+        async_persist_config_entries,
+        persisted_subentry_matches,
+    )
+
+    if shortcut_grant_summary(subentry.data)["policy"] == "off":
+        hass.config_entries.async_add_subentry(entry, subentry)
+        return
+    gate = get_agent_maintenance_gate(hass, entry.entry_id, subentry.subentry_id)
+    async with gate.exclusive():
+
+        async def add() -> None:
+            hass.config_entries.async_add_subentry(entry, subentry)
+            try:
+                await async_persist_config_entries(
+                    hass,
+                    lambda stored: persisted_subentry_matches(
+                        stored,
+                        entry.entry_id,
+                        subentry.subentry_id,
+                        subentry.title,
+                        subentry.data,
+                    ),
+                    "Imported shortcut permissions could not be durably verified",
+                )
+            except Exception:
+                hass.config_entries.async_remove_subentry(entry, subentry.subentry_id)
+                await async_persist_config_entries(
+                    hass,
+                    lambda stored: (
+                        not persisted_subentry_matches(
+                            stored,
+                            entry.entry_id,
+                            subentry.subentry_id,
+                            subentry.title,
+                            subentry.data,
+                        )
+                    ),
+                    "Could not verify removal of the imported assistant",
+                )
+                raise
+
+        await async_settle_owned_operation(add())
 
 
 async def _async_prepare_configuration_write(
@@ -1662,6 +1731,8 @@ async def _async_prepare_configuration_write(
             await async_validate_voice_identity_changes(
                 hass, subentry.data, {**subentry.data, **updates}
             )
+        if updates.keys() & SHORTCUT_CONFIG_FIELDS:
+            await _async_validate_shortcut_users(hass, normalized)
     except AgentConfigError as err:
         if editor_timings is None:
             raise
@@ -1811,7 +1882,7 @@ async def _async_save_configuration(request: _ManagementRequest) -> dict[str, An
     timings["response_assembly_ms"] = _elapsed_ms(phase)
     phase = perf_counter()
     title_update = {"title": saved_title} if isinstance(title, str) else {}
-    live_update = update_configuration_subentry(
+    live_update = await async_update_shortcut_configuration(
         hass, entry, subentry, data=persisted, **title_update
     )
     timings["subentry_update_ms"] = _elapsed_ms(phase)
@@ -2171,7 +2242,7 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
                 subentry_id,
                 snapshot.get(CONF_LOCAL_INTENT_EXCLUSIONS, []),
             )
-        update_configuration_subentry(
+        await async_update_shortcut_configuration(
             hass, entry, subentry, data=persisted, title=saved_title
         )
         try:
@@ -2231,7 +2302,7 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
                 hass, duplicate.data, request.user_id
             ),
         )
-        hass.config_entries.async_add_subentry(entry, duplicate)
+        await _async_add_configured_assistant(hass, entry, duplicate)
         return {
             "status": "created",
             "entry_id": entry.entry_id,
@@ -2250,6 +2321,7 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
         await async_validate_voice_identity_changes(
             hass, subentry.data if mode == "current" else {}, parsed["config"]
         )
+        await _async_validate_shortcut_users(hass, parsed["config"])
         ha_snapshot = await _async_capacity_ha_snapshot(
             hass, parsed["config"], request.user_id
         )
@@ -2283,6 +2355,7 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
                 "speech_rules": len(
                     parsed["config"].get("speech_regex_replacements", [])
                 ),
+                "shortcut_creation": shortcut_grant_summary(parsed["config"]),
             },
         }
     if action == "import":
@@ -2299,6 +2372,7 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
         await async_validate_voice_identity_changes(
             hass, subentry.data if mode == "current" else {}, parsed["config"]
         )
+        await _async_validate_shortcut_users(hass, parsed["config"])
         ha_snapshot = await _async_capacity_ha_snapshot(
             hass, parsed["config"], request.user_id
         )
@@ -2321,7 +2395,7 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
                     "Confirm applying shorter Usage detail retention before overwriting configuration"
                 )
             require_current_configuration_catalogue(hass, model_generation)
-            write_configuration_subentry(
+            await async_update_shortcut_configuration(
                 hass, entry, subentry, data=parsed["config"], title=parsed["title"]
             )
             revision = saved_agent_config_revision(
@@ -2353,7 +2427,7 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
             title=parsed["title"],
             unique_id=None,
         )
-        hass.config_entries.async_add_subentry(entry, imported)
+        await _async_add_configured_assistant(hass, entry, imported)
         return {"status": "created", "subentry_id": imported.subentry_id}
     if action == "speech_preview":
         sample = message.get("sample_text", "")

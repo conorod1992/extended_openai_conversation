@@ -86,6 +86,9 @@ from .const import (
     CONF_SERVICE_TIER,
     CONF_SHARED_ARCHIVE_ENABLED,
     CONF_SHARED_MEMORY_MODE,
+    CONF_SHORTCUT_CREATION,
+    CONF_SHORTCUT_CREATION_IN_GUEST_MODE,
+    CONF_SHORTCUT_CREATORS,
     CONF_SHORTEN_TOOL_CALL_ID,
     CONF_SKILLS,
     CONF_SPEECH_PROCESSING_ENABLED,
@@ -174,6 +177,7 @@ from .const import (
     REASONING_EFFORT_OPTIONS,
     SERVICE_TIER_OPTIONS,
     SHARED_MEMORY_MODES,
+    SHORTCUT_CREATION_POLICIES,
     TEMPORARY_MEMORY_OPTIONS,
     USAGE_RETENTION_FIELDS,
     USAGE_RETENTION_OPTIONS,
@@ -293,6 +297,9 @@ AGENT_CONFIG_DEFAULTS = MappingProxyType(
         CONF_CONTEXT_TRUNCATE_STRATEGY: DEFAULT_CONTEXT_TRUNCATE_STRATEGY,
         CONF_CONTINUE_CONVERSATION: DEFAULT_CONTINUE_CONVERSATION,
         CONF_CAMERA_INSPECTION: False,
+        CONF_SHORTCUT_CREATION: "off",
+        CONF_SHORTCUT_CREATORS: [],
+        CONF_SHORTCUT_CREATION_IN_GUEST_MODE: False,
         CONF_CONVERSATION_CONTINUITY: DEFAULT_CONVERSATION_CONTINUITY,
         CONF_CONVERSATION_TIMEOUT_MINUTES: DEFAULT_CONVERSATION_TIMEOUT_MINUTES,
         CONF_LOCAL_INTENTS_ENABLED: DEFAULT_LOCAL_INTENTS_ENABLED,
@@ -1545,6 +1552,7 @@ def normalize_agent_config(
             CONF_SPEECH_STRIP_URLS,
             CONF_LOCAL_INTENTS_ENABLED,
             CONF_CAMERA_INSPECTION,
+            CONF_SHORTCUT_CREATION_IN_GUEST_MODE,
             CONF_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI,
         ),
         bool,
@@ -1591,6 +1599,7 @@ def normalize_agent_config(
     validate_agent_sampling_values(result)
 
     choices: dict[str, list[Any]] = {
+        CONF_SHORTCUT_CREATION: list(SHORTCUT_CREATION_POLICIES),
         CONF_API_MODE: [item["key"] for item in API_MODE_OPTIONS],
         CONF_CONTINUE_CONVERSATION: CONTINUE_CONVERSATION_OPTIONS,
         CONF_CONVERSATION_CONTINUITY: CONVERSATION_CONTINUITY_OPTIONS,
@@ -1619,6 +1628,16 @@ def normalize_agent_config(
         CONF_GUEST_SHARED_MEMORY_POLICY: GUEST_SHARED_MEMORY_POLICIES,
         CONF_GUEST_POLICY_VERSION: [GUEST_POLICY_VERSION],
     }
+    if CONF_SHORTCUT_CREATORS in result:
+        users = result[CONF_SHORTCUT_CREATORS]
+        if not isinstance(users, list) or not all(
+            isinstance(user_id, str) and valid_voice_user_id(user_id)
+            for user_id in users
+        ):
+            raise AgentConfigError(
+                CONF_SHORTCUT_CREATORS, "must contain Home Assistant user IDs"
+            )
+        result[CONF_SHORTCUT_CREATORS] = list(dict.fromkeys(users))
     timeout = result.get(CONF_CONVERSATION_TIMEOUT_MINUTES)
     if CONF_CONVERSATION_TIMEOUT_MINUTES in result and (
         not isinstance(timeout, int)

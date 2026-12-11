@@ -277,6 +277,9 @@ async def test_loaded_restore_rolls_back_earlier_subsystems_when_later_apply_fai
     )
 
     target_snapshot = await backup.async_collect_backup_snapshot(hass, entry, subentry)
+    target_snapshot["agent"]["config"].update(
+        shortcut_creation="anyone", shortcut_creation_in_guest_mode=True
+    )
 
     assert await memory.async_delete(owner, [target_memory_id]) == 1
     current_memory = await memory.async_add(
@@ -338,6 +341,7 @@ async def test_loaded_restore_rolls_back_earlier_subsystems_when_later_apply_fai
     assert await memory.async_backup_data() == memory_before
     assert await knowledge.async_backup_data() == knowledge_before
     assert dict(subentry.data) == subentry_data_before
+    assert subentry.data.get("shortcut_creation", "off") == "off"
     assert parse_configured_function_tools(subentry.data) == runtime_functions_before
     assert subentry.title == subentry_title_before
 

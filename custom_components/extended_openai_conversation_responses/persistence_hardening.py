@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable
 import inspect
 import os
 import stat
-from typing import Any
+from typing import Any, Literal
 
 from homeassistant.helpers.storage import Store
 
@@ -57,6 +57,8 @@ async def _async_settle_transactional_save(
     record_execution: bool = True,
     record_failure: bool = True,
     reconcile_committed_state: Callable[[], Awaitable[object]] | None = None,
+    failed_save_outcome: Callable[[], Literal["committed", "rejected", "uncertain"]]
+    | None = None,
 ) -> None:
     """Settle a write, its readback, and any required committed follow-up.
 
@@ -66,7 +68,11 @@ async def _async_settle_transactional_save(
     internal persistence must not start or settle that enclosing operation.
     Set record_failure=False for housekeeping unrelated to the requested write.
     """
-    from .execution_outcomes import execution_completed, execution_started
+    from .execution_outcomes import (
+        execution_completed,
+        execution_rejected,
+        execution_started,
+    )
 
     try:
         receipt = execution_started(kind="persistence") if record_execution else None
@@ -102,12 +108,17 @@ async def _async_settle_transactional_save(
             except BaseException:
                 # A failed read cannot establish which generation reached disk.
                 invalidate_state()
+        outcome = (
+            failed_save_outcome() if failed_save_outcome is not None else "uncertain"
+        )
+        if outcome == "committed":
+            execution_completed(receipt)
+        elif outcome == "rejected":
+            execution_rejected(receipt)
         if cancellation is not None:
             raise cancellation from err
         if record_failure and isinstance(err, Exception):
-            # Reconciliation restores a usable generation, but does not certify
-            # this write's durability or establish whether its candidate committed.
-            mark_mutation_failure(err, "uncertain")
+            mark_mutation_failure(err, outcome)
         raise
 
     remember_committed_state()

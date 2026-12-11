@@ -1049,6 +1049,25 @@ def _persisted_subentry_matches(
     *,
     provider_data: Mapping[str, Any] | None = None,
 ) -> bool:
+    return persisted_subentry_matches(
+        value,
+        entry_id,
+        subentry_id,
+        prepared.title,
+        prepared.config,
+        provider_data=provider_data,
+    )
+
+
+def persisted_subentry_matches(
+    value: Any,
+    entry_id: str,
+    subentry_id: str,
+    title: str,
+    config: Mapping[str, Any],
+    *,
+    provider_data: Mapping[str, Any] | None = None,
+) -> bool:
     """Verify the exact restored subentry in Core's on-disk config snapshot."""
     if not isinstance(value, Mapping):
         return False
@@ -1069,9 +1088,9 @@ def _persisted_subentry_matches(
                 and raw_subentry.get("subentry_id") == subentry_id
             ):
                 return bool(
-                    raw_subentry.get("title") == prepared.title
+                    raw_subentry.get("title") == title
                     and persisted_configuration_matches(
-                        raw_subentry.get("data"), prepared.config
+                        raw_subentry.get("data"), config
                     )
                 )
         return False

@@ -1,6 +1,7 @@
 """Direct shortcut admission and ordinary invocation with real Home Assistant."""
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 import voluptuous as vol
@@ -9,8 +10,20 @@ from custom_components.extended_openai_conversation_responses.guest_mode import 
     GUEST_MODE_UNAVAILABLE,
     GuestModeDenied,
 )
+from custom_components.extended_openai_conversation_responses.management_ui import (
+    async_management_command,
+    persisted_config_projection,
+)
 from custom_components.extended_openai_conversation_responses.simple_request_rules import (
+    SHORTCUT_TOOL_NAME,
     async_create_simple_request_rule,
+)
+from custom_components.extended_openai_conversation_responses.const import (
+    DEFAULT_CONF_FUNCTION_TOOLS,
+)
+from custom_components.extended_openai_conversation_responses.agent_config import (
+    GUEST_V2_FIELDS,
+    agent_config_defaults,
 )
 from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
@@ -18,8 +31,8 @@ from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
 from homeassistant.helpers import config_validation as cv
 from tests.ha_store_test_helpers import prepared_disk_write_boundary
-from tests_real_ha.test_cross_feature_acceptance import _agent, _speech
-from tests_real_ha.test_provider_wire_e2e import _install_wire
+from tests_real_ha.test_cross_feature_acceptance import _agent, _say, _speech
+from tests_real_ha.test_provider_wire_e2e import _chat_sse_tool_call, _install_wire
 from tests_real_ha.test_user_permission_acceptance import _say_as_user
 
 _LIGHT = "light.living_room"
@@ -37,13 +50,26 @@ def real_store_io():
 
 
 @pytest.fixture
-async def shortcut(hass, monkeypatch):
+def shortcut_options(request):
+    return getattr(request, "param", {})
+
+
+@pytest.fixture
+async def shortcut(hass, monkeypatch, shortcut_options):
     admin = await hass.auth.async_create_user(
         "Shortcut admin", group_ids=["system-admin"]
     )
     agent = await _agent(
         hass,
-        guest_excluded_entities=[_TV],
+        **(
+            {
+                key: value
+                for key, value in agent_config_defaults().items()
+                if key in GUEST_V2_FIELDS
+            }
+            | {"guest_excluded_entities": [_TV], "shortcut_creation": "admins"}
+            | shortcut_options
+        ),
     )
     wire = _install_wire(monkeypatch, agent, [])
     device_calls = []
@@ -160,13 +186,200 @@ async def test_creation_requires_authenticated_admin_and_guest_mode_off(hass, sh
         Context(user_id=user.id),
         Context(user_id="unknown"),
     ):
-        with pytest.raises(HomeAssistantError, match="administrator"):
+        with pytest.raises(
+            HomeAssistantError, match="create shortcuts|Home Assistant request"
+        ):
             await create(context=context)
     await agent._guest_mode.async_update_trusted(indefinite=True)
     with pytest.raises(GuestModeDenied):
         await create()
     assert agent._request_rules.match(_PHRASE) is None
     assert calls == wire.requests == []
+
+
+@pytest.mark.parametrize(
+    "shortcut_options", [{"shortcut_creation": "anyone"}], indirect=True
+)
+async def test_unsigned_voice_creates_then_runs_locally(hass, monkeypatch, shortcut):
+    agent, _, _, calls, _ = shortcut
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _chat_sse_tool_call(
+                name=SHORTCUT_TOOL_NAME,
+                arguments={"phrase": _PHRASE, "actions": _ACTIONS},
+            )
+        ],
+    )
+    saved = await _say(
+        hass,
+        agent,
+        "When I say 'movie night', dim the living-room light to 25% and turn on the TV.",
+    )
+    assert _speech(saved).startswith("Shortcut saved.")
+    assert calls == []
+    assert len(wire.requests) == 1
+    assert _speech(await _say(hass, agent, "movie night")) == "Done"
+    assert [data for data, _ in calls] == [
+        {"entity_id": [_LIGHT], "brightness_pct": 25},
+        {"entity_id": [_TV]},
+    ]
+    assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "shortcut_options", [{"shortcut_creation": "anyone"}], indirect=True
+)
+@pytest.mark.parametrize("status", ["not_saved", "outcome_unknown"])
+async def test_voice_returns_save_outcome_without_retry(
+    hass, monkeypatch, shortcut, status
+):
+    from custom_components.extended_openai_conversation_responses import conversation
+
+    agent, _, _, calls, _ = shortcut
+    backend = AsyncMock(return_value={"status": status, "description": "Store error."})
+    monkeypatch.setattr(conversation, "async_create_simple_request_rule", backend)
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _chat_sse_tool_call(
+                name=SHORTCUT_TOOL_NAME,
+                arguments={"phrase": _PHRASE, "actions": _ACTIONS},
+            )
+        ],
+    )
+    speech = _speech(await _say(hass, agent, "Save movie night as a shortcut"))
+    if status == "outcome_unknown":
+        assert "Check Request Rules before trying again" in speech
+    else:
+        assert "Shortcut not saved" in speech
+    backend.assert_awaited_once()
+    assert calls == []
+    assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "shortcut_options", [{"shortcut_creation": "off"}], indirect=True
+)
+async def test_off_denies_even_authenticated_admin(shortcut):
+    agent, _, _, calls, create = shortcut
+    with pytest.raises(HomeAssistantError, match="does not allow"):
+        await create()
+    assert agent._request_rules.match(_PHRASE) is None
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "shortcut_options", [{"shortcut_creation": "off"}], indirect=True
+)
+async def test_selected_user_policy_uses_committed_assistant_config(
+    real_store_io, hass, shortcut
+):
+    agent, admin, _, calls, create = shortcut
+    selected = await hass.auth.async_create_user(
+        "Selected shortcut user", group_ids=["system-users"]
+    )
+    await hass.async_block_till_done()
+    result = await async_management_command(
+        hass,
+        admin.id,
+        True,
+        {
+            "section": "configuration",
+            "action": "save",
+            "entry_id": agent.entry.entry_id,
+            "subentry_id": agent.subentry.subentry_id,
+            "revision": persisted_config_projection(agent.subentry).revision,
+            "config": {
+                "shortcut_creation": "selected",
+                "shortcut_creators": [selected.id],
+            },
+        },
+    )
+    assert result["valid"]
+    for context in (Context(), Context(user_id=admin.id)):
+        with pytest.raises(HomeAssistantError, match="does not allow"):
+            await create(context=context)
+    assert (await create(context=Context(user_id=selected.id)))["status"] == "saved"
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "shortcut_options", [{"shortcut_creation": "off"}], indirect=True
+)
+async def test_failed_configuration_write_does_not_grant_unsigned_creation(
+    real_store_io, hass, monkeypatch, shortcut
+):
+    from custom_components.extended_openai_conversation_responses import (
+        restore_recovery,
+    )
+
+    agent, admin, _, calls, create = shortcut
+    entered, finish = asyncio.Event(), asyncio.Event()
+    persist = restore_recovery.async_persist_config_entries
+    attempts = 0
+
+    async def interrupted(*args):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            entered.set()
+            await finish.wait()
+            raise OSError("settings write failed")
+        await persist(*args)
+
+    monkeypatch.setattr(restore_recovery, "async_persist_config_entries", interrupted)
+    saving = asyncio.create_task(
+        async_management_command(
+            hass,
+            admin.id,
+            True,
+            {
+                "section": "configuration",
+                "action": "save",
+                "entry_id": agent.entry.entry_id,
+                "subentry_id": agent.subentry.subentry_id,
+                "revision": persisted_config_projection(agent.subentry).revision,
+                "config": {"shortcut_creation": "anyone"},
+            },
+        )
+    )
+    await asyncio.wait_for(entered.wait(), 5)
+    creating = asyncio.create_task(create(context=Context()))
+    await asyncio.sleep(0)
+    assert not creating.done()
+    saving.cancel()
+    finish.set()
+    with pytest.raises(OSError, match="settings write failed"):
+        await saving
+    with pytest.raises(HomeAssistantError, match="does not allow"):
+        await creating
+    assert agent.subentry.data["shortcut_creation"] == "off"
+    assert agent._request_rules.match(_PHRASE) is None
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "shortcut_options",
+    [
+        {
+            "shortcut_creation": "anyone",
+            "shortcut_creation_in_guest_mode": True,
+            "guest_function_policy": "on",
+            "functions": [DEFAULT_CONF_FUNCTION_TOOLS[0]],
+        }
+    ],
+    indirect=True,
+)
+async def test_unsigned_guest_exception_preserves_target_restrictions(shortcut):
+    agent, _, _, calls, create = shortcut
+    await agent._guest_mode.async_update_trusted(indefinite=True)
+    with pytest.raises(GuestModeDenied):
+        await create(context=Context())
+    assert (await create(context=Context(), actions=_ACTIONS[:1]))["status"] == "saved"
+    assert calls == []
 
 
 async def test_invoker_does_not_inherit_creator_permissions(
@@ -276,6 +489,22 @@ async def test_configuration_rechecked_before_save(hass, monkeypatch, shortcut):
         await create()
     assert rules.match(_PHRASE) is None
     assert rules.snapshot()["rules"] == []
+    assert calls == wire.requests == []
+
+
+async def test_guest_activation_after_preflight_denies_creation(monkeypatch, shortcut):
+    agent, _, wire, calls, create = shortcut
+    rules = agent._request_rules
+    compile_rules = rules._async_sort_and_compile
+
+    async def activate_before_compiling(check_configuration):
+        await agent._guest_mode.async_update_trusted(indefinite=True)
+        return await compile_rules(check_configuration)
+
+    monkeypatch.setattr(rules, "_async_sort_and_compile", activate_before_compiling)
+    with pytest.raises(GuestModeDenied):
+        await create()
+    assert rules.match(_PHRASE) is None
     assert calls == wire.requests == []
 
 

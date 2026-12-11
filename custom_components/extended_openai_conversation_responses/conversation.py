@@ -211,7 +211,11 @@ from .ha_llm_tools import (
     current_snapshot,
     tool_snapshot_scope,
 )
-from .ha_permissions import bind_active_ha_context
+from .ha_permissions import (
+    bind_active_ha_context,
+    cached_ha_user,
+    get_active_ha_context,
+)
 from .ha_tool_result_compat import (
     ExecutionFailure,
     ScheduledExecution,
@@ -308,6 +312,13 @@ from .scope import (
     ResolvedDataScope,
     memory_scope_id,
     resolve_data_scope,
+)
+from .shortcut_policy import shortcut_guest_allows, shortcut_policy_allows
+from .simple_request_rules import (
+    SHORTCUT_TOOL_NAME,
+    SHORTCUT_TOOL_TYPE,
+    async_create_simple_request_rule,
+    shortcut_creation_tool,
 )
 from .skill_availability import is_canonical_skill_loader
 from .skill_runtime_availability import effective_tool_runtime_scope
@@ -2826,7 +2837,7 @@ class ExtendedOpenAIAgentEntity(
     ) -> list[dict[str, Any]]:
         """Assemble the integration tools for the active request and owner."""
         scope = _ACTIVE_TURN.get().scope
-        return assemble_integration_function_tools(
+        result = assemble_integration_function_tools(
             self.subentry.data,
             {
                 tool.get("spec", {}).get("name")
@@ -2851,6 +2862,25 @@ class ExtendedOpenAIAgentEntity(
                 is not None
             ),
         )
+        options = self.subentry.data
+        context = get_active_ha_context()
+        user = (
+            cached_ha_user(self.hass, context.user_id)
+            if context and context.user_id
+            else None
+        )
+        if (
+            shortcut_policy_allows(options, context, user)
+            and getattr(
+                getattr(self, "_guest_mode", None), "authoritative_available", False
+            )
+            and shortcut_guest_allows(options, policy, configured_tools)
+            and not any(
+                tool["spec"]["name"] == SHORTCUT_TOOL_NAME for tool in configured_tools
+            )
+        ):
+            result.append(shortcut_creation_tool())
+        return result
 
     def _get_configured_function_tools(self) -> list[dict[str, Any]]:
         """Return this request's projected tools, or build them for direct callers."""
@@ -3036,6 +3066,33 @@ class ExtendedOpenAIAgentEntity(
             check_aba()
         function_type = function_tool.get("function", {}).get("type")
         policy = self._effective_guest_policy()
+        if function_type == SHORTCUT_TOOL_TYPE:
+            args = tool_input.tool_args
+            try:
+                if not isinstance(args, Mapping) or args.keys() != {
+                    "phrase",
+                    "actions",
+                }:
+                    raise HomeAssistantError(
+                        "Provide the literal phrase and its concrete actions"
+                    )
+                shortcut_result = await async_create_simple_request_rule(
+                    self.hass,
+                    self.entry.entry_id,
+                    self.subentry.subentry_id,
+                    context=get_active_ha_context(),
+                    phrase=args["phrase"],
+                    actions=args["actions"],
+                    live_guest_policy=self._effective_guest_policy,
+                )
+            except (HomeAssistantError, ValueError) as err:
+                shortcut_result = {"status": "not_saved", "description": str(err)}
+            return make_tool_result_content(
+                agent_id=self.entity_id,
+                tool_call_id=tool_input.id,
+                tool_name=tool_input.tool_name,
+                tool_result={"result": dict(shortcut_result)},
+            )
         if function_type == "ha_llm" and policy.guest_active:
             return self._tool_result(tool_input, guest_mode_denial_result())
         if function_type == SCHEDULED_ACTION_TOOL_TYPE:
