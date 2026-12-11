@@ -144,6 +144,21 @@ def test_presence_is_tristate_and_start_point_needs_no_before_for_presence():
     )
 
 
+def test_presence_cannot_rule_out_a_state_at_an_unavailable_point():
+    rows = [
+        _row(1, -1, "off"),
+        _row(2, 25, "unavailable", 1),
+        _row(3, 25, "off", 2),
+    ]
+    result = _result("state_occurred_within_range", rows)
+    assert result["occurred"] is None
+    assert result["coverage"] == {
+        "status": "partial",
+        "observed_seconds": 100,
+        "issues": ["unknown_or_unavailable"],
+    }
+
+
 @pytest.mark.parametrize("unusable", [None, "unknown", "unavailable"])
 def test_unusable_state_leaves_an_explicit_gap(unusable):
     rows = [
