@@ -215,6 +215,10 @@ class BenchmarkTrace(ProviderTrace):
         return await self._original_create(*args, **kwargs)
 
     async def send(self, request, *args, **kwargs):
+        from custom_components.extended_openai_conversation_responses.request import (
+            START_FRESH_CONVERSATION_TOOL_NAME,
+        )
+
         _require(
             len(self.requests) < TURN_REQUEST_LIMIT, "Provider request budget exceeded"
         )
@@ -231,9 +235,9 @@ class BenchmarkTrace(ProviderTrace):
         functions = list(wire_tools(body["tools"]))
         advertised = [tool["name"] for tool in functions]
         _require(
-            set(advertised) <= ALLOWED | {LOADER}
+            set(advertised) <= ALLOWED | {LOADER, START_FRESH_CONVERSATION_TOOL_NAME}
             and len(set(advertised)) == len(advertised),
-            "An unexpected or duplicate function was transmitted",
+            "Rejected an unexpected or duplicate function before sending",
         )
         for tool in functions:
             name = tool["name"]
@@ -676,7 +680,9 @@ async def turn(hass, trace, case_name, previous_id, sample):
             )
     except Exception as error:
         duration = trace.elapsed()
-        failure = type(error).__name__
+        failure = (
+            str(error) if isinstance(error, JourneyFailure) else type(error).__name__
+        )
         conversation_id = None
     else:
         duration = trace.elapsed()
