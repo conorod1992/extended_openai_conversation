@@ -429,11 +429,13 @@ export function createStateBackend({partialOverview = false, failConfigurationOn
     if (message.action === "agents") return {agents: [clone(state.agent)]};
     if (message.action === "runs") return {...clone(state.requestDebug), allowed_limits: [5, 10, 25, 50]};
     if (message.action === "configure") {
-      if (typeof message.enabled !== "boolean" && ![5, 10, 25, 50].includes(message.limit)) {
+      if (typeof message.enabled !== "boolean" && ![5, 10, 25, 50].includes(message.limit)
+            && typeof message.capture_camera_frames !== "boolean") {
         throw new Error(`Malformed EOAI request-debug configuration: ${JSON.stringify(message)}`);
       }
       if (message.enabled !== undefined) state.requestDebug.enabled = message.enabled;
       if (message.limit !== undefined) state.requestDebug.limit = message.limit;
+      if (message.capture_camera_frames !== undefined) state.requestDebug.capture_camera_frames = message.capture_camera_frames;
       save();
       return {...clone(state.requestDebug), allowed_limits: [5, 10, 25, 50]};
     }
