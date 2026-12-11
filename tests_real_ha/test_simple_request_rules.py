@@ -17,6 +17,7 @@ from homeassistant.components.homeassistant.exposed_entities import async_expose
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
 from homeassistant.helpers import config_validation as cv
+from tests.ha_store_test_helpers import prepared_disk_write_boundary
 from tests_real_ha.test_cross_feature_acceptance import _agent, _speech
 from tests_real_ha.test_provider_wire_e2e import _install_wire
 from tests_real_ha.test_user_permission_acceptance import _say_as_user
@@ -28,6 +29,11 @@ _ACTIONS = [
     {"action": "light.turn_on", "entity_id": _LIGHT, "data": {"brightness_pct": 25}},
     {"action": "media_player.turn_on", "entity_id": _TV},
 ]
+
+
+@pytest.fixture
+def real_store_io():
+    """Use the native Store and real disk I/O for write outcome tests."""
 
 
 @pytest.fixture
@@ -74,6 +80,7 @@ async def shortcut(hass, monkeypatch):
 async def test_create_and_invoke_locally(hass, shortcut):
     agent, admin, wire, calls, create = shortcut
     result = await create()
+    assert result["status"] == "saved"
     assert result["description"] == (
         "'Movie night' will turn on light.living_room at 25% brightness, "
         "then turn on media_player.tv."
@@ -272,17 +279,53 @@ async def test_configuration_rechecked_before_save(hass, monkeypatch, shortcut):
     assert calls == wire.requests == []
 
 
-async def test_failed_save_leaves_no_active_rule(monkeypatch, shortcut):
+@pytest.mark.parametrize(
+    ("write_reached_disk", "readback_fails", "status"),
+    [
+        (False, False, "not_saved"),
+        (True, False, "saved"),
+        (True, True, "outcome_unknown"),
+    ],
+)
+async def test_create_reports_reconciled_disk_outcome(
+    real_store_io, monkeypatch, shortcut, write_reached_disk, readback_fails, status
+):
     agent, _, wire, calls, create = shortcut
     rules = agent._request_rules
     initial = rules.snapshot()
+    owner, name = prepared_disk_write_boundary(rules._store)
+    write = getattr(owner, name)
+    attempted_writes = []
 
-    async def fail(_data):
-        raise OSError("Request Rule store write failed")
+    def fail_after_attempt(*args):
+        attempted_writes.append(True)
+        if write_reached_disk:
+            write(*args)
+        raise OSError("Request Rule write acknowledgement failed")
 
-    monkeypatch.setattr(rules._store, "async_save", fail)
-    with pytest.raises(OSError, match="store write failed"):
-        await create()
-    assert rules.snapshot() == initial
-    assert rules.match(_PHRASE) is None
+    async def unreadable():
+        raise OSError("Request Rule readback failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, name, fail_after_attempt)
+        if readback_fails:
+            patch.setattr(rules._store, "async_load", unreadable)
+        result = await create()
+
+    assert attempted_writes == [True]
+    assert result["status"] == status
+    if status == "saved":
+        rule = rules.match(_PHRASE).rule
+        assert result["rule_id"] == rule["id"]
+        with pytest.raises(HomeAssistantError, match="Trigger conflicts"):
+            await create()
+    else:
+        assert "rule_id" not in result
+        assert rules.match(_PHRASE) is None
+        if status == "not_saved":
+            assert rules.snapshot() == initial
+        else:
+            assert not rules.routing_available
+            await rules.async_initialize()
+            assert rules.match(_PHRASE) is not None
     assert calls == wire.requests == []

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, TypedDict
+from typing import Any, Literal, TypedDict
 
 from homeassistant.components import conversation
 from homeassistant.components.homeassistant.exposed_entities import async_should_expose
@@ -13,6 +13,7 @@ from homeassistant.exceptions import HomeAssistantError
 from .agent_maintenance import get_agent_maintenance_gate
 from .const import DOMAIN
 from .guest_mode import GuestModeDenied, async_get_guest_mode
+from .mutation_outcomes import mutation_failure
 from .native_action_plan import async_prepare_native_plan, require_current_action
 from .request_rules import (
     MAX_RULE_NAME_LENGTH,
@@ -33,7 +34,15 @@ _MAX_ACTIONS = 5
 class CreatedRequestRule(TypedDict):
     """Receipt for a committed rule."""
 
+    status: Literal["saved"]
     rule_id: str
+    description: str
+
+
+class UnconfirmedRequestRule(TypedDict):
+    """A save that failed or could not be verified."""
+
+    status: Literal["not_saved", "outcome_unknown"]
     description: str
 
 
@@ -90,7 +99,7 @@ async def async_create_simple_request_rule(
     context: Context | None,
     phrase: str,
     actions: list[dict[str, Any]],
-) -> CreatedRequestRule:
+) -> CreatedRequestRule | UnconfirmedRequestRule:
     """Save an enabled literal shortcut for an active HA admin outside Guest Mode.
 
     Pass the actual HA request context and the selected conversation agent.
@@ -98,6 +107,9 @@ async def async_create_simple_request_rule(
     "entity_id", and optional "data". Lights and media players support turn_on
     and turn_off. Only light.turn_on accepts an integer brightness_pct from
     1 to 100 in data. The rule runs locally on later invocation.
+
+    Only a confirmed save returns a rule ID. After an unknown outcome, check
+    the current rules before attempting creation again.
     """
     user = await async_require_authenticated_admin(
         hass, context, "Request Rule creation"
@@ -192,20 +204,36 @@ async def async_create_simple_request_rule(
             for item in prepared.actions:
                 require_current_action(hass, item)
 
-        rule = await rules.async_create(
-            {
-                "name": phrase[:MAX_RULE_NAME_LENGTH],
-                "phrases": [phrase],
-                "match_type": "equals",
-                "matching_behavior": "custom",
-                "matching": {"word_forms": False, "wording_alternatives": False},
-                "action_type": "local_action",
-                "action": {"actions": script_actions},
-            },
-            check_configuration=check_configuration,
-            unclaimed_phrase=phrase,
-        )
+        try:
+            rule = await rules.async_create(
+                {
+                    "name": phrase[:MAX_RULE_NAME_LENGTH],
+                    "phrases": [phrase],
+                    "match_type": "equals",
+                    "matching_behavior": "custom",
+                    "matching": {"word_forms": False, "wording_alternatives": False},
+                    "action_type": "local_action",
+                    "action": {"actions": script_actions},
+                },
+                check_configuration=check_configuration,
+                unclaimed_phrase=phrase,
+                report_save_outcome=True,
+            )
+        except Exception as err:
+            failure = mutation_failure(err)
+            if failure is not None and failure.outcome == "rejected":
+                return {
+                    "status": "not_saved",
+                    "description": "Request Rule was not saved.",
+                }
+            if failure is not None and failure.outcome == "uncertain":
+                return {
+                    "status": "outcome_unknown",
+                    "description": "Could not confirm the save. Check Request Rules before retrying.",
+                }
+            raise
     return {
+        "status": "saved",
         "rule_id": rule["id"],
         "description": f"{phrase!r} will {', then '.join(descriptions)}.",
     }

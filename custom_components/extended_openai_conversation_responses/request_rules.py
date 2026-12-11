@@ -22,7 +22,7 @@ import json
 import logging
 import re
 from time import monotonic
-from typing import Any, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 import unicodedata
 from urllib.parse import quote
 from uuid import uuid4
@@ -33,6 +33,7 @@ from homeassistant.exceptions import HomeAssistantError, TemplateError
 from homeassistant.helpers import condition as ha_condition, config_validation as cv
 from homeassistant.helpers.script import Script, async_validate_actions_config
 from homeassistant.helpers.script_variables import ScriptVariables
+from homeassistant.helpers.storage import get_internal_store_manager
 from homeassistant.helpers.template import Template, is_template_string
 from homeassistant.helpers.trace import StopReason, script_execution_cv
 from homeassistant.helpers.typing import UNDEFINED
@@ -62,6 +63,7 @@ from .helpers import (
     get_reasoning_effort_options,
 )
 from .model_catalog import all_reasoning_efforts
+from .mutation_outcomes import mark_mutation_failure
 from .operation_settlement import async_settle_owned_operation
 from .operational_errors import log_handled_failure
 from .persistence_hardening import (
@@ -941,8 +943,13 @@ class RequestRules:
         expected_revision: str | None = None,
         check_configuration: Callable[[], None] | None = None,
         unclaimed_phrase: str | None = None,
+        report_save_outcome: bool = False,
     ) -> dict[str, Any]:
-        """Create a Rule, checking its prepared configuration under the write lock."""
+        """Create a Rule, checking its prepared configuration under the write lock.
+
+        When reporting the save outcome, return a disk-confirmed creation even
+        after a lost acknowledgement and retain explicit evidence on failures.
+        """
         if not isinstance(value, Mapping):
             raise ValueError("rule must be an object")
         async with self._lock:
@@ -981,8 +988,8 @@ class RequestRules:
                 check_configuration()
             self._rules.append(rule)
             await self._async_sort_and_compile(check_configuration)
-            await self._async_save_locked()
-        return self.rule_snapshot(rule["id"])
+            await self._async_save_locked(report_outcome=report_save_outcome)
+            return self.rule_snapshot(rule["id"])
 
     def preserves_inactive_pattern(
         self, rule_id: str, value: Mapping[str, Any]
@@ -1684,7 +1691,11 @@ class RequestRules:
         return order_changed
 
     async def _async_save_locked(
-        self, *, reconcile_failure: bool = True, replacing: bool = False
+        self,
+        *,
+        reconcile_failure: bool = True,
+        replacing: bool = False,
+        report_outcome: bool = False,
     ) -> None:
         """Settle each Store write before propagating failure or cancellation."""
         self._require_current_owner()
@@ -1694,36 +1705,54 @@ class RequestRules:
         # The counter belongs to the persisted transaction, so a manager reload
         # keeps its revision and committed A -> B -> A changes remain detectable.
         self._revision_generation += 1
+        outcome: Literal["committed", "rejected", "uncertain"] = "uncertain"
 
         def commit() -> None:
+            nonlocal outcome
             self._remember_committed_state()
+            outcome = "committed"
             if replacing:
                 self._discard_condition_checkers()
                 self._initialized = not self._retired
                 self._repair_required = self._routing_repair_required = False
             self._notify_change()
 
-        await _async_settle_transactional_save(
-            self._store.async_save(
-                {
-                    **self._opaque_fields,
-                    "revision_generation": self._revision_generation,
-                    "defaults": self._defaults,
-                    "wording_groups": self._wording_groups,
-                    "groups": self._groups,
-                    "rules": self._rules,
-                }
-            ),
-            self._restore_committed_state,
-            commit,
-            self._async_reconcile_failed_save if reconcile_failure else None,
-            self._invalidate_after_unreadable_store,
-            reconcile_committed_state=(
-                self._async_sync_condition_checkers
-                if self._initialized or replacing
-                else None
-            ),
-        )
+        async def reconcile() -> None:
+            nonlocal outcome
+            if report_outcome:
+                outcome = await self._async_reconcile_failed_save(confirm_on_disk=True)
+            else:
+                await self._async_reconcile_failed_save()
+
+        try:
+            await _async_settle_transactional_save(
+                self._store.async_save(
+                    {
+                        **self._opaque_fields,
+                        "revision_generation": self._revision_generation,
+                        "defaults": self._defaults,
+                        "wording_groups": self._wording_groups,
+                        "groups": self._groups,
+                        "rules": self._rules,
+                    }
+                ),
+                self._restore_committed_state,
+                commit,
+                reconcile if reconcile_failure else None,
+                self._invalidate_after_unreadable_store,
+                reconcile_committed_state=(
+                    self._async_sync_condition_checkers
+                    if self._initialized or replacing
+                    else None
+                ),
+            )
+        except Exception as err:
+            if report_outcome:
+                if outcome == "committed":
+                    return
+                if outcome == "rejected":
+                    mark_mutation_failure(err, "rejected")
+            raise
 
     def _notify_change(self) -> None:
         if self._on_change is not None:
@@ -1734,8 +1763,17 @@ class RequestRules:
                     "Request Rule change notification failed (%s)", type(err).__name__
                 )
 
-    async def _async_reconcile_failed_save(self) -> None:
+    async def _async_reconcile_failed_save(
+        self, *, confirm_on_disk: bool = False
+    ) -> Literal["committed", "rejected", "uncertain"]:
         """Adopt the validated Store state when a failed acknowledgement followed rename."""
+        if confirm_on_disk:
+            # HA Store reads prefer pending writes and cached generations over disk.
+            if self._store._data is not None or self._store._load_empty:
+                raise RuntimeError("Request Rules disk generation is unavailable")
+            get_internal_store_manager(self._store.hass).async_invalidate(
+                self._store.key
+            )
         disk_state = RequestRules(self._store)
         await disk_state.async_initialize(persist_migrations=False)
         self._repair_required = disk_state._repair_required
@@ -1782,6 +1820,12 @@ class RequestRules:
             if not matches_committed:
                 self._notify_change()
             await self._async_sync_condition_checkers()
+        if not (self._repair_required or self._routing_repair_required):
+            if matches_candidate:
+                return "committed"
+            if matches_committed:
+                return "rejected"
+        return "uncertain"
 
     def _invalidate_after_unreadable_store(self) -> None:
         """Fail closed when the authoritative Request Rules file cannot be read."""
