@@ -6,7 +6,11 @@ import json
 import pytest
 
 from ci.enhanced_evidence import SCHEMA, environment_fingerprint
-from ci.execution_contract import CONTRACT, expected_cases
+from ci.execution_contract import (
+    CONTRACT,
+    RELEASE_PROCESS_RECOVERY_MINIMUMS,
+    expected_cases,
+)
 from ci.live_openai_evidence import (
     LIVE_OPENAI_MODELS,
     LIVE_OPENAI_REPORT,
@@ -17,23 +21,39 @@ from ci.live_openai_evidence import (
 )
 from ci.release_certification import (
     ADVISORY_SDK_LANE,
-    RELEASE_CAMPAIGNS,
-    SDK_MANIFEST_JOBS,
     HEAVY_JOBS,
     MUTATION_CAMPAIGNS,
+    RELEASE_CAMPAIGNS,
     REQUIRED_WORKFLOWS,
+    SDK_MANIFEST_JOBS,
     SPECIALIST_CERTIFICATION_WORKFLOWS,
     SUPPORTED_SDK_HA_VERSIONS,
     SUPPORTED_SDK_LANES,
     UPGRADE_EPOCHS,
     certify,
+    required_release_jobs,
 )
-from ci.validation_inventory import CERTIFICATION_WORKFLOW, TEST_WORKFLOWS
+from ci.release_scope import release_optional_checks
+from ci.validation_inventory import (
+    CERTIFICATION_WORKFLOW,
+    FULL_PROCESS_RECOVERY,
+    OPTIONAL_RELEASE_WORKFLOWS,
+    TEST_WORKFLOWS,
+    release_workflow_names,
+)
 
 SOURCE = "b" * 40
 PARENT = "a" * 40
 LIVE_RUN_ID = 900
 LIVE_RUN_ATTEMPT = 2
+SPECIALIST_CHANGES = [
+    {"filename": f".github/workflows/{name}"} for name in sorted(OPTIONAL_RELEASE_WORKFLOWS)
+] + [
+    {"filename": ".github/workflows/real-ha.yml"},
+    {"filename": ".github/workflows/ha-browser-compatibility.yml"},
+    {"filename": ".github/workflows/enhanced-stress.yml"},
+    {"filename": "custom_components/extended_openai_conversation_responses/provider_responses.py", "patch": "+return result"},
+]
 
 
 class FakeActions:
@@ -269,9 +289,7 @@ class FakeActions:
             return {"sha": PARENT}
         if path.startswith("compare/"):
             return {"status": "diverged", "files": [
-                {"filename": "custom_components/extended_openai_conversation_responses/provider_responses.py"},
-                {"filename": ".github/workflows/android-companion-app.yml"},
-                {"filename": ".github/workflows/haos-supervisor-vm-acceptance.yml"},
+                *SPECIALIST_CHANGES,
                 {"filename": "custom_components/extended_openai_conversation_responses/memory.py"},
             ]}
         raise AssertionError(path)
@@ -311,7 +329,7 @@ def test_exact_sha_with_all_certifications_passes():
     actions = CohortActions()
     assert certify(actions, SOURCE) == {
         name: actions.runs[name][0]["html_url"]
-        for name in (*REQUIRED_WORKFLOWS, LIVE_OPENAI_WORKFLOW)
+        for name in (*release_workflow_names(REQUIRED_WORKFLOWS, OPTIONAL_RELEASE_WORKFLOWS), LIVE_OPENAI_WORKFLOW)
     }
 
 
@@ -445,7 +463,7 @@ def test_ordinary_ci_does_not_replace_complete_heavy_nightly(nightly_change):
     elif nightly_change == "diagnostics":
         actions.jobs[6] = [{"name": "diagnostics / heavy", "conclusion": "success"}]
     else:
-        actions.jobs[6][0]["conclusion"] = "cancelled"
+        next(job for job in actions.jobs[6] if job["name"] == "Consolidated nightly certification")["conclusion"] = "cancelled"
     with pytest.raises(RuntimeError, match=r"enhanced-stress\.yml"):
         certify(actions, SOURCE)
 
@@ -469,7 +487,7 @@ def test_heavy_browser_certification_requires_both_workflow_partitions(missing):
         assert certify(actions, SOURCE)["enhanced-stress.yml"] == nightly["html_url"]
     else:
         jobs.append({"name": "browser / heavy", "conclusion": "success"})
-        with pytest.raises(RuntimeError, match="Full heavy nightly jobs are required"):
+        with pytest.raises(RuntimeError, match=f"Required successful jobs absent: browser / heavy / {missing}"):
             certify(actions, SOURCE)
 
 
@@ -616,12 +634,11 @@ def test_upgrade_envelope_must_name_the_actual_reviewed_source_epoch():
         certify(actions, SOURCE)
 
 
-def test_release_requires_every_mutation_campaign():
+def test_release_does_not_depend_on_weekly_mutation_results():
     actions = CohortActions()
     run_id = REQUIRED_WORKFLOWS.index("mutation.yml") + 1
     actions.jobs[run_id].pop()
-    with pytest.raises(RuntimeError, match="Required mutation campaigns absent"):
-        certify(actions, SOURCE)
+    assert "mutation.yml" not in certify(actions, SOURCE)
 
 
 @pytest.mark.parametrize(
@@ -875,10 +892,18 @@ def test_specialist_producer_emits_candidate_bound_executed_report(tmp_path, mon
 class CohortActions(FakeActions):
     """A complete Full Validation cohort with genuine programme evidence."""
 
-    def __init__(self):
+    def __init__(self, *, routine=False):
         super().__init__()
         from ci.nightly_programme import collect
 
+        if routine:
+            normal_get = self.get
+            self.get = lambda path, **query: (
+                {"status": "ahead", "files": [{"filename": "docs/index.md"}]}
+                if path.startswith("compare/") else normal_get(path, **query)
+            )
+        checks, _ = release_optional_checks(self.get, SOURCE)
+        selected = release_workflow_names((name for name, _ in TEST_WORKFLOWS), checks)
         self.ref = "full-validation-100-1"
         for name in [*(name for name, _ in TEST_WORKFLOWS), CERTIFICATION_WORKFLOW]:
             if name not in self.runs:
@@ -897,6 +922,10 @@ class CohortActions(FakeActions):
             self.runs[name][0].update(
                 head_branch=self.ref, event="workflow_dispatch", run_attempt=1
             )
+            if scoped_jobs := required_release_jobs(name, checks):
+                self.jobs[self.runs[name][0]["id"]] = [
+                    {"name": job, "conclusion": "success"} for job in sorted(scoped_jobs)
+                ]
         self.runs["full-validation.yml"] = [
             {
                 "id": 100,
@@ -920,10 +949,7 @@ class CohortActions(FakeActions):
             "run_attempt": "1",
             "runs": [
                 {"workflow": name, "run_id": self.runs[name][0]["id"], "run_attempt": 1}
-                for name in [
-                    *(name for name, _ in TEST_WORKFLOWS),
-                    CERTIFICATION_WORKFLOW,
-                ]
+                for name in sorted(selected | {CERTIFICATION_WORKFLOW})
             ],
         }
         self._artifact(100, "full-validation-cohort", self.proof)
@@ -932,6 +958,15 @@ class CohortActions(FakeActions):
         )["homeassistant"]
         for value in self.contents.values():
             for envelope in value.get("jobs", []):
+                if envelope.get("campaign") == "process-chaos" and FULL_PROCESS_RECOVERY not in checks:
+                    reviewed = expected_cases(
+                        json.loads(CONTRACT.read_text(encoding="utf-8")), "process-chaos",
+                        release=True, full_process_recovery=False,
+                    )
+                    envelope["execution_cases"] = [
+                        case for case in envelope["execution_cases"] if case["nodeid"] in reviewed
+                    ]
+                    envelope["measured_totals"] = dict(RELEASE_PROCESS_RECOVERY_MINIMUMS)
                 point = envelope.get("ha_point")
                 for item in [envelope, *envelope.get("execution_runs", [])]:
                     if point == "oldest":
@@ -1004,7 +1039,31 @@ class CohortActions(FakeActions):
 
 
 def test_full_validation_cohort_can_certify_release():
-    assert set(certify(CohortActions(), SOURCE)) == {*REQUIRED_WORKFLOWS, LIVE_OPENAI_WORKFLOW}
+    expected = release_workflow_names(REQUIRED_WORKFLOWS, OPTIONAL_RELEASE_WORKFLOWS)
+    assert set(certify(CohortActions(), SOURCE)) == {*expected, LIVE_OPENAI_WORKFLOW}
+
+
+def test_routine_release_accepts_focused_checks_and_rejects_missing_smoke():
+    actions = CohortActions(routine=True)
+    assert set(certify(actions, SOURCE)) == {
+        *release_workflow_names(REQUIRED_WORKFLOWS, ()), LIVE_OPENAI_WORKFLOW,
+    }
+    actions.jobs[actions.runs["real-ha.yml"][0]["id"]] = []
+    with pytest.raises(RuntimeError, match="upcoming smoke"):
+        certify(actions, SOURCE)
+
+
+@pytest.mark.parametrize(("workflow", "job"), [
+    ("ha-browser-compatibility.yml", "Cross-engine persisted-state handoff"),
+    ("enhanced-stress.yml", "External Recorder / MariaDB + PostgreSQL"),
+    ("real-ha.yml", "Genuine Home Assistant lifecycle (upcoming)"),
+])
+def test_release_rejects_missing_selected_job(workflow, job):
+    actions = CohortActions()
+    run_jobs = actions.jobs[actions.runs[workflow][0]["id"]]
+    run_jobs[:] = [row for row in run_jobs if row["name"] != job]
+    with pytest.raises(RuntimeError, match="Required successful jobs absent"):
+        certify(actions, SOURCE)
 
 
 def test_latest_only_upgrade_evidence_is_accepted_until_storage_changes(monkeypatch):
@@ -1016,9 +1075,7 @@ def test_latest_only_upgrade_evidence_is_accepted_until_storage_changes(monkeypa
 
     monkeypatch.setattr(actions, "get", lambda path: {
         "status": "ahead", "files": [
-            {"filename": "docs/index.md"},
-            {"filename": ".github/workflows/android-companion-app.yml"},
-            {"filename": ".github/workflows/haos-supervisor-vm-acceptance.yml"},
+            *SPECIALIST_CHANGES,
         ],
     } if path.startswith("compare/") else real_get(path))
     assert "upgrade-acceptance.yml" in certify(actions, SOURCE)

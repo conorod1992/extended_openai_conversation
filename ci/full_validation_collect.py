@@ -11,15 +11,15 @@ import sys
 
 from ci import full_validation as driver
 from ci.release_certification import GitHubActions
-from ci.validation_inventory import OPTIONAL_RELEASE_PLATFORMS, release_workflow_names
+from ci.validation_inventory import OPTIONAL_RELEASE_CHECKS, release_workflow_names
 
 
-def selected_workflows(mode, platforms=OPTIONAL_RELEASE_PLATFORMS):
+def selected_workflows(mode, checks=OPTIONAL_RELEASE_CHECKS):
     if mode not in {"full", "quick"}:
         raise ValueError("Unknown validation mode")
-    if not set(platforms) <= OPTIONAL_RELEASE_PLATFORMS:
-        raise ValueError("Unreviewed release platform workflow")
-    return release_workflow_names((name for name, _ in driver.TEST_WORKFLOWS), platforms)
+    if not set(checks) <= OPTIONAL_RELEASE_CHECKS:
+        raise ValueError("Unreviewed release check")
+    return release_workflow_names((name for name, _ in driver.TEST_WORKFLOWS), checks)
 
 
 def validate_state(state, parent):
@@ -44,7 +44,7 @@ def validate_state(state, parent):
         len(names) != len(set(names))
         or len({row["run_id"] for row in state["runs"]}) != len(names)
         or set(names) & set(errors)
-        or set(names) | set(errors) != selected_workflows(state["mode"], state.get("platform_workflows", OPTIONAL_RELEASE_PLATFORMS))
+        or set(names) | set(errors) != selected_workflows(state["mode"], state.get("platform_workflows", OPTIONAL_RELEASE_CHECKS))
     ):
         raise ValueError("Cohort launch inventory differs")
 

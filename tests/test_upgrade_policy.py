@@ -2,8 +2,9 @@
 
 import pytest
 
-from ci.upgrade_policy import COMPONENT, UPGRADE_EPOCHS, release_upgrade_policy
 from ci.release_scope import release_optional_checks
+from ci.upgrade_policy import COMPONENT, UPGRADE_EPOCHS, release_upgrade_policy
+from ci.validation_inventory import OPTIONAL_RELEASE_CHECKS
 
 
 @pytest.mark.parametrize(
@@ -37,11 +38,18 @@ def test_historical_upgrade_lanes_fail_closed_on_storage_changes_or_incomplete_d
     [
         ("docs/index.md", set(), False),
         ("tests_mobile/companion-app-smoke.yaml", {"android-companion-app.yml"}, False),
-        ("frontend/editor.mjs", {"android-companion-app.yml"}, False),
+        ("frontend/editor.mjs", {"android-companion-app.yml", "cross-browser-smoke.yml", "frontend-backend-version-skew.yml", "cross-engine-handoff"}, False),
         ("ci/haos_supervisor_acceptance.py", {"haos-supervisor-vm-acceptance.yml"}, False),
-        (COMPONENT + "provider_responses.py", set(), True),
-        (COMPONENT + "manifest.json", {"haos-supervisor-vm-acceptance.yml"}, True),
-        (None, {"android-companion-app.yml", "haos-supervisor-vm-acceptance.yml"}, True),
+        (COMPONENT + "provider_responses.py", {"deployment-recovery.yml", "ipv6-only-networking-acceptance.yml"}, True),
+        (COMPONENT + "manifest.json", {
+            "haos-supervisor-vm-acceptance.yml", "deployment-recovery.yml",
+            "deployment-architecture.yml", "ipv6-only-networking-acceptance.yml",
+            "resource-constrained.yml", "external-recorder", "full-process-recovery", "full-upcoming-ha",
+        }, True),
+        (COMPONENT + "recorder_budget.py", {"deployment-recovery.yml", "external-recorder", "resource-constrained.yml"}, False),
+        (COMPONENT + "strict_store.py", {"deployment-architecture.yml", "full-process-recovery"}, False),
+        (COMPONENT + "ha_service_compat.py", {"full-upcoming-ha"}, False),
+        (None, OPTIONAL_RELEASE_CHECKS, True),
     ],
 )
 def test_conditional_platform_and_sdk_checks(path, platforms, sdk_history):

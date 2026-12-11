@@ -21,6 +21,10 @@ try:
     from ci.upgrade_policy import release_upgrade_policy
     from ci.validation_inventory import (
         CERTIFICATION_WORKFLOW,
+        CROSS_ENGINE_HANDOFF,
+        EXTERNAL_RECORDER,
+        FULL_PROCESS_RECOVERY,
+        FULL_UPCOMING_HA,
         HA_DEV_WORKFLOWS,
         TEST_WORKFLOWS,
         release_workflow_names,
@@ -31,6 +35,10 @@ except ImportError:
     from upgrade_policy import release_upgrade_policy
     from validation_inventory import (
         CERTIFICATION_WORKFLOW,
+        CROSS_ENGINE_HANDOFF,
+        EXTERNAL_RECORDER,
+        FULL_PROCESS_RECOVERY,
+        FULL_UPCOMING_HA,
         HA_DEV_WORKFLOWS,
         TEST_WORKFLOWS,
         release_workflow_names,
@@ -339,8 +347,8 @@ def main() -> int:
         # This run provides no independent certification evidence.
         print(f"Identical cohort already running: {url}", flush=True)
         return 1
-    platforms, sdk_history = release_optional_checks(lambda path: api("GET", path), TARGET_SHA)
-    selected = release_workflow_names((name for name, _ in TEST_WORKFLOWS), platforms)
+    checks, sdk_history = release_optional_checks(lambda path: api("GET", path), TARGET_SHA)
+    selected = release_workflow_names((name for name, _ in TEST_WORKFLOWS), checks)
     workflows = tuple((name, dict(inputs)) for name, inputs in TEST_WORKFLOWS if name in selected)
     upgrade_lanes, upgrade_source = release_upgrade_policy(
         lambda path: api("GET", path), TARGET_SHA
@@ -350,6 +358,15 @@ def main() -> int:
             inputs["from_version"] = "all" if len(upgrade_lanes) > 1 else "latest"
         if workflow == "openai-sdk-compatibility.yml":
             inputs["sdk_history"] = sdk_history
+        if workflow == "enhanced-stress.yml":
+            inputs.update(
+                external_recorder=EXTERNAL_RECORDER in checks,
+                full_process_recovery=FULL_PROCESS_RECOVERY in checks,
+            )
+        if workflow == "ha-browser-compatibility.yml":
+            inputs["cross_engine_handoff"] = CROSS_ENGINE_HANDOFF in checks
+        if workflow == "real-ha.yml":
+            inputs["upcoming_profile"] = "full" if FULL_UPCOMING_HA in checks else "smoke"
     ha_dev_sha = resolve_ha_dev_sha(os.environ.get("FULL_VALIDATION_HA_DEV_SHA", ""))
     print(
         f"Running {len(workflows)} test workflows ({MODE}) for {TARGET_SHA} "
@@ -357,7 +374,7 @@ def main() -> int:
         flush=True,
     )
     print(f"Upgrade lanes against {upgrade_source}: {', '.join(upgrade_lanes)}", flush=True)
-    print(f"Extra platform workflows: {', '.join(sorted(platforms)) or 'none'}; intermediate SDKs: {sdk_history}", flush=True)
+    print(f"Conditional checks: {', '.join(sorted(checks)) or 'none'}; intermediate SDKs: {sdk_history}", flush=True)
     api("POST", "git/refs", {"ref": f"refs/heads/{REF_NAME}", "sha": TARGET_SHA})
     launched: list[dict] = []
     launch_errors: list[tuple[str, str]] = []
@@ -404,7 +421,7 @@ def main() -> int:
                     "check_id": check["id"],
                     "runs": launched,
                     "launch_errors": launch_errors,
-                    "platform_workflows": sorted(platforms),
+                    "platform_workflows": sorted(checks),
                 },
                 indent=2,
             )

@@ -14,6 +14,10 @@ def test_release_gate_reads_completed_async_cohort_instead_of_dispatch_success(
     complete,
 ):
     from ci.release_certification import REQUIRED_WORKFLOWS, certify
+    from ci.validation_inventory import (
+        OPTIONAL_RELEASE_WORKFLOWS,
+        release_workflow_names,
+    )
     from tests.test_release_certification import SOURCE, CohortActions
 
     actions = CohortActions()
@@ -53,7 +57,7 @@ def test_release_gate_reads_completed_async_cohort_instead_of_dispatch_success(
     actions.get = get
     if complete:
         assert set(certify(actions, SOURCE)) == {
-            *REQUIRED_WORKFLOWS,
+            *release_workflow_names(REQUIRED_WORKFLOWS, OPTIONAL_RELEASE_WORKFLOWS),
             LIVE_OPENAI_WORKFLOW,
         }
     else:

@@ -10,13 +10,23 @@ import sys
 from urllib.request import Request, urlopen
 
 try:
-    from .actions_schedule import CAMPAIGNS, RELEASE_PROFILE, campaign_partitions, python_matrix
+    from .actions_schedule import (
+        CAMPAIGNS,
+        RELEASE_PROFILE,
+        campaign_partitions,
+        python_matrix,
+    )
     from .candidate_evidence import check_candidate, valid_sha
     from .compatibility_evidence import check_ha_environment, check_stable_point
     from .enhanced_evidence import SCHEMA, write_json
     from .execution_contract import CONTRACT, check_execution, expected_cases
 except ImportError:
-    from actions_schedule import CAMPAIGNS, RELEASE_PROFILE, campaign_partitions, python_matrix
+    from actions_schedule import (
+        CAMPAIGNS,
+        RELEASE_PROFILE,
+        campaign_partitions,
+        python_matrix,
+    )
     from candidate_evidence import check_candidate, valid_sha
     from compatibility_evidence import check_ha_environment, check_stable_point
     from enhanced_evidence import SCHEMA, write_json
@@ -148,6 +158,7 @@ def main(root: Path) -> int:
     intensities = json.loads(os.environ["ENHANCED_INTENSITIES"])
     selected = os.environ.get("ENHANCED_SELECTED", "all")
     release = selected == RELEASE_PROFILE
+    full_process_recovery = os.environ.get("ENHANCED_FOCUSED_RECOVERY") != "true"
     expected_profile = os.environ.get("EOAI_LIFETIME_PROFILE", "weekly")
     if selected in {"browser", "browser-engines"}:
         campaigns = []  # The Python matrix is intentionally skipped for browser-only runs.
@@ -315,7 +326,10 @@ def main(root: Path) -> int:
                 )
             )
             if selected != "diagnostics":
-                errors = check_execution(item, lifetime_profile=expected_profile, release=release)
+                errors = check_execution(
+                    item, lifetime_profile=expected_profile, release=release,
+                    full_process_recovery=full_process_recovery,
+                )
                 execution_errors.extend(errors)
                 if campaign == "long-lifetime" and not errors:
                     lifetime_profiles.add(item["lifetime_profile"])
@@ -403,7 +417,8 @@ def main(root: Path) -> int:
             "expected_cases": {
                 campaign: sorted(
                     expected_cases(
-                        json.loads(CONTRACT.read_text(encoding="utf-8")), campaign, release=release
+                        json.loads(CONTRACT.read_text(encoding="utf-8")), campaign, release=release,
+                        full_process_recovery=full_process_recovery,
                     )
                 )
                 for campaign, _, _ in expected

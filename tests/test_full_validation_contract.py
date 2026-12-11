@@ -40,6 +40,41 @@ def test_release_enhanced_drops_only_the_two_reviewed_planner_cases():
         assert moved <= expected_cases(contract, campaign)
 
 
+def test_focused_process_recovery_keeps_atomic_restore_and_inflight_effects():
+    from ci.execution_contract import (
+        CONTRACT,
+        RELEASE_PROCESS_RECOVERY_CASES,
+        RELEASE_PROCESS_RECOVERY_MINIMUMS,
+        check_execution,
+        expected_cases,
+    )
+
+    contract = json.loads(CONTRACT.read_text(encoding="utf-8"))
+    full = expected_cases(contract, "process-chaos", release=True)
+    focused = expected_cases(
+        contract, "process-chaos", release=True, full_process_recovery=False
+    )
+    restore = {node for node in full if node.startswith(
+        "tests_real_ha/test_restore_transaction_process_crash.py::"
+    )}
+    assert restore
+    assert focused == set(RELEASE_PROCESS_RECOVERY_CASES) | restore
+    assert focused < full
+    assert expected_cases(contract, "process-chaos", full_process_recovery=False) == full
+    item = {
+        "campaign": "process-chaos",
+        "execution_cases": [
+            {"nodeid": node, "collected": True, "executed": True, "outcome": "passed"}
+            for node in focused
+        ],
+        "measured_totals": dict(RELEASE_PROCESS_RECOVERY_MINIMUMS),
+    }
+    assert check_execution(item, contract, release=True, full_process_recovery=False) == []
+    assert check_execution(item, contract, release=True)
+    item["measured_totals"].pop("process_terminations")
+    assert check_execution(item, contract, release=True, full_process_recovery=False)
+
+
 def test_parent_waits_for_test_results_instead_of_succeeding_after_dispatch():
     import yaml
 
@@ -98,12 +133,18 @@ def _driver(monkeypatch, tmp_path):
 def test_validation_mode_dispatches_expected_inventory(
     monkeypatch, tmp_path, mode, failed, specialist_changes
 ):
+    from ci.validation_inventory import (
+        OPTIONAL_RELEASE_CHECKS,
+        OPTIONAL_RELEASE_WORKFLOWS,
+        WEEKLY_ONLY_WORKFLOWS,
+    )
+
     monkeypatch.setenv("FULL_VALIDATION_MODE", mode)
     driver = _driver(monkeypatch, tmp_path)
     if specialist_changes:
         driver.release_upgrade_policy.return_value = (("latest", "6.2.0"), "c" * 40)
     if specialist_changes:
-        driver.release_optional_checks.return_value = (frozenset({"android-companion-app.yml"}), True)
+        driver.release_optional_checks.return_value = (OPTIONAL_RELEASE_CHECKS, True)
     original = deepcopy(driver.TEST_WORKFLOWS)
     monkeypatch.setattr(driver, "api", Mock())
     dispatch = Mock(
@@ -139,9 +180,9 @@ def test_validation_mode_dispatches_expected_inventory(
     assert launched[0] == "enhanced-stress.yml"
     assert {"ios-companion-app.yml", "ios-fast-avrea.yml"}.isdisjoint(launched)
     calls = {call.args[0]: call.args[1] for call in dispatch.call_args_list}
-    expected = {name for name, _ in original} - {"android-companion-app.yml", "haos-supervisor-vm-acceptance.yml"}
-    if specialist_changes:
-        expected.add("android-companion-app.yml")
+    expected = {name for name, _ in original} - WEEKLY_ONLY_WORKFLOWS
+    if not specialist_changes:
+        expected -= OPTIONAL_RELEASE_WORKFLOWS
     if mode == "full" and not failed:
         expected.add(driver.CERTIFICATION_WORKFLOW)
     assert set(calls) == expected
@@ -156,6 +197,12 @@ def test_validation_mode_dispatches_expected_inventory(
             expected_inputs["from_version"] = "all"
         if name == "openai-sdk-compatibility.yml":
             expected_inputs["sdk_history"] = specialist_changes
+        if name == "enhanced-stress.yml":
+            expected_inputs.update(external_recorder=specialist_changes, full_process_recovery=specialist_changes)
+        if name == "ha-browser-compatibility.yml":
+            expected_inputs["cross_engine_handoff"] = specialist_changes
+        if name == "real-ha.yml":
+            expected_inputs["upcoming_profile"] = "full" if specialist_changes else "smoke"
         assert actual == expected_inputs
     assert programme.call_count == int(mode == "full" and not failed)
     assert original == driver.TEST_WORKFLOWS
