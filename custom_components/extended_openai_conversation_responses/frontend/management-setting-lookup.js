@@ -16,17 +16,13 @@ export const SETTING_LOOKUP = Object.freeze({
     "label": "Correct safe tool-call errors automatically",
     "aliases": "correct safe tool-call errors automatically lets the assistant correct and retry safe tool-call mistakes when no action could already have started. tool function error recovery retry safe function_tool_error_recovery"
   },
-  "chat_model": {
-    "label": "Chat model",
-    "aliases": "chat model provider model used for responses. model provider model responses model parameters basics chat_model"
+  "camera_inspection": {
+    "label": "Enable camera inspection",
+    "aliases": "enable camera inspection allows the assistant to send a still from a camera exposed to assist to openai. camera inspection still snapshot parcel door vision assist camera_inspection"
   },
-  "azure_model": {
-    "label": "Azure underlying model",
-    "aliases": "azure underlying model underlying model id used to select capabilities for a custom azure deployment name. azure deployment capabilities underlying model azure_model"
-  },
-  "api_mode": {
-    "label": "Provider API format",
-    "aliases": "provider api format how requests are formatted for the configured provider. api responses chat completions auto provider format api_mode"
+  "continue_conversation": {
+    "label": "Listen for a follow-up",
+    "aliases": "listen for a follow-up whether home assistant keeps listening after a response. continue conversation follow up voice continue_conversation"
   },
   "temperature": {
     "label": "Response creativity (temperature)",
