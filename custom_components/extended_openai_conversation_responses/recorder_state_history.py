@@ -62,16 +62,16 @@ def async_track_recorder_pauses(hass: HomeAssistant) -> None:
     pauses: deque[tuple[float, str]] = deque(maxlen=_MAX_COVERAGE_ROWS + 1)
 
     @callback
-    def is_recorder_pause(data: dict[str, Any]) -> bool:
-        return (
-            data.get("domain") == "recorder" and data.get("service") in _PAUSE_SERVICES
-        )
-
-    @callback
     def observe(event: Event) -> None:
-        pauses.append((event.time_fired_timestamp, event.data["service"]))
+        service = event.data.get("service")
+        if (
+            event.data.get("domain") == "recorder"
+            and isinstance(service, str)
+            and service in _PAUSE_SERVICES
+        ):
+            pauses.append((event.time_fired_timestamp, service))
 
-    hass.bus.async_listen(EVENT_CALL_SERVICE, observe, event_filter=is_recorder_pause)
+    hass.bus.async_listen(EVENT_CALL_SERVICE, observe)
     hass.data[_PAUSES_KEY] = pauses
 
 
@@ -144,7 +144,11 @@ def _pause_markers(
     ).all()
     if len(markers) > _MAX_COVERAGE_ROWS:
         raise _CoverageLimit
-    return [(stamp, _PAUSE_PAYLOADS[payload]) for stamp, payload in markers]
+    return [
+        (stamp, _PAUSE_PAYLOADS[payload])
+        for stamp, payload in markers
+        if stamp is not None and payload is not None
+    ]
 
 
 def _recording_spans(
@@ -277,12 +281,16 @@ def _state_rows(
             .limit(1)
         ).first()
     )
-    observations = [StateRow(*row) for row in rows[:MAX_STATE_HISTORY_ROWS]]
+    observations = list(rows[:MAX_STATE_HISTORY_ROWS])
     if prior is not None:
-        observations.insert(0, StateRow(*prior))
+        observations.insert(0, prior)
     if after is not None:
-        observations.append(StateRow(*after))
-    return observations, truncated
+        observations.append(after)
+    return [
+        StateRow(state_id, stamp, state, old_id, changed)
+        for state_id, stamp, state, old_id, changed in observations
+        if stamp is not None
+    ], truncated
 
 
 @dataclass(slots=True)
