@@ -6,7 +6,8 @@ from collections.abc import Mapping
 from datetime import MAXYEAR, MINYEAR, date, datetime, timedelta
 from typing import Any
 
-from homeassistant.core import HomeAssistant
+from homeassistant.auth.models import User
+from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 import homeassistant.util.dt as dt_util
 
@@ -36,10 +37,17 @@ _LATEST_STATISTICS_LOCAL_END = {
 async def _async_require_admin(hass: HomeAssistant, llm_context: Any) -> None:
     """Require an active authenticated HA administrator for durable HA mutation."""
     context = getattr(llm_context, "context", None) or get_active_ha_context()
+    await async_require_authenticated_admin(hass, context, "add_automation")
+
+
+async def async_require_authenticated_admin(
+    hass: HomeAssistant, context: Context | None, operation: str
+) -> User:
+    """Resolve the administrator from the trusted Home Assistant context."""
     user_id = getattr(context, "user_id", None)
     if not isinstance(user_id, str) or not user_id:
         raise HomeAssistantError(
-            "add_automation requires an authenticated Home Assistant administrator"
+            f"{operation} requires an authenticated Home Assistant administrator"
         )
     user = await hass.auth.async_get_user(user_id)
     if (
@@ -48,8 +56,9 @@ async def _async_require_admin(hass: HomeAssistant, llm_context: Any) -> None:
         or getattr(user, "is_admin", False) is not True
     ):
         raise HomeAssistantError(
-            "add_automation requires an active Home Assistant administrator"
+            f"{operation} requires an active Home Assistant administrator"
         )
+    return user
 
 
 def _parse_datetime(value: Any, label: str) -> datetime:
