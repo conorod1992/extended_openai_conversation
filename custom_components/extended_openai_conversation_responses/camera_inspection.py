@@ -94,13 +94,14 @@ def _registry_id(hass: HomeAssistant, entity_id: str) -> str | None:
 
 
 async def async_camera_read_allowed(
-    hass: HomeAssistant, user_id: str, entity_id: str
+    hass: HomeAssistant, user_id: str, entity_id: str, *, admin_required: bool = False
 ) -> bool:
     """Use the current HA user and its entity READ policy."""
     user = await hass.auth.async_get_user(user_id)
     return bool(
         user
         and user.is_active
+        and (not admin_required or user.is_admin)
         and user.permissions.check_entity(entity_id, POLICY_READ)
     )
 
@@ -109,7 +110,9 @@ async def async_frame_readable(
     hass: HomeAssistant, user_id: str, frame: CameraFrame
 ) -> bool:
     """Authorize access even if the original entity ID has been reassigned."""
-    if not await async_camera_read_allowed(hass, user_id, frame.entity_id):
+    if not await async_camera_read_allowed(
+        hass, user_id, frame.entity_id, admin_required=True
+    ):
         return False
     source = frame.source()
     return (
@@ -174,6 +177,11 @@ async def _async_acquire(
     from homeassistant.components.camera import async_get_image
 
     try:
+        if (
+            _available_camera(hass, entity_id) is not source
+            or _registry_id(hass, entity_id) != registry_id
+        ):
+            return "camera_denied_or_unavailable"
         still = await async_get_image(hass, entity_id, timeout=CAMERA_FETCH_SECONDS)
         if monotonic() >= deadline:
             return "camera_timeout"
