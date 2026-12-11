@@ -8,6 +8,7 @@ import json
 import os
 from statistics import median
 from time import monotonic
+from traceback import extract_tb
 from uuid import uuid4
 
 import httpx
@@ -410,7 +411,14 @@ class BenchTrace(ProviderTrace):
         )
 
         discovery = []
+        discovery_indices = set()
         async for event in stream:
+            if (
+                event.type
+                in {"response.output_item.added", "response.output_item.done"}
+                and event.item.type in DISCOVERY
+            ):
+                discovery_indices.add(event.output_index)
             if event.type == "response.output_item.done":
                 item = event.item
                 if item.type in DISCOVERY:
@@ -425,7 +433,9 @@ class BenchTrace(ProviderTrace):
                         self.searches += 1
                     else:
                         names = {
-                            tool.name for tool in item.tools if tool.type == "namespace"
+                            tool["name"]
+                            for tool in discovery[-1]["tools"]
+                            if tool["type"] == "namespace"
                         }
                         _require(
                             names <= GROUPS.keys(),
@@ -459,6 +469,34 @@ class BenchTrace(ProviderTrace):
                     "tier": getattr(event.response, "service_tier", None)
                     or "unreported",
                 }
+            if discovery_indices:
+                # EOAI owns function execution. Keep hosted discovery on the
+                # test adapter side, with a contiguous visible output timeline.
+                index = getattr(event, "output_index", None)
+                if index in discovery_indices:
+                    continue
+                if isinstance(index, int):
+                    event = event.model_copy(
+                        update={
+                            "output_index": index
+                            - sum(skipped < index for skipped in discovery_indices),
+                        }
+                    )
+                if event.type in {"response.completed", "response.incomplete"}:
+                    response = event.response
+                    event = event.model_copy(
+                        update={
+                            "response": response.model_copy(
+                                update={
+                                    "output": [
+                                        item
+                                        for item in response.output
+                                        if item.type not in DISCOVERY
+                                    ],
+                                }
+                            )
+                        }
+                    )
             yield event
 
     def transform(self, chat_log, stream, *args, **kwargs):
@@ -577,6 +615,7 @@ async def run(hass, entry, config_dir):
             for case, text, expected_tool, phrases in CASES:
                 trace = BenchTrace(agent, arm, key, replay, budget)
                 errors = []
+                error_frames = []
                 use_session = case == "followup" and conversation_id is not None
                 try:
                     result, speech = await _ask(
@@ -591,6 +630,10 @@ async def run(hass, entry, config_dir):
                         errors.append("wrong_answer")
                 except Exception as error:
                     errors.append(type(error).__name__)
+                    error_frames = [
+                        f"{frame.name}:{frame.lineno}"
+                        for frame in extract_tb(error.__traceback__)[-5:]
+                    ]
                 stats = _request_stats(trace)
                 tools = [item.name for item in trace.dispatches]
                 if case != "followup":
@@ -651,6 +694,7 @@ async def run(hass, entry, config_dir):
                         "repeat": repeat,
                         "correct": not errors,
                         "errors": errors,
+                        "error_frames": error_frames,
                         "turn_ms": round((monotonic() - trace.started) * 1000),
                         "functions": tools,
                         "loader_calls": trace.loader_calls,

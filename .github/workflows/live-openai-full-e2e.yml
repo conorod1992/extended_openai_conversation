@@ -81,6 +81,7 @@ jobs:
           python ci/install_ha_dependencies.py \
             --manifest custom_components/extended_openai_conversation_responses/manifest.json \
             --integration infrared --integration radio_frequency
+          python -m pip install "openai==3.60.0"
           pip check
       - name: Run bounded synthetic EOAI turns
         env:
