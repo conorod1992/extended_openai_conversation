@@ -2189,9 +2189,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             )
                             or item.tool_calls
                         ]
-                        partial_answer = (
-                            "" if force_finalizer_only else err.partial_answer
-                        )
+                        partial_answer = err.partial_answer
+                        if force_finalizer_only or not partial_answer.strip():
+                            partial_answer = ""
                         cutoff_notice = (
                             OUTPUT_CUTOFF_NOTICE
                             if partial_answer
