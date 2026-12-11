@@ -2,7 +2,7 @@
   "schema_version": 1,
   "purpose": "Reviewed source-level tripwire for interactive frontend markup. Runtime reachability is exercised by tests_browser/control-reachability.spec.mjs.",
   "interactive_marker_pattern": "<(?:button|input|select|textarea|summary|a)\\\\b|<ha-selector\\\\b|role=[\\\"'](?:button|switch|checkbox|link|tab)[\\\"']",
-  "expected_total_markers": 477,
+  "expected_total_markers": 480,
   "viewports": [
     {
       "name": "small-phone",
@@ -37,7 +37,7 @@
     "agent-config-sections-capabilities.js": 3,
     "agent-config-sections-media.js": 13,
     "agent-config-sections-primary.js": 4,
-    "agent-config-tools-base.js": 39,
+    "agent-config-tools-base.js": 40,
     "assistant-actions-menu.js": 3,
     "assistant-configuration-actions.js": 6,
     "backup-transfer-shell.js": 5,
@@ -78,6 +78,7 @@
     "request-rules-ui-core.js": 41,
     "request-rules-ui-impl.js": 32,
     "retention-settings-ui.js": 1,
+    "shortcut-settings.js": 2,
     "unsaved-state.js": 2,
     "usage-chart.js": 13,
     "voice-identity-core.js": 6,
@@ -298,6 +299,32 @@
         "#reload-frontend"
       ],
       "browser_spec": "tests_browser/management-lazy-ownership.spec.mjs"
+    },
+    {
+      "source": "agent-config-tools-base.js",
+      "scenario": "The server offers the timing upgrade only on eligible stock cards. An acknowledged keyboard activation returns focus to the same card.",
+      "selectors": [
+        ".upgrade-tool-timing"
+      ],
+      "browser_spec": "tests_browser/frontend-policy-contract.spec.mjs"
+    },
+    {
+      "source": "agent-config-editor-base.js",
+      "scenario": "Response verbosity is keyboard accessible on a supported route and keeps the selected preference when the route makes it inactive.",
+      "selectors": [
+        "#config-response_verbosity"
+      ],
+      "browser_spec": "tests_browser/frontend-policy-contract.spec.mjs"
+    },
+    {
+      "source": "shortcut-settings.js",
+      "scenario": "Shortcut permissions disclose shared satellite access and surface the signed-in user picker for selected creation access.",
+      "selectors": [
+        "#config-shortcut_creation",
+        "#config-shortcut_creation_in_guest_mode",
+        "#shortcut-user-picker"
+      ],
+      "browser_spec": "tests_browser/shortcut-settings.spec.mjs"
     }
   ]
 }
