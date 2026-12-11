@@ -9,9 +9,11 @@ from dataclasses import dataclass
 import inspect
 import json
 from pathlib import Path
+import re
 from statistics import median
 import sys
 from time import monotonic
+from traceback import extract_tb
 from unittest.mock import patch
 
 from tests_real_ha.test_live_openai_full_e2e import (
@@ -58,6 +60,10 @@ FIXTURES = {
 }
 ALLOWED = frozenset(FIXTURES) - {DENIED}
 TOKEN_FIELDS = ("input", "cached", "cache_write", "output", "reasoning")
+TIME_ANSWERS = {
+    "specialist": r"(?<!\d)(?:14:25|2:25\s*p\.?m\.?)(?!\d)",
+    "competing": r"(?<!\d)0?9:40(?:\s*a\.?m\.?)?(?!\d)",
+}
 
 
 def entity_id(name):
@@ -172,6 +178,8 @@ class BenchmarkTrace(ProviderTrace):
         self.replayed_discovery = []
         self.discovery = []
         self.safe_failure = None
+        self.failure_frames = []
+        self.last_event = None
         self._original_create = self._sdk.responses.create
         self._original_transform = agent._transform_responses_stream
         self._original_usage = agent._usage.async_record_request
@@ -273,6 +281,19 @@ class BenchmarkTrace(ProviderTrace):
 
     async def observe(self, stream, request_number):
         async for event in stream:
+            if event.type.startswith("response.tool_search"):
+                self.last_event = "tool_search stream event"
+            elif event.type in {
+                "response.output_item.added",
+                "response.output_item.done",
+            }:
+                kind = event.item.type
+                self.last_event = [
+                    event.type,
+                    kind
+                    if kind in SEARCH_ITEMS | {"reasoning", "function_call", "message"}
+                    else "other",
+                ]
             if event.type == "response.output_item.done":
                 item = event.item
                 if (
@@ -368,6 +389,12 @@ class BenchmarkTrace(ProviderTrace):
         except JourneyFailure as error:
             self.safe_failure = str(error)
             raise
+        except Exception as error:
+            self.failure_frames = [
+                f"{Path(frame.filename).name}:{frame.name}:{frame.lineno}"
+                for frame in extract_tb(error.__traceback__)[-10:]
+            ]
+            raise
         finally:
             chat_log.delta_listener = original_listener
 
@@ -462,7 +489,12 @@ class BenchmarkTrace(ProviderTrace):
                 and FIXTURES[expected][1].lower() in matching[1]["output"].lower(),
                 "Continuation lacked the fixture result",
             )
-            _require(case.answer in speech.lower(), "Wrong final answer")
+            correct = (
+                re.search(TIME_ANSWERS[case_name], speech.lower()) is not None
+                if case_name in TIME_ANSWERS
+                else case.answer in speech.lower()
+            )
+            _require(correct, "Wrong final answer")
         else:
             _require(speech.strip().rstrip(".") == case.answer, "Wrong final answer")
         _require(
@@ -487,6 +519,8 @@ class BenchmarkTrace(ProviderTrace):
                 item.name if item.name in ALLOWED else "<unexpected>"
                 for item in self.dispatches
             ],
+            "last_stream_item": self.last_event,
+            "failure_frames": self.failure_frames,
             "function_calls": [
                 {
                     "request": number,
@@ -743,7 +777,7 @@ async def run_benchmark(hass, entry, config_dir, report):
         for sample in range(REPETITIONS):
             # Cross over configuration order. The specialist and its follow-up
             # share an HA conversation, and each other case starts a new one.
-            arms = "ABC"[sample:] + "ABC"[:sample]
+            arms = "BCA"[sample:] + "BCA"[:sample]
             for arm in arms:
                 agent = await configure(hass, entry, arm)
                 _require(
@@ -765,6 +799,16 @@ async def run_benchmark(hass, entry, config_dir, report):
                         hass, trace, case_name, None, sample + 1
                     )
                     report["samples"].append(row)
+                    if (
+                        sample == 0
+                        and arm == "B"
+                        and case_name == "specialist"
+                        and (row["failure_frames"] and not row["round_usage"])
+                    ):
+                        report["detail"] = (
+                            "Hosted route failed before terminal usage in the first turn"
+                        )
+                        return
                     if case_name == "specialist":
                         if not conversation_id or row["failure"]:
                             report["samples"].append(
