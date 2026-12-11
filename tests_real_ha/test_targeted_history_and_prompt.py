@@ -1,10 +1,13 @@
 """Targeted native history and device context on Home Assistant itself."""
 
+import csv
 from datetime import timedelta
+from io import StringIO
+import json
 from unittest.mock import Mock
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockUser
+from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUser
 from sqlalchemy import select
 
 from custom_components.extended_openai_conversation_responses import (
@@ -17,6 +20,7 @@ from custom_components.extended_openai_conversation_responses.const import (
     CONF_EXPOSED_ENTITIES_TEMPLATE,
     CONF_EXPOSED_ENTITY_ATTRIBUTES,
     CONF_PROMPT,
+    DEFAULT_EXPOSED_ENTITIES_CONTEXT_TEMPLATE,
 )
 from custom_components.extended_openai_conversation_responses.exceptions import (
     EntityNotExposed,
@@ -37,6 +41,9 @@ from custom_components.extended_openai_conversation_responses.helpers import (
 from custom_components.extended_openai_conversation_responses.native_read_scope import (
     native_read_scope,
 )
+from custom_components.extended_openai_conversation_responses.prompt_cache import (
+    prompt_cache_context,
+)
 from homeassistant.auth.models import Group
 from homeassistant.auth.permissions.const import CAT_ENTITIES, POLICY_READ
 from homeassistant.auth.permissions.entities import ENTITY_ENTITY_IDS
@@ -48,7 +55,13 @@ from homeassistant.components.recorder.util import session_scope
 from homeassistant.const import EVENT_CALL_SERVICE
 from homeassistant.core import Context
 from homeassistant.exceptions import Unauthorized
-from homeassistant.helpers import entity_registry as er, translation
+from homeassistant.helpers import (
+    area_registry as ar,
+    device_registry as dr,
+    entity_registry as er,
+    floor_registry as fr,
+    translation,
+)
 from homeassistant.helpers.template import Template
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
@@ -401,6 +414,128 @@ def _render_prompt(hass, options, exposed, **kwargs):
         skills=[],
         **kwargs,
     )
+
+
+async def test_device_prompt_renders_live_floors_only_for_visible_areas(hass):
+    floors = fr.async_get(hass)
+    areas = ar.async_get(hass)
+    entities = er.async_get(hass)
+    ground = floors.async_create("Ground Floor")
+    upper = floors.async_create('Upper Floor, "East"')
+    private = floors.async_create("Private Floor")
+    kitchen = areas.async_create("Kitchen")
+    bedroom = areas.async_create("Bedroom")
+    garage = areas.async_create("Garage")
+    hidden = areas.async_create("Hidden Room", floor_id=private.floor_id)
+    config_entry = MockConfigEntry(domain="floor_test")
+    config_entry.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=config_entry.entry_id, identifiers={("floor_test", "bedroom")}
+    )
+    dr.async_get(hass).async_update_device(device.id, area_id=bedroom.id)
+    for name, area_id, device_id in (
+        ("ceiling", kitchen.id, None),
+        ("counter", kitchen.id, None),
+        ("bedside", None, device.id),
+        ("garage", garage.id, None),
+        ("portable", None, None),
+        ("guest_hidden", hidden.id, None),
+        ("unexposed", hidden.id, None),
+    ):
+        entry = entities.async_get_or_create(
+            "light", "floor_test", name, suggested_object_id=name, device_id=device_id
+        )
+        if area_id:
+            entities.async_update_entity(entry.entity_id, area_id=area_id)
+        hass.states.async_set(entry.entity_id, "on")
+        async_expose_entity(
+            hass, conversation.DOMAIN, entry.entity_id, name != "unexposed"
+        )
+    await hass.async_block_till_done()
+
+    exposed = get_exposed_entities(hass)
+    assert "light.unexposed" not in {row["entity_id"] for row in exposed}
+    visible = [row for row in exposed if row["entity_id"] != "light.guest_hidden"]
+    guest = GuestCapabilityPolicy(
+        True, readable_entity_ids=frozenset(row["entity_id"] for row in visible)
+    )
+    options = {
+        CONF_EXPOSED_ENTITIES_ENABLED: True,
+        CONF_CURRENT_DATETIME_ENABLED: False,
+        CONF_PROMPT: "Use the visible devices for this test.",
+    }
+
+    def render(config=options):
+        return _render_prompt(hass, config, exposed, guest_policy=guest)
+
+    def device_section(rendered):
+        return next(s for s in rendered.sections if s.key == "exposed_entities_context")
+
+    def rows(rendered):
+        return list(csv.reader(StringIO(device_section(rendered).text)))
+
+    before = render()
+    before_cache = prompt_cache_context(before, options)
+    assert before_cache is not None
+    custom = {
+        **options,
+        CONF_PROMPT: "{{ exposed_entities | to_json }}",
+        CONF_EXPOSED_ENTITIES_TEMPLATE: "{{ exposed_entities | to_json }}",
+    }
+    original_custom = render(custom)
+    assert json.loads(device_section(original_custom).text) == visible
+    legacy = {
+        **options,
+        CONF_EXPOSED_ENTITIES_TEMPLATE: DEFAULT_EXPOSED_ENTITIES_CONTEXT_TEMPLATE,
+    }
+    original_legacy = render(legacy)
+
+    areas.async_update(kitchen.id, floor_id=ground.floor_id)
+    areas.async_update(bedroom.id, floor_id=upper.floor_id)
+    after = render()
+    after_rows = rows(after)
+    assert device_section(after).volatility == "volatile"
+    assert prompt_cache_context(after, options) == before_cache
+    assert [row for row in after_rows if row[0] != "floor_name"] == rows(before)
+    assert [row for row in after_rows if row[0] == "floor_name"] == [
+        ["floor_name", "Ground Floor"],
+        ["floor_name", 'Upper Floor, "East"'],
+    ]
+    for label, floor in (
+        ("Kitchen", "Ground Floor"),
+        ("Bedroom", 'Upper Floor, "East"'),
+    ):
+        assert after_rows[after_rows.index(["area_name", label]) + 1] == [
+            "floor_name",
+            floor,
+        ]
+    assert "Hidden Room" not in after.text
+    assert "Private Floor" not in after.text
+    assert "light.portable" in after.text
+    assert render(custom) == original_custom
+    assert render(legacy) == original_legacy
+    assert (
+        "## Available Devices"
+        not in render(
+            {
+                **options,
+                CONF_EXPOSED_ENTITIES_ENABLED: False,
+            }
+        ).text
+    )
+
+    floors.async_update(upper.floor_id, name="First Floor")
+    areas.async_update(kitchen.id, floor_id=upper.floor_id)
+    renamed = render()
+    assert rows(renamed).count(["floor_name", "First Floor"]) == 2
+    assert "Ground Floor" not in renamed.text
+    assert "Upper Floor" not in renamed.text
+    assert prompt_cache_context(renamed, options) == before_cache
+
+    floors.async_delete(upper.floor_id)
+    await hass.async_block_till_done()
+    assert rows(render()) == rows(before)
+    assert render(custom) == original_custom
 
 
 @pytest.mark.parametrize(

@@ -16,6 +16,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import (
     area_registry as ar,
     entity_registry as er,
+    floor_registry as fr,
     translation,
 )
 from homeassistant.helpers.template.helpers import resolve_area_id
@@ -393,6 +394,10 @@ def _render_grouped_default(
             if area is not None and isinstance(area.name, str):
                 # Read labels live: renames do not change the cached stable ID.
                 lines.append(_csv_row(["area_name", area.name]))
+                if floor_id := getattr(area, "floor_id", None):
+                    floor = fr.async_get(hass).async_get_floor(floor_id)
+                    if floor is not None:
+                        lines.append(_csv_row(["floor_name", floor.name]))
                 aliases = getattr(area, "aliases", ())
                 if isinstance(aliases, (set, list, tuple)) and aliases:
                     lines.append(

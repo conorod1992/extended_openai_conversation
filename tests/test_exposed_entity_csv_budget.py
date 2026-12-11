@@ -82,6 +82,32 @@ def test_grouped_default_uses_csv_writer_without_attributes(hass, monkeypatch) -
     ]
 
 
+def test_grouped_default_keeps_area_with_missing_floor(hass, monkeypatch) -> None:
+    area = SimpleNamespace(name="Kitchen", floor_id="removed")
+    monkeypatch.setattr(
+        exposed_attributes.ar,
+        "async_get",
+        lambda _: SimpleNamespace(async_get_area=lambda _: area),
+    )
+    monkeypatch.setattr(
+        exposed_attributes.fr,
+        "async_get",
+        lambda _: SimpleNamespace(async_get_floor=lambda _: None),
+    )
+    monkeypatch.setattr(
+        exposed_attributes,
+        "get_entity_prompt_metadata",
+        lambda *_: SimpleNamespace(area_id="kitchen"),
+    )
+    entities = [{"entity_id": "light.ceiling", "name": "Ceiling", "state": "on"}]
+
+    rendered = _render_grouped_default(hass, entities, include_attributes=False)
+
+    area.floor_id = None
+    assert rendered == _render_grouped_default(hass, entities, include_attributes=False)
+    assert "area_name,Kitchen\nlight.ceiling,,on,\n" in rendered
+
+
 @pytest.mark.parametrize(
     ("entity_id", "name", "expected"),
     [
