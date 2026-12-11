@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tarfile
 from time import monotonic
+from traceback import extract_tb
 from typing import Any
 from uuid import uuid4
 
@@ -475,7 +476,13 @@ async def _unsigned_assist_intent(hass: Any, agent: Any, text: str) -> str:
     from homeassistant.helpers import chat_session
 
     events = []
-    with chat_session.async_get_chat_session(hass) as session:
+    session_options = (
+        {"context": None}
+        if "context"
+        in inspect.signature(chat_session.async_get_chat_session).parameters
+        else {}
+    )
+    with chat_session.async_get_chat_session(hass, **session_options) as session:
         run = PipelineRun(
             hass=hass,
             context=Context(),
@@ -619,6 +626,7 @@ async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
                         wait_for_next_keyframe=True
                     )
                 _require(bool(warm_frame), "Could not warm the fixture stream")
+                measurements["stream_warmed"] = True
             with trace.installed():
                 started = monotonic()
                 question = (
@@ -706,6 +714,10 @@ async def _camera_journeys(hass: Any, agent: Any) -> dict[str, Any]:
                 else type(error).__name__,
                 "provider_failure_type": trace.failure_type,
                 "provider_calls": len(trace.requests),
+                "error_site": [
+                    f"{Path(frame.filename).name}:{frame.lineno}:{frame.name}"
+                    for frame in extract_tb(error.__traceback__)[-4:]
+                ],
             }
         finally:
             if fixture.stream is not None:
