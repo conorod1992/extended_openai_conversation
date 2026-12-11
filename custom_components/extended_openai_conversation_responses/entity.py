@@ -46,7 +46,9 @@ from .action_timing import (
 )
 from .agent_config import normalized_context_threshold, normalized_function_call_budget
 from .assistant_response import (
+    FINAL_ANSWER_DELTA,
     OUTPUT_CUTOFF_NOTICE,
+    OUTPUT_LIMIT_MESSAGE,
     classify_provider_output,
     completed_cutoff_prefix,
     final_assistant_answer,
@@ -1922,11 +1924,15 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 )
                 downstream_listener = getattr(chat_log, "delta_listener", None)
                 spoke_this_round = False
-                # A cut-off tool-capable round may contain a provisional
-                # response. Stage the normal streaming presentation until we
-                # can distinguish it from an answer.
+                final_speech = False
+                # Text with no confirmed answer phase could precede an action.
                 staged_speech: list[dict[str, Any]] | None = (
-                    [] if recover_cutoff and streaming and tools else None
+                    []
+                    if recover_cutoff
+                    and streaming
+                    and tools
+                    and downstream_listener is not None
+                    else None
                 )
 
                 def track_speech(
@@ -1935,8 +1941,20 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     listener: Any = downstream_listener,
                     staged: list[dict[str, Any]] | None = staged_speech,
                 ) -> None:
-                    nonlocal spoke_this_round
-                    if staged is not None:
+                    nonlocal final_speech, spoke_this_round
+                    if FINAL_ANSWER_DELTA in delta:
+                        delta = dict(delta)
+                        confirmed_final = delta.pop(FINAL_ANSWER_DELTA)
+                        if confirmed_final and not final_speech:
+                            # An earlier unphased message can be a preamble.
+                            # Give the confirmed answer its own presentation boundary.
+                            assert staged is not None
+                            staged.clear()
+                            delta.setdefault("role", "assistant")
+                        final_speech = confirmed_final
+                    if not delta:
+                        return
+                    if staged is not None and not final_speech:
                         staged.append(dict(delta))
                         return
                     if delta.get("content"):
@@ -1995,6 +2013,11 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             reasoning_route=reasoning_route,
                             moderate_azure=moderate_azure and streaming,
                             **({"answer_only": True} if camera_finalizing else {}),
+                            **(
+                                {"mark_final_answers": True}
+                                if staged_speech is not None
+                                else {}
+                            ),
                         )
                     else:
                         response = await debug_attempt.create(
@@ -2166,14 +2189,18 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             )
                             or item.tool_calls
                         ]
-                        cutoff_answer = "\n\n".join(
-                            filter(
-                                None,
-                                (
-                                    "" if force_finalizer_only else err.partial_answer,
-                                    OUTPUT_CUTOFF_NOTICE,
-                                ),
-                            )
+                        partial_answer = (
+                            "" if force_finalizer_only else err.partial_answer
+                        )
+                        cutoff_notice = (
+                            OUTPUT_CUTOFF_NOTICE
+                            if partial_answer
+                            else OUTPUT_LIMIT_MESSAGE
+                        )
+                        cutoff_answer = (
+                            f"{partial_answer}\n\n{cutoff_notice}"
+                            if partial_answer
+                            else cutoff_notice
                         )
                         chat_log.async_add_assistant_content_without_tools(
                             conversation.AssistantContent(
@@ -2190,7 +2217,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                         chat_log,
                                         {
                                             "role": "assistant",
-                                            "content": OUTPUT_CUTOFF_NOTICE
+                                            "content": cutoff_notice
                                             if spoke_this_round
                                             else cutoff_answer,
                                         },
@@ -3394,6 +3421,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         reasoning_route: str | None = None,
         moderate_azure: bool = False,
         answer_only: bool = False,
+        mark_final_answers: bool = False,
     ) -> AsyncGenerator[
         conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
     ]:
@@ -3411,6 +3439,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     reasoning_route=reasoning_route,
                     moderate_azure=moderate_azure,
                     **({"answer_only": True} if answer_only else {}),
+                    **({"mark_final_answers": True} if mark_final_answers else {}),
                 )
             ) as events:
                 async for delta in events:
@@ -3435,6 +3464,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         reasoning_route: str | None = None,
         moderate_azure: bool = False,
         answer_only: bool = False,
+        mark_final_answers: bool = False,
     ) -> AsyncGenerator[
         conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
     ]:
@@ -3460,7 +3490,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 ),
             )
         async with (
-            provider_output_presentation(chat_log) as select_output,
+            provider_output_presentation(
+                chat_log, mark_final_answers=mark_final_answers
+            ) as select_output,
             aclosing(
                 ordered_output_events(
                     normalized,

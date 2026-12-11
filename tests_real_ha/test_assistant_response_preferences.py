@@ -1,8 +1,10 @@
 """Exercise the 7.1 assistant defaults, upgrades, and output handling on HA."""
 
+import asyncio
 from copy import deepcopy
 import json
 
+import httpx
 import pytest
 import voluptuous as vol
 import yaml
@@ -16,6 +18,7 @@ from custom_components.extended_openai_conversation_responses.agent_config impor
 )
 from custom_components.extended_openai_conversation_responses.assistant_response import (
     OUTPUT_CUTOFF_NOTICE,
+    OUTPUT_LIMIT_MESSAGE,
 )
 from custom_components.extended_openai_conversation_responses.built_in_functions import (
     can_upgrade_execute_services,
@@ -48,6 +51,7 @@ from tests_real_ha.test_provider_wire_e2e import (
     _chat_sse_tool_call,
     _install_wire,
     _prepare_service,
+    _raw_client,
     _response_object,
     _response_text_item,
     _responses_sse_text,
@@ -341,6 +345,86 @@ async def test_assist_cutoff_notice_does_not_repeat_streamed_answer(
     assert len(wire.requests) == 1
 
 
+@pytest.mark.parametrize("cutoff", [False, True], ids=["completed", "cutoff"])
+async def test_assist_streams_confirmed_final_answer_with_tools_before_terminal(
+    hass,
+    hass_ws_client,
+    monkeypatch,
+    cutoff,
+):
+    agent = await _speech_agent(hass, api_mode=API_MODE_RESPONSES)
+    answer = "Start with a clean filter."
+    frames = [
+        json.loads(line.removeprefix("data: "))
+        for line in _responses_sse_text(answer + " ").decode().splitlines()
+        if line.startswith("data: ")
+    ]
+    frames[0]["item"]["phase"] = "final_answer"
+    frames[2]["item"]["phase"] = "final_answer"
+    terminal = frames[-1]
+    terminal["response"]["output"][0]["phase"] = "final_answer"
+    if cutoff:
+        terminal["type"] = "response.incomplete"
+        terminal["sequence_number"] = 2
+        terminal["response"].update(
+            status="incomplete",
+            incomplete_details={"reason": "max_output_tokens"},
+        )
+        terminal["response"]["output"][0]["status"] = "incomplete"
+
+    speech_received = asyncio.Event()
+    terminal_sent = asyncio.Event()
+    requests = []
+
+    class GatedReply(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for frame in frames[:2]:
+                yield f"data: {json.dumps(frame)}\n\n".encode()
+            await speech_received.wait()
+            if not cutoff:
+                yield f"data: {json.dumps(frames[2])}\n\n".encode()
+            terminal_sent.set()
+            yield f"data: {json.dumps(terminal)}\n\n".encode()
+
+    async def send(request, **_kwargs):
+        body = json.loads(request.content)
+        assert any(tool["name"] == "execute_services" for tool in body["tools"])
+        requests.append(body)
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=GatedReply(),
+            request=request,
+        )
+
+    def observe(event):
+        delta = (event.get("data") or {}).get("chat_log_delta") or {}
+        assert "_eoc_final_answer" not in delta
+        if not speech_received.is_set() and (text := _progressive_text([event])):
+            assert "Start" in text
+            assert not terminal_sent.is_set()
+            speech_received.set()
+
+    monkeypatch.setattr(_raw_client(agent)._client, "send", send)
+    events = await _run_assist(
+        await hass_ws_client(hass),
+        pipeline_id=agent.entity_id,
+        conversation_id="tool-capable-final-answer",
+        on_event=observe,
+    )
+    assert speech_received.is_set() and terminal_sent.is_set()
+    progress = _progressive_text(events)
+    assert progress.count("Start with") == 1
+    if cutoff:
+        assert progress.count(OUTPUT_CUTOFF_NOTICE) == 1
+        assert (
+            _final_speech(events).split() == f"{answer} {OUTPUT_CUTOFF_NOTICE}".split()
+        )
+    else:
+        assert progress.strip() == _final_speech(events) == answer
+    assert len(requests) == 1
+
+
 async def test_cutoff_of_conditional_finalizer_drops_draft_and_never_replays_action(
     hass,
     monkeypatch,
@@ -364,7 +448,7 @@ async def test_cutoff_of_conditional_finalizer_drops_draft_and_never_replays_act
         ],
     )
     result = await _say(hass, agent, "Turn off the provider wire test light")
-    assert _speech(result) == OUTPUT_CUTOFF_NOTICE
+    assert _speech(result) == OUTPUT_LIMIT_MESSAGE
     assert not result.continue_conversation
     assert len(calls) == 1
     assert len(wire.requests) == 3
@@ -469,6 +553,6 @@ async def test_responses_cutoff_discards_provisional_text_and_incomplete_call(
     )
     wire = _install_wire(monkeypatch, agent, [(200, response)])
     result = await _say(hass, agent, "Turn off the provider wire test light")
-    assert _speech(result) == OUTPUT_CUTOFF_NOTICE
+    assert _speech(result) == OUTPUT_LIMIT_MESSAGE
     assert not calls
     assert len(wire.requests) == 1

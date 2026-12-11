@@ -22,7 +22,10 @@ type ProviderOutputKind = Literal[
     "answer", "commentary", "reasoning", "hosted_tool", "replay_only"
 ]
 
-OUTPUT_CUTOFF_NOTICE = "I hit the response limit. Say 'continue' if you want the rest."
+OUTPUT_LIMIT_MESSAGE = "I hit the response limit."
+OUTPUT_CUTOFF_NOTICE = f"{OUTPUT_LIMIT_MESSAGE} Say 'continue' if you want the rest."
+# Internal listener metadata. The cutoff presentation removes it before delivery.
+FINAL_ANSWER_DELTA = "_eoc_final_answer"
 _COMPLETE_TEXT = re.compile(r"[.!?。\uff01\uff1f](?=\s|$)|\n")
 
 
@@ -87,7 +90,7 @@ def responses_answer_text(output: Sequence[Any]) -> str:
 
 @asynccontextmanager
 async def provider_output_presentation(
-    chat_log: Any,
+    chat_log: Any, *, mark_final_answers: bool = False
 ) -> AsyncIterator[Callable[[Any], None]]:
     """Filter listener text while ChatLog keeps the complete original stream.
 
@@ -97,10 +100,14 @@ async def provider_output_presentation(
     """
     listener = getattr(chat_log, "delta_listener", None)
     kind: ProviderOutputKind = "answer"
+    final_answer = False
 
     def select(item: Any) -> None:
-        nonlocal kind
+        nonlocal kind, final_answer
         kind = classify_provider_output(item)
+        final_answer = (
+            kind == "answer" and getattr(item, "phase", None) == "final_answer"
+        )
 
     def present(log: Any, delta: dict[str, Any]) -> None:
         if kind != "answer":
@@ -110,6 +117,8 @@ async def provider_output_presentation(
                 if key not in {"content", "thinking_content"}
             }
         if delta and listener is not None:
+            if mark_final_answers:
+                delta = {**delta, FINAL_ANSWER_DELTA: final_answer}
             listener(log, delta)
 
     if listener is not None:
