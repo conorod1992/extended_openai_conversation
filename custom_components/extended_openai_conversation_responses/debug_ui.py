@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
-from typing import Any, ClassVar
+from typing import Any
 from urllib.parse import quote
 
 from aiohttp import web
@@ -88,12 +88,12 @@ class DebugDownloadView(HomeAssistantView):
     """Stream an authenticated export from the current volatile capture."""
 
     url = f"{_DOWNLOAD_ROOT}/{{entry_id}}/{{subentry_id}}/{{debug_id}}"
-    extra_urls: ClassVar[list[str]] = [url + "/{mode:camera_preview|with_camera_frame}"]
     name = f"api:{DOMAIN}:request_debug"
     requires_auth = True
 
     def __init__(self, hass: HomeAssistant) -> None:
         self._hass = hass
+        self.extra_urls = [self.url + "/{mode:camera_preview|with_camera_frame}"]
 
     async def get(
         self,

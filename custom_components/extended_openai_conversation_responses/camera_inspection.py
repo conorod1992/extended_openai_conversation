@@ -11,7 +11,7 @@ from hashlib import sha256
 from io import BytesIO
 import json
 from time import monotonic
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from weakref import ReferenceType, ref
 
 from PIL import Image, ImageOps
@@ -42,6 +42,7 @@ CAMERA_MODELS = frozenset(
 CAMERA_DETAIL = "high"
 CAMERA_IMAGE_TOKEN_BUDGET = 2_048
 CAMERA_FETCH_SECONDS = 5
+_CAMERA_EGRESS_SECONDS = 10
 MAX_CAMERA_SOURCE_BYTES = 8 * 1024 * 1024
 MAX_CAMERA_PIXELS = 16_000_000
 MAX_CAMERA_PAYLOAD_BYTES = 384 * 1024
@@ -137,7 +138,8 @@ def _prepare_image(data: bytes) -> tuple[bytes, int, int]:
             image = ImageOps.exif_transpose(original).convert("RGB")
             image.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
             # A flat black frame is valid JPEG, but provides no visual evidence.
-            if all(high < 8 for _, high in image.getextrema()):
+            extrema = cast(tuple[tuple[int, int], ...], image.getextrema())
+            if all(high < 8 for _, high in extrema):
                 raise _UnusableImage("dark_frame")
             image.info.clear()
             for quality in (86, 72, 55):
@@ -219,6 +221,7 @@ class CameraInspection:
     allowed: Callable[[], bool]
     choices: frozenset[str] = frozenset()
     diagnostics: dict[str, Any] = field(default_factory=dict)
+    _valid_until: float = 0.0
 
     async def _authorize(self, entity_id: str) -> camera.Camera | None:
         if entity_id not in self.choices or not self.allowed():
@@ -246,9 +249,11 @@ class CameraInspection:
             self.diagnostics["outcome"] = "invalid_camera"
             return None
         started = monotonic()
+        self._valid_until = started + _CAMERA_EGRESS_SECONDS
         self.diagnostics.update(camera=entity_id, detail=CAMERA_DETAIL)
         try:
-            source = await self._authorize(entity_id)
+            async with asyncio.timeout(CAMERA_FETCH_SECONDS):
+                source = await self._authorize(entity_id)
             jobs = self.hass.data.setdefault(_CAMERA_JOBS, {})
             if source is None:
                 self.diagnostics["outcome"] = "camera_denied_or_unavailable"
@@ -265,10 +270,11 @@ class CameraInspection:
             task.add_done_callback(
                 lambda _: jobs.pop(entity_id, None), context=Context()
             )
-            done, _ = await asyncio.wait({task}, timeout=CAMERA_FETCH_SECONDS)
-            if not done:
-                self.diagnostics["outcome"] = "camera_timeout"
-                return None
+            done, _ = await asyncio.wait(
+                {task}, timeout=CAMERA_FETCH_SECONDS - (monotonic() - started)
+            )
+            if not done or monotonic() >= started + CAMERA_FETCH_SECONDS:
+                raise TimeoutError
             result = task.result()
             if isinstance(result, str):
                 self.diagnostics["outcome"] = result
@@ -280,6 +286,9 @@ class CameraInspection:
                 height=result.height,
             )
             return result
+        except TimeoutError:
+            self.diagnostics["outcome"] = "camera_timeout"
+            return None
         except asyncio.CancelledError:
             self.diagnostics["outcome"] = "camera_cancelled"
             raise
@@ -288,10 +297,15 @@ class CameraInspection:
 
     async def authorized_to_send(self, frame: CameraFrame) -> bool:
         source = frame.source()
-        return source is not None and await self._authorize(frame.entity_id) is source
+        return (
+            source is not None
+            and monotonic() < self._valid_until
+            and await self._authorize(frame.entity_id) is source
+            and monotonic() < self._valid_until
+        )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class CameraContinuation:
     """A single prepared frame and the unique receipt for this call occurrence."""
 
@@ -299,8 +313,12 @@ class CameraContinuation:
     frame: CameraFrame
     call_id: str
     receipt: str
+    _consumed: bool = False
 
     async def wire_input(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if self._consumed:
+            raise HomeAssistantError("The camera still continuation was already used")
+        self._consumed = True
         positions = [
             index
             for index, item in enumerate(items)
