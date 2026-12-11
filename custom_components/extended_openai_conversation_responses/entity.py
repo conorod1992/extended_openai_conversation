@@ -175,6 +175,7 @@ from .ha_tool_result_compat import (
     execution_tool_result,
     is_tool_result_content,
     make_tool_result_content,
+    tool_result_data,
 )
 from .helpers import api_provider_from_data, get_api_mode, is_native_openai_connection
 from .model_payload import RETRIEVED_DATA_SAFETY
@@ -235,6 +236,7 @@ from .resource_limits import (
 )
 from .responses_stream_order import ResponseMessageText, ordered_output_events
 from .schema_normalization import normalize_exclusive_bounds
+from .simple_request_rules import SHORTCUT_TOOL_NAME
 from .speech import async_streaming_speech_cleanup
 from .strict_json import check_document_unicode, strict_json_loads
 from .timing_dispatch import supports_legacy_action_delay
@@ -1629,6 +1631,12 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     else function_tools
                 )
                 allowed_web_search = current_web_search()
+                if n_requests:
+                    candidates = [
+                        tool
+                        for tool in candidates
+                        if tool["spec"]["name"] != SHORTCUT_TOOL_NAME
+                    ]
                 limit = provider_snapshot.tool_limit
                 admission = admission_for_round(int(allowed_web_search is not None))
                 request_function_tools, formatted_function_tools = prepare_round_tools(
@@ -2193,6 +2201,31 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         ", ".join(call.tool_name for call in pending_tool_calls),
                     )
                 round_tool_calls = list(pending_tool_calls)
+                shortcut_call = next(
+                    (
+                        call
+                        for call in round_tool_calls
+                        if call.tool_name == SHORTCUT_TOOL_NAME
+                    ),
+                    None,
+                )
+                if shortcut_call is not None and len(round_tool_calls) != 1:
+                    message = "Ask to save one shortcut on its own. No actions ran."
+                    append_unresolved_tool_results(
+                        chat_log,
+                        self.entity_id,
+                        round_tool_calls,
+                        failed_call_id=shortcut_call.id,
+                        error=HomeAssistantError(message),
+                        existing_content_ids=existing_content_ids,
+                    )
+                    chat_log.async_add_assistant_content_without_tools(
+                        conversation.AssistantContent(
+                            agent_id=self.entity_id, content=message
+                        )
+                    )
+                    continuation_decision = False
+                    break
                 camera_call = (
                     next(
                         (
@@ -2431,6 +2464,41 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     timing_specs=timing_specs,
                     timing_zone=timing_zone,
                 )
+                if shortcut_call is not None:
+                    payload = next(
+                        (
+                            tool_result_data(content)
+                            for content in reversed(chat_log.content)
+                            if getattr(content, "tool_call_id", None)
+                            == shortcut_call.id
+                        ),
+                        None,
+                    )
+                    reply = payload.get("result") if isinstance(payload, dict) else None
+                    message = "I couldn't confirm the save. Check Request Rules before trying again."
+                    if isinstance(reply, dict):
+                        if (
+                            reply.get("status") == "saved"
+                            and isinstance(reply.get("rule_id"), str)
+                            and isinstance(reply.get("description"), str)
+                        ):
+                            message = f"Shortcut saved. {reply['description']}"
+                        elif reply.get("status") == "not_saved":
+                            description = reply.get("description")
+                            message = (
+                                f"Shortcut not saved. {description}"
+                                if isinstance(description, str)
+                                else "The shortcut was not saved."
+                            )
+                        elif reply.get("status") == "outcome_unknown":
+                            message = "I couldn't confirm the save. Check Request Rules before trying again."
+                    chat_log.async_add_assistant_content_without_tools(
+                        conversation.AssistantContent(
+                            agent_id=self.entity_id, content=message
+                        )
+                    )
+                    continuation_decision = False
+                    break
                 await async_prepare_tool_results(chat_log.content)
 
                 if api_mode == API_MODE_RESPONSES:

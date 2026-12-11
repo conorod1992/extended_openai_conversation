@@ -314,6 +314,9 @@ async def test_restore_reviews_exact_privacy_references_and_revalidates_destinat
             "guest_control_excluded_labels": [label.label_id, "source-label"],
             "voice_scope_policy": "device_mapping",
             "voice_device_mappings": assignments,
+            "shortcut_creation": "selected",
+            "shortcut_creators": ["source-owner"],
+            "shortcut_creation_in_guest_mode": True,
         }
     )
     document = encode_document(snapshot)
@@ -341,6 +344,10 @@ async def test_restore_reviews_exact_privacy_references_and_revalidates_destinat
     preview = await call("import_inspect", selection)
     assert preview["success"], preview
     result = preview["result"]
+    assert result["preview"]["shortcut_creation"] == {
+        "current": {"policy": "off", "selected_users": 0, "guest_mode": False},
+        "restored": {"policy": "selected", "selected_users": 1, "guest_mode": True},
+    }
     references = result["preview"]["destination_references"]
     assert references["requires_acknowledgement"] is True
     assert {issue["kind"]: issue["ids"] for issue in references["issues"]} == {
@@ -376,6 +383,9 @@ async def test_restore_reviews_exact_privacy_references_and_revalidates_destinat
     )
     assert applied["success"], applied
     restored = _conversation_subentry(entry).data
+    assert restored["shortcut_creation"] == "selected"
+    assert restored["shortcut_creators"] == ["destination-owner"]
+    assert restored["shortcut_creation_in_guest_mode"] is True
     assert restored["guest_excluded_areas"] == [area.id, area.name]
     assert restored["guest_control_excluded_labels"] == [label.label_id, "source-label"]
     assert restored["voice_device_mappings"] == {

@@ -56,6 +56,7 @@ _RUNTIME_FUNCTION_TOOLS: dict[str, dict[str | None, _RuntimeFunctionTool]] = {
         "list": _RuntimeFunctionTool("list_scheduled_actions", read_only=True),
         "cancel": _RuntimeFunctionTool("cancel_scheduled_action"),
     },
+    "simple_request_rule": {"create": _RuntimeFunctionTool("create_request_rule")},
     "temporary_memory": {
         "search": _RuntimeFunctionTool("temporary_memory_search", read_only=True),
         "add": _RuntimeFunctionTool("temporary_memory_add"),

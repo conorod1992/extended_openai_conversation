@@ -7,6 +7,7 @@ import {bindOwnedEvent} from "./management-owned-events.js";
 import {ensureCompactChoiceStyle} from "./compact-choice-styles.js";
 import {readConfigurationDraft as readConfig, readConfigurationPreview, recordReasoningChoice} from "./configuration-controls.js";
 import {bindConfigurationInputs, updateConfigurationControl} from "./configuration-inputs.js";
+import {renderShortcutSettings} from "./shortcut-settings.js";
 import {modelFieldPresentation, modelFieldNotes, webSearchControlState, modelCapabilitiesForDraft, resetReasoningEffort} from "./agent-config-model-presentation.js";
 import {friendlySettingLabel, friendlySettingValue, settingSearchAliases} from "./management-setting-metadata.js";
 import {CONFIG_OWNER_BY_KEY} from "./management-config-owners.js";
@@ -121,6 +122,7 @@ export function renderLocalHandling(panel, config) {
     ? `The Assist pipeline “${conflictNames[0]}” still has Home Assistant's Prefer local handling turned on.`
     : `${conflictNames.length} Assist pipelines using this agent still have Home Assistant's Prefer local handling turned on: ${conflictNames.join(", ")}.`;
   return `<div class="config-stack local-handling-layout">
+    ${renderShortcutSettings(panel, config, select, toggle)}
     ${unavailable ? '<p role="status">Home Assistant command types are unavailable. <button type="button" class="secondary" id="retry-local-handling">Retry command list</button></p>' : ""}
     ${toggle(panel,"local_intents_enabled","Use Extended OpenAI local handling",config.local_intents_enabled,"Request Rules run first, then built-in commands. Unmatched or excluded commands continue to Function Tools or the AI model.",state.supported === false)}
     ${state.supported === false ? `<div class="notice warning local-handling-warning" role="status"><div class="local-handling-warning-title"><ha-icon icon="mdi:alert-outline" aria-hidden="true"></ha-icon><strong>Local handling is not available</strong></div><p>This Home Assistant version does not provide the local command interface this feature needs. Extended OpenAI will continue to use the AI path normally.</p></div>` : ""}

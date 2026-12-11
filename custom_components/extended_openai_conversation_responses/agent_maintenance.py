@@ -297,5 +297,18 @@ async def management_command_lease(
     ):
         yield
         return
-    async with get_agent_maintenance_gate(hass, entry_id, subentry_id).shared():
+    from .shortcut_policy import SHORTCUT_CONFIG_FIELDS
+
+    gate = get_agent_maintenance_gate(hass, entry_id, subentry_id)
+    action = message.get("action")
+    config = message.get("config")
+    needs_exclusive = message.get("section") == "configuration" and (
+        action == "import"
+        or (
+            action in {"save", "update"}
+            and isinstance(config, dict)
+            and bool(config.keys() & SHORTCUT_CONFIG_FIELDS)
+        )
+    )
+    async with gate.exclusive() if needs_exclusive else gate.shared():
         yield

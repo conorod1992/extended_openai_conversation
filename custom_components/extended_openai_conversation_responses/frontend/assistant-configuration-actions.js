@@ -154,7 +154,7 @@ export function openConfigurationImport(panel) {
       panel._importRevision = revision;
       panel._importShortenedRetention = result.shortened_usage_retention || null;
       const retentionNotice = usageRetentionDeletionNotice(panel._importShortenedRetention);
-      importSummary.textContent = `${result.title} / ${result.summary.model} / ${result.summary.tools} tools / ${result.summary.function_groups} function groups / ${result.summary.speech_rules} speech rules${retentionNotice ? `. ${retentionNotice}` : ""}`;
+      importSummary.textContent = `${result.title} / ${result.summary.model} / ${result.summary.tools} tools / ${result.summary.function_groups} function groups / ${result.summary.speech_rules} speech rules. ${[retentionNotice, shortcutGrantText(result.summary.shortcut_creation)].filter(Boolean).join(" ")}`;
       importApply.disabled = false;
     } catch (err) {
       if (!current()) return;
@@ -261,3 +261,4 @@ export async function applyConfigurationImport(panel, root) {
     button.disabled = !panel._importDocument || Boolean(panel._eocImportRecovery);
   }
 }
+import {shortcutGrantText} from "./shortcut-settings.js";

@@ -124,6 +124,18 @@ export const SETTING_LOOKUP = Object.freeze({
     "label": "Custom speech replacements",
     "aliases": "custom speech replacements completed-response replacement rules used for spoken output only. speech regex custom replacements rules speech_regex_replacements"
   },
+  "shortcut_creation": {
+    "label": "Who can create shortcuts?",
+    "aliases": "who can create shortcuts? choose who may save spoken shortcuts as request rules. shortcut voice satellite creation shortcut_creation"
+  },
+  "shortcut_creators": {
+    "label": "Selected shortcut creators",
+    "aliases": "selected shortcut creators allow selected signed-in home assistant users to create shortcuts. shortcut users access shortcut_creators"
+  },
+  "shortcut_creation_in_guest_mode": {
+    "label": "Allow shortcut creation during Guest Mode",
+    "aliases": "allow shortcut creation during guest mode apply guest mode restrictions when eligible requests save shortcuts. shortcut guest mode shortcut_creation_in_guest_mode"
+  },
   "local_intents_enabled": {
     "label": "Use Extended OpenAI local handling",
     "aliases": "use extended openai local handling try home assistant's built-in commands after request rules and before ai. local home assistant intents prefer handling local_intents_enabled"

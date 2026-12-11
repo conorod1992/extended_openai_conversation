@@ -23,10 +23,13 @@ from .const import (
     CONF_TOP_P,
     USAGE_RETENTION_FIELDS,
 )
+from .shortcut_policy import SHORTCUT_CONFIG_FIELDS
 
 # These values are read from subentry.data at each provider request boundary.
 # Expand only after covering any setup-owned effects for the additional fields.
-_LIVE_REQUEST_FIELDS = frozenset({CONF_MAX_TOKENS, CONF_TEMPERATURE, CONF_TOP_P})
+_LIVE_REQUEST_FIELDS = (
+    frozenset({CONF_MAX_TOKENS, CONF_TEMPERATURE, CONF_TOP_P}) | SHORTCUT_CONFIG_FIELDS
+)
 _TYPE_SENSITIVE_FIELDS = _LIVE_REQUEST_FIELDS.union(
     USAGE_RETENTION_FIELDS,
     {
@@ -156,3 +159,59 @@ def update_configuration_subentry(
     else:
         write_configuration_subentry(hass, entry, subentry, **changes)
     return live
+
+
+async def async_update_shortcut_configuration(
+    hass: Any,
+    entry: Any,
+    subentry: Any,
+    *,
+    data: Mapping[str, Any],
+    title: str | None = None,
+) -> bool:
+    """Verify permission changes through Core's config store before admitting readers."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    from .agent_maintenance import get_agent_maintenance_gate
+    from .operation_settlement import async_settle_owned_operation
+    from .restore_recovery import (
+        async_persist_config_entries,
+        persisted_subentry_matches,
+    )
+    from .shortcut_policy import shortcut_configuration_key
+
+    previous, previous_title = subentry.data, subentry.title
+    if shortcut_configuration_key(previous) == shortcut_configuration_key(data):
+        return update_configuration_subentry(
+            hass, entry, subentry, data=data, title=title
+        )
+    gate = get_agent_maintenance_gate(hass, entry.entry_id, subentry.subentry_id)
+    if not gate.owns_exclusive():
+        raise HomeAssistantError(
+            "Shortcut permissions require an exclusive configuration save"
+        )
+
+    async def verify(config: Mapping[str, Any], expected_title: str) -> None:
+        await async_persist_config_entries(
+            hass,
+            lambda stored: persisted_subentry_matches(
+                stored, entry.entry_id, subentry.subentry_id, expected_title, config
+            ),
+            "Shortcut permissions could not be durably verified",
+        )
+
+    async def write() -> bool:
+        try:
+            live = update_configuration_subentry(
+                hass, entry, subentry, data=data, title=title
+            )
+            await verify(data, title if title is not None else previous_title)
+        except Exception:
+            update_configuration_subentry(
+                hass, entry, subentry, data=previous, title=previous_title
+            )
+            await verify(previous, previous_title)
+            raise
+        return live
+
+    return await async_settle_owned_operation(write())

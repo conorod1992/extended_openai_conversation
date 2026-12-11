@@ -8,7 +8,9 @@ from types import SimpleNamespace
 import pytest
 
 from custom_components.extended_openai_conversation_responses import backup, transfer
-from custom_components.extended_openai_conversation_responses.agent_config import AgentConfigError
+from custom_components.extended_openai_conversation_responses.agent_config import (
+    AgentConfigError,
+)
 from custom_components.extended_openai_conversation_responses.conversation_archive import (
     ArchiveSession,
 )
@@ -24,6 +26,33 @@ class _Auth:
 
     async def async_get_users(self):
         return list(self._users)
+
+
+@pytest.mark.parametrize("same_install", [True, False])
+async def test_restore_maps_selected_shortcut_creators_by_user_id(same_install):
+    configuration = {"shortcut_creation": "selected", "shortcut_creators": ["source-a"]}
+    prepared = replace(
+        _prepared(), config=configuration, raw_configuration=configuration
+    )
+    selected = [transfer.SECTION_CONFIGURATION]
+    target_id = "source-a" if same_install else "destination-a"
+    hass = SimpleNamespace(
+        auth=_Auth([SimpleNamespace(id=target_id, name="Same name", is_active=True)])
+    )
+    plan = await transfer.async_user_scope_mapping_plan(hass, prepared, selected)
+    assert plan["missing_source_user_ids"] == ([] if same_install else ["source-a"])
+    if not same_install:
+        unresolved = transfer.apply_user_scope_mappings(
+            prepared, selected, plan["resolved"]
+        )
+        assert unresolved.config["shortcut_creators"] == []
+        assert unresolved.config["shortcut_creation"] == "selected"
+        plan = await transfer.async_user_scope_mapping_plan(
+            hass, prepared, selected, {"source-a": target_id}
+        )
+    mapped = transfer.apply_user_scope_mappings(prepared, selected, plan["resolved"])
+    assert mapped.config["shortcut_creators"] == [target_id]
+    assert mapped.raw_configuration["shortcut_creators"] == [target_id]
 
 
 def test_malformed_voice_owner_values_are_never_rebound_during_restore():
@@ -47,12 +76,24 @@ def test_malformed_voice_owner_values_are_never_rebound_during_restore():
     }
 
 
+async def test_old_configuration_backup_defaults_to_shortcut_creation_off():
+    snapshot = backup.recoverable_configuration_snapshot({"functions": []})
+    assert snapshot["shortcut_creation"] == "off"
+    assert snapshot["shortcut_creators"] == []
+    assert not snapshot["shortcut_creation_in_guest_mode"]
+
+
 def test_restore_preserves_legacy_voice_fallback_and_rejects_invalid_default_types():
-    legacy = {"voice_unmapped_policy": "device_mapping", "voice_default_user_id": " user:alice "}
+    legacy = {
+        "voice_unmapped_policy": "device_mapping",
+        "voice_default_user_id": " user:alice ",
+    }
     snapshot = backup.recoverable_configuration_snapshot(legacy)
     assert {key: snapshot[key] for key in legacy} == legacy
     with pytest.raises(AgentConfigError, match="voice_default_user_id"):
-        backup.recoverable_configuration_snapshot({**legacy, "voice_default_user_id": True})
+        backup.recoverable_configuration_snapshot(
+            {**legacy, "voice_default_user_id": True}
+        )
 
 
 def _prepared() -> transfer.PreparedTransfer:

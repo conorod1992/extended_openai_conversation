@@ -6,7 +6,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from enum import Enum
-from typing import Any
+from typing import Any, cast
 
 from homeassistant.auth import (
     EVENT_USER_ADDED,
@@ -14,6 +14,7 @@ from homeassistant.auth import (
     EVENT_USER_UPDATED,
     permissions as ha_permissions,
 )
+from homeassistant.auth.models import User
 from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.core import Context, Event, HomeAssistant, callback, valid_entity_id
 from homeassistant.exceptions import HomeAssistantError
@@ -135,6 +136,11 @@ async def async_setup_ha_permissions(hass: HomeAssistant) -> None:
         hass.bus.async_listen(event_type, _auth_changed)
 
 
+def cached_ha_user(hass: HomeAssistant, user_id: str) -> User | None:
+    """Return HA's cached user; auth change events invalidate it immediately."""
+    return cast(User | None, hass.data.get(_USER_CACHE_KEY, {}).get(user_id))
+
+
 def filter_entities_for_active_user(
     hass: HomeAssistant,
     entities: list[dict[str, Any]],
@@ -149,7 +155,7 @@ def filter_entities_for_active_user(
         # Assist exposure boundary. Identity mappings are not authorization.
         return entities
 
-    user = hass.data.get(_USER_CACHE_KEY, {}).get(user_id)
+    user = cached_ha_user(hass, user_id)
     if user is None or not getattr(user, "is_active", True):
         return []
 

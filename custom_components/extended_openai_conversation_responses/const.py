@@ -61,6 +61,10 @@ entity_id,name,state,area_id,aliases
 """
 CONF_CONTINUE_CONVERSATION = "continue_conversation"
 CONF_CAMERA_INSPECTION = "camera_inspection"
+CONF_SHORTCUT_CREATION = "shortcut_creation"
+CONF_SHORTCUT_CREATORS = "shortcut_creators"
+CONF_SHORTCUT_CREATION_IN_GUEST_MODE = "shortcut_creation_in_guest_mode"
+SHORTCUT_CREATION_POLICIES = ("off", "admins", "selected", "anyone")
 CONTINUE_CONVERSATION_DEFAULT = "ha_default"
 CONTINUE_CONVERSATION_ALWAYS = "always"
 CONTINUE_CONVERSATION_CONDITIONAL = "conditional"

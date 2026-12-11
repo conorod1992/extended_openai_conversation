@@ -56,6 +56,9 @@ export const SETTINGS_INDEX = [
   ]),
 
   ...settingsFor("capabilities", "home-assistant", [
+    ["Who can create shortcuts?", "Choose who may save spoken shortcuts as Request Rules.", "shortcut voice satellite creation", "shortcut_creation"],
+    ["Selected shortcut creators", "Allow selected signed-in Home Assistant users to create shortcuts.", "shortcut users access", "shortcut_creators", {target:"shortcut-user-picker", format:"count", singular:"user", plural:"users"}],
+    ["Allow shortcut creation during Guest Mode", "Apply Guest Mode restrictions when eligible requests save shortcuts.", "shortcut guest mode", "shortcut_creation_in_guest_mode", {format:"boolean"}],
     ["Use Extended OpenAI local handling", "Try Home Assistant's built-in commands after Request Rules and before AI.", "local home assistant intents prefer handling", "local_intents_enabled", {target:"config-local", format:"boolean"}],
     ["Use EOAI for delayed actions", "Use delay-capable Function Tools for delayed commands and keep ordinary Home Assistant timers.", "local delayed scheduled deferred commands ai", "local_intent_delayed_commands_to_ai", {target:"config-local", format:"boolean"}],
     ["Command types sent to AI", "Home Assistant intent types excluded from Extended OpenAI local handling.", "local exclusions intents command types ai", "local_intent_exclusions", {target:"config-local", format:"count", singular:"command type", plural:"command types"}],

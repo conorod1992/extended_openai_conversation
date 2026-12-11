@@ -63,7 +63,6 @@ from .helpers import (
     get_reasoning_effort_options,
 )
 from .model_catalog import all_reasoning_efforts
-from .mutation_outcomes import mark_mutation_failure
 from .operation_settlement import async_settle_owned_operation
 from .operational_errors import log_handled_failure
 from .persistence_hardening import (
@@ -1740,18 +1739,16 @@ class RequestRules:
                 commit,
                 reconcile if reconcile_failure else None,
                 self._invalidate_after_unreadable_store,
+                failed_save_outcome=(lambda: outcome) if report_outcome else None,
                 reconcile_committed_state=(
                     self._async_sync_condition_checkers
                     if self._initialized or replacing
                     else None
                 ),
             )
-        except Exception as err:
-            if report_outcome:
-                if outcome == "committed":
-                    return
-                if outcome == "rejected":
-                    mark_mutation_failure(err, "rejected")
+        except Exception:
+            if report_outcome and outcome == "committed":
+                return
             raise
 
     def _notify_change(self) -> None:
