@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import deque
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -260,9 +260,6 @@ async def test_broadcast_state_transactions_load_once_and_persist_before_expiry(
         IntercomManager,
     )
 
-    async def placeholder(*args, **kwargs):
-        return None
-
     initialize = IntercomManager.async_initialize
     set_enabled = IntercomManager.async_set_enabled
 
@@ -276,6 +273,8 @@ async def test_broadcast_state_transactions_load_once_and_persist_before_expiry(
     delivery = _Delivery("pending", events)
     item = SimpleNamespace(id="pending", deliveries={entity_id: delivery})
     manager = IntercomManager(hass)
+    # Keep the synthetic queued delivery in place until the settings write.
+    monkeypatch.setattr(manager, "_schedule_drain", Mock())
     manager._store = SimpleNamespace(async_load=load, async_save=save)
     manager._queues = {entity_id: deque([item])}
 
