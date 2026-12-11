@@ -340,6 +340,13 @@ test("real browser manages a Function Tool and dependent Group through genuine H
   let panel = page.locator("extended-openai-management-panel");
   await expect(panel.getByRole("heading", {name: "Function Tools & Groups", exact: true})).toBeVisible();
 
+  const stock = panel.locator('[data-tool-key="execute_services"]');
+  const upgrade = stock.getByRole("button", {name: "Upgrade to timing-aware Execute services"});
+  await expect(upgrade).toBeVisible();
+  await upgrade.click();
+  await expect(panel.locator("#toast")).toContainText("Execute services upgraded");
+  await expect(upgrade).toHaveCount(0);
+
   await panel.locator("#function-add").click();
   await panel.locator("#add-tool").click();
   await expect(panel.locator("#tool-dialog")).toHaveJSProperty("open", true);
@@ -426,6 +433,11 @@ test("real browser manages a Function Tool and dependent Group through genuine H
   panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator('.function-group-card[data-group-id="real-ha-browser-group"]')).toHaveCount(0);
   await expect(panel.locator(".tool-card").filter({hasText: "browser_tool"})).toHaveCount(0);
+  const savedStock = await panel.evaluate(async (host) => {
+    const saved = await host._call("configuration", "get");
+    return saved.config.functions.find((item) => item.spec.name === "execute_services");
+  });
+  expect(savedStock.action_timing).toBe(true);
   await expectContractCalls(page, "functions");
   await expectHarnessClean(page, pageErrors);
 });
