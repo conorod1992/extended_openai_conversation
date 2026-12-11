@@ -1,6 +1,7 @@
 """Wire contracts and interval semantics for the targeted Recorder tools."""
 
 import asyncio
+from collections import deque
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -301,12 +302,80 @@ def test_evicted_pause_boundaries_leave_coverage_unknown(monkeypatch):
         True,
         False,
         False,
-        ((_START, "disable"), (_START + 1, "enable"), (_START + 10, "disable")),
+        ((_START + 1, "enable"), (_START + 10, "disable")),
+        discarded_pause_through=_START,
     )
     assert history._recording_spans(session, _BASE, _at(100), snapshot) == (
         [],
         {"coverage_limit"},
     )
+
+
+def test_unreadable_pause_history_cannot_establish_coverage():
+    snapshot = history.RecorderSnapshot(
+        _at(120), True, False, False, pause_history_available=False
+    )
+    assert history._recording_spans(Mock(), _BASE, _at(100), snapshot) == (
+        [],
+        {"pause_history_unavailable"},
+    )
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"markers": [[float("inf"), "disable"]]},
+        {"markers": [[_START, "attempt"]]},
+        {"markers": [_START]},
+        {"markers": [], "discarded_through": True},
+    ],
+)
+def test_invalid_retained_pause_history_is_rejected(data):
+    with pytest.raises(history.StorageRepairRequired):
+        history._RecorderPauses().restore(data)
+
+
+def test_pause_journal_saves_only_observed_changes_and_retains_eviction_bound(
+    monkeypatch,
+):
+    now = -10
+    monkeypatch.setattr(history.dt_util, "utcnow", lambda: _at(now))
+    store = Mock()
+    instance = SimpleNamespace(enabled=True)
+    pauses = history._RecorderPauses(markers=deque(maxlen=2), store=store)
+    pauses.observe(instance)
+    now = 0
+    pauses.observe(instance)
+    store.async_delay_save.assert_not_called()
+    for at, enabled in [(1, False), (10, True), (11, False)]:
+        now = at
+        instance.enabled = enabled
+        pauses.observe(instance)
+    assert store.async_delay_save.call_count == 3
+    payload = store.async_delay_save.call_args.args[0]()
+    recovered = history._RecorderPauses()
+    recovered.restore(payload)
+    assert list(recovered.markers) == [
+        (_START + 10, "enable"),
+        (_START + 10, "disable"),
+    ]
+    assert recovered.discarded_through == _START
+
+
+async def test_bad_pause_store_is_unavailable_without_overwriting_it(hass, monkeypatch):
+    store = Mock(async_load=AsyncMock(return_value={"markers": "invalid"}))
+    constructor = Mock(return_value=store)
+    monkeypatch.setattr(history, "_RecorderPauseStore", constructor)
+    await history.async_setup_recorder_pauses(hass)
+    await history.async_setup_recorder_pauses(hass)
+    constructor.assert_called_once()
+    pauses = hass.data[history._PAUSES_KEY]
+    assert not pauses.available
+    instance = SimpleNamespace(enabled=True)
+    pauses.observe(instance)
+    instance.enabled = False
+    pauses.observe(instance)
+    store.async_delay_save.assert_not_called()
 
 
 def test_pause_sampler_bounds_transitions_and_resets_the_baseline_on_replacement(

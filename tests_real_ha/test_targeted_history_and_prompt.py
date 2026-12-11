@@ -64,7 +64,7 @@ async def _commit(hass, instance):
 
 
 async def _start_recorder(hass, config=None):
-    history.async_track_recorder_pauses(hass)
+    await history.async_setup_recorder_pauses(hass)
     assert await async_setup_component(
         hass, "recorder", {"recorder": {"auto_purge": False, **(config or {})}}
     )

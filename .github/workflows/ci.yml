@@ -446,6 +446,7 @@ jobs:
             tests_real_ha/test_request_rules_script_semantics.py \
             tests_real_ha/test_review_followup_replays.py \
             tests_real_ha/test_scoped_configuration_writes.py \
+            tests_real_ha/test_recorder_pause_restart.py \
             tests_real_ha/test_targeted_history_and_prompt.py \
             tests_real_ha/test_unreadable_restore_provider_scope.py \
             tests_real_ha/test_usage_period_statistics.py \
