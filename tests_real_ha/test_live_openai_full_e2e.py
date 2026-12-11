@@ -1139,6 +1139,11 @@ async def _child_main() -> dict[str, Any]:
         try:
             entry = await _create_entry(hass)
             if os.environ.get(_PROFILE_ENV) == "hosted-tool-search":
+                # The child is normally launched by filename. Share its runner
+                # helpers and safe diagnostic type with the benchmark module.
+                sys.modules["tests_real_ha.test_live_openai_full_e2e"] = sys.modules[
+                    __name__
+                ]
                 from tests_real_ha.hosted_tool_search_benchmark import run_benchmark
 
                 await run_benchmark(hass, entry, config_dir, report)
