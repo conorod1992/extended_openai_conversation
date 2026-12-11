@@ -78,25 +78,6 @@ def is_confirmed_final_answer(item: Any) -> bool:
     return phase == "final_answer" and classify_provider_output(item) == "answer"
 
 
-def superseded_preambles(
-    output: Sequence[conversation.Content], confirmed_native: set[int]
-) -> set[int]:
-    """Suppress only provisional messages followed by a marked answer."""
-    superseded: set[int] = set()
-    pending: set[int] = set()
-    for item in output:
-        if not isinstance(item, conversation.AssistantContent) or item.tool_calls:
-            continue
-        if id(item.native) in confirmed_native or is_confirmed_final_answer(
-            item.native
-        ):
-            superseded.update(pending)
-            pending.clear()
-        elif item.content and classify_provider_output(item.native) == "answer":
-            pending.add(id(item))
-    return superseded
-
-
 def responses_answer_text(output: Sequence[Any]) -> str:
     """Read completed assistant answer parts, including unphased text."""
     output = provider_array(output, "response output", max_items=MAX_OUTPUT_ITEMS)
@@ -139,9 +120,7 @@ def provider_output_presentation(
     def select(item: Any) -> None:
         nonlocal kind, final_answer
         kind = classify_provider_output(item)
-        final_answer = (
-            kind == "answer" and getattr(item, "phase", None) == "final_answer"
-        )
+        final_answer = is_confirmed_final_answer(item)
 
     def present(log: Any, delta: dict[str, Any]) -> None:
         if kind != "answer":
