@@ -137,6 +137,7 @@ module = [
     "extended_openai_conversation_responses.action_timing",
     "extended_openai_conversation_responses.delayed_authorization",
     "extended_openai_conversation_responses.execution_outcomes",
+    "extended_openai_conversation_responses.ha_permissions",
     "extended_openai_conversation_responses.mutation_outcomes",
     "extended_openai_conversation_responses.provider_content",
     "extended_openai_conversation_responses.provider_credentials",

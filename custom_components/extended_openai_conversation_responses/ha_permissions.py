@@ -35,7 +35,7 @@ _SETUP_KEY = f"{DOMAIN}.permission_users_setup"
 
 
 def _filter_entity_ids_compat(
-    user: Any, entity_ids: Iterable[str], policy: str
+    user: User, entity_ids: Iterable[str], policy: str
 ) -> list[str]:
     """Use the per-entity permissions API when Core lacks its batch helper."""
     return [
@@ -105,7 +105,7 @@ async def async_setup_ha_permissions(hass: HomeAssistant) -> None:
     # Request context binding belongs to the conversation entry point. Setup only
     # maintains the live permission cache used by synchronous exposure helpers.
 
-    cache: dict[str, Any] = hass.data.setdefault(_USER_CACHE_KEY, {})
+    cache: dict[str, User] = hass.data.setdefault(_USER_CACHE_KEY, {})
     users = await hass.auth.async_get_users()
     cache.clear()
     cache.update({user.id: user for user in users})
@@ -172,8 +172,8 @@ def entity_access_error(
     hass: HomeAssistant, entity_ids: Iterable[str]
 ) -> EntityNotExposed:
     """Explain a denied scope without assuming filtered entities are unexposed."""
+    from homeassistant.components.homeassistant.const import DATA_EXPOSED_ENTITIES
     from homeassistant.components.homeassistant.exposed_entities import (
-        DATA_EXPOSED_ENTITIES,
         async_should_expose,
     )
 
@@ -184,7 +184,7 @@ def entity_access_error(
         return EntityNotExposed("", reason="invalid_target")
     context = get_active_ha_context()
     if context is not None and context.user_id:
-        user = hass.data.get(_USER_CACHE_KEY, {}).get(context.user_id)
+        user = cached_ha_user(hass, context.user_id)
         if (
             user is None
             or not getattr(user, "is_active", True)
