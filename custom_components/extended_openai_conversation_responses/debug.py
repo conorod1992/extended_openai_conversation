@@ -39,7 +39,11 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN
 from .debug_stream_redaction import StreamCredentialRedactor
 from .exceptions import TokenLengthExceededError
-from .provider_errors import provider_error_metadata, responses_incomplete_reason
+from .provider_errors import (
+    provider_error_metadata,
+    redacted_connection_failure,
+    responses_incomplete_reason,
+)
 from .provider_output_budget import MAX_OUTPUT_ITEMS, MAX_OUTPUT_NODES
 from .provider_transport_logging import protect_provider_transport_logging
 from .request_diagnostics import (
@@ -2018,16 +2022,18 @@ class _DebugEndpointProxy:
         except CancelledError:
             capture.inspection.diagnostics["outcome"] = "send_cancelled"
             raise
-        except Exception:
+        except Exception as err:
             capture.inspection.diagnostics["outcome"] = "send_unconfirmed"
-            # Provider errors may reflect the invalid field, including its body.
-            raise HomeAssistantError(
+            # Never propagate a provider exception containing the submitted JPEG.
+            failure = redacted_connection_failure(err) or HomeAssistantError(
                 "OpenAI could not process the camera still"
-            ) from None
-        capture.inspection.diagnostics["outcome"] = "sent"
-        if trace is not None:
-            trace.retain_camera_frame(capture.frame)
-        return result
+            )
+        else:
+            capture.inspection.diagnostics["outcome"] = "sent"
+            if trace is not None:
+                trace.retain_camera_frame(capture.frame)
+            return result
+        raise failure from None
 
     async def create(self, *args: Any, **kwargs: Any) -> Any:
         trace = current_debug_trace()

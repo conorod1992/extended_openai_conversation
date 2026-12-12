@@ -163,6 +163,27 @@ class ProviderTransportError(OpenAIError):
     """Raw transport failure normalized into the provider path."""
 
 
+class _RedactedConnectionError(OpenAIError):
+    """Keep only a local recovery decision across a sensitive request boundary."""
+
+    def __init__(self, category: ConfigProviderFailure) -> None:
+        self.category = category
+        super().__init__(_safe_error_message(category))
+
+
+def redacted_connection_failure(error: BaseException) -> OpenAIError | None:
+    """Discard reflected inputs, HTTP objects, identifiers and remote prose."""
+    if isinstance(error, _RedactedConnectionError):
+        return error
+    if isinstance(error, httpx.RequestError):
+        return _RedactedConnectionError("cannot_connect")
+    if isinstance(error, OpenAIError):
+        category = classify_config_provider_error(error)
+        if category != "provider_error":
+            return _RedactedConnectionError(category)
+    return None
+
+
 def provider_transport_error(
     error: TimeoutError | ConnectionError | httpx.RequestError,
 ) -> ProviderTransportError:
@@ -380,6 +401,8 @@ def classify_config_provider_error(error: BaseException) -> ConfigProviderFailur
 def _connection_failure(
     error: BaseException, code: str, error_type: str
 ) -> ConfigProviderFailure:
+    if isinstance(error, _RedactedConnectionError):
+        return error.category
     status = _integer(getattr(error, "status_code", None))
     if isinstance(error, AuthenticationError) or status == 401:
         return "invalid_auth"

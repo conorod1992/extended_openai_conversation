@@ -668,3 +668,91 @@ async def test_provider_rejection_never_leaks_or_retains_wire_image(
     assert trace.camera_frame is None
     sdk.with_options.assert_called_once_with(max_retries=0)
     assert create.await_count == 2
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "guidance", "reauth"),
+    [
+        (None, None, "cannot_connect", False),
+        (401, "invalid_api_key", "reauthenticate", True),
+        (403, "invalid_api_key", "provider_forbidden", False),
+        (404, "model_not_found", "could not complete the camera inspection", False),
+        (429, "rate_limit_exceeded", "limit clears", False),
+        (429, "insufficient_quota", "billing", False),
+        (503, "model_not_found", "provider_unavailable", False),
+        (200, "invalid_api_key", "reauthenticate", True),
+        (200, "insufficient_quota", "billing", False),
+        (200, "rate_limit_exceeded", "limit clears", False),
+        (200, "unrecognized", "could not complete the camera inspection", False),
+    ],
+)
+async def test_camera_failure_recovers_only_fixed_connection_guidance(
+    hass, still, caplog, status, code, guidance, reauth
+):
+    """The provider can echo a whole wire image on dispatch or in a late event."""
+    import httpx
+    from openai import OpenAIError
+
+    from custom_components.extended_openai_conversation_responses.provider_errors import (
+        provider_authentication_rejected,
+    )
+    from custom_components.extended_openai_conversation_responses.runtime_failure_hardening import (
+        _conversation_error_result,
+    )
+    from tests.test_openai_sdk_wire import (
+        _Wire, _client, _close_client, _sse, _stream_response,
+    )
+
+    def reject(request):
+        body = json.loads(request.content)
+        output = next(item for item in body["input"] if item.get("type") == "function_call_output")
+        image = output["output"][1]["image_url"]
+        assert image.startswith("data:image/jpeg;base64,")
+        if status is None:
+            raise httpx.ReadTimeout("reflected-secret " + image, request=request)
+        error = {"code": code, "message": "reflected-secret " + image, "param": image}
+        if status != 200:
+            return httpx.Response(status, json={"error": error}, request=request)
+        return _stream_response(_sse([{
+            "type": "response.failed",
+            "response": {"status": "failed", "error": error, "id": "reflected-secret"},
+        }]))(request)
+
+    wire = _Wire([reject])
+    client = _client(wire)
+    entity, chat, create, sdk = _agent(hass, [_calls(_camera_call()), _answer()])
+    entity.entry.async_start_reauth = Mock()
+    entity._fire_conversation_finished = Mock()
+    sdk.with_options.side_effect = client.with_options
+    manager = debug.get_debug_manager(hass, "provider", "assistant")
+    manager.configure(enabled=True, capture_camera_frames=False)
+    try:
+        with debug.request_debug_trace(entity, {}, None) as trace:
+            with pytest.raises((OpenAIError, HomeAssistantError)) as caught:
+                await entity._async_handle_chat_log(
+                    chat, [], EXPOSED, camera_route_is_current=lambda: True
+                )
+            result = _conversation_error_result(
+                entity, SimpleNamespace(language="en", conversation_id="camera"), chat, caught.value
+            )
+        speech = result.response.speech["plain"]["speech"]
+        assert len(wire.requests) == 1
+        sdk.with_options.assert_called_once_with(max_retries=0)
+        assert trace.camera_frame is None
+        assert provider_authentication_rejected(hass, entity.entry) is reauth
+        chat.async_add_user_content(conversation.UserContent(content="Thanks"))
+        await entity._async_handle_chat_log(chat, [], EXPOSED, camera_route_is_current=lambda: True)
+        assert not provider_authentication_rejected(hass, entity.entry)
+        assert len(wire.requests) == 1
+        assert create.await_count == 2
+        entity._execute_function_tool.assert_not_awaited()
+        observed = " ".join((
+            str(caught.value), speech, caplog.text, json.dumps(trace.as_dict()),
+            b"".join(export_chunks(trace)).decode(), json.dumps(create.await_args.kwargs),
+        ))
+        assert "data:image/jpeg" not in observed and "reflected-secret" not in observed
+        assert not hasattr(caught.value, "request") and not hasattr(caught.value, "response")
+        assert guidance in speech
+        assert entity.entry.async_start_reauth.call_count == int(reauth)
+    finally:
+        await _close_client(client)

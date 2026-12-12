@@ -220,6 +220,7 @@ from .provider_errors import (
     provider_stream_error,
     provider_transport_error,
     raise_for_provider_error,
+    redacted_connection_failure,
     responses_incomplete_reason,
 )
 from .provider_loop import MAX_PROVIDER_REQUESTS, assert_provider_loop_completed
@@ -2131,7 +2132,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     if camera_finalizing and not isinstance(
                         err, asyncio.CancelledError
                     ):
-                        err = HomeAssistantError(
+                        err = redacted_connection_failure(err) or HomeAssistantError(
                             "OpenAI could not complete the camera inspection"
                         )
                     duration_ms = int((time.monotonic() - request_started) * 1000)
@@ -3552,12 +3553,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 event_count += 1
                 event_type = getattr(event, "type", "")
                 if answer_only:
-                    if event_type in {
-                        "error",
-                        "response.error",
-                        "response.failed",
-                        "response.incomplete",
-                    }:
+                    if event_type == "response.incomplete":
                         raise HomeAssistantError(
                             "OpenAI could not complete the camera answer"
                         )
@@ -3779,16 +3775,23 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         )
                     continue
 
-                if event_type == "response.failed":
-                    response = getattr(event, "response", None)
-                    raise provider_stream_error(
-                        "OpenAI response failed",
-                        getattr(response, "error", None),
-                        response_id=getattr(response, "id", None),
-                    )
-
-                if event_type in {"error", "response.error"}:
-                    raise provider_stream_error("OpenAI response error", event)
+                if event_type in {"response.failed", "error", "response.error"}:
+                    if event_type == "response.failed":
+                        response = getattr(event, "response", None)
+                        failure = provider_stream_error(
+                            "OpenAI response failed",
+                            getattr(response, "error", None),
+                            response_id=getattr(response, "id", None),
+                        )
+                    else:
+                        failure = provider_stream_error("OpenAI response error", event)
+                    if answer_only:
+                        raise redacted_connection_failure(
+                            failure
+                        ) or HomeAssistantError(
+                            "OpenAI could not complete the camera answer"
+                        )
+                    raise failure
 
         if not terminal_event_seen:
             if incomplete_item_error is not None:
