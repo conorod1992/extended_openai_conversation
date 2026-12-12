@@ -74,7 +74,9 @@ from .temporary_memory import TemporaryMemoryRecord
 from .voice_identity_runtime import voice_mapping_source_id
 
 _DEFAULT_CURRENT_DATETIME_CONTEXT = """## Current date and time
-{{ now().isoformat(timespec='seconds') }}
+{% set current_time = now() -%}
+{{ current_time.isoformat(timespec='seconds') }}
+Weekday: {{ current_time.strftime('%A') }}
 """
 
 _DEFAULT_PROMPT_STABLE_PREFIX = DEFAULT_PROMPT.split("## Context", 1)[0].rstrip()
