@@ -166,6 +166,11 @@ add {item} to {list_name}
 
 `add semi skimmed milk to weekly shopping` captures `item = semi skimmed milk` and `list_name = weekly shopping`.
 
+The matcher compares free-text lengths first, in capture order. In
+`add [{count=1..20}] {item}`, “add 3 apples” gives a count of 3 and an item of
+“apples”. “Add 25 apples” leaves the count empty and captures “25 apples” as
+the item. Make the count mandatory if you need to enforce the range.
+
 To exclude an optional comma separator, write `turn on {thing}[,] please`.
 Both `turn on kitchen, please` and `turn on kitchen please` capture `kitchen`.
 The explicit optional literal consumes the separator. Captures otherwise retain

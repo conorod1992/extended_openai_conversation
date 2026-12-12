@@ -289,25 +289,24 @@ _RECALL_FRAMING_ONLY = re.compile(
 )
 
 
-def _strip_recall_edges(query: str) -> tuple[str, bool]:
-    """Return the remainder and whether an additional clause was removed."""
+def _strip_recall_edges(query: str) -> str:
+    """Strip one layer of recognized reminder clauses."""
     # Strip the trailing clauses first so their sentence boundary is present
     # even when the request consists entirely of reminder clauses.
     without_suffix = _RECALL_STANDALONE_SUFFIX.sub("", query)
     legacy_topic = _RECALL_REQUEST_FRAMING.sub("", without_suffix)
-    topic = _RECALL_STANDALONE_PREFIX.sub("", legacy_topic)
-    return topic, without_suffix != query or topic != legacy_topic
+    return _RECALL_STANDALONE_PREFIX.sub("", legacy_topic)
 
 
 def _recall_topic(query: str) -> str:
     """Extract a substantive topic for lexical fallback."""
-    topic, stripped_standalone = _strip_recall_edges(query)
-    if not stripped_standalone:
+    topic = _strip_recall_edges(query)
+    if topic == query:
         return topic
     # Stacked clauses can expose more known framing as the new topic.
     # Each successful pass removes text from the bounded query.
     while topic and not _RECALL_FRAMING_ONLY.fullmatch(topic):
-        remainder, _ = _strip_recall_edges(topic)
+        remainder = _strip_recall_edges(topic)
         if remainder == topic:
             return topic
         topic = remainder
