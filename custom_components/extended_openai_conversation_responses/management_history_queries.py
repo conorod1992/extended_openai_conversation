@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from datetime import datetime
 from heapq import heappush, heapreplace
+from itertools import dropwhile, islice
 import json
 from typing import Any
 
@@ -208,6 +209,7 @@ def usage_requests_page(
     *,
     limit: int = MANAGEMENT_USAGE_PAGE_MAX,
     offset: int = 0,
+    request_anchor: str | None = None,
 ) -> dict[str, Any]:
     """Page one run chronologically, or all retained requests newest first."""
     safe_limit = max(1, min(int(limit), MANAGEMENT_USAGE_PAGE_MAX))
@@ -220,7 +222,18 @@ def usage_requests_page(
         if (run_id is None or request.run_id == run_id)
         and manager.detail_is_current(request.timestamp, request=True)
     )
-    page, has_more = page_from_iterable(matching, offset=safe_offset, limit=safe_limit)
+    # Anchor each page to its first visible record. New requests at the
+    # front cannot displace it. Old clients can still page by offset.
+    if request_anchor is not None:
+        anchored = dropwhile(lambda item: item.request_id != request_anchor, matching)
+        page = list(islice(anchored, safe_limit + 1))
+    else:
+        page = list(islice(matching, safe_offset, safe_offset + safe_limit + 1))
+    if request_anchor is not None and not page:
+        raise HomeAssistantError(
+            "These requests are no longer available. Close and reopen the request list."
+        )
+    next_anchor = page.pop().request_id if len(page) > safe_limit else None
     requests: list[dict[str, Any]] = []
     for request in page:
         item = usage_request_fields(request)
@@ -238,11 +251,12 @@ def usage_requests_page(
         requests.append(item)
     return {
         "requests": requests,
+        "next_request_anchor": next_anchor,
         **page_metadata(
             offset=safe_offset,
             limit=safe_limit,
             returned=len(requests),
-            has_more=has_more,
+            has_more=next_anchor is not None,
         ),
     }
 

@@ -3236,6 +3236,7 @@ async def async_usage_command(request: _ManagementRequest) -> dict[str, Any]:
             run_id,
             limit=int(message.get("limit", 100)),
             offset=int(message.get("offset", 0)),
+            request_anchor=message.get("request_anchor"),
         )
     if action == "breakdowns":
         return usage_breakdowns(
@@ -4283,6 +4284,7 @@ def _validate_settings(
         vol.Optional("confirm_duplicate"): bool,
         vol.Optional("run_id"): str,
         vol.Optional("all_requests"): bool,
+        vol.Optional("request_anchor"): vol.All(str, vol.Length(min=1)),
         vol.Optional("query"): str,
         vol.Optional("content"): str,
         vol.Optional("title"): str,
