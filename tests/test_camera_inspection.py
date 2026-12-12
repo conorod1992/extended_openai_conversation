@@ -778,6 +778,25 @@ async def test_camera_failure_recovers_only_fixed_connection_guidance(
     hass, still, caplog, status, code, guidance, reauth
 ):
     """The provider can echo a whole wire image on dispatch or in a late event."""
+    await _check_camera_failure(hass, caplog, status, code, guidance, reauth)
+
+
+@pytest.mark.parametrize(
+    ("code", "guidance", "reauth"),
+    [
+        ("invalid_api_key", "reauthenticate", True),
+        ("insufficient_quota", "billing", False),
+        ("unrecognized", "could not complete the camera inspection", False),
+    ],
+)
+async def test_incomplete_camera_error_keeps_only_safe_guidance(
+    hass, still, caplog, code, guidance, reauth
+):
+    """A contradictory cutoff must neither bypass recovery nor expose the frame."""
+    await _check_camera_failure(hass, caplog, 200, code, guidance, reauth, incomplete=True)
+
+
+async def _check_camera_failure(hass, caplog, status, code, guidance, reauth, *, incomplete=False):
     import httpx
     from openai import OpenAIError
 
@@ -801,9 +820,13 @@ async def test_camera_failure_recovers_only_fixed_connection_guidance(
         error = {"code": code, "message": "reflected-secret " + image, "param": image}
         if status != 200:
             return httpx.Response(status, json={"error": error}, request=request)
+        terminal = "incomplete" if incomplete else "failed"
+        response = {"status": terminal, "error": error, "id": "reflected-secret"}
+        if incomplete:
+            response["incomplete_details"] = {"reason": "max_output_tokens"}
         return _stream_response(_sse([{
-            "type": "response.failed",
-            "response": {"status": "failed", "error": error, "id": "reflected-secret"},
+            "type": f"response.{terminal}",
+            "response": response,
         }]))(request)
 
     wire = _Wire([reject])
