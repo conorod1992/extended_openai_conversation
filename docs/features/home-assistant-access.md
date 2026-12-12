@@ -20,6 +20,18 @@ A permitted action runs as that same Home Assistant user. If Home Assistant deni
 
 Administrator-only management operations are also enforced by the backend, not just hidden in the interface.
 
+## Camera inspection in Assist
+
+Turn on **Enable camera inspection** under the assistant’s **General** settings. It is off by default. The assistant can then send one still from a camera exposed to Assist to OpenAI to answer a visual question such as “Is there a parcel at the front door?” If several cameras match, identify the one you want by name or area.
+
+Assist exposure is the camera allowlist. Signed-in requests also require the Home Assistant caller’s current read permission. Unsigned Assist requests use exposure and the assistant’s restrictions. Guest Mode blocks camera inspection. The effective model and provider route, including any Request Rule overrides, must use direct OpenAI Responses at `api.openai.com` with `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6-luna`, or `gpt-6.2-astra`.
+
+Use [Preview effective request](request-debugging.md#preview-effective-request-vs-request-debugging) to check whether the camera tool is available to your account. The assistant checks that the camera it offered is still the same Home Assistant entity and that access still applies before retrieving and sending the image. If the camera is replaced or access changes during the request, review the camera and its exposure before asking again.
+
+The assistant inspects the latest still that Home Assistant can retrieve and replies in the same turn. It can report when the still was retrieved. The exact capture time is usually unknown. Some integrations return cached frames, recordings, or thumbnails. A working dashboard stream can still lack a usable server-side still. If the view is unclear or unavailable, the assistant should report the limitation. Make inspection and device actions separate requests.
+
+EOAI sends the prepared JPEG on one answer-only provider continuation with OpenAI Responses storage disabled. OpenAI’s provider-side data handling applies separately. EOAI keeps the image out of conversations, Usage, archives, backups, and later model requests. The answer text can still be archived under your normal settings. [Request debugging](request-debugging.md#camera-frames) has a separate, optional frame capture.
+
 ## 3. Extended OpenAI restrictions: additional limits
 
 Extended OpenAI can make access narrower still. Examples include:

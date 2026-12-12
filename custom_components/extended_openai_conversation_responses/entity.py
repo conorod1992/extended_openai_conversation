@@ -21,7 +21,7 @@ import logging
 import mimetypes
 from pathlib import Path
 import time
-from typing import TYPE_CHECKING, Any, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
 import httpx
 from openai import AsyncClient, AsyncStream, OpenAIError
@@ -46,12 +46,29 @@ from .action_timing import (
 )
 from .agent_config import normalized_context_threshold, normalized_function_call_budget
 from .assistant_response import (
+    OUTPUT_CUTOFF_NOTICE,
+    OUTPUT_LIMIT_MESSAGE,
+    CutoffSpeech,
     classify_provider_output,
+    completed_cutoff_prefix,
     final_assistant_answer,
+    is_confirmed_final_answer,
     provider_output_presentation,
     responses_answer_text,
     responses_leave_tool_results_unanswered,
     separate_assistant_messages,
+    superseded_preambles,
+    tag_provider_delta,
+)
+from .camera_inspection import (
+    CAMERA_ANSWER_INSTRUCTIONS,
+    CAMERA_IMAGE_TOKEN_BUDGET,
+    CAMERA_TOOL,
+    CameraContinuation,
+    CameraInspection,
+    CameraMenu,
+    camera_route_supported,
+    camera_tool,
 )
 from .composite_scheduling import (
     DEFERRED,
@@ -141,7 +158,10 @@ from .function_execution import (
     split_legacy_execution_delay,
 )
 from .function_groups import FunctionToolAdmission, is_function_group_loader
-from .function_tool_policy import RETRIEVAL_FUNCTION_TOOL_NAMES
+from .function_tool_policy import (
+    RETRIEVAL_FUNCTION_TOOL_NAMES,
+    is_shortcut_creation_tool,
+)
 from .function_tool_recovery import (
     MalformedToolArguments,
     ToolRecoveryState,
@@ -166,6 +186,7 @@ from .ha_tool_result_compat import (
     execution_tool_result,
     is_tool_result_content,
     make_tool_result_content,
+    tool_result_data,
 )
 from .helpers import api_provider_from_data, get_api_mode, is_native_openai_connection
 from .model_payload import RETRIEVED_DATA_SAFETY
@@ -224,8 +245,13 @@ from .resource_limits import (
     bounded_local_file_size,
     read_bounded_local_file,
 )
-from .responses_stream_order import ResponseMessageText, ordered_output_events
+from .responses_stream_order import (
+    ResponseCutoff,
+    ResponseMessageText,
+    ordered_output_events,
+)
 from .schema_normalization import normalize_exclusive_bounds
+from .simple_request_rules import SHORTCUT_TOOL_NAME
 from .speech import async_streaming_speech_cleanup
 from .strict_json import check_document_unicode, strict_json_loads
 from .timing_dispatch import supports_legacy_action_delay
@@ -1235,7 +1261,10 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             [FunctionToolAdmission], dict[str, Any] | None
         ]
         | None = None,
-    ) -> bool | None:
+        camera_route_is_current: Callable[[], bool] | None = None,
+        camera_menu: CameraMenu | None = None,
+        recover_output_cutoff: bool = False,
+    ) -> bool | Literal["output_limit"] | None:
         """Generate an answer for the chat log with streaming support."""
         from .provider_credentials import require_provider_restore_complete
 
@@ -1323,6 +1352,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         tools_required=bool(initial_tools) or conditional_continue,
                         responses_required=require_responses,
                         client=provider_client,
+                        allow_response_verbosity=request_purpose == "conversation",
                     )
 
                 snapshot = request_snapshot(responses_required)
@@ -1437,6 +1467,34 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             )
             model = str(api_kwargs["model"])
             api_mode = provider_snapshot.api_mode
+
+            def camera_egress_allowed() -> bool:
+                latest = self.hass.config_entries.async_get_entry(self.entry.entry_id)
+                return bool(
+                    camera_route_is_current is not None
+                    and latest is self.entry
+                    and latest.subentries.get(self.subentry.subentry_id)
+                    is self.subentry
+                    and latest.data == provider_entry_data
+                    and self._client is provider_client
+                    and camera_route_supported(
+                        provider_entry_data, provider_client, api_mode, model
+                    )
+                    and not current_snapshot().require_positive_delay
+                    and camera_route_is_current()
+                )
+
+            inspection = (
+                CameraInspection(self.hass, camera_egress_allowed)
+                if camera_route_is_current is not None and camera_egress_allowed()
+                else None
+            )
+            if inspection is not None and camera_menu is None:
+                camera_menu = CameraMenu(
+                    camera_tool(self.hass, exposed_entities), lambda: exposed_entities
+                )
+            camera_finalizing = False
+            camera_continuation: CameraContinuation | None = None
             summary_provider = (
                 ContextSummaryProvider(
                     provider_client,
@@ -1510,7 +1568,10 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     "schema": structured_schema,
                 }
                 if api_mode == API_MODE_RESPONSES:
-                    api_kwargs["text"] = {"format": output_format}
+                    api_kwargs["text"] = {
+                        **api_kwargs.get("text", {}),
+                        "format": output_format,
+                    }
                 else:
                     api_kwargs["response_format"] = {
                         "type": "json_schema",
@@ -1556,13 +1617,16 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     api_mode,
                 )
 
-            def admission_for_round(provider_tool_count: int) -> FunctionToolAdmission:
+            def admission_for_round(
+                provider_tool_count: int, *, first: bool = False
+            ) -> FunctionToolAdmission:
                 snapshot = current_snapshot()
                 return FunctionToolAdmission(
                     max_tools=provider_snapshot.tool_limit,
                     extra_tool_count=int(conditional_continue) + provider_tool_count,
                     loader_available=loader_rounds < MAX_FUNCTION_GROUP_LOAD_ROUNDS,
                     function_calls_available=not function_call_budget.exhausted,
+                    shortcut_creation_available=first,
                     request_tool_available=(
                         snapshot.delayed_action_tool_available
                         if isinstance(snapshot, ToolSnapshot)
@@ -1591,7 +1655,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 )
                 allowed_web_search = current_web_search()
                 limit = provider_snapshot.tool_limit
-                admission = admission_for_round(int(allowed_web_search is not None))
+                admission = admission_for_round(
+                    int(allowed_web_search is not None), first=n_requests == 0
+                )
                 request_function_tools, formatted_function_tools = prepare_round_tools(
                     candidates, admission
                 )
@@ -1626,6 +1692,27 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 if force_finalizer_only:
                     tools = _format_tools([CONTINUE_CONVERSATION_TOOL], api_mode)
                     tool_choice = "required"
+                camera_name_in_use = (
+                    any(tool["spec"]["name"] == CAMERA_TOOL for tool in candidates)
+                    if inspection is not None
+                    else False
+                )
+                camera_advertised = False
+                if camera_finalizing:
+                    tools = []
+                elif (
+                    inspection is not None
+                    and n_requests == 0
+                    and not camera_name_in_use
+                    and not function_call_budget.exhausted
+                    and (limit is None or len(tools) < limit)
+                    and camera_egress_allowed()
+                    and camera_menu is not None
+                    and (offered_camera := camera_menu.offer) is not None
+                ):
+                    definition, inspection.choices = offered_camera
+                    tools = [*tools, definition]
+                    camera_advertised = True
                 validate_provider_tool_count(len(tools), limit)
                 tool_kwargs: dict[str, Any] = {}
                 if tools:
@@ -1751,8 +1838,11 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 round_estimate = await asyncio.to_thread(
                     estimate_input, messages, tool_kwargs.get("tools")
                 )
+                if camera_continuation is not None:
+                    round_estimate += CAMERA_IMAGE_TOKEN_BUDGET
                 if (
-                    round_estimate > threshold
+                    not camera_finalizing
+                    and round_estimate > threshold
                     and len(partition_history(chat_log.content).turns) > 1
                 ):
                     await self._truncate_message_history(
@@ -1834,15 +1924,62 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 missing_answer: HomeAssistantError | None = None
                 if before_provider_request is not None:
                     before_provider_request()
+                if camera_advertised and (
+                    not camera_egress_allowed()
+                    or camera_menu is None
+                    or not camera_menu.current(self.hass)
+                ):
+                    raise HomeAssistantError(
+                        "Camera access or selection changed. Please ask again."
+                    )
                 request_started = time.monotonic()
+                recover_cutoff = (
+                    recover_output_cutoff
+                    and structure_schema is None
+                    and not camera_finalizing
+                )
+                downstream_listener = getattr(chat_log, "delta_listener", None)
+                output_consumed = False
+                confirmed_native: set[int] = set()
+                tracker = None
+                if recover_cutoff and downstream_listener is not None:
+                    tracker = CutoffSpeech(downstream_listener)
+                    chat_log.delta_listener = tracker
                 try:
                     if api_mode == API_MODE_RESPONSES:
-                        response = await debug_attempt.create(
-                            provider_client.responses,
-                            input=messages,
-                            **api_kwargs,
-                            **tool_kwargs,
-                        )
+                        if camera_finalizing:
+                            answer_kwargs = {
+                                key: value
+                                for key, value in api_kwargs.items()
+                                if key != "include"
+                            }
+                            answer_kwargs.update(store=False)
+                            try:
+                                response = await debug_attempt.create(
+                                    provider_client.responses,
+                                    input=[
+                                        *messages,
+                                        {
+                                            "role": "developer",
+                                            "content": CAMERA_ANSWER_INSTRUCTIONS,
+                                        },
+                                    ],
+                                    camera=camera_continuation,
+                                    **answer_kwargs,
+                                )
+                            finally:
+                                camera_continuation = None
+                                if inspection is not None:
+                                    record_debug_phase(
+                                        "camera_continuation", inspection.diagnostics
+                                    )
+                        else:
+                            response = await debug_attempt.create(
+                                provider_client.responses,
+                                input=messages,
+                                **api_kwargs,
+                                **tool_kwargs,
+                            )
                         response_events = response
                         if streaming:
                             provider_stream = cast(AsyncStream[Any], response)
@@ -1854,9 +1991,16 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             chat_log,
                             response_events,
                             request_usage,
+                            confirmed_native=confirmed_native,
                             effective_output_limit=effective_output_limit,
                             reasoning_route=reasoning_route,
                             moderate_azure=moderate_azure and streaming,
+                            **({"answer_only": True} if camera_finalizing else {}),
+                            **(
+                                {"prefer_confirmed_answers": True}
+                                if recover_cutoff and tools
+                                else {}
+                            ),
                         )
                     else:
                         response = await debug_attempt.create(
@@ -1891,22 +2035,35 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         ) as speech_presentation,
                     ):
                         listener = getattr(chat_log, "delta_listener", None)
-                        if conditional_continue:
+                        if conditional_continue and not camera_finalizing:
                             chat_log.delta_listener = None
+                        tool_round = bool(tools) and request_purpose == "conversation"
                         try:
-                            async for (
-                                content
-                            ) in chat_log.async_add_delta_content_stream(
-                                self.entity_id, transformed_stream
-                            ):
-                                if isinstance(content, conversation.AssistantContent):
-                                    native = getattr(content, "native", None)
-                                    if getattr(native, "type", "") == "web_search_call":
-                                        request_usage.record_web_search()
-                                    if content.tool_calls:
-                                        pending_tool_calls.extend(content.tool_calls)
+                            with provider_output_presentation(
+                                chat_log, stage_unconfirmed=tool_round
+                            ) as commit_speech:
+                                async with aclosing(
+                                    chat_log.async_add_delta_content_stream(
+                                        self.entity_id, transformed_stream
+                                    )
+                                ) as updates:
+                                    async for content in updates:
+                                        if isinstance(
+                                            content, conversation.AssistantContent
+                                        ):
+                                            native = getattr(content, "native", None)
+                                            if (
+                                                getattr(native, "type", "")
+                                                == "web_search_call"
+                                            ):
+                                                request_usage.record_web_search()
+                                            if content.tool_calls:
+                                                pending_tool_calls.extend(
+                                                    content.tool_calls
+                                                )
                         finally:
                             chat_log.delta_listener = listener
+                        output_consumed = True
                         debug_attempt.consumed()
                         if api_mode == API_MODE_RESPONSES and not pending_tool_calls:
                             new_output = [
@@ -1914,6 +2071,19 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                 for item in chat_log.content
                                 if id(item) not in existing_content_ids
                             ]
+                            if tool_round and (
+                                superseded := superseded_preambles(
+                                    new_output, confirmed_native
+                                )
+                            ):
+                                _discard_conditional_drafts(
+                                    chat_log, superseded, preserve_native=True
+                                )
+                                new_output = [
+                                    item
+                                    for item in new_output
+                                    if id(item) not in superseded
+                                ]
                             if final_assistant_answer(new_output) is None:
                                 suffix = (
                                     " after tool results"
@@ -1933,11 +2103,17 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                         if id(item) in draft_content_ids
                                     ]
                                 )
-                                if not conditional_continue or (
-                                    finalization_retry_attempted
-                                    and draft_answer is None
+                                if (
+                                    camera_finalizing
+                                    or not conditional_continue
+                                    or (
+                                        finalization_retry_attempted
+                                        and draft_answer is None
+                                    )
                                 ):
                                     raise missing_answer
+                        if not pending_tool_calls:
+                            commit_speech()
                         if speech_presentation is not None and not streaming:
                             # Publish a completed provider response only after the
                             # parser and final-answer checks succeed.
@@ -1945,6 +2121,12 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                 self.hass, chat_log
                             )
                 except BaseException as err:
+                    if camera_finalizing and not isinstance(
+                        err, asyncio.CancelledError
+                    ):
+                        err = HomeAssistantError(
+                            "OpenAI could not complete the camera inspection"
+                        )
                     duration_ms = int((time.monotonic() - request_started) * 1000)
                     debug_attempt.finish(err, measurements=request_usage)
                     stage = "initial" if n_requests == 0 else "after_tool"
@@ -1952,6 +2134,22 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     usage_run = current_run() if callable(current_run) else None
                     run_id = getattr(usage_run, "run_id", None)
                     invocation = _ACTIVE_INVOCATION.get()
+                    if api_mode == API_MODE_RESPONSES and not output_consumed:
+                        # HA Dev can append queued output before the reader reports
+                        # the provider error. A failed round cannot supply replay
+                        # items, but any tool calls already recorded need results.
+                        retained = [
+                            content
+                            for content in chat_log.content
+                            if id(content) in existing_content_ids
+                            or not isinstance(content, conversation.AssistantContent)
+                            or content.tool_calls
+                        ]
+                        if len(retained) != len(chat_log.content):
+                            replace_chat_log_content(chat_log, retained)
+                        # The reader can enqueue a native call before failing,
+                        # and HA can append it after the producer's downgrade.
+                        downgrade_native_response_output(chat_log, existing_content_ids)
                     append_unresolved_tool_results(
                         chat_log,
                         self.entity_id,
@@ -1971,7 +2169,69 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             tool_calls_requested=request_usage.tool_calls_requested,
                             error_type=type(err).__name__,
                             web_search_used=request_usage.web_search_used,
+                            **(
+                                {"affects_run_success": False}
+                                if recover_cutoff
+                                and isinstance(err, TokenLengthExceededError)
+                                else {}
+                            ),
                         )
+                    if recover_cutoff and isinstance(err, TokenLengthExceededError):
+                        # Preserve completed calls/results for replay protection,
+                        # but discard unsafe answer drafts from this incomplete round.
+                        chat_log.content[:] = [
+                            replace(
+                                item, content=None, native=None, thinking_content=None
+                            )
+                            if isinstance(item, conversation.AssistantContent)
+                            and id(item) not in existing_content_ids
+                            and item.tool_calls
+                            else item
+                            for item in chat_log.content
+                            if not isinstance(item, conversation.AssistantContent)
+                            or (
+                                id(item) in existing_content_ids
+                                and id(item) not in draft_content_ids
+                            )
+                            or item.tool_calls
+                        ]
+                        partial_answer = err.partial_answer
+                        if force_finalizer_only or not partial_answer.strip():
+                            partial_answer = ""
+                        cutoff_notice = (
+                            OUTPUT_CUTOFF_NOTICE
+                            if partial_answer
+                            else OUTPUT_LIMIT_MESSAGE
+                        )
+                        cutoff_answer = (
+                            f"{partial_answer}\n\n{cutoff_notice}"
+                            if partial_answer
+                            else cutoff_notice
+                        )
+                        chat_log.async_add_assistant_content_without_tools(
+                            conversation.AssistantContent(
+                                agent_id=self.entity_id, content=cutoff_answer
+                            )
+                        )
+                        if tracker is not None:
+                            tracker.notice = cutoff_notice
+                            chat_log.delta_listener = tracker
+                            with async_streaming_speech_cleanup(
+                                chat_log, options, completed=True
+                            ) as cutoff_speech:
+                                if (listener := chat_log.delta_listener) is not None:
+                                    listener(
+                                        chat_log,
+                                        {
+                                            "role": "assistant",
+                                            "content": cutoff_answer,
+                                        },
+                                    )
+                                if cutoff_speech is not None:
+                                    await cutoff_speech.async_flush_completed(
+                                        self.hass, chat_log
+                                    )
+                        return "output_limit"
                     if isinstance(
                         err, (TimeoutError, ConnectionError, httpx.RequestError)
                     ):
@@ -2011,6 +2271,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             routing_rule=invocation.routing_rule,
                             retained_routing_rules=invocation.retained_routing_rules,
                         )
+                    if camera_finalizing:
+                        raise err from None
                     raise
                 else:
                     duration_ms = int((time.monotonic() - request_started) * 1000)
@@ -2059,6 +2321,11 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     await _async_close_provider_streams(
                         transformed_stream, provider_stream
                     )
+                    if recover_cutoff:
+                        chat_log.delta_listener = downstream_listener
+
+                if camera_finalizing:
+                    break
 
                 if (
                     api_mode != API_MODE_RESPONSES
@@ -2087,6 +2354,120 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         ", ".join(call.tool_name for call in pending_tool_calls),
                     )
                 round_tool_calls = list(pending_tool_calls)
+                shortcut_call = next(
+                    (
+                        call
+                        for call in round_tool_calls
+                        if call.tool_name == SHORTCUT_TOOL_NAME
+                    ),
+                    None,
+                )
+                if shortcut_call is not None and any(
+                    tool["spec"]["name"] == SHORTCUT_TOOL_NAME
+                    and not is_shortcut_creation_tool(tool)
+                    for tool in request_function_tools
+                ):
+                    # Only an advertised configured implementation owns the
+                    # ordinary execution path. Reject late mixed calls below.
+                    shortcut_call = None
+                if shortcut_call is not None and len(round_tool_calls) != 1:
+                    message = (
+                        "I didn't save a shortcut or run the actions in this batch. "
+                        "Please ask to save one shortcut on its own."
+                    )
+                    append_unresolved_tool_results(
+                        chat_log,
+                        self.entity_id,
+                        round_tool_calls,
+                        failed_call_id=shortcut_call.id,
+                        error=HomeAssistantError(message),
+                        existing_content_ids=existing_content_ids,
+                    )
+                    chat_log.async_add_assistant_content_without_tools(
+                        conversation.AssistantContent(
+                            agent_id=self.entity_id, content=message
+                        )
+                    )
+                    continuation_decision = False
+                    break
+                camera_call = (
+                    next(
+                        (
+                            call
+                            for call in round_tool_calls
+                            if call.tool_name == CAMERA_TOOL
+                        ),
+                        None,
+                    )
+                    if inspection is not None and not camera_name_in_use
+                    else None
+                )
+                if camera_call is not None and inspection is not None:
+                    validate_retained_tool_calls(
+                        self,
+                        chat_log,
+                        round_tool_calls,
+                        request_config_data=request_config_data,
+                        existing_content_ids=existing_content_ids,
+                    )
+                    camera_finalizing = True
+                    continuation_decision = False
+                    if not camera_advertised or len(round_tool_calls) != 1:
+                        inspection.diagnostics["outcome"] = "mixed_or_late_camera_call"
+                        append_unresolved_tool_results(
+                            chat_log,
+                            self.entity_id,
+                            round_tool_calls,
+                            failed_call_id=camera_call.id,
+                            error=HomeAssistantError(
+                                "Camera inspection must be the only tool in a turn. "
+                                "Ask for inspection and actions in separate requests."
+                            ),
+                            existing_content_ids=existing_content_ids,
+                        )
+                    else:
+                        try:
+                            frame = await inspection.acquire(camera_call.tool_args)
+                        except BaseException as err:
+                            append_unresolved_tool_results(
+                                chat_log,
+                                self.entity_id,
+                                round_tool_calls,
+                                error=err,
+                                existing_content_ids=existing_content_ids,
+                            )
+                            raise
+                        finally:
+                            record_debug_phase(
+                                "camera_acquisition", inspection.diagnostics
+                            )
+                        result = make_tool_result_content(
+                            agent_id=self.entity_id,
+                            tool_call_id=camera_call.id,
+                            tool_name=CAMERA_TOOL,
+                            tool_result={
+                                "result": (
+                                    f"Still retrieved at {frame.retrieved_at}. "
+                                    "Capture time unknown. Frame scoped to the turn that requested it."
+                                    if frame is not None
+                                    else "No usable camera still was retrieved. "
+                                    f"Outcome: {inspection.diagnostics['outcome']}."
+                                )
+                            },
+                            error=frame is None,
+                        )
+                        chat_log.async_add_assistant_content_without_tools(result)
+                        if frame is not None:
+                            camera_continuation = CameraContinuation(
+                                inspection,
+                                frame,
+                                camera_call.id,
+                                serialize_model_tool_result(result),
+                                before_provider_request=before_provider_request,
+                            )
+                            del frame
+                    messages = responses_input(chat_log.content)
+                    continue
                 if force_finalizer_only:
                     unexpected = next(
                         (
@@ -2248,6 +2629,41 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     timing_specs=timing_specs,
                     timing_zone=timing_zone,
                 )
+                if shortcut_call is not None:
+                    payload = next(
+                        (
+                            tool_result_data(content)
+                            for content in reversed(chat_log.content)
+                            if getattr(content, "tool_call_id", None)
+                            == shortcut_call.id
+                        ),
+                        None,
+                    )
+                    reply = payload.get("result") if isinstance(payload, dict) else None
+                    message = "I couldn't confirm the save. Check Request Rules before trying again."
+                    if isinstance(reply, dict):
+                        if (
+                            reply.get("status") == "saved"
+                            and isinstance(reply.get("rule_id"), str)
+                            and isinstance(reply.get("description"), str)
+                        ):
+                            message = f"Shortcut saved. {reply['description']}"
+                        elif reply.get("status") == "not_saved":
+                            description = reply.get("description")
+                            message = (
+                                f"Shortcut not saved. {description}"
+                                if isinstance(description, str)
+                                else "The shortcut was not saved."
+                            )
+                        elif reply.get("status") == "outcome_unknown":
+                            message = "I couldn't confirm the save. Check Request Rules before trying again."
+                    chat_log.async_add_assistant_content_without_tools(
+                        conversation.AssistantContent(
+                            agent_id=self.entity_id, content=message
+                        )
+                    )
+                    continuation_decision = False
+                    break
                 await async_prepare_tool_results(chat_log.content)
 
                 if api_mode == API_MODE_RESPONSES:
@@ -2379,7 +2795,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         prepared_current,
                         tool_kwargs.get("tools"),
                     )
-            if observed_input_tokens > threshold:
+            if not camera_finalizing and observed_input_tokens > threshold:
                 await self._truncate_message_history(
                     chat_log,
                     observed_input_tokens=observed_input_tokens,
@@ -2721,6 +3137,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         reasoning_parts: list[str] | None = None
         first_chunk = True
         answer_seen = False
+        cutoff_fragments: list[str] = []
         refusal_seen = False
         terminal_finish_seen = False
         terminal_finish_reason: str | None = None
@@ -2866,6 +3283,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             if delta_content:
                 if content_value:
                     answer_seen = True
+                    cutoff_fragments.append(content_value)
                     yield {"content": content_value}
                 elif not isinstance(delta_content, str):
                     _LOGGER.warning(
@@ -2989,7 +3407,14 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             # stream_options.include_usage can deliver their final usage-only chunk.
 
         if token_limit_reached:
-            raise TokenLengthExceededError(effective_output_limit)
+            partial = (
+                completed_cutoff_prefix("".join(cutoff_fragments))
+                if not current_tool_calls and not refusal_seen
+                else ""
+            )
+            raise TokenLengthExceededError(
+                effective_output_limit, partial_answer=partial
+            )
         if not terminal_finish_seen:
             raise HomeAssistantError(
                 "OpenAI Chat Completions stream ended before a terminal finish reason"
@@ -3011,7 +3436,10 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         *,
         effective_output_limit: int | None = None,
         reasoning_route: str | None = None,
+        confirmed_native: set[int] | None = None,
         moderate_azure: bool = False,
+        answer_only: bool = False,
+        prefer_confirmed_answers: bool = False,
     ) -> AsyncGenerator[
         conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
     ]:
@@ -3027,7 +3455,14 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     request_usage,
                     effective_output_limit=effective_output_limit,
                     reasoning_route=reasoning_route,
+                    confirmed_native=confirmed_native,
                     moderate_azure=moderate_azure,
+                    **({"answer_only": True} if answer_only else {}),
+                    **(
+                        {"prefer_confirmed_answers": True}
+                        if prefer_confirmed_answers
+                        else {}
+                    ),
                 )
             ) as events:
                 async for delta in events:
@@ -3050,7 +3485,10 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         *,
         effective_output_limit: int | None = None,
         reasoning_route: str | None = None,
+        confirmed_native: set[int] | None = None,
         moderate_azure: bool = False,
+        answer_only: bool = False,
+        prefer_confirmed_answers: bool = False,
     ) -> AsyncGenerator[
         conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
     ]:
@@ -3061,7 +3499,21 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         terminal_event_seen = False
         incomplete_item_error: ProviderStreamError | None = None
         completed_calls: list[llm.ToolInput] = []
+        cutoff = ResponseCutoff()
         event_count = 0
+        presentation_item: Any = None
+        has_listener = getattr(chat_log, "delta_listener", None) is not None
+
+        def display_delta(
+            delta: conversation.AssistantContentDeltaDict,
+        ) -> conversation.AssistantContentDeltaDict:
+            if has_listener:
+                return cast(
+                    conversation.AssistantContentDeltaDict,
+                    tag_provider_delta(delta, presentation_item),
+                )
+            return delta
+
         normalized = normalized_responses_stream(chat_log, result, request_usage)
         if moderate_azure:
             # Buffer provider events before translation so replay and each
@@ -3074,11 +3526,11 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 ),
             )
         async with (
-            provider_output_presentation(chat_log) as select_output,
             aclosing(
                 ordered_output_events(
                     normalized,
                     record_web_search=request_usage.record_web_search,
+                    cutoff=cutoff,
                     validate_native=_validate_native_response_item,
                     recover_usage=lambda: async_recover_trailing_usage(
                         result, request_usage
@@ -3089,18 +3541,39 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             async for event in events:
                 event_count += 1
                 event_type = getattr(event, "type", "")
+                if answer_only:
+                    if event_type in {
+                        "error",
+                        "response.error",
+                        "response.failed",
+                        "response.incomplete",
+                    }:
+                        raise HomeAssistantError(
+                            "OpenAI could not complete the camera answer"
+                        )
+                    if event_type in {
+                        "response.output_item.added",
+                        "response.output_item.done",
+                    }:
+                        item_type = getattr(event.item, "type", "")
+                        if item_type == "reasoning":
+                            continue
+                        if item_type != "message":
+                            raise HomeAssistantError(
+                                "OpenAI returned an action during a camera answer"
+                            )
                 if event_type == "response.output_item.added":
-                    select_output(event.item)
+                    presentation_item = event.item
                     item_type = getattr(event.item, "type", "")
                     if item_type == "message":
-                        message.start(event.item)
+                        message.start(event.item, getattr(event, "output_index", None))
                     if item_type in {
                         "message",
                         "function_call",
                         "reasoning",
                         "web_search_call",
                     }:
-                        yield {"role": "assistant"}
+                        yield display_delta({"role": "assistant"})
                     continue
 
                 if event_type in {
@@ -3111,7 +3584,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     "response.content_part.done",
                 }:
                     if text := message.observe(event):
-                        yield {"content": text}
+                        yield display_delta({"content": text})
                     continue
 
                 if event_type == "response.output_text.annotation.added":
@@ -3131,10 +3604,14 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 if event_type == "response.output_item.done":
                     item = event.item
                     item_type = getattr(item, "type", "")
+                    if item_type == "message":
+                        cutoff.finish(message, event)
                     if (
                         item_type in {"message", "function_call"}
                         and getattr(item, "status", None) == "incomplete"
                     ):
+                        if item_type == "message":
+                            message = ResponseMessageText()
                         incomplete_item_error = ProviderStreamError(
                             "Provider marked an output item incomplete without an incomplete response",
                             error_type="invalid_event_sequence",
@@ -3154,21 +3631,31 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                 "Provider returned an unfinished assistant message",
                                 error_type="invalid_event_sequence",
                             )
-                        if not message.opened:
-                            yield {"role": "assistant"}
                         if (
                             getattr(item, "phase", None) is not None
                             or not message.opened
                         ):
-                            select_output(item)
+                            presentation_item = item
+                        if not message.opened:
+                            yield display_delta({"role": "assistant"})
                         for text in message.complete(item):
-                            yield {"content": text}
+                            yield display_delta({"content": text})
                         # Preserve native replay only when the provider supplied
                         # the message body. Legacy markers often carry no body.
                         if getattr(item, "content", None) is not None:
+                            # Some providers identify a final answer only at
+                            # open. Keep that fact separate from native replay.
+                            if (
+                                confirmed_native is not None
+                                and is_confirmed_final_answer(presentation_item)
+                            ):
+                                confirmed_native.add(id(item))
                             yield {"native": item}
-                        elif message.phase == "commentary":
-                            yield {"native": {"type": "message", "phase": "commentary"}}
+                        elif (phase := getattr(presentation_item, "phase", None)) in {
+                            "commentary",
+                            "final_answer",
+                        }:
+                            yield {"native": {"type": "message", "phase": phase}}
                         message = ResponseMessageText()
                     elif item_type == "function_call":
                         if getattr(item, "status", None) not in (None, "completed"):
@@ -3257,16 +3744,26 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         if message.parts:
                             # Some legacy streams provide a single implicit plain
                             # text answer and a response-level terminal frame.
-                            yield {"role": "assistant"}
-                            select_output(None)
+                            presentation_item = None
+                            yield display_delta({"role": "assistant"})
                             for text in message.remaining():
-                                yield {"content": text}
+                                yield display_delta({"content": text})
                     if event_type == "response.incomplete":
                         reason = (
                             responses_incomplete_reason(response) or "unknown reason"
                         )
                         if reason == "max_output_tokens":
-                            raise TokenLengthExceededError(effective_output_limit)
+                            partial_answer = ""
+                            # An untrusted snapshot is not a usable answer.
+                            with suppress(ProviderStreamError):
+                                partial_answer = cutoff.answer(
+                                    response,
+                                    message,
+                                    prefer_confirmed=prefer_confirmed_answers,
+                                )
+                            raise TokenLengthExceededError(
+                                effective_output_limit, partial_answer=partial_answer
+                            )
                         raise HomeAssistantError(
                             f"OpenAI response incomplete: {reason}"
                         )

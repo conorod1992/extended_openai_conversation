@@ -8,6 +8,19 @@ Request Rules only see text that Home Assistant routes to this conversation agen
 
 Rules are checked in the order shown. The first text match whose **Only when** conditions pass handles the request; a false condition skips that rule. An AI handoff, failed action, denied Guest Mode action, or rule evaluation error stops further matching. Put steps that should run together in one rule, and use **Continue to AI** for a handoff after eligible local completion. Older rules that used **Continue matching** may [require repair](#repairing-rules-that-used-continue-matching).
 
+## Create a shortcut by voice
+
+Open **Capabilities → Home Assistant & local handling → Shortcuts** for the assistant. **Who can create shortcuts?** defaults to **Off**. You can allow **Admins only**, **Selected signed-in users**, or **Anyone using this assistant**. Anyone includes unsigned requests from shared satellites. Guest Mode blocks creation unless you also allow it there. Guest tool and device restrictions still apply.
+
+Try “When I say movie night, turn off the hall light and set the lounge light to 20 percent.” The built-in creation tool saves an enabled Request Rule with an exact trigger phrase. The tool does not run the actions. Check the rule under **Capabilities → Request Rules**. If the assistant cannot confirm the save, check there before asking again. **Preview match** tests the trigger without running it.
+
+- Use one to five immediate actions. Each action can turn one Assist-exposed light or media player on or off. Turning on a light can also set brightness from 1 to 100 percent.
+- Creation permission controls who can save new shortcuts. Turning it off leaves saved rules in place. Disable or delete a rule to stop it. When someone uses the phrase, the assistant checks current exposure, the caller's control permissions for signed-in requests, and Guest Mode restrictions. Unsigned requests have no signed-in user's permissions.
+- If an action is denied or its outcome is uncertain, later steps stop. Earlier steps may already have run. Check the devices before repeating the phrase.
+- Editing or duplicating a voice shortcut keeps these action limits. For scripts, templates or an AI handoff, create a separate rule. Existing manually authored rules keep their normal script behavior.
+
+If a configured Function Tool already uses `create_request_rule`, it keeps that name and the built-in creation tool stays unavailable. Rename the configured tool if you want to enable built-in creation.
+
 ## Build a rule
 
 The editor follows the way a command is usually designed:
@@ -152,6 +165,11 @@ add {item} to {list_name}
 ```
 
 `add semi skimmed milk to weekly shopping` captures `item = semi skimmed milk` and `list_name = weekly shopping`.
+
+The matcher compares free-text lengths first, in capture order. In
+`add [{count=1..20}] {item}`, “add 3 apples” gives a count of 3 and an item of
+“apples”. “Add 25 apples” leaves the count empty and captures “25 apples” as
+the item. Make the count mandatory if you need to enforce the range.
 
 To exclude an optional comma separator, write `turn on {thing}[,] please`.
 Both `turn on kitchen, please` and `turn on kitchen please` capture `kitchen`.

@@ -108,6 +108,8 @@
     "tests_real_ha/test_service_registry_acceptance.py",
     "tests_real_ha/test_service_target_exclusions.py",
     "tests_real_ha/test_shared_service_lifecycle.py",
+    "tests_real_ha/test_assistant_response_preferences.py",
+    "tests_real_ha/test_simple_request_rules.py",
     "tests_real_ha/test_sibling_subentry_inflight_reload.py",
     "tests_real_ha/test_subentry_runtime_policy_isolation.py",
     "tests_real_ha/test_subsystem_lifecycle_apis.py",
@@ -536,6 +538,18 @@
       "job": "stable",
       "selector": "tests_real_ha/",
       "reason": "test_request_rules_live_management runs in genuine HA acceptance; Enhanced retains its separate targeted stress campaigns."
+    },
+    "tests_real_ha/test_assistant_response_preferences.py": {
+      "workflow": "real-ha.yml",
+      "job": "stable",
+      "selector": "tests_real_ha/",
+      "reason": "Assistant upgrade, verbosity, and cutoff recovery run in ordinary genuine HA acceptance."
+    },
+    "tests_real_ha/test_simple_request_rules.py": {
+      "workflow": "real-ha.yml",
+      "job": "stable",
+      "selector": "tests_real_ha/",
+      "reason": "Direct Request Rule creation and authorization run in ordinary genuine HA acceptance."
     },
     "tests_real_ha/test_runtime_reauthentication.py": {
       "workflow": "real-ha.yml",

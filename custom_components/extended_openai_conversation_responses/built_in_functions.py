@@ -6,8 +6,14 @@ from copy import deepcopy
 from typing import Any
 
 from .action_timing import ACTION_TIMING_OPTION
+from .native_function_schema_migration import stock_execute_services_schema
 from .resource_limits import MAX_NATIVE_SERVICE_ACTIONS
-from .safety_hardening import MAX_HISTORY_ENTITY_IDS, MAX_STATISTIC_SPAN_BY_PERIOD
+from .safety_hardening import (
+    MAX_HISTORY_ENTITY_IDS,
+    MAX_HISTORY_SPAN,
+    MAX_STATISTIC_SPAN_BY_PERIOD,
+)
+from .state_history_contract import LAST_STATE_LOOKBACK_DAYS
 
 _SERVICE_DATA_DESCRIPTION = (
     "Any valid Home Assistant service data accepted by the selected service. Include "
@@ -62,6 +68,47 @@ def _preset(
     }
 
 
+def _state_history_preset(
+    label: str, name: str, description: str, *, last_change: bool = False
+) -> dict[str, Any]:
+    properties = {
+        "entity_id": {
+            "type": "string",
+            "description": "One resolved Assist-exposed entity ID.",
+        },
+        "state": {
+            "type": "string",
+            "description": (
+                "Exact raw HA state, for example on in 'on (Open)' for a door binary sensor. "
+                "Use the device context and entity domain. "
+                + (
+                    "Omit to match any known raw state transition."
+                    if last_change
+                    else "Use the raw value without the label or unit."
+                )
+            ),
+        },
+        "start_time": {
+            "type": "string",
+            "description": "Inclusive ISO 8601 start time.",
+        },
+        "end_time": {"type": "string", "description": "Exclusive ISO 8601 end time."},
+    }
+    if last_change:
+        description += (
+            f" Supply both times for an explicit window or omit both to search the last "
+            f"{LAST_STATE_LOOKBACK_DAYS} days. The result states the effective window."
+        )
+    return _preset(
+        label,
+        name,
+        description
+        + f" Explicit windows may span at most {MAX_HISTORY_SPAN.days} days. Use get_history for timelines or historical attributes.",
+        properties,
+        ["entity_id"] if last_change else list(properties),
+    )
+
+
 BUILT_IN_FUNCTION_PRESETS: tuple[dict[str, Any], ...] = (
     _preset(
         "Add automation",
@@ -110,9 +157,10 @@ BUILT_IN_FUNCTION_PRESETS: tuple[dict[str, Any], ...] = (
         "Execute services",
         "execute_service",
         (
-            "Execute one or more Home Assistant services on exposed targets. Supply "
-            "service-specific fields inside service_data when the requested action "
-            "needs them."
+            "Run Home Assistant actions on exposed targets, including actions that "
+            "return data. Supply action-specific fields inside service_data. For "
+            "a forecast, call weather.get_forecasts with an exposed weather entity "
+            "and set service_data.type to hourly or daily, as supported by the entity."
         ),
         {
             "list": {
@@ -173,6 +221,27 @@ BUILT_IN_FUNCTION_PRESETS: tuple[dict[str, Any], ...] = (
         },
         ["entity_ids"],
     ),
+    _state_history_preset(
+        "Get time in state",
+        "get_time_in_state",
+        "Find how long the entity was in a raw state during the window, including a trustworthy carried-in state. Describe partial duration as observed only.",
+    ),
+    _state_history_preset(
+        "Get last state change",
+        "get_last_state_change",
+        "Find the latest confirmed change between known raw states, optionally into a target state. If change_status is latest_observed, a later change could be missing. Distinguish none from unknown.",
+        last_change=True,
+    ),
+    _state_history_preset(
+        "Check whether a state occurred",
+        "state_occurred_within_range",
+        "Check whether the entity was in the raw state at any time in the window, including a trustworthy carried-in state. occurred is true, false, or null for unknown.",
+    ),
+    _state_history_preset(
+        "Count state entries",
+        "count_state_entries",
+        "Count confirmed transitions from a different known raw state into the target state. A carried-in state contributes zero entries. Report partial counts as observed only.",
+    ),
     _preset(
         "Get energy configuration",
         "get_energy",
@@ -224,6 +293,47 @@ BUILT_IN_FUNCTION_PRESETS: tuple[dict[str, Any], ...] = (
         "Return the current Home Assistant user's display name.",
     ),
 )
+
+
+def execute_services_preset() -> dict[str, Any]:
+    """Return a detached copy of the maintained timing-aware preset."""
+    return deepcopy(
+        next(
+            preset["tool"]
+            for preset in BUILT_IN_FUNCTION_PRESETS
+            if preset["implementation"] == "execute_service"
+        )
+    )
+
+
+def can_upgrade_execute_services(tool: dict[str, Any]) -> bool:
+    """Offer the upgrade only on an unmodified batch action contract."""
+    return tool.get(ACTION_TIMING_OPTION) is not True and (
+        stock_execute_services_schema(tool)
+        or (
+            tool.get("function") == {"type": "native", "name": "execute_service"}
+            and isinstance(spec := tool.get("spec"), dict)
+            and not (spec.keys() - {"name", "description", "strict", "parameters"})
+            and spec.get("strict") is False
+            and spec.get("parameters")
+            == execute_services_preset()["spec"]["parameters"]
+        )
+    )
+
+
+def timing_upgrade_tools(tools: Any) -> list[str]:
+    """Project backend-verified eligibility without changing authored cards."""
+    return (
+        [
+            tool["spec"]["name"]
+            for tool in tools
+            if isinstance(tool, dict)
+            and can_upgrade_execute_services(tool)
+            and isinstance(tool["spec"].get("name"), str)
+        ]
+        if isinstance(tools, list)
+        else []
+    )
 
 
 def built_in_function_catalog(

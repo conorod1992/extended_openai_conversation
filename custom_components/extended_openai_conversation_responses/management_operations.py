@@ -8,7 +8,15 @@ Frontend effects remain local to each bundle and are checked for consistency.
 from typing import Any
 
 TOOL_MUTATIONS = frozenset(
-    {"save", "set_enabled", "delete", "save_group", "delete_group", "ha_add"}
+    {
+        "save",
+        "set_enabled",
+        "delete",
+        "save_group",
+        "delete_group",
+        "ha_add",
+        "upgrade_timing",
+    }
 )
 _CONFIGURATION_TIMING_ACTIONS = frozenset({"get", "save", "update"})
 

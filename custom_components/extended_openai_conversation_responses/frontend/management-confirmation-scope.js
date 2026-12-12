@@ -18,6 +18,15 @@ export function assistantScopeLabel(agent) {
   return entryTitle && entryTitle !== title ? `${title} — ${entryTitle}` : title;
 }
 
+export function restoreConfirmationFocus(panel, button) {
+  // A disabled opener can't receive native focus when the dialog closes.
+  // Chromium may still report Cancel as active until the next layout.
+  const active = panel.shadowRoot.activeElement;
+  const doc = panel.ownerDocument;
+  if (button?.isConnected && (active?.closest("#confirm-dialog:not([open])")
+      || !active && doc.activeElement === doc.body)) button.focus({preventScroll:true});
+}
+
 function addScopeNode(container, className, agentLabel, subject = "") {
   if (!container) return;
   let node = container.querySelector(`.${className}`);
@@ -38,8 +47,11 @@ function addScopeNode(container, className, agentLabel, subject = "") {
 }
 
 
-export function enhanceConfirmationScope(panel, subject = "") {
+export function enhanceConfirmationScope(panel, subject, agent) {
   const dialog = panel.shadowRoot?.querySelector("#confirm-dialog");
   const body = dialog?.querySelector(".dialog-body");
-  addScopeNode(body, "eoc-confirm-scope", assistantScopeLabel(panel._selectedAgent?.()), subject);
+  addScopeNode(body, "eoc-confirm-scope", assistantScopeLabel(agent), subject);
+  const scope = body?.querySelector(".eoc-confirm-scope");
+  if (scope) scope.id = "confirm-scope";
+  dialog?.setAttribute("aria-describedby", scope ? "confirm-message confirm-scope" : "confirm-message");
 }

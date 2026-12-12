@@ -1,3 +1,4 @@
+import {CONFIG_OWNER_BY_KEY} from "./management-config-owners.js";
 import {enhancementChanged} from "./management-enhancement-state.js";
 import {MODEL_PARAMETERS} from "./management-model-parameters.js";
 import {storeRuntimeGuidance} from "./management-data-state.js";
@@ -66,18 +67,40 @@ export function apiModeConsequence(config = {}, guidance = {}) {
   };
 }
 
+export function cameraGuidance(config, runtime) {
+  if (!config.camera_inspection) return null;
+  const models = runtime.camera_models;
+  const mode = config.api_mode === "auto"
+    ? runtime.camera_route_model === config.chat_model && runtime.effective_api_mode : config.api_mode;
+  const [reason, key] = models?.length === 0 ? ["Inactive on this provider connection"]
+    : Number(config.max_function_calls_per_conversation) === 0 ? ["Tool calls are off", "max_function_calls_per_conversation"]
+    : models && !models.includes(config.chat_model) ? ["Inactive for this model", "chat_model"]
+    : mode === "chat_completions" ? ["Responses API is required", "api_mode"] : [];
+  const [page, subsection] = key ? CONFIG_OWNER_BY_KEY[key].split("/") : [];
+  return {
+    kind: reason ? "warning" : "info",
+    title: reason || (models && mode === "responses" ? "Eligible camera route" : "Check the route in Request Preview"),
+    text: "Requires a supported model on direct OpenAI Responses. Guest Mode blocks camera use. Request Rules and camera access can change availability.",
+    action: key ? {
+      label: key === "chat_model" ? "Review model" : "Review request settings",
+      page, subsection, target: "config-" + key,
+    } : null,
+  };
+}
+
 export function webSearchConflict(config = {}, guidance = {}) {
   const status = guidance.web_search || {};
   if (!config.web_search || status.available !== false) return null;
   if (status.reason === "requires_responses") {
+    const [page, subsection] = CONFIG_OWNER_BY_KEY.api_mode.split("/");
     return {
       kind: "warning",
       title: "Web Search cannot run with the current API format",
       text: status.message || "Web Search requires the Responses API.",
       action: {
         label: "Review API format",
-        page: "assistant",
-        subsection: "basics",
+        page,
+        subsection,
         target: "config-api_mode",
       },
     };
@@ -206,6 +229,23 @@ function decorateProviderGuidance(panel) {
   const config = activeConfig(panel);
   const runtime = activeRuntimeGuidance(panel);
 
+  const camera = root.querySelector('[data-field="camera_inspection"]');
+  if (camera) {
+    const guidance = cameraGuidance(config, runtime);
+    placeGuidance(panel, camera, "afterend", guidance, "camera");
+    const control = camera.querySelector("input");
+    const descriptions = new Set((control.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean));
+    descriptions.delete("camera-guidance");
+    if (guidance) {
+      const note = root.querySelector('[data-eoc-guidance-generated="camera"]');
+      note.id = "camera-guidance";
+      note.setAttribute("role", "status");
+      descriptions.add(note.id);
+    }
+    if (descriptions.size) control.setAttribute("aria-describedby", [...descriptions].join(" "));
+    else control.removeAttribute("aria-describedby");
+  }
+
   const apiMode = root.querySelector('[data-field="api_mode"]');
   const auto = apiModeConsequence(config, runtime);
   placeGuidance(panel, apiMode, "beforeend", auto, "api-mode-auto");
@@ -283,7 +323,7 @@ export function enhanceConfigurationGuidance(panel) {
   enhanceGroup(panel, "model", [MODEL_PARAMETERS.map((spec) => config[spec.key]), capabilities, panel._result?.options || panel._configData?.options], decorateModelParameters);
   enhanceGroup(panel, "dependencies", [config.conversation_continuity, config.web_search, config.archive_enabled, config.speech_processing_enabled, config.local_intents_enabled, panel._result?.local_handling || panel._configData?.local_handling], decorateDependencies);
   enhanceGroup(panel, "memory", [config.memory_retrieval_mode], decorateMemory);
-  enhanceGroup(panel, "provider", [config.api_mode, config.web_search, config.web_search_context, config.skills, activeRuntimeGuidance(panel)], decorateProviderGuidance);
+  enhanceGroup(panel, "provider", [config.camera_inspection, config.chat_model, config.max_function_calls_per_conversation, config.api_mode, config.web_search, config.web_search_context, config.skills, activeRuntimeGuidance(panel)], decorateProviderGuidance);
   enhanceGroup(panel, "search", [capabilities, panel._eocSearchResultsRevision], decorateSearchAvailability);
   bindGuidanceRoutes(panel);
 }
@@ -309,7 +349,7 @@ function refreshRuntimeGuidance(panel) {
 }
 
 export function configurationGuidanceChanged(panel, key, committed = false) {
-  if (["conversation_continuity", "web_search", "archive_enabled", "speech_processing_enabled", "local_intents_enabled", "memory_retrieval_mode", "api_mode", "web_search_context", "skills", ...MODEL_PARAMETERS.map((spec) => spec.key)].includes(key)) queueEnhance(panel);
+  if (["camera_inspection", "chat_model", "max_function_calls_per_conversation", "conversation_continuity", "web_search", "archive_enabled", "speech_processing_enabled", "local_intents_enabled", "memory_retrieval_mode", "api_mode", "web_search_context", "skills", ...MODEL_PARAMETERS.map((spec) => spec.key)].includes(key)) queueEnhance(panel);
   if (key === "api_mode" && committed) refreshRuntimeGuidance(panel);
 }
 

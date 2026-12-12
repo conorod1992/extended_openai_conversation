@@ -87,15 +87,17 @@ class RecoveryGuardedStore(Store[dict[str, Any]]):
         """Save inside the same maintenance admission as any required flush."""
         await super().async_save(data)
 
-    async def _async_handle_write_data(self) -> None:
+    async def _async_handle_write_data(self, *args: dict[str, Any] | None) -> None:
         # Delayed Store callbacks enter here before HA takes its native writer
         # lock. Waiting for maintenance while holding that lock would deadlock
         # recovery's own save to this same Store.
+        # Newer HA passes the admitted payload to immediate writes. Preserve
+        # that object so the native writer can settle the correct generation.
         if self._recovery_gate is None:
-            await super()._async_handle_write_data()
+            await super()._async_handle_write_data(*args)
             return
         async with self._recovery_gate.shared(maintenance=True):
-            await _async_settle_store_io(super()._async_handle_write_data())
+            await _async_settle_store_io(super()._async_handle_write_data(*args))
 
     async def _async_write_data(self, data: dict[str, Any]) -> None:
         if self._recovery_gate is None:

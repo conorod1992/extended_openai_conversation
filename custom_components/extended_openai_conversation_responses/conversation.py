@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import replace
@@ -58,6 +58,7 @@ from .agent_configuration import (
 from .agent_maintenance import conversation_request_lease, get_agent_maintenance_gate
 from .assistant_response import final_assistant_text
 from .broadcast_command import async_try_broadcast_command, broadcast_guest_scope
+from .camera_inspection import CameraMenu, camera_tool
 from .completion_events import (
     CompletionMetadata,
     completion_event_scope,
@@ -68,6 +69,7 @@ from .const import (
     CONF_ARCHIVE_MODEL_SEARCH_ENABLED,
     CONF_ARCHIVE_RETENTION_DAYS,
     CONF_ARCHIVE_SESSION_TIMEOUT_MINUTES,
+    CONF_CAMERA_INSPECTION,
     CONF_CHAT_MODEL,
     CONF_CONTINUE_CONVERSATION,
     CONF_CONVERSATION_CONTINUITY,
@@ -210,10 +212,11 @@ from .ha_llm_tools import (
     current_snapshot,
     tool_snapshot_scope,
 )
-from .ha_permissions import bind_active_ha_context
+from .ha_permissions import bind_active_ha_context, get_active_ha_context
 from .ha_tool_result_compat import (
     ExecutionFailure,
     ScheduledExecution,
+    ToolResultPayload,
     make_tool_result_content,
     tool_result_data,
 )
@@ -259,10 +262,19 @@ from .model_tool_results import (
     omit_null_paging_cursor,
 )
 from .mutation_outcomes import mutation_failure
+from .native_read_scope import (
+    collect_history_reads,
+    native_read_scope,
+    withhold_hidden_history,
+)
 from .operation_settlement import async_settle_owned_operation, async_wait_owned_cleanup
 from .operational_errors import log_handled_failure
 from .persistence_hardening import StorageRepairRequired
-from .prompt import admitted_prompt_tools, render_effective_prompt
+from .prompt import (
+    admitted_prompt_tools,
+    async_prepare_exposed_entity_context,
+    render_effective_prompt,
+)
 from .prompt_cache import _PROMPT_CACHE_CONTEXT, prompt_cache_context
 from .regex_execution import async_process_speech_text
 from .request import assemble_integration_function_tools, ha_tool_discovery_references
@@ -303,6 +315,12 @@ from .scope import (
     ResolvedDataScope,
     memory_scope_id,
     resolve_data_scope,
+)
+from .simple_request_rules import (
+    SHORTCUT_TOOL_TYPE,
+    async_create_simple_request_rule,
+    shortcut_creation_tool,
+    shortcut_unavailable_reason,
 )
 from .skill_availability import is_canonical_skill_loader
 from .skill_runtime_availability import effective_tool_runtime_scope
@@ -358,6 +376,9 @@ _ACTIVE_RUNTIME_RECONCILED: ContextVar[bool] = ContextVar(
 )
 _ACTIVE_REQUEST_CONFIG_DATA: ContextVar[Any | None] = ContextVar(
     "extended_openai_active_request_config_data", default=None
+)
+_ACTIVE_CAMERA_ROUTE: ContextVar[Callable[[], bool] | None] = ContextVar(
+    "extended_openai_active_camera_route", default=None
 )
 
 
@@ -1277,6 +1298,7 @@ class ExtendedOpenAIAgentEntity(
                 rule_request: object | None = None
                 lifecycle_token: ConversationLifecycleToken | None = None
                 request_successful = False
+                camera_route_token = _ACTIVE_CAMERA_ROUTE.set(None)
                 turn_token = _ACTIVE_TURN.set(
                     ConversationTurnContext(
                         scope=scope,
@@ -1472,6 +1494,43 @@ class ExtendedOpenAIAgentEntity(
                             if self._request_rule_runtime is not None
                             else dict(self.subentry.data)
                         )
+                        guest = self._guest_mode
+                        if (
+                            request_options.get(CONF_CAMERA_INSPECTION) is True
+                            and guest is not None
+                            and guest.authoritative_available
+                        ):
+                            guest_epoch = guest.access_epoch
+                            config_data = self.subentry.data
+                            rules = self._request_rules
+                            revision = rules.revision() if rules is not None else None
+                            override = (
+                                evaluation.request_override if evaluation else None
+                            )
+
+                            def camera_route_is_current() -> bool:
+                                return bool(
+                                    self.subentry.data is config_data
+                                    and self._guest_mode is guest
+                                    and guest.authoritative_available
+                                    and guest.access_epoch is guest_epoch
+                                    and self._request_rules is rules
+                                    and (rules is None or rules.revision() == revision)
+                                    and self._request_rule_runtime is rule_runtime
+                                    and (
+                                        rule_runtime is None
+                                        or rule_runtime.effective_options(
+                                            config_data,
+                                            rule_session_key,
+                                            override,
+                                            timeout_minutes,
+                                        )
+                                        == request_options
+                                    )
+                                    and not self._effective_guest_policy().guest_active
+                                )
+
+                            _ACTIVE_CAMERA_ROUTE.set(camera_route_is_current)
                         if evaluation is not None and request_rule_changes_routing(
                             evaluation.match.rule
                         ):
@@ -1590,6 +1649,7 @@ class ExtendedOpenAIAgentEntity(
                                     if lifecycle_token is not None:
                                         end_conversation_lifecycle(lifecycle_token)
                     finally:
+                        _ACTIVE_CAMERA_ROUTE.reset(camera_route_token)
                         _ACTIVE_TURN.reset(turn_token)
 
     async def _async_dispatch_message(
@@ -1770,6 +1830,16 @@ class ExtendedOpenAIAgentEntity(
 
         # Get exposed entities for function tools
         exposed_entities = self._get_exposed_entities()
+        camera_route = _ACTIVE_CAMERA_ROUTE.get()
+        # Do not resolve an old prompt name against a new camera after
+        # memory retrieval, translation loading or request preparation.
+        camera_menu = (
+            CameraMenu(
+                camera_tool(self.hass, exposed_entities), self._get_exposed_entities
+            )
+            if camera_route is not None and camera_route()
+            else None
+        )
 
         record_debug_phase("memory_retrieval")
         retrieved_memories = await self._async_retrieve_memories(
@@ -1790,6 +1860,9 @@ class ExtendedOpenAIAgentEntity(
         )
 
         record_debug_phase("prompt_preparation")
+        await async_prepare_exposed_entity_context(
+            self.hass, self.subentry.data, exposed_entities
+        )
         system_prompt = ""
         last_prompt_variant: tuple[frozenset[str], bool, bool, bool] | None = None
 
@@ -1825,7 +1898,14 @@ class ExtendedOpenAIAgentEntity(
                 last_prompt_variant = key
             return system_prompt
 
-        # Call the LLM
+        def require_provider_access() -> None:
+            self._require_guest_continuity_access()
+            # Tool projection, other calls and request assembly can all yield.
+            # The prepared request already contains the old data, so abort it.
+            if withhold_hidden_history(chat_log, self._get_exposed_entities):
+                raise HomeAssistantError(
+                    "History access changed during this request. The result was withheld."
+                )
 
         # Keep originals alive through recovery even if preparation/pruning replaces them.
         existing_content = tuple(chat_log.content)
@@ -1837,6 +1917,8 @@ class ExtendedOpenAIAgentEntity(
                 check_aba()
             continue_mode = _get_continue_conversation_mode(self.subentry.data)
             group_session_active = _ACTIVE_TURN.get().function_group_session is not None
+            # Also remove evidence withdrawn between turns before serializing it.
+            withhold_hidden_history(chat_log, self._get_exposed_entities)
             conditional_decision = await self._async_handle_chat_log(
                 chat_log,
                 function_tools=[],
@@ -1846,7 +1928,7 @@ class ExtendedOpenAIAgentEntity(
                     continue_mode == CONTINUE_CONVERSATION_CONDITIONAL
                 ),
                 function_tools_factory=self._get_function_tools,
-                before_provider_request=self._require_guest_continuity_access,
+                before_provider_request=require_provider_access,
                 function_group_loader=(
                     self._load_function_groups if group_session_active else None
                 ),
@@ -1860,6 +1942,9 @@ class ExtendedOpenAIAgentEntity(
                 ),
                 request_options=request_options,
                 prompt_for_admitted_tools=prompt_for_admitted_tools,
+                camera_route_is_current=camera_route,
+                camera_menu=camera_menu,
+                recover_output_cutoff=True,
             )
             continuation_accepted = True
         except asyncio.CancelledError:
@@ -1888,7 +1973,10 @@ class ExtendedOpenAIAgentEntity(
             if not continuation_accepted:
                 remember_unacknowledged_calls(self, chat_log, existing_content_ids)
 
-        clear_unacknowledged_calls(self, chat_log.conversation_id)
+        if conditional_decision == "output_limit":
+            remember_unacknowledged_calls(self, chat_log, existing_content_ids)
+        else:
+            clear_unacknowledged_calls(self, chat_log.conversation_id)
         clear_entity_retirement_failure(self)
 
         # Fire conversation finished event
@@ -1919,7 +2007,9 @@ class ExtendedOpenAIAgentEntity(
                 if requested_conversation_reset() is not None
                 else chat_log.conversation_id
             ),
-            continue_conversation=_resolve_continue_conversation(
+            continue_conversation=False
+            if conditional_decision == "output_limit"
+            else _resolve_continue_conversation(
                 continue_mode,
                 original_text.strip().endswith(("?", ";", "\uff1f")),
                 conditional_decision,
@@ -2722,7 +2812,7 @@ class ExtendedOpenAIAgentEntity(
         """Get the effective configured and integration-owned function tools."""
         assembly_started = time.monotonic()
         try:
-            configured_tools = self._get_configured_function_tools()
+            configured_tools = catalogue = self._get_configured_function_tools()
             policy = self._effective_guest_policy()
             groups = _request_function_groups(self, configured_tools)
             manager = getattr(self, "skill_manager", None)
@@ -2754,7 +2844,7 @@ class ExtendedOpenAIAgentEntity(
                 result = list(assembly.tools)
                 result.extend(
                     ExtendedOpenAIAgentEntity._get_integration_function_tools(
-                        self, configured_tools, policy
+                        self, configured_tools, policy, catalogue=catalogue
                     )
                 )
                 record_tool_assembly(self, result, assembly_started)
@@ -2771,11 +2861,15 @@ class ExtendedOpenAIAgentEntity(
             raise FunctionLoadFailed() from e
 
     def _get_integration_function_tools(
-        self, configured_tools: list[dict[str, Any]], policy: GuestCapabilityPolicy
+        self,
+        configured_tools: list[dict[str, Any]],
+        policy: GuestCapabilityPolicy,
+        *,
+        catalogue: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         """Assemble the integration tools for the active request and owner."""
         scope = _ACTIVE_TURN.get().scope
-        return assemble_integration_function_tools(
+        result = assemble_integration_function_tools(
             self.subentry.data,
             {
                 tool.get("spec", {}).get("name")
@@ -2800,6 +2894,22 @@ class ExtendedOpenAIAgentEntity(
                 is not None
             ),
         )
+        if (
+            shortcut_unavailable_reason(
+                self.hass,
+                self.subentry.data,
+                get_active_ha_context(),
+                guest_available=getattr(
+                    getattr(self, "_guest_mode", None), "authoritative_available", False
+                ),
+                policy=policy,
+                configured_tools=configured_tools,
+                catalogue=catalogue if catalogue is not None else configured_tools,
+            )
+            is None
+        ):
+            result.append(shortcut_creation_tool())
+        return result
 
     def _get_configured_function_tools(self) -> list[dict[str, Any]]:
         """Return this request's projected tools, or build them for direct callers."""
@@ -2831,7 +2941,7 @@ class ExtendedOpenAIAgentEntity(
             }
         if preview:
             session = replace(session, loaded_group_ids=session.loaded_group_ids.copy())
-        configured_tools = self._get_configured_function_tools()
+        configured_tools = catalogue = self._get_configured_function_tools()
         policy = self._effective_guest_policy()
         groups = _request_function_groups(self, configured_tools)
         manager = getattr(self, "skill_manager", None)
@@ -2855,7 +2965,7 @@ class ExtendedOpenAIAgentEntity(
                 catalogue_only=catalogue_only,
                 integration_tools=(
                     ExtendedOpenAIAgentEntity._get_integration_function_tools(
-                        self, configured_tools, policy
+                        self, configured_tools, policy, catalogue=catalogue
                     )
                     if admission.max_tools is not None
                     else None
@@ -2920,6 +3030,7 @@ class ExtendedOpenAIAgentEntity(
                     getattr(getattr(self, "subentry", None), "data", {})
                 ),
                 execution_attempt(self, tool_input, function_tool) as execution,
+                collect_history_reads() as history_reads,
             ):
                 content = await self._async_dispatch_function_tool(
                     function_tool, tool_input, llm_context, exposed_entities
@@ -2932,9 +3043,20 @@ class ExtendedOpenAIAgentEntity(
             )
 
             if not local_results_requested():
-                content, result_characters = await project_tool_result_with_size(
-                    content
-                )
+                if history_reads:
+                    content, result_characters = await project_tool_result_with_size(
+                        content, prepare_wire=True
+                    )
+                    payload = tool_result_data(content)
+                    if not isinstance(payload, ToolResultPayload):
+                        raise HomeAssistantError(
+                            "Could not verify history result scope"
+                        )
+                    payload.history_entities = frozenset(history_reads)
+                else:
+                    content, result_characters = await project_tool_result_with_size(
+                        content
+                    )
             successful = True
             return cast(conversation.ToolResultContent, content)
         except BaseException as err:
@@ -2985,6 +3107,33 @@ class ExtendedOpenAIAgentEntity(
             check_aba()
         function_type = function_tool.get("function", {}).get("type")
         policy = self._effective_guest_policy()
+        if function_type == SHORTCUT_TOOL_TYPE:
+            args = tool_input.tool_args
+            try:
+                if not isinstance(args, Mapping) or args.keys() != {
+                    "phrase",
+                    "actions",
+                }:
+                    raise HomeAssistantError(
+                        "Provide the literal phrase and its concrete actions"
+                    )
+                shortcut_result = await async_create_simple_request_rule(
+                    self.hass,
+                    self.entry.entry_id,
+                    self.subentry.subentry_id,
+                    context=get_active_ha_context(),
+                    phrase=args["phrase"],
+                    actions=args["actions"],
+                    live_guest_policy=self._effective_guest_policy,
+                )
+            except (HomeAssistantError, ValueError) as err:
+                shortcut_result = {"status": "not_saved", "description": str(err)}
+            return make_tool_result_content(
+                agent_id=self.entity_id,
+                tool_call_id=tool_input.id,
+                tool_name=tool_input.tool_name,
+                tool_result={"result": dict(shortcut_result)},
+            )
         if function_type == "ha_llm" and policy.guest_active:
             return self._tool_result(tool_input, guest_mode_denial_result())
         if function_type == SCHEDULED_ACTION_TOOL_TYPE:
@@ -3116,8 +3265,6 @@ class ExtendedOpenAIAgentEntity(
                     get_exposed_entities(self.hass), control=control
                 )
             try:
-                from .native_read_scope import native_read_scope
-
                 with (
                     ha_actions.action_target_revalidation(
                         self._require_current_action_targets

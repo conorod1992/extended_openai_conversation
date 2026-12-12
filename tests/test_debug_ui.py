@@ -37,7 +37,9 @@ class _Manager:
     def status(self) -> dict[str, Any]:
         return {"enabled": self.enabled, "limit": self.limit}
 
-    def configure(self, *, enabled: Any, limit: Any) -> None:
+    def configure(
+        self, *, enabled: Any, limit: Any, capture_camera_frames: bool | None = None
+    ) -> None:
         self.configure_calls.append((enabled, limit))
         if enabled is not None:
             self.enabled = enabled
@@ -47,6 +49,9 @@ class _Manager:
     def clear(self) -> int:
         self.clear_calls += 1
         return 3
+
+    def get_capture(self, debug_id: str) -> None:
+        return None
 
 
 async def _call_websocket(hass: Any, connection: Any, msg: dict[str, Any]) -> None:

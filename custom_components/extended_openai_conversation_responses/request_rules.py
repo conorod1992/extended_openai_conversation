@@ -22,7 +22,7 @@ import json
 import logging
 import re
 from time import monotonic
-from typing import Any, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 import unicodedata
 from urllib.parse import quote
 from uuid import uuid4
@@ -33,6 +33,7 @@ from homeassistant.exceptions import HomeAssistantError, TemplateError
 from homeassistant.helpers import condition as ha_condition, config_validation as cv
 from homeassistant.helpers.script import Script, async_validate_actions_config
 from homeassistant.helpers.script_variables import ScriptVariables
+from homeassistant.helpers.storage import get_internal_store_manager
 from homeassistant.helpers.template import Template, is_template_string
 from homeassistant.helpers.trace import StopReason, script_execution_cv
 from homeassistant.helpers.typing import UNDEFINED
@@ -95,6 +96,12 @@ from .script_structure import (
     normalize_script_containers as _normalize_script_containers,
     rewrite_script_actions,
     script_selector_fields,
+)
+from .shortcut_actions import (
+    SHORTCUT_VERSION,
+    SHORTCUT_VERSION_FIELD,
+    async_run_shortcut,
+    shortcut_records,
 )
 from .storage_namespaces import REQUEST_RULES_PREFIX as STORAGE_KEY_PREFIX
 from .strict_store import PropagatingWriteStore
@@ -940,8 +947,15 @@ class RequestRules:
         *,
         expected_revision: str | None = None,
         check_configuration: Callable[[], None] | None = None,
+        unclaimed_phrase: str | None = None,
+        shortcut: bool = False,
+        report_save_outcome: bool = False,
     ) -> dict[str, Any]:
-        """Create a Rule, checking its prepared configuration under the write lock."""
+        """Create a Rule, checking its prepared configuration under the write lock.
+
+        When reporting the save outcome, return a disk-confirmed creation even
+        after a lost acknowledgement and retain explicit evidence on failures.
+        """
         if not isinstance(value, Mapping):
             raise ValueError("rule must be an object")
         async with self._lock:
@@ -951,12 +965,30 @@ class RequestRules:
             if len(self._rules) >= MAX_RULES:
                 raise ValueError("Request Rule limit reached")
             raw = dict(value)
+            if SHORTCUT_VERSION_FIELD in raw:
+                raise ValueError("Shortcut provenance is assigned by the assistant")
+            if shortcut:
+                raw[SHORTCUT_VERSION_FIELD] = SHORTCUT_VERSION
             raw.setdefault("id", uuid4().hex)
             raw.setdefault("order", len(self._rules))
             rule = validate_rule(raw)
             self._require_group(rule)
             if any(item["id"] == rule["id"] for item in self._rules):
                 raise ValueError("rule id already exists")
+            if unclaimed_phrase is not None:
+                # Check the committed matcher while no create, edit or move
+                # can change precedence. Conditional matches can intercept a
+                # future invocation even if their conditions are false now.
+                try:
+                    conflict = await asyncio.to_thread(self.match, unclaimed_phrase)
+                except SentenceMatchLimitError as err:
+                    raise HomeAssistantError(
+                        "Could not check the trigger for Request Rule conflicts"
+                    ) from err
+                if conflict is not None:
+                    raise HomeAssistantError(
+                        f"Trigger conflicts with Request Rule {conflict.rule['name']!r}"
+                    )
             await asyncio.to_thread(
                 _validate_total_pattern_states,
                 [*self._rules, rule],
@@ -966,8 +998,8 @@ class RequestRules:
                 check_configuration()
             self._rules.append(rule)
             await self._async_sort_and_compile(check_configuration)
-            await self._async_save_locked()
-        return self.rule_snapshot(rule["id"])
+            await self._async_save_locked(report_outcome=report_save_outcome)
+            return self.rule_snapshot(rule["id"])
 
     def preserves_inactive_pattern(
         self, rule_id: str, value: Mapping[str, Any]
@@ -1027,12 +1059,11 @@ class RequestRules:
         raw.setdefault("order", previous["order"])
         # Ignore caller-supplied provenance. Review at the owning write, using
         # the same rule that supplies field-only edits.
-        if FUNCTION_RESPONSE_VERSION_FIELD in previous:
-            raw[FUNCTION_RESPONSE_VERSION_FIELD] = previous[
-                FUNCTION_RESPONSE_VERSION_FIELD
-            ]
-        else:
-            raw.pop(FUNCTION_RESPONSE_VERSION_FIELD, None)
+        for field_name in (FUNCTION_RESPONSE_VERSION_FIELD, SHORTCUT_VERSION_FIELD):
+            if field_name in previous:
+                raw[field_name] = previous[field_name]
+            else:
+                raw.pop(field_name, None)
         _require_exact_integer_update(previous, raw)
         preserve_inactive = self.preserves_inactive_pattern(rule_id, raw)
         if (
@@ -1669,7 +1700,11 @@ class RequestRules:
         return order_changed
 
     async def _async_save_locked(
-        self, *, reconcile_failure: bool = True, replacing: bool = False
+        self,
+        *,
+        reconcile_failure: bool = True,
+        replacing: bool = False,
+        report_outcome: bool = False,
     ) -> None:
         """Settle each Store write before propagating failure or cancellation."""
         self._require_current_owner()
@@ -1679,36 +1714,52 @@ class RequestRules:
         # The counter belongs to the persisted transaction, so a manager reload
         # keeps its revision and committed A -> B -> A changes remain detectable.
         self._revision_generation += 1
+        outcome: Literal["committed", "rejected", "uncertain"] = "uncertain"
 
         def commit() -> None:
+            nonlocal outcome
             self._remember_committed_state()
+            outcome = "committed"
             if replacing:
                 self._discard_condition_checkers()
                 self._initialized = not self._retired
                 self._repair_required = self._routing_repair_required = False
             self._notify_change()
 
-        await _async_settle_transactional_save(
-            self._store.async_save(
-                {
-                    **self._opaque_fields,
-                    "revision_generation": self._revision_generation,
-                    "defaults": self._defaults,
-                    "wording_groups": self._wording_groups,
-                    "groups": self._groups,
-                    "rules": self._rules,
-                }
-            ),
-            self._restore_committed_state,
-            commit,
-            self._async_reconcile_failed_save if reconcile_failure else None,
-            self._invalidate_after_unreadable_store,
-            reconcile_committed_state=(
-                self._async_sync_condition_checkers
-                if self._initialized or replacing
-                else None
-            ),
-        )
+        async def reconcile() -> None:
+            nonlocal outcome
+            if report_outcome:
+                outcome = await self._async_reconcile_failed_save(confirm_on_disk=True)
+            else:
+                await self._async_reconcile_failed_save()
+
+        try:
+            await _async_settle_transactional_save(
+                self._store.async_save(
+                    {
+                        **self._opaque_fields,
+                        "revision_generation": self._revision_generation,
+                        "defaults": self._defaults,
+                        "wording_groups": self._wording_groups,
+                        "groups": self._groups,
+                        "rules": self._rules,
+                    }
+                ),
+                self._restore_committed_state,
+                commit,
+                reconcile if reconcile_failure else None,
+                self._invalidate_after_unreadable_store,
+                failed_save_outcome=(lambda: outcome) if report_outcome else None,
+                reconcile_committed_state=(
+                    self._async_sync_condition_checkers
+                    if self._initialized or replacing
+                    else None
+                ),
+            )
+        except Exception:
+            if report_outcome and outcome == "committed":
+                return
+            raise
 
     def _notify_change(self) -> None:
         if self._on_change is not None:
@@ -1719,8 +1770,17 @@ class RequestRules:
                     "Request Rule change notification failed (%s)", type(err).__name__
                 )
 
-    async def _async_reconcile_failed_save(self) -> None:
+    async def _async_reconcile_failed_save(
+        self, *, confirm_on_disk: bool = False
+    ) -> Literal["committed", "rejected", "uncertain"]:
         """Adopt the validated Store state when a failed acknowledgement followed rename."""
+        if confirm_on_disk:
+            # HA Store reads prefer pending writes and cached generations over disk.
+            if self._store._data is not None or self._store._load_empty:
+                raise RuntimeError("Request Rules disk generation is unavailable")
+            get_internal_store_manager(self._store.hass).async_invalidate(
+                self._store.key
+            )
         disk_state = RequestRules(self._store)
         await disk_state.async_initialize(persist_migrations=False)
         self._repair_required = disk_state._repair_required
@@ -1767,6 +1827,12 @@ class RequestRules:
             if not matches_committed:
                 self._notify_change()
             await self._async_sync_condition_checkers()
+        if not (self._repair_required or self._routing_repair_required):
+            if matches_candidate:
+                return "committed"
+            if matches_committed:
+                return "rejected"
+        return "uncertain"
 
     def _invalidate_after_unreadable_store(self) -> None:
         """Fail closed when the authoritative Request Rules file cannot be read."""
@@ -2118,6 +2184,7 @@ def validate_rule(
         "ai_input_capture",
         "ai_input_custom",
         FUNCTION_RESPONSE_VERSION_FIELD,
+        SHORTCUT_VERSION_FIELD,
     }
     unknown = set(value) - allowed
     if unknown:
@@ -2264,6 +2331,21 @@ def validate_rule(
         )
     else:
         referenced_slots = _referenced_slots(action) | _legacy_action_slots(raw_action)
+    shortcut = SHORTCUT_VERSION_FIELD in value
+    if shortcut:
+        version = value[SHORTCUT_VERSION_FIELD]
+        if type(version) is not int or version != SHORTCUT_VERSION:
+            raise ValueError("Unsupported shortcut version")
+        if action_type != "local_action" or action["continue_to_ai"]:
+            raise ValueError(
+                "Shortcuts must stay local. Create a separate Request Rule for AI routing."
+            )
+        try:
+            shortcut_records(action["actions"], stored=True)
+        except ValueError as err:
+            raise ValueError(
+                f"{err}. Create a separate Request Rule for other actions."
+            ) from err
     response_version = value.get(FUNCTION_RESPONSE_VERSION_FIELD)
     if FUNCTION_RESPONSE_VERSION_FIELD in value and type(response_version) is not int:
         raise ValueError("Function response version must be an integer")
@@ -2308,6 +2390,7 @@ def validate_rule(
         "id": rule_id,
         "name": name,
         "enabled": enabled,
+        **({SHORTCUT_VERSION_FIELD: SHORTCUT_VERSION} if shortcut else {}),
         "phrases": phrases,
         "match_type": match_type,
         "action_type": action_type,
@@ -3821,6 +3904,23 @@ async def _async_evaluate_matched_rule(
                 return RuleEvaluation(
                     match, True, GUEST_MODE_UNAVAILABLE, successful=False
                 )
+        if SHORTCUT_VERSION_FIELD in rule:
+            # Resolve both responses before an effect can become irreversible.
+            success = resolve_slot_values(action["success_response"], match.slots)
+            failure = await async_run_shortcut(
+                hass,
+                executable_actions,
+                context,
+                policy,
+                resolve_slot_values(action["failure_response"], match.slots),
+                live_guest_policy,
+                commit_execution_snapshot,
+            )
+            if failure is not None:
+                return RuleEvaluation(
+                    match, True, failure, successful=False, terminal=True
+                )
+            return RuleEvaluation(match, True, success)
         try:
             script_actions = _native_action_sequence(executable_actions, match.slots)
             if live_guest_policy is not None:

@@ -215,6 +215,10 @@
       "required": false,
       "kind": "boolean"
     },
+    "request_anchor": {
+      "required": false,
+      "kind": "nonempty_string"
+    },
     "review_token": {
       "required": false,
       "kind": "string"

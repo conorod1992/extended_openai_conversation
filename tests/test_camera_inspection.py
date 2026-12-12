@@ -1,0 +1,670 @@
+"""Camera still transport, action isolation and diagnostic retention."""
+
+import asyncio
+from base64 import b64decode
+from hashlib import sha256
+from inspect import unwrap
+from io import BytesIO
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+from aiohttp import web
+from PIL import Image, ImageDraw
+import pytest
+
+from custom_components.extended_openai_conversation_responses import (
+    camera_inspection as inspection,
+    debug,
+    debug_ui,
+)
+from custom_components.extended_openai_conversation_responses.const import (
+    API_MODE_CHAT_COMPLETIONS,
+    API_MODE_RESPONSES,
+    CONF_API_MODE,
+    CONF_BASE_URL,
+    CONF_CHAT_MODEL,
+    CONF_WEB_SEARCH,
+    DOMAIN,
+)
+from custom_components.extended_openai_conversation_responses.debug_inspection import (
+    export_chunks,
+)
+from custom_components.extended_openai_conversation_responses.entity import (
+    _convert_content_to_responses_param,
+)
+from custom_components.extended_openai_conversation_responses.ha_permissions import (
+    bind_active_ha_context,
+)
+from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
+    make_tool_result_content,
+)
+from homeassistant.components import camera, conversation
+from homeassistant.components.http.const import KEY_HASS_USER
+from homeassistant.core import Context
+from homeassistant.exceptions import HomeAssistantError
+from tests.test_responses_api import (
+    FakeStream,
+    _completed_event,
+    _control_entity,
+    _event,
+    _function_call,
+)
+
+ENTITY = "camera.front_door"
+EXPOSED = [{"entity_id": ENTITY, "name": "Front door"}]
+WRITE_TOOL = {
+    "spec": {
+        "name": "open_gate",
+        "description": "Open the gate",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    "function": {"type": "native", "name": "unused"},
+}
+
+
+def _image(*, color=(35, 40, 42), size=(1100, 700), metadata=False):
+    with Image.new("RGB", size, color) as image:
+        ImageDraw.Draw(image).rectangle((600, 510, 718, 597), fill=(124, 75, 43))
+        buffer = BytesIO()
+        exif = Image.Exif()
+        if metadata:
+            exif[270] = "private EXIF metadata"
+        image.save(buffer, "JPEG", exif=exif)
+        return buffer.getvalue()
+
+
+@pytest.fixture
+def still(hass, monkeypatch):
+    """A simulated exposed native camera whose capture and authority can change."""
+    data = SimpleNamespace(
+        exposed=True,
+        source=Mock(available=True, is_on=True),
+        user=Mock(id="signed-in", is_active=True, is_admin=True),
+        route=True,
+        registry_id="camera-registry-id",
+    )
+    hass.data[inspection.DATA_EXPOSED_ENTITIES] = {}
+    hass.auth.async_get_user.return_value = data.user
+    data.user.permissions.check_entity.return_value = True
+    monkeypatch.setattr(inspection, "async_should_expose", lambda *_: data.exposed)
+    monkeypatch.setattr(inspection, "_current_camera", lambda *_: data.source)
+    monkeypatch.setattr(inspection, "_registry_id", lambda *_: data.registry_id)
+    monkeypatch.setattr(
+        inspection,
+        "get_entity_prompt_metadata",
+        lambda *_: SimpleNamespace(aliases=("Porch",), area_id=None),
+    )
+    monkeypatch.setattr(inspection.area_registry, "async_get", lambda *_: None)
+    data.fetch = AsyncMock(return_value=SimpleNamespace(content=_image(metadata=True)))
+    monkeypatch.setattr(camera, "async_get_image", data.fetch)
+    return data
+
+
+def _calls(*calls):
+    return FakeStream(
+        [
+            event
+            for name, args, call_id in calls
+            for item in [_function_call(name, json.dumps(args), call_id)]
+            for event in (
+                _event("response.output_item.added", item=item),
+                _event("response.output_item.done", item=item),
+            )
+        ]
+        + [_completed_event()]
+    )
+
+
+def _answer():
+    return FakeStream(
+        [
+            _event(
+                "response.output_text.delta", delta="There is a parcel in the still."
+            ),
+            _completed_event(),
+        ]
+    )
+
+
+def _camera_call(call_id="inspect"):
+    return (inspection.CAMERA_TOOL, {"entity_id": ENTITY}, call_id)
+
+
+def _agent(hass, streams):
+    entity, chat_log, create = _control_entity(hass, API_MODE_RESPONSES, streams)
+    entity.subentry.subentry_id = "assistant"
+    entity.subentry.subentry_type = "conversation"
+    entity.subentry.data.update(
+        {CONF_CHAT_MODEL: "gpt-6.1-terra", CONF_WEB_SEARCH: True}
+    )
+    sdk = entity.entry.runtime_data
+    sdk.base_url = "https://api.openai.com/v1/"
+    sdk.embeddings = SimpleNamespace(create=AsyncMock())
+    sdk.with_options = Mock(return_value=sdk)
+    entity.entry.runtime_data = debug.DebugOpenAIClientProxy(sdk)
+    entity.entry.entry_id = "provider"
+    entity.entry.data = {}
+    entity.entry.domain = DOMAIN
+    entity.entry.subentries = {"assistant": entity.subentry}
+    hass.config_entries.async_get_entry.return_value = entity.entry
+    entity._execute_function_tool = AsyncMock(
+        return_value=make_tool_result_content(
+            agent_id=entity.entity_id,
+            tool_call_id="write",
+            tool_name="open_gate",
+            tool_result={"result": "done"},
+        )
+    )
+    return entity, chat_log, create, sdk
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("user_id", [None, "signed-in"])
+async def test_image_only_on_wire_once(hass, still, capture, user_id, request):
+    entity, chat, create, sdk = _agent(
+        hass, [_calls(_camera_call()), _answer(), _answer()]
+    )
+    manager = debug.get_debug_manager(hass, "provider", "assistant")
+    manager.configure(enabled=True, capture_camera_frames=capture)
+    with (
+        bind_active_ha_context(Context(user_id=user_id)),
+        debug.request_debug_trace(
+            entity, {"text": "Is there a parcel?"}, None
+        ) as trace,
+    ):
+        request.addfinalizer(trace.clear_camera_frame)
+        decision = await entity._async_handle_chat_log(
+            chat,
+            [WRITE_TOOL],
+            EXPOSED,
+            conditional_continue=True,
+            camera_route_is_current=lambda: still.route,
+        )
+    assert decision is False
+    first, sent = (call.kwargs for call in create.await_args_list)
+    assert inspection.CAMERA_TOOL in {tool.get("name") for tool in first["tools"]}
+    assert any(tool["type"] == "web_search" for tool in first["tools"])
+    assert "tools" not in sent and "tool_choice" not in sent and sent["store"] is False
+    output = next(
+        item for item in sent["input"] if item.get("type") == "function_call_output"
+    )
+    assert output["call_id"] == "inspect"
+    assert output["output"][1]["type"] == "input_image"
+    assert output["output"][1]["detail"] == "high"
+    wire = output["output"][1]["image_url"]
+    jpeg = b64decode(wire.split(",")[1])
+    assert b"private EXIF metadata" not in jpeg
+    assert wire not in json.dumps(trace.as_dict())
+    assert "base64" not in json.dumps(_convert_content_to_responses_param(chat.content))
+    assert "retrieved at" in output["output"][0]["text"].lower()
+    assert "capture time unknown" in output["output"][0]["text"].lower()
+    if capture:
+        assert trace.camera_frame.data == jpeg
+        exported = json.loads(b"".join(export_chunks(trace, frame=trace.camera_frame)))
+        assert b64decode(exported["camera_frame"]["data"]) == jpeg
+    else:
+        assert trace.camera_frame is None
+    assert "camera_frame" not in json.loads(b"".join(export_chunks(trace)))
+    sdk.with_options.assert_called_once_with(max_retries=0)
+    still.fetch.assert_awaited_once()
+    entity._execute_function_tool.assert_not_awaited()
+    assert hass.auth.async_get_user.await_count == (2 if user_id else 0)
+    chat.async_add_user_content(conversation.UserContent(content="Thanks"))
+    await entity._async_handle_chat_log(
+        chat, [], EXPOSED, camera_route_is_current=lambda: True
+    )
+    assert wire not in json.dumps(create.await_args.kwargs)
+
+
+async def test_camera_egress_rechecks_other_tool_evidence(hass, still, monkeypatch):
+    entity, chat, create, _ = _agent(hass, [_calls(_camera_call()), _answer()])
+    allowed = True
+    authorize = inspection.CameraInspection.authorized_to_send
+
+    async def revoke_during_camera_authorization(self, frame):
+        nonlocal allowed
+        result = await authorize(self, frame)
+        allowed = False
+        return result
+
+    def verify():
+        if not allowed:
+            raise HomeAssistantError("History access changed")
+
+    monkeypatch.setattr(inspection.CameraInspection, "authorized_to_send", revoke_during_camera_authorization)
+    with pytest.raises(HomeAssistantError, match="could not complete the camera inspection"):
+        await entity._async_handle_chat_log(
+            chat, [], EXPOSED, camera_route_is_current=lambda: True, before_provider_request=verify
+        )
+    assert create.await_count == 1
+    assert not allowed
+
+
+@pytest.mark.parametrize("change", ["source", "registry", "during_auth"])
+async def test_offered_camera_identity_is_bound_before_selection(hass, still, change):
+    definition, sources = inspection.camera_tool(hass, EXPOSED)
+    assert "camera-registry-id" not in json.dumps(definition)
+    checker = inspection.CameraInspection(hass, lambda: True, sources)
+    original = still.source
+    if change == "source":
+        still.source = Mock(available=True, is_on=True)
+    elif change == "registry":
+        still.registry_id = "reassigned"
+    else:
+        async def change_while_authorizing(_user):
+            still.source = Mock(available=True, is_on=True)
+            return still.user
+
+        hass.auth.async_get_user.side_effect = change_while_authorizing
+    with bind_active_ha_context(Context(user_id=still.user.id)):
+        assert await checker.acquire({"entity_id": ENTITY}) is None
+    assert sources[ENTITY].source() is original
+    assert checker.diagnostics["outcome"] == "camera_denied_or_unavailable"
+    still.fetch.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "boundary", ["exposure", "read", "replacement", "registry", "route"]
+)
+async def test_changes_during_capture_block_egress(hass, still, boundary):
+    entity, chat, create, _ = _agent(hass, [_calls(_camera_call()), _answer()])
+
+    async def fetch(*args, **kwargs):
+        if boundary == "exposure":
+            still.exposed = False
+        elif boundary == "read":
+            still.user.permissions.check_entity.return_value = False
+        elif boundary == "replacement":
+            still.source = Mock(available=True, is_on=True)
+        elif boundary == "registry":
+            still.registry_id = "reassigned"
+        else:
+            still.route = False
+        return SimpleNamespace(content=_image())
+
+    still.fetch.side_effect = fetch
+    with (
+        bind_active_ha_context(Context(user_id=still.user.id)),
+        pytest.raises(
+            HomeAssistantError, match="could not complete the camera inspection"
+        ),
+    ):
+        await entity._async_handle_chat_log(
+            chat, [WRITE_TOOL], EXPOSED, camera_route_is_current=lambda: still.route
+        )
+    still.fetch.assert_awaited_once()
+    assert create.await_count == 1
+    assert "base64" not in json.dumps(_convert_content_to_responses_param(chat.content))
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["guest", "hidden", "denied", "unavailable", "chat", "compatible", "azure"],
+)
+async def test_no_fetch_for_ineligible_turn(hass, still, change):
+    entity, chat, create, _ = _agent(
+        hass, [_answer() if change != "denied" else _calls(_camera_call()), _answer()]
+    )
+    if change == "hidden":
+        still.exposed = False
+    elif change == "unavailable":
+        still.source.available = False
+    elif change == "guest":
+        still.route = False
+    elif change == "chat":
+        entity.subentry.data[CONF_API_MODE] = API_MODE_CHAT_COMPLETIONS
+        create.side_effect = [
+            FakeStream(
+                [
+                    SimpleNamespace(
+                        choices=[
+                            SimpleNamespace(
+                                delta=SimpleNamespace(
+                                    content="No camera",
+                                    tool_calls=None,
+                                    role="assistant",
+                                ),
+                                finish_reason="stop",
+                            )
+                        ]
+                    )
+                ]
+            )
+        ]
+        entity.subentry.data[CONF_WEB_SEARCH] = False
+    elif change in {"compatible", "azure"}:
+        entity.entry.data[CONF_BASE_URL] = "https://example.test/v1"
+        if change == "azure":
+            entity.entry.data["api_provider"] = "azure"
+        entity.subentry.data[CONF_WEB_SEARCH] = False
+    else:
+        still.user.permissions.check_entity.return_value = False
+    with bind_active_ha_context(Context(user_id=still.user.id)):
+        await entity._async_handle_chat_log(
+            chat, [], EXPOSED, camera_route_is_current=lambda: still.route
+        )
+    if change != "denied" and create.await_args_list:
+        assert inspection.CAMERA_TOOL not in json.dumps(
+            create.await_args_list[0].kwargs.get("tools")
+        )
+    still.fetch.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "order", ["camera-first", "write-first", "earlier-write", "duplicate", "injected"]
+)
+async def test_camera_action_boundary(hass, still, order):
+    action = ("open_gate", {}, "write")
+    call = _camera_call()
+    streams = {
+        "camera-first": [_calls(call, action), _answer()],
+        "write-first": [_calls(action, call), _answer()],
+        "earlier-write": [_calls(action), _calls(call), _answer()],
+        "duplicate": [_calls(call, _camera_call("other")), _answer()],
+        "injected": [_calls(call), _calls(action)],
+    }[order]
+    entity, chat, create, _ = _agent(hass, streams)
+    pending = entity._async_handle_chat_log(
+        chat, [WRITE_TOOL], EXPOSED, camera_route_is_current=lambda: True
+    )
+    if order == "injected":
+        with pytest.raises(
+            HomeAssistantError, match="could not complete the camera inspection"
+        ):
+            await pending
+    else:
+        await pending
+    assert entity._execute_function_tool.await_count == int(order == "earlier-write")
+    assert still.fetch.await_count == int(order == "injected")
+    assert not create.await_args.kwargs.get("tools")
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "source_size",
+        "pixel_limit",
+        "placeholder",
+        "invalid_image",
+        "dark_frame",
+        "animated_image",
+        "payload_size",
+    ],
+)
+def test_unusable_images_are_rejected(monkeypatch, reason):
+    data = _image()
+    if reason == "source_size":
+        monkeypatch.setattr(inspection, "MAX_CAMERA_SOURCE_BYTES", 1)
+    elif reason == "pixel_limit":
+        monkeypatch.setattr(inspection, "MAX_CAMERA_PIXELS", 1)
+    elif reason == "placeholder":
+        monkeypatch.setattr(inspection, "_PLACEHOLDER_DIGEST", sha256(data).hexdigest())
+    elif reason == "invalid_image":
+        data = b"invalid"
+    elif reason == "animated_image":
+        buffer = BytesIO()
+        with (
+            Image.new("RGB", (4, 4), "red") as first,
+            Image.new("RGB", (4, 4), "blue") as second,
+        ):
+            first.save(buffer, "PNG", save_all=True, append_images=[second])
+        data = buffer.getvalue()
+    elif reason == "payload_size":
+        monkeypatch.setattr(inspection, "MAX_CAMERA_PAYLOAD_BYTES", 1)
+    else:
+        data = _image(color=(0, 0, 0), size=(90, 90))
+    with pytest.raises(inspection._UnusableImage, match=reason):
+        inspection._prepare_image(data)
+
+
+@pytest.mark.parametrize(
+    "failure,outcome",
+    [
+        ("bad_image", "invalid_image"),
+        ("camera_exception", "still_unavailable"),
+        ("replaced_camera", "camera_denied_or_unavailable"),
+    ],
+)
+async def test_acquisition_failure_has_a_fixed_diagnostic(
+    hass, still, failure, outcome
+):
+    source = still.source
+    if failure == "bad_image":
+        still.fetch.return_value = SimpleNamespace(content=b"invalid still")
+    elif failure == "camera_exception":
+        still.fetch.side_effect = HomeAssistantError("private camera URL")
+    else:
+        still.source = Mock(available=True, is_on=True)
+
+    result = await inspection._async_acquire(
+        hass, ENTITY, source, still.registry_id, inspection.monotonic() + 2
+    )
+    assert result == outcome
+    assert still.fetch.await_count == (0 if failure == "replaced_camera" else 1)
+
+
+@pytest.mark.parametrize(
+    "error", [HomeAssistantError("Missing source"), KeyError(ENTITY)]
+)
+def test_missing_camera_source_or_registry_entry(hass, monkeypatch, error):
+    lookup = Mock(side_effect=error)
+    monkeypatch.setattr(camera, "get_camera_from_entity_id", lookup)
+    assert inspection._current_camera(hass, ENTITY) is None
+    lookup.assert_called_once_with(hass, ENTITY)
+    registry = Mock()
+    registry.async_get.return_value = None
+    monkeypatch.setattr(inspection.entity_registry, "async_get", lambda _: registry)
+    assert inspection._registry_id(hass, ENTITY) is None
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_late_fetches_keep_the_camera_slot_but_cannot_send(
+    hass, still, monkeypatch, cancel
+):
+    monkeypatch.setattr(inspection, "CAMERA_FETCH_SECONDS", 0.02)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return SimpleNamespace(content=_image())
+
+    still.fetch.side_effect = delayed
+    checks = [
+        inspection.CameraInspection(hass, lambda: True, inspection.camera_tool(hass, EXPOSED)[1])
+        for _ in range(2)
+    ]
+    first = asyncio.create_task(checks[0].acquire({"entity_id": ENTITY}))
+    try:
+        await started.wait()
+        if cancel:
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+        else:
+            assert await first is None
+            assert checks[0].diagnostics["outcome"] == "camera_timeout"
+        assert await checks[1].acquire({"entity_id": ENTITY}) is None
+        assert checks[1].diagnostics["outcome"] == "camera_busy"
+        still.fetch.assert_awaited_once()
+    finally:
+        late = list(hass.data[inspection._CAMERA_JOBS].values())
+        release.set()
+        await asyncio.gather(*late)
+    assert not hass.data[inspection._CAMERA_JOBS]
+
+
+@pytest.mark.parametrize("purge", ["clear", "disable"])
+async def test_debug_preview_requires_current_camera_and_purges(hass, still, purge):
+    entity, chat, _, _ = _agent(hass, [_calls(_camera_call()), _answer()])
+    manager = debug.get_debug_manager(hass, "provider", "assistant")
+    manager.configure(enabled=True, capture_camera_frames=True)
+    with debug.request_debug_trace(entity, {}, None) as trace:
+        await entity._async_handle_chat_log(
+            chat, [], EXPOSED, camera_route_is_current=lambda: True
+        )
+    frame = trace.camera_frame
+    view = debug_ui.DebugDownloadView(hass)
+    request = {KEY_HASS_USER: still.user}
+    args = (request, "provider", "assistant", trace.debug_id, "camera_preview")
+    response = await view.get(*args)
+    assert response.body == frame.data
+    assert response.headers["Cache-Control"] == "no-store"
+    still.user.permissions.check_entity.return_value = False
+    with pytest.raises(web.HTTPNotFound):
+        await view.get(*args)
+    still.user.permissions.check_entity.return_value = True
+    source, still.source = still.source, Mock(available=True, is_on=True)
+    with pytest.raises(web.HTTPNotFound):
+        await view.get(*args)
+    still.source = source
+    if purge == "clear":
+        manager.clear()
+    else:
+        manager.configure(capture_camera_frames=False)
+    assert trace.camera_frame is None
+    with pytest.raises(web.HTTPNotFound):
+        await view.get(*args)
+
+
+async def test_retained_frame_expires_independently_of_diagnostics(
+    hass, still, monkeypatch
+):
+    checker = inspection.CameraInspection(hass, lambda: True, inspection.camera_tool(hass, EXPOSED)[1])
+    frame = await checker.acquire({"entity_id": ENTITY})
+    assert frame is not None
+    monkeypatch.setattr(debug, "DEBUG_CAMERA_FRAME_TTL", 0)
+    manager = debug.DebugManager()
+    manager.configure(enabled=True, capture_camera_frames=True)
+    trace = manager.begin(
+        entry_id="test",
+        subentry_id="camera",
+        user_input={},
+        incoming_conversation_id=None,
+    )
+    trace.retain_camera_frame(frame)
+    manager.finish(trace, successful=True)
+    assert trace.camera_frame is frame
+    await asyncio.sleep(0.001)
+    assert trace.camera_frame is None
+    assert manager.get_capture(trace.debug_id) is trace
+
+
+async def test_http_export_explicit_and_server_authorized(
+    hass, still, monkeypatch, request
+):
+    class DownloadResponse:
+        def __init__(self, *, headers):
+            self.headers = headers
+            self.chunks = []
+
+        async def prepare(self, request):
+            pass
+
+        async def write(self, chunk):
+            self.chunks.append(chunk)
+
+        async def write_eof(self):
+            pass
+
+    monkeypatch.setattr(debug_ui.web, "StreamResponse", DownloadResponse)
+    entity, chat, _, _ = _agent(hass, [_calls(_camera_call()), _answer()])
+    manager = debug.get_debug_manager(hass, "provider", "assistant")
+    manager.configure(enabled=True, capture_camera_frames=True)
+    with debug.request_debug_trace(entity, {}, None) as trace:
+        request.addfinalizer(trace.clear_camera_frame)
+        await entity._async_handle_chat_log(
+            chat, [], EXPOSED, camera_route_is_current=lambda: True
+        )
+    view = debug_ui.DebugDownloadView(hass)
+    args = ({KEY_HASS_USER: still.user}, "provider", "assistant", trace.debug_id)
+    normal = await view.get(*args)
+    assert "camera_frame" not in json.loads(b"".join(normal.chunks))
+    included = await view.get(*args, "with_camera_frame")
+    payload = json.loads(b"".join(included.chunks))
+    assert b64decode(payload["camera_frame"]["data"]) == trace.camera_frame.data
+    still.user.permissions.check_entity.return_value = False
+    with pytest.raises(web.HTTPNotFound) as denied:
+        await view.get(*args, "with_camera_frame")
+    assert "Uncheck" in denied.value.text
+    assert hass.data[debug_ui._DOWNLOADS] == 0
+    normal = await view.get(*args)
+    assert "camera_frame" not in json.loads(b"".join(normal.chunks))
+
+
+async def test_websocket_camera_links_require_current_frame_access(
+    hass, still, monkeypatch, request
+):
+    entity, chat, _, _ = _agent(hass, [_calls(_camera_call()), _answer()])
+    manager = debug.get_debug_manager(hass, "provider", "assistant")
+    manager.configure(enabled=True, capture_camera_frames=True)
+    with debug.request_debug_trace(entity, {}, None) as trace:
+        request.addfinalizer(trace.clear_camera_frame)
+        await entity._async_handle_chat_log(
+            chat, [], EXPOSED, camera_route_is_current=lambda: True
+        )
+    monkeypatch.setattr(
+        debug_ui, "async_sign_path", lambda _, path, *args, **kwargs: path
+    )
+    connection = Mock(user=still.user, refresh_token_id="refresh-token")
+    handler = unwrap(debug_ui.websocket_request_debug)
+    message = {
+        "id": 1,
+        "entry_id": "provider",
+        "subentry_id": "assistant",
+        "debug_id": trace.debug_id,
+    }
+    await handler(hass, connection, {**message, "action": "get"})
+    assert connection.send_result.call_args.args[1]["camera_frame_available"] is True
+    await handler(hass, connection, {**message, "action": "camera_preview"})
+    assert connection.send_result.call_args.args[1]["path"].endswith("/camera_preview")
+    await handler(
+        hass,
+        connection,
+        {**message, "action": "download", "include_camera_frame": True},
+    )
+    assert connection.send_result.call_args.args[1]["path"].endswith(
+        "/with_camera_frame"
+    )
+    still.user.permissions.check_entity.return_value = False
+    await handler(hass, connection, {**message, "action": "camera_preview"})
+    connection.send_error.assert_called_once_with(
+        1, "invalid_request", "Camera frame is unavailable"
+    )
+    connection.send_result.reset_mock()
+    await handler(hass, connection, {**message, "action": "download", "include_camera_frame": True})
+    connection.send_result.assert_not_called()
+    assert "Uncheck" in connection.send_error.call_args.args[2]
+    await handler(hass, connection, {**message, "action": "download"})
+    assert connection.send_result.call_args.args[1]["path"].endswith(trace.debug_id)
+
+
+async def test_provider_rejection_never_leaks_or_retains_wire_image(
+    hass, still, caplog
+):
+    entity, chat, create, sdk = _agent(hass, [])
+
+    async def dispatch(**kwargs):
+        if create.await_count == 1:
+            return _calls(_camera_call())
+        raise RuntimeError(json.dumps(kwargs))
+
+    create.side_effect = dispatch
+    manager = debug.get_debug_manager(hass, "provider", "assistant")
+    manager.configure(enabled=True, capture_camera_frames=True)
+    with (
+        pytest.raises(
+            HomeAssistantError, match="could not complete the camera inspection"
+        ) as caught,
+        debug.request_debug_trace(entity, {}, None) as trace,
+    ):
+        await entity._async_handle_chat_log(
+            chat, [], EXPOSED, camera_route_is_current=lambda: True
+        )
+    assert "data:image/jpeg" not in str(caught.value)
+    assert "data:image/jpeg" not in caplog.text
+    assert "data:image/jpeg" not in json.dumps(trace.as_dict())
+    assert trace.camera_frame is None
+    sdk.with_options.assert_called_once_with(max_retries=0)
+    assert create.await_count == 2

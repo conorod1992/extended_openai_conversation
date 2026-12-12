@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from .const import FUNCTION_GROUP_LOADER_TOOL_NAME
+from .state_history_contract import STATE_HISTORY_TOOLS
 
 FUNCTION_TOOL_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 CONTINUE_CONVERSATION_TOOL_NAME = "set_continue_conversation"
@@ -55,6 +56,7 @@ _RUNTIME_FUNCTION_TOOLS: dict[str, dict[str | None, _RuntimeFunctionTool]] = {
         "list": _RuntimeFunctionTool("list_scheduled_actions", read_only=True),
         "cancel": _RuntimeFunctionTool("cancel_scheduled_action"),
     },
+    "simple_request_rule": {"create": _RuntimeFunctionTool("create_request_rule")},
     "temporary_memory": {
         "search": _RuntimeFunctionTool("temporary_memory_search", read_only=True),
         "add": _RuntimeFunctionTool("temporary_memory_add"),
@@ -72,13 +74,15 @@ RETRIEVAL_FUNCTION_TOOL_NAMES = frozenset(
     if tool.read_only
 )
 
-# Reserve generated names even while their capabilities are disabled.
+# create_request_rule was already valid for configured tools. A saved
+# function keeps its name, even in a disabled or not-yet-loaded group.
 RESERVED_FUNCTION_TOOL_NAMES = frozenset(
     {
         CONTINUE_CONVERSATION_TOOL_NAME,
         *(
             tool.name
-            for operations in _RUNTIME_FUNCTION_TOOLS.values()
+            for kind, operations in _RUNTIME_FUNCTION_TOOLS.items()
+            if kind != "simple_request_rule"
             for tool in operations.values()
         ),
     }
@@ -95,13 +99,20 @@ NATIVE_FUNCTION_IMPLEMENTATIONS = frozenset(
         "get_statistics",
         "get_user_from_user_id",
         "send_broadcast",
+        *STATE_HISTORY_TOOLS,
     }
 )
 
 # Configured native tools can use custom names. Trust these implementations by
 # their internal name and leave runtime ownership with the configured catalogue.
 _READ_ONLY_NATIVE_IMPLEMENTATIONS = frozenset(
-    {"get_history", "get_energy", "get_statistics", "get_user_from_user_id"}
+    {
+        "get_history",
+        "get_energy",
+        "get_statistics",
+        "get_user_from_user_id",
+        *STATE_HISTORY_TOOLS,
+    }
 )
 
 
@@ -114,6 +125,16 @@ def runtime_function_tool_names(function_type: str) -> frozenset[str]:
     """Return the reserved provider names for one generated tool family."""
     return frozenset(
         tool.name for tool in _RUNTIME_FUNCTION_TOOLS[function_type].values()
+    )
+
+
+def is_shortcut_creation_tool(tool: Mapping[str, Any]) -> bool:
+    """Distinguish the generated capability from an older custom namesake."""
+    function = tool.get("function", {})
+    return (
+        isinstance(function, Mapping)
+        and function.get("type") == "simple_request_rule"
+        and function.get("operation") == "create"
     )
 
 

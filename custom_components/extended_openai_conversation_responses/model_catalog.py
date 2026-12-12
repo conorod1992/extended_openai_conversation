@@ -659,6 +659,31 @@ def _model_metadata_from(catalog: dict[str, Any], model: str) -> dict[str, Any]:
     return result
 
 
+# Verified direct OpenAI Responses contracts. Require a catalogued identity
+# so names supplied by a compatible or private endpoint cannot opt in.
+_RESPONSES_VERBOSITY_MODELS = frozenset(
+    {
+        "gpt-5",
+        "gpt-5-mini",
+        "gpt-5-nano",
+        "gpt-5.1",
+        "gpt-5.2",
+        "gpt-5.4",
+        "gpt-5.4-mini",
+        "gpt-5.4-nano",
+        "gpt-5.5",
+        "gpt-5.6",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna",
+        "gpt-6-luna",
+        "gpt-6.1-terra",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
+    }
+)
+
+
 def _provider_model_metadata(
     result: dict[str, Any], model_id: str, provider: str | None
 ) -> dict[str, Any]:
@@ -667,6 +692,14 @@ def _provider_model_metadata(
     # OpenAI documents o3-pro's token use without an adjustable-effort enum;
     # Azure explicitly documents the o-series low/medium/high parameter.
     o3_pro = model_id in _O3_PRO_IDS
+    result["supports_response_verbosity"] = (
+        provider != "azure"
+        and result["kind"] in {"alias", "snapshot"}
+        and (
+            model_id in _RESPONSES_VERBOSITY_MODELS
+            or result.get("alias_of") in _RESPONSES_VERBOSITY_MODELS
+        )
+    )
     result["uses_reasoning_tokens"] = bool(result["reasoning"]["supported"] or o3_pro)
     if provider == "azure" and o3_pro:
         efforts = ["low", "medium", "high"]
@@ -1080,6 +1113,9 @@ def compatibility_capabilities(
         "supports_max_completion_tokens": metadata["output_tokens"]["chat_completions"]
         == "max_completion_tokens",
         "supports_reasoning_effort": metadata["reasoning"]["supported"],
+        "supports_response_verbosity": metadata.get(
+            "supports_response_verbosity", False
+        ),
         "uses_reasoning_tokens": metadata.get(
             "uses_reasoning_tokens", metadata["reasoning"]["supported"]
         ),

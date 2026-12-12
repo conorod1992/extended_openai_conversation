@@ -472,6 +472,30 @@ def test_usage_requests_page_filters_and_bounds_request_details() -> None:
     assert result["has_more"] is False
 
 
+def test_retained_request_pages_stay_anchored_during_new_activity():
+    manager = SimpleNamespace(
+        requests=[_edge_request(str(i), "run", {}) for i in range(1, 151)],
+        request_retention_days=30,
+    )
+    manager.detail_is_current = UsageManager.detail_is_current.__get__(manager)
+    first = usage_requests_page(manager, None)
+    anchor = first["next_request_anchor"]
+    assert anchor == "50"
+    for start, stop in ((151, 152), (152, 251)):
+        manager.requests.extend(_edge_request(str(i), "run", {}) for i in range(start, stop))
+        second = usage_requests_page(manager, None, offset=100, request_anchor=anchor)
+        assert [row["request_id"] for row in second["requests"]] == [
+            str(i) for i in range(50, 0, -1)
+        ]
+        assert second["next_request_anchor"] is None and not second["has_more"]
+        assert usage_requests_page(manager, None, request_anchor="150") == first
+    with pytest.raises(HomeAssistantError, match="reopen"):
+        usage_requests_page(manager, "other-run", request_anchor=anchor)
+    manager.requests[49] = replace(manager.requests[49], timestamp="2000-01-01T00:00:00Z")
+    with pytest.raises(HomeAssistantError, match="reopen"):
+        usage_requests_page(manager, None, offset=100, request_anchor=anchor)
+
+
 def test_all_usage_requests_include_detached_and_expired_parent_runs() -> None:
     manager = SimpleNamespace(
         runs=[],

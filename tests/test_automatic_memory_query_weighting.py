@@ -290,6 +290,8 @@ async def test_stacked_reminder_clauses_do_not_promote_framing_matches(automatic
     middle = "Can you give me a little refresher on something we covered earlier?"
     tail = "Let me ask again about something I would like to remember."
     for query in (
+        f"{lead} {middle}",
+        f"{middle} {lead}",
         f"{lead} {middle} {tail}",
         f"{lead} {middle} {tail.removesuffix('.')}",
     ):
@@ -299,6 +301,26 @@ async def test_stacked_reminder_clauses_do_not_promote_framing_matches(automatic
         )
         assert not matches
         assert _recall_topic(query) == ""
+
+
+@pytest.mark.parametrize("automatic_recall", [False, True])
+async def test_stacked_legacy_reminders_preserve_topic(automatic_recall):
+    memory = PersistentMemory(_Storage())
+    await memory.async_initialize()
+    target = (await memory.async_add(
+        "alice", "Avery amber harbor permit: cedar cabinet, locker 44.", "general", "explicit"
+    ))["memory"]["memory_id"]
+    await memory.async_add("alice", "Avery: permit calendar inventory.", "general", "explicit")
+    lead = "When you have a moment, could you help me think back to this?"
+    middle = "Can you give me a little refresher on something we covered earlier?"
+    question = "Where is the Avery amber harbor permit?"
+    for first, second in ((lead, middle), (middle, lead)):
+        query = f"{first} {second} {question}"
+        assert _recall_topic(query) == question
+        matches = await memory.async_search(
+            "alice", query, automatic_recall=automatic_recall, allow_fuzzy_only=not automatic_recall
+        )
+        assert [m.memory_id for m in matches] == [target]
 
 
 async def test_phrase_discount_preserves_admitted_score_with_surviving_anchors():

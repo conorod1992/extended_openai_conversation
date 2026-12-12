@@ -28,6 +28,7 @@ from .const import (
     CONF_ARCHIVE_MODEL_SEARCH_ENABLED,
     CONF_ARCHIVE_RETENTION_DAYS,
     CONF_ARCHIVE_SESSION_TIMEOUT_MINUTES,
+    CONF_CAMERA_INSPECTION,
     CONF_CHAT_MODEL,
     CONF_CONTEXT_THRESHOLD,
     CONF_CONTEXT_TRUNCATE_STRATEGY,
@@ -82,9 +83,13 @@ from .const import (
     CONF_MEMORY_RETRIEVAL_MODE,
     CONF_PROMPT,
     CONF_REASONING_EFFORT,
+    CONF_RESPONSE_VERBOSITY,
     CONF_SERVICE_TIER,
     CONF_SHARED_ARCHIVE_ENABLED,
     CONF_SHARED_MEMORY_MODE,
+    CONF_SHORTCUT_CREATION,
+    CONF_SHORTCUT_CREATION_IN_GUEST_MODE,
+    CONF_SHORTCUT_CREATORS,
     CONF_SHORTEN_TOOL_CALL_ID,
     CONF_SKILLS,
     CONF_SPEECH_PROCESSING_ENABLED,
@@ -171,8 +176,10 @@ from .const import (
     MEMORY_MODES,
     MEMORY_RETRIEVAL_MODES,
     REASONING_EFFORT_OPTIONS,
+    RESPONSE_VERBOSITY_OPTIONS,
     SERVICE_TIER_OPTIONS,
     SHARED_MEMORY_MODES,
+    SHORTCUT_CREATION_POLICIES,
     TEMPORARY_MEMORY_OPTIONS,
     USAGE_RETENTION_FIELDS,
     USAGE_RETENTION_OPTIONS,
@@ -284,6 +291,7 @@ AGENT_CONFIG_DEFAULTS = MappingProxyType(
         CONF_TOP_P: DEFAULT_TOP_P,
         CONF_TEMPERATURE: DEFAULT_TEMPERATURE,
         CONF_REASONING_EFFORT: DEFAULT_REASONING_EFFORT,
+        CONF_RESPONSE_VERBOSITY: "default",
         CONF_SERVICE_TIER: DEFAULT_SERVICE_TIER,
         CONF_FUNCTION_TOOLS: dump_yaml(DEFAULT_CONF_FUNCTION_TOOLS, sort_keys=False),
         CONF_FUNCTION_GROUPS: list(DEFAULT_FUNCTION_GROUPS),
@@ -291,6 +299,10 @@ AGENT_CONFIG_DEFAULTS = MappingProxyType(
         CONF_CONTEXT_THRESHOLD: DEFAULT_CONTEXT_THRESHOLD,
         CONF_CONTEXT_TRUNCATE_STRATEGY: DEFAULT_CONTEXT_TRUNCATE_STRATEGY,
         CONF_CONTINUE_CONVERSATION: DEFAULT_CONTINUE_CONVERSATION,
+        CONF_CAMERA_INSPECTION: False,
+        CONF_SHORTCUT_CREATION: "off",
+        CONF_SHORTCUT_CREATORS: [],
+        CONF_SHORTCUT_CREATION_IN_GUEST_MODE: False,
         CONF_CONVERSATION_CONTINUITY: DEFAULT_CONVERSATION_CONTINUITY,
         CONF_CONVERSATION_TIMEOUT_MINUTES: DEFAULT_CONVERSATION_TIMEOUT_MINUTES,
         CONF_LOCAL_INTENTS_ENABLED: DEFAULT_LOCAL_INTENTS_ENABLED,
@@ -615,9 +627,18 @@ def project_agent_config_transfer(
     return result
 
 
-def agent_config_defaults() -> dict[str, Any]:
+def agent_config_defaults(*, new_assistant: bool = False) -> dict[str, Any]:
     """Return an isolated copy of authoritative defaults."""
-    return deepcopy(dict(AGENT_CONFIG_DEFAULTS))
+    result = deepcopy(dict(AGENT_CONFIG_DEFAULTS))
+    if new_assistant:
+        from .built_in_functions import execute_services_preset
+
+        preset = execute_services_preset()
+        preset["spec"]["name"] = DEFAULT_CONF_FUNCTION_TOOLS[0]["spec"]["name"]
+        result[CONF_FUNCTION_TOOLS] = dump_yaml(
+            [preset, *deepcopy(DEFAULT_CONF_FUNCTION_TOOLS[1:])], sort_keys=False
+        )
+    return result
 
 
 def _choice(value: Any, label: str | None = None) -> dict[str, Any]:
@@ -631,6 +652,10 @@ def _choice(value: Any, label: str | None = None) -> dict[str, Any]:
 def agent_config_options() -> dict[str, list[dict[str, Any]]]:
     """Return authoritative option metadata for the management frontend."""
     return {
+        CONF_RESPONSE_VERBOSITY: [
+            _choice(value, "Provider default" if value == "default" else None)
+            for value in RESPONSE_VERBOSITY_OPTIONS
+        ],
         CONF_API_MODE: [
             _choice(item["key"], str(item["label"])) for item in API_MODE_OPTIONS
         ],
@@ -1542,6 +1567,8 @@ def normalize_agent_config(
             CONF_SPEECH_STRIP_MARKDOWN,
             CONF_SPEECH_STRIP_URLS,
             CONF_LOCAL_INTENTS_ENABLED,
+            CONF_CAMERA_INSPECTION,
+            CONF_SHORTCUT_CREATION_IN_GUEST_MODE,
             CONF_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI,
         ),
         bool,
@@ -1588,6 +1615,8 @@ def normalize_agent_config(
     validate_agent_sampling_values(result)
 
     choices: dict[str, list[Any]] = {
+        CONF_RESPONSE_VERBOSITY: list(RESPONSE_VERBOSITY_OPTIONS),
+        CONF_SHORTCUT_CREATION: list(SHORTCUT_CREATION_POLICIES),
         CONF_API_MODE: [item["key"] for item in API_MODE_OPTIONS],
         CONF_CONTINUE_CONVERSATION: CONTINUE_CONVERSATION_OPTIONS,
         CONF_CONVERSATION_CONTINUITY: CONVERSATION_CONTINUITY_OPTIONS,
@@ -1616,6 +1645,16 @@ def normalize_agent_config(
         CONF_GUEST_SHARED_MEMORY_POLICY: GUEST_SHARED_MEMORY_POLICIES,
         CONF_GUEST_POLICY_VERSION: [GUEST_POLICY_VERSION],
     }
+    if CONF_SHORTCUT_CREATORS in result:
+        users = result[CONF_SHORTCUT_CREATORS]
+        if not isinstance(users, list) or not all(
+            isinstance(user_id, str) and valid_voice_user_id(user_id)
+            for user_id in users
+        ):
+            raise AgentConfigError(
+                CONF_SHORTCUT_CREATORS, "must contain Home Assistant user IDs"
+            )
+        result[CONF_SHORTCUT_CREATORS] = list(dict.fromkeys(users))
     timeout = result.get(CONF_CONVERSATION_TIMEOUT_MINUTES)
     if CONF_CONVERSATION_TIMEOUT_MINUTES in result and (
         not isinstance(timeout, int)

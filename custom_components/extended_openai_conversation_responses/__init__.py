@@ -263,8 +263,10 @@ async def _async_setup_integration(hass: HomeAssistant, config: ConfigType) -> N
         async_start_archive_retention(hass)
     await async_setup_ha_permissions(hass)
     from .guest_mode import async_setup_guest_entity_renames
+    from .recorder_state_history import async_setup_recorder_pauses
 
     async_setup_guest_entity_renames(hass)
+    await async_setup_recorder_pauses(hass)
     await async_setup_services(hass, config)
     await async_setup_intercom_services(hass)
     # Register narrow admin-only commands separately from the broad management
@@ -455,8 +457,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             and not hass.is_stopping
             and hass.state is not CoreState.stopped
         ):
-            hass.async_create_background_task(
-                restore_after_unload(), "EOAI Quiet Hours recovery after unload"
+            # Home Assistant must drain this one-shot recovery after unload.
+            hass.async_create_task(
+                restore_after_unload(), name="EOAI Quiet Hours recovery after unload"
             )
     return True
 

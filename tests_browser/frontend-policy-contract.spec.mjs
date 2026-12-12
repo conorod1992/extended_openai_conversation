@@ -203,3 +203,84 @@ test("all management routes satisfy deterministic frontend policy contracts", as
 
   await expectHarnessClean(page, diagnostics);
 });
+
+test("response verbosity fields keep an older default and show unavailable preferences", async ({page}) => {
+  const diagnostics = trackPageErrors(page);
+  await page.setViewportSize({width: 390, height: 844});
+  await page.goto(fixtureUrl("assistant/model-responses", "&bundle=1"));
+  const panel = page.locator("extended-openai-management-panel");
+  await panel.evaluate(host => {
+    host._configData.options.response_verbosity = [
+      {value: "default", label: "Provider default"},
+      ...["Low", "Medium", "High"].map(label => ({value: label.toLowerCase(), label})),
+    ];
+    host._configData.hosted_web_search_provider_supported = true;
+    host._result = host._configData;
+    host._modelCatalogData = {
+      requested_model: host._draft.chat_model, model_capabilities: {supports_response_verbosity: true},
+    };
+    host._render();
+  });
+  const control = panel.getByLabel("Response verbosity", {exact: true});
+  await expect(control).toBeEnabled();
+  await expect(control).toHaveValue("default");
+  await expect(control.getByRole("option")).toHaveText(["Provider default", "Low", "Medium", "High"]);
+  await control.focus();
+  await expect(control).toBeFocused();
+  await control.press("End");
+  await expect(control).toHaveValue("high");
+  await expect(control).toHaveAccessibleDescription(/Prefer shorter or fuller answers/);
+  await panel.evaluate(host => {
+    host._draft.api_mode = "chat_completions";
+    host._render();
+  });
+  await expect(control).toBeDisabled();
+  await expect(control).toHaveValue("high");
+  await expect(panel.getByText(/Your saved preference is kept/)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await expectHarnessClean(page, diagnostics);
+});
+
+test("stock timing upgrade uses the card's revision and returns keyboard focus", async ({page}) => {
+  const diagnostics = trackPageErrors(page);
+  await page.setViewportSize({width: 390, height: 844});
+  await page.goto(fixtureUrl("capabilities/functions", "&bundle=1"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.getByRole("heading", {name: "Function Tools & Groups"})).toBeVisible();
+  await panel.evaluate(host => {
+    const saved = host._configData.config;
+    const stock = saved.functions[0];
+    saved.functions = [
+      {...stock, spec: {...stock.spec, name: "stock_services"}},
+      {...stock, spec: {...stock.spec, name: "custom_services"}},
+    ];
+    saved.function_groups = [];
+    host._draft = structuredClone(saved);
+    host._result.timing_upgrade_tools = ["stock_services"];
+    window.upgradeRevision = host._configData.revision;
+    const callWS = host.hass.callWS.bind(host.hass);
+    host.hass.callWS = async request => {
+      if (request.section !== "tools" || request.action !== "upgrade_timing") return callWS(request);
+      window.upgradeRequest = request;
+      return {
+        revision: "timing-upgraded",
+        functions: saved.functions.map(tool => tool.spec.name === request.name ? {...tool, action_timing: true} : tool),
+        function_groups: [],
+        timing_upgrade_tools: [],
+      };
+    };
+    host._render();
+  });
+  const upgrade = panel.getByRole("button", {name: "Upgrade to timing-aware Execute services"});
+  await expect(upgrade).toHaveCount(1);
+  await expect(upgrade).toBeVisible();
+  const bounds = await upgrade.boundingBox();
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
+  await upgrade.focus();
+  await upgrade.press("Enter");
+  await expect(upgrade).toHaveCount(0);
+  await expect(panel.locator('[data-tool-key="stock_services"]').getByRole("button", {name: "Edit"})).toBeFocused();
+  const request = await page.evaluate(() => ({...window.upgradeRequest, original:window.upgradeRevision}));
+  expect(request).toMatchObject({name: "stock_services", revision: request.original});
+  await expectHarnessClean(page, diagnostics);
+});

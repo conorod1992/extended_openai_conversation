@@ -49,15 +49,18 @@ class _BlockingWire:
         del args, kwargs
         if os.environ.get(_AFTER_TOOL) == "1" and not self.requests:
             from tests_real_ha.test_provider_wire_e2e import (
+                _TOOL_ARGUMENTS,
                 _chat_sse_tool_call,
                 _responses_sse_tool_call,
             )
 
             self.requests.append(request.url.path)
+            # This assistant was just created with the maintained timing preset.
+            arguments = {**_TOOL_ARGUMENTS, "timing": {"mode": "now"}}
             content = (
-                _chat_sse_tool_call()
+                _chat_sse_tool_call(arguments=arguments)
                 if request.url.path == "/v1/chat/completions"
-                else _responses_sse_tool_call()
+                else _responses_sse_tool_call(tool_arguments=arguments)
             )
             if request.url.path == "/v1/responses":
                 events = [

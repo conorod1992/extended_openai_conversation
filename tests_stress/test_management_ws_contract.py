@@ -42,6 +42,7 @@ CRITICAL_ACTIONS = {
     ("tools", "save_group"),
     ("function_repair", "save_groups"),
     ("tools", "set_enabled"),
+    ("tools", "upgrade_timing"),
     ("memories", "add"),
     ("memories", "temporary_add"),
     ("memories", "update"),
@@ -78,6 +79,7 @@ REVIEWED_FRONTEND_MUTATIONS = {
     ("tools", "delete"), ("tools", "delete_group"),
     ("tools", "ha_add"), ("tools", "save"),
     ("tools", "save_group"), ("tools", "set_enabled"),
+    ("tools", "upgrade_timing"),
     ("usage", "clear_details"),
 }
 # Replacement has service-boundary, fresh-manager and browser fixture evidence.

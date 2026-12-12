@@ -60,6 +60,11 @@ entity_id,name,state,area_id,aliases
 ```
 """
 CONF_CONTINUE_CONVERSATION = "continue_conversation"
+CONF_CAMERA_INSPECTION = "camera_inspection"
+CONF_SHORTCUT_CREATION = "shortcut_creation"
+CONF_SHORTCUT_CREATORS = "shortcut_creators"
+CONF_SHORTCUT_CREATION_IN_GUEST_MODE = "shortcut_creation_in_guest_mode"
+SHORTCUT_CREATION_POLICIES = ("off", "admins", "selected", "anyone")
 CONTINUE_CONVERSATION_DEFAULT = "ha_default"
 CONTINUE_CONVERSATION_ALWAYS = "always"
 CONTINUE_CONVERSATION_CONDITIONAL = "conditional"
@@ -547,6 +552,8 @@ SERVICE_TIER_OPTIONS = ["auto", "default", "flex", "fast", "priority", "ultrafas
 
 # Reasoning Effort options (extended levels are handled separately)
 CONF_REASONING_EFFORT = "reasoning_effort"
+CONF_RESPONSE_VERBOSITY = "response_verbosity"
+RESPONSE_VERBOSITY_OPTIONS = ("default", "low", "medium", "high")
 DEFAULT_REASONING_EFFORT = "low"
 REASONING_EFFORT_OPTIONS = ["low", "medium", "high"]
 

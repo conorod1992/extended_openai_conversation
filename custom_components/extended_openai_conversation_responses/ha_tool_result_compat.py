@@ -19,6 +19,7 @@ class ToolResultPayload(dict[str, Any]):
 
     model_wire: str | None = None
     model_result_characters: int | None = None
+    history_entities: frozenset[str] = frozenset()
 
 
 class ExecutionFailure(ToolResultPayload):

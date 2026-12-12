@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, UnsupportedStorageVersionError
 
 from .action_timing import action_timing_prompt, uses_action_timing
@@ -14,12 +14,15 @@ from .agent_config import (
     validate_function_groups,
 )
 from .agent_configuration import optional_manager_ready
+from .camera_inspection import CAMERA_TOOL, camera_route_supported, camera_tool
 from .const import (
     CONF_ARCHIVE_ENABLED,
+    CONF_CAMERA_INSPECTION,
     CONF_CONTINUE_CONVERSATION,
     CONF_FUNCTION_GROUPS,
     CONF_KNOWLEDGE_ENABLED,
     CONF_MEMORY_AUTO_RETRIEVE_LIMIT,
+    CONF_SHORTCUT_CREATION,
     CONF_TEMPORARY_MEMORY,
     CONTINUE_CONVERSATION_CONDITIONAL,
     DEFAULT_ARCHIVE_ENABLED,
@@ -42,10 +45,15 @@ from .function_groups import (
 from .guest_function_tools import filter_guest_tools_and_groups
 from .guest_mode import async_get_guest_mode, resolve_guest_policy
 from .ha_llm_tools import ToolSnapshot, async_discover, preview_context
+from .ha_permissions import bind_active_ha_context, cached_ha_user
 from .helpers import get_exposed_entities
 from .knowledge import get_loaded_knowledge
 from .memory import get_loaded_memory, memory_enabled
-from .prompt import admitted_prompt_tools, render_effective_prompt
+from .prompt import (
+    admitted_prompt_tools,
+    async_prepare_exposed_entity_context,
+    render_effective_prompt,
+)
 from .request import (
     assemble_integration_function_tools,
     build_provider_request_snapshot,
@@ -56,6 +64,7 @@ from .request import (
     request_function_tools,
     validate_provider_tool_count,
 )
+from .simple_request_rules import shortcut_creation_tool, shortcut_unavailable_reason
 from .skill_availability import is_canonical_skill_loader
 from .skill_runtime_availability import effective_tool_runtime_scope
 from .skills import SkillManager
@@ -84,11 +93,16 @@ async def async_preview_effective_request(
     user_id: str,
 ) -> dict[str, Any]:
     """Assemble a side-effect-free snapshot of a fresh provider request."""
+    context = Context(user_id=user_id) if user_id else None
     configured_tools = configured_function_tools_from_data(options)
+    source = getattr(subentry, "data", None)
+    client = getattr(entry, "runtime_data", None)
+    entry_data = getattr(entry, "data", None)
     guest_manager = await async_get_guest_mode(
         hass, entry.entry_id, subentry.subentry_id
     )
     guest_policy = resolve_guest_policy(hass, options, guest_manager, configured_tools)
+    guest_epoch = getattr(guest_manager, "access_epoch", None)
     temporary_memories = []
     notes = [
         "User input and conversation history are excluded.",
@@ -202,13 +216,34 @@ async def async_preview_effective_request(
             )
         ha_snapshot = ha_snapshot.with_delayed_action_preference(options)
         configured_tools = ha_snapshot.project(configured_tools)
-        exposed_entities = get_exposed_entities(hass)
-        if guest_policy.guest_active:
-            exposed_entities = [
+
+        def preview_entities() -> list[dict[str, Any]]:
+            if context is None:
+                return []
+            with bind_active_ha_context(context):
+                entities = get_exposed_entities(hass)
+            if not guest_policy.guest_active:
+                return entities
+            return [
                 entity
-                for entity in exposed_entities
+                for entity in entities
                 if guest_policy.allows_entity_read(str(entity.get("entity_id", "")))
             ]
+
+        await async_prepare_exposed_entity_context(hass, options, preview_entities())
+        # Discovery and translation loading can yield. Only assemble the tool
+        # list after checking the original policy and re-reading exposure.
+        if (
+            getattr(guest_manager, "access_epoch", None) is not guest_epoch
+            or getattr(subentry, "data", None) is not source
+            or getattr(entry, "data", None) is not entry_data
+            or getattr(entry, "runtime_data", None) is not client
+        ):
+            raise HomeAssistantError(
+                "The assistant or Guest Mode changed. Refresh the preview."
+            )
+        exposed_entities = preview_entities()
+        guest_available = getattr(guest_manager, "authoritative_available", False)
         availability_groups = groups
         availability_tools = configured_tools
         configured_tools, groups = filter_guest_tools_and_groups(
@@ -244,6 +279,30 @@ async def async_preview_effective_request(
             lifecycle_active=True,
             scheduled_action_owner_available=bool(user_id),
         )
+        shortcut = None
+        if (
+            options.get(CONF_SHORTCUT_CREATION, "off") != "off"
+            or options.get(CONF_CAMERA_INSPECTION) is True
+        ):
+            notes.append(
+                "Camera and shortcut tools reflect a fresh request by the signed-in user. "
+                "Shared voice devices, Guest Mode and Request Rules can change availability."
+            )
+        if options.get(CONF_SHORTCUT_CREATION, "off") != "off":
+            reason = shortcut_unavailable_reason(
+                hass,
+                options,
+                context,
+                guest_available=guest_available,
+                policy=guest_policy,
+                configured_tools=configured_tools,
+                catalogue=availability_tools,
+            )
+            if reason:
+                notes.append(reason)
+            else:
+                shortcut = shortcut_creation_tool()
+                integration_tools.append(shortcut)
         conditional_continue = (
             options.get(CONF_CONTINUE_CONVERSATION, DEFAULT_CONTINUE_CONVERSATION)
             == CONTINUE_CONVERSATION_CONDITIONAL
@@ -258,7 +317,7 @@ async def async_preview_effective_request(
             tools_required=bool(
                 grouped.tools or integration_tools or conditional_continue
             ),
-            client=getattr(entry, "runtime_data", None),
+            client=client,
         )
         formatted_provider = (
             list(provider.provider_tools) if guest_policy.web_search else []
@@ -328,7 +387,14 @@ async def async_preview_effective_request(
             and not any(map(is_canonical_skill_loader, admitted_tools)),
         )
         admitted_ids = {id(tool) for tool in admitted_tools}
-        if any(id(tool) not in admitted_ids for tool in integration_tools):
+        if shortcut is not None and id(shortcut) not in admitted_ids:
+            notes.append(
+                "The tool or function call limit leaves no room for shortcut creation."
+            )
+        if any(
+            tool is not shortcut and id(tool) not in admitted_ids
+            for tool in integration_tools
+        ):
             notes.append(
                 "The provider tool limit leaves no room for the Scheduled Actions tools."
             )
@@ -359,13 +425,51 @@ async def async_preview_effective_request(
         formatted_integration = format_function_tools(
             request_tools[len(admitted_grouped_tools) :], provider.api_mode
         )
-        validate_provider_tool_count(
-            len(formatted_custom)
-            + len(formatted_loader)
-            + len(formatted_integration)
-            + len(formatted_provider),
-            provider.tool_limit,
+        tool_count = sum(
+            map(
+                len,
+                (
+                    formatted_custom,
+                    formatted_loader,
+                    formatted_integration,
+                    formatted_provider,
+                ),
+            )
         )
+        if options.get(CONF_CAMERA_INSPECTION) is True:
+            if not context or not cached_ha_user(hass, user_id):
+                notes.append(
+                    "Camera inspection requires a known viewer in this preview."
+                )
+            elif not guest_available or guest_policy.guest_active:
+                notes.append(
+                    "Camera inspection is unavailable under the current Guest Mode policy."
+                )
+            elif not camera_route_supported(
+                entry_data or {},
+                client,
+                provider.api_mode,
+                str(provider.api_kwargs.get("model", "")),
+            ):
+                notes.append(
+                    "Camera inspection requires direct OpenAI Responses and a supported model."
+                )
+            elif any(tool["spec"]["name"] == CAMERA_TOOL for tool in grouped.tools):
+                notes.append(f"A configured function already uses {CAMERA_TOOL}.")
+            elif not budget_available or (
+                provider.tool_limit is not None and tool_count >= provider.tool_limit
+            ):
+                notes.append(
+                    "The tool or function call limit leaves no room for camera inspection."
+                )
+            elif offered := camera_tool(hass, exposed_entities):
+                # This schema is already in Responses format. Never acquire a
+                # frame, run a tool or contact the provider during a preview.
+                formatted_integration.append(offered[0])
+                tool_count += 1
+            else:
+                notes.append("No available Assist camera is visible to this user.")
+        validate_provider_tool_count(tool_count, provider.tool_limit)
         request_settings = {"api_mode": provider.api_mode, **provider.api_kwargs}
         if (
             formatted_custom

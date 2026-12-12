@@ -72,6 +72,8 @@ def hass(tmp_path: Path, monkeypatch) -> MagicMock:
     hass.states.get = MagicMock(return_value=MagicMock(state="on"))
     hass.states.async_all = MagicMock(return_value=[])
     hass.config_entries.async_wait_initialized = AsyncMock()
+    # ChatLog on newer Core starts and awaits a foreground reader task.
+    hass.async_create_task.side_effect = asyncio.create_task
     hass.async_create_background_task.side_effect = (
         lambda coro, name, **_kwargs: asyncio.create_task(coro, name=name)
     )

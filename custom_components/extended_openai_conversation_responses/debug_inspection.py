@@ -1,5 +1,6 @@
 """Bounded access to the JSON already retained by Request Debugging."""
 
+from base64 import b64encode
 from collections.abc import Iterator
 from itertools import islice
 import json
@@ -10,6 +11,7 @@ from openai import __version__ as SDK_VERSION
 
 from homeassistant.const import __version__ as HA_VERSION
 
+from .camera_inspection import CameraFrame
 from .const import DOMAIN
 from .debug import DebugTrace
 from .model_catalog import EOAI_VERSION
@@ -157,7 +159,10 @@ def _json_fragments(value: Any, depth: int = 0) -> Iterator[str]:
 
 
 def _export_fragments(
-    trace: DebugTrace, home_assistant_version: str, sdk_version: str
+    trace: DebugTrace,
+    home_assistant_version: str,
+    sdk_version: str,
+    frame: CameraFrame | None = None,
 ) -> Iterator[str]:
     metadata = {
         "schema": f"{DOMAIN}.request_debug",
@@ -176,17 +181,33 @@ def _export_fragments(
         if index:
             yield ","
         yield from _json_fragments(_provider_value(trace, index))
-    yield "]}"
+    yield "]"
+    if frame is not None:
+        yield ',"camera_frame":'
+        yield from _json_fragments(
+            {
+                "entity_id": frame.entity_id,
+                "retrieved_at": frame.retrieved_at,
+                "media_type": "image/jpeg",
+                "encoding": "base64",
+                "data": b64encode(frame.data).decode("ascii"),
+            }
+        )
+    yield "}"
 
 
 def export_chunks(
     trace: DebugTrace,
     home_assistant_version: str = HA_VERSION,
     sdk_version: str = SDK_VERSION,
+    *,
+    frame: CameraFrame | None = None,
 ) -> Iterator[bytes]:
     """Yield bounded chunks for the authenticated, backpressured HTTP response."""
     buffer = bytearray()
-    for fragment in _export_fragments(trace, home_assistant_version, sdk_version):
+    for fragment in _export_fragments(
+        trace, home_assistant_version, sdk_version, frame
+    ):
         encoded = fragment.encode("ascii")
         offset = 0
         while offset < len(encoded):

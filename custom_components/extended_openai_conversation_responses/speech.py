@@ -117,8 +117,26 @@ _URL_PROSE_DASHES = "\u2014\u2013"
 _URL_CJK_PROSE_PUNCTUATION = "\uff0c\u3002\uff01\uff1f\u3001\uff1b\uff1a"
 # On a bare path, an em dash followed by a word and whitespace is
 # typographical prose evidence. A naked suffix without that boundary stays
-# in the URL, as do internal en dashes and URL syntax in the suffix.
+# in the URL, as do suffixes containing URL syntax.
 _URL_PROSE_WORD_LIMIT = 24
+# A word after an en dash or inside a query or fragment can itself be
+# private URL data. Recognize instruction boundaries narrowly in those cases.
+_URL_QUERY_SENTENCE_LIMIT = 128
+_URL_INSTRUCTION_WORDS = frozenset(
+    {
+        "no",
+        "not",
+        "never",
+        "do",
+        "don't",
+        "cannot",
+        "can't",
+        "mustn't",
+        "shouldn't",
+        "avoid",
+        "stop",
+    }
+)
 _URL_PROSE_WORD = re.compile(r"[^\W\d_]+(?:['\u2019][^\W\d_]+)*")
 _URL_USERINFO = re.compile(r"[^/?#@]*@")
 type _BareUrlPhase = Literal["authority", "long_userinfo", "host", "path", "query"]
@@ -908,23 +926,53 @@ class StreamingSpeechSanitizer:
                     return end, phase, True
                 if closes_wrapper:
                     break
-                if (
-                    phase == "path"
-                    and not closer
-                    and char in _URL_CJK_PROSE_PUNCTUATION
-                ):
-                    break
-                if phase == "path" and char == "\u2014":
+                if not closer and char in _URL_CJK_PROSE_PUNCTUATION:
+                    if phase == "path":
+                        break
+                    if phase == "query":
+                        # A comma may be inside a search value. Require a
+                        # complete sentence and reject continued URL syntax.
+                        limit = min(len(text), end + _URL_QUERY_SENTENCE_LIMIT + 1)
+                        cursor = end + 1
+                        while cursor < limit and not text[cursor].isspace():
+                            if text[cursor] in "?#/@&=%<>":
+                                break
+                            cursor += 1
+                        if (
+                            cursor == len(text)
+                            and cursor - end <= _URL_QUERY_SENTENCE_LIMIT
+                            and not final
+                        ):
+                            return end, phase, True
+                        if (
+                            cursor - end > 2
+                            and cursor - end <= _URL_QUERY_SENTENCE_LIMIT
+                            and (cursor == len(text) or text[cursor].isspace())
+                            and text[cursor - 1] in "\u3002\uff01\uff1f"
+                        ):
+                            break
+                if phase in ("path", "query") and char in _URL_PROSE_DASHES:
                     limit = min(len(text), end + _URL_PROSE_WORD_LIMIT + 2)
                     word_end = end + 1
                     while word_end < limit and not text[word_end].isspace():
                         word_end += 1
                     suffix = text[end + 1 : word_end]
                     word = suffix.rstrip(".,;:!?")
+                    boundary = word_end < limit or (
+                        final and word_end == len(text) and word != suffix
+                    )
                     if (
-                        word_end < limit
-                        or (final and word_end == len(text) and word != suffix)
-                    ) and _URL_PROSE_WORD.fullmatch(word):
+                        boundary
+                        and _URL_PROSE_WORD.fullmatch(word)
+                        and (
+                            (phase == "path" and char == "\u2014")
+                            or (
+                                not closer
+                                and word.casefold().replace("\u2019", "'")
+                                in _URL_INSTRUCTION_WORDS
+                            )
+                        )
+                    ):
                         break
                     if (
                         word_end == len(text) < end + _URL_PROSE_WORD_LIMIT + 2

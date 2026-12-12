@@ -219,7 +219,17 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
     const previous = this.shadowRoot.querySelector("#debug-provider-previous");
     const next = this.shadowRoot.querySelector("#debug-provider-next");
     const status = this.shadowRoot.querySelector("#debug-provider-status");
+    const downloadStatus = this.shadowRoot.querySelector("#debug-download-status");
+    if (downloadStatus) downloadStatus.textContent = "";
     const inspector = this.shadowRoot.querySelector("#debug-inspect");
+    const camera = this.shadowRoot.querySelector("#debug-camera");
+    if (camera) {
+      camera.hidden = true;
+      camera.querySelector("input").checked = false;
+      const image = camera.querySelector("img");
+      image.hidden = true;
+      image.removeAttribute("src");
+    }
     if (inspector) {
       inspector.hidden = true;
       inspector.textContent = "";
@@ -229,6 +239,7 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
     const revision = this._revision;
     const token = (this._eocDebugRunLoadToken || 0) + 1;
     this._eocDebugRunLoadToken = token;
+    this._eocDebugDialogToken = token;
     this._eocDebugId = debugId;
     title.textContent = "Loading debug run…";
     body.textContent = "Loading…";
@@ -250,6 +261,7 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
       body.textContent = text;
       copy.dataset.text = text;
       copy.disabled = false;
+      if (camera) camera.hidden = result.camera_frame_available !== true;
       if (status) {
         const projection = trace.management_projection;
         status.textContent = [
@@ -337,14 +349,27 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
 
   async _download(button) {
     const revision = this._revision, debugId = this._eocDebugId;
-    const current = () => revision === this._revision && debugId === this._eocDebugId && button.isConnected;
+    const token = this._eocDebugDialogToken;
+    const current = () => revision === this._revision && debugId === this._eocDebugId
+      && token === this._eocDebugDialogToken && button.isConnected;
     button.disabled = true;
     try {
-      const result = await this._call("download", {debug_id: debugId});
+      const camera = this.shadowRoot.querySelector("#debug-camera");
+      const include = Boolean(camera && !camera.hidden && camera.querySelector("input").checked);
+      const result = await this._call("download", {
+        debug_id: debugId,
+        ...(include ? {include_camera_frame: true} : {}),
+      });
       if (!current() || !this.shadowRoot.querySelector("#debug-dialog").open) return;
       const url = new URL(result.path, location.origin);
       if (url.origin !== location.origin || !url.pathname.startsWith("/api/" + WS_TYPE + "/")) {
         throw new Error("The download link is invalid");
+      }
+      if (!url.pathname.endsWith("/" + encodeURIComponent(debugId) + (include ? "/with_camera_frame" : ""))) {
+        throw new Error("The requested download is unavailable. Check frame access or uncheck Include camera frame.");
+      }
+      if (include !== Boolean(camera && !camera.hidden && camera.querySelector("input").checked)) {
+        throw new Error("Camera frame selection changed. Review the checkbox and download again.");
       }
       const link = document.createElement("a");
       link.href = url.href;
@@ -352,10 +377,32 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
       link.rel = "noopener";
       link.referrerPolicy = "no-referrer";
       link.click();
+      this.shadowRoot.querySelector("#debug-download-status").textContent = "Download requested. Check your browser for the result.";
+    } catch (err) {
+      if (current()) this.shadowRoot.querySelector("#debug-download-status").textContent = err.message || String(err);
+    } finally {
+      if (current()) button.disabled = false;
+    }
+  }
+
+  async _previewCamera(button) {
+    const revision = this._revision, token = this._eocDebugRunLoadToken;
+    const dialog = this.shadowRoot.querySelector("#debug-dialog");
+    const image = this.shadowRoot.querySelector("#debug-camera img");
+    const current = () => dialog.open && button.isConnected && revision === this._revision && token === this._eocDebugRunLoadToken;
+    button.disabled = true;
+    try {
+      const result = await this._call("camera_preview", {debug_id: this._eocDebugId});
+      if (!current()) return;
+      const url = new URL(result.path, location.origin);
+      if (url.origin !== location.origin || !url.pathname.startsWith("/api/" + WS_TYPE + "/") || !url.pathname.endsWith("/camera_preview")) {
+        throw new Error("The camera preview link is invalid");
+      }
+      image.src = url.href;
     } catch (err) {
       if (current()) this.shadowRoot.querySelector("#debug-provider-status").textContent = err.message || String(err);
     } finally {
-      if (current()) button.disabled = false;
+      if (button.isConnected) button.disabled = false;
     }
   }
 
@@ -469,17 +516,18 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
         <label>Capture limit<select id="limit" ${unavailable ? "disabled" : ""}>${known ? "" : '<option value="">Unknown</option>'}${(status.allowed_limits || [5,10,25,50]).map((value) => `<option value="${value}" ${Number(status.limit) === Number(value) ? "selected" : ""}>${value} runs</option>`).join("")}</select></label>
         <label class="switch-row"><span id="capture-label">Request debugging</span><span class="switch-control"><input id="enabled" type="checkbox" role="switch" aria-labelledby="capture-label" ${status.enabled ? "checked" : ""} ${unavailable ? "disabled" : ""}><span class="switch-track" aria-hidden="true"></span></span><span>${!known ? "Unknown" : status.enabled ? "Enabled" : "Disabled"}</span></label>
         <button id="clear" class="danger" ${unavailable || !(status.count || active.length) ? "disabled" : ""}>Clear captures</button>
-      </div><p class="status">${this._e(statusText)}</p>
+      </div><p><label><input id="capture-camera-frames" type="checkbox" ${status.capture_camera_frames ? "checked" : ""} ${unavailable || !status.enabled ? "disabled" : ""}> Capture camera frames</label> <small>Keep the exact still sent to OpenAI for up to 15 minutes.</small></p><p class="status">${this._e(statusText)}</p>
       ${active.length ? `<p class="status">Active captures · ${active.map(run => this._e(`${run.phase.replaceAll("_", " ")} (${this._duration(run.elapsed_ms)})`)).join(" · ")}</p>` : ""}
       ${status.resources ? `<details><summary>Capture resources</summary><pre>${this._e(debugPageText(status.resources))}</pre></details>` : ""}
       </section>
       <section class="card"><div class="card-heading"><div><h2>Recent debug runs</h2><p>Review captures for secrets before copying or sharing.</p><details><summary>How to read debug runs</summary><p>Reply ready measures when final speech was prepared. Provider timings start at dispatch. Session handling describes history reuse. Prompt-cache hits can be shared across separate sessions and do not imply shared conversation history.</p></details></div></div><div class="table-wrap" tabindex="0"><table><thead><tr><th>Completed</th><th>Run</th><th>Input</th><th>Cached</th><th>Requests</th><th>Reply ready</th><th>Conversation ID</th><th>Session handling</th><th>Result</th><th>Debug log</th></tr></thead><tbody>${rows}</tbody></table>${rows ? "" : `<div class="empty">${!known ? this._e(statusText) : this._error ? "Recent captures could not be refreshed." : status.enabled ? "No debug runs captured yet." : "Enable request debugging to capture future runs."}</div>`}</div></section>
     </main>
-    <dialog id="debug-dialog" aria-labelledby="debug-dialog-title"><div class="dialog-head"><h2 id="debug-dialog-title">Debug run</h2><button id="close-debug" class="secondary" aria-label="Close">Close</button></div><div class="dialog-body"><pre id="debug-json"></pre><div id="debug-inspect" hidden></div></div><div class="dialog-foot"><span id="debug-provider-status" class="status"></span><button id="debug-provider-previous" class="secondary" disabled>Previous requests</button><button id="debug-provider-next" class="secondary" disabled>Next requests</button><button id="debug-browse-run" class="secondary" disabled>Browse run</button><button id="debug-browse-provider" class="secondary" disabled>Browse request</button><button id="debug-download" class="secondary" disabled>Download retained capture</button><span class="status">Review for secrets before sharing.</span><button id="copy-debug-log" class="primary" disabled>Copy visible page</button></div></dialog>
+    <dialog id="debug-dialog" aria-labelledby="debug-dialog-title"><div class="dialog-head"><h2 id="debug-dialog-title">Debug run</h2><button id="close-debug" class="secondary" aria-label="Close">Close</button></div><div class="dialog-body"><div id="debug-camera" hidden><button id="debug-camera-preview" class="secondary">Preview camera frame</button> <label><input type="checkbox"> Include camera frame in download</label><p>A downloaded file is outside Home Assistant access controls.</p><img alt="Camera frame sent to OpenAI" referrerpolicy="no-referrer" style="max-width:100%" hidden></div><pre id="debug-json"></pre><div id="debug-inspect" hidden></div></div><div class="dialog-foot"><span id="debug-provider-status" class="status"></span><span id="debug-download-status" class="status" role="status"></span><button id="debug-provider-previous" class="secondary" disabled>Previous requests</button><button id="debug-provider-next" class="secondary" disabled>Next requests</button><button id="debug-browse-run" class="secondary" disabled>Browse run</button><button id="debug-browse-provider" class="secondary" disabled>Browse request</button><button id="debug-download" class="secondary" disabled>Download retained capture</button><span class="status">Review for secrets before sharing.</span><button id="copy-debug-log" class="primary" disabled>Copy visible page</button></div></dialog>
     <dialog id="debug-confirm-dialog" class="confirm-dialog" aria-labelledby="debug-confirm-title"><div class="dialog-head"><h2 id="debug-confirm-title">Clear debug captures?</h2></div><div class="dialog-body"><p>This removes retained captures and stops recording active captures for this assistant. Assistant requests continue.</p></div><div class="dialog-foot"><button id="debug-confirm-cancel" class="secondary">Cancel</button><button id="debug-confirm-accept" class="danger">Clear captures</button></div></dialog>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>`;
 
     this.shadowRoot.querySelector("#enabled")?.addEventListener("change", (event) => this._configure({enabled:event.target.checked}));
+    this.shadowRoot.querySelector("#capture-camera-frames")?.addEventListener("change", (event) => this._configure({capture_camera_frames:event.target.checked}));
     this.shadowRoot.querySelector("#limit")?.addEventListener("change", (event) => this._configure({limit:Number(event.target.value)}));
     this.shadowRoot.querySelector("#clear")?.addEventListener("click", () => this._clear());
     this.shadowRoot.querySelector("#refresh")?.addEventListener("click", async () => { try { if (this._agent) await this._loadRuns(); else await this._loadAgents(); } catch (err) { this._toast(err.message || String(err), true); } });
@@ -489,6 +537,19 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
     this.shadowRoot.querySelector("#debug-browse-run")?.addEventListener("click", () => this._inspect());
     this.shadowRoot.querySelector("#debug-browse-provider")?.addEventListener("click", () => this._inspect(this._eocDebugProviderOffset));
     this.shadowRoot.querySelector("#debug-download")?.addEventListener("click", event => this._download(event.currentTarget));
+    this.shadowRoot.querySelector("#debug-camera-preview")?.addEventListener("click", event => this._previewCamera(event.currentTarget));
+    const cameraImage = this.shadowRoot.querySelector("#debug-camera img");
+    cameraImage?.addEventListener("load", () => { cameraImage.hidden = false; });
+    cameraImage?.addEventListener("error", () => {
+      cameraImage.hidden = true;
+      this.shadowRoot.querySelector("#debug-provider-status").textContent = "Camera frame is unavailable.";
+    });
+    this.shadowRoot.querySelector("#debug-dialog")?.addEventListener("close", () => {
+      if (cameraImage) {
+        cameraImage.hidden = true;
+        cameraImage.removeAttribute("src");
+      }
+    });
     for (const direction of ["previous", "next"]) {
       const button = this.shadowRoot.querySelector(`#debug-provider-${direction}`);
       button?.addEventListener("click", () => {

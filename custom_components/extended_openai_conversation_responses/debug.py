@@ -7,7 +7,7 @@ for an agent. Captures are kept in memory and disappear on Home Assistant restar
 
 from __future__ import annotations
 
-from asyncio import CancelledError
+from asyncio import CancelledError, TimerHandle, get_running_loop
 from collections import Counter, deque
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -31,6 +31,7 @@ from openai.resources.embeddings import AsyncEmbeddings
 
 from homeassistant.const import CONF_API_KEY
 from homeassistant.core import Context
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.intent import IntentResponse
 from homeassistant.helpers.template import Template
 from homeassistant.util import dt as dt_util
@@ -40,6 +41,7 @@ from .debug_stream_redaction import StreamCredentialRedactor
 from .exceptions import TokenLengthExceededError
 from .provider_errors import provider_error_metadata, responses_incomplete_reason
 from .provider_output_budget import MAX_OUTPUT_ITEMS, MAX_OUTPUT_NODES
+from .provider_transport_logging import protect_provider_transport_logging
 from .request_diagnostics import (
     _MODEL_API_SURFACES,
     ModelCacheMeasurements,
@@ -57,6 +59,7 @@ from .secret_redaction import (
 from .strict_json import replace_surrogates
 
 if TYPE_CHECKING:
+    from .camera_inspection import CameraContinuation, CameraFrame
     from .context_usage_hardening import RequestTokenMeasurements
     from .usage import RequestUsage
 
@@ -73,6 +76,7 @@ DEBUG_MAX_ACTIVE_RUNS = 8
 DEBUG_MAX_ACTIVE_PER_ASSISTANT = 4
 DEBUG_MAX_TOTAL_RETAINED_BYTES = 64_000_000
 DEBUG_MAX_TOTAL_RETAINED_RUNS = 200
+DEBUG_CAMERA_FRAME_TTL = 15 * 60
 _MAX_RUN_ANALYSIS = 12_000_000
 _MAX_PAYLOAD_ANALYSIS = 4_000_000
 _MAX_METRIC_CHARACTERS = 2_000_000
@@ -456,7 +460,11 @@ def _retained_bytes(trace: DebugTrace) -> int:
     """Measure the bounded, retained Python object graph once at settlement."""
     seen: set[int] = set()
     pending: list[Any] = [trace]
-    total = 0
+    total = (
+        getsizeof(trace.camera_frame) + getsizeof(trace.camera_frame.data)
+        if trace.camera_frame is not None
+        else 0
+    )
     while pending:
         item = pending.pop()
         identity = id(item)
@@ -1023,6 +1031,9 @@ class DebugTrace:
     _invalidated: bool = field(default=False, repr=False)
     _retained_size: int = field(default=0, repr=False)
     _started_monotonic: float = field(default=0.0, repr=False)
+    _capture_camera: bool = field(default=False, repr=False)
+    _camera_frame: CameraFrame | None = field(default=None, repr=False)
+    _camera_expiry: TimerHandle | None = field(default=None, repr=False)
     _budget: _CaptureBudget = field(
         default_factory=lambda: _CaptureBudget(DEBUG_MAX_RUN_BYTES), repr=False
     )
@@ -1032,6 +1043,31 @@ class DebugTrace:
     _omitted_model_cache: ModelCacheMeasurements = field(
         default_factory=ModelCacheMeasurements, repr=False
     )
+
+    @property
+    def camera_frame(self) -> CameraFrame | None:
+        """Return the separate volatile attachment, outside every JSON projection."""
+        return self._camera_frame
+
+    def retain_camera_frame(self, frame: CameraFrame) -> None:
+        """Keep the exact submitted JPEG only with explicit opt-in and budget."""
+        if (
+            self._capture_camera
+            and not self._closed
+            and self._camera_frame is None
+            and self._budget.take(getsizeof(frame) + getsizeof(frame.data))
+        ):
+            self._camera_frame = frame
+            self._camera_expiry = get_running_loop().call_later(
+                DEBUG_CAMERA_FRAME_TTL, self.clear_camera_frame
+            )
+
+    def clear_camera_frame(self) -> None:
+        self._capture_camera = False
+        self._camera_frame = None
+        if self._camera_expiry is not None:
+            self._camera_expiry.cancel()
+            self._camera_expiry = None
 
     def elapsed_ms(self) -> int:
         return max(0, int((time.monotonic() - self._started_monotonic) * 1000))
@@ -1045,7 +1081,12 @@ class DebugTrace:
             return
         event: dict[str, Any] = {"phase": phase, "at_ms": self.elapsed_ms()}
         if details is not None:
-            budget = _CaptureBudget(2_048, credentials=self._budget.credentials)
+            detail_limit = (
+                4_096
+                if phase in {"camera_acquisition", "camera_continuation"}
+                else 2_048
+            )
+            budget = _CaptureBudget(detail_limit, credentials=self._budget.credentials)
             event["details"] = _jsonable(details, budget=budget)
             if budget.truncated or budget.redacted:
                 event["details_truncated"] = budget.truncated
@@ -1435,6 +1476,7 @@ class _DebugPool:
             manager._runs.remove(trace)
             manager._retained_bytes -= trace._retained_size
             self.retained_bytes -= trace._retained_size
+            trace.clear_camera_frame()
             self.evictions[reason] += 1
 
 
@@ -1443,6 +1485,7 @@ class DebugManager:
 
     def __init__(self, pool: _DebugPool | None = None) -> None:
         self.enabled = False
+        self.capture_camera_frames = False
         self.limit = DEBUG_DEFAULT_LIMIT
         self._runs: deque[DebugTrace] = deque()
         self._pool = pool if pool is not None else _DebugPool()
@@ -1456,7 +1499,11 @@ class DebugManager:
             self._pool.omissions[reason] += count
 
     def configure(
-        self, *, enabled: bool | None = None, limit: int | None = None
+        self,
+        *,
+        enabled: bool | None = None,
+        limit: int | None = None,
+        capture_camera_frames: bool | None = None,
     ) -> None:
         if limit is not None:
             if limit not in DEBUG_ALLOWED_LIMITS:
@@ -1470,6 +1517,11 @@ class DebugManager:
                     self._pool.discard(self._runs[0], "assistant_count")
         if enabled is not None:
             self.enabled = enabled
+        if capture_camera_frames is not None:
+            self.capture_camera_frames = capture_camera_frames
+            if not capture_camera_frames:
+                for trace in chain(self._runs, self._active.values()):
+                    trace.clear_camera_frame()
 
     def begin(
         self,
@@ -1510,6 +1562,7 @@ class DebugManager:
             incoming_conversation_id=None,
             _started_monotonic=time.monotonic(),
             _budget=budget,
+            _capture_camera=self.capture_camera_frames,
         )
         with debug_capture(trace):
             trace.user_input = trace.capture_value("user_input", user_input)
@@ -1578,6 +1631,7 @@ class DebugManager:
         if trace._retained_size > min(
             DEBUG_MAX_RETAINED_BYTES, DEBUG_MAX_TOTAL_RETAINED_BYTES
         ):
+            trace.clear_camera_frame()
             self._omit("run_too_large_to_retain")
             return
         self._runs.append(trace)
@@ -1602,6 +1656,7 @@ class DebugManager:
         for trace in self._active.values():
             self._pool.active.pop(trace.debug_id, None)
             trace._invalidated = trace._closed = True
+            trace.clear_camera_frame()
             trace._budget.credentials = ()
             trace.user_input = {}
             trace.continuity.clear()
@@ -1637,6 +1692,7 @@ class DebugManager:
     def status(self) -> dict[str, Any]:
         return {
             "enabled": self.enabled,
+            "capture_camera_frames": self.capture_camera_frames,
             "limit": self.limit,
             "count": len(self._runs),
             "allowed_limits": list(DEBUG_ALLOWED_LIMITS),
@@ -1759,12 +1815,17 @@ class DebugProviderAttempt:
         self._omitted_trace: DebugTrace | None = None
         self._surface = ""
         self._settled = False
+        self.camera: CameraContinuation | None = None
 
-    async def create(self, endpoint: Any, **kwargs: Any) -> Any:
+    async def create(
+        self, endpoint: Any, *, camera: CameraContinuation | None = None, **kwargs: Any
+    ) -> Any:
         token = _ACTIVE_DEBUG_ATTEMPT.set(self)
+        self.camera = camera
         try:
             return await endpoint.create(**kwargs)
         finally:
+            self.camera = None
             _ACTIVE_DEBUG_ATTEMPT.reset(token)
 
     def finish(
@@ -1933,14 +1994,45 @@ class _DebugEndpointProxy:
         delegate: Any,
         api_surface: str,
         authentication_snapshot: tuple[str, str] | None = None,
+        *,
+        client: Any = None,
     ) -> None:
         self._delegate = delegate
         self._api_surface = api_surface
         self._authentication_snapshot = authentication_snapshot
+        self._client = client
+
+    async def _send_camera(
+        self,
+        kwargs: dict[str, Any],
+        capture: CameraContinuation,
+        trace: DebugTrace | None,
+    ) -> Any:
+        # Prompt caching and input diagnostics have already seen the text receipt.
+        # Only the SDK request sees the image. Never retry this request in the SDK.
+        client = self._client.with_options(max_retries=0)
+        protect_provider_transport_logging(client)
+        wire = await capture.wire_input(kwargs["input"])
+        try:
+            result = await client.responses.create(**{**kwargs, "input": wire})
+        except CancelledError:
+            capture.inspection.diagnostics["outcome"] = "send_cancelled"
+            raise
+        except Exception:
+            capture.inspection.diagnostics["outcome"] = "send_unconfirmed"
+            # Provider errors may reflect the invalid field, including its body.
+            raise HomeAssistantError(
+                "OpenAI could not process the camera still"
+            ) from None
+        capture.inspection.diagnostics["outcome"] = "sent"
+        if trace is not None:
+            trace.retain_camera_frame(capture.frame)
+        return result
 
     async def create(self, *args: Any, **kwargs: Any) -> Any:
         trace = current_debug_trace()
         attempt = _ACTIVE_DEBUG_ATTEMPT.get()
+        camera = attempt.camera if attempt is not None else None
         request = None
         started = None
         if trace is not None:
@@ -1983,7 +2075,9 @@ class _DebugEndpointProxy:
             attempt._omitted_trace = trace if request is None else None
             attempt._surface = self._api_surface
         try:
-            if self._api_surface == "embeddings" and isinstance(
+            if camera is not None:
+                result = await self._send_camera(kwargs, camera, trace)
+            elif self._api_surface == "embeddings" and isinstance(
                 self._delegate, AsyncEmbeddings
             ):
                 # The SDK converts booleans to floats in a JSON numeric array.
@@ -2029,6 +2123,9 @@ class _DebugEndpointProxy:
                 request.response_received_ms = int((time.monotonic() - started) * 1000)
                 if trace is not None:
                     trace.record_phase("provider_response")
+                if camera is not None:
+                    # Do not let reflected input reach generic event capture.
+                    return result
                 if getattr(type(result), "__aiter__", None) is not None:
                     request.stream_open_ms = request.response_received_ms
                     if request._budget is not None and request._budget.credentials:
@@ -2107,7 +2204,7 @@ class DebugOpenAIClientProxy:
         self._delegate = delegate
         self._eoai_authentication_snapshot = authentication_snapshot
         self.responses = _DebugEndpointProxy(
-            delegate.responses, "responses", authentication_snapshot
+            delegate.responses, "responses", authentication_snapshot, client=delegate
         )
         self.chat = _DebugChatProxy(delegate.chat, authentication_snapshot)
         self.embeddings = _DebugEndpointProxy(

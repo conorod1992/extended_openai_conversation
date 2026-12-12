@@ -23,17 +23,18 @@ await writeFile(fileURLToPath(new URL(
 )), `// Generated from SETTINGS_INDEX by scripts/generate-management-owners.mjs.\n`
   + `export const MODEL_PARAMETERS = Object.freeze(${JSON.stringify(modelParameters, null, 2)});\n`);
 
-const settingLookup = {};
-for (const item of SETTINGS_INDEX) {
-  if (item.configKey && !(item.configKey in settingLookup)) {
-    settingLookup[item.configKey] = {
-      label: item.label,
-      aliases: `${item.label || ""} ${item.description || ""} ${item.terms || ""} ${item.configKey || ""}`.toLowerCase(),
-    };
-  }
-}
+// Keep each label and key once in the lazy settings lookup. Search still
+// uses the full alias string, including the displayed label and setting key.
+const settings = SETTINGS_INDEX
+  .filter(item => item.configKey)
+  .map(({configKey, label, description, terms}) => [configKey, label, description, terms]);
 await writeFile(fileURLToPath(new URL(
   "../custom_components/extended_openai_conversation_responses/frontend/management-setting-lookup.js",
   import.meta.url,
-)), `// Generated from SETTINGS_INDEX by scripts/generate-management-owners.mjs.\n`
-  + `export const SETTING_LOOKUP = Object.freeze(${JSON.stringify(settingLookup, null, 2)});\n`);
+)), `// Generated from SETTINGS_INDEX by scripts/generate-management-owners.mjs.
+export const SETTING_LOOKUP = Object.freeze(Object.fromEntries([
+${settings.map(item => "  " + JSON.stringify(item) + ",").join("\n")}
+].map(([key, label, description, terms]) => [
+  key, {label, aliases: [label, description, terms, key].join(" ").toLowerCase()},
+])));
+`);
