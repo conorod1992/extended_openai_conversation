@@ -99,18 +99,19 @@ test("keyboard-only navigation, lazy routes and large-text viewport retain reach
   await page.goto(fixtureUrl("assistant/basics"));
   await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
   const panel = page.locator("extended-openai-management-panel");
-  const top = panel.locator("#top-section-mobile");
-  await tabTo(page, top);
-  await page.keyboard.press("c");
+  const navigation = panel.locator(".mobile-destinations summary");
+  await tabTo(page, navigation);
   await page.keyboard.press("Enter");
-  await expect(panel.locator("#local-section")).toBeVisible();
-  const local = panel.locator("#local-section");
-  await tabTo(page, local);
-  await page.keyboard.press("ArrowDown");
+  await tabTo(page, panel.getByRole("link", {name:"Guest Mode", exact:true}));
   await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/capabilities\/guest-mode$/);
   await assertUsableFocus(page);
+  await expect(navigation).toBeFocused();
+  await page.keyboard.press("Tab");
+  await assertUsableFocus(page);
+  await expect(panel.getByRole("button", {name:"Search settings",exact:true})).toBeFocused();
   await page.keyboard.press("Shift+Tab");
-  await assertUsableFocus(page);
+  await expect(navigation).toBeFocused();
   await testInfo.attach("keyboard-navigation", {body: JSON.stringify({layer: "fixture", viewport: 390, textScale: 2}), contentType: "application/json"});
   await expectHarnessClean(page, errors);
 });
@@ -176,6 +177,9 @@ test("keyboard-only Request Rule journey creates, edits and deletes a routing ru
   operations.push("edited");
   await expect(card.locator(".rule-edit")).toBeFocused();
 
+  const moveMenu = card.locator(".rule-move-menu > summary");
+  await tabTo(page, moveMenu);
+  await page.keyboard.press("Enter");
   await tabTo(page, card.locator(".rule-delete"));
   await page.keyboard.press("Enter");
   await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", true);

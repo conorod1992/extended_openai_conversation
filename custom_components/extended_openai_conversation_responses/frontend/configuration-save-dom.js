@@ -1,4 +1,5 @@
 import {same, saveBarMarkup} from "./unsaved-state.js";
+import {renderManagementRoute} from "./management-renderer.js";
 import {getRouteFeature} from "./management-route.js";
 
 // Save controls can disappear while an in-flight write's draft becomes clean.
@@ -38,7 +39,7 @@ export function reconcileSavedConfiguration(panel, owner) {
       || !same(panel._draft?.voice_device_mappings || {}, owner.voiceMappings)
       || panel.shadowRoot.querySelector("dialog[open]")) return false;
   if (!reconcileSaveBar(panel, main)) return false;
-  const markup = panel._content(panel._selectedAgent());
+  const markup = renderManagementRoute(panel, panel._selectedAgent());
   if (owner.view === "assistant/voice") {
     if (main.querySelector("[data-configuration-repair]")) return false;
     const draft = panel._draft;

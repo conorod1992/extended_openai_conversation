@@ -1,3 +1,4 @@
+import {clickRuleAction} from "./browser-helpers.mjs";
 import {expect, test} from "@playwright/test";
 import {acceptConfirmation, expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
 
@@ -108,7 +109,7 @@ test("Request Rules support create, precedence changes, reload, edit, and delete
   panel = page.locator("extended-openai-management-panel");
   card = panel.locator(".request-rule-card").filter({hasText: "Browser rule edited"});
   await expect(card).toContainText("gpt-5-nano");
-  await card.locator(".rule-delete").click();
+  await clickRuleAction(card.locator(".rule-delete"));
   await acceptConfirmation(panel);
   await expect(panel.getByRole("heading", {name: "Browser rule edited", exact: true})).toHaveCount(0);
 

@@ -37,10 +37,11 @@ async function settlePanel(panel) {
   });
 }
 
-// Contrast alone can pass a neutral/charcoal action. Check the rendered colour
-// is closer to HA's semantic hue than to its primary text colour as well.
+// Verify that the action retains the HA semantic hue when its lightness
+// changes for text contrast. The semantic colour and text contrast checks
+// cover different properties.
 async function expectSemanticColour(button, property, variable) {
-  const relativeDistance = await button.evaluate((element, {property, variable}) => {
+  const {chroma, hueMatch} = await button.evaluate((element, {property, variable}) => {
     const style = getComputedStyle(element);
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 1;
@@ -51,11 +52,15 @@ async function expectSemanticColour(button, property, variable) {
       drawing.fillRect(0, 0, 1, 1);
       return [...drawing.getImageData(0, 0, 1, 1).data].slice(0, 3);
     };
-    const original = rgb(style.getPropertyValue(variable).trim());
-    const distance = colour => Math.hypot(...rgb(colour).map((value, index) => value-original[index]));
-    return distance(style[property]) / distance(style.getPropertyValue("--primary-text-color").trim());
+    const channels = ([red, green, blue]) => [red - green, green - blue, blue - red];
+    const actual = channels(rgb(style[property]));
+    const expected = channels(rgb(style.getPropertyValue(variable).trim()));
+    const chroma = Math.hypot(...actual);
+    const dotProduct = actual.reduce((sum, channel, index) => sum + channel * expected[index], 0);
+    return {chroma, hueMatch: dotProduct / (chroma * Math.hypot(...expected))};
   }, {property, variable});
-  expect(relativeDistance).toBeLessThan(0.5);
+  expect(chroma).toBeGreaterThan(16);
+  expect(hueMatch).toBeGreaterThan(Math.cos(Math.PI / 6));
 }
 
 test("scan genuine HA route and editor accessibility semantics", async ({browser}) => {

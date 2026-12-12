@@ -330,10 +330,17 @@ async function hiddenReason(control, width) {
     if (element.closest("details:not([open])")) return "closed-details";
     const popover = element.closest("[popover]");
     if (popover && !popover.matches(":popover-open")) return "closed-popover";
-    if (element.closest(".mobile-nav") && viewportWidth > 760) return "desktop-mobile-nav";
-    if (element.closest(".top-nav") && viewportWidth <= 760) return "mobile-desktop-nav";
+    if (element.closest(".mobile-destinations,.mobile-search-toggle,[data-mobile-scope]") && viewportWidth > 800) return "desktop-mobile-nav";
+    if (element.closest(".top-nav") && viewportWidth <= 800) return "mobile-desktop-nav";
     if (element.closest(".subsection-nav") && viewportWidth <= 800) return "mobile-subsection-nav";
-    if (element.closest(".section-selector") && viewportWidth >= 801) return "desktop-section-selector";
+    if (element.matches(".ha-sidebar-fallback") && !element.getRootNode().host.hasAttribute("data-ha-sidebar")) {
+      return "host-sidebar-unavailable";
+    }
+    if (element.closest(".eoc-agent-context-row>.agent-picker") && viewportWidth <= 800) return "mobile-desktop-scope";
+    if (element.closest("header:not([data-mobile-search-open]) .eoc-global-search") && viewportWidth <= 800) return "closed-mobile-search";
+    if (element.closest(".broadcast-back")) return "closed-broadcast-destination";
+    if (element.closest("#broadcast-card") && viewportWidth <= 800) return "mobile-broadcast-shortcut";
+    if (element.closest(".eoc-agent-context-row:not(:has([data-mobile-scope]> *))") && viewportWidth <= 800) return "global-route-scope";
     if (element.matches(".local-handling-review > summary")) return "conditional-review-summary";
     if (element.matches("ha-selector, ha-yaml-editor")
       && !customElements.get(element.localName)) return "unregistered-ha-element";
@@ -489,6 +496,7 @@ test.describe("all rendered controls remain reachable across shipped routes and 
             () => panel.evaluate((host) => host._viewKey?.()),
             {message: `${viewport.name}/${route}: route did not settle`},
           ).toBe(route);
+          await panel.evaluate((host, narrow) => { host.narrow = narrow; }, viewport.width <= 800);
 
           if (route === "capabilities/quiet-hours") {
             await expect(panel.getByRole("button", {name:"Use replacement satellite"})).toBeVisible();

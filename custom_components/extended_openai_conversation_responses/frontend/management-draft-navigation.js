@@ -8,10 +8,10 @@ function ensureStyles(panel) {
   style.dataset.eocConfigurationClarity = "";
   style.textContent = `
     .agent-picker.eoc-agent-context{padding:10px 12px;border:1px solid color-mix(in srgb,var(--primary-color) 35%,var(--divider-color));border-radius:12px;background:color-mix(in srgb,var(--primary-color) 5%,var(--card-background-color));box-shadow:0 1px 3px rgba(0,0,0,.06);min-width:min(330px,100%)}
-    .agent-picker.eoc-agent-context>span{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--secondary-text-color)}
+    .agent-picker.eoc-agent-context>span{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--eoc-muted-text)}
     .agent-picker.eoc-agent-context select{font-weight:700;font-size:15px}
     .agent-picker.eoc-agent-context small{font-weight:500}
-    .eoc-effect-badge{display:inline-flex;align-items:center;min-height:20px;padding:2px 7px;border-radius:999px;background:var(--secondary-background-color);border:1px solid var(--divider-color);color:var(--secondary-text-color);font-size:11px;font-weight:650;line-height:1.25;white-space:nowrap}
+    .eoc-effect-badge{display:inline-flex;align-items:center;min-height:20px;padding:2px 7px;border-radius:999px;background:var(--secondary-background-color);border:1px solid var(--divider-color);color:var(--eoc-muted-text);font-size:11px;font-weight:650;line-height:1.25;white-space:nowrap}
     .setting-label-row{flex-wrap:wrap}
     .top-nav button.eoc-has-unsaved::after,.subsection-nav button.eoc-has-unsaved::after{content:"";display:inline-block;width:7px;height:7px;margin-left:7px;border-radius:50%;background:var(--primary-color);vertical-align:middle}
     .agent-picker.eoc-agent-context.eoc-has-unsaved{border-color:color-mix(in srgb,var(--primary-color) 60%,var(--divider-color))}
@@ -50,12 +50,6 @@ function setDirtyMarker(element, dirty, label) {
   else element.removeAttribute?.("aria-label");
 }
 
-function optionBaseLabel(option) {
-  if (!option) return "";
-  if (!option.dataset.eocBaseLabel) option.dataset.eocBaseLabel = option.textContent.replace(/\s+•$/, "");
-  return option.dataset.eocBaseLabel;
-}
-
 function enhanceDirtyNavigation(panel, destinations) {
   const root = panel.shadowRoot;
   if (!root) return;
@@ -68,15 +62,9 @@ function enhanceDirtyNavigation(panel, destinations) {
     const label = button.textContent.replace(/\s+•$/, "").trim();
     setDirtyMarker(button, destinations.has(`${panel._page}/${button.dataset.subsection}`), label);
   });
-  const topMobile = root.querySelector("#top-section-mobile");
-  topMobile?.querySelectorAll("option").forEach((option) => {
-    const base = optionBaseLabel(option);
-    setText(option, dirtyPages.has(option.value) ? `${base} •` : base);
-  });
-  const local = root.querySelector("#local-section");
-  local?.querySelectorAll("option").forEach((option) => {
-    const base = optionBaseLabel(option);
-    setText(option, destinations.has(`${panel._page}/${option.value}`) ? `${base} •` : base);
+  root.querySelectorAll("[data-mobile-destinations] a").forEach((link) => {
+    const {page, subsection} = link.dataset;
+    setDirtyMarker(link, destinations.has(subsection ? page + "/" + subsection : page), link.textContent.trim());
   });
 }
 

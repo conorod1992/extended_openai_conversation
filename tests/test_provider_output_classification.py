@@ -94,10 +94,13 @@ async def output_witness(hass, *, cleanup, phase, completed=False):
     log.async_add_user_content(conversation.UserContent(content="Question"))
     heard = []
     delta_received = asyncio.Event()
+    answer_heard = asyncio.Event()
     finish = asyncio.Event()
 
     def listener(_log, delta):
         heard.append(delta)
+        if "answer." in delta.get("content", ""):
+            answer_heard.set()
 
     log.delta_listener = listener
 
@@ -119,7 +122,10 @@ async def output_witness(hass, *, cleanup, phase, completed=False):
                 await finish.wait()
 
     async def consume():
-        with async_streaming_speech_cleanup(log, speech_options(cleanup)):
+        with (
+            async_streaming_speech_cleanup(log, speech_options(cleanup)),
+            assistant_response.provider_output_presentation(log),
+        ):
             async for _ in log.async_add_delta_content_stream(
                 obj.entity_id, obj._transform_responses_stream(log, source())
             ):
@@ -134,8 +140,10 @@ async def output_witness(hass, *, cleanup, phase, completed=False):
         if task in done:
             await task
         assert waiter in done, "provider did not reach its pending phase"
-        spoke_answer = any("answer." in delta.get("content", "") for delta in heard)
-        assert spoke_answer is (phase == "final_answer")
+        if phase == "final_answer":
+            await asyncio.wait_for(answer_heard.wait(), timeout=5)
+        else:
+            assert not answer_heard.is_set()
         assert not task.done()
         assert not any(
             "Private progress" in delta.get("content", "") for delta in heard
@@ -261,7 +269,38 @@ async def test_finalized_refusal_is_separate_from_earlier_commentary(
     assert log.content[-1].native == answer
 
 
-async def test_responses_speech_separates_answer_text_across_tool_rounds(hass):
+@pytest.mark.parametrize("opening_only", [False, True])
+@pytest.mark.parametrize("listen", [False, True])
+async def test_tool_answer_supersedes_only_earlier_preambles(hass, opening_only, listen):
+    draft = message("draft", "I turned off the light.", phase=None)
+    answer = message("answer", "I couldn't turn it off.", phase="final_answer")
+    suffix = message("detail", "The switch is offline.", phase=None)
+    stream = events([draft, answer, suffix])
+    if opening_only:
+        for event in stream.events:
+            if event.type == "response.output_item.added" and event.item.id == "answer":
+                event.item = answer.model_copy()
+        answer.phase = None
+    obj, _ = entity(hass, [stream])
+    log = conversation.ChatLog(hass, "mixed-phases")
+    log.async_add_user_content(conversation.UserContent(content="Turn off the light."))
+    heard = []
+    if listen:
+        log.delta_listener = lambda _log, delta: heard.append(delta.get("content", ""))
+    tool = {
+        "spec": {"name": "read_status", "parameters": {"type": "object", "properties": {}}},
+        "function": {"type": "template", "value_template": "on"},
+    }
+    await obj._async_handle_chat_log(log, [tool], [])
+    expected = "I couldn't turn it off.\n\nThe switch is offline."
+    if listen:
+        assert "".join(heard) == expected
+    assert final_assistant_text(log.content) == expected
+    assert log.content[-2].native.phase == (None if opening_only else "final_answer")
+    assert log.content[-3].native.content[0].text == "I turned off the light."
+
+
+async def test_responses_speech_holds_unconfirmed_text_before_tool_rounds(hass):
     preamble = message("intro", "I will check").model_copy(update={"phase": None})
     answer = message("answer", "The kitchen light is on.").model_copy(
         update={"phase": "final_answer"}
@@ -289,13 +328,15 @@ async def test_responses_speech_separates_answer_text_across_tool_rounds(hass):
     heard = []
 
     def listener(_log, delta):
-        heard.append(delta.get("content", ""))
+        heard.append(delta)
 
     log.delta_listener = listener
 
     await obj._async_handle_chat_log(log, [tool], [])
 
-    assert "".join(heard) == "I will check\n\nThe kitchen light is on."
+    assert "".join(item.get("content", "") for item in heard) == "The kitchen light is on."
+    assert [call.id for item in heard for call in item.get("tool_calls", [])] == ["status"]
+    assert not any(key.startswith("_eoc_") for item in heard for key in item)
     assert final_assistant_text(log.content) == "The kitchen light is on."
     assert log.delta_listener is listener
     assert client.responses.create.await_count == 2
@@ -331,16 +372,17 @@ async def test_listener_restored_after_generator_close_and_cancel(hass, cancel):
         await asyncio.Event().wait()
 
     stream = obj._transform_responses_stream(log, source())
-    assert await anext(stream) == {"role": "assistant"}
-    assert log.delta_listener is not listener
-    if cancel:
-        pending = asyncio.create_task(anext(stream))
-        await entered.wait()
-        pending.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await pending
-    else:
-        await stream.aclose()
+    with assistant_response.provider_output_presentation(log):
+        assert (await anext(stream))["role"] == "assistant"
+        assert log.delta_listener is not listener
+        if cancel:
+            pending = asyncio.create_task(anext(stream))
+            await entered.wait()
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+        else:
+            await stream.aclose()
     assert log.delta_listener is listener
 
 
@@ -359,6 +401,7 @@ async def test_consumer_failure_does_not_resurrect_a_disposed_speech_wrapper(has
     with (
         pytest.raises(RuntimeError, match="listener failed"),
         async_streaming_speech_cleanup(log, speech_options(True)),
+        assistant_response.provider_output_presentation(log),
     ):
         async for _ in log.async_add_delta_content_stream(obj.entity_id, stream):
             pass
@@ -449,6 +492,7 @@ async def test_role_boundary_flushes_previous_answer_without_spoken_progress(has
     with (
         separate_assistant_messages(log, enabled=True),
         async_streaming_speech_cleanup(log, speech_options(True)),
+        assistant_response.provider_output_presentation(log),
     ):
         async for _ in log.async_add_delta_content_stream(
             obj.entity_id, obj._transform_responses_stream(log, events(output))
@@ -535,11 +579,12 @@ async def test_phase_only_on_completed_item_keeps_commentary_out_of_speech(hass)
     log = conversation.ChatLog(hass, "phase-after-delta")
     heard = []
     log.delta_listener = lambda _log, delta: heard.append(delta.get("content", ""))
-    async for _ in log.async_add_delta_content_stream(
-        obj.entity_id,
-        obj._transform_responses_stream(log, FakeStream(frames)),
-    ):
-        pass
+    with assistant_response.provider_output_presentation(log):
+        async for _ in log.async_add_delta_content_stream(
+            obj.entity_id,
+            obj._transform_responses_stream(log, FakeStream(frames)),
+        ):
+            pass
     assert "".join(heard) == "Done."
     assert final_assistant_text(log.content) == "Done."
     assert log.content[-2].native == progress

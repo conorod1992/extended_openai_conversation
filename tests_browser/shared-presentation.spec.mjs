@@ -1,0 +1,106 @@
+import {expect, test} from "@playwright/test";
+import {fixtureUrl} from "./browser-helpers.mjs";
+
+const panelTag = "extended-openai-management-panel";
+
+// The default HA theme values used by the EOAI text and surface tokens.
+// https://github.com/home-assistant/frontend/blob/dev/src/resources/theme/color/color.globals.ts
+const themes = {
+  light:["#212121","#727272","#fafafa","#e5e5e5","#fff","rgb(0 0 0 / 12%)"],
+  dark:["#e1e1e1","#9b9b9b","#111","#282828","#1c1c1c","rgb(225 225 225 / 12%)"],
+};
+
+async function contrast(locator, pseudo = null) {
+  return locator.evaluate((node, pseudo) => {
+    const drawing = document.createElement("canvas").getContext("2d");
+    const rgba = color => {
+      drawing.clearRect(0,0,1,1);
+      drawing.fillStyle = color;
+      drawing.fillRect(0,0,1,1);
+      return Array.from(drawing.getImageData(0,0,1,1).data, value => value / 255);
+    };
+    const over = ([r,g,b,a], [x,y,z,alpha]) => {
+      const opacity = a + alpha * (1-a);
+      return opacity === 0 ? [0,0,0,0] : [
+        (r*a+x*alpha*(1-a))/opacity,
+        (g*a+y*alpha*(1-a))/opacity,
+        (b*a+z*alpha*(1-a))/opacity,
+        opacity,
+      ];
+    };
+    let ink = rgba(getComputedStyle(node, pseudo).color);
+    let background = [0,0,0,0];
+    for (let layer = node; layer; layer = layer.parentElement || layer.getRootNode().host) {
+      const style = getComputedStyle(layer);
+      const surface = rgba(style.backgroundColor);
+      ink = over(ink,surface);
+      background = over(background,surface);
+      ink[3] *= Number(style.opacity);
+      background[3] *= Number(style.opacity);
+    }
+    const canvas = [1,1,1,1];
+    const luminance = color => color.slice(0,3).reduce((total, value, index) => {
+      const linear = value <= .04045 ? value/12.92 : ((value+.055)/1.055)**2.4;
+      return total + linear*[.2126,.7152,.0722][index];
+    },0);
+    const pair = [luminance(over(ink,canvas)),luminance(over(background,canvas))];
+    return (Math.max(...pair)+.05)/(Math.min(...pair)+.05);
+  },pseudo);
+}
+
+for (const [mode,colors] of Object.entries(themes)) {
+  test("shared EOAI text, intro spacing, and General fields in " + mode, async ({page}) => {
+    await page.setViewportSize({width:1280,height:900});
+    await page.addInitScript(({mode,colors}) => {
+      const root = document.documentElement;
+      const names = ["primary-text","secondary-text","primary-background","secondary-background","card-background","divider"];
+      root.style.colorScheme = mode;
+      names.forEach((name,index) => root.style.setProperty("--"+name+"-color",colors[index]));
+      root.style.setProperty("--primary-color","#009ac7");
+    },{mode,colors});
+    await page.goto(fixtureUrl("assistant/basics","&theme=" + mode));
+    const panel = page.locator(panelTag);
+    const controls = panel.locator(".general-grid :is(#config-__title,#config-max_tokens)");
+    await expect(controls).toHaveCount(2);
+    const rows = await controls.evaluateAll(nodes => nodes.map(node => {
+      const box = node.getBoundingClientRect();
+      return {y:box.y,height:box.height};
+    }));
+    expect(rows[1]).toEqual(rows[0]);
+
+    for (const selector of [".general-grid label[for=config-__title]",'[data-field="max_tokens"] small']) {
+      expect(await contrast(panel.locator(selector)),selector).toBeGreaterThanOrEqual(7);
+    }
+
+    await page.goto(fixtureUrl("assistant/model-responses","&theme=" + mode));
+    expect(await contrast(panel.locator("#config-chat_model"))).toBeGreaterThanOrEqual(7);
+
+    await page.goto(fixtureUrl("capabilities/web-skills","&theme=" + mode));
+    const webSearch = panel.locator("#config-web_search");
+    await expect(webSearch).toBeAttached();
+    if (await webSearch.isChecked()) await webSearch.uncheck();
+    const disabled = panel.locator("#config-web_search_context");
+    await expect(disabled).toBeDisabled();
+    expect(await contrast(disabled)).toBeGreaterThanOrEqual(7);
+    expect(await contrast(panel.locator('[data-field="web_search_context"] small'))).toBeGreaterThanOrEqual(7);
+
+    await page.goto(fixtureUrl("data-memory/knowledge","&theme=" + mode));
+    const search = panel.getByRole("searchbox", {name:"Search knowledge sources"});
+    await expect(search).toBeVisible();
+    expect(await contrast(search,"::placeholder")).toBeGreaterThanOrEqual(7);
+    expect(await contrast(panel.locator("#add-source"))).toBeGreaterThanOrEqual(7);
+
+    const introGap = async (intro, region) =>
+      (await region.boundingBox()).y - await intro.evaluate(node => node.getBoundingClientRect().bottom);
+    await page.goto(fixtureUrl("usage-maintenance/usage","&theme=" + mode));
+    const range = panel.locator(".usage-range-card");
+    await expect(range).toBeVisible();
+    const usageGap = await introGap(panel.locator("main > .page-intro"),range);
+    await page.goto(fixtureUrl("usage-maintenance/request-debug","&theme=" + mode));
+    const debug = panel.locator("extended-openai-debug-panel");
+    const privacy = debug.locator(".notice.warning");
+    await expect(privacy).toContainText("private data");
+    expect(await introGap(debug.locator(".debug-intro"),privacy)).toBeCloseTo(usageGap);
+    expect(await contrast(privacy.locator("p").first())).toBeGreaterThanOrEqual(7);
+  });
+}

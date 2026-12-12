@@ -116,6 +116,10 @@ export function renderOverviewModelDataCard(panel) {
   if (!grid || panel?._data?.is_admin !== true) return false;
   const previous = grid.querySelector("[data-eoc-model-data-card]");
   const state = modelDataCardState(panel);
+  if (state.tone !== "warning" && state.mode !== "pending") {
+    previous?.remove();
+    return false;
+  }
   const stamp = JSON.stringify(state);
   if (previous?.__eocModelDataState === stamp) return true;
   captureOverviewFocus(panel, previous);

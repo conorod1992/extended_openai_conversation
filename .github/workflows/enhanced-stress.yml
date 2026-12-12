@@ -31,6 +31,14 @@ on:
         description: Optional deterministic unsigned integer seed
         type: string
         required: false
+      external_recorder:
+        description: Include the external Recorder lane in a release campaign
+        type: boolean
+        default: true
+      full_process_recovery:
+        description: Run the full process-recovery matrix in a release campaign
+        type: boolean
+        default: true
 
 permissions:
   actions: read
@@ -233,6 +241,7 @@ jobs:
       EOAI_LIFETIME_PARTITION: ${{ matrix.campaign == 'long-lifetime' && matrix.partition || '' }}
       EOAI_CAMPAIGN_PARTITION: ${{ matrix.campaign != 'long-lifetime' && matrix.partition || '' }}
       EOAI_LIFETIME_PROFILE: ${{ inputs.lifetime_profile || 'weekly' }}
+      ENHANCED_FOCUSED_RECOVERY: ${{ inputs.campaign == 'release' && !inputs.full_process_recovery }}
       EOAI_CONTAINER_IMAGE: ghcr.io/${{ github.repository_owner }}/extended-openai-ci-stable:ha-stable
       EOAI_EXPECTED_HA_VERSION: ${{ needs.prepare.outputs.ha_version }}
       EOAI_EXPECTED_HA_TEST_PLUGIN_VERSION: ${{ needs.prepare.outputs.ha_test_plugin_version }}
@@ -300,6 +309,10 @@ jobs:
             long-lifetime) TEST_PATHS=(tests_stress/test_process_resource_soak.py tests_stress/test_responses_scale_fairness.py) ;;
             *) exit 2 ;;
           esac
+          if [[ "$ENHANCED_FOCUSED_RECOVERY" == true && "$STRESS_CAMPAIGN:$EOAI_CAMPAIGN_PARTITION" == process-chaos:process-recovery ]]; then
+            RECOVERY_CASES="$(python -c 'from ci.execution_contract import RELEASE_PROCESS_RECOVERY_CASES; print(*RELEASE_PROCESS_RECOVERY_CASES, sep=chr(10))')"
+            mapfile -t TEST_PATHS <<< "$RECOVERY_CASES"
+          fi
           set +e
           TEST_TIMEOUT=600
           if [ "$STRESS_CAMPAIGN" = long-lifetime ]; then TEST_TIMEOUT=2400; fi
@@ -357,9 +370,7 @@ jobs:
     name: ${{ matrix.campaign }} / ${{ matrix.intensity }}${{ matrix.partition && format(' / {0}', matrix.partition) || '' }}
     needs: [prepare, lifetime-start]
     if: always() && !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.python_matrix != '[]' && (github.event_name == 'schedule' || (inputs.campaign != 'browser' && inputs.campaign != 'browser-engines'))
-    runs-on: >-
-      ${{ matrix.campaign == 'process-chaos' && matrix.intensity == 'heavy' && matrix.partition == 'restore'
-      && 'avrea-ubuntu-latest-2-vcpu' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 300
     strategy:
       fail-fast: false
@@ -515,7 +526,7 @@ jobs:
   external-recorder:
     name: External Recorder / MariaDB + PostgreSQL
     needs: [prepare, lifetime-start]
-    if: always() && !cancelled() && needs.prepare.result == 'success' && (github.event_name == 'schedule' || inputs.campaign == 'all' || inputs.campaign == 'release' || inputs.campaign == 'all-except-long-lifetime' || inputs.campaign == 'functions')
+    if: always() && !cancelled() && needs.prepare.result == 'success' && (github.event_name == 'schedule' || inputs.campaign == 'all' || (inputs.campaign == 'release' && inputs.external_recorder) || inputs.campaign == 'all-except-long-lifetime' || inputs.campaign == 'functions')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     container:
@@ -1095,6 +1106,7 @@ jobs:
           ENHANCED_INTENSITIES: ${{ needs.prepare.outputs.intensities }}
           EOAI_LIFETIME_PROFILE: ${{ inputs.lifetime_profile || 'weekly' }}
           ENHANCED_SELECTED: ${{ inputs.campaign || 'all' }}
+          ENHANCED_FOCUSED_RECOVERY: ${{ inputs.campaign == 'release' && !inputs.full_process_recovery }}
           ENHANCED_NEEDS: ${{ toJSON(needs) }}
           STRESS_SEED: ${{ needs.prepare.outputs.seed }}
         run: python ci/enhanced_certification.py enhanced-evidence

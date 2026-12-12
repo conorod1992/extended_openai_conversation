@@ -13,7 +13,12 @@ import pytest
 import yaml
 
 from ci import ha_dev_snapshot, run_ha_dev_pytest
-from ci.validation_inventory import HA_DEV_WORKFLOWS, TEST_WORKFLOWS
+from ci.validation_inventory import (
+    HA_DEV_WORKFLOWS,
+    OPTIONAL_RELEASE_WORKFLOWS,
+    TEST_WORKFLOWS,
+    WEEKLY_ONLY_WORKFLOWS,
+)
 from tests.test_full_validation_contract import DEV_SHA, _driver
 
 
@@ -204,7 +209,7 @@ def test_full_cohort_dispatches_one_pin_to_every_dev_consumer(monkeypatch, tmp_p
     driver.resolve_ha_dev_sha.assert_called_once_with("")
     assert dispatched.keys() >= HA_DEV_WORKFLOWS
     for name, original in TEST_WORKFLOWS:
-        if name in {"android-companion-app.yml", "haos-supervisor-vm-acceptance.yml"}:
+        if name in OPTIONAL_RELEASE_WORKFLOWS | WEEKLY_ONLY_WORKFLOWS:
             assert name not in dispatched
             continue
         expected = dict(original)
@@ -212,6 +217,12 @@ def test_full_cohort_dispatches_one_pin_to_every_dev_consumer(monkeypatch, tmp_p
             expected["ha_dev_sha"] = DEV_SHA
         if name == "openai-sdk-compatibility.yml":
             expected["sdk_history"] = False
+        if name == "enhanced-stress.yml":
+            expected.update(external_recorder=False, full_process_recovery=False)
+        if name == "ha-browser-compatibility.yml":
+            expected["cross_engine_handoff"] = False
+        if name == "real-ha.yml":
+            expected["upcoming_profile"] = "smoke"
         assert dispatched[name] == expected
     assert dispatched[driver.CERTIFICATION_WORKFLOW]["ha_dev_sha"] == DEV_SHA
     assert inventory == TEST_WORKFLOWS

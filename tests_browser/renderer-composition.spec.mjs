@@ -60,7 +60,7 @@ test("Request Rules render diagnostics, search and global reorder boundaries", a
 
 test("configuration emits the shipped local, exposed-attribute, group and transfer presentation", async ({page}) => {
   await page.goto(fixtureUrl("assistant/basics"));
-  await expect(page.locator('extended-openai-management-panel [data-config="chat_model"]')).toBeVisible();
+  await expect(page.locator('extended-openai-management-panel [data-config="__title"]')).toBeVisible();
   const result = await page.evaluate(async (path) => {
     const editor = await import(`${path}agent-config-editor-base.js`);
     const toolsEditor = await import(`${path}agent-config-tools.js`);
@@ -104,7 +104,7 @@ test("configuration emits the shipped local, exposed-attribute, group and transf
 
 test("render owners emit final markup without creating a template in a browser", async ({page}) => {
   await page.goto(fixtureUrl("assistant/basics"));
-  await expect(page.locator('extended-openai-management-panel [data-config="chat_model"]')).toBeVisible();
+  await expect(page.locator('extended-openai-management-panel [data-config="__title"]')).toBeVisible();
   const result = await page.evaluate(async (path) => {
     const editor = await import(`${path}agent-config-editor-base.js`);
     const toolsEditor = await import(`${path}agent-config-tools.js`);

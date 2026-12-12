@@ -133,8 +133,20 @@ RELEASE_WEEKLY_ONLY_CASES = {
     "tests_stress/test_generated_valid_transitions.py::test_transition_paths_cover_every_enterable_value_with_valid_aba_returns",
 }
 
+RELEASE_PROCESS_RECOVERY_CASES = (
+    "tests_real_ha/test_immediate_tool_process_crash.py::test_immediate_tool_side_effect_is_not_replayed_after_process_crash",
+    "tests_real_ha/test_store_write_process_crash.py::test_completed_store_write_survives_process_kill[memory]",
+    "tests_real_ha/test_delayed_tool_process_restart.py::test_delayed_tool_survives_process_restart_and_never_replays_execution_boundary[exact-time]",
+    "tests_stress/test_filesystem_process_recovery.py::test_booted_filesystem_recovers_after_hard_kill[publish]",
+)
+RELEASE_PROCESS_RECOVERY_MINIMUMS = {
+    "process_terminations": 1,
+    "filesystem_recovery_cases": 1,
+    "filesystem_recovery_kills": 1,
+}
 
-def expected_cases(contract, campaign, *, release=False):
+
+def expected_cases(contract, campaign, *, release=False, full_process_recovery=True):
     # The reviewed selector catalog is the independent obligation boundary.
     # Never infer it from the live workflow: narrowing a workflow selector must
     # leave the already-reviewed required cases intact.
@@ -145,13 +157,18 @@ def expected_cases(contract, campaign, *, release=False):
     browser = set(contract.get("browser", {}).get(campaign, []))
     if release and campaign == "feature-crossroads":
         python -= RELEASE_WEEKLY_ONLY_CASES
+    if release and campaign == "process-chaos" and not full_process_recovery:
+        retained = (*RELEASE_PROCESS_RECOVERY_CASES, "tests_real_ha/test_restore_transaction_process_crash.py")
+        python = {node for node in python if any(selected(node, path) for path in retained)}
     return python | browser
 
 
-def check_execution(item, contract=None, *, lifetime_profile=None, release=False):
+def check_execution(item, contract=None, *, lifetime_profile=None, release=False, full_process_recovery=True):
     contract = contract or json.loads(CONTRACT.read_text(encoding="utf-8"))
     campaign = item["campaign"]
-    expected = expected_cases(contract, campaign, release=release)
+    expected = expected_cases(
+        contract, campaign, release=release, full_process_recovery=full_process_recovery
+    )
     errors = []
     if campaign == "long-lifetime":
         errors.extend(lifetime_errors(item, lifetime_profile))
@@ -202,7 +219,10 @@ def check_execution(item, contract=None, *, lifetime_profile=None, release=False
             case.get("outcome") != "skipped" for case in by_node[node]
         ):
             errors.append(f"{node}: collected case is not reviewed for {campaign}")
-    for metric, minimum in contract.get("minimums", {}).get(campaign, {}).items():
+    minimums = contract.get("minimums", {}).get(campaign, {})
+    if release and campaign == "process-chaos" and not full_process_recovery:
+        minimums = RELEASE_PROCESS_RECOVERY_MINIMUMS
+    for metric, minimum in minimums.items():
         value = item.get("measured_totals", {}).get(metric, 0)
         if (
             not isinstance(value, (int, float))

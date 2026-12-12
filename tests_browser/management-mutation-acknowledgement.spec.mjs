@@ -110,7 +110,7 @@ for (const bundled of [false, true]) for (const failure of ["cache", "lost"]) {
     await panel.locator("#duplicate-agent").click();
     await expect(panel.locator("#toast")).toContainText(failure === "cache"
       ? /Created Committed copy, but .*post-commit cache failure/
-      : /Unable to duplicate agent: .*outcome is unknown/);
+      : /Unable to duplicate assistant: .*outcome is unknown/);
     expect(await page.evaluate(() => createdAgents.length)).toBe(1);
     expect(await panel.evaluate(host => host._configData === duplicateSource)).toBe(true);
     expect(await panel.evaluate(host => host._eocRequestDiagnostics.at(-1).status)).toBe(failure === "lost" ? "uncertain" : "fulfilled");

@@ -165,7 +165,7 @@ test("all management routes satisfy deterministic frontend policy contracts", as
       };
       return contexts.filter(visible).map((context) => {
         const buttons = [...context.querySelectorAll("button")].filter(visible);
-        const primary = buttons.filter((button) => !button.classList.contains("danger") && opaqueBackground(button));
+        const primary = buttons.filter((button) => !button.disabled && !button.classList.contains("danger") && opaqueBackground(button));
         return {
           label: (context.querySelector("h2,h3,strong")?.textContent || context.className || "action context").trim(),
           primary: primary.map((button) => (button.textContent || button.getAttribute("aria-label") || "").trim()),
@@ -195,7 +195,7 @@ test("all management routes satisfy deterministic frontend policy contracts", as
       "neutral", ["success", "error"], `${route} disabled/inactive badge`,
     );
     expectClosest(
-      await semanticDistances(panel.locator("button.danger"), "backgroundColor"),
+      await semanticDistances(panel.locator("button.danger:enabled"), "backgroundColor"),
       "error", ["primary"], `${route} danger action`,
     );
     await page.waitForLoadState("networkidle");

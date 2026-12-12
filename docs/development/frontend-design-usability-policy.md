@@ -338,10 +338,10 @@ Section card
 -> section heading
 -> short description/count
 -> create/add action
--> optional feature status
--> search/filter
+-> search and optional named filters
 -> item list
 -> empty state / pagination
+-> secondary configuration or reference details
 
 Memory and Knowledge are the canonical examples of this pattern.
 
@@ -442,7 +442,15 @@ Examples:
 
 Metric cards should remain compact and should not grow into general-purpose content cards.
 
-### 4.6 Avoid unnecessary card proliferation
+### 4.6 Shared surface implementation
+
+Use the section surface for .content-card, .dashboard-card, .metric, and .list-card.
+A nested .supporting-panel can use the subdued surface to show its relationship to the
+section. Use the named .notice variants for semantic accents. Chart series retain their
+own colours and labels. Request Debugging uses a warning for private capture data, and
+the Usage daily history explanation uses supporting copy.
+
+### 4.7 Avoid unnecessary card proliferation
 
 Before introducing a new card style, determine whether the content already fits:
 - Section card;
@@ -490,6 +498,11 @@ Approximate intended relationships:
 Avoid introducing one-off spacing values without a layout reason.
 
 Consistency of rhythm is more important than exact adherence to any single number.
+The parent owns sibling spacing. Use the shared page gap from the intro to the first
+substantial region, including a notice. Omit empty wrapper rows and reset child margins
+that stack with that gap. The management layout uses --eoc-page-gap (24px),
+--eoc-peer-gap (16px) for dashboard and metric grids, and --eoc-row-gap (12px)
+for repeated collection rows.
 
 ## 6. TITLES, TAGLINES, AND COPY
 
@@ -613,7 +626,17 @@ Keep common actions close to the object or state they affect.
 
 Avoid unnecessary separate "manage" screens when direct manipulation is clearer.
 
-### 7.6 Async action behaviour
+### 7.6 Shared action and view styles
+
+Use the filled button for primary action, .secondary for an outlined alternative,
+.danger for destructive intent, and .quiet or .guide-link for low-emphasis actions.
+For example, Add memory and Configure serve different roles. Use real links for
+addressable destinations where practical. The .view-switch pattern groups mutually
+exclusive view buttons, exposes the current state with aria-pressed, and supports
+native Tab, Enter, and Space. Keep focus on the selected view when its content changes.
+Memory's Long-term and Short-term views use this pattern.
+
+### 7.7 Async action behaviour
 
 When an action is in progress:
 - disable duplicate triggering;
@@ -693,7 +716,16 @@ A normal field should contain:
 
 Prefer the established toggle pattern for independent on/off settings and checkboxes for selecting multiple items, unless the task benefits from another established convention. Keep labels readable and aligned with their controls, with accessible names, associated help, and keyboard operation.
 
-### 9.2 Single-column by default for sequential decisions
+### 9.2 Align peer scalar fields
+
+Align peer label tops and control top edges, with a common single-line control height.
+Place help and validation below the control so they leave adjacent control edges aligned.
+Reuse the scalar field and select builders in agent-config-editor-base.js with .form-grid.
+The shared scalar layout aligns peer labels, controls, and details in separate rows.
+Stack sequential decisions on narrow screens. Native HA widgets, multiline fields,
+switches, and specialised editors keep their appropriate layouts and geometry.
+
+### 9.3 Single-column by default for sequential decisions
 
 Use a single-column layout when settings are conceptually sequential or require explanation.
 
@@ -704,7 +736,7 @@ Use multiple columns only where:
 
 Collapse multi-column forms to one column on narrow screens.
 
-### 9.3 Dependent settings
+### 9.4 Dependent settings
 
 Settings controlled by another setting should appear beneath or visually attached to that parent setting.
 
@@ -712,7 +744,7 @@ Use indentation, subtle border treatment, grouping, or another shared subordinat
 
 Do not scatter dependent controls elsewhere on the page.
 
-### 9.4 Validation
+### 9.5 Validation
 
 Validation should:
 - appear close to the affected field;
@@ -722,7 +754,7 @@ Validation should:
 
 When a save includes fields outside the current view or inside collapsed content, retain a concise error summary that leads to each affected field. Reuse the existing setting destinations, section expansion, and focus behaviour. Associate inline errors with their controls so they remain understandable with assistive technology.
 
-### 9.5 Save semantics
+### 9.6 Save semantics
 
 A user should be able to tell whether:
 - a change is immediately live;
@@ -734,7 +766,11 @@ Save behaviour should be consistent across similar sections.
 
 When one draft spans several sections, explain the scope of Save and Discard where ambiguity matters. Consequential destructive changes retained in that draft must still be made clear at the actual commit action, even when the user saves from another section. Cancelling a required confirmation must preserve the draft.
 
-### 9.6 Dirty state
+Use the shared save bar as an in-flow footer. Let its rendered height reserve
+space when text or actions wrap. Verify the last field and off-route validation
+focus at narrow widths and enlarged text.
+
+### 9.7 Dirty state
 
 Unsaved changes should be clearly indicated in relevant navigation/context.
 
@@ -742,7 +778,7 @@ If leaving would discard changes, warn before doing so.
 
 Do not warn if the draft can safely remain available.
 
-### 9.7 Disabled fields
+### 9.8 Disabled fields
 
 Disabled controls should not become mysterious dead ends.
 
@@ -780,6 +816,11 @@ These requirements may be satisfied by the surrounding section context. If the s
 Avoid over-designed empty states that add clutter without improving understanding.
 
 ### 10.4 Search
+
+Label free-text lookup “Search [collection]”, including when it narrows results as the
+user types. Use the same wording for its visible prompt and accessible name. Reserve
+filtering terminology for explicit criteria such as Status, Type, or Group and name the
+criterion where possible. Memories and Knowledge illustrate the search pattern.
 
 Search should use terms a user is likely to know.
 
@@ -891,7 +932,17 @@ Avoid important features that exist only:
 
 ### 13.4 Mobile navigation
 
-Where desktop navigation becomes unsuitable on narrow screens, replace or reorganise it rather than merely compressing it.
+Reuse the management renderer and management-mobile-shell.js. The mobile toolbar
+shows product identity and separate Navigate and Search controls. Keep the native
+Home Assistant sidebar toggle separate and use the host's narrow flag to show it
+when the sidebar is collapsed. Navigate opens a single scrollable column of
+grouped, addressable destinations with a current-page marker. Search opens
+the same indexed settings lookup as desktop. Editing assistant belongs beside the
+routed view, where it identifies or changes scope. Show it as text for a single
+eligible assistant and omit it on global mobile views. Assistant-wide actions belong
+in the adjacent overflow. Keep the primary action for the current route in context.
+Provide keyboard and touch access, and return focus to the trigger when a disclosure
+is dismissed with Escape. Keep the routed H1 in view content and the toolbar in normal flow.
 
 ## 14. GUIDE AND CONTEXTUAL HELP
 
@@ -948,6 +999,20 @@ When an update replaces or removes a focused control or a modal's opener, retain
 
 Native HA controls are preferred partly because they already provide established accessibility behaviour.
 
+### 15.1 EOAI text contrast
+
+Target at least 7:1 for normal EOAI text and 4.5:1 for large text (at least 18pt,
+or 14pt bold) in the supported default HA light and dark themes. Include labels,
+values, help, status, and unavailable-state explanations. EOAI also applies the
+target to labels and values inside its disabled controls. [WCAG 2.2 criterion 1.4.6](https://www.w3.org/TR/WCAG22/#contrast-enhanced)
+exempts genuinely inactive components. Use a distinct disabled control treatment
+and keep the field explanation fully legible.
+
+Use management-theme.js text and surface tokens. Check rendered foreground and
+background colours with alpha, ancestor opacity, and theme surfaces accounted for.
+This is a product text-contrast target for EOAI-owned UI. Native HA components and
+custom themes have their own presentation. Whole-frontend WCAG AAA conformance requires a separate assessment.
+
 ## 16. RESPONSIVE DESIGN
 
 ### 16.1 Mobile is a designed layout
@@ -963,6 +1028,12 @@ Narrow layouts may:
 ### 16.2 Preserve capability
 
 No feature should become inaccessible merely because the viewport is narrow.
+
+For long pages, mobile capability can use a different reading order from desktop.
+Lead with the task, relevant state, and the next useful control. Keep consequential
+warnings before the relevant action. Put secondary explanation in a labelled
+disclosure. Give separate tasks an addressable destination, such as Overview's
+Broadcast link, while retaining common controls near the task.
 
 ### 16.3 Avoid overflow
 
@@ -1142,13 +1213,16 @@ Before merging a frontend change, check:
 - Is the tagline concise?
 - Is a card actually necessary?
 - Is the correct shared card/surface type being used, including metric/stat cards where appropriate?
-- Are spacing values consistent with the shared scale?
+- Does the first substantial region use the standard intro gap, and does each parent own the spacing between peer surfaces?
+- Do peer scalar labels, control edges, and single-line heights align when help or validation appears?
+- Do EOAI-owned text and disabled values meet the rendered contrast targets in the default light and dark themes?
+- Do collection controls distinguish text search from named criteria, and do view switches expose selection and retain keyboard focus?
 - Is the primary action obvious?
 - Are destructive/danger actions red only when genuinely destructive, difficult to reverse, or materially weakening a protective state?
 - Are disabled/inactive states neutral rather than accidentally red or green?
 - Do notices use the correct neutral/warning/success/error semantics?
 - Are HA theme variables used instead of arbitrary colours?
-- Does the layout remain usable on narrow screens?
+- Does the narrow layout distinguish navigation, settings search, editing scope, and actions while keeping the route title and first task readily visible?
 - Are labels understandable without the Guide?
 - Are disabled controls explained where necessary?
 - Are loading/error/empty/unavailable states distinct?
@@ -1165,7 +1239,7 @@ Before merging a frontend change, check:
 Ask:
 
 - Can a first-time user tell what this page is for from its own H1 and intro, without relying on the application brand or navigation label?
-- Can they tell what the main action is?
+- Can they reach the main task, its relevant state, and its next useful control without passing unrelated material on mobile?
 - Can they understand each ordinary setting without leaving the page?
 - Is important help next to the decision?
 - Does each heading and explanation add distinct information, with active-choice descriptions and warnings where useful?

@@ -243,7 +243,7 @@ export function reconcileSavedPolicy(panel, previous) {
 export function renderQuietHours(panel) {
   const result = panel._result || {};
   if (result.available === false) {
-    return `<section class="page-intro"><h1>Quiet Hours</h1></section>
+    return `<section class="page-intro"><h1>Quiet Hours</h1><p>Applies to all assistants.</p></section>
       <section class="content-card" role="alert"><h2>Quiet Hours unavailable</h2>
       <p>${panel._e(result.error || "Repair Quiet Hours storage and restart Home Assistant.")}</p>
       <p>Quiet Hours cannot change devices or save settings.</p></section>`;
@@ -253,17 +253,17 @@ export function renderQuietHours(panel) {
   const satellites = quietHourSatellites(result);
   const deviceStatus = quietHoursDeviceStatus(panel);
   const maxPercent = Math.round(Number(config.max_volume ?? 0.2) * 100);
-  return `<section class="page-intro"><h1>Quiet Hours</h1><p>Schedule quieter Assist speakers and wake-word chimes.</p></section>
+  return `<section class="page-intro"><h1>Quiet Hours</h1><p>Applies to all assistants. Schedule quieter Assist speakers and wake-word chimes.</p></section>
     <section class="content-card">
       <div class="qh-status">${quietHoursStatus(panel)}</div>
       <div class="config-toggle setting"><span class="setting-copy"><span class="setting-label-row"><label for="qh-enabled"><strong>Enable daily schedule</strong></label></span><small>Enabling within the schedule takes effect immediately.</small></span><label class="switch-control" for="qh-enabled"><input id="qh-enabled" type="checkbox" role="switch" ${config.enabled ? "checked" : ""}><span class="switch-track" aria-hidden="true"></span></label></div>
       <div class="qh-grid qh-policy">
         <label><span>Start</span><input id="qh-start" type="time" value="${panel._e(config.start || "22:00")}"></label>
         <label><span>End</span><input id="qh-end" type="time" value="${panel._e(config.end || "07:00")}"></label>
-        <label><span>Starting volume limit</span><div class="qh-volume"><input id="qh-volume" type="range" min="0" max="100" step="1" value="${maxPercent}" ${maxPercent === 0 ? 'aria-describedby="qh-zero-volume"' : ""}><output id="qh-volume-value">${maxPercent}%</output></div><small>When Quiet Hours starts, louder satellites are lowered to this level. The quieter ones stay unchanged. Satellites appearing later may also be adjusted. Later volume changes by you or automations are respected. Volume is restored only if it was not independently changed. Saving a new limit during Quiet Hours adjusts retained speakers directly, up to their original volume. Other audio played on the satellite is affected too.</small><small id="qh-zero-volume" ${maxPercent === 0 ? "" : "hidden"}>At 0%, voice responses and other audio from an adjusted speaker may be inaudible.</small></label>
+        <label><span>Starting volume limit</span><div class="qh-volume"><input id="qh-volume" type="range" min="0" max="100" step="1" value="${maxPercent}" ${maxPercent === 0 ? 'aria-describedby="qh-zero-volume"' : ""}><output id="qh-volume-value">${maxPercent}%</output></div><small>Caps louder satellites when Quiet Hours starts or they become available. Other audio is affected too. Later volume changes by you or automations are kept. Unchanged speakers restore their original volume when Quiet Hours ends. Saving a new limit during Quiet Hours can raise an adjusted speaker up to its original volume.</small><small id="qh-zero-volume" ${maxPercent === 0 ? "" : "hidden"}>At 0%, voice responses and other audio from an adjusted speaker may be inaudible.</small></label>
         <label><span>Wake-word sound</span><select id="qh-wake">${[["off","Off during Quiet Hours"],["on","On during Quiet Hours"],["unchanged","Don't change it"]].map(([value,label]) => `<option value="${value}" ${value === config.wake_sound ? "selected" : ""}>${label}</option>`).join("")}</select><small>The chime played when a satellite hears its wake word. Requires a compatible switch.</small></label>
       </div>
-      <div class="qh-entity-note"><strong>Use Quiet Hours in automations</strong>${result.state_entity_enabled === false ? "<small>The Quiet Hours binary sensor is disabled in Home Assistant.</small>" : `<code>${panel._e(result.state_entity_id || "binary_sensor.extended_openai_quiet_hours")}</code><small>This entity reports whether the schedule is active.</small>`}<small>Use these actions to change the schedule <code>enable_quiet_hours</code> and <code>disable_quiet_hours</code>.</small></div>
+      <div class="qh-entity-note"><strong>Use Quiet Hours in automations</strong>${result.state_entity_enabled === false ? "<small>The Quiet Hours binary sensor is disabled in Home Assistant.</small>" : `<code>${panel._e(result.state_entity_id || "binary_sensor.extended_openai_quiet_hours")}</code><small>This entity reports whether the schedule is active.</small>`}<small>Use these actions to change the schedule <code>extended_openai_conversation_responses.enable_quiet_hours</code> and <code>extended_openai_conversation_responses.disable_quiet_hours</code>.</small></div>
       <div class="qh-device-status" ${deviceStatus ? "" : "hidden"}>${deviceStatus}</div>
     </section>
     <section class="content-card"><div class="section-heading"><div><h2>Assist satellites</h2><p>Choose controls manually if discovery is ambiguous. Quiet Hours keeps control until the period ends and respects manual changes.</p></div></div>${satellites.length ? `<div class="qh-satellites">${satellites.map((satellite) => satelliteCard(panel, satellite, config)).join("")}</div>` : `<p class="empty">Quiet Hours will keep checking and will pick them up as they become available.</p>`}</section>

@@ -11,16 +11,12 @@ from pathlib import Path
 from ci.candidate_evidence import check_candidate, valid_sha
 from ci.compatibility_evidence import check_ha_environment
 from ci.execution_contract import check_execution
-from ci.upgrade_policy import release_upgrade_policy
-from ci.release_scope import release_optional_checks
-from ci.validation_inventory import OPTIONAL_RELEASE_PLATFORMS, release_workflow_names
 from ci.release_certification import (
     HEAVY_CAMPAIGNS,
     MUTATION_CAMPAIGNS,
-    RELEASE_MUTATION_CAMPAIGNS,
     RELEASE_SDK_LANES,
-    SDK_MANIFEST_JOBS,
     REQUIRED_WORKFLOWS,
+    SDK_MANIFEST_JOBS,
     SPECIALIST_CERTIFICATION_WORKFLOWS,
     SUPPORTED_SDK_HA_VERSIONS,
     SUPPORTED_SDK_LANES,
@@ -29,13 +25,21 @@ from ci.release_certification import (
     enhanced_release_errors,
     matrix_envelope_errors,
     official_container_errors,
+    required_release_jobs,
 )
+from ci.release_scope import release_optional_checks
 from ci.specialist_evidence import collect_specialist, specialist_errors
+from ci.upgrade_policy import release_upgrade_policy
+from ci.validation_inventory import (
+    FULL_PROCESS_RECOVERY,
+    OPTIONAL_RELEASE_CHECKS,
+    release_workflow_names,
+)
 
 WORKFLOWS = REQUIRED_WORKFLOWS
 
 
-def programme_errors(candidate_sha, stable_version, required, evidence, *, full_architecture=False, expected_ha_dev_sha=None, release=False):
+def programme_errors(candidate_sha, stable_version, required, evidence, *, full_architecture=False, expected_ha_dev_sha=None, release=False, full_process_recovery=True):
     """Reject missing workflows, stale candidates and independently drifting HA."""
     errors = []
     if not valid_sha(candidate_sha) or not stable_version:
@@ -95,7 +99,9 @@ def programme_errors(candidate_sha, stable_version, required, evidence, *, full_
                 minimum = json.loads((Path(__file__).resolve().parents[1] / "hacs.json").read_text(encoding="utf-8"))["homeassistant"]
                 errors += check_ha_environment(envelope, version=minimum)
             if envelope.get("execution_runs"):
-                errors += [f"{workflow}: {error}" for error in check_execution(envelope, release=release)]
+                errors += [f"{workflow}: {error}" for error in check_execution(
+                    envelope, release=release, full_process_recovery=full_process_recovery
+                )]
         if release and workflow == "real-ha.yml":
             journeys = [(item.get("ha_point"), item.get("campaign")) for item in row.get("envelopes", [])]
             if sorted(journeys) != [("dev", "public-version-journeys"), ("oldest", "minimum-ha-features"), ("stable", "public-version-journeys")]:
@@ -112,15 +118,15 @@ def programme_errors(candidate_sha, stable_version, required, evidence, *, full_
 def collect(actions, candidate_sha, *, validation_ref=None, scope=None):
     """Read independent workflows concurrently; retain every evidence check."""
     upgrade_policy = release_upgrade_policy(actions.get, candidate_sha) if validation_ref else (UPGRADE_EPOCHS, None)
-    platforms, sdk_history = scope or (
+    checks, sdk_history = scope or (
         release_optional_checks(actions.get, candidate_sha) if validation_ref
-        else (OPTIONAL_RELEASE_PLATFORMS, True)
+        else (OPTIONAL_RELEASE_CHECKS, True)
     )
-    workflows = release_workflow_names(WORKFLOWS, platforms)
+    workflows = release_workflow_names(WORKFLOWS, checks) if validation_ref else WORKFLOWS
     sdk_lanes = SUPPORTED_SDK_LANES if sdk_history else RELEASE_SDK_LANES
     with ThreadPoolExecutor(max_workers=4) as pool:
         pending = [
-            pool.submit(_collect_workflow, actions, candidate_sha, workflow, validation_ref, upgrade_policy, sdk_lanes)
+            pool.submit(_collect_workflow, actions, candidate_sha, workflow, validation_ref, upgrade_policy, sdk_lanes, checks)
             for workflow in WORKFLOWS if workflow in workflows
         ]
         # Ordered results keep the certificate deterministic; any read or
@@ -129,12 +135,20 @@ def collect(actions, candidate_sha, *, validation_ref=None, scope=None):
     return dict(row for row in rows if row is not None)
 
 
-def _collect_workflow(actions, candidate_sha, workflow, validation_ref, upgrade_policy=(UPGRADE_EPOCHS, None), sdk_lanes=SUPPORTED_SDK_LANES):
+def _collect_workflow(actions, candidate_sha, workflow, validation_ref, upgrade_policy=(UPGRADE_EPOCHS, None), sdk_lanes=SUPPORTED_SDK_LANES, checks=OPTIONAL_RELEASE_CHECKS):
     workflow_id, runs = actions.workflow_runs(workflow, candidate_sha)
     candidates = [run for run in runs if run.get("workflow_id") == workflow_id and run.get("head_sha") == candidate_sha and run.get("status") == "completed" and run.get("conclusion") == "success" and run.get("event") in {"push", "schedule", "workflow_dispatch"} and (not validation_ref or run.get("head_branch") == validation_ref)]
     if not candidates:
         return None
     run = candidates[0]
+    scoped_jobs = required_release_jobs(workflow, checks) if validation_ref else set()
+    if scoped_jobs:
+        successful = {
+            job.get("name") for job in actions.run_jobs(run["id"], attempt=run["run_attempt"])
+            if job.get("conclusion") == "success"
+        }
+        if missing := scoped_jobs - successful:
+            raise RuntimeError(f"{workflow}: required successful jobs absent: " + ", ".join(sorted(missing)))
     artifacts = actions.run_artifacts(run["id"])
     envelopes = []
     isolated = []
@@ -149,7 +163,7 @@ def _collect_workflow(actions, candidate_sha, workflow, validation_ref, upgrade_
         }
         required = {
             f"Mutation campaign ({campaign})"
-            for campaign in (RELEASE_MUTATION_CAMPAIGNS if validation_ref else MUTATION_CAMPAIGNS)
+            for campaign in MUTATION_CAMPAIGNS
         }
         if not required <= successful:
             raise RuntimeError("Nightly mutation campaign inventory is incomplete")
@@ -160,7 +174,9 @@ def _collect_workflow(actions, candidate_sha, workflow, validation_ref, upgrade_
         index = actions.artifact_json(indexes[0], "certification-final.json")
         envelopes = index["jobs"]
         if validation_ref:
-            errors = enhanced_release_errors(index, candidate_sha)
+            errors = enhanced_release_errors(
+                index, candidate_sha, full_process_recovery=FULL_PROCESS_RECOVERY in checks
+            )
             if errors:
                 raise RuntimeError("; ".join(errors))
         else:
@@ -174,7 +190,7 @@ def _collect_workflow(actions, candidate_sha, workflow, validation_ref, upgrade_
         upgrade_lanes, latest_sha = upgrade_policy
         if kind == "sdk" and validation_ref:
             successful = {job["name"] for job in actions.run_jobs(run["id"]) if job.get("conclusion") == "success"}
-            if not SDK_MANIFEST_JOBS <= successful:
+            if SDK_MANIFEST_JOBS - successful:
                 raise RuntimeError("Required SDK manifest checks are missing")
         for lane in upgrade_lanes if kind == "upgrade" else sdk_lanes:
             selected = [artifact for artifact in artifacts if artifact["name"] == f"{kind}-evidence-{lane}"]
@@ -237,10 +253,10 @@ def main():
     args = parser.parse_args()
     actions = GitHubActions(os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"])
     try:
-        scope = release_optional_checks(actions.get, args.candidate) if args.validation_ref else (OPTIONAL_RELEASE_PLATFORMS, True)
+        scope = release_optional_checks(actions.get, args.candidate) if args.validation_ref else (OPTIONAL_RELEASE_CHECKS, True)
         evidence = collect(actions, args.candidate, validation_ref=args.validation_ref, scope=scope)
-        required = release_workflow_names(WORKFLOWS, scope[0])
-        errors = programme_errors(args.candidate, args.ha_version, required, evidence, full_architecture=args.full_architecture, expected_ha_dev_sha=args.ha_dev_sha, release=bool(args.validation_ref))
+        required = release_workflow_names(WORKFLOWS, scope[0]) if args.validation_ref else WORKFLOWS
+        errors = programme_errors(args.candidate, args.ha_version, required, evidence, full_architecture=args.full_architecture, expected_ha_dev_sha=args.ha_dev_sha, release=bool(args.validation_ref), full_process_recovery=FULL_PROCESS_RECOVERY in scope[0])
     except (RuntimeError, OSError, ValueError, KeyError) as error:
         evidence, errors = {}, [str(error)]
     args.output.write_text(json.dumps({"candidate_sha": args.candidate, "ha_version": args.ha_version, "ha_dev_sha": args.ha_dev_sha, "passed": not errors, "errors": errors, "workflows": evidence}, indent=2) + "\n", encoding="utf-8")

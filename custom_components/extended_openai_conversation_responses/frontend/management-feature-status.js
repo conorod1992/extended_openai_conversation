@@ -15,9 +15,10 @@ export function diagnosticResultMarkup(panel, result) {
   const rows = checks.map((check) => {
     const status = diagnosticStatusMeta(check?.status);
     const field = check?.recovery_setting;
-    const route = field === "max_tokens" || field === "azure_model" ? `assistant/basics/config-${field}` : {
-      "API mode":"assistant/basics/config-api_mode",
-      "Model access":"assistant/basics/config-chat_model",
+    const route = field === "max_tokens" ? "assistant/basics/config-max_tokens"
+      : field === "azure_model" ? "assistant/model-responses/config-azure_model" : {
+      "API mode":"assistant/model-responses/config-api_mode",
+      "Model access":"assistant/model-responses/config-chat_model",
       "Saved request settings":"assistant/model-responses",
       "Configuration":"capabilities/functions",
       "Function calling":"capabilities/functions",
@@ -35,7 +36,7 @@ export function diagnosticResultMarkup(panel, result) {
 }
 
 export function diagnosticsMarkup(panel, agent) {
-  return `<style>${FEATURE_STATUS_STYLES}</style><section class="page-intro"><h1>Diagnostics</h1><p>Check this assistant's current setup and test its provider connection.</p></section><section class="metric-grid">${panel._metric("Agent", agent.title)}${panel._metric("Provider", agent.provider)}${panel._metric("Model", agent.model)}${panel._metric("Conversation archive", agent.archive_enabled ? "Enabled" : "Disabled")}${panel._metric("Guest Mode", panel._titleCase(String(agent.guest_mode?.state || "inactive").replaceAll("_", " ")))}</section><section class="content-card"><div class="card-heading"><div><h2>Test assistant</h2><p>Checks the assistant configuration and sends one minimal request to verify the selected provider and model. It does not run Home Assistant actions.</p></div></div><button type="button" id="test-agent">Run diagnostics</button><div id="test-result" class="diagnostic-result" aria-live="polite"></div><small>If a check fails, its result below will show what needs attention.</small></section>`;
+  return `<style>${FEATURE_STATUS_STYLES}</style><section class="page-intro"><h1>Diagnostics</h1><p>Check this assistant's current setup and test its provider connection.</p></section><section class="metric-grid">${panel._metric("Assistant", agent.title)}${panel._metric("Provider", agent.provider)}${panel._metric("Model", agent.model)}${panel._metric("Conversation archive", agent.archive_enabled ? "Enabled" : "Disabled")}${panel._metric("Guest Mode", panel._titleCase(String(agent.guest_mode?.state || "inactive").replaceAll("_", " ")))}</section><section class="content-card"><div class="card-heading"><div><h2>Test assistant</h2><p>Checks the assistant configuration and sends one minimal request to verify the selected provider and model. It does not run Home Assistant actions.</p></div></div><div class="section-actions"><button type="button" id="test-agent">Run diagnostics</button></div><div id="test-result" class="diagnostic-result" aria-live="polite"></div><small>If a check fails, its result below will show what needs attention.</small></section>`;
 }
 
 const DIAGNOSTICS_VIEW = "usage-maintenance/diagnostics";
@@ -94,7 +95,7 @@ export async function testAgent(panel) {
 
 const FEATURE_STATUS_STYLES = `
     .diagnostic-result{display:grid;gap:16px;margin:20px 0 14px}
-    .diagnostic-loading{display:flex;align-items:center;gap:10px;min-height:52px;color:var(--secondary-text-color)}
+    .diagnostic-loading{display:flex;align-items:center;gap:10px;min-height:52px;color:var(--eoc-muted-text)}
     .diagnostic-summary,.diagnostic-check{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:12px;border:1px solid var(--divider-color);border-radius:11px;padding:14px 16px}
     .diagnostic-summary{grid-template-columns:auto minmax(0,1fr);border-left:4px solid var(--divider-color);background:var(--secondary-background-color)}
     .diagnostic-summary.passed{border-left-color:var(--success-color,#0f9d58)}
@@ -104,14 +105,14 @@ const FEATURE_STATUS_STYLES = `
     .diagnostic-summary small,.diagnostic-copy small{line-height:1.4;overflow-wrap:anywhere}
     .diagnostic-checks{display:grid;gap:8px}
     .diagnostic-check{padding:12px 14px}
-    .diagnostic-icon{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;font-weight:700;background:var(--secondary-background-color);color:var(--secondary-text-color)}
+    .diagnostic-icon{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;font-weight:700;background:var(--secondary-background-color);color:var(--eoc-muted-text)}
     .diagnostic-check.passed .diagnostic-icon,.diagnostic-summary.passed .diagnostic-icon{color:var(--success-color,#0f9d58)}
     .diagnostic-check.warning .diagnostic-icon,.diagnostic-summary.warning .diagnostic-icon{color:var(--warning-color,#f9ab00)}
     .diagnostic-check.failed .diagnostic-icon,.diagnostic-summary.failed .diagnostic-icon{color:var(--error-color,#db4437)}
-    .diagnostic-status{font-size:12px;font-weight:600;color:var(--secondary-text-color)}
-    .diagnostic-check.passed .diagnostic-status{color:var(--success-color,#0f9d58)}
-    .diagnostic-check.warning .diagnostic-status{color:var(--warning-color,#f9ab00)}
-    .diagnostic-check.failed .diagnostic-status{color:var(--error-color,#db4437)}
+    .diagnostic-status{font-size:12px;font-weight:600;color:var(--eoc-muted-text)}
+    .diagnostic-check.passed .diagnostic-status{color:var(--eoc-success-text)}
+    .diagnostic-check.warning .diagnostic-status{color:var(--primary-text-color)}
+    .diagnostic-check.failed .diagnostic-status{color:var(--eoc-error-text)}
     .diagnostic-raw{margin-top:0;padding-top:12px}
     .diagnostic-raw pre{max-height:360px;overflow:auto;margin-bottom:0}
     @media(max-width:600px){.diagnostic-check{grid-template-columns:auto minmax(0,1fr)}.diagnostic-status{grid-column:2}}

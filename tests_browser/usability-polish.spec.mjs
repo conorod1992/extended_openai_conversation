@@ -34,9 +34,9 @@ for (const bundled of [false, true]) {
     await expect(panel.getByRole("button", {name:"Retry Setup health"})).toBeVisible();
     await expect(parent.locator(".configuration-health-issues")).toHaveCount(0);
     await expect(parent.locator("#overview-health-details")).not.toHaveAttribute("open");
-    await expect(panel.locator(".page-intro")).toContainText("Review your assistant’s settings and current status.");
-    await expect(parent.locator(".dashboard-card")).toHaveCount(8);
-    for (const title of ["Assistant","Capabilities","Memory & Knowledge","Conversation history","Guest Mode","Web Search","Usage","Model Data"]) {
+    await expect(panel.getByRole("heading", {name:"Overview",level:1})).toBeVisible();
+    await expect(parent.locator(".dashboard-card")).toHaveCount(6);
+    for (const title of ["Assistant","Capabilities","Memory & Knowledge","Conversation history","Guest Mode","Usage"]) {
       const card = parent.locator(".dashboard-card").filter({has:page.getByRole("heading", {name:title, exact:true})});
       await expect(card.locator("button")).toBeVisible();
       await expect(card.locator("button")).toBeEnabled();
@@ -47,7 +47,7 @@ for (const bundled of [false, true]) {
     await expect(parent.locator('[data-health-check="knowledge"]')).toContainText("2 sources");
     await expect(parent.locator(".setup-health-check-error,.setup-health-check-warning")).toHaveCount(0);
     await parent.locator('.dashboard-action[data-page="assistant"]').click();
-    await expect(panel.locator('[data-config="chat_model"]')).toBeVisible();
+    await expect(panel.locator('[data-config="__title"]')).toBeVisible();
     await expectHarnessClean(page, errors);
   });
 
@@ -57,9 +57,9 @@ for (const bundled of [false, true]) {
     const panel = page.locator("extended-openai-management-panel");
     const parent = panel.getByRole("region", {name:"Configuration and health", exact:true});
     await expect(parent.getByRole("heading", {name:"Configuration & health", level:2, exact:true})).toBeVisible();
-    await expect(parent.locator(".dashboard-card")).toHaveCount(8);
+    await expect(parent.locator(".dashboard-card")).toHaveCount(6);
     await expect(parent.locator("#overview-health-details")).not.toHaveAttribute("open");
-    for (const title of ["Assistant","Capabilities","Memory & Knowledge","Conversation history","Guest Mode","Web Search","Usage","Model Data"]) {
+    for (const title of ["Assistant","Capabilities","Memory & Knowledge","Conversation history","Guest Mode","Usage"]) {
       const card = parent.locator(".dashboard-card").filter({has:page.getByRole("heading", {name:title, exact:true})});
       await expect(card.locator("button")).toBeVisible();
     }
@@ -149,10 +149,10 @@ for (const bundled of [false, true]) {
     await expect(panel.locator("#rule-reset")).toHaveAccessibleName("Reset AI settings to defaults");
   });
 
-  test(`Memory selection is navigation and collapsed metadata round-trips untouched (${bundled})`, async ({page}) => {
+  test(`Memory selection switches views and collapsed metadata round-trips untouched (${bundled})`, async ({page}) => {
     const panel = await openDataCollection(page, "persistent", 10, bundled);
-    await expect(panel.getByRole("navigation", {name:"Memory view"})).toBeVisible();
-    const current = panel.locator('.memory-kind[aria-current="page"]');
+    await expect(panel.getByRole("group", {name:"Memory view"})).toBeVisible();
+    const current = panel.locator('.memory-kind[aria-pressed="true"]');
     await expect(current).toHaveText("Long-term"); await expect(current).toBeEnabled();
     await page.evaluate(async () => {
       Object.assign(dataCollectionBackend.state.memories[1], {subject:"Bins",key:"bins.day",valid_from:"2026-09-01T00:00:00Z"});
@@ -168,7 +168,7 @@ for (const bundled of [false, true]) {
     expect(update).toMatchObject({subject:"Bins",key:"bins.day",valid_from:"2026-09-01T00:00:00Z"});
     expect(update).not.toHaveProperty("clear_fields");
     await panel.locator('.memory-kind[data-kind="temporary"]').click();
-    await expect(panel.locator('.memory-kind[aria-current="page"]')).toHaveText("Short-term");
+    await expect(panel.locator('.memory-kind[aria-pressed="true"]')).toHaveText("Short-term");
   });
 
   test(`Capture privacy, switch state and retention consequences remain visible (${bundled})`, async ({page}) => {

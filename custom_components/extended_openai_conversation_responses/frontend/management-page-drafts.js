@@ -373,11 +373,11 @@ export function refreshPageSaveBar(panel) {
   let bar = root.querySelector("#save-page")?.closest(".save-bar");
   if (!dirty) { bar?.remove(); root.dispatchEvent?.(new Event("eoc-config-dirty-changed")); return; }
   if (!bar) {
-    root.querySelector("main")?.insertAdjacentHTML("beforeend", saveBarMarkup(scope));
+    root.querySelector("main")?.insertAdjacentHTML("beforeend", saveBarMarkup({pending:scope.pending, quiet:panel._viewKey() === QUIET}));
     bar = root.querySelector("#save-page")?.closest(".save-bar");
   }
   const save = bar?.querySelector("#save-page"), discard = bar?.querySelector("#discard-page");
-  if (save) { save.disabled = scope.pending || invalid || refreshing; save.textContent = scope.pending ? "Saving…" : refreshing ? "Refreshing saved policy…" : "Save changes"; }
+  if (save) { save.disabled = scope.pending || invalid || refreshing; save.textContent = scope.pending ? "Saving…" : refreshing ? "Refreshing saved policy…" : save.dataset.label; }
   if (discard) discard.disabled = scope.pending;
   root.dispatchEvent?.(new Event("eoc-config-dirty-changed"));
 }

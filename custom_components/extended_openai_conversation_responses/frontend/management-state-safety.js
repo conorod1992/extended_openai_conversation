@@ -482,7 +482,8 @@ async function navigateWithUnsavedState(panel, destination) {
   if (scopes.some((scope) => scope.pending) || panel._eocAgentMutations) return false;
   const dialog = modifiedOpenDialog(panel);
   if (scopes.length || dialog) {
-    const discard = await panel._confirm("Discard unsaved changes?", "Your changes have not been saved.", "Discard changes");
+    const quiet = panel._viewKey?.() === "capabilities/quiet-hours";
+    const discard = await panel._confirm(quiet ? "Discard Quiet Hours draft?" : "Discard unsaved changes?", "Your changes have not been saved.", "Discard changes", quiet ? null : undefined);
     if (!discard) return false;
     for (const scope of scopes) scope.discard();
   }

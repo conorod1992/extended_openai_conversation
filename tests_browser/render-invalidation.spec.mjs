@@ -7,7 +7,7 @@ test("search debounces only results and preserves input, focus, page and styles"
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("assistant/basics"));
   const panel = page.locator("extended-openai-management-panel");
-  await expect(panel.locator('[data-config="chat_model"]')).toBeVisible();
+  await expect(panel.locator('[data-config="__title"]')).toBeVisible();
   await page.evaluate(() => {
     const {panel} = window.browserHarness;
     const root = panel.shadowRoot;
@@ -28,7 +28,7 @@ test("search debounces only results and preserves input, focus, page and styles"
     return {renders:window.renderProbe.renders, results:window.browserHarness.panel.shadowRoot.querySelectorAll(".settings-result").length};
   });
   expect(immediate).toEqual({renders:0, results:0});
-  await expect(panel.locator(".settings-result").first()).toContainText("Conversation timeout");
+  await expect(panel.locator(".settings-result").first()).toContainText("Resume recent context for");
   const result = await page.evaluate(() => {
     const probe = window.renderProbe;
     const root = window.browserHarness.panel.shadowRoot;
@@ -40,7 +40,7 @@ test("search debounces only results and preserves input, focus, page and styles"
 });
 
 test("unchanged renders retain toolbar, navigation, guidance and main nodes", async ({page}) => {
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   await expect(page.locator('extended-openai-management-panel [data-config="chat_model"]')).toBeVisible();
   const result = await page.evaluate(async () => {
     const {panel} = window.browserHarness;
@@ -68,7 +68,7 @@ test("unchanged renders retain toolbar, navigation, guidance and main nodes", as
 test("unrelated routes omit feature editors; page changes still refresh and bind controls", async ({page}) => {
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("assistant/basics"));
-  await expect(page.locator('extended-openai-management-panel [data-config="chat_model"]')).toBeVisible();
+  await expect(page.locator('extended-openai-management-panel [data-config="__title"]')).toBeVisible();
   const result = await page.evaluate(async (base) => {
     const {renderManagement} = await import(`${base}management-renderer.js`);
     const {panel} = window.browserHarness;
@@ -83,7 +83,7 @@ test("unrelated routes omit feature editors; page changes still refresh and bind
     const pageUpdated = root.querySelector("main").textContent.includes(panel._error);
     panel._error = null;
     renderManagement(panel);
-    return {dialogOnly, pageUpdated, restored:Boolean(root.querySelector('[data-config="chat_model"]'))};
+    return {dialogOnly, pageUpdated, restored:Boolean(root.querySelector('[data-config="__title"]'))};
   }, frontend);
   expect(result).toEqual({dialogOnly:{mainStable:true, featureEditors:0, confirmation:true}, pageUpdated:true, restored:true});
   await page.locator('extended-openai-management-panel [data-config="__title"]').fill("Changed title");
@@ -148,7 +148,7 @@ test("same-page search navigation focuses the setting without rebuilding the pag
   await expect(title).toBeVisible();
   await page.evaluate(() => { window.originalTitle = window.browserHarness.panel.shadowRoot.querySelector('[data-config="__title"]'); });
   await panel.locator("#settings-search").pressSequentially("assistant name");
-  await panel.locator(".settings-result").filter({hasText:"Agent name"}).click();
+  await panel.locator(".settings-result").filter({hasText:"Assistant name"}).click();
   await expect(title).toBeFocused();
   expect(await title.evaluate((node) => node === window.originalTitle)).toBe(true);
 });

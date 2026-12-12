@@ -1,26 +1,25 @@
 export const NAVIGATION = [
   {id: "overview", label: "Overview", path: "/extended-openai/overview", sections: []},
-  {id: "guide", label: "Guide", path: "/extended-openai/guide", sections: []},
   {id: "assistant", label: "Assistant", path: "/extended-openai/assistant/basics", sections: [
-    {id: "basics", label: "Basics", description: "Name the assistant and choose its everyday model and response behavior."},
-    {id: "model-responses", label: "Model & responses", description: "Fine-tune supported model response controls."},
+    {id: "basics", label: "General", description: "Name the assistant and set its maximum response length."},
+    {id: "model-responses", label: "Model & provider", description: "Choose the model, provider, and response settings."},
     {id: "conversation", label: "Conversation", description: "Control how recent conversations are carried into later requests."},
     {id: "prompt-context", label: "Prompt & context", description: "Manage instructions and live Home Assistant context."},
     {id: "voice", label: "Voice & identity", description: "Choose identity and retained-data behavior for signed-in and unidentified voice requests."},
-    {id: "speech", label: "Speech", description: "Clean assistant responses before they are spoken."},
+    {id: "speech", label: "Spoken response", description: "Control what Home Assistant listens for and how replies sound."},
   ]},
   {id: "capabilities", label: "Capabilities", path: "/extended-openai/capabilities/home-assistant", sections: [
     {id: "home-assistant", label: "Home Assistant & local handling", description: "Review Home Assistant access and choose which simple commands should stay local."},
     {id: "web-skills", label: "Web search & Skills", description: "Configure current-information search and installed instruction sets."},
     {id: "request-rules", label: "Request Rules", description: "Create fast local commands and route AI requests by phrase."},
     {id: "scheduled-actions", label: "Scheduled Actions", description: "Review and cancel pending EOAI scheduled actions."},
-    {id: "functions", label: "Functions", description: "Manage custom Function Tools and on-demand groups."},
+    {id: "functions", label: "Function Tools", description: "Manage Function Tools and on-demand groups."},
     {id: "quiet-hours", label: "Quiet Hours", description: "Make Assist satellites quieter at set times each day and expose that period to Home Assistant automations."},
     {id: "guest-mode", label: "Guest Mode", description: "Limit what visitors can see, use, and remember."},
   ]},
-  {id: "data-memory", label: "Data & Memory", path: "/extended-openai/data-memory/memory-settings", sections: [
-    {id: "memory-settings", label: "Memory settings", description: "Control long-term, temporary, retrieval, and shared memory behavior."},
+  {id: "data-memory", label: "Data & Memory", path: "/extended-openai/data-memory/memories", sections: [
     {id: "memories", label: "Memories", description: "Review durable and automatically expiring memories."},
+    {id: "memory-settings", label: "Memory settings", description: "Control long-term, temporary, retrieval, and shared memory behavior."},
     {id: "knowledge", label: "Knowledge Library", description: "Control and maintain larger reference sources for on-demand search."},
     {id: "conversations", label: "Conversation history", description: "Review continuity and retained conversation archives."},
   ]},
@@ -31,6 +30,7 @@ export const NAVIGATION = [
     {id: "diagnostics", label: "Diagnostics", description: "Test the provider and inspect the selected agent."},
     {id: "retention", label: "Usage data retention", description: "Control detailed usage retention and cleanup."},
   ]},
+  {id: "guide", label: "Guide", path: "/extended-openai/guide", sections: []},
 ];
 
 const LEGACY_ROUTES = {

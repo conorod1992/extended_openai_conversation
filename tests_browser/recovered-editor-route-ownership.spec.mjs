@@ -71,7 +71,7 @@ for (const bundled of [false, true]) {
     expect(await page.evaluate(() => retiredRecoveryDiscard.onclick)).toBe(null);
     expect(await page.evaluate(() => recoveredCopySource.shadowRoot.querySelector("#rule-dialog").open)).toBe(true);
     await panel.locator('.top-nav button[data-page="capabilities"]').click();
-    await panel.locator("#local-section").selectOption("request-rules", {force:true});
+    await panel.locator(".subsection-nav button[data-subsection=" + "request-rules" + "]").click();
     await expect(recovered(panel)).toBeVisible();
     await expect(panel.getByLabel("Recovered editor values")).toHaveValue(/unsaved-destination/);
     await expectHarnessClean(page, errors);
@@ -89,7 +89,7 @@ for (const bundled of [false, true]) {
     expect(await page.evaluate(() => Boolean(recoveredCopySource.shadowRoot.querySelector("#rule-dialog")?.open))).toBe(false);
     await panel.locator("#agent").selectOption("agent-1");
     await panel.locator('.top-nav button[data-page="capabilities"]').click();
-    await panel.locator("#local-section").selectOption("request-rules", {force:true});
+    await panel.locator(".subsection-nav button[data-subsection=" + "request-rules" + "]").click();
     await expect(panel.locator("#rule-add")).toBeVisible();
     await expect(recovered(panel)).toHaveCount(0);
     await expectHarnessClean(page, errors);

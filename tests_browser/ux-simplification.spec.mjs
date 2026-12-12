@@ -100,8 +100,8 @@ for (const bundled of [false, true]) {
     await trigger.press("ArrowDown");
     await expect(panel.locator("#add-tool")).toBeFocused();
     await panel.locator("#add-tool").press("End");
-    await expect(panel.locator("#add-group")).toBeFocused();
-    await panel.locator("#add-group").press("Escape");
+    await expect(panel.locator("#add-tool-yaml")).toBeFocused();
+    await panel.locator("#add-tool-yaml").press("Escape");
     await expect(trigger).toBeFocused();
     await expect(trigger).toHaveAttribute("aria-expanded", "false");
     await trigger.click();
@@ -111,6 +111,12 @@ for (const bundled of [false, true]) {
     await trigger.click();
     await panel.locator("#add-tool").click();
     await expect(panel.locator("#tool-dialog")).toHaveJSProperty("open", true);
+    await panel.locator("#tool-cancel").click();
+    await trigger.click();
+    await panel.locator("#add-tool-yaml").click();
+    await expect(panel.locator("#tool-dialog")).toHaveJSProperty("open", true);
+    await expect(panel.locator("#tool-yaml")).toHaveValue("");
+    await expect(panel.locator("#built-in-picker")).toBeHidden();
     await panel.locator("#tool-cancel").click();
     await trigger.click();
     await panel.locator("#add-ha-tools").click();
@@ -140,8 +146,8 @@ for (const bundled of [false, true]) {
     await expect(panel.locator("main")).toContainText("Information already sent to the AI for the current response cannot be taken back");
     await go("capabilities/quiet-hours");
     await expect(panel.locator("main")).toContainText("Starting volume limit");
-    await expect(panel.locator("main")).toContainText("Later volume changes by you or automations are respected");
-    await expect(panel.locator("main")).toContainText("adjusts retained speakers directly, up to their original volume");
+    await expect(panel.locator("main")).toContainText("Later volume changes by you or automations are kept");
+    await expect(panel.locator("main")).toContainText("raise an adjusted speaker up to its original volume");
     await go("usage-maintenance/retention");
     await expect(panel.locator("main")).toContainText("Overall usage totals are kept.");
     await expectHarnessClean(page, errors);

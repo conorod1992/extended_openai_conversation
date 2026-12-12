@@ -1,20 +1,8 @@
 // Generated from SETTINGS_INDEX by scripts/generate-management-owners.mjs.
 export const SETTING_LOOKUP = Object.freeze({
   "__title": {
-    "label": "Agent name",
-    "aliases": "agent name name shown for this conversation agent. title assistant __title"
-  },
-  "chat_model": {
-    "label": "Chat model",
-    "aliases": "chat model provider model used for responses. model provider chat_model"
-  },
-  "azure_model": {
-    "label": "Azure underlying model",
-    "aliases": "azure underlying model underlying model id used to select capabilities for a custom azure deployment name. azure deployment capabilities underlying model azure_model"
-  },
-  "api_mode": {
-    "label": "Provider API format",
-    "aliases": "provider api format how requests are formatted for the configured provider. api responses chat completions auto provider format api_mode"
+    "label": "Assistant name",
+    "aliases": "assistant name name shown for this assistant. agent name title basics general __title"
   },
   "max_tokens": {
     "label": "Maximum response length",
@@ -28,9 +16,17 @@ export const SETTING_LOOKUP = Object.freeze({
     "label": "Correct safe tool-call errors automatically",
     "aliases": "correct safe tool-call errors automatically lets the assistant correct and retry safe tool-call mistakes when no action could already have started. tool function error recovery retry safe function_tool_error_recovery"
   },
-  "continue_conversation": {
-    "label": "Listen for a follow-up",
-    "aliases": "listen for a follow-up whether home assistant keeps listening after a response. continue conversation follow up voice continue_conversation"
+  "chat_model": {
+    "label": "Chat model",
+    "aliases": "chat model provider model used for responses. model provider model responses model parameters basics chat_model"
+  },
+  "azure_model": {
+    "label": "Azure underlying model",
+    "aliases": "azure underlying model underlying model id used to select capabilities for a custom azure deployment name. azure deployment capabilities underlying model azure_model"
+  },
+  "api_mode": {
+    "label": "Provider API format",
+    "aliases": "provider api format how requests are formatted for the configured provider. api responses chat completions auto provider format api_mode"
   },
   "temperature": {
     "label": "Response creativity (temperature)",
@@ -57,8 +53,8 @@ export const SETTING_LOOKUP = Object.freeze({
     "aliases": "remember recent conversation how a new assist request resumes recent context. conversation continuity resume device user session conversation_continuity"
   },
   "conversation_timeout_minutes": {
-    "label": "Conversation timeout",
-    "aliases": "conversation timeout starts a fresh conversation after this much inactivity. timeout inactivity fresh session minutes conversation_timeout_minutes"
+    "label": "Resume recent context for",
+    "aliases": "resume recent context for starts with fresh model context after this much inactivity. conversation timeout inactivity fresh session minutes conversation_timeout_minutes"
   },
   "context_threshold": {
     "label": "Trim history after",
@@ -73,16 +69,16 @@ export const SETTING_LOOKUP = Object.freeze({
     "aliases": "include current date & time adds the home assistant-local date and time to the model context. date time current context prompt current_datetime_enabled"
   },
   "exposed_entities_enabled": {
-    "label": "Include exposed devices",
-    "aliases": "include exposed devices adds exposed entity names and current states to the model context. devices entities exposed states context prompt exposed_entities_enabled"
+    "label": "Include exposed entity context",
+    "aliases": "include exposed entity context adds exposed entity names and current states to the model context. devices entities exposed states context prompt exposed_entities_enabled"
   },
   "current_datetime_template": {
     "label": "Current date/time format",
     "aliases": "current date/time format optional custom prompt template for current date and time. advanced context template datetime format current_datetime_template"
   },
   "exposed_entities_template": {
-    "label": "Device context format",
-    "aliases": "device context format optional custom prompt template for exposed entity context. advanced context template devices entities format exposed_entities_template"
+    "label": "Exposed entity context format",
+    "aliases": "exposed entity context format optional custom prompt template for exposed entity context. device context format advanced context template devices entities format exposed_entities_template"
   },
   "prompt": {
     "label": "System prompt",
@@ -104,9 +100,13 @@ export const SETTING_LOOKUP = Object.freeze({
     "label": "Voice device assignments",
     "aliases": "voice device assignments assign source voice devices to users, shared household data, or no saved personal data. voice mappings satellite devices assignments users household voice_device_mappings"
   },
+  "continue_conversation": {
+    "label": "Listen for a follow-up",
+    "aliases": "listen for a follow-up whether home assistant keeps listening after a response. continue conversation follow up voice continue_conversation"
+  },
   "speech_processing_enabled": {
-    "label": "Speech post-processing",
-    "aliases": "speech post-processing cleans text before it is spoken while keeping the original response. speech tts processing speech_processing_enabled"
+    "label": "Clean responses for speech",
+    "aliases": "clean responses for speech cleans text before it is spoken while keeping the original response. speech tts post-processing speech_processing_enabled"
   },
   "speech_strip_markdown": {
     "label": "Remove Markdown links and formatting",
@@ -125,8 +125,8 @@ export const SETTING_LOOKUP = Object.freeze({
     "aliases": "use extended openai local handling try home assistant's built-in commands after request rules and before ai. local home assistant intents prefer handling local_intents_enabled"
   },
   "local_intent_delayed_commands_to_ai": {
-    "label": "Use EOAI for delayed actions",
-    "aliases": "use eoai for delayed actions use delay-capable function tools for delayed commands and keep ordinary home assistant timers. local delayed scheduled deferred commands ai local_intent_delayed_commands_to_ai"
+    "label": "Send delayed actions to Function Tools",
+    "aliases": "send delayed actions to function tools use delay-capable function tools for delayed commands and keep ordinary home assistant timers. local delayed scheduled deferred commands ai local_intent_delayed_commands_to_ai"
   },
   "local_intent_exclusions": {
     "label": "Command types sent to AI",
@@ -181,8 +181,8 @@ export const SETTING_LOOKUP = Object.freeze({
     "aliases": "keep archived conversations for how long saved conversations remain available. archive retention days history archive_retention_days"
   },
   "archive_session_timeout_minutes": {
-    "label": "Start a new archive after",
-    "aliases": "start a new archive after inactivity interval that starts a new archived conversation. archive session timeout inactivity archive_session_timeout_minutes"
+    "label": "Start a new saved conversation after",
+    "aliases": "start a new saved conversation after groups later turns into a new saved conversation without changing live model context. start a new archive after archive session timeout inactivity archive_session_timeout_minutes"
   },
   "archive_model_search_enabled": {
     "label": "Let the assistant search the archive",

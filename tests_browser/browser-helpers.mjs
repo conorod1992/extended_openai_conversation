@@ -1,6 +1,6 @@
 import {expect} from "@playwright/test";
 
-export const fixtureUrl = (route, extra = "") => `/tests_browser/fixture.html?route=${route}${extra}${process.env.SHIPPED_BUNDLE === "1" ? "&bundle=1" : ""}`;
+export const fixtureUrl = (route, extra = "") => `/tests_browser/fixture.html?route=${route}${process.env.SHIPPED_BUNDLE === "1" ? "&bundle=1" : ""}${extra}`;
 
 // Account changes open a fresh authoring session; keep the old detached source
 // alive so held acknowledgements still exercise their real ownership guards.
@@ -60,6 +60,15 @@ export async function openFunctionAddMenu(panel, action) {
   const item = panel.locator(action);
   if (!await item.isVisible()) await panel.locator("#function-add").click();
   await item.click();
+}
+export async function revealRuleAction(action) {
+  await expect(action).toBeAttached();
+  const menu = action.locator("xpath=ancestor::details[contains(@class,'rule-move-menu')]");
+  if (await menu.count() && !await menu.evaluate(node => node.open)) await menu.locator("summary").click();
+}
+export async function clickRuleAction(action, options) {
+  await revealRuleAction(action);
+  await action.click(options);
 }
 export const browserToolYaml = (description = "Browser journey tool") => `spec:\n  name: browser_tool\n  description: ${description}\n  parameters:\n    type: object\n    properties: {}\nfunction:\n  type: native\n  name: get_user_from_user_id\n`;
 

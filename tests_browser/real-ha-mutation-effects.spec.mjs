@@ -1,3 +1,4 @@
+import {clickRuleAction} from "./browser-helpers.mjs";
 import {expect, test} from "@playwright/test";
 import {expectHarnessClean, trackPageErrors} from "./browser-helpers.mjs";
 
@@ -111,7 +112,7 @@ test("mutation declarations preserve real revisions and cached projections", asy
     await expect.poll(() => panel.evaluate(host => host._eocAgentMutations || 0)).toBe(0);
     expect(await panel.evaluate(host => host._result)).toEqual(authoritative);
     expect(await panel.evaluate(host => host._eocRequestRuleRevision.value)).toBe(authoritative.revision);
-    await panel.locator(".request-rule-card").filter({hasText:"Newer genuine HA collection read"}).locator(".rule-duplicate").click();
+    await clickRuleAction(panel.locator(".request-rule-card").filter({hasText:"Newer genuine HA collection read"}).locator(".rule-duplicate"));
     await expect.poll(() => panel.evaluate(host => host._result.rules.length)).toBe(authoritative.rules.length + 1);
   } else {
     await expect(panel.locator("#usage-window")).toBeVisible();

@@ -1,3 +1,4 @@
+import {CONFIG_OWNER_BY_KEY} from "./management-config-owners.js";
 import {enhancementChanged} from "./management-enhancement-state.js";
 import {MODEL_PARAMETERS} from "./management-model-parameters.js";
 import {storeRuntimeGuidance} from "./management-data-state.js";
@@ -70,14 +71,15 @@ export function webSearchConflict(config = {}, guidance = {}) {
   const status = guidance.web_search || {};
   if (!config.web_search || status.available !== false) return null;
   if (status.reason === "requires_responses") {
+    const [page, subsection] = CONFIG_OWNER_BY_KEY.api_mode.split("/");
     return {
       kind: "warning",
       title: "Web Search cannot run with the current API format",
       text: status.message || "Web Search requires the Responses API.",
       action: {
         label: "Review API format",
-        page: "assistant",
-        subsection: "basics",
+        page,
+        subsection,
         target: "config-api_mode",
       },
     };

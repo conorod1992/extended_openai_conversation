@@ -24,6 +24,9 @@ for (const {route, field, selector, populated, cleared} of cases) {
     await page.goto(url);
     let panel = page.locator("extended-openai-management-panel");
     let control = panel.locator(selector);
+    if (field === "shorten_tool_call_id") {
+      await panel.getByText("Advanced provider options", {exact:true}).click();
+    }
     await expect(control).toBeVisible();
     await edit(control, field, populated);
     if (field === "skills") {
@@ -42,18 +45,18 @@ for (const {route, field, selector, populated, cleared} of cases) {
       const catalogue = panel.locator("#skill-catalogue");
       await edit(control, field, []);
       await catalogue.locator("summary").click();
-      await expect(catalogue.getByRole("status")).toContainText("Selected: None");
+      await expect(catalogue.getByRole("checkbox", {name:"weather"})).not.toBeChecked();
       await expect(catalogue.getByRole("status")).not.toContainText("cannot load");
-      await edit(control, field, ["weather"]);
+      await catalogue.getByRole("checkbox", {name:"weather"}).check();
       await expect(catalogue.getByRole("status")).toContainText("Saved settings cannot load Skills");
       await edit(control, field, []);
       await expect(catalogue.getByRole("status")).not.toContainText("cannot load");
       await edit(control, field, populated);
-      await expect(catalogue.getByRole("status")).toContainText("Missing: calendar");
+      await expect(catalogue.getByRole("status")).toContainText("Saved names not found: calendar");
       await expect(catalogue.getByRole("status")).toContainText("cannot load");
       await catalogue.getByRole("button", {name: "Reload Skills"}).click();
-      await expect(catalogue.getByRole("status")).toContainText("Installed: weather, calendar");
-      await expect(catalogue.getByRole("status")).not.toContainText("Missing");
+      await expect(catalogue.getByRole("checkbox", {name:"calendar"})).toBeChecked();
+      await expect(catalogue.getByRole("status")).not.toContainText("Saved names not found");
       await expect(control).toHaveValue("weather\ncalendar");
     }
     await panel.getByRole("button", {name: "Save changes", exact: true}).click();
@@ -71,7 +74,10 @@ for (const {route, field, selector, populated, cleared} of cases) {
     await page.goto(url);
     panel = page.locator("extended-openai-management-panel");
     control = panel.locator(selector);
-    if (typeof cleared === "boolean") await expect(control).toBeChecked({checked: cleared});
+    if (typeof cleared === "boolean") {
+      await panel.getByText("Advanced provider options", {exact:true}).click();
+      await expect(control).toBeChecked({checked: cleared});
+    }
     else await expect(control).toHaveValue(inputValue(field, cleared));
     await expectHarnessClean(page, errors);
   });

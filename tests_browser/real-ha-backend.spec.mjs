@@ -1,3 +1,4 @@
+import {clickRuleAction} from "./browser-helpers.mjs";
 // Register dependent cross-feature journeys in the established real-HA browser CI lane.
 import {registerDependentJourneys} from "./real-ha-dependent-journeys.mjs";
 import {expect, test} from "@playwright/test";
@@ -90,7 +91,7 @@ test("shipped frontend keeps hostile stored text literal across mutation and fre
   rule = panel.locator(".request-rule-card").filter({hasText: ruleName});
   await expect(rule).toContainText(ruleName);
   await assertSafe("capabilities/request-rules");
-  await rule.locator(".rule-delete").click();
+  await clickRuleAction(rule.locator(".rule-delete"));
   await acceptConfirmation(panel);
 
   await page.goto(url("data-memory/conversations"));
@@ -139,7 +140,7 @@ test("real browser saves General Settings through the genuine HA backend", async
   let panel = page.locator("extended-openai-management-panel");
   const title = panel.locator('[data-config="__title"]');
   await expect(title).toBeVisible();
-  await expect(panel.locator('[data-config="chat_model"]')).toBeVisible();
+  await expect(panel.locator("#config-max_tokens")).toBeVisible();
 
   await title.fill("Browser Real HA Saved");
   await expect(panel.getByText("Unsaved changes", {exact: true})).toBeVisible();
@@ -285,7 +286,7 @@ test("real browser creates, groups, edits, reloads, and deletes a Request Rule t
   await panel.locator("#rule-match-test-text").fill("real browser route");
   await panel.locator("#rule-match-test").click();
   await expect(panel.locator("#rule-match-test-result")).toContainText("Real HA browser rule edited");
-  await card.locator(".rule-duplicate").click();
+  await clickRuleAction(card.locator(".rule-duplicate"));
   await expect(panel.locator(".request-rule-card")).toHaveCount(2);
   await panel.locator(".request-rule-card").last().locator(".rule-move-menu > summary").click();
   await panel.locator(".request-rule-card").last().locator('[data-direction="up"]').click();
@@ -299,11 +300,11 @@ test("real browser creates, groups, edits, reloads, and deletes a Request Rule t
   await page.goto(realFixtureUrl("capabilities/request-rules"));
   panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator(".wording-canonical").last()).toHaveValue("browser phrase");
-  await panel.locator(".request-rule-card").last().locator(".rule-delete").click();
+  await clickRuleAction(panel.locator(".request-rule-card").last().locator(".rule-delete"));
   await acceptConfirmation(panel);
   await expect(panel.locator(".request-rule-card")).toHaveCount(1);
   card = panel.locator(".request-rule-card");
-  await card.locator(".rule-delete").click();
+  await clickRuleAction(card.locator(".rule-delete"));
   await acceptConfirmation(panel);
   await expect(panel.getByRole("heading", {name: "Real HA browser rule edited", exact: true})).toHaveCount(0);
 
@@ -565,12 +566,13 @@ test("real browser saves Guest and Quiet Hours policy payloads through HA", asyn
 test("real browser full backup restores cross-feature state through genuine HA", async ({page}) => {
   const pageErrors = trackPageErrors(page);
 
-  await page.goto(realFixtureUrl("assistant/basics"));
+  await page.goto(realFixtureUrl("assistant/model-responses"));
   let panel = page.locator("extended-openai-management-panel");
-  const originalModel = await panel.locator('[data-config="chat_model"]').inputValue();
+  const model = panel.locator('[data-config="chat_model"]');
+  const originalModel = await model.inputValue();
+  await panel.locator('.subsection-nav button[data-subsection="basics"]').click();
   await panel.locator('[data-config="__title"]').fill("Real HA backup source");
   await expect(panel.locator('[data-config="__title"]')).toHaveValue("Real HA backup source");
-  await expect(panel.locator('[data-config="chat_model"]')).toHaveValue(originalModel);
   await panel.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(panel.getByText("Unsaved changes", {exact: true})).toHaveCount(0);
 
@@ -622,7 +624,7 @@ test("real browser full backup restores cross-feature state through genuine HA",
   await page.goto(realFixtureUrl("capabilities/request-rules"));
   panel = page.locator("extended-openai-management-panel");
   card = panel.locator(".request-rule-card").filter({hasText: "Real HA backup rule"});
-  await card.locator(".rule-delete").click();
+  await clickRuleAction(card.locator(".rule-delete"));
   await acceptConfirmation(panel);
 
   await page.goto(realFixtureUrl("usage-maintenance/backup-restore"));
@@ -637,6 +639,8 @@ test("real browser full backup restores cross-feature state through genuine HA",
   await page.goto(realFixtureUrl("assistant/basics"));
   panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator('[data-config="__title"]')).toHaveValue("Real HA backup source");
+  await panel.locator('.subsection-nav button[data-subsection="model-responses"]').click();
+  await expect(model).toHaveValue(originalModel);
 
   await page.goto(realFixtureUrl("data-memory/memories"));
   panel = page.locator("extended-openai-management-panel");
