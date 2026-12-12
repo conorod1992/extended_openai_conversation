@@ -521,6 +521,8 @@ async def test_speech_listener_preserves_negation_after_url_path() -> None:
         ("[# Heading](https://example.com/docs)", "# Heading"),
         ("[1) literal](https://example.com/docs)", "1) literal"),
         ("Before http://router.local/manual—no reset is required.", "Before —no reset is required."),
+        ("Instructions: https://router.local/manual?lang=en—never press Reset.", "Instructions: —never press Reset."),
+        ("Instructions: https://router.local/manual#setup—never press Reset.", "Instructions: —never press Reset."),
     ],
 )
 async def test_public_speech_preserves_literal_meaning_at_every_split(raw, expected):
