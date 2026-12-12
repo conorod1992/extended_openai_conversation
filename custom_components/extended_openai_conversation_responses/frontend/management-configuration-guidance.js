@@ -1,3 +1,4 @@
+import {CONFIG_OWNER_BY_KEY} from "./management-config-owners.js";
 import {enhancementChanged} from "./management-enhancement-state.js";
 import {MODEL_PARAMETERS} from "./management-model-parameters.js";
 import {storeRuntimeGuidance} from "./management-data-state.js";
@@ -71,17 +72,18 @@ export function cameraGuidance(config, runtime) {
   const models = runtime.camera_models;
   const mode = config.api_mode === "auto"
     ? runtime.camera_route_model === config.chat_model && runtime.effective_api_mode : config.api_mode;
-  const [reason, target] = models?.length === 0 ? ["Inactive on this provider connection"]
-    : Number(config.max_function_calls_per_conversation) === 0 ? ["Tool calls are off", "config-max_function_calls_per_conversation"]
-    : models && !models.includes(config.chat_model) ? ["Inactive for this model", "config-chat_model"]
-    : mode === "chat_completions" ? ["Responses API is required", "config-api_mode"] : [];
+  const [reason, key] = models?.length === 0 ? ["Inactive on this provider connection"]
+    : Number(config.max_function_calls_per_conversation) === 0 ? ["Tool calls are off", "max_function_calls_per_conversation"]
+    : models && !models.includes(config.chat_model) ? ["Inactive for this model", "chat_model"]
+    : mode === "chat_completions" ? ["Responses API is required", "api_mode"] : [];
+  const [page, subsection] = key ? CONFIG_OWNER_BY_KEY[key].split("/") : [];
   return {
     kind: reason ? "warning" : "info",
     title: reason || (models && mode === "responses" ? "Eligible camera route" : "Check the route in Request Preview"),
     text: "Requires a supported model on direct OpenAI Responses. Guest Mode blocks camera use. Request Rules and camera access can change availability.",
-    action: target ? {
-      label: target === "config-chat_model" ? "Review model" : "Review request settings",
-      page:"assistant", subsection:"basics", target,
+    action: key ? {
+      label: key === "chat_model" ? "Review model" : "Review request settings",
+      page, subsection, target: "config-" + key,
     } : null,
   };
 }
@@ -90,14 +92,15 @@ export function webSearchConflict(config = {}, guidance = {}) {
   const status = guidance.web_search || {};
   if (!config.web_search || status.available !== false) return null;
   if (status.reason === "requires_responses") {
+    const [page, subsection] = CONFIG_OWNER_BY_KEY.api_mode.split("/");
     return {
       kind: "warning",
       title: "Web Search cannot run with the current API format",
       text: status.message || "Web Search requires the Responses API.",
       action: {
         label: "Review API format",
-        page: "assistant",
-        subsection: "basics",
+        page,
+        subsection,
         target: "config-api_mode",
       },
     };

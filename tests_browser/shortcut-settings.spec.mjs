@@ -70,6 +70,41 @@ test("selected shortcut creators use Home Assistant IDs and the existing Save", 
     .toMatchObject({shortcut_creation: "selected", shortcut_creators: ["shortcut-user-b"]});
 });
 
+for (const persisted of [false, true]) {
+  test("Permission recovery reads without replaying an unconfirmed save, committed=" + persisted, async ({page}) => {
+    const errors = trackPageErrors(page);
+    await page.setViewportSize({width:390, height:844});
+    await page.goto(fixtureUrl("assistant/basics", "&bundle=1&agents=2"));
+    const panel = page.locator("extended-openai-management-panel");
+    const camera = panel.locator("#config-camera_inspection");
+    await camera.press("Space");
+    await panel.evaluate((host, persisted) => {
+      const call = host.hass.callWS.bind(host.hass);
+      window.permissionSaves = 0;
+      host.hass.callWS = async request => {
+        if (request.section === "configuration" && request.action === "save") {
+          window.permissionSaves++;
+          if (persisted) await call(request);
+          throw new Error("Lost response");
+        }
+        return call(request);
+      };
+    }, persisted);
+    const save = panel.locator("#save-config");
+    await save.press("Enter");
+    await panel.locator("#confirm-accept").press("Enter");
+    await expect(panel.locator("#toast")).toContainText(/unconfirmed.*Jarvis.*Save again.*without resending/i);
+    await expect(camera).toBeChecked();
+    await save.press("Enter");
+    await expect(panel.locator("#toast")).toContainText("Configuration refreshed");
+    await expect(camera).toBeChecked();
+    expect(await page.evaluate(() => window.permissionSaves)).toBe(1);
+    expect(await panel.evaluate(host => !!host._configData.config.camera_inspection)).toBe(persisted);
+    expect(await panel.evaluate(host => !!host._configDirty)).toBe(!persisted);
+    await expectHarnessClean(page, errors);
+  });
+}
+
 for (const width of [320, 1280]) {
   test("Camera route and permission review follow the shared draft at " + width, async ({page}) => {
     const errors = trackPageErrors(page);
