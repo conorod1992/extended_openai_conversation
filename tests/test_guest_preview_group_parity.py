@@ -131,6 +131,20 @@ async def test_preview_does_not_advertise_skills_when_provider_drops_group_loade
     )
     assert len(rendered[0]) == 1
     build = preview.build_provider_request_snapshot
+    # At exactly the limit the on-demand group can replace its loader in the
+    # next request. Previewing that possibility must not activate it now.
+    monkeypatch.setattr(
+        preview, "build_provider_request_snapshot",
+        lambda *args, **kwargs: replace(build(*args, **kwargs), tool_limit=full_count),
+    )
+    exact = await preview.async_preview_effective_request(hass, entry, agent, options, None)
+    assert [skill.name for skill in rendered[-1]] == ["calendar"]
+    assert [
+        item["name"]
+        for section in exact["sections"]
+        if section["key"] in {"function_tools", "function_group_loader"}
+        for item in json.loads(section["content"])
+    ] == ["other", "load_function_groups"]
     monkeypatch.setattr(
         preview, "build_provider_request_snapshot",
         lambda *args, **kwargs: replace(build(*args, **kwargs), tool_limit=full_count - 1),
