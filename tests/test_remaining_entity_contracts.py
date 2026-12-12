@@ -374,7 +374,10 @@ async def test_responses_tool_prompt_is_inserted_and_removed_without_losing_user
     await instance._async_handle_chat_log(
         log, [loader], [], function_group_loader=loaded
     )
-    loaded.assert_called_once_with(["lighting"], module.FunctionToolAdmission())
+    # The loader budgets for the next round, where creation is no longer offered.
+    loaded.assert_called_once_with(
+        ["lighting"], module.FunctionToolAdmission(shortcut_creation_available=False)
+    )
     assert snapshots[0][0]["role"] == "system"
     assert snapshots[0][0]["content"] == "HA tool instructions"
     assert not any(item.get("role") == "system" for item in snapshots[1])
