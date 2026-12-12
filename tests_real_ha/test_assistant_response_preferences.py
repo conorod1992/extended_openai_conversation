@@ -199,6 +199,10 @@ async def test_verbosity_uses_effective_model_and_round_trips_settings(
         config={"response_verbosity": "high"},
     )
     assert saved["valid"]
+    # A settings save can schedule a Core reload. Take the backup only after
+    # Core finishes handing the Request Rules store to the new assistant.
+    await hass.async_block_till_done()
+    agent = conversation.async_get_agent(hass, agent.entry.entry_id)
     snapshot = await backup.async_collect_backup_snapshot(
         hass, agent.entry, agent.subentry
     )
