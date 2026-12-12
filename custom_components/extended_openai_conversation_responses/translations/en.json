@@ -1,10 +1,16 @@
 {
     "config": {
         "abort": {
+            "provider_changed": "The connection is busy or the settings changed. Wait for any setup or restore to finish, then reopen the entry and review the settings.",
+            "provider_incompatible": "Could not validate “{agent}” for this provider. Check its model, tools and Request Rules before trying again.",
+            "provider_update_uncertain": "The update could not be confirmed. Check the entry and run diagnostics before trying again.",
+            "provider_updated": "Home Assistant accepted the connection settings. Check the entry status and run diagnostics for each assistant after setup. Model access has not been verified.",
             "reauth_successful": "Provider credentials updated successfully.",
             "reauth_failed": "The provider connection could not be found. Reopen its settings and try again."
         },
         "error": {
+            "invalid_reconfigure_endpoint": "Check the provider, full HTTP or HTTPS URL and Azure API version. Use the Azure provider for Azure resources. Remove URL credentials and fragments.",
+            "confirmation_required": "Review the destination and confirm the change to continue.",
             "cannot_connect": "Failed to connect",
             "invalid_auth": "Invalid authentication",
             "invalid_provider_endpoint": "Check the provider Base URL and Azure API version, if applicable. A custom Base URL must be an absolute HTTP or HTTPS URL.",
@@ -13,9 +19,38 @@
             "provider_rate_limited": "Provider rate limit reached. Try again later.",
             "provider_unavailable": "Provider is temporarily unavailable. Try again later.",
             "provider_error": "Provider rejected the request. Check the provider settings and Home Assistant logs.",
-            "config_changed": "Provider settings changed while the API key was being validated. Nothing was overwritten; try again."
+            "config_changed": "The connection changed or became unavailable during validation. Close this dialog and check the current entry before trying again."
         },
         "step": {
+            "reconfigure": {
+                "title": "Replace the shared provider connection",
+                "description": "This changes the connection for **every conversation assistant and AI Task on this entry**. Enter the complete replacement settings. You’ll review the destination and enter a new key next. To rotate just the key, use **Change API key** in Extended OpenAI.",
+                "data": {
+                    "api_provider": "Provider",
+                    "base_url": "Base URL",
+                    "api_version": "Azure API version",
+                    "organization": "Organization",
+                    "skip_authentication": "Skip the model list check"
+                },
+                "data_description": {
+                    "base_url": "Enter the full endpoint, including its path. For direct OpenAI use `{openai_base_url}`. Omit usernames, passwords and URL fragments.",
+                    "api_version": "For legacy Azure endpoints, enter a version or configure OPENAI_API_VERSION. Leave blank for /openai/v1/.",
+                    "organization": "Leave blank for the SDK default. This clears any organization saved on the entry.",
+                    "skip_authentication": "Only for gateways that cannot list models. Requests still use the key."
+                }
+            },
+            "reconfigure_confirm": {
+                "title": "Review the shared destination",
+                "description": "Check the destination `{origin}` before entering a key. The URL path and query are hidden. HTTP sends data without encryption.\n\nThis applies to all assistants and AI Tasks on this entry ({count} in total). Future requests may include conversation history, saved memories and camera images. Check model and deployment names after setup.",
+                "data": {
+                    "api_key": "API key for this destination",
+                    "confirm": "Check the key with this provider and apply the connection",
+                    "confirm_without_probe": "Apply this connection without testing the key"
+                },
+                "data_description": {
+                    "api_key": "Enter the key for the destination above. The previous key will not be copied."
+                }
+            },
             "user": {
                 "title": "Connect a provider",
                 "description": "Choose where Extended OpenAI should send AI requests. **OpenAI** is the right choice for most people. Choose **Azure OpenAI** only if you already use an Azure OpenAI resource.",

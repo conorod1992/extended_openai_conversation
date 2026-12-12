@@ -35,6 +35,7 @@ const hass = {
         throw new Error("Initial assistant catalogue unavailable");
       }
       const primary = backend.agent();
+      if (isAdmin) primary.provider_revision = "fixture-revision";
       return {is_admin: isAdmin, agents: Array.from({length:agentCount}, (_, index) => index === 0 ? primary : {
         ...primary, entry_id:`scale-entry-${index}`, subentry_id:`scale-agent-${index}`, title:`Scale agent ${index}`,
       }), scopes: backend.scopes()};

@@ -465,6 +465,7 @@ async def test_candidate_key_cannot_leak_from_validation(
         provider_credentials, "get_authenticated_client", AsyncMock(side_effect=error)
     )
     entry = SimpleNamespace(entry_id="entry", data={"api_key": "previous"})
+    hass.config_entries.async_get_entry.return_value = entry
     with pytest.raises(HomeAssistantError, match="existing API key was not changed"):
         await provider_credentials.async_replace_api_key(hass, entry, SECRET)
     assert SECRET not in caplog.text

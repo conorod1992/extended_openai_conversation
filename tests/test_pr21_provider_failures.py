@@ -73,12 +73,14 @@ async def test_config_and_reauth_use_same_provider_classification() -> None:
     error = _status_error(RateLimitError, 429)
     flow = SimpleNamespace(
         hass=MagicMock(),
-        _reauth_entry=SimpleNamespace(data={CONF_API_KEY: "old"}),
+        _reauth_entry=SimpleNamespace(entry_id="entry", data={CONF_API_KEY: "old"}),
+        _reauth_data={CONF_API_KEY: "old"},
         async_show_form=MagicMock(side_effect=lambda **kwargs: kwargs),
         async_create_entry=MagicMock(),
         async_update_reload_and_abort=MagicMock(),
         add_suggested_values_to_schema=lambda schema, values: ExtendedOpenAIConversationConfigFlow.add_suggested_values_to_schema(flow, schema, values),
     )
+    flow.hass.config_entries.async_get_entry.return_value = flow._reauth_entry
     with patch(
         "custom_components.extended_openai_conversation_responses.config_flow.validate_input",
         AsyncMock(side_effect=error),

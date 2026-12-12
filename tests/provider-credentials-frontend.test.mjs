@@ -41,15 +41,20 @@ const credentialResult = await updateProviderApiKey(
       },
     },
   },
-  {entry_id:"entry-1"},
+  {entry_id:"entry-1", provider_revision:"reviewed"},
   "candidate-secret",
 );
 assert.deepEqual(sentCredentialRequest, {
   type:"extended_openai_conversation_responses/management/update_api_key",
   entry_id:"entry-1",
+  provider_revision:"reviewed",
   api_key:"candidate-secret",
 });
 assert.equal(credentialResult.updated, true);
+await assert.rejects(
+  () => updateProviderApiKey({_hass:{callWS:async () => assert.fail()}}, {entry_id:"entry-1"}, "candidate-secret"),
+  /Refresh the page/,
+);
 await assert.rejects(
   () => updateProviderApiKey({}, {entry_id:"entry-1"}, "candidate-secret"),
   /Home Assistant connection is unavailable/,

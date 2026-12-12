@@ -63,6 +63,7 @@ async def test_api_key_rotation_rejects_provider_change_during_validation() -> N
         disabled_by=None,
     )
     hass = MagicMock()
+    hass.config_entries.async_get_entry.return_value = entry
     hass.config_entries.async_update_entry = MagicMock(return_value=True)
 
     async def validate(**_kwargs):

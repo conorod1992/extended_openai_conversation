@@ -140,3 +140,37 @@ test("An acknowledged credential update retires an older diagnostic", async ({pa
   await expect(panel.locator("#test-agent")).toBeEnabled();
   await expectHarnessClean(page, errors);
 });
+
+
+test("Provider key replacement keeps the reviewed connection across a stale save", async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.setViewportSize({width: 320, height: 720});
+  await page.goto(fixtureUrl("usage-maintenance/diagnostics"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.locator("#eoc-provider-credentials")).toContainText("Reconfigure");
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    window.browserHarness.revisions = [];
+    host.hass.callWS = async message => {
+      if (!message.type.endsWith("/update_api_key")) return call(message);
+      window.browserHarness.revisions.push(message.provider_revision);
+      throw new Error("Refresh the page and check the connection before replacing the key.");
+    };
+  });
+  const button = panel.locator("#eoc-change-api-key");
+  await button.press("Enter");
+  const input = panel.locator("#eoc-new-api-key");
+  await expect(input).toBeFocused();
+  await input.fill("synthetic-key");
+  await input.press("Enter");
+  await expect(panel.locator("#eoc-api-key-error")).toContainText("Refresh the page");
+  await expect(input).toBeFocused();
+  expect(await page.evaluate(() => window.browserHarness.revisions)).toEqual(["fixture-revision"]);
+  const dialog = panel.locator("#eoc-api-key-dialog");
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await input.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(input).toHaveValue("");
+  await expect(button).toBeFocused();
+  await expectHarnessClean(page, errors);
+});

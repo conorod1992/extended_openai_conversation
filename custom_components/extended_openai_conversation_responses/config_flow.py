@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 import logging
+import re
 import types
 from typing import Any
+from urllib.parse import urlsplit
 
 from openai import AsyncOpenAI, OpenAIError
 import voluptuous as vol
@@ -34,6 +36,7 @@ from homeassistant.helpers.selector import (
     SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
+    TextSelectorType,
 )
 
 from .agent_config import (
@@ -101,6 +104,14 @@ from .model_capabilities import (
     recommended_reasoning_effort,
 )
 from .operational_errors import log_handled_failure
+from .provider_credentials import (
+    ProviderAgentError,
+    ProviderChange,
+    ProviderChangeConflict,
+    ProviderCommitError,
+    commit_provider_update,
+    require_current_provider,
+)
 from .provider_errors import classify_config_provider_error, provider_log_remediation
 from .request import (
     BasicProviderSettingError,
@@ -113,20 +124,25 @@ _LOGGER = logging.getLogger(__name__)
 
 _CONF_PROVIDER_ADVANCED = "advanced_provider_settings"
 
+
+def _provider_selector() -> SelectSelector:
+    return SelectSelector(
+        SelectSelectorConfig(
+            options=[
+                SelectOptionDict(value=option["key"], label=option["label"])
+                for option in API_PROVIDERS
+            ],
+            mode=SelectSelectorMode.DROPDOWN,
+        )
+    )
+
+
 STEP_USER_DATA_SCHEMA = vol.Schema(
     {
         vol.Optional(CONF_NAME, default="ChatGPT"): str,
-        vol.Required(CONF_API_PROVIDER, default=DEFAULT_API_PROVIDER): SelectSelector(
-            SelectSelectorConfig(
-                options=[
-                    SelectOptionDict(
-                        value=api_provider["key"], label=api_provider["label"]
-                    )
-                    for api_provider in API_PROVIDERS
-                ],
-                mode=SelectSelectorMode.DROPDOWN,
-            )
-        ),
+        vol.Required(
+            CONF_API_PROVIDER, default=DEFAULT_API_PROVIDER
+        ): _provider_selector(),
     },
     # Older/in-progress flows can still submit the former one-step provider
     # fields. ALLOW_EXTRA accepts those values without rendering them in the
@@ -144,17 +160,9 @@ LEGACY_STEP_USER_DATA_SCHEMA = vol.Schema(
         vol.Optional(
             CONF_SKIP_AUTHENTICATION, default=DEFAULT_SKIP_AUTHENTICATION
         ): bool,
-        vol.Optional(CONF_API_PROVIDER, default=DEFAULT_API_PROVIDER): SelectSelector(
-            SelectSelectorConfig(
-                options=[
-                    SelectOptionDict(
-                        value=api_provider["key"], label=api_provider["label"]
-                    )
-                    for api_provider in API_PROVIDERS
-                ],
-                mode=SelectSelectorMode.DROPDOWN,
-            )
-        ),
+        vol.Optional(
+            CONF_API_PROVIDER, default=DEFAULT_API_PROVIDER
+        ): _provider_selector(),
     }
 )
 
@@ -366,11 +374,35 @@ _OPENAI_FORM_PLACEHOLDERS = {
 }
 
 
+def _review_connection(data: dict[str, Any]) -> str:
+    """Resolve locally; only an unambiguous origin may reach a Markdown label."""
+    save_explicit_apim_provider(data)
+    provider, url = resolve_provider_endpoint(
+        configured_api_provider(data), data[CONF_BASE_URL], data.get(CONF_API_VERSION)
+    )
+    # This flow deliberately requires an explicit endpoint. An omitted URL
+    # must not silently switch a gateway to an SDK/environment default.
+    if not url or provider != data[CONF_API_PROVIDER]:
+        raise ProviderEndpointError("Check the provider and endpoint")
+    endpoint = urlsplit(url)
+    if (
+        endpoint.username is not None
+        or endpoint.fragment
+        or not re.fullmatch(r"[a-zA-Z0-9._:\[\]-]+", endpoint.netloc)
+    ):
+        raise ProviderEndpointError("Check the provider URL")
+    return f"{endpoint.scheme}://{endpoint.netloc}"
+
+
 class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for OpenAI Conversation."""
 
     VERSION = CONFIG_ENTRY_VERSION
     _reauth_entry: ConfigEntry | None = None
+    _reauth_data: dict[str, Any]
+    _provider_change: ProviderChange
+    _connection: dict[str, Any]
+    _origin: str
     _setup_data: dict[str, Any] | None = None
 
     @staticmethod
@@ -543,11 +575,139 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders=dict(placeholders) if placeholders else None,
         )
 
+    @callback
+    def async_remove(self) -> None:
+        """Closing the HA dialog can race an outstanding provider probe."""
+        if (change := getattr(self, "_provider_change", None)) is not None:
+            change.cancelled = True
+        self._reauth_entry = None
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Collect a replacement connection without disclosing saved settings."""
+        errors: dict[str, str] = {}
+        if user_input is None:
+            entry_id = self.context["entry_id"]
+            entry = self.hass.config_entries.async_get_entry(entry_id)
+            if entry is None or entry.domain != DOMAIN:
+                return self.async_abort(reason="reauth_failed")
+            self._provider_change = ProviderChange(entry, entry_id)
+        change = self._provider_change
+        try:
+            change.require_current(self.hass)
+        except ProviderChangeConflict:
+            return self.async_abort(reason="provider_changed")
+        if user_input is not None:
+            # A provider change replaces the entire connection. In particular,
+            # don't carry a key, organisation or dated version to another host.
+            candidate = {**change.original, **user_input}
+            candidate.pop(CONF_API_KEY, None)
+            for key in (CONF_API_VERSION, CONF_ORGANIZATION):
+                if not user_input.get(key):
+                    candidate.pop(key, None)
+            try:
+                self._origin = _review_connection(candidate)
+            except ProviderEndpointError:
+                errors["base"] = "invalid_reconfigure_endpoint"
+            else:
+                self._connection = candidate
+                return await self.async_step_reconfigure_confirm()
+        provider = api_provider_from_data(change.original)
+        return self.async_show_form(
+            step_id="reconfigure",
+            last_step=False,
+            description_placeholders={"openai_base_url": DEFAULT_CONF_BASE_URL},
+            data_schema=schema_for_ha(
+                vol.Schema(
+                    {
+                        vol.Required(
+                            CONF_API_PROVIDER, default=provider
+                        ): _provider_selector(),
+                        vol.Required(CONF_BASE_URL): str,
+                        vol.Optional(CONF_API_VERSION): str,
+                        vol.Optional(CONF_ORGANIZATION): str,
+                        vol.Optional(
+                            CONF_SKIP_AUTHENTICATION, default=False
+                        ): BooleanSelector(),
+                    }
+                )
+            ),
+            errors=errors,
+        )
+
+    async def async_step_reconfigure_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Require a fresh key and explicit approval before contacting this host."""
+        change = self._provider_change
+        confirm = (
+            "confirm_without_probe"
+            if self._connection[CONF_SKIP_AUTHENTICATION]
+            else "confirm"
+        )
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            key = user_input[CONF_API_KEY]
+            if not user_input[confirm]:
+                errors[confirm] = "confirmation_required"
+            elif not key.strip():
+                errors[CONF_API_KEY] = "invalid_auth"
+            else:
+                user_id = self.context.get("user_id")
+                try:
+                    await change.async_apply(
+                        self.hass,
+                        {**self._connection, CONF_API_KEY: key},
+                        authenticate=get_authenticated_client,
+                        user_id=user_id if isinstance(user_id, str) else None,
+                    )
+                except ProviderAgentError as err:
+                    return self.async_abort(
+                        reason="provider_incompatible",
+                        description_placeholders={"agent": err.agent_title},
+                    )
+                except ProviderCommitError:
+                    return self.async_abort(reason="provider_update_uncertain")
+                except ProviderChangeConflict:
+                    return self.async_abort(reason="provider_changed")
+                except OpenAIError as err:
+                    errors["base"] = classify_config_provider_error(err)
+                except Exception as err:
+                    log_handled_failure(
+                        _LOGGER, "Provider reconfiguration validation failed", err
+                    )
+                    errors["base"] = "unknown"
+                else:
+                    return self.async_abort(reason="provider_updated")
+        return self.async_show_form(
+            step_id="reconfigure_confirm",
+            last_step=True,
+            description_placeholders={
+                "origin": self._origin,
+                "count": str(len(change.children)),
+            },
+            data_schema=schema_for_ha(
+                vol.Schema(
+                    {
+                        vol.Required(CONF_API_KEY): TextSelector(
+                            TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                        ),
+                        vol.Required(confirm, default=False): BooleanSelector(),
+                    }
+                )
+            ),
+            errors=errors,
+        )
+
     async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
         """Prompt for a replacement credential while preserving provider settings."""
         self._reauth_entry = self.hass.config_entries.async_get_entry(
             self.context["entry_id"]
         )
+        if self._reauth_entry is None or self._reauth_entry.domain != DOMAIN:
+            return self.async_abort(reason="reauth_failed")
+        self._reauth_data = dict(self._reauth_entry.data)
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
@@ -558,13 +718,14 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="reauth_failed")
         errors: dict[str, str] = {}
         if user_input is not None:
-            from .provider_credentials import require_provider_restore_complete
-
-            require_provider_restore_complete(
-                self.hass, getattr(self._reauth_entry, "entry_id", "")
-            )
-            original_data = dict(self._reauth_entry.data)
-            updated = {**original_data, **user_input}
+            entry = self._reauth_entry
+            try:
+                require_current_provider(
+                    self.hass, entry, entry.entry_id, self._reauth_data
+                )
+            except ProviderChangeConflict:
+                return self.async_abort(reason="provider_changed")
+            updated = {**self._reauth_data, CONF_API_KEY: user_input[CONF_API_KEY]}
             try:
                 await validate_input(self.hass, updated)
             except ProviderEndpointError:
@@ -585,25 +746,20 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
                 errors["base"] = "unknown"
             else:
-                if dict(self._reauth_entry.data) != original_data:
+                if self._reauth_entry is not entry:
+                    return self.async_abort(reason="provider_changed")
+                try:
+                    require_current_provider(
+                        self.hass, entry, entry.entry_id, self._reauth_data
+                    )
+                    commit_provider_update(
+                        self.hass, entry, updated, retry_unchanged=True
+                    )
+                except ProviderChangeConflict:
                     errors["base"] = "config_changed"
+                except ProviderCommitError:
+                    return self.async_abort(reason="provider_update_uncertain")
                 else:
-                    from .provider_credentials import (
-                        request_provider_reload_after_update,
-                    )
-
-                    entry = self._reauth_entry
-                    state_before = entry.state
-                    changed = self.hass.config_entries.async_update_entry(
-                        entry, data=updated
-                    )
-                    request_provider_reload_after_update(
-                        self.hass,
-                        entry,
-                        state_before,
-                        changed=changed,
-                        retry_unchanged=True,
-                    )
                     return self.async_abort(reason="reauth_successful")
         return self.async_show_form(
             step_id="reauth_confirm",

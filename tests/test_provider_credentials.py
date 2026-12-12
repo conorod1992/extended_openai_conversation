@@ -57,6 +57,7 @@ def _entry(
 async def test_replacement_is_validated_before_persistence() -> None:
     entry = _entry()
     hass = MagicMock()
+    hass.config_entries.async_get_entry.return_value = entry
     hass.config_entries.async_update_entry = MagicMock(return_value=True)
     validate = AsyncMock(return_value=object())
 
@@ -93,6 +94,7 @@ async def test_replacement_is_validated_before_persistence() -> None:
 async def test_invalid_replacement_leaves_existing_key_untouched() -> None:
     entry = _entry()
     hass = MagicMock()
+    hass.config_entries.async_get_entry.return_value = entry
     hass.config_entries.async_update_entry = MagicMock()
     response = MagicMock(status_code=401, request=MagicMock())
     error = AuthenticationError("provider echoed something", response=response, body=None)
@@ -118,6 +120,7 @@ async def test_invalid_replacement_leaves_existing_key_untouched() -> None:
 async def test_unexpected_validation_error_cannot_reflect_candidate_secret() -> None:
     entry = _entry()
     hass = MagicMock()
+    hass.config_entries.async_get_entry.return_value = entry
     hass.config_entries.async_update_entry = MagicMock()
 
     with (
@@ -139,6 +142,7 @@ async def test_unexpected_validation_error_cannot_reflect_candidate_secret() -> 
 async def test_skip_authentication_is_preserved_and_reported() -> None:
     entry = _entry(skip_authentication=True)
     hass = MagicMock()
+    hass.config_entries.async_get_entry.return_value = entry
     hass.config_entries.async_update_entry = MagicMock(return_value=True)
     validate = AsyncMock(return_value=object())
 
@@ -158,6 +162,7 @@ async def test_skip_authentication_is_preserved_and_reported() -> None:
 async def test_startup_failure_schedules_recovery_reload() -> None:
     entry = _entry(state=ConfigEntryState.SETUP_ERROR)
     hass = MagicMock()
+    hass.config_entries.async_get_entry.return_value = entry
     hass.config_entries.async_update_entry = MagicMock(return_value=True)
 
     with patch(
@@ -177,6 +182,7 @@ async def test_disabled_entry_is_not_reloaded_implicitly() -> None:
         disabled_by="user",
     )
     hass = MagicMock()
+    hass.config_entries.async_get_entry.return_value = entry
     hass.config_entries.async_update_entry = MagicMock(return_value=True)
 
     with patch(
@@ -193,6 +199,7 @@ async def test_disabled_entry_is_not_reloaded_implicitly() -> None:
 async def test_nonrecoverable_entry_is_not_reloaded_implicitly() -> None:
     entry = _entry(state=ConfigEntryState.MIGRATION_ERROR)
     hass = MagicMock()
+    hass.config_entries.async_get_entry.return_value = entry
     hass.config_entries.async_update_entry = MagicMock(return_value=True)
 
     with patch(
@@ -209,6 +216,7 @@ async def test_nonrecoverable_entry_is_not_reloaded_implicitly() -> None:
 async def test_unchanged_key_retries_failed_entry_after_successful_validation() -> None:
     entry = _entry(state=ConfigEntryState.SETUP_ERROR)
     hass = MagicMock()
+    hass.config_entries.async_get_entry.return_value = entry
     hass.config_entries.async_update_entry = MagicMock(return_value=False)
 
     with patch(
@@ -225,6 +233,7 @@ async def test_unchanged_key_retries_failed_entry_after_successful_validation() 
 async def test_unchanged_validated_key_reloads_loaded_entry() -> None:
     entry = _entry()
     hass = MagicMock()
+    hass.config_entries.async_get_entry.return_value = entry
     hass.config_entries.async_update_entry = MagicMock(return_value=False)
 
     with patch(
@@ -242,6 +251,7 @@ async def test_unchanged_validated_key_reloads_loaded_entry() -> None:
 async def test_unchanged_unvalidated_key_does_not_reload_loaded_entry() -> None:
     entry = _entry(skip_authentication=True)
     hass = MagicMock()
+    hass.config_entries.async_get_entry.return_value = entry
     hass.config_entries.async_update_entry = MagicMock(return_value=False)
 
     with patch(
@@ -292,6 +302,7 @@ async def test_credential_command_resolves_parent_entry_directly() -> None:
     message = {
         "entry_id": "entry-1",
         "api_key": "new-key",
+        "provider_revision": provider_credentials.provider_revision(entry),
     }
 
     with patch(
@@ -300,9 +311,26 @@ async def test_credential_command_resolves_parent_entry_directly() -> None:
     ) as replace:
         result = await _async_update_api_key_command(hass, message)
 
-    assert result == {"updated": True}
+    assert result == {"updated": True, "provider_revision": message["provider_revision"]}
     hass.config_entries.async_get_entry.assert_called_once_with("entry-1")
     replace.assert_awaited_once_with(hass, entry, "new-key")
+
+
+@pytest.mark.parametrize("change", ["legacy", "base_url", "api_key", "organization", "skip_authentication"])
+async def test_stale_key_editor_cannot_probe_the_new_connection(change):
+    entry = _entry()
+    hass = MagicMock()
+    hass.config_entries.async_get_entry.return_value = entry
+    revision = provider_credentials.provider_revision(entry)
+    message = {"entry_id": entry.entry_id, "api_key": "not-for-new-provider"}
+    if change != "legacy":
+        message["provider_revision"] = revision
+        entry.data[change] = True if change == "skip_authentication" else "new-setting"
+    with patch.object(provider_credentials, "get_authenticated_client", AsyncMock()) as probe:
+        with pytest.raises(HomeAssistantError, match="Refresh the page"):
+            await _async_update_api_key_command(hass, message)
+        probe.assert_not_awaited()
+    hass.config_entries.async_update_entry.assert_not_called()
 
 
 async def test_credential_command_rejects_non_integration_entry() -> None:
@@ -376,15 +404,16 @@ async def test_replace_api_key_rejects_empty_or_non_string_before_validation(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "error",
+    ("error", "code"),
     [
-        HomeAssistantError("provider settings changed"),
-        RuntimeError("runtime unavailable"),
-        ValueError("invalid request"),
+        (HomeAssistantError("provider settings changed"), "invalid_request"),
+        (RuntimeError("runtime unavailable"), "invalid_request"),
+        (ValueError("invalid request"), "invalid_request"),
+        (provider_credentials.ProviderCommitError("check before retrying"), "eoai_mutation_uncertain"),
     ],
 )
 async def test_websocket_update_api_key_translates_expected_failures(
-    monkeypatch: pytest.MonkeyPatch, error: Exception
+    monkeypatch: pytest.MonkeyPatch, error: Exception, code: str
 ) -> None:
     """Credential failures are returned as bounded websocket request errors."""
     command = AsyncMock(side_effect=error)
@@ -396,7 +425,7 @@ async def test_websocket_update_api_key_translates_expected_failures(
     await _undecorated_handler()(hass, connection, msg)
 
     command.assert_awaited_once_with(hass, msg)
-    connection.send_error.assert_called_once_with(17, "invalid_request", str(error))
+    connection.send_error.assert_called_once_with(17, code, str(error))
     connection.send_result.assert_not_called()
 
 

@@ -33,9 +33,11 @@ export async function updateProviderApiKey(panel, agent, apiKey) {
   const connection = panel?._hass;
   if (!connection?.callWS) throw new Error("Home Assistant connection is unavailable.");
   if (!agent?.entry_id) throw new Error("Provider connection is unavailable.");
+  if (!agent.provider_revision) throw new Error("Refresh the page to check the provider connection before replacing the key.");
   return callMutation(() => connection.callWS({
     type: CREDENTIAL_COMMAND,
     entry_id: agent.entry_id,
+    provider_revision: agent.provider_revision,
     api_key: apiKey,
   }));
 }
@@ -155,6 +157,7 @@ function ensureApiKeyDialog(panel, agent) {
     setDialogBusy(dialog, true);
     save.textContent = "Validating…";
     const submission = captureConfigurationOwner(panel);
+    const revision = agent.provider_revision;
     try {
       const result = await updateProviderApiKey(panel, agent, apiKey);
       requireMutationAcknowledgement(typeof result?.updated === "boolean", "updating provider credentials");
@@ -166,6 +169,15 @@ function ensureApiKeyDialog(panel, agent) {
         : result.updated === false ? `API key unchanged.${validationNote} Extended OpenAI is retrying the provider connection.`
         : `API key updated.${validationNote} Extended OpenAI is reloading the provider connection.`;
       await presentAcknowledgedMutation(panel, submission, message, () => {
+        // The same connection may have several assistants. A late reply must
+        // not replace a fresher catalogue revision from another operation.
+        if (result.provider_revision) {
+          for (const row of panel._data?.agents || []) {
+            if (row.entry_id === agent.entry_id && row.provider_revision === revision) {
+              row.provider_revision = result.provider_revision;
+            }
+          }
+        }
         dialog.close();
         resetDiagnosticsAfterCredentialUpdate(panel, result);
       }, result);
@@ -188,7 +200,7 @@ function ensureProviderCard(panel, agent) {
   card.id = "eoc-provider-credentials";
   card.className = "content-card";
   card.innerHTML = `
-    <div class="section-heading"><div><h2>Provider credentials</h2><p>Replace the API key used by this provider connection without changing the selected assistant's model or other configuration.</p></div></div>
+    <div class="section-heading"><div><h2>Provider credentials</h2><p>Change the shared API key here. To change the provider or endpoint, open Settings → Devices &amp; services in Home Assistant and choose Reconfigure from the entry menu.</p></div></div>
     <div class="eoc-provider-credential-row"><span><strong>${panel._e(providerLabel(agent?.provider))}</strong><small>API key configured on the parent integration entry. The saved value is never returned to this page.</small></span><button type="button" class="secondary" id="eoc-change-api-key">Change API key</button></div>
     <p class="eoc-provider-scope">${panel._e(providerCredentialScope(agent))}</p>`;
   config.insertAdjacentElement("afterend", card);

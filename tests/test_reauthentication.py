@@ -89,10 +89,12 @@ async def test_reauthentication_preserves_provider_and_selects_reload_owner(
     )
     flow = SimpleNamespace(
         _reauth_entry=entry,
+        _reauth_data=dict(entry.data),
         hass=MagicMock(),
         async_abort=MagicMock(return_value={"type": "abort"}),
         async_show_form=MagicMock(),
     )
+    flow.hass.config_entries.async_get_entry.return_value = entry
     flow.hass.config_entries.async_update_entry.return_value = changed
     with patch(
         "custom_components.extended_openai_conversation_responses.config_flow.validate_input",

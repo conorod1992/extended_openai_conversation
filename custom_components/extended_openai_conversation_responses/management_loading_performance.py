@@ -66,6 +66,7 @@ from .management_setup_health import (
 )
 from .memory import async_get_memory, get_memory_mode
 from .operational_errors import log_handled_failure
+from .provider_credentials import provider_revision
 from .temporary_memory import async_get_temporary_memory
 from .usage import async_get_usage
 from .yaml_serialization import load_authored_config
@@ -89,6 +90,7 @@ def _agent_identity(
     return {
         "entry_id": entry.entry_id,
         "entry_title": entry.title,
+        "provider_revision": provider_revision(entry),
         "subentry_id": subentry.subentry_id,
         "title": subentry.title,
         "provider": provider,

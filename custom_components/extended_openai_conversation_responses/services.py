@@ -61,7 +61,6 @@ from .guest_mode import async_get_guest_mode
 from .ha_schema import schema_for_ha
 from .helpers import (
     api_provider_from_data,
-    configured_api_provider,
     get_api_mode,
     get_authenticated_client,
     is_native_openai_connection,
@@ -488,7 +487,6 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
         if not entry or entry.domain != DOMAIN:
             raise HomeAssistantError(f"Config entry {entry_id} not found")
 
-        original_data = dict(getattr(entry, "data", {}))
         updates = {}
         for key in (
             CONF_API_KEY,
@@ -504,20 +502,11 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
         if not updates:
             return
 
-        new_data = dict(original_data)
+        new_data = dict(entry.data)
         new_data.update(updates)
         if CONF_API_PROVIDER in updates:
             save_explicit_apim_provider(new_data)
-        from .provider_credentials import (
-            async_validate_agent_provider_request,
-            incompatible_provider_agent,
-            request_provider_reload_after_update,
-            require_provider_restore_complete,
-            validate_provider_connection,
-        )
-
-        require_provider_restore_complete(hass, entry_id)
-        provider = validate_provider_connection(new_data)
+        from .provider_credentials import ProviderChange
 
         _LOGGER.debug(
             "Updating config entry %s fields: %s",
@@ -525,19 +514,12 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             ", ".join(sorted(updates)),
         )
 
-        if provider == "azure":
-            new_data[CONF_API_PROVIDER] = provider
-
-        validation_error = None
         try:
-            await get_authenticated_client(
-                hass=hass,
-                api_key=new_data[CONF_API_KEY],
-                base_url=new_data.get(CONF_BASE_URL),
-                api_version=new_data.get(CONF_API_VERSION),
-                organization=new_data.get(CONF_ORGANIZATION),
-                skip_authentication=new_data.get(CONF_SKIP_AUTHENTICATION, False),
-                api_provider=configured_api_provider(new_data),
+            await ProviderChange(entry, entry_id).async_apply(
+                hass,
+                new_data,
+                authenticate=get_authenticated_client,
+                user_id=call.context.user_id,
             )
         except OpenAIError as err:
             log_provider_failure(
@@ -546,69 +528,9 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             validation_error = HomeAssistantError(
                 f"Provider configuration validation failed: {provider_user_message(err)}"
             )
-        if validation_error is not None:
-            raise validation_error from None
-
-        from .request_rules import async_get_request_rules
-
-        children = dict(getattr(entry, "subentries", {}))
-        child_data = {key: dict(child.data) for key, child in children.items()}
-        rule_revisions = []
-        endpoint_changed = configured_api_provider(
-            original_data
-        ) != configured_api_provider(new_data) or any(
-            original_data.get(key) != new_data.get(key)
-            for key in (CONF_BASE_URL, CONF_API_VERSION)
-        )
-        for child_id, child in children.items():
-            if child.subentry_type not in {"conversation", "ai_task_data"}:
-                continue
-            options = child_data[child_id]
-            try:
-                saved_rules = []
-                if child.subentry_type == "conversation":
-                    rules = await async_get_request_rules(hass, entry_id, child_id)
-                    rule_revisions.append((rules, rules.revision()))
-                    saved_rules = rules.snapshot()["rules"]
-                await async_validate_agent_provider_request(
-                    hass,
-                    child.subentry_type,
-                    options,
-                    new_data,
-                    rules=saved_rules,
-                    user_id=call.context.user_id,
-                    discover_ha_tools=endpoint_changed,
-                    previous_provider_data=original_data if endpoint_changed else None,
-                )
-            except HomeAssistantError as err:
-                raise incompatible_provider_agent(child.title, err) from err
-        if dict(getattr(entry, "subentries", {})) != children or any(
-            dict(child.data) != child_data[key] for key, child in children.items()
-        ):
-            raise HomeAssistantError(
-                "Agent configuration changed during provider validation; retry with the latest settings"
-            )
-
-        if any(rules.revision() != revision for rules, revision in rule_revisions):
-            raise HomeAssistantError(
-                "Request Rules changed during provider validation; retry with the latest settings"
-            )
-
-        if dict(getattr(entry, "data", {})) != original_data:
-            raise HomeAssistantError(
-                "Provider settings changed while this configuration was being "
-                "validated. No changes were saved by this operation. Try again."
-            )
-
-        state_before = entry.state
-        changed = hass.config_entries.async_update_entry(entry, data=new_data)
-        request_provider_reload_after_update(
-            hass,
-            entry,
-            state_before,
-            changed=changed,
-            retry_unchanged=not new_data.get(CONF_SKIP_AUTHENTICATION, False),
-        )
+        else:
+            return
+        raise validation_error from None
 
     async def reload_skills(call: ServiceCall) -> ServiceResponse:
         """Reload skills from the user skill directory."""
