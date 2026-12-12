@@ -37,6 +37,25 @@ Confirm that:
 
 A ChatGPT subscription does not itself provide an API key. Eligible subscriptions may offer [claimable API credits](https://developers.openai.com/api/docs/guides/chatgpt-api-credits); check the linked API organisation's credits or billing.
 
+Home Assistant can still show a reauthentication form after a later request
+succeeds. Check the affected assistant with [Test agent](#use-test-agent)
+before replacing a shared key. An error that mentions the **previous provider
+connection** tells you that the old connection failed. The replacement may work.
+
+## A provider request failed
+
+If the request involved an action, check what happened before repeating it.
+The action may have run before the assistant lost the provider's reply.
+
+- **Connection lost or service unavailable** — Check the network and provider
+  status. Once service returns, use **Test agent** to check the connection.
+- **Rate limit** — Wait for the limit to clear. For a **quota or billing
+  limit**, check the provider account's balance and project spending limit.
+- **Model unavailable** — Check the model or Azure deployment name and your
+  account's access. If Home Assistant reports a retired model, change it in
+  **Assistant → Basics** or use **Reconfigure** on the AI Task agent.
+  If a Request Rule selected the model, update that rule's override.
+
 ## A model works in Chat Completions but not Responses
 
 Your provider or selected model may not implement a compatible `/v1/responses` endpoint.
