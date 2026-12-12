@@ -117,10 +117,10 @@ _URL_PROSE_DASHES = "\u2014\u2013"
 _URL_CJK_PROSE_PUNCTUATION = "\uff0c\u3002\uff01\uff1f\u3001\uff1b\uff1a"
 # On a bare path, an em dash followed by a word and whitespace is
 # typographical prose evidence. A naked suffix without that boundary stays
-# in the URL, as do internal en dashes and URL syntax in the suffix.
+# in the URL, as do suffixes containing URL syntax.
 _URL_PROSE_WORD_LIMIT = 24
-# A word after an em dash in a query or fragment can itself be private
-# URL data. Recognize instruction boundaries narrowly in that ambiguous case.
+# A word after an en dash or inside a query or fragment can itself be
+# private URL data. Recognize instruction boundaries narrowly in those cases.
 _URL_QUERY_SENTENCE_LIMIT = 128
 _URL_INSTRUCTION_WORDS = frozenset(
     {
@@ -951,7 +951,7 @@ class StreamingSpeechSanitizer:
                             and text[cursor - 1] in "\u3002\uff01\uff1f"
                         ):
                             break
-                if phase in ("path", "query") and char == "\u2014":
+                if phase in ("path", "query") and char in _URL_PROSE_DASHES:
                     limit = min(len(text), end + _URL_PROSE_WORD_LIMIT + 2)
                     word_end = end + 1
                     while word_end < limit and not text[word_end].isspace():
@@ -965,7 +965,7 @@ class StreamingSpeechSanitizer:
                         boundary
                         and _URL_PROSE_WORD.fullmatch(word)
                         and (
-                            phase == "path"
+                            (phase == "path" and char == "\u2014")
                             or (
                                 not closer
                                 and word.casefold().replace("\u2019", "'")
