@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from fnmatch import fnmatchcase
+import json
+from pathlib import Path
 
 try:
     from .upgrade_policy import COMPONENT, release_change_files
@@ -24,11 +26,17 @@ except ImportError:
     )
 
 
+# Reuse the PR networking inventory so implementation moves (for example
+# REST and scraping in functions/web.py) cannot leave release filters behind.
+DEPENDENCIES = Path(__file__).with_name("pr_dependency_groups.json")
+PROVIDER_NETWORKING = json.loads(DEPENDENCIES.read_text(encoding="utf-8"))["provider-networking"]
+
 BROWSER_PATHS = (
     COMPONENT + "frontend*", "frontend/*", "tests_browser/*", "playwright*",
     "package*.json", "scripts/*frontend*", "ci/*browser*",
     COMPONENT + "*websocket*", COMPONENT + "ws_*", COMPONENT + "*_ws*",
     COMPONENT + "management*", COMPONENT + "*wire*",
+    COMPONENT + "agent_config*.py", COMPONENT + "request_rules*.py",
 )
 PACKAGING_PATHS = (
     COMPONENT + "manifest.json", COMPONENT + "__init__.py", "hacs.json",
@@ -41,6 +49,7 @@ RECORDER_PATHS = (
     "tests*/*recorder*", "ci/*recorder*",
 )
 PROCESS_PATHS = (
+    COMPONENT + "entity.py", COMPONENT + "request_rules*.py",
     COMPONENT + "*persist*", COMPONENT + "*store*", COMPONENT + "*storage*",
     COMPONENT + "*recover*", COMPONENT + "*replay*", COMPONENT + "*shutdown*",
     COMPONENT + "*backup*", COMPONENT + "*restore*", COMPONENT + "*memory*",
@@ -52,10 +61,11 @@ PROCESS_PATHS = (
 NETWORK_PATHS = (
     COMPONENT + "*http*", COMPONENT + "*url*", COMPONENT + "*transport*",
     COMPONENT + "*network*", COMPONENT + "provider*", COMPONENT + "responses*",
-    COMPONENT + "functions/rest.py", COMPONENT + "functions/scrape.py",
+    *PROVIDER_NETWORKING,
     "tests*/*ipv6*", "ci/*ipv6*", "tests*/*https_proxy*",
 )
 HA_PATHS = (
+    COMPONENT + "entity.py",
     COMPONENT + "ha_*", COMPONENT + "*homeassistant*", COMPONENT + "config_flow*",
     COMPONENT + "*config_entry*", COMPONENT + "*subentry*", COMPONENT + "*lifecycle*",
     COMPONENT + "*registry*", COMPONENT + "conversation.py", COMPONENT + "ai_task*",
@@ -110,6 +120,8 @@ CHECK_PATHS = {
     FULL_UPCOMING_HA: (*PACKAGING_PATHS, *HA_PATHS),
 }
 SDK_PATHS = (
+    COMPONENT + "entity.py", COMPONENT + "helpers.py", COMPONENT + "non_streaming.py",
+    COMPONENT + "conversation.py",
     "requirements*.txt", "pyproject.toml", COMPONENT + "manifest.json",
     COMPONENT + "provider*.py", COMPONENT + "*openai*.py", COMPONENT + "ai_task*.py",
     COMPONENT + "request.py", COMPONENT + "responses*.py", COMPONENT + "chat*.py",
@@ -126,6 +138,8 @@ def release_optional_checks(get, candidate_sha: str) -> tuple[frozenset[str], bo
         path for row in files
         for path in (row["filename"], row.get("previous_filename")) if path
     }
+    if paths.intersection({"ci/pr_dependency_groups.json", "ci/release_scope.py"}):
+        return OPTIONAL_RELEASE_CHECKS, True
     checks = frozenset(
         check for check, patterns in CHECK_PATHS.items()
         if any(fnmatchcase(path, pattern) for path in paths for pattern in patterns)
