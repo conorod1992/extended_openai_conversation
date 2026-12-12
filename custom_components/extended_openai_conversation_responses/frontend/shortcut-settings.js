@@ -55,7 +55,7 @@ export function renderShortcutSettings(panel, config, select, toggle) {
     ${select(panel, "shortcut_creation", "Who can create shortcuts?", policy, policies)}
     <p class="help" id="shortcut-policy-help" ${policy === "anyone" ? "" : "hidden"}>Anyone speaking to a shared satellite using this assistant can create eligible shortcuts.</p>
     <div class="dependent config-stack setting" data-setting data-field="shortcut_creators" data-shortcut-users ${policy === "selected" ? "" : "hidden"}>
-      <label id="shortcut-picker-label" for="shortcut-user-picker">Add a Home Assistant user</label>
+      <label id="shortcut-picker-label" tabindex="-1" for="shortcut-user-picker">Add a Home Assistant user</label>
       <ha-user-picker id="shortcut-user-picker" label="Add a Home Assistant user" aria-labelledby="shortcut-picker-label"></ha-user-picker>
       <ul class="config-stack" data-shortcut-user-list aria-label="Selected shortcut creators"></ul>
       <p class="help" role="status" data-shortcut-user-status></p>

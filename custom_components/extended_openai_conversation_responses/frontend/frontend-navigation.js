@@ -74,21 +74,24 @@ export function shouldShowGlobalSettingsSearch() {
   return true;
 }
 
-export function focusManagementSetting(element) {
-  if (element?.id === "shortcut-user-picker" && element.closest("[hidden]")) {
-    element = element.closest("[data-shortcut-settings]")?.querySelector("#config-shortcut_creation");
+export function focusManagementSetting(element, options) {
+  if (element?.id === "shortcut-user-picker") {
+    // The HA host doesn't delegate focus. Its label is one Tab from
+    // the native control and can be focused while the user list loads.
+    element = element.getRootNode().getElementById(
+      element.closest("[hidden]") ? "config-shortcut_creation" : "shortcut-picker-label");
   }
   if (!element) return;
   for (let parent = element.parentElement; parent; parent = parent.parentElement) {
     if (parent.tagName === "DETAILS") parent.open = true;
   }
   const field = element.closest?.("[data-setting]") || element;
-  const selector = "input:not([type=hidden]),select,textarea,button,ha-user-picker,ha-entity-picker";
+  const selector = "input:not([type=hidden]),select,textarea,button,ha-user-picker,ha-entity-picker,#shortcut-picker-label";
   const control = element.matches?.(selector) ? element : field.querySelector?.(selector);
-  field.scrollIntoView?.({behavior:"smooth", block:"start"});
-  if (control && !control.disabled) control.focus?.();
+  if (!options?.preventScroll) field.scrollIntoView?.({behavior:"smooth", block:"start"});
+  if (control && !control.disabled) control.focus?.(options);
   else {
     field.tabIndex = -1;
-    field.focus?.();
+    field.focus?.(options);
   }
 }

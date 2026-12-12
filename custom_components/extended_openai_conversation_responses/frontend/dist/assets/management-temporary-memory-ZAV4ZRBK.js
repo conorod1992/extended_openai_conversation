@@ -1,0 +1,1 @@
+import"./management-core-DBbFfIMC.js";import{s as e}from"./management-temporary-memory-DJUCRAHz.js";export{e as openTemporaryMemory};

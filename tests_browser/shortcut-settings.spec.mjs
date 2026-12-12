@@ -155,18 +155,75 @@ for (const width of [320, 1280]) {
 for (const bundled of [false, true]) {
   test("Keyboard search finds the controlling shortcut policy without granting access, bundled=" + bundled, async ({page}) => {
     const errors = trackPageErrors(page);
+    // The HA host itself does not delegate focus to its keyboard control.
+    await page.addInitScript(() => customElements.define("ha-user-picker", class extends HTMLElement {
+      constructor() {
+        super();
+        this.attachShadow({mode:"open"}).innerHTML = "<button>Choose</button>";
+      }
+    }));
     await page.setViewportSize({width:bundled ? 375 : 1280, height:800});
     await page.goto(fixtureUrl("overview", bundled ? "&bundle=1" : ""));
     const panel = page.locator("extended-openai-management-panel");
-    await panel.locator("#settings-search").fill("Selected shortcut creators");
-    const match = panel.locator(".settings-result").filter({hasText:"Selected shortcut creators"}).first();
-    await match.press("Enter");
+    const search = panel.locator("#settings-search");
+    await expect(search).toBeVisible();
+    await page.evaluate(() => {
+      const hass = browserHarness.hass, call = hass.callWS.bind(hass);
+      hass.callWS = message => {
+        if (message.type === "config/auth/list") return Promise.resolve([{id:"a", name:"Alex"}]);
+        if (message.action === "live_metadata" && message.metadata_keys.includes("local_handling")) {
+          return new Promise((resolve, reject) => {
+            window.finishCommands = fail => {
+              window.finishCommands = null;
+              if (fail) reject(new Error("Unavailable"));
+              else resolve({local_handling:{supported:true, intents:[{intent:"HassTurnOn", label:"Turn on"}], pipeline_conflicts:[]}});
+            };
+          });
+        }
+        return call(message);
+      };
+    });
+    const findCreators = async () => {
+      await search.fill("Selected shortcut creators");
+      await panel.locator(".settings-result").filter({hasText:"Selected shortcut creators"}).first().press("Enter");
+      await page.waitForFunction(() => !!window.finishCommands);
+    };
+    const finish = async fail => {
+      await page.evaluate(value => window.finishCommands(value), fail);
+      await expect(panel.locator(fail ? "#retry-local-handling" : '[data-local-intent-exclusion][value="HassTurnOn"]')).toHaveCount(1);
+    };
+    await findCreators();
     const policy = panel.getByLabel("Who can create shortcuts?", {exact:true});
+    await expect(policy).toBeFocused();
+    await finish(bundled);
     await expect(policy).toBeFocused();
     await expect(policy).toBeInViewport();
     await expect(policy).toHaveValue("off");
     await expect(panel.locator("#shortcut-user-picker")).toBeHidden();
     expect(await panel.evaluate(host => !!host._configDirty)).toBe(false);
+
+    await policy.selectOption("selected");
+    await findCreators();
+    const label = panel.locator("#shortcut-picker-label");
+    await expect(label).toBeFocused();
+    await finish(!bundled);
+    await expect(label).toBeFocused();
+    await expect(panel.locator("#shortcut-user-picker")).toHaveJSProperty("disabled", false);
+    await page.keyboard.press("Tab");
+    await expect(panel.getByRole("button", {name:"Choose", exact:true})).toBeFocused();
+    // A user may already be inside HA's picker before the list arrives.
+    // Return to its label if that native control has to be replaced.
+    await findCreators();
+    await expect(label).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(panel.getByRole("button", {name:"Choose", exact:true})).toBeFocused();
+    await finish(bundled);
+    await expect(label).toBeFocused();
+    await findCreators();
+    await expect(label).toBeFocused();
+    await search.focus();
+    await finish(!bundled);
+    await expect(search).toBeFocused();
     await expectHarnessClean(page, errors);
   });
 }

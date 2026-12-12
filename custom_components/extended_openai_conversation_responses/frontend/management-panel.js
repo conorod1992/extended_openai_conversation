@@ -1879,6 +1879,14 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     const owner = {agentId, entryId, epoch, revision, activeToken, authenticated};
     const mine = record => record && record.agentId === agentId && record.entryId === entryId
       && record.epoch === epoch && record.revision === revision && record.authenticated();
+    const renderMetadata = () => {
+      // The command list shares its form with Shortcuts. Keep the current
+      // keyboard position, even if the user moved on after a search.
+      const root = this.shadowRoot, active = root?.activeElement;
+      const id = active?.closest?.("[data-shortcut-settings]") && active.id;
+      this._render();
+      if (id && !root.activeElement) focusManagementSetting(root.getElementById(id), {preventScroll:true});
+    };
     const pending = requested.map(key => {
       const cached = this._eocLiveMetadataCache.get(key);
       // HA owns this metadata independently of the configuration revision.
@@ -1908,7 +1916,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
           const previous = this._configData;
           if (this._applyConfigurationLiveMetadata(view) && this._result === previous) {
             this._result = this._configData;
-            this._render();
+            renderMetadata();
             // The optional attribute section hydrates outside the main markup.
             // An unchanged placeholder can make _render reuse its existing DOM.
             if (key === "exposed_attribute_catalog") void this._hydrateExposedAttributes();
@@ -1923,7 +1931,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
           this._eocLiveMetadataErrors.set(key, {...owner,
             lastKnown: key === "exposed_attribute_catalog" && mine(cached) ? cached.value : null,
           });
-          this._render();
+          renderMetadata();
           if (key === "exposed_attribute_catalog") void this._hydrateExposedAttributes();
         })
         .finally(() => {
