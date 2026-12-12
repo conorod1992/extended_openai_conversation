@@ -55,11 +55,13 @@ def test_january_shutdown_boundary_uses_exact_model_dates(model) -> None:
     assert shutdown["shutdown_reached"] is True
 
 
+@pytest.mark.usefixtures("hass")
 @pytest.mark.parametrize("model", RETIRING_MODELS)
 @pytest.mark.parametrize("api_mode", ["responses", "chat_completions"])
 def test_deprecated_configuration_round_trip_preserves_model_and_request(
     model, api_mode
 ) -> None:
+    """Provide the HA template environment used when validating default tools."""
     saved = {
         "chat_model": model,
         "api_mode": api_mode,

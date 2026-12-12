@@ -396,3 +396,17 @@ def test_retirement_reconciles_each_effective_model(monkeypatch):
     saved_rules[0]["enabled"] = False
     model_lifecycle.sync_entry_model_lifecycle(hass, entry)
     delete.assert_called_once()
+
+
+@pytest.mark.parametrize("status", [401, 403, 429, 503])
+def test_transport_status_does_not_create_spurious_retirement_repairs(status):
+    error = ProviderStreamError(
+        "model not found", code="model_not_found", status_code=status
+    )
+    assert not model_lifecycle.retirement_provider_error(error)
+
+
+def test_nested_provider_model_evidence_is_recognised_without_remote_prose():
+    error = ProviderStreamError("private")
+    error.body = {"error": {"code": "model_not_found"}}
+    assert model_lifecycle.retirement_provider_error(error)

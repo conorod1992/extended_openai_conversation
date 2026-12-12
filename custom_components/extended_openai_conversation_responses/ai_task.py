@@ -486,16 +486,18 @@ class ExtendedOpenAITaskEntity(
         except OpenAIError as err:
             from .model_lifecycle import record_entity_retirement_failure
 
-            record_entity_retirement_failure(self, err, logger=_LOGGER)
             request_reauthentication(self.hass, getattr(self, "entry", None), err)
             record_current_provider_failure(err)
-            log_provider_failure(
-                _LOGGER,
-                f"OpenAI AI Task request failed entity={self.entity_id}. Review the Home Assistant automation trace",
-                err,
-            )
+            message = record_entity_retirement_failure(self, err, logger=_LOGGER)
+            if message is None:
+                log_provider_failure(
+                    _LOGGER,
+                    f"OpenAI AI Task request failed entity={self.entity_id}. Review the Home Assistant automation trace",
+                    err,
+                )
+                message = provider_user_message(err)
             provider_failure = HomeAssistantError(
-                f"AI Task provider request failed: {provider_user_message(err)}"
+                f"AI Task provider request failed: {message}"
             )
         finally:
             if not continuation_accepted:

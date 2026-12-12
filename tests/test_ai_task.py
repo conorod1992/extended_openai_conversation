@@ -365,3 +365,52 @@ async def test_nested_ai_task_owns_debug_trace_and_invocation(
         debug._ACTIVE_DEBUG_TRACE.reset(trace_token)
     assert parent.provider_requests == []
     assert child.status()["count"] == int(debug_enabled)
+
+
+async def test_retired_ai_task_model_uses_the_native_settings_and_recovers(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from custom_components.extended_openai_conversation_responses import model_lifecycle
+    from custom_components.extended_openai_conversation_responses.provider_errors import (
+        ProviderStreamError,
+    )
+
+    entity = _entity()
+    entity.hass = hass
+    entity.entry.entry_id = "entry"
+    entity.entry.data["base_url"] = "https://api.openai.com/v1"
+    entity.subentry.data["chat_model"] = "retired-model"
+    monkeypatch.setattr(
+        model_lifecycle,
+        "lifecycle_snapshot",
+        lambda model: {
+            "model": model,
+            "status": "deprecated",
+            "shutdown_reached": True,
+            "shutdown_at": "2026-01-01",
+        },
+    )
+    create = Mock()
+    delete = Mock()
+    monkeypatch.setattr(model_lifecycle.ir, "async_create_issue", create)
+    monkeypatch.setattr(model_lifecycle.ir, "async_delete_issue", delete)
+    error = ProviderStreamError("private detail", code="model_not_found", status_code=404)
+    monkeypatch.setattr(entity, "_async_handle_chat_log", AsyncMock(side_effect=error))
+    task = SimpleNamespace(name="plain", structure=None)
+    log = SimpleNamespace(llm_api=None, content=[], conversation_id="task-retired")
+    with pytest.raises(HomeAssistantError) as raised:
+        await entity._async_generate_data(task, log)
+
+    assert "retired-model" in str(raised.value)
+    assert "AI Task agent" in str(raised.value) and "Reconfigure" in str(raised.value)
+    assert "private detail" not in str(raised.value)
+    create.assert_called_once()
+
+    async def succeed(*args, **kwargs):
+        log.content.append(conversation.AssistantContent(agent_id="task", content="OK"))
+
+    monkeypatch.setattr(entity, "_async_handle_chat_log", succeed)
+    assert (await entity._async_generate_data(task, log)).data == "OK"
+    delete.assert_called_once()
