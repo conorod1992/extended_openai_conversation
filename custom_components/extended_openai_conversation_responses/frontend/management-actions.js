@@ -2,6 +2,8 @@ import {same, clone, saveBarMarkup} from "./unsaved-state.js";
 import {reconcileSavedConfiguration} from "./configuration-save-dom.js";
 import {isConfigurationSnapshot, isConfigurationRevisionConflict} from "./configuration-response.js";
 import {requireMutationAcknowledgement, captureConfigurationDraftOwner, captureConfigurationOwner, captureConfigurationSubmission, configurationSubmissionIsCurrent, completeConfigurationAcknowledgement, reconcileConfigurationAcknowledgement, discardConfigurationDraft, recoverCommittedRetention, USAGE_RETENTION_FIELDS, markConfigurationSaveRecovery, uncertainConfigurationSave} from "./configuration-acknowledgement.js";
+import {restoreConfirmationFocus} from "./management-confirmation-scope.js";
+import {permissionChangeText} from "./shortcut-settings.js";
 import {CONFIG_OWNER_BY_KEY} from "./management-config-owners.js";
 import {SETTING_LOOKUP} from "./management-setting-lookup.js";
 import {focusManagementSetting} from "./frontend-navigation.js";
@@ -280,6 +282,8 @@ async function saveConfiguration(panel, button) {
         "Save Voice Identity changes", assistant,
       ))) return;
     }
+    const permissions = permissionChangeText(submission.baseline, {...submission.baseline, ...changed});
+    if (permissions && !confirmed(await panel._confirm("Expand assistant access?", permissions, "Save permissions", assistant))) return;
     const result = await panel._call("configuration", "save", {
       config: changed,
       ...(dirty.has("__title") ? {title: submittedTitle} : {}),

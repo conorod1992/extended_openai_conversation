@@ -17,6 +17,32 @@ export function shortcutGrantText(grant) {
   return `Shortcut creation after import: ${who}. Guest Mode creation ${grant.guest_mode ? "allowed within Guest Mode restrictions" : "off"}.${satellite}`;
 }
 
+const creators = config => Array.isArray(config.shortcut_creators) ? config.shortcut_creators : [];
+
+export function permissionChangeText(before, after) {
+  const changes = [];
+  if (after.camera_inspection && !before.camera_inspection) {
+    changes.push("Requests, including shared voice requests, can send one still from an Assist camera to OpenAI. Camera inspection is off during Guest Mode.");
+  }
+  const old = before.shortcut_creation, policy = after.shortcut_creation;
+  const users = creators(after);
+  const guest = after.shortcut_creation_in_guest_mode;
+  const added = policy === "selected"
+    ? users.filter(id => old !== "selected" || !creators(before).includes(id)).length
+    : old !== policy;
+  if (policy && policy !== "off" && (policy !== "selected" || users.length)
+      && ((old !== "anyone" && added) || (guest && !before.shortcut_creation_in_guest_mode))) {
+    const who = policy === "anyone" ? "Anyone using this assistant, including speakers on shared satellites,"
+      : policy === "admins" ? "Home Assistant admins" : "Selected signed-in users (" + users.length + ")";
+    changes.push(who + " can save shortcuts as Request Rules.");
+    if (policy === "selected" && added && old !== "anyone") {
+      changes.push(added + (added === 1 ? " account added." : " accounts added."));
+    }
+    changes.push(guest ? "Creation is also allowed during Guest Mode. Guest Mode tool and device limits still apply." : "Guest Mode blocks creation.");
+  }
+  return changes.join(" ");
+}
+
 export function renderShortcutSettings(panel, config, select, toggle) {
   const policy = config.shortcut_creation || "off";
   return `<div class="setting-group config-stack" data-shortcut-settings>
@@ -28,7 +54,7 @@ export function renderShortcutSettings(panel, config, select, toggle) {
       <ha-user-picker id="shortcut-user-picker" label="Add a Home Assistant user" aria-labelledby="shortcut-picker-label"></ha-user-picker>
       <ul class="config-stack" data-shortcut-user-list aria-label="Selected shortcut creators"></ul>
       <p class="help" role="status" data-shortcut-user-status></p>
-      <input type="hidden" id="config-shortcut_creators" data-field="shortcut_creators" data-config="shortcut_creators" value="${panel._e(JSON.stringify(config.shortcut_creators || []))}">
+      <input type="hidden" id="config-shortcut_creators" data-field="shortcut_creators" data-config="shortcut_creators" value="${panel._e(JSON.stringify(creators(config)))}">
       <span class="field-error" data-error="shortcut_creators"></span>
     </div>
     <div class="dependent config-stack">

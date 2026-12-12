@@ -24,6 +24,11 @@ test("shortcut creation is off by default and discloses shared satellite access 
   const section = panel.locator("[data-shortcut-settings]");
   expect(await section.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
   await panel.getByRole("button", {name: "Save changes", exact: true}).click();
+  const confirm = panel.locator("#confirm-dialog");
+  await expect(confirm).toContainText("shared satellites");
+  await expect(confirm).toContainText("Creation is also allowed during Guest Mode");
+  await expect(confirm).toContainText("Guest Mode tool and device limits");
+  await confirm.getByRole("button", {name: "Save permissions"}).press("Enter");
   await expect.poll(() => page.evaluate(() => browserHarness.calls
     .findLast((call) => call.section === "configuration" && call.action === "save")?.config))
     .toMatchObject({shortcut_creation: "anyone", shortcut_creation_in_guest_mode: true});
@@ -58,6 +63,55 @@ test("selected shortcut creators use Home Assistant IDs and the existing Save", 
   await expect(panel.getByRole("list", {name: "Selected shortcut creators"}).getByRole("listitem")).toHaveCount(2);
   await panel.getByRole("button", {name: "Remove Alex"}).click();
   await panel.getByRole("button", {name: "Save changes", exact: true}).click();
+  await expect(panel.locator("#confirm-dialog")).toContainText("Selected signed-in users (1)");
+  await expect(panel.locator("#confirm-dialog")).toContainText("1 account added");
+  await panel.getByRole("button", {name: "Save permissions"}).click();
   await expect.poll(() => page.evaluate(() => browserHarness.getState().configuration.config))
     .toMatchObject({shortcut_creation: "selected", shortcut_creators: ["shortcut-user-b"]});
 });
+
+for (const width of [320, 1280]) {
+  test("Camera route and permission review follow the shared draft at " + width, async ({page}) => {
+    const errors = trackPageErrors(page);
+    await page.setViewportSize({width, height: 760});
+    await page.goto(fixtureUrl("assistant/basics", "&bundle=1&agents=2"));
+    const panel = page.locator("extended-openai-management-panel");
+    const camera = panel.locator("#config-camera_inspection");
+    await expect(camera).toBeVisible();
+    await panel.evaluate(el => {
+      el._configurationGuidanceAgentId = el._agentId;
+      el._configurationGuidance = {camera_models:["gpt-6.1-terra"], effective_api_mode:"responses"};
+    });
+    await expect(camera).toHaveAccessibleDescription(/send one still/);
+    await camera.press("Space");
+    await expect(camera).toBeChecked();
+    await expect(camera).toHaveAccessibleDescription(/send one still.*Inactive for this model/);
+    const guidance = panel.locator("#camera-guidance");
+    await expect(guidance).toContainText("Guest Mode");
+    await guidance.getByRole("button", {name:"Review model"}).press("Enter");
+    await expect(panel.locator("#config-chat_model")).toBeFocused();
+    await panel.evaluate(el => el._navigate("capabilities", "home-assistant"));
+    await panel.locator("#config-shortcut_creation").press("End");
+    await panel.locator("#config-shortcut_creation_in_guest_mode").press("Space");
+    await panel.evaluate(el => el._navigate("assistant", "prompt-context"));
+    await expect(panel.locator("[data-config=prompt]")).toBeVisible();
+    const writes = () => page.evaluate(() => browserHarness.calls
+      .filter(call => call.section === "configuration" && call.action === "save"));
+    const save = panel.locator("#save-config");
+    await save.press("Enter");
+    const dialog = panel.locator("#confirm-dialog");
+    await expect(dialog).toHaveAccessibleDescription(/Assist camera.*OpenAI.*shared satellites.*Guest Mode.*Jarvis/);
+    expect(await dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await panel.locator("#confirm-cancel").press("Enter");
+    await expect(save).toBeFocused();
+    expect(await writes()).toHaveLength(0);
+    await save.press("Enter");
+    await expect(dialog).toBeVisible();
+    await panel.evaluate(el => { el._configData.revision = "changed"; });
+    await panel.locator("#confirm-accept").press("Enter");
+    await expect(dialog).not.toBeVisible();
+    expect(await writes()).toHaveLength(0);
+    expect(await panel.evaluate(el => el._draft.camera_inspection)).toBe(true);
+    await expectHarnessClean(page, errors);
+  });
+}
