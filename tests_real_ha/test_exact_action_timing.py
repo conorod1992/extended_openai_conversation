@@ -924,6 +924,7 @@ async def test_native_consumed_timing_paths(
     "shape",
     [
         "lookup",
+        "nested-lookup",
         "coerced-lookup",
         "conditional",
         "unresolved-conditional",
@@ -932,6 +933,7 @@ async def test_native_consumed_timing_paths(
         "keyword-default",
         "constructed",
         "unresolved-lookup",
+        "unresolved-list-lookup",
         "unresolved-member",
         "unresolved-text",
         "unresolved-record",
@@ -947,6 +949,7 @@ async def test_native_timing_admission_uses_typed_projection(
     target, other = "light.timing_target", "light.timing_other"
     expression = {
         "lookup": "payload[action_key]",
+        "nested-lookup": "payload[action_key].actions",
         "coerced-lookup": "payload[action_key]",
         "conditional": "[dict(domain=domain, service=service, service_data=service_data, timing=requested_timing)] if select_timed else [clear_action]",
         "unresolved-conditional": "[dict(domain=domain, service=service, service_data=service_data, timing=requested_timing)] if is_state('sensor.action_key', 'selected') else [clear_action]",
@@ -955,6 +958,7 @@ async def test_native_timing_admission_uses_typed_projection(
         "keyword-default": "payload | default(boolean=replace_empty, default_value=[dict(domain=domain, service=service, service_data=service_data, timing=requested_timing)])",
         "constructed": "[{'domain': domain, 'service': service, 'service_data': service_data, 'timing': requested_timing}]",
         "unresolved-lookup": "payload[states('sensor.action_key')]",
+        "unresolved-list-lookup": "payload[0 if is_state('sensor.action_key', 'selected') else 1]",
         "unresolved-member": "[payload[states('sensor.action_key')]]",
         "unresolved-text": "payload[states('sensor.action_key')]",
         "unresolved-record": "[dict(domain=domain, service=service, service_data=service_data, timing=(states('sensor.child_timing') | from_json))]",
@@ -997,9 +1001,13 @@ async def test_native_timing_admission_uses_typed_projection(
     hass.states.async_set("sensor.child_timing", json.dumps(child_timing))
     payload = {
         "selected": [{**action, "timing": child_timing}],
-        "unused": [{**disjoint, "timing": future}] if shape == "lookup" else [disjoint],
+        "unused": [{**disjoint, "timing": future}]
+        if shape in {"lookup", "nested-lookup"}
+        else [disjoint],
     }
-    if shape == "coerced-lookup":
+    if shape == "nested-lookup":
+        payload = {key: {"actions": records} for key, records in payload.items()}
+    elif shape in {"coerced-lookup", "unresolved-list-lookup"}:
         payload = list(payload.values())
     elif shape == "unresolved-member":
         payload = {key: records[0] for key, records in payload.items()}

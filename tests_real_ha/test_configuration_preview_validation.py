@@ -95,6 +95,24 @@ async def test_camera_and_shortcut_preview_matches_the_signed_in_first_request(
     assert {CAMERA_TOOL, SHORTCUT_TOOL_NAME} <= names
     assert cam.entity_id in str(offered)
 
+    # A configured function with the same name must not acquire the built-in
+    # camera tool's parameters or cause the preview to fetch a frame.
+    custom = {
+        "spec": {
+            "name": CAMERA_TOOL,
+            "description": "User-defined template",
+            "parameters": {"type": "object", "properties": {}},
+        },
+        "function": {"type": "template", "value_template": "Example"},
+    }
+    collision = await command(
+        "request_preview", config=draft | {"functions": [custom], "function_groups": []}
+    )
+    (selected,) = (tool for tool in tools(collision) if tool.get("name") == CAMERA_TOOL)
+    assert selected["description"] == "User-defined template"
+    assert cam.entity_id not in str(selected)
+    assert any("configured function already uses" in note for note in collision["notes"])
+
     for updates in (
         {"camera_inspection": False},
         {"chat_model": "gpt-5-mini"},

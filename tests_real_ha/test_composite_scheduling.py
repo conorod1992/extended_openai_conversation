@@ -319,18 +319,21 @@ async def test_fixed_target_scope_change_settles_without_dispatch(
     assert not await manager._async_execute_due(record.call_id)
 
 
+@pytest.mark.parametrize("action_timing", [True, False], ids=["opt-in", "legacy-only"])
 async def test_prepared_request_rule_retains_legacy_duration_arguments(
-    hass, freezer, monkeypatch
+    hass, freezer, monkeypatch, action_timing
 ):
     freezer.move_to(_AT)
     hass.config.time_zone = "UTC"
     tool = _tool()
+    if not action_timing:
+        del tool["action_timing"]
     tool["spec"]["parameters"]["properties"]["delay"] = {
         "type": "object",
         "properties": {"seconds": {"type": "integer"}},
         "additionalProperties": False,
     }
-    agent = await _timed_agent(hass, _APIS[0], tool=tool)
+    agent = await _timed_agent(hass, _APIS[0], tool=tool, opt_in=action_timing)
     effects = await _install_timing_lights(hass, _TARGET, _OTHER)
     original = Template.async_render
     renders = []
@@ -557,6 +560,7 @@ async def test_management_yaml_previews_migration_without_editing_saved_tool(
         ("{{ records" + "[0]" * 25 + " }}", "deeply nested"),
         ("{{ [" + "1," * 128 + "] }}", "syntax nodes"),
     ],
+    ids=["syntax", "undeclared", "depth", "node-count"],
 )
 def test_invalid_preparation_templates_do_not_offer_fixed_targets(source, message):
     """The preview and the save path agree before any template can be run."""
@@ -578,6 +582,15 @@ def test_invalid_preparation_templates_do_not_offer_fixed_targets(source, messag
         ("timing", "reserved scheduling field"),
         ("missing_list", "native action fields"),
         ("unscheduled", "Enable action_timing"),
+    ],
+    ids=[
+        "empty",
+        "backend",
+        "terminal",
+        "alias",
+        "timing",
+        "missing-list",
+        "unscheduled",
     ],
 )
 def test_prepared_workflows_reject_incomplete_or_executable_preparation(
