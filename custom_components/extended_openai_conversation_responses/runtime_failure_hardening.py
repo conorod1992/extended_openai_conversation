@@ -18,8 +18,10 @@ from .exceptions import EffectOutcomeUnknown, TokenLengthExceededError
 from .model_lifecycle import record_entity_retirement_failure
 from .operational_errors import log_handled_failure
 from .provider_errors import (
+    PREVIOUS_CONNECTION_FAILURE,
     ProviderTransportError,
     log_provider_failure,
+    provider_failure_is_current,
     provider_user_message,
     request_reauthentication,
 )
@@ -65,13 +67,16 @@ def _conversation_error_result(
         usage.mark_current_run_failed(type(err).__name__)
 
     if isinstance(err, OpenAIError):
-        request_reauthentication(entity.hass, getattr(entity, "entry", None), err)
+        entry = getattr(entity, "entry", None)
+        request_reauthentication(entity.hass, entry, err)
         record_current_provider_failure(err)
-        retirement_message = record_entity_retirement_failure(
-            entity, err, logger=active_logger
+        guidance = (
+            record_entity_retirement_failure(entity, err, logger=active_logger)
+            if provider_failure_is_current(entry, err)
+            else PREVIOUS_CONNECTION_FAILURE
         )
-        if retirement_message is not None:
-            message = f"Sorry, {retirement_message}"
+        if guidance is not None:
+            message = f"Sorry, {guidance}"
         else:
             log_provider_failure(
                 active_logger, f"{provider_log_message} {context}", err

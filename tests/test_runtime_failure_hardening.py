@@ -410,3 +410,29 @@ def test_retired_model_failure_uses_actionable_assist_error(monkeypatch) -> None
     assert "gpt-5.1 appears to have been retired" in speech
     assert "Select a different model" in speech
     log.assert_not_called()
+
+
+def test_assist_does_not_advise_changing_a_replacement_key(hass) -> None:
+    from custom_components.extended_openai_conversation_responses import provider_errors
+
+    entity = _ConversationEntity()
+    entity.hass = hass
+    entity.entry = SimpleNamespace(
+        entry_id="rotated", data={"api_key": "old"}, async_start_reauth=Mock()
+    )
+    error = provider_errors.ProviderStreamError("private detail", status_code=401)
+    error._eoai_authentication_snapshot = provider_errors.provider_authentication_snapshot(
+        entity.entry
+    )
+    entity.entry.data = {"api_key": "replacement"}
+    result = hardening._conversation_error_result(
+        entity, SimpleNamespace(language="en", conversation_id="rotated"),
+        SimpleNamespace(), error,
+    )
+
+    speech = result.response.speech["plain"]["speech"]
+    assert "previous provider connection" in speech
+    assert "reauthenticate" not in speech and "private detail" not in speech
+    entity.entry.async_start_reauth.assert_not_called()
+    assert not provider_errors.provider_authentication_rejected(hass, entity.entry)
+    assert entity.finished == [("error", "ProviderStreamError")]

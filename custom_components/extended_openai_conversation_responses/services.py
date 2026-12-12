@@ -75,12 +75,14 @@ from .provider_chat_filter import (
     validate_chat_completion_filters,
 )
 from .provider_errors import (
+    PREVIOUS_CONNECTION_FAILURE,
     clear_provider_authentication_rejection,
     current_authentication_rejection,
     ensure_successful_responses_result,
     log_provider_failure,
     normalize_provider_transport,
     provider_authentication_snapshot,
+    provider_failure_is_current,
     provider_user_message,
     raise_for_provider_error,
     request_reauthentication,
@@ -481,14 +483,15 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             response_dict: dict = response.model_dump()
             _LOGGER.debug("Image query completed using %s", model)
         except OpenAIError as err:
-            log_provider_failure(_LOGGER, "Image query provider request failed", err)
-            if entry is not None and authentication == provider_authentication_snapshot(
-                entry
-            ):
+            if provider_failure_is_current(entry, err, authentication=authentication):
+                log_provider_failure(
+                    _LOGGER, "Image query provider request failed", err
+                )
                 request_reauthentication(hass, entry, err)
-            provider_failure = HomeAssistantError(
-                f"Error generating image: {provider_user_message(err)}"
-            )
+                message = provider_user_message(err)
+            else:
+                message = PREVIOUS_CONNECTION_FAILURE
+            provider_failure = HomeAssistantError(f"Error generating image: {message}")
         else:
             clear_provider_authentication_rejection(hass, entry, rejection)
             return response_dict

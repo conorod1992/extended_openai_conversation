@@ -22,7 +22,11 @@ from .helpers import (
 )
 from .model_catalog import model_metadata
 from .operational_errors import log_handled_failure
-from .provider_errors import log_provider_failure, provider_failure_category
+from .provider_errors import (
+    log_provider_failure,
+    provider_authentication_snapshot,
+    provider_failure_category,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _DATA_FAILURES = f"{DOMAIN}.model_lifecycle_failures"
@@ -571,12 +575,19 @@ def record_entity_retirement_failure(
     )
 
 
-def clear_entity_retirement_failure(entity: Any) -> None:
-    """Resolve any retirement failure associated with one conversation entity."""
+def clear_entity_retirement_failure(
+    entity: Any, *, authentication: tuple[str, str] | None = None
+) -> None:
+    """A successful turn can only resolve a Repair for its own connection."""
     hass = getattr(entity, "hass", None)
     entry = getattr(entity, "entry", None)
     subentry = getattr(entity, "subentry", None)
     if hass is None or entry is None or subentry is None:
+        return
+    if (
+        authentication is not None
+        and authentication != provider_authentication_snapshot(entry)
+    ):
         return
     model = _entity_request_model(entity)
     clear_retirement_failure(

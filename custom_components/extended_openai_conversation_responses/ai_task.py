@@ -32,7 +32,10 @@ from .ha_llm_tools import ToolSnapshot, caller_api_tools, tool_snapshot_scope
 from .ha_schema import SchemaValidator
 from .operational_errors import log_handled_failure
 from .provider_errors import (
+    PREVIOUS_CONNECTION_FAILURE,
     log_provider_failure,
+    provider_authentication_snapshot,
+    provider_failure_is_current,
     provider_user_message,
     request_reauthentication,
 )
@@ -463,6 +466,9 @@ class ExtendedOpenAITaskEntity(
                 else None
             )
             with tool_snapshot_scope(snapshot):
+                authentication = provider_authentication_snapshot(
+                    getattr(self, "entry", None)
+                )
                 await self._async_handle_chat_log(
                     chat_log,
                     function_tools=tools,
@@ -486,9 +492,14 @@ class ExtendedOpenAITaskEntity(
         except OpenAIError as err:
             from .model_lifecycle import record_entity_retirement_failure
 
-            request_reauthentication(self.hass, getattr(self, "entry", None), err)
+            entry = getattr(self, "entry", None)
+            request_reauthentication(self.hass, entry, err)
             record_current_provider_failure(err)
-            message = record_entity_retirement_failure(self, err, logger=_LOGGER)
+            message = (
+                record_entity_retirement_failure(self, err, logger=_LOGGER)
+                if provider_failure_is_current(entry, err)
+                else PREVIOUS_CONNECTION_FAILURE
+            )
             if message is None:
                 log_provider_failure(
                     _LOGGER,
@@ -511,7 +522,7 @@ class ExtendedOpenAITaskEntity(
 
         from .model_lifecycle import clear_entity_retirement_failure
 
-        clear_entity_retirement_failure(self)
+        clear_entity_retirement_failure(self, authentication=authentication)
 
         text = final_assistant_answer(
             chat_log.content, separator="" if task.structure else "\n\n"

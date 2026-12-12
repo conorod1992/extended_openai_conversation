@@ -276,6 +276,7 @@ from .prompt import (
     render_effective_prompt,
 )
 from .prompt_cache import _PROMPT_CACHE_CONTEXT, prompt_cache_context
+from .provider_errors import provider_authentication_snapshot
 from .regex_execution import async_process_speech_text
 from .request import assemble_integration_function_tools, ha_tool_discovery_references
 from .request_context import (
@@ -1919,6 +1920,9 @@ class ExtendedOpenAIAgentEntity(
             group_session_active = _ACTIVE_TURN.get().function_group_session is not None
             # Also remove evidence withdrawn between turns before serializing it.
             withhold_hidden_history(chat_log, self._get_exposed_entities)
+            authentication = provider_authentication_snapshot(
+                getattr(self, "entry", None)
+            )
             conditional_decision = await self._async_handle_chat_log(
                 chat_log,
                 function_tools=[],
@@ -1977,7 +1981,7 @@ class ExtendedOpenAIAgentEntity(
             remember_unacknowledged_calls(self, chat_log, existing_content_ids)
         else:
             clear_unacknowledged_calls(self, chat_log.conversation_id)
-        clear_entity_retirement_failure(self)
+        clear_entity_retirement_failure(self, authentication=authentication)
 
         # Fire conversation finished event
         self._fire_conversation_finished(user_input, chat_log, status="success")

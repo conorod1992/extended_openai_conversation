@@ -32,6 +32,7 @@ _MAX_MESSAGE = 1000
 _MAX_FIELD = 200
 _LOGGER = logging.getLogger(__name__)
 _AUTH_FAILURES = f"{__package__}.provider_auth_failures"
+PREVIOUS_CONNECTION_FAILURE = "The request failed on the previous provider connection."
 
 type ConfigProviderFailure = Literal[
     "invalid_auth",
@@ -428,21 +429,33 @@ class AuthenticationRejection:
     authentication: tuple[str, str]
 
 
+def provider_failure_is_current(
+    entry: Any,
+    error: BaseException,
+    *,
+    authentication: tuple[str, str] | None = None,
+) -> bool:
+    """Only apply recovery to the connection that received the failure."""
+    origin = getattr(error, "_eoai_authentication_snapshot", None)
+    if origin is None and authentication is None:
+        return True
+    current = provider_authentication_snapshot(entry)
+    return (origin is None or origin == current) and (
+        authentication is None or authentication == current
+    )
+
+
 def request_reauthentication(hass: Any, entry: Any, error: BaseException) -> bool:
     """Start Home Assistant reauthentication for runtime authentication failures."""
     if classify_config_provider_error(error) != "invalid_auth":
         return False
-    if entry is None:
-        return False
-    originating_auth = getattr(error, "_eoai_authentication_snapshot", None)
-    current_auth = provider_authentication_snapshot(entry)
-    if originating_auth is not None and originating_auth != current_auth:
+    if entry is None or not provider_failure_is_current(entry, error):
         return False
     if isinstance(getattr(hass, "data", None), dict) and getattr(
         entry, "entry_id", None
     ):
         hass.data.setdefault(_AUTH_FAILURES, {})[entry.entry_id] = (
-            AuthenticationRejection(current_auth)
+            AuthenticationRejection(provider_authentication_snapshot(entry))
         )
     try:
         entry.async_start_reauth(hass)
