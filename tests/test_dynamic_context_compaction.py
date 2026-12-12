@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import re
 from types import SimpleNamespace
@@ -173,10 +174,11 @@ def test_default_datetime_keeps_seconds_and_timezone_without_microseconds(hass) 
     context = next(
         section.text for section in result.sections if section.key == "current_datetime_context"
     )
-    value = context.splitlines()[-1]
+    value, weekday = context.splitlines()[-2:]
 
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}", value)
     assert "." not in value
+    assert weekday == f"Weekday: {datetime.fromisoformat(value):%A}"
 
 
 def test_persistent_memory_context_preserves_record_fields_with_compact_json() -> None:
