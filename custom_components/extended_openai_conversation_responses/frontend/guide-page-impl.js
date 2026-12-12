@@ -143,7 +143,7 @@ function renderGuideTopic(panel, topic) {
   const label = panel._e(action.label);
   const control = action.href
     ? `<p><a href="${panel._e(action.href)}">${label}</a></p>`
-    : `<button type="button" class="secondary guide-action" data-page="${action.page}" data-subsection="${action.section}">${label}</button>`;
+    : `<button type="button" class="secondary guide-action" data-page="${action.page}" data-subsection="${action.section}" data-target="${action.target || ""}">${label}</button>`;
   return `<details class="content-card guide-topic eoc-details-base" id="guide-${topic.id}" ${panel._guideTopic === topic.id ? "open" : ""}><summary><span><strong>${panel._e(topic.title)}</strong><small>${panel._e(topic.summary)}</small></span></summary><div class="guide-topic-body">${(topic.body?.length ? topic.body : [{type:"p", text:topic.summary}]).map((block) => renderGuideBlock(panel, block)).join("")}${control}</div></details>`;
 }
 
@@ -229,6 +229,6 @@ export function bindGuide(panel) {
     button.addEventListener("click", () => openGuideTopic(panel, button.dataset.guideTopic));
   });
 
-  root.querySelectorAll(".guide-action").forEach((button) => button.addEventListener("click", () => panel._navigate(button.dataset.page, button.dataset.subsection)));
+  root.querySelectorAll(".guide-action").forEach((button) => button.addEventListener("click", () => panel._navigate(button.dataset.page, button.dataset.subsection, {focus:button.dataset.target})));
   applyGuideSearch(panel, panel._guideQuery);
 }

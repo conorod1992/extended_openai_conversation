@@ -47,12 +47,12 @@ test("shared and page drafts expose distinct actions and remain independent", as
   const desired = !await enabled.isChecked();
   await enabled.setChecked(desired);
   await expect(panel.getByRole("button", {name:"Discard Assistant settings", exact:true})).toBeVisible();
-  await expect(panel.getByRole("button", {name:"Discard changes", exact:true})).toBeVisible();
+  await expect(panel.getByRole("button", {name:"Discard Quiet Hours", exact:true})).toBeVisible();
   await panel.getByRole("button", {name:"Save Assistant settings", exact:true}).click();
   await expect(panel.locator("#agent option:checked")).toHaveText("Renamed assistant");
-  await expect(panel.getByRole("button", {name:"Save changes", exact:true})).toBeEnabled();
+  await expect(panel.getByRole("button", {name:"Save Quiet Hours", exact:true})).toBeEnabled();
   expect(await enabled.isChecked()).toBe(desired);
-  await panel.getByRole("button", {name:"Save changes", exact:true}).click();
+  await panel.getByRole("button", {name:"Save Quiet Hours", exact:true}).click();
   await expect(panel.locator("#save-page")).toHaveCount(0);
   await expectHarnessClean(page, errors);
 });

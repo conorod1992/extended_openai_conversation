@@ -2702,7 +2702,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       q("#guest-indefinite")?.addEventListener("change", (event) => { const end = q("#guest-end"); if (end) end.disabled = event.target.checked; });
       q("#guest-review-converted")?.addEventListener("click", () => { this._guestMigrationReview = true; this._render(); });
       q("#guest-start-fresh")?.addEventListener("click", () => this._startFreshGuestPolicy());
-      q("#guest-separate-control")?.addEventListener("change", (event) => { this._guestDraft.guest_separate_control_restrictions = event.target.checked; this._render(); });
+      q("#guest-separate-control")?.addEventListener("change", (event) => { this._guestDraft.guest_separate_control_restrictions = event.target.checked; this._render(); q("#guest-separate-control")?.focus({preventScroll:true}); });
       q("#guest-controls-enabled")?.addEventListener("change", (event) => { this._guestDraft.guest_mode_enabled = event.target.checked; });
       root.querySelectorAll("[data-guest-mode]").forEach((element) => element.addEventListener("change", () => { this._guestDraft[element.dataset.guestMode] = element.value; this._render(); }));
       this._setupGuestSelectors();
@@ -3351,7 +3351,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     await this._loadSection(true);
   }
 
-  _confirm(title, message, confirmLabel = "Confirm") {
+  _confirm(title, message, confirmLabel = "Confirm", agent = this._selectedAgent?.()) {
     const subject = this._eocDecisionConfirmSubject || "";
     this._eocDecisionConfirmSubject = "";
     const root = this.shadowRoot;
@@ -3361,8 +3361,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     root.querySelector("#confirm-title").textContent = title;
     root.querySelector("#confirm-message").textContent = message;
     root.querySelector("#confirm-accept").textContent = confirmLabel;
+    enhanceConfirmationScope(this, subject, agent);
     dialog.showModal();
-    enhanceConfirmationScope(this, subject);
     return new Promise((resolve) => { this._confirmResolver = resolve; });
   }
 

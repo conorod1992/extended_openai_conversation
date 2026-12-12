@@ -26,7 +26,7 @@ for (const [view, field, section, action, removed] of [
     await control.evaluate((input) => { for (let parent = input.parentElement; parent; parent = parent.parentElement) if (parent.tagName === "DETAILS") parent.open = true; });
     await expect(panel.locator(removed)).toHaveCount(0);
     await expect(panel.locator(".save-bar")).toHaveCount(0);
-    await control.check(); await expect(panel.locator("#save-page")).toHaveText("Save changes");
+    await control.check(); await expect(panel.locator("#save-page")).toHaveText(section === "quiet_hours" ? "Save Quiet Hours" : "Save changes");
     expect(await unload(page)).toBe(true);
     await expect(panel.locator('.top-nav button[data-page="capabilities"]')).toHaveClass(/eoc-has-unsaved/);
     await control.uncheck(); await expect(panel.locator(".save-bar")).toHaveCount(0); expect(await unload(page)).toBe(false);

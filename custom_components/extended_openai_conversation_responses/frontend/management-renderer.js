@@ -78,6 +78,7 @@ export function updateAgentPicker(panel, agent = panel._selectedAgent?.()) {
   const picker = root?.querySelector?.(".agent-picker");
   const select = picker?.querySelector("#agent");
   if (!picker || !select) return;
+  updateMobileScope(panel);
   const agents = panel._data?.agents || [];
   picker.hidden = (!agent && !(panel._eocRemovedAssistant && agents.length)) || globalManagementView(panel);
   const signature = agents.map((item) => `${item.subentry_id}:${item.title}`).join("|");
@@ -269,7 +270,6 @@ async function selectAssistant(panel, nextAgent) {
   // need this scope even though connectedCallback will not run again.
   retireAssistantDraft(panel, nextAgent);
   updateAgentPicker(panel);
-  updateMobileScope(panel);
   writeOptionalStorage("extended-openai-agent", panel._agentId);
   writeOptionalStorage("extended-openai-agent-entry", panel._selectedAgent()?.entry_id);
   panel._applyScopes(panel._scopeCatalogCache.get(panel._scopeCatalogKey()) || panel._baseScopes);
@@ -278,7 +278,8 @@ async function selectAssistant(panel, nextAgent) {
 
 function updateMobileScope(panel) {
   const host = panel.shadowRoot.querySelector("[data-mobile-scope]");
-  const wasFocused = host?.contains(panel.shadowRoot.activeElement);
+  if (!host) return;
+  const wasFocused = host.contains(panel.shadowRoot.activeElement);
   updateRegion(host, mobileScopeMarkup(panel));
   if (wasFocused && !host.contains(panel.shadowRoot.activeElement)) {
     host.querySelector("summary")?.focus({preventScroll:true});
@@ -332,7 +333,6 @@ function renderDynamicRegions(panel) {
   const root = panel.shadowRoot;
   const agent = panel._selectedAgent();
   updateAgentPicker(panel, agent);
-  updateMobileScope(panel);
   updateNavigation(panel, navigationFor(panel));
   updateAgentActions(panel);
 

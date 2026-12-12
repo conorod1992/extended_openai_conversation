@@ -75,6 +75,10 @@ function setDialogBusy(dialog, busy) {
 }
 
 function openApiKeyDialog(panel) {
+  const agent = panel._selectedAgent?.();
+  if (!agent?.entry_id || !panel._data?.is_admin) return;
+  // Import and other editors may have refreshed the shared dialog host.
+  ensureApiKeyDialog(panel, agent);
   const dialog = panel.shadowRoot?.querySelector("#eoc-api-key-dialog");
   const input = dialog?.querySelector("#eoc-new-api-key");
   const error = dialog?.querySelector("#eoc-api-key-error");

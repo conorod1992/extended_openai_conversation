@@ -1,6 +1,7 @@
 import {callMutation, captureConfigurationOwner, presentAcknowledgedMutation, requireMutationAcknowledgement} from "./configuration-acknowledgement.js";
 import {acknowledgeBroadcast, requireBroadcastAdmission} from "./broadcast-acknowledgement.js";
 import {broadcastAttempt, sameBroadcastPayload, retireBroadcastAttempt} from "./broadcast-retry.js";
+import {restoreConfirmationFocus} from "./management-confirmation-scope.js";
 import {watchLiveStatus, stopLiveStatus} from "./management-live-status.js";
 import {captureAuthentication, authenticationReadIsCurrent} from "./authentication-presentation.js";
 const ROUTE_STYLE = `/* Overview Broadcast */
@@ -306,6 +307,7 @@ function bindBroadcastControls(panel, snapshot) {
     const wholeHome = Boolean(panel._broadcastWholeHome);
     if (!unchanged && !message) return panel._toast("Enter a message to broadcast.", true);
     if (!unchanged && !wholeHome && !selected.length) return panel._toast("Choose at least one Assist satellite or Whole home.", true);
+    const hadFocus = root.activeElement === button;
     panel._broadcastSending = true;
     button.disabled = true;
     let sending = true;
@@ -339,7 +341,13 @@ function bindBroadcastControls(panel, snapshot) {
           && panel.isConnected !== false && panel._viewKey?.() === "overview";
       };
       if (attempt && replace) {
-        if (!await panel._confirm("Send a new Broadcast?", "The previous send may already have been queued or delivered. Check recent broadcasts before sending again. A new send can repeat the announcement.", "Send as new")) return;
+        const recipients = wholeHome ? "Whole home" : selected.map(id =>
+          panel._eocBroadcastSnapshot?.catalog?.satellites?.find(item => item.id === id)?.name || id).join(", ");
+        if (!await panel._confirm("Send a new Broadcast?", `The previous send may already have been queued or delivered. Check recent broadcasts before sending again. A new send to ${recipients} can repeat the announcement.`, "Send as new", null)) {
+          release();
+          if (hadFocus && ownsSubmission()) restoreConfirmationFocus(panel, button);
+          return;
+        }
         // Confirmation yields. Never send later edits or a different user's work.
         if (!ownsSubmission()) return;
       }

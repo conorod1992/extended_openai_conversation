@@ -293,6 +293,7 @@
 
 .config-surface{padding-bottom:24px}
 .save-bar{position:static;margin:16px 0 0}
+#assistant-dirty-state,.eoc-confirm-scope,#confirm-message{overflow-wrap:anywhere}
 #eoc-shared-configuration-bar:not([hidden]){margin-top:16px}
 #eoc-shared-configuration-bar .save-bar{position:static;margin:0}
 @media(800px < width <= 1050px){
