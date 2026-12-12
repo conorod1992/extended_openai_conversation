@@ -19,6 +19,7 @@ from custom_components.extended_openai_conversation_responses.agent_config impor
 from custom_components.extended_openai_conversation_responses.assistant_response import (
     OUTPUT_CUTOFF_NOTICE,
     OUTPUT_LIMIT_MESSAGE,
+    completed_cutoff_prefix,
 )
 from custom_components.extended_openai_conversation_responses.built_in_functions import (
     can_upgrade_execute_services,
@@ -34,6 +35,9 @@ from custom_components.extended_openai_conversation_responses.const import (
 from custom_components.extended_openai_conversation_responses.management_ui import (
     async_management_command,
     persisted_config_projection,
+)
+from custom_components.extended_openai_conversation_responses.provider_errors import (
+    provider_authentication_rejected,
 )
 from homeassistant.components import conversation
 from homeassistant.components.conversation.chat_log import DATA_CHAT_LOGS
@@ -859,3 +863,106 @@ async def test_responses_cutoff_with_only_whitespace_gets_plain_limit(
     wire = _install_wire(monkeypatch, agent, [body])
     assert _speech(await _say(hass, agent, "What should I do?")) == OUTPUT_LIMIT_MESSAGE
     assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("烤箱已关闭。计时器还", "烤箱已关闭。"),
+        ("「終了！」タイマーは", "「終了！」"),
+        ("もう一度？それ", "もう一度？"),
+        ("She said “all clear.” Then she", "She said “all clear.”"),
+        ('He replied ("yes!"). And', 'He replied ("yes!").'),
+        ('She whispered "Ready!" Be', 'She whispered "Ready!"'),
+        ("Operating normally (for now.) Then", "Operating normally (for now.)"),
+        ("1. Check the tim", ""),
+        ("Ready.\n  12. Check the tim", "Ready."),
+        ("Ready.\n2.\nCheck the tim", "Ready."),
+        ("1. Check the timer. 2", "1. Check the timer."),
+        ("The price is 3.14 per", ""),
+        ("Ready.\n```py\nprint(42)  # 例。\n", "Ready."),
+    ],
+)
+def test_cutoff_sentence_boundaries(text, expected):
+    assert completed_cutoff_prefix(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("オーブンはオフです。タイマーは", "オーブンはオフです。"),
+        ("She said “all clear.” Then she", "She said “all clear.”"),
+        ("1. Check the tim", ""),
+    ],
+)
+@pytest.mark.parametrize("mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+async def test_cutoff_notice_requires_a_useful_answer(
+    hass, monkeypatch, mode, text, expected
+):
+    agent = await _agent(hass, mode)
+    if mode == API_MODE_RESPONSES:
+        item = _response_text_item(text)
+        item["status"] = "incomplete"
+        response = _response_object("resp-limit", [item])
+        response.update(
+            status="incomplete", incomplete_details={"reason": "max_output_tokens"}
+        )
+        terminal = {"type": "response.incomplete", "response": response, "sequence_number": 2}
+        data = f"data: {json.dumps(terminal)}\n\n".encode()
+    else:
+        data = _chat_sse_text(text).replace(
+            b'"finish_reason": "stop"', b'"finish_reason": "length"'
+        )
+    wire = _install_wire(monkeypatch, agent, [data])
+    result = await _say(hass, agent, "What should I do?")
+    assert _speech(result) == (
+        f"{expected}\n\n{OUTPUT_CUTOFF_NOTICE}" if expected else OUTPUT_LIMIT_MESSAGE
+    )
+    assert len(wire.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        ("failed", None),
+        ("completed", None),
+        ("incomplete", "invalid_api_key"),
+        ("incomplete", "insufficient_quota"),
+    ],
+)
+async def test_conflicting_cutoff_does_not_confirm_or_repeat_an_action(
+    hass, monkeypatch, hass_ws_client, status, code
+):
+    agent = await _speech_agent(hass, api_mode=API_MODE_RESPONSES)
+    calls = await _prepare_service(hass)
+    spoken = await _record_assist_tts(hass, monkeypatch)
+    frames = [
+        json.loads(line.removeprefix("data: "))
+        for line in _responses_sse_text("I switched off the test light. I will").decode().splitlines()
+        if line.startswith("data: ")
+    ]
+    frames[-2]["item"]["status"] = "incomplete"
+    terminal = frames[-1]
+    terminal["type"] = "response.incomplete"
+    response = terminal["response"]
+    response.update(
+        status=status,
+        incomplete_details={"reason": "max_output_tokens"},
+        error={"code": code, "message": "synthetic"} if code else None,
+    )
+    response["output"][0]["status"] = "incomplete"
+    body = "".join(f"data: {json.dumps(frame)}\n\n" for frame in frames).encode()
+    wire = _install_wire(monkeypatch, agent, [body])
+    await _run_assist(
+        await hass_ws_client(hass),
+        pipeline_id=agent.entity_id,
+        text="Turn off the provider wire test light",
+        conversation_id="conflicting-cutoff",
+        end_stage="tts",
+    )
+    assert not calls
+    assert len(wire.requests) == 1
+    assert not agent._usage.runs[-1].successful
+    assert "switched off" not in "".join(spoken)
+    assert OUTPUT_LIMIT_MESSAGE not in "".join(spoken)
+    assert provider_authentication_rejected(hass, agent.entry) == (code == "invalid_api_key")

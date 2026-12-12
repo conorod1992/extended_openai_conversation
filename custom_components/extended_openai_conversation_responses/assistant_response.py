@@ -26,7 +26,13 @@ OUTPUT_LIMIT_MESSAGE = "I hit the response limit."
 OUTPUT_CUTOFF_NOTICE = f"{OUTPUT_LIMIT_MESSAGE} Say 'continue' if you want the rest."
 _FINAL_ANSWER_DELTA = "_eoc_final_answer"
 _OUTPUT_KIND_DELTA = "_eoc_output_kind"
-_COMPLETE_TEXT = re.compile(r"[.!?。\uff01\uff1f](?=\s|$)|\n")
+# Full-width terminators need no separating space. Include closing quotation
+# marks and brackets in the retained sentence, even when they are nested.
+_CLOSERS = (
+    r"""["')\]}\u2019\u201d\u00bb\u203a\u3009\u300b\u300d\u300f\u3011\uff09\uff3d]*"""
+)
+_COMPLETE_TEXT = re.compile(rf"[。\uff01\uff1f]{_CLOSERS}|[.!?]{_CLOSERS}(?=\s|$)|\n")
+_LIST_MARKER = re.compile(r"(?m)^[ \t]*[0-9]{1,9}[.)]\Z")
 
 
 def completed_cutoff_prefix(text: str) -> str:
@@ -38,6 +44,8 @@ def completed_cutoff_prefix(text: str) -> str:
     # A cut-off Markdown fence is not a completed text or code block.
     if answer.count("```") % 2:
         answer = answer[: answer.rfind("```")].rstrip()
+    if marker := _LIST_MARKER.search(answer):
+        answer = answer[: marker.start()].rstrip()
     return answer
 
 

@@ -11,6 +11,7 @@ from .provider_errors import (
     ProviderStreamError,
     ensure_successful_responses_result,
     malformed_provider_output as _malformed,
+    raise_for_provider_error,
 )
 from .provider_output_budget import (
     MAX_ARGUMENT_CHARACTERS,
@@ -700,6 +701,12 @@ async def ordered_output_events(
                 and (response := getattr(event, "response", None)) is not None
             ):
                 provider_record(response, "response")
+                if kind == "response.incomplete":
+                    # A token limit can recover prose only from an actual cutoff.
+                    # Older compatible providers may omit the enclosing status.
+                    raise_for_provider_error(response)
+                    if getattr(response, "status", None) not in (None, "incomplete"):
+                        raise _malformed("conflicting incomplete response status")
             anonymous_output_index = None
             late_snapshot = defer_snapshot = False
             if index is None and kind in {_ADDED, _DONE}:
