@@ -53,6 +53,7 @@ from .assistant_response import (
     responses_answer_text,
     responses_leave_tool_results_unanswered,
     separate_assistant_messages,
+    superseded_preambles,
     tag_provider_delta,
 )
 from .composite_scheduling import (
@@ -1838,6 +1839,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     before_provider_request()
                 request_started = time.monotonic()
                 output_consumed = False
+                confirmed_native: set[int] = set()
                 try:
                     if api_mode == API_MODE_RESPONSES:
                         response = await debug_attempt.create(
@@ -1857,6 +1859,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             chat_log,
                             response_events,
                             request_usage,
+                            confirmed_native=confirmed_native,
                             effective_output_limit=effective_output_limit,
                             reasoning_route=reasoning_route,
                             moderate_azure=moderate_azure and streaming,
@@ -1923,7 +1926,6 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         finally:
                             chat_log.delta_listener = listener
                         output_consumed = True
-                        confirmed_only = False
                         debug_attempt.consumed()
                         if api_mode == API_MODE_RESPONSES and not pending_tool_calls:
                             new_output = [
@@ -1931,28 +1933,19 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                 for item in chat_log.content
                                 if id(item) not in existing_content_ids
                             ]
-                            confirmed_only = tool_round and any(
-                                isinstance(item, conversation.AssistantContent)
-                                and is_confirmed_final_answer(item.native)
-                                for item in new_output
-                            )
-                            if confirmed_only:
-                                # Keep protocol items for replay, but never mix their
-                                # provisional text back into the final Assist reply.
-                                superseded = {
-                                    id(item)
+                            if tool_round and (
+                                superseded := superseded_preambles(
+                                    new_output, confirmed_native
+                                )
+                            ):
+                                _discard_conditional_drafts(
+                                    chat_log, superseded, preserve_native=True
+                                )
+                                new_output = [
+                                    item
                                     for item in new_output
-                                    if isinstance(item, conversation.AssistantContent)
-                                    and not item.tool_calls
-                                    and item.content
-                                    and classify_provider_output(item.native)
-                                    == "answer"
-                                    and not is_confirmed_final_answer(item.native)
-                                }
-                                if superseded:
-                                    _discard_conditional_drafts(
-                                        chat_log, superseded, preserve_native=True
-                                    )
+                                    if id(item) not in superseded
+                                ]
                             if final_assistant_answer(new_output) is None:
                                 suffix = (
                                     " after tool results"
@@ -1977,7 +1970,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                     and draft_answer is None
                                 ):
                                     raise missing_answer
-                        if not pending_tool_calls and not confirmed_only:
+                        if not pending_tool_calls:
                             commit_speech()
                         if speech_presentation is not None and not streaming:
                             # Publish a completed provider response only after the
@@ -3068,6 +3061,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         *,
         effective_output_limit: int | None = None,
         reasoning_route: str | None = None,
+        confirmed_native: set[int] | None = None,
         moderate_azure: bool = False,
     ) -> AsyncGenerator[
         conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
@@ -3084,6 +3078,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     request_usage,
                     effective_output_limit=effective_output_limit,
                     reasoning_route=reasoning_route,
+                    confirmed_native=confirmed_native,
                     moderate_azure=moderate_azure,
                 )
             ) as events:
@@ -3107,6 +3102,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         *,
         effective_output_limit: int | None = None,
         reasoning_route: str | None = None,
+        confirmed_native: set[int] | None = None,
         moderate_azure: bool = False,
     ) -> AsyncGenerator[
         conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
@@ -3235,9 +3231,19 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         # Preserve native replay only when the provider supplied
                         # the message body. Legacy markers often carry no body.
                         if getattr(item, "content", None) is not None:
+                            # Some providers identify a final answer only at
+                            # open. Keep that fact separate from native replay.
+                            if (
+                                confirmed_native is not None
+                                and is_confirmed_final_answer(presentation_item)
+                            ):
+                                confirmed_native.add(id(item))
                             yield {"native": item}
-                        elif message.phase == "commentary":
-                            yield {"native": {"type": "message", "phase": "commentary"}}
+                        elif (phase := getattr(presentation_item, "phase", None)) in {
+                            "commentary",
+                            "final_answer",
+                        }:
+                            yield {"native": {"type": "message", "phase": phase}}
                         message = ResponseMessageText()
                     elif item_type == "function_call":
                         if getattr(item, "status", None) not in (None, "completed"):

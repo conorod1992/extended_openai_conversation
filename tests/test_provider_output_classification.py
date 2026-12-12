@@ -269,6 +269,37 @@ async def test_finalized_refusal_is_separate_from_earlier_commentary(
     assert log.content[-1].native == answer
 
 
+@pytest.mark.parametrize("opening_only", [False, True])
+@pytest.mark.parametrize("listen", [False, True])
+async def test_tool_answer_supersedes_only_earlier_preambles(hass, opening_only, listen):
+    draft = message("draft", "I turned off the light.", phase=None)
+    answer = message("answer", "I couldn't turn it off.", phase="final_answer")
+    suffix = message("detail", "The switch is offline.", phase=None)
+    stream = events([draft, answer, suffix])
+    if opening_only:
+        for event in stream.events:
+            if event.type == "response.output_item.added" and event.item.id == "answer":
+                event.item = answer.model_copy()
+        answer.phase = None
+    obj, _ = entity(hass, [stream])
+    log = conversation.ChatLog(hass, "mixed-phases")
+    log.async_add_user_content(conversation.UserContent(content="Turn off the light."))
+    heard = []
+    if listen:
+        log.delta_listener = lambda _log, delta: heard.append(delta.get("content", ""))
+    tool = {
+        "spec": {"name": "read_status", "parameters": {"type": "object", "properties": {}}},
+        "function": {"type": "template", "value_template": "on"},
+    }
+    await obj._async_handle_chat_log(log, [tool], [])
+    expected = "I couldn't turn it off.\n\nThe switch is offline."
+    if listen:
+        assert "".join(heard) == expected
+    assert final_assistant_text(log.content) == expected
+    assert log.content[-2].native.phase == (None if opening_only else "final_answer")
+    assert log.content[-3].native.content[0].text == "I turned off the light."
+
+
 async def test_responses_speech_holds_unconfirmed_text_before_tool_rounds(hass):
     preamble = message("intro", "I will check").model_copy(update={"phase": None})
     answer = message("answer", "The kitchen light is on.").model_copy(
