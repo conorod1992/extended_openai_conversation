@@ -72,17 +72,18 @@ export function cameraGuidance(config, runtime) {
   const models = runtime.camera_models;
   const mode = config.api_mode === "auto"
     ? runtime.camera_route_model === config.chat_model && runtime.effective_api_mode : config.api_mode;
-  const [reason, target] = models?.length === 0 ? ["Inactive on this provider connection"]
-    : Number(config.max_function_calls_per_conversation) === 0 ? ["Tool calls are off", "config-max_function_calls_per_conversation"]
-    : models && !models.includes(config.chat_model) ? ["Inactive for this model", "config-chat_model"]
-    : mode === "chat_completions" ? ["Responses API is required", "config-api_mode"] : [];
+  const [reason, key] = models?.length === 0 ? ["Inactive on this provider connection"]
+    : Number(config.max_function_calls_per_conversation) === 0 ? ["Tool calls are off", "max_function_calls_per_conversation"]
+    : models && !models.includes(config.chat_model) ? ["Inactive for this model", "chat_model"]
+    : mode === "chat_completions" ? ["Responses API is required", "api_mode"] : [];
+  const [page, subsection] = key ? CONFIG_OWNER_BY_KEY[key].split("/") : [];
   return {
     kind: reason ? "warning" : "info",
     title: reason || (models && mode === "responses" ? "Eligible camera route" : "Check the route in Request Preview"),
     text: "Requires a supported model on direct OpenAI Responses. Guest Mode blocks camera use. Request Rules and camera access can change availability.",
-    action: target ? {
-      label: target === "config-chat_model" ? "Review model" : "Review request settings",
-      page:"assistant", subsection:"basics", target,
+    action: key ? {
+      label: key === "chat_model" ? "Review model" : "Review request settings",
+      page, subsection, target: "config-" + key,
     } : null,
   };
 }

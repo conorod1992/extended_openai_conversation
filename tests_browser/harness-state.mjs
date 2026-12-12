@@ -19,6 +19,8 @@ function freshState() {
         chat_model: "gpt-5-mini", api_mode: "responses", prompt: "", max_tokens: 1200, temporary_memory: "off",
         web_search_context: "medium",
         max_function_calls_per_conversation: 8, function_tool_error_recovery: true,
+        camera_inspection: false, shortcut_creation: "off", shortcut_creators: [],
+        shortcut_creation_in_guest_mode: false,
         continue_conversation: "never",
         usage_request_retention_days: 30, usage_run_retention_days: 30,
         functions: [{spec: {name: "baseline_tool", description: "Baseline browser fixture Function Tool", parameters: {type: "object", properties: {}}}, function: {type: "script", sequence: []}, enabled: true}],

@@ -16,6 +16,25 @@ from tests_real_ha.test_cross_feature_acceptance import _agent
 from tests_real_ha.test_provider_wire_e2e import _chat_sse_text, _install_wire
 
 
+async def test_permission_recovery_read_supplies_disabled_defaults(hass, hass_admin_user):
+    """A full read must cover submitted grants even if the save never arrived."""
+    agent = await _agent(hass)
+    snapshot = await async_management_command(
+        hass,
+        hass_admin_user.id,
+        True,
+        {
+            "section": "configuration", "action": "get",
+            "entry_id": agent.entry.entry_id,
+            "subentry_id": agent.subentry.subentry_id,
+        },
+    )
+    assert snapshot["config"]["camera_inspection"] is False
+    assert snapshot["config"]["shortcut_creation"] == "off"
+    assert snapshot["config"]["shortcut_creators"] == []
+    assert snapshot["config"]["shortcut_creation_in_guest_mode"] is False
+
+
 async def test_camera_and_shortcut_preview_matches_the_signed_in_first_request(
     hass, monkeypatch, hass_admin_user,
 ):

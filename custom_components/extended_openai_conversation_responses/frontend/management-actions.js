@@ -2,7 +2,6 @@ import {same, clone, saveBarMarkup} from "./unsaved-state.js";
 import {reconcileSavedConfiguration} from "./configuration-save-dom.js";
 import {isConfigurationSnapshot, isConfigurationRevisionConflict} from "./configuration-response.js";
 import {requireMutationAcknowledgement, captureConfigurationDraftOwner, captureConfigurationOwner, captureConfigurationSubmission, configurationSubmissionIsCurrent, completeConfigurationAcknowledgement, reconcileConfigurationAcknowledgement, discardConfigurationDraft, recoverCommittedRetention, USAGE_RETENTION_FIELDS, markConfigurationSaveRecovery, uncertainConfigurationSave} from "./configuration-acknowledgement.js";
-import {restoreConfirmationFocus} from "./management-confirmation-scope.js";
 import {permissionChangeText} from "./shortcut-settings.js";
 import {CONFIG_OWNER_BY_KEY} from "./management-config-owners.js";
 import {SETTING_LOOKUP} from "./management-setting-lookup.js";
@@ -336,7 +335,13 @@ async function saveConfiguration(panel, button) {
     if (configurationSubmissionIsCurrent(panel, submission) && retention.length && committed) {
       await recoverCommittedRetention(panel, submission, retention);
     }
-    if (configurationSubmissionIsCurrent(panel, submission)) panel._toast(committed ? err.message : `Unable to save configuration: ${err.message || String(err)}`, true);
+    if (configurationSubmissionIsCurrent(panel, submission)) {
+      const accessUnknown = !committed && err.mutationOutcome === "uncertain"
+        && submission.fields.some(key => key === "camera_inspection" || key.startsWith("shortcut_"));
+      panel._toast(accessUnknown
+        ? `Save unconfirmed for ${assistantScopeLabel(assistant)}. Select Save again to check the saved settings without resending.`
+        : committed ? err.message : `Unable to save configuration: ${err.message || String(err)}`, true);
+    }
   } finally {
     for (const type of focusEvents) focusDocument?.removeEventListener(type, relinquishErrorFocus, true);
     if (panel._eocConfigurationSubmission === submission) panel._eocConfigurationSubmission = null;
