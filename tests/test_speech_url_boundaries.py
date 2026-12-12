@@ -217,6 +217,7 @@ def test_unspaced_dash_ends_overlong_bare_url(wrapper):
         "https://example.invalid/path?sig=opaque—value",
         "https://example.invalid/path#part—name",
         "https://example.invalid/path?query=test—never&lang=en",
+        "https://example.invalid/path?query=test–never&lang=en",
         "https://example.invalid/path#part—never.html",
         "https://example.invalid/path?query=東京、京都",
         "https://example.invalid/path?query=東京、京都&lang=ja",
@@ -235,6 +236,7 @@ def test_bare_url_keeps_path_query_and_fragment_dashes_hidden(url):
     ("tail", "expected"),
     [
         ("—never press Reset.", "Read —never press Reset."),
+        ("–never press Reset.", "Read –never press Reset."),
         ("—no reset is required.", "Read —no reset is required."),
         ("—no, leave it on.", "Read —no, leave it on."),
         ("—consult the manual.", "Read —consult the manual."),
@@ -258,12 +260,12 @@ def test_bare_url_preserves_following_instruction(tail, expected, path):
 @pytest.mark.parametrize("marker", ["?lang=", "#"])
 @pytest.mark.parametrize("value", ["en", "a" * 160])
 @pytest.mark.parametrize("tail", [
-    "—never press Reset.", "—NO, leave it alone.", "—don’t reset.", "—do not reset.",
+    "—never press Reset.", "–never press Reset.", "—NO, leave it alone.", "—don’t reset.", "—do not reset.",
     "。リセットしないでください。", "，然后不要重置路由器。",
 ])
 def test_non_path_instruction_survives_url_removal(marker, value, tail):
     source = f"Read https://router.local/manual{marker}{value}{tail}"
-    expected = ("Read " if tail.startswith("—") else "Read") + tail
+    expected = ("Read " if tail.startswith(("—", "–")) else "Read") + tail
     assert process_speech_text(source, {"speech_processing_enabled": True}) == expected
     assert_all_splits(source, expected, max_buffer_chars=64)
 
