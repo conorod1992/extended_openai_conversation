@@ -150,3 +150,23 @@ for (const width of [320, 1280]) {
     await expectHarnessClean(page, errors);
   });
 }
+
+
+for (const bundled of [false, true]) {
+  test("Keyboard search finds the controlling shortcut policy without granting access, bundled=" + bundled, async ({page}) => {
+    const errors = trackPageErrors(page);
+    await page.setViewportSize({width:bundled ? 375 : 1280, height:800});
+    await page.goto(fixtureUrl("overview", bundled ? "&bundle=1" : ""));
+    const panel = page.locator("extended-openai-management-panel");
+    await panel.locator("#settings-search").fill("Selected shortcut creators");
+    const match = panel.locator(".settings-result").filter({hasText:"Selected shortcut creators"}).first();
+    await match.press("Enter");
+    const policy = panel.getByLabel("Who can create shortcuts?", {exact:true});
+    await expect(policy).toBeFocused();
+    await expect(policy).toBeInViewport();
+    await expect(policy).toHaveValue("off");
+    await expect(panel.locator("#shortcut-user-picker")).toBeHidden();
+    expect(await panel.evaluate(host => !!host._configDirty)).toBe(false);
+    await expectHarnessClean(page, errors);
+  });
+}

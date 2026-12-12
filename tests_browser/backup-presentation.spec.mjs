@@ -146,3 +146,47 @@ for (const bundled of [false, true]) for (const mobile of [false, true]) {
     await expectHarnessClean(page, errors);
   });
 }
+
+
+for (const bundled of [false, true]) {
+  test("Camera sharing follows the reviewed restore sections, bundled=" + bundled, async ({page}) => {
+    const errors = trackPageErrors(page);
+    await page.setViewportSize({width:bundled ? 375 : 1280, height:800});
+    await page.goto(fixtureUrl("usage-maintenance/backup-restore", bundled ? "&bundle=1" : ""));
+    const panel = page.locator("extended-openai-management-panel");
+    const downloading = page.waitForEvent("download");
+    await panel.locator("#create-backup-transfer").click();
+    const path = await (await downloading).path();
+    await page.evaluate(() => {
+      const send = browserHarness.hass.callWS.bind(browserHarness.hass);
+      browserHarness.hass.callWS = async message => {
+        const result = await send(message);
+        if (message.action !== "import_inspect") return result;
+        const selected = message.data.sections || [];
+        return {...result, available_sections:["configuration", "request_rules"], preview:{
+          ...result.preview,
+          selected_sections:selected,
+          enables_camera_inspection:selected.includes("configuration"),
+          shortcut_creation:{restored:{policy:"off"}},
+        }};
+      };
+    });
+    await panel.locator("#backup-file-transfer").setInputFiles(path);
+    const summary = panel.locator("#restore-summary");
+    const config = panel.locator('.transfer-restore-section[value="configuration"]');
+    const apply = panel.locator("#restore-transfer-apply");
+    const warning = /shared voice requests.*one still.*OpenAI.*off during Guest Mode/;
+    await expect(summary).toContainText(warning);
+    await expect(summary).toContainText("Shortcut creation will be off.");
+    await config.uncheck();
+    await expect(apply).toBeEnabled();
+    await expect(summary).not.toContainText(warning);
+    await config.check();
+    await expect(summary).toContainText(warning);
+    await apply.click();
+    await expect(panel.locator("#confirm-dialog")).toContainText(warning);
+    await panel.locator("#confirm-cancel").click();
+    expect(await page.evaluate(() => browserHarness.calls.filter(m => m.action === "import_restore"))).toEqual([]);
+    await expectHarnessClean(page, errors);
+  });
+}

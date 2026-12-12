@@ -226,3 +226,65 @@ test("A camera preview requires current debug access and export opt-in resets pe
     delete globalThis.document;
   }
 });
+
+
+test("Embedded debugging follows the exact Management owner across late catalogues", async () => {
+  const host = panel(), catalogues = [], calls = [];
+  host.style = {};
+  host.hasAttribute = name => name === "embedded";
+  const first = {entry_id:"first", subentry_id:"shared-id"};
+  const second = {entry_id:"second", subentry_id:"shared-id"};
+  const hass = {user:{id:"admin"}, callWS:async message => {
+    if (message.action === "agents") {
+      const result = deferred();
+      catalogues.push(result);
+      return result.promise;
+    }
+    calls.push(message);
+    return {enabled:true, runs:[], ...message};
+  }};
+  let loaded;
+  const load = host._loadAgents.bind(host);
+  host._loadAgents = () => loaded = load();
+  const select = agent => {
+    host._managementAgent = agent;
+    host.hass = hass;
+    return loaded;
+  };
+  const stale = select(first);
+  const current = select(second);
+  catalogues[1].resolve({agents:[first]});
+  await current;
+  catalogues[0].resolve({agents:[first, second]});
+  await stale;
+  assert.equal(host._agent, null);
+  assert.match(host._error, /selected assistant is unavailable/);
+  await host._configure({capture_camera_frames:true});
+  assert.deepEqual(calls, []);
+
+  const refresh = host._loadAgents();
+  catalogues[2].resolve({agents:[first, second]});
+  await refresh;
+  await host._configure({capture_camera_frames:true});
+  assert.deepEqual(calls.map(m => [m.action, m.entry_id, m.subentry_id]), [
+    ["runs", "second", "shared-id"], ["configure", "second", "shared-id"], ["runs", "second", "shared-id"],
+  ]);
+  const missing = select(null);
+  catalogues[3].resolve({agents:[first, second]});
+  await missing;
+  assert.equal(host._agent, null);
+  assert.equal(calls.length, 3);
+});
+
+test("An unconfirmed frame capture change refreshes state without claiming success", async () => {
+  const host = panel(), messages = [];
+  host._status = {enabled:false, capture_camera_frames:true};
+  host._toast = (message, error) => messages.push({message, error});
+  host._hass = {callWS:async message => message.action === "runs"
+    ? {enabled:false, capture_camera_frames:true, runs:[]} : {enabled:false}};
+  await host._configure({capture_camera_frames:false});
+  assert.equal(host._status.capture_camera_frames, true);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].error, true);
+  assert.doesNotMatch(messages[0].message, /Camera frame capture disabled/);
+});

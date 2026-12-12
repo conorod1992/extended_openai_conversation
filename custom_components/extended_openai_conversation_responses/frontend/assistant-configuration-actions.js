@@ -29,6 +29,7 @@ export function invalidateImportPreview(panel, applyButton, summary) {
   panel._importDocument = null;
   panel._importRevision = null;
   panel._importShortenedRetention = null;
+  panel._importCameraNotice = "";
   if (applyButton) applyButton.disabled = true;
   if (summary) summary.textContent = "Validate the document to preview it.";
 }
@@ -154,8 +155,10 @@ export function openConfigurationImport(panel) {
       panel._importMode = mode;
       panel._importRevision = revision;
       panel._importShortenedRetention = result.shortened_usage_retention || null;
+      panel._importCameraNotice = cameraPermissionText(result.config?.camera_inspection,
+        mode === "current" && panel._configData?.config?.camera_inspection);
       const retentionNotice = usageRetentionDeletionNotice(panel._importShortenedRetention);
-      importSummary.textContent = `${result.title} / ${result.summary.model} / ${result.summary.tools} tools / ${result.summary.function_groups} function groups / ${result.summary.speech_rules} speech rules. ${[retentionNotice, shortcutGrantText(result.summary.shortcut_creation)].filter(Boolean).join(" ")}`;
+      importSummary.textContent = `${result.title} / ${result.summary.model} / ${result.summary.tools} tools / ${result.summary.function_groups} function groups / ${result.summary.speech_rules} speech rules. ${[retentionNotice, panel._importCameraNotice, shortcutGrantText(result.summary.shortcut_creation)].filter(Boolean).join(" ")}`;
       importApply.disabled = false;
     } catch (err) {
       if (!current()) return;
@@ -189,9 +192,11 @@ export async function applyConfigurationImport(panel, root) {
     return;
   }
   const retentionNotice = usageRetentionDeletionNotice(panel._importShortenedRetention);
+  const camera = panel._importCameraNotice;
+  if (mode === "new" && camera && !await panel._confirm("Enable camera inspection?", camera, "Import")) return;
   if (mode === "current" && !await panel._confirm(
-    `Overwrite ${panel._selectedAgent?.()?.title || "this assistant"}?`,
-    `The saved configuration will be replaced.${panel._configDirty ? " Your unsaved shared draft will be discarded." : ""}${retentionNotice ? ` ${retentionNotice}` : ""}`,
+    "Overwrite this agent?",
+    ["The saved configuration will be replaced.", panel._configDirty && "Your unsaved shared draft will be discarded.", camera, retentionNotice].filter(Boolean).join(" "),
     retentionNotice ? "Overwrite and delete details" : "Overwrite",
   )) return;
   if (!matches()) return;
@@ -258,4 +263,4 @@ export async function applyConfigurationImport(panel, root) {
     button.disabled = !panel._importDocument || Boolean(panel._eocImportRecovery);
   }
 }
-import {shortcutGrantText} from "./shortcut-settings.js";
+import {cameraPermissionText, shortcutGrantText} from "./shortcut-settings.js";

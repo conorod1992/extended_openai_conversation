@@ -18,6 +18,17 @@ test("Request debugging capture policy persists across a fresh panel", async ({p
   await expect(debug.locator("#enabled")).toBeChecked();
   await expect(debug.locator("#capture-camera-frames")).toBeChecked();
   await expect(debug.locator("#limit")).toHaveValue("25");
+  await debug.locator("#enabled").press("Space");
+  await expect.poll(() => page.evaluate(() => browserHarness.getState().requestDebug.enabled)).toBe(false);
+  const frames = debug.getByRole("checkbox", {name:"Capture camera frames"});
+  await expect(frames).toBeChecked();
+  await expect(frames).toBeEnabled();
+  await frames.press("Space");
+  await expect(debug.locator("#toast")).toContainText("Camera frame capture disabled");
+  await expect(frames).not.toBeChecked();
+  await expect(frames).toBeDisabled();
+  expect(await page.evaluate(() => browserHarness.getState().requestDebug))
+    .toMatchObject({enabled:false, capture_camera_frames:false});
   await expectHarnessClean(page, errors);
 });
 
@@ -112,3 +123,54 @@ test("Request debugging browses retained fields and downloads the full capture",
   await expect(debug.locator("#debug-download-status")).toContainText("Download requested");
   await expectHarnessClean(page, errors);
 });
+
+
+for (const bundled of [false, true]) {
+  test("Request debugging keeps the selected assistant across catalogue changes, bundled=" + bundled, async ({page}) => {
+    const errors = trackPageErrors(page);
+    await page.setViewportSize({width:bundled ? 375 : 1280, height:800});
+    await page.goto(fixtureUrl("usage-maintenance/request-debug", "&agents=2" + (bundled ? "&bundle=1" : "")));
+    const panel = page.locator("extended-openai-management-panel");
+    const debug = panel.locator("extended-openai-debug-panel");
+    await expect(debug.locator("#enabled")).toBeEnabled();
+    await panel.evaluate(host => {
+      const send = host.hass.callWS.bind(host.hass);
+      window.debugRequests = [];
+      host.hass.callWS = async request => {
+        if (!request.type?.endsWith("/request_debug")) return send(request);
+        if (request.action !== "agents") {
+          window.debugRequests.push(request);
+          return send(request);
+        }
+        const {agents} = await send(request);
+        const selected = host._selectedAgent();
+        agents.push({...selected, entry_id:"another-connection"});
+        if (window.debugAvailable) agents.push(selected);
+        return {agents};
+      };
+    });
+    if (await panel.locator(".mobile-scope-picker summary").isVisible()) {
+      await panel.locator(".mobile-scope-picker summary").click();
+      await panel.locator("[data-mobile-assistant=scale-agent-1]").click();
+    } else {
+      await panel.locator("#agent").selectOption("scale-agent-1");
+    }
+    await expect(debug.getByRole("alert")).toContainText("selected assistant is unavailable");
+    for (const id of ["enabled", "capture-camera-frames", "limit", "clear"]) {
+      await expect(debug.locator("#" + id)).toBeDisabled();
+    }
+    expect(await page.evaluate(() => window.debugRequests)).toEqual([]);
+    await page.evaluate(() => {window.debugAvailable = true;});
+    await debug.locator("#refresh").click();
+    await expect(debug.locator("#enabled")).toBeEnabled();
+    await debug.locator("#enabled").press("Space");
+    await expect(debug.locator("#capture-camera-frames")).toBeEnabled();
+    const owner = await panel.evaluate(host => host._selectedAgent());
+    const requests = await page.evaluate(() => window.debugRequests);
+    expect(requests.some(m => m.action === "configure")).toBe(true);
+    for (const request of requests) {
+      expect(request).toMatchObject({entry_id:owner.entry_id, subentry_id:"scale-agent-1"});
+    }
+    await expectHarnessClean(page, errors);
+  });
+}

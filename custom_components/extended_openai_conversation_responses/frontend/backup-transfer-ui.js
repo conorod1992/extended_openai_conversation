@@ -391,9 +391,14 @@ export function restorePreviewSummaryLines(preview = {}) {
   for (const issue of preview.compatibility_warnings || []) summary.push(issue.summary);
   const ownershipNotice = ownershipMergeNotice(preview);
   if (ownershipNotice) summary.push(ownershipNotice);
-  const shortcutNotice = shortcutGrantText(preview.shortcut_creation?.restored);
-  if (sections.has("configuration") && shortcutNotice) summary.push(shortcutNotice);
+  const access = restoreAccessNotice(preview);
+  if (sections.has("configuration") && access) summary.push(access);
   return summary;
+}
+
+function restoreAccessNotice(preview) {
+  return [cameraPermissionText(preview?.enables_camera_inspection),
+    shortcutGrantText(preview?.shortcut_creation?.restored)].filter(Boolean).join(" ");
 }
 
 function updateSensitiveStatus(panel, preview) {
@@ -448,7 +453,7 @@ function updateUserScopeMappingUI(panel, preview) {
       return `<option value="${panel._e(id)}" ${id === selected ? "selected" : ""}>${panel._e(label)}</option>`;
     }).join("");
     const help = shortcutSources.has(source)
-      ? "The destination user receives this source user's shortcut creation access and any selected personal data."
+      ? "This maps a saved shortcut creator and any selected personal data. Only the Selected users policy uses this list."
       : "Choose the destination for this source user's restored configuration or personal data.";
     return `<label class="setting"><span class="setting-copy"><strong>Source user ${panel._e(source)}</strong><small>${help}</small></span><select data-user-scope-source="${panel._e(source)}"><option value="">Choose a destination user…</option>${options}</select></label>`;
   }).join("");
@@ -729,12 +734,12 @@ export function bindBackupTransfer(panel) {
     const retentionNotice = restoreRetentionNotice(panel._backupTransferPreview);
     const ownershipNotice = ownershipMergeNotice(panel._backupTransferPreview);
     const usageNotice = usageClearNotice(panel._backupTransferPreview);
-    const shortcutNotice = shortcutGrantText(panel._backupTransferPreview?.shortcut_creation?.restored);
+    const access = sections.includes("configuration") && restoreAccessNotice(panel._backupTransferPreview);
     if (panel._confirm) {
       const losesDraft = panel._configDirty && panel._draftAgentId === panel._agentId && sections.includes("configuration");
       const confirmed = await panel._confirm(
         "Restore selected sections?",
-        [`Replace ${labels} for this agent.`, restoreProvider && "This replaces the provider connection and credentials for all its agents.", losesDraft && "Unsaved configuration changes will be lost.", usageNotice, retentionNotice, ownershipNotice, referenceAcknowledgement, shortcutNotice].filter(Boolean).join(" "),
+        [`Replace ${labels} for this agent.`, restoreProvider && "This replaces the provider connection and credentials for all its agents.", losesDraft && "Unsaved configuration changes will be lost.", usageNotice, retentionNotice, ownershipNotice, referenceAcknowledgement, access].filter(Boolean).join(" "),
         referenceAcknowledgement ? "Acknowledge and restore" : retentionNotice ? "Restore and delete" : "Restore",
       );
       if (!confirmed) return;
@@ -831,4 +836,4 @@ export function bindBackupTransfer(panel) {
     }
   });
 }
-import {shortcutGrantText} from "./shortcut-settings.js";
+import {cameraPermissionText, shortcutGrantText} from "./shortcut-settings.js";

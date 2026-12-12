@@ -1,0 +1,1 @@
+import"./management-core-DVpTRiYS.js";import{s as e}from"./management-temporary-memory-B-46idxr.js";export{e as openTemporaryMemory};

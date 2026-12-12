@@ -112,6 +112,21 @@ test.describe("Usage dashboard visits", () => {
       }
       for (const reject of [false,true]) {
         await choose();
+        await panel.locator(".subsection-nav button[data-subsection=usage]").click();
+        await expect(selector).toBeEnabled();
+        await expect(selector).toHaveValue("30");
+        // A second choice belongs to the new visit. The retired response
+        // cannot re-enable it or change the period, even on failure.
+        await panel.evaluate(h => { h.oldWindow = h.releaseWindow; delete h.releaseWindow; });
+        await choose();
+        await panel.evaluate((h, fail) => {
+          const current = h.releaseWindow;
+          h.oldWindow(fail);
+          h.releaseWindow = current;
+        }, reject);
+        await expect(selector).toBeDisabled();
+        await expect(selector).toHaveValue("7");
+        await expect(panel.locator("#toast")).not.toContainText("Window unavailable");
         await panel.evaluate(h => h._navigate("overview"));
         await expect(panel.locator(".dashboard-grid")).toBeVisible();
         await page.clock.fastForward(125000);

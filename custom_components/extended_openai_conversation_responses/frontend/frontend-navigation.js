@@ -75,6 +75,9 @@ export function shouldShowGlobalSettingsSearch() {
 }
 
 export function focusManagementSetting(element) {
+  if (element?.id === "shortcut-user-picker" && element.closest("[hidden]")) {
+    element = element.closest("[data-shortcut-settings]")?.querySelector("#config-shortcut_creation");
+  }
   if (!element) return;
   for (let parent = element.parentElement; parent; parent = parent.parentElement) {
     if (parent.tagName === "DETAILS") parent.open = true;

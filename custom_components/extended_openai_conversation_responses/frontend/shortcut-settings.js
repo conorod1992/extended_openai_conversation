@@ -19,11 +19,16 @@ export function shortcutGrantText(grant) {
 
 const creators = config => Array.isArray(config.shortcut_creators) ? config.shortcut_creators : [];
 
+export function cameraPermissionText(enabled, alreadyEnabled = false) {
+  return enabled && !alreadyEnabled
+    ? "Requests, including shared voice requests, can send one still from an Assist camera to OpenAI. Camera inspection is off during Guest Mode."
+    : "";
+}
+
 export function permissionChangeText(before, after) {
   const changes = [];
-  if (after.camera_inspection && !before.camera_inspection) {
-    changes.push("Requests, including shared voice requests, can send one still from an Assist camera to OpenAI. Camera inspection is off during Guest Mode.");
-  }
+  const camera = cameraPermissionText(after.camera_inspection, before.camera_inspection);
+  if (camera) changes.push(camera);
   const old = before.shortcut_creation, policy = after.shortcut_creation;
   const users = creators(after);
   const guest = after.shortcut_creation_in_guest_mode;

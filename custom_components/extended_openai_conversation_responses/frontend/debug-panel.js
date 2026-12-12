@@ -5,6 +5,7 @@ import {readOptionalStorage, writeOptionalStorage} from "./browser-storage.js";
 import {DEBUG_PROVIDER_PAGE_LIMIT, debugPageText, providerPageLabel, providerPageMeta, sessionLabel} from "./debug-management.js";
 
 const WS_TYPE = "extended_openai_conversation_responses/request_debug";
+const debugElement = (panel, selector) => panel.shadowRoot.querySelector(selector);
 
 export class ExtendedOpenAIDebugPanel extends HTMLElement {
   constructor() {
@@ -27,18 +28,20 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
 
   set hass(value) {
     const first = !this._hass;
-    const changed = this._observedUserId !== undefined && this._observedUserId !== value.user?.id;
+    const changed = !first && this._observedUserId !== value.user?.id;
+    const target = this._managementAgent;
+    const moved = this._entryId !== target?.entry_id || this._subentryId !== target?.subentry_id;
+    this._entryId = target?.entry_id;
+    this._subentryId = target?.subentry_id;
     this._observedUserId = value.user?.id;
     this._hass = value;
-    if (changed) {
-      this._authenticationGeneration++;
+    if (changed) this._authenticationGeneration++;
+    if (!first && (changed || moved)) {
       this._revision++;
       this._agents = []; this._agent = null; this._status = null; this._runs = []; this._error = "";
-      this._render();
-      this._loadAgents();
     }
     this.style.colorScheme = value.themes?.darkMode ? "dark" : "light";
-    if (first) this._loadAgents();
+    if (first || changed || moved) this._loadAgents();
   }
 
   _e(value) {
@@ -80,12 +83,15 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
     try {
       const result = await this._call("agents");
       if (token !== this._agentLoadToken || revision !== this._revision) return;
-      this._agents = result.agents || [];
-      const saved = this._managementAgentId
-        || readOptionalStorage("extended-openai-debug-agent");
+      const embedded = this.hasAttribute("embedded");
+      const agents = result.agents || [];
+      // Management owns both IDs. A different debug catalogue must not
+      // substitute the first assistant or one saved by the standalone panel.
+      this._agents = embedded ? agents.filter(item => this._entryId && this._subentryId
+        && item.entry_id === this._entryId && item.subentry_id === this._subentryId) : agents;
+      const saved = !embedded && readOptionalStorage("extended-openai-debug-agent");
       const agent = this._agents.find(item => item.subentry_id === saved) || this._agents[0];
-      if (agent) await this._selectAgent(agent.subentry_id);
-      else { this._agent = null; this._status = null; this._runs = []; this._error = ""; }
+      await this._selectAgent(agent?.subentry_id);
     } catch (err) {
       if (token === this._agentLoadToken && revision === this._revision) this._error = err.message || String(err);
     } finally {
@@ -130,8 +136,13 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
     this._status = null;
     this._runs = [];
     this._error = "";
-    if (!this._agent) { this._loading = false; this._render(); return; }
-    writeOptionalStorage("extended-openai-debug-agent", this._agent.subentry_id);
+    if (!this._agent) {
+      if (this.hasAttribute("embedded")) this._error = "The selected assistant is unavailable for debugging. Refresh or choose another assistant.";
+      this._loading = false;
+      this._render();
+      return;
+    }
+    if (!this.hasAttribute("embedded")) writeOptionalStorage("extended-openai-debug-agent", this._agent.subentry_id);
     this._loading = true;
     this._render();
     await this._loadRuns();
@@ -148,12 +159,17 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
       if (authentication !== this._authenticationGeneration) return;
       try {
         const result = await this._call(action, extra, agent);
-        requireMutationAcknowledgement(action === "clear" ? Number.isInteger(result?.deleted) && result.deleted >= 0 : typeof result?.enabled === "boolean", "updating debugging");
+        const frames = extra.capture_camera_frames;
+        requireMutationAcknowledgement(action === "clear" ? Number.isInteger(result?.deleted) && result.deleted >= 0
+          : typeof result?.enabled === "boolean" && (frames === undefined || result.capture_camera_frames === frames), "updating debugging");
         if (current() && action === "configure") {
           this._status = {...this._status, ...result};
           this._render();
         }
-        presentation = presentAcknowledgedMutation(this, current, action === "clear" ? "Debug captures cleared" : result.enabled ? "Request debugging enabled" : "Request debugging disabled", () => this._fetchRuns(agent, revision), result);
+        const message = action === "clear" ? "Debug captures cleared"
+          : frames !== undefined ? (frames ? "Camera frame capture enabled" : "Camera frame capture disabled")
+          : result.enabled ? "Request debugging enabled" : "Request debugging disabled";
+        presentation = presentAcknowledgedMutation(this, current, message, () => this._fetchRuns(agent, revision), result);
       } catch (err) {
         if (current()) {
           presentation = this._fetchRuns(agent, revision).then(() => {
@@ -174,9 +190,9 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
   }
 
   _confirmClear() {
-    const dialog = this.shadowRoot.querySelector("#debug-confirm-dialog");
-    const cancel = this.shadowRoot.querySelector("#debug-confirm-cancel");
-    const accept = this.shadowRoot.querySelector("#debug-confirm-accept");
+    const dialog = debugElement(this, "#debug-confirm-dialog");
+    const cancel = debugElement(this, "#debug-confirm-cancel");
+    const accept = debugElement(this, "#debug-confirm-accept");
     if (!dialog || !cancel || !accept) return Promise.resolve(false);
     return new Promise((resolve) => {
       const finish = (value) => {
@@ -213,17 +229,17 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
   }
 
   async _viewRun(debugId, providerOffset = 0) {
-    const dialog = this.shadowRoot.querySelector("#debug-dialog");
-    const title = this.shadowRoot.querySelector("#debug-dialog-title");
-    const body = this.shadowRoot.querySelector("#debug-json");
-    const copy = this.shadowRoot.querySelector("#copy-debug-log");
-    const previous = this.shadowRoot.querySelector("#debug-provider-previous");
-    const next = this.shadowRoot.querySelector("#debug-provider-next");
-    const status = this.shadowRoot.querySelector("#debug-provider-status");
-    const downloadStatus = this.shadowRoot.querySelector("#debug-download-status");
+    const dialog = debugElement(this, "#debug-dialog");
+    const title = debugElement(this, "#debug-dialog-title");
+    const body = debugElement(this, "#debug-json");
+    const copy = debugElement(this, "#copy-debug-log");
+    const previous = debugElement(this, "#debug-provider-previous");
+    const next = debugElement(this, "#debug-provider-next");
+    const status = debugElement(this, "#debug-provider-status");
+    const downloadStatus = debugElement(this, "#debug-download-status");
     if (downloadStatus) downloadStatus.textContent = "";
-    const inspector = this.shadowRoot.querySelector("#debug-inspect");
-    const camera = this.shadowRoot.querySelector("#debug-camera");
+    const inspector = debugElement(this, "#debug-inspect");
+    const camera = debugElement(this, "#debug-camera");
     if (camera) {
       camera.hidden = true;
       camera.querySelector("input").checked = false;
@@ -291,7 +307,7 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
 
   _inspectionControls(ready, provider = false) {
     for (const [id, enabled] of [["browse-run", ready], ["browse-provider", ready && provider], ["download", ready]]) {
-      const button = this.shadowRoot.querySelector("#debug-" + id);
+      const button = debugElement(this, "#debug-" + id);
       if (button) button.disabled = !enabled;
     }
   }
@@ -355,13 +371,13 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
       && token === this._eocDebugDialogToken && button.isConnected;
     button.disabled = true;
     try {
-      const camera = this.shadowRoot.querySelector("#debug-camera");
+      const camera = debugElement(this, "#debug-camera");
       const include = Boolean(camera && !camera.hidden && camera.querySelector("input").checked);
       const result = await this._call("download", {
         debug_id: debugId,
         ...(include ? {include_camera_frame: true} : {}),
       });
-      if (!current() || !this.shadowRoot.querySelector("#debug-dialog").open) return;
+      if (!current() || !debugElement(this, "#debug-dialog").open) return;
       const url = new URL(result.path, location.origin);
       if (url.origin !== location.origin || !url.pathname.startsWith("/api/" + WS_TYPE + "/")) {
         throw new Error("The download link is invalid");
@@ -378,9 +394,9 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
       link.rel = "noopener";
       link.referrerPolicy = "no-referrer";
       link.click();
-      this.shadowRoot.querySelector("#debug-download-status").textContent = "Download requested. Check your browser for the result.";
+      debugElement(this, "#debug-download-status").textContent = "Download requested. Check your browser for the result.";
     } catch (err) {
-      if (current()) this.shadowRoot.querySelector("#debug-download-status").textContent = err.message || String(err);
+      if (current()) debugElement(this, "#debug-download-status").textContent = err.message || String(err);
     } finally {
       if (current()) button.disabled = false;
     }
@@ -388,8 +404,8 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
 
   async _previewCamera(button) {
     const revision = this._revision, token = this._eocDebugRunLoadToken;
-    const dialog = this.shadowRoot.querySelector("#debug-dialog");
-    const image = this.shadowRoot.querySelector("#debug-camera img");
+    const dialog = debugElement(this, "#debug-dialog");
+    const image = debugElement(this, "#debug-camera img");
     const current = () => dialog.open && button.isConnected && revision === this._revision && token === this._eocDebugRunLoadToken;
     button.disabled = true;
     try {
@@ -401,7 +417,7 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
       }
       image.src = url.href;
     } catch (err) {
-      if (current()) this.shadowRoot.querySelector("#debug-provider-status").textContent = err.message || String(err);
+      if (current()) debugElement(this, "#debug-provider-status").textContent = err.message || String(err);
     } finally {
       if (button.isConnected) button.disabled = false;
     }
@@ -456,7 +472,7 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
   }
 
   _toast(message, error = false) {
-    const toast = this.shadowRoot.querySelector("#toast");
+    const toast = debugElement(this, "#toast");
     if (!toast) return;
     toast.textContent = message;
     toast.className = `toast visible${error ? " error" : ""}`;
@@ -542,7 +558,7 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
         <label class="switch-row"><span id="capture-label">Request debugging</span><span class="switch-control"><input id="enabled" type="checkbox" role="switch" aria-labelledby="capture-label" ${status.enabled ? "checked" : ""} ${unavailable ? "disabled" : ""}><span class="switch-track" aria-hidden="true"></span></span><span>${!known ? "Unknown" : status.enabled ? "Enabled" : "Disabled"}</span></label>
         <label>Capture limit<select id="limit" ${unavailable ? "disabled" : ""}>${known ? "" : '<option value="">Unknown</option>'}${(status.allowed_limits || [5,10,25,50]).map((value) => `<option value="${value}" ${Number(status.limit) === Number(value) ? "selected" : ""}>${value} runs</option>`).join("")}</select></label>
         <button id="clear" class="danger" ${unavailable || !(status.count || active.length) ? "disabled" : ""}>Clear captures</button>
-      </div><p><label><input id="capture-camera-frames" type="checkbox" ${status.capture_camera_frames ? "checked" : ""} ${unavailable || !status.enabled ? "disabled" : ""}> Capture camera frames</label> <small>Keep the exact still sent to OpenAI for up to 15 minutes.</small></p><p class="status">${this._e(statusText)}</p>
+      </div><p><label class="switch-row"><input id="capture-camera-frames" type="checkbox" aria-describedby="frame-help" ${status.capture_camera_frames ? "checked" : ""} ${unavailable || (!status.enabled && !status.capture_camera_frames) ? "disabled" : ""}> Capture camera frames</label><small id="frame-help">While debugging, keep the still sent to OpenAI for up to 15 minutes. Turning this off clears retained frames.</small></p><p class="status">${this._e(statusText)}</p>
       ${active.length ? `<p class="status">Active captures · ${active.map(run => this._e(`${run.phase.replaceAll("_", " ")} (${this._duration(run.elapsed_ms)})`)).join(" · ")}</p>` : ""}
       ${status.resources ? `<details><summary>Capture resources</summary><pre>${this._e(debugPageText(status.resources))}</pre></details>` : ""}
       </section>
@@ -552,37 +568,38 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
     <dialog id="debug-confirm-dialog" class="confirm-dialog" aria-labelledby="debug-confirm-title"><div class="dialog-head"><h2 id="debug-confirm-title">Clear debug captures?</h2></div><div class="dialog-body"><p>This removes retained captures and stops recording active captures for this assistant. Assistant requests continue.</p></div><div class="dialog-foot"><button id="debug-confirm-cancel" class="secondary">Cancel</button><button id="debug-confirm-accept" class="danger">Clear captures</button></div></dialog>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>`;
 
-    this.shadowRoot.querySelector("#enabled")?.addEventListener("change", (event) => this._configure({enabled:event.target.checked}));
-    this.shadowRoot.querySelector("#capture-camera-frames")?.addEventListener("change", (event) => this._configure({capture_camera_frames:event.target.checked}));
-    this.shadowRoot.querySelector("#limit")?.addEventListener("change", (event) => this._configure({limit:Number(event.target.value)}));
-    this.shadowRoot.querySelector("#clear")?.addEventListener("click", () => this._clear());
-    this.shadowRoot.querySelector("#refresh")?.addEventListener("click", async () => { try { if (this._agent) await this._loadRuns(); else await this._loadAgents(); } catch (err) { this._toast(err.message || String(err), true); } });
+    const onClick = (selector, handler) => debugElement(this, selector)?.addEventListener("click", handler);
+    debugElement(this, "#enabled")?.addEventListener("change", (event) => this._configure({enabled:event.target.checked}));
+    debugElement(this, "#capture-camera-frames")?.addEventListener("change", (event) => this._configure({capture_camera_frames:event.target.checked}));
+    debugElement(this, "#limit")?.addEventListener("change", (event) => this._configure({limit:Number(event.target.value)}));
+    onClick("#clear", () => this._clear());
+    onClick("#refresh", async () => { try { if (this._agent) await this._loadRuns(); else await this._loadAgents(); } catch (err) { this._toast(err.message || String(err), true); } });
     this.shadowRoot.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => this._viewRun(button.dataset.view)));
     this.shadowRoot.querySelectorAll("[data-copy]").forEach((button) => button.addEventListener("click", () => this._copyRun(button.dataset.copy)));
-    this.shadowRoot.querySelector("#close-debug")?.addEventListener("click", () => this.shadowRoot.querySelector("#debug-dialog")?.close());
-    this.shadowRoot.querySelector("#debug-browse-run")?.addEventListener("click", () => this._inspect());
-    this.shadowRoot.querySelector("#debug-browse-provider")?.addEventListener("click", () => this._inspect(this._eocDebugProviderOffset));
-    this.shadowRoot.querySelector("#debug-download")?.addEventListener("click", event => this._download(event.currentTarget));
-    this.shadowRoot.querySelector("#debug-camera-preview")?.addEventListener("click", event => this._previewCamera(event.currentTarget));
-    const cameraImage = this.shadowRoot.querySelector("#debug-camera img");
+    onClick("#close-debug", () => debugElement(this, "#debug-dialog")?.close());
+    onClick("#debug-browse-run", () => this._inspect());
+    onClick("#debug-browse-provider", () => this._inspect(this._eocDebugProviderOffset));
+    onClick("#debug-download", event => this._download(event.currentTarget));
+    onClick("#debug-camera-preview", event => this._previewCamera(event.currentTarget));
+    const cameraImage = debugElement(this, "#debug-camera img");
     cameraImage?.addEventListener("load", () => { cameraImage.hidden = false; });
     cameraImage?.addEventListener("error", () => {
       cameraImage.hidden = true;
-      this.shadowRoot.querySelector("#debug-provider-status").textContent = "Camera frame is unavailable.";
+      debugElement(this, "#debug-provider-status").textContent = "Camera frame is unavailable.";
     });
-    this.shadowRoot.querySelector("#debug-dialog")?.addEventListener("close", () => {
+    debugElement(this, "#debug-dialog")?.addEventListener("close", () => {
       if (cameraImage) {
         cameraImage.hidden = true;
         cameraImage.removeAttribute("src");
       }
     });
     for (const direction of ["previous", "next"]) {
-      const button = this.shadowRoot.querySelector(`#debug-provider-${direction}`);
+      const button = debugElement(this, `#debug-provider-${direction}`);
       button?.addEventListener("click", () => {
         if (this._eocDebugId) void this._viewRun(this._eocDebugId, Number(button.dataset.offset) || 0);
       });
     }
-    this.shadowRoot.querySelector("#copy-debug-log")?.addEventListener("click", async (event) => {
+    onClick("#copy-debug-log", async (event) => {
       try { await this._copyText(event.currentTarget.dataset.text || ""); this._toast("Visible debug page copied"); }
       catch (err) { this._toast(`Unable to copy debug log: ${err.message || String(err)}`, true); }
     });

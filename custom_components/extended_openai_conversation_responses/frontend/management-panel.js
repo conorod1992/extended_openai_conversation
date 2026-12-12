@@ -1462,6 +1462,15 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     if (!this._canAccessView(this._page, this._subsection) || this._eocRemovedAssistant) return;
     const view = this._viewKey();
     const loadToken = ++this._loadToken;
+    // A cached visit may reuse the same select. Retire its pending choice
+    // with the read, even if the old request never settles.
+    if (view === "usage-maintenance/usage") {
+      const selector = this.shadowRoot?.querySelector?.("#usage-window:disabled");
+      if (selector) {
+        selector.value = this._usageHistoryWindow || "30";
+        selector.disabled = false;
+      }
+    }
     if (view === "overview" && refreshOverview && !configurationChanged) {
       this._eocOverviewBroadcastRefreshVisit = loadToken;
     }
