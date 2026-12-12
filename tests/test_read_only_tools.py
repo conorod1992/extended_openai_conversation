@@ -103,7 +103,9 @@ def test_generated_tool_definitions_match_runtime_policy() -> None:
     ]
     names = {tool["spec"]["name"] for tool in tools}
     assert len(names) == len(tools)
-    assert RESERVED_FUNCTION_TOOL_NAMES == names | {CONTINUE_CONVERSATION_TOOL_NAME}
+    assert RESERVED_FUNCTION_TOOL_NAMES == (names - {"create_request_rule"}) | {
+        CONTINUE_CONVERSATION_TOOL_NAME
+    }
     assert RUNTIME_FUNCTION_TOOL_TYPES == {tool["function"]["type"] for tool in tools}
     assert {
         tool["spec"]["name"]

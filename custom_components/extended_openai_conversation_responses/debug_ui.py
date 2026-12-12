@@ -36,6 +36,10 @@ _DOWNLOADS = f"{DOMAIN}.active_debug_downloads"
 _DOWNLOAD_LIMIT = 2
 _CAMERA_PREVIEW = "camera_preview"
 _WITH_CAMERA = "with_camera_frame"
+_FRAME_UNAVAILABLE = (
+    "Camera frame is unavailable. Uncheck Include camera frame to download "
+    "the capture without it, or open a newer capture."
+)
 
 
 async def _visible_frame(
@@ -143,12 +147,16 @@ class DebugDownloadView(HomeAssistantView):
                 }
             )
             async with asyncio.timeout(45):
+                frame = None
+                if mode == _WITH_CAMERA:
+                    frame = await _visible_frame(self._hass, user, trace)
+                    if frame is None:
+                        # Fail before committing a 200 response or attachment.
+                        raise web.HTTPNotFound(
+                            text=_FRAME_UNAVAILABLE,
+                            headers={"Cache-Control": "no-store"},
+                        )
                 await response.prepare(request)
-                frame = (
-                    await _visible_frame(self._hass, user, trace)
-                    if mode == _WITH_CAMERA
-                    else None
-                )
                 for chunk in export_chunks(trace, frame=frame):
                     if not user.is_admin or manager.get_capture(debug_id) is not trace:
                         # Clearing and eviction revoke a private download in progress.
@@ -283,8 +291,12 @@ async def websocket_request_debug(
                                 if action == _CAMERA_PREVIEW
                                 else _WITH_CAMERA
                             )
-                        elif action == _CAMERA_PREVIEW:
-                            raise HomeAssistantError("Camera frame is unavailable")
+                        else:
+                            raise HomeAssistantError(
+                                "Camera frame is unavailable"
+                                if action == _CAMERA_PREVIEW
+                                else _FRAME_UNAVAILABLE
+                            )
                     result = {
                         "path": async_sign_path(
                             hass,

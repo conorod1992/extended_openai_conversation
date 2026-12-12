@@ -74,13 +74,15 @@ RETRIEVAL_FUNCTION_TOOL_NAMES = frozenset(
     if tool.read_only
 )
 
-# Reserve generated names even while their capabilities are disabled.
+# create_request_rule was already valid for configured tools. A saved
+# function keeps its name, even in a disabled or not-yet-loaded group.
 RESERVED_FUNCTION_TOOL_NAMES = frozenset(
     {
         CONTINUE_CONVERSATION_TOOL_NAME,
         *(
             tool.name
-            for operations in _RUNTIME_FUNCTION_TOOLS.values()
+            for kind, operations in _RUNTIME_FUNCTION_TOOLS.items()
+            if kind != "simple_request_rule"
             for tool in operations.values()
         ),
     }
@@ -123,6 +125,16 @@ def runtime_function_tool_names(function_type: str) -> frozenset[str]:
     """Return the reserved provider names for one generated tool family."""
     return frozenset(
         tool.name for tool in _RUNTIME_FUNCTION_TOOLS[function_type].values()
+    )
+
+
+def is_shortcut_creation_tool(tool: Mapping[str, Any]) -> bool:
+    """Distinguish the generated capability from an older custom namesake."""
+    function = tool.get("function", {})
+    return (
+        isinstance(function, Mapping)
+        and function.get("type") == "simple_request_rule"
+        and function.get("operation") == "create"
     )
 
 

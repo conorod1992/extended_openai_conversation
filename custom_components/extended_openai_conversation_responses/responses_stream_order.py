@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
 
+from .assistant_response import completed_cutoff_prefix
 from .non_streaming import completed_responses_output_events
 from .provider_errors import (
     ProviderStreamError,
@@ -367,10 +368,16 @@ class ResponseMessageText:
         self.parts: dict[int, _MessagePart] = {}
         self.unindexed = False
 
-    def start(self, item: Any) -> None:
+        self.item_id: str | None = None
+        self.output_index: int | None = None
+        self.done_item: Any = None
+
+    def start(self, item: Any, index: int | None = None) -> None:
         if self.opened or self.parts:
             raise _malformed("message started before previous text completed")
         self.opened = True
+        self.item_id = getattr(item, "id", None)
+        self.output_index = index
         self.phase = getattr(item, "phase", None)
         self.role = getattr(item, "role", None)
 
@@ -379,6 +386,9 @@ class ResponseMessageText:
         if (text := _message_text(event)) is None:
             return ""
         part_type, value = text
+        if self.output_index is None:
+            self.output_index = getattr(event, "output_index", None)
+        self.item_id = self.item_id or getattr(event, "item_id", None)
         index = getattr(event, "content_index", None)
         if index is None:
             self.unindexed = True
@@ -401,6 +411,11 @@ class ResponseMessageText:
 
     def complete(self, item: Any) -> Iterator[str]:
         """Reconcile snapshots before emitting the remaining parts in order."""
+        self.reconcile(item)
+        yield from self.remaining()
+
+    def reconcile(self, item: Any) -> None:
+        """Check streamed parts against a snapshot without publishing them."""
         content = getattr(item, "content", None)
         phase = getattr(item, "phase", None)
         if phase is None and content is None:
@@ -430,7 +445,6 @@ class ResponseMessageText:
                 if part.kind != part_type:
                     raise _malformed("conflicting completed message content part")
                 part.complete(text)
-        yield from self.remaining()
 
     def received_length(self, index: int | None) -> int:
         part = self.parts.get(index or 0)
@@ -459,6 +473,115 @@ class ResponseMessageText:
             if part.snapshot is None:
                 break
         return "".join(text)
+
+
+@dataclass(slots=True)
+class ResponseCutoff:
+    """Reconcile a token cutoff before admitting any partial answer to HA."""
+
+    messages: list[ResponseMessageText] = field(default_factory=list)
+    slots: dict[int, tuple[str, str | None]] = field(default_factory=dict)
+    blocked: bool = False
+
+    def finish(self, message: ResponseMessageText, event: Any) -> None:
+        """Keep the closing metadata even for an incomplete item."""
+        message.done_item = event.item
+        if message.output_index is None:
+            message.output_index = getattr(event, "output_index", None)
+        message.item_id = message.item_id or getattr(event.item, "id", None)
+        self.messages.append(message)
+
+    def answer(
+        self, response: Any, active: ResponseMessageText, *, prefer_confirmed: bool
+    ) -> str:
+        """Use corroborated text only. Never fall back to a contradicted delta."""
+        if self.blocked:
+            return ""
+        output = provider_array(
+            getattr(response, "output", ()),
+            "response output",
+            max_items=MAX_OUTPUT_ITEMS,
+        )
+        ProviderOutputBudget().inspect(output)
+        snapshots = []
+        ids: set[str] = set()
+        for index, item in enumerate(output):
+            validate_response_item(item, done=False)
+            if item_id := getattr(item, "id", None):
+                if item_id in ids:
+                    return ""
+                ids.add(item_id)
+            if item.type == "function_call":
+                return ""
+            if item.type == "message":
+                snapshots.append((index, item))
+
+        # A terminal-only message cannot take the slot of streamed reasoning,
+        # a hosted tool or a different assistant item.
+        if output and any(
+            index >= len(output)
+            or output[index].type != kind
+            or item_id not in (None, getattr(output[index], "id", None))
+            for index, (kind, item_id) in self.slots.items()
+        ):
+            return ""
+
+        messages = list(self.messages)
+        if active.opened or active.parts:
+            messages.append(active)
+        if not messages:
+            # A terminal-only response still needs the same content checks.
+            messages = [ResponseMessageText() for _ in snapshots]
+        if output and len(messages) != len(snapshots):
+            return ""
+
+        answers: list[str] = []
+        pending: list[str] = []
+        for position, message in enumerate(messages):
+            done = message.done_item
+            if output:
+                index, snapshot = snapshots[position]
+                if message.output_index not in (None, index) or message.item_id not in (
+                    None,
+                    getattr(snapshot, "id", None),
+                ):
+                    return ""
+            else:
+                snapshot = done
+            stages = (message, done, snapshot)
+            marked = any(
+                getattr(stage, "phase", None) == "final_answer" for stage in stages
+            )
+            if marked and prefer_confirmed:
+                pending.clear()
+            if (
+                # Some streams omit both the closing item and the terminal
+                # output. Keep complete sentences only with no conflicting
+                # evidence and no unconfirmed tool-round preamble.
+                (snapshot is None and prefer_confirmed and not marked)
+                or (snapshot is not None and getattr(snapshot, "content", None) is None)
+                or any(
+                    getattr(stage, "phase", None) not in (None, "final_answer")
+                    or getattr(stage, "role", None) not in (None, "assistant")
+                    for stage in stages
+                )
+            ):
+                continue
+            status = getattr(snapshot, "status", None)
+            if status not in (None, "completed", "incomplete") or (
+                status and getattr(done, "status", None) not in (None, status)
+            ):
+                return ""
+            if done is not None and done is not snapshot:
+                message.reconcile(done)
+            if snapshot is not None:
+                message.reconcile(snapshot)
+            text = message.cutoff_text()
+            if status != "completed":
+                text = completed_cutoff_prefix(text)
+            if text.strip():
+                (answers if marked and prefer_confirmed else pending).append(text)
+        return "\n\n".join([*answers, *pending])
 
 
 _TEXT_EVENTS = {
@@ -525,6 +648,7 @@ async def ordered_output_events(
     recover_usage: Callable[[], Awaitable[None]] | None = None,
     record_web_search: Callable[[], None] | None = None,
     validate_native: Callable[[Any], None] | None = None,
+    cutoff: ResponseCutoff | None = None,
 ) -> AsyncGenerator[Any]:
     """Validate in wire order and present each indexed item as one HA entry."""
     budget = ProviderOutputBudget()
@@ -611,6 +735,30 @@ async def ordered_output_events(
                 anonymous_output_index=anonymous_output_index,
                 discard_snapshot=late_snapshot or defer_snapshot,
             )
+            # A later index may never reach presentation before a cutoff.
+            # Account for actions on the wire and unresolved item ordering.
+            if cutoff is not None and (
+                kind in _ARGUMENT_EVENTS
+                or (kind in {_ADDED, _DONE} and event.item.type == "function_call")
+                or (
+                    kind == "response.incomplete"
+                    and any(item.pending for item in items.values())
+                )
+            ):
+                cutoff.blocked = True
+            if cutoff is not None and kind == "response.incomplete":
+                for slot, owner in items.items():
+                    if owner.signature:
+                        cutoff.slots[slot] = (owner.signature[0], owner.item_id)
+                for slot, completed_identity in enumerate(
+                    legacy_items, start=len(items)
+                ):
+                    cutoff.slots[slot] = (completed_identity[0], completed_identity[1])
+                if legacy.signature:
+                    cutoff.slots[len(items) + len(legacy_items)] = (
+                        legacy.signature[0],
+                        legacy.item_id,
+                    )
             if (
                 kind == _DONE
                 and validate_native is not None

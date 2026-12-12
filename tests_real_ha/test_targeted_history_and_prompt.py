@@ -103,6 +103,94 @@ async def _read(hass, name, start, end, state="on"):
     )
 
 
+@pytest.mark.parametrize("withdraw", ["projection", "next_turn"])
+async def test_history_visibility_rechecked_at_sdk_boundary(
+    hass, freezer, monkeypatch, withdraw
+):
+    from custom_components.extended_openai_conversation_responses import model_tool_results
+    from custom_components.extended_openai_conversation_responses.built_in_functions import (
+        BUILT_IN_FUNCTION_PRESETS,
+    )
+    from tests_real_ha.test_cross_feature_acceptance import _agent, _say
+    from tests_real_ha.test_provider_wire_e2e import (
+        _chat_sse_text,
+        _chat_sse_tool_call,
+        _install_wire,
+    )
+
+    name = "get_time_in_state"
+    tool = next(item["tool"] for item in BUILT_IN_FUNCTION_PRESETS if item["implementation"] == name)
+    agent = await _agent(hass, functions=[tool])
+    await hass.async_start()
+    hass.states.async_set(_GARAGE, "on")
+    async_expose_entity(hass, conversation.DOMAIN, _GARAGE, True)
+    start = dt_util.utcnow() + timedelta(seconds=1)
+    end = start + timedelta(minutes=1)
+    freezer.move_to(end + timedelta(seconds=1))
+    args = {
+        "entity_id": _GARAGE, "state": "on",
+        "start_time": start.isoformat(), "end_time": end.isoformat(),
+    }
+    wire = _install_wire(monkeypatch, agent, [
+        _chat_sse_tool_call(name=name, arguments=args),
+        _chat_sse_text("One minute."), _chat_sse_text("No more data."),
+    ])
+    original = model_tool_results.project_tool_result_with_size
+    projected = []
+
+    async def project(content, **kwargs):
+        result = await original(content, **kwargs)
+        if content.tool_name == name and not projected:
+            projected.append(model_tool_results.serialize_model_tool_result(result[0]))
+            if withdraw == "projection":
+                async_expose_entity(hass, conversation.DOMAIN, _GARAGE, False)
+        return result
+
+    monkeypatch.setattr(model_tool_results, "project_tool_result_with_size", project)
+    result = await _say(hass, agent, "How long was the garage open?")
+    assert "observed_seconds_in_state" in projected[0]
+    if withdraw == "projection":
+        assert result.response.error_code
+        assert len(wire.requests) == 1
+        return
+    assert "observed_seconds_in_state" in str(wire.requests[1]["body"])
+    async_expose_entity(hass, conversation.DOMAIN, _GARAGE, False)
+    await _say(hass, agent, "And the previous hour?", result.conversation_id)
+    body = str(wire.requests[2]["body"])
+    assert "observed_seconds_in_state" not in body
+    assert "Result withheld" in body
+
+
+@pytest.mark.parametrize("before_sql", [True, False])
+async def test_recorder_withholds_completed_read_after_unexpose(
+    hass, freezer, monkeypatch, before_sql
+):
+    freezer.move_to("2026-11-02T12:00:00Z")
+    instance = await _start_recorder(hass)
+    hass.states.async_set(_GARAGE, "on")
+    start = dt_util.utcnow() + timedelta(seconds=1)
+    end = start + timedelta(minutes=1)
+    freezer.move_to(end + timedelta(seconds=1))
+    original = type(instance).async_add_executor_job
+    observed = []
+
+    async def read(self, fn, *args, **kwargs):
+        if fn is not history._read_evidence:
+            return await original(self, fn, *args, **kwargs)
+        if before_sql:
+            async_expose_entity(hass, conversation.DOMAIN, _GARAGE, False)
+        result = await original(self, fn, *args, **kwargs)
+        observed.append(result["observed_seconds_in_state"])
+        if not before_sql:
+            async_expose_entity(hass, conversation.DOMAIN, _GARAGE, False)
+        return result
+
+    monkeypatch.setattr(type(instance), "async_add_executor_job", read)
+    with pytest.raises(EntityNotExposed):
+        await _read(hass, "get_time_in_state", start, end)
+    assert observed == [60]
+
+
 @pytest.mark.parametrize("scenario", ["carried", "missing", "unavailable"])
 async def test_real_recorder_full_day_with_a_carried_state_or_a_gap(
     hass, freezer, scenario

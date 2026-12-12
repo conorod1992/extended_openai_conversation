@@ -217,6 +217,53 @@ async def test_image_only_on_wire_once(hass, still, capture, user_id, request):
     assert wire not in json.dumps(create.await_args.kwargs)
 
 
+async def test_camera_egress_rechecks_other_tool_evidence(hass, still, monkeypatch):
+    entity, chat, create, _ = _agent(hass, [_calls(_camera_call()), _answer()])
+    allowed = True
+    authorize = inspection.CameraInspection.authorized_to_send
+
+    async def revoke_during_camera_authorization(self, frame):
+        nonlocal allowed
+        result = await authorize(self, frame)
+        allowed = False
+        return result
+
+    def verify():
+        if not allowed:
+            raise HomeAssistantError("History access changed")
+
+    monkeypatch.setattr(inspection.CameraInspection, "authorized_to_send", revoke_during_camera_authorization)
+    with pytest.raises(HomeAssistantError, match="could not complete the camera inspection"):
+        await entity._async_handle_chat_log(
+            chat, [], EXPOSED, camera_route_is_current=lambda: True, before_provider_request=verify
+        )
+    assert create.await_count == 1
+    assert not allowed
+
+
+@pytest.mark.parametrize("change", ["source", "registry", "during_auth"])
+async def test_offered_camera_identity_is_bound_before_selection(hass, still, change):
+    definition, sources = inspection.camera_tool(hass, EXPOSED)
+    assert "camera-registry-id" not in json.dumps(definition)
+    checker = inspection.CameraInspection(hass, lambda: True, sources)
+    original = still.source
+    if change == "source":
+        still.source = Mock(available=True, is_on=True)
+    elif change == "registry":
+        still.registry_id = "reassigned"
+    else:
+        async def change_while_authorizing(_user):
+            still.source = Mock(available=True, is_on=True)
+            return still.user
+
+        hass.auth.async_get_user.side_effect = change_while_authorizing
+    with bind_active_ha_context(Context(user_id=still.user.id)):
+        assert await checker.acquire({"entity_id": ENTITY}) is None
+    assert sources[ENTITY].source() is original
+    assert checker.diagnostics["outcome"] == "camera_denied_or_unavailable"
+    still.fetch.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     "boundary", ["exposure", "read", "replacement", "registry", "route"]
 )
@@ -425,7 +472,7 @@ async def test_late_fetches_keep_the_camera_slot_but_cannot_send(
 
     still.fetch.side_effect = delayed
     checks = [
-        inspection.CameraInspection(hass, lambda: True, frozenset({ENTITY}))
+        inspection.CameraInspection(hass, lambda: True, inspection.camera_tool(hass, EXPOSED)[1])
         for _ in range(2)
     ]
     first = asyncio.create_task(checks[0].acquire({"entity_id": ENTITY}))
@@ -484,7 +531,7 @@ async def test_debug_preview_requires_current_camera_and_purges(hass, still, pur
 async def test_retained_frame_expires_independently_of_diagnostics(
     hass, still, monkeypatch
 ):
-    checker = inspection.CameraInspection(hass, lambda: True, frozenset({ENTITY}))
+    checker = inspection.CameraInspection(hass, lambda: True, inspection.camera_tool(hass, EXPOSED)[1])
     frame = await checker.acquire({"entity_id": ENTITY})
     assert frame is not None
     monkeypatch.setattr(debug, "DEBUG_CAMERA_FRAME_TTL", 0)
@@ -538,8 +585,12 @@ async def test_http_export_explicit_and_server_authorized(
     payload = json.loads(b"".join(included.chunks))
     assert b64decode(payload["camera_frame"]["data"]) == trace.camera_frame.data
     still.user.permissions.check_entity.return_value = False
-    denied = await view.get(*args, "with_camera_frame")
-    assert "camera_frame" not in json.loads(b"".join(denied.chunks))
+    with pytest.raises(web.HTTPNotFound) as denied:
+        await view.get(*args, "with_camera_frame")
+    assert "Uncheck" in denied.value.text
+    assert hass.data[debug_ui._DOWNLOADS] == 0
+    normal = await view.get(*args)
+    assert "camera_frame" not in json.loads(b"".join(normal.chunks))
 
 
 async def test_websocket_camera_links_require_current_frame_access(
@@ -581,6 +632,12 @@ async def test_websocket_camera_links_require_current_frame_access(
     connection.send_error.assert_called_once_with(
         1, "invalid_request", "Camera frame is unavailable"
     )
+    connection.send_result.reset_mock()
+    await handler(hass, connection, {**message, "action": "download", "include_camera_frame": True})
+    connection.send_result.assert_not_called()
+    assert "Uncheck" in connection.send_error.call_args.args[2]
+    await handler(hass, connection, {**message, "action": "download"})
+    assert connection.send_result.call_args.args[1]["path"].endswith(trace.debug_id)
 
 
 async def test_provider_rejection_never_leaks_or_retains_wire_image(

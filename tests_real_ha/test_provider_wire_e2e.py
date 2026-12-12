@@ -291,6 +291,91 @@ def _install_wire(monkeypatch: Any, agent: Any, replies: list[Any]) -> _Scripted
     return wire
 
 
+@pytest.mark.parametrize("when", ["before_menu", "before_send", "during_selection"])
+async def test_camera_menu_retires_changed_sources_or_permissions(
+    hass, monkeypatch, hass_admin_user, when,
+):
+    from custom_components.extended_openai_conversation_responses import conversation as runtime, entity
+    from custom_components.extended_openai_conversation_responses.camera_inspection import CAMERA_TOOL
+    from homeassistant.components import camera
+    from homeassistant.helpers import entity_registry as er
+    from homeassistant.setup import async_setup_component
+    from tests_real_ha.test_user_permission_acceptance import _say_as_user
+
+    fetches = []
+
+    class Still(camera.Camera):
+        _attr_should_poll = False
+        _attr_name = "Synthetic camera"
+        _attr_unique_id = "synthetic-camera-original"
+
+        async def async_camera_image(self, width=None, height=None):
+            fetches.append(self.unique_id)
+            return None
+
+    agent = await _agent(hass, API_MODE_RESPONSES, model="gpt-6.1-terra", camera_inspection=True)
+    assert await async_setup_component(hass, "camera", {})
+    component = hass.data[camera.DATA_COMPONENT]
+    original = Still()
+    await component.async_add_entities([original])
+    await hass.async_block_till_done()
+    entity_id = original.entity_id
+    async_expose_entity(hass, "conversation", entity_id, True)
+    replacement = Still()
+    replacement._attr_unique_id = "synthetic-camera-replacement"
+    replacement._attr_name = "Different camera at the same ID"
+    replacement.entity_id = entity_id
+    wire = _install_wire(monkeypatch, agent, [
+        _responses_sse_tool_call(name=CAMERA_TOOL, tool_arguments={"entity_id": entity_id}),
+        _responses_sse_text("The camera is unavailable."),
+    ])
+
+    async def replace_camera():
+        await original.async_remove(force_remove=True)
+        registry = er.async_get(hass)
+        if registry.async_get(entity_id):
+            registry.async_remove(entity_id)
+        await component.async_add_entities([replacement])
+        assert replacement.entity_id == entity_id
+        async_expose_entity(hass, "conversation", entity_id, True)
+
+    async def replace_after_offer(*args, **kwargs):
+        response = await wire.send(*args, **kwargs)
+        if len(wire.requests) == 1:
+            tools = wire.requests[0]["body"]["tools"]
+            assert any(t.get("name") == CAMERA_TOOL and entity_id in t["description"] for t in tools)
+            await replace_camera()
+        return response
+
+    prepare = runtime.async_prepare_exposed_entity_context
+    async def replace_before_menu(*args, **kwargs):
+        await prepare(*args, **kwargs)
+        await replace_camera()
+
+    revision = entity.async_prepared_input_revision
+    async def hide_before_send(*args, **kwargs):
+        result = await revision(*args, **kwargs)
+        async_expose_entity(hass, "conversation", entity_id, False)
+        return result
+
+    if when == "before_menu":
+        monkeypatch.setattr(runtime, "async_prepare_exposed_entity_context", replace_before_menu)
+    elif when == "before_send":
+        monkeypatch.setattr(entity, "async_prepared_input_revision", hide_before_send)
+    else:
+        monkeypatch.setattr(_raw_client(agent)._client, "send", replace_after_offer)
+    result = await _say_as_user(hass, agent, hass_admin_user, "Is a parcel visible?")
+    assert not fetches
+    if when != "during_selection":
+        assert not wire.requests
+        assert result.response.error_code
+        return
+    assert len(wire.requests) == 2
+    assert "camera_denied_or_unavailable" in str(wire.requests[1]["body"])
+    assert "input_image" not in str(wire.requests[1]["body"])
+    assert not fetches
+
+
 @pytest.mark.parametrize("api_mode", [API_MODE_RESPONSES, API_MODE_CHAT_COMPLETIONS])
 async def test_complex_function_schema_survives_real_sdk_request_wire(
     hass: HomeAssistant, monkeypatch: Any, api_mode: str

@@ -565,7 +565,7 @@ async def async_state_history(
         stopped = not (instance.recording and instance.enabled)
         authorize()
     try:
-        return await instance.async_add_executor_job(
+        result = await instance.async_add_executor_job(
             _read_evidence,
             instance,
             name,
@@ -581,4 +581,7 @@ async def async_state_history(
             ),
         )
     except HomeAssistantError, OSError, RuntimeError, SQLAlchemyError:
-        return _summarize(name, request, issues={"read_failed"}, failed=True)
+        result = _summarize(name, request, issues={"read_failed"}, failed=True)
+    # Visibility may change while queued or reading. A denial is not a DB error.
+    authorize()
+    return result

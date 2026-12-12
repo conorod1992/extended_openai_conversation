@@ -97,6 +97,12 @@ from .script_structure import (
     rewrite_script_actions,
     script_selector_fields,
 )
+from .shortcut_actions import (
+    SHORTCUT_VERSION,
+    SHORTCUT_VERSION_FIELD,
+    async_run_shortcut,
+    shortcut_records,
+)
 from .storage_namespaces import REQUEST_RULES_PREFIX as STORAGE_KEY_PREFIX
 from .strict_store import PropagatingWriteStore
 from .template_diagnostics import private_template_diagnostics
@@ -942,6 +948,7 @@ class RequestRules:
         expected_revision: str | None = None,
         check_configuration: Callable[[], None] | None = None,
         unclaimed_phrase: str | None = None,
+        shortcut: bool = False,
         report_save_outcome: bool = False,
     ) -> dict[str, Any]:
         """Create a Rule, checking its prepared configuration under the write lock.
@@ -958,6 +965,10 @@ class RequestRules:
             if len(self._rules) >= MAX_RULES:
                 raise ValueError("Request Rule limit reached")
             raw = dict(value)
+            if SHORTCUT_VERSION_FIELD in raw:
+                raise ValueError("Shortcut provenance is assigned by the assistant")
+            if shortcut:
+                raw[SHORTCUT_VERSION_FIELD] = SHORTCUT_VERSION
             raw.setdefault("id", uuid4().hex)
             raw.setdefault("order", len(self._rules))
             rule = validate_rule(raw)
@@ -1048,12 +1059,11 @@ class RequestRules:
         raw.setdefault("order", previous["order"])
         # Ignore caller-supplied provenance. Review at the owning write, using
         # the same rule that supplies field-only edits.
-        if FUNCTION_RESPONSE_VERSION_FIELD in previous:
-            raw[FUNCTION_RESPONSE_VERSION_FIELD] = previous[
-                FUNCTION_RESPONSE_VERSION_FIELD
-            ]
-        else:
-            raw.pop(FUNCTION_RESPONSE_VERSION_FIELD, None)
+        for field_name in (FUNCTION_RESPONSE_VERSION_FIELD, SHORTCUT_VERSION_FIELD):
+            if field_name in previous:
+                raw[field_name] = previous[field_name]
+            else:
+                raw.pop(field_name, None)
         _require_exact_integer_update(previous, raw)
         preserve_inactive = self.preserves_inactive_pattern(rule_id, raw)
         if (
@@ -2174,6 +2184,7 @@ def validate_rule(
         "ai_input_capture",
         "ai_input_custom",
         FUNCTION_RESPONSE_VERSION_FIELD,
+        SHORTCUT_VERSION_FIELD,
     }
     unknown = set(value) - allowed
     if unknown:
@@ -2320,6 +2331,21 @@ def validate_rule(
         )
     else:
         referenced_slots = _referenced_slots(action) | _legacy_action_slots(raw_action)
+    shortcut = SHORTCUT_VERSION_FIELD in value
+    if shortcut:
+        version = value[SHORTCUT_VERSION_FIELD]
+        if type(version) is not int or version != SHORTCUT_VERSION:
+            raise ValueError("Unsupported shortcut version")
+        if action_type != "local_action" or action["continue_to_ai"]:
+            raise ValueError(
+                "Shortcuts must stay local. Create a separate Request Rule for AI routing."
+            )
+        try:
+            shortcut_records(action["actions"], stored=True)
+        except ValueError as err:
+            raise ValueError(
+                f"{err}. Create a separate Request Rule for other actions."
+            ) from err
     response_version = value.get(FUNCTION_RESPONSE_VERSION_FIELD)
     if FUNCTION_RESPONSE_VERSION_FIELD in value and type(response_version) is not int:
         raise ValueError("Function response version must be an integer")
@@ -2364,6 +2390,7 @@ def validate_rule(
         "id": rule_id,
         "name": name,
         "enabled": enabled,
+        **({SHORTCUT_VERSION_FIELD: SHORTCUT_VERSION} if shortcut else {}),
         "phrases": phrases,
         "match_type": match_type,
         "action_type": action_type,
@@ -3877,6 +3904,23 @@ async def _async_evaluate_matched_rule(
                 return RuleEvaluation(
                     match, True, GUEST_MODE_UNAVAILABLE, successful=False
                 )
+        if SHORTCUT_VERSION_FIELD in rule:
+            # Resolve both responses before an effect can become irreversible.
+            success = resolve_slot_values(action["success_response"], match.slots)
+            failure = await async_run_shortcut(
+                hass,
+                executable_actions,
+                context,
+                policy,
+                resolve_slot_values(action["failure_response"], match.slots),
+                live_guest_policy,
+                commit_execution_snapshot,
+            )
+            if failure is not None:
+                return RuleEvaluation(
+                    match, True, failure, successful=False, terminal=True
+                )
+            return RuleEvaluation(match, True, success)
         try:
             script_actions = _native_action_sequence(executable_actions, match.slots)
             if live_guest_policy is not None:

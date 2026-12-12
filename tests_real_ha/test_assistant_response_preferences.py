@@ -36,11 +36,13 @@ from custom_components.extended_openai_conversation_responses.management_ui impo
     persisted_config_projection,
 )
 from homeassistant.components import conversation
+from homeassistant.components.conversation.chat_log import DATA_CHAT_LOGS
 from homeassistant.exceptions import HomeAssistantError
 from tests_real_ha.chat_sessions import async_get_chat_session
 from tests_real_ha.test_assist_streaming_speech_processing import (
     _final_speech,
     _progressive_text,
+    _record_assist_tts,
     _run_assist,
     _speech_agent,
 )
@@ -345,6 +347,7 @@ async def test_assist_cutoff_notice_does_not_repeat_streamed_answer(
     progress = _progressive_text(events)
     assert progress.count(answer) == 1
     assert progress.count(OUTPUT_CUTOFF_NOTICE) == 1
+    assert progress.split() == f"{answer} {OUTPUT_CUTOFF_NOTICE}".split()
     assert _final_speech(events).count(answer) == 1
     assert len(wire.requests) == 1
 
@@ -491,6 +494,142 @@ async def test_assist_streams_confirmed_final_answer_with_tools_before_terminal(
     else:
         assert progress.strip() == _final_speech(events) == answer
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "opening-commentary", "late-commentary", "terminal-commentary",
+        "done-commentary", "terminal-role", "terminal-unknown-phase",
+        "terminal-identity", "terminal-text", "deferred-call", "replaced-reasoning",
+    ],
+)
+async def test_cutoff_reconciles_every_stage_before_speaking_or_saving(
+    hass, hass_ws_client, monkeypatch, change,
+):
+    agent = await _speech_agent(hass, api_mode=API_MODE_RESPONSES)
+    tts = await _record_assist_tts(hass, monkeypatch)
+    calls = await _prepare_service(hass)
+    claim = "I switched off the provider wire test light. All the lights are now off. "
+    opening, delta, done, end = [
+        json.loads(line[6:]) for line in _responses_sse_text(claim).splitlines()
+        if line.startswith(b"data: {")
+    ]
+    done["item"]["status"] = "incomplete"
+    end["type"] = "response.incomplete"
+    end["response"].update(
+        status="incomplete", incomplete_details={"reason": "max_output_tokens"},
+    )
+    final = end["response"]["output"][0]
+    final["status"] = "incomplete"
+    stream = [opening, delta, done, end]
+    if change == "opening-commentary":
+        opening["item"]["phase"] = "commentary"
+    elif change == "late-commentary":
+        done["item"]["phase"] = final["phase"] = "commentary"
+    elif change == "terminal-commentary":
+        final["phase"] = "commentary"
+        stream.remove(done)
+    elif change == "done-commentary":
+        done["item"]["phase"] = "commentary"
+    elif change == "terminal-role":
+        final["role"] = "user"
+    elif change == "terminal-unknown-phase":
+        final["phase"] = "progress"
+    elif change == "terminal-identity":
+        final["id"] = "different-item"
+    elif change == "terminal-text":
+        final["content"][0]["text"] = "Unrelated answer."
+    elif change == "replaced-reasoning":
+        opening["item"] = {"type":"reasoning", "id":"reasoning", "summary":[]}
+        stream = [opening, end]
+    elif change == "deferred-call":
+        # Index 1 is buffered while the first item is unfinished.
+        stream[2] = {
+            "type": "response.output_item.added", "output_index": 1, "sequence_number": 2,
+            "item": {
+                "id": "call", "type": "function_call", "status": "in_progress",
+                "name": "execute_services", "arguments": "", "call_id": "call-test",
+            },
+        }
+    body = "".join(f"data: {json.dumps(frame)}\n\n" for frame in stream).encode()
+    wire = _install_wire(monkeypatch, agent, [body, _responses_sse_text("A follow-up.")])
+    client = await hass_ws_client(hass)
+    events = await _run_assist(
+        client, pipeline_id=agent.entity_id, conversation_id="unsafe-cutoff",
+        end_stage="tts", text="Turn off the provider wire test light",
+    )
+    assert any(tool["name"] == "execute_services" for tool in wire.requests[0]["body"]["tools"])
+    assert _final_speech(events) == OUTPUT_LIMIT_MESSAGE
+    assert OUTPUT_LIMIT_MESSAGE in "".join(tts)
+    saved = [item.content for log in hass.data[DATA_CHAT_LOGS].values()
+             for item in log.content if getattr(item, "role", "") == "assistant"]
+    await _run_assist(
+        client, pipeline_id=agent.entity_id, conversation_id="unsafe-cutoff",
+        text="What about the bedroom?",
+    )
+    assert not calls
+    assert len(wire.requests) == 2
+    output = str((tts, _progressive_text(events), saved, wire.requests[1]["body"]))
+    assert "switched off" not in output
+    assert "Unrelated answer" not in output
+
+
+@pytest.mark.parametrize(
+    "snapshot", ["longer", "empty", "no-tools", "next-item", "midword", "raw-midword"]
+)
+async def test_cutoff_delivers_only_the_remaining_answer(
+    hass, hass_ws_client, monkeypatch, snapshot,
+):
+    agent = await _speech_agent(
+        hass, api_mode=API_MODE_RESPONSES,
+        speech_processing_enabled=snapshot != "raw-midword",
+        **({CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION: 0} if snapshot == "no-tools" else {}),
+    )
+    tts = await _record_assist_tts(hass, monkeypatch)
+    first, second = "Start with a clean filter.", "Then check the vent."
+    opening, delta, done, end = [
+        json.loads(line[6:]) for line in _responses_sse_text(first + " ").splitlines()
+        if line.startswith(b"data: {")
+    ]
+    end["type"] = "response.incomplete"
+    end["response"].update(
+        status="incomplete", incomplete_details={"reason": "max_output_tokens"},
+    )
+    final = end["response"]["output"][0]
+    final["status"] = "incomplete"
+    if snapshot != "no-tools":
+        opening["item"]["phase"] = done["item"]["phase"] = final["phase"] = "final_answer"
+    frames = [opening, delta]
+    if snapshot in ("empty", "no-tools"):
+        end["response"]["output"] = []
+    elif snapshot.endswith("midword"):
+        delta["delta"] = "Start with a clean fil"
+    elif snapshot == "longer":
+        final["content"][0]["text"] += second + " Also try"
+    else:
+        frames.append(done)
+        other = _response_text_item(second + " Also try")
+        other.update(id="suffix", status="incomplete")
+        end["response"]["output"] = [done["item"], other]
+        frames += [
+            {**opening, "output_index":1, "item":{**other, "content":[], "status":"in_progress"}},
+            {**delta, "output_index":1, "item_id":"suffix", "delta":second + " Also try"},
+        ]
+    frames.append(end)
+    body = "".join(
+        f"data: {json.dumps(dict(frame, sequence_number=i))}\n\n"
+        for i, frame in enumerate(frames)
+    ).encode()
+    wire = _install_wire(monkeypatch, agent, [body])
+    events = await _run_assist(
+        await hass_ws_client(hass), pipeline_id=agent.entity_id,
+        conversation_id="cutoff-remainder", end_stage="tts",
+    )
+    expected = [first, *([second] if snapshot in ("longer", "next-item") else []), OUTPUT_CUTOFF_NOTICE]
+    for output in (_progressive_text(events), _final_speech(events), "".join(tts)):
+        assert output.split() == " ".join(expected).split()
+    assert len(wire.requests) == 1
 
 
 @pytest.mark.parametrize("complete_sentence", [True, False], ids=["usable", "empty"])
