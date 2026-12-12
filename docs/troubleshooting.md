@@ -172,6 +172,17 @@ A later manual or automation adjustment is respected. Pending restoration
 can continue after the window ends.
 [Quiet Hours device status and restoration](features/quiet-hours.md#retrying-restoration)
 
+## I need to change a provider connection
+
+For a new key on the same connection, use **Change API key** in **Diagnostics**.
+For a different provider or endpoint, use **Reconfigure** on the parent entry
+in **Settings → Devices & services**. Both changes affect every assistant and
+AI Task on that entry. [Review the steps before changing the connection](getting-started/manage-connection.md).
+
+If Home Assistant cannot confirm an update, check whether the entry loaded
+and run diagnostics before retrying. A successful model list check does not
+confirm access to an individual model.
+
 ## Use Test agent
 
 Select the conversation agent under **Extended OpenAI → Usage & Maintenance → Diagnostics**, then choose **Run diagnostics** in **Test assistant**. Conversation-agent reconfiguration in **Settings → Devices & services** directs you to this panel.

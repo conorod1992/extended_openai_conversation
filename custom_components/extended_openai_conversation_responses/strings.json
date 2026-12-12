@@ -44,7 +44,7 @@
       },
       "reauth_confirm": {
         "title": "Reauthenticate Extended OpenAI",
-        "description": "Enter a valid API key. Existing provider and endpoint settings will be preserved.",
+        "description": "Enter a key for the existing provider. This affects every assistant and AI Task sharing this entry. If the connection skips the model list check, the key can be saved without testing it. To change the destination, use Reconfigure.",
         "data": {
           "api_key": "[%key:common::config_flow::data::api_key%]"
         }
@@ -97,7 +97,7 @@
       "provider_incompatible": "Could not validate “{agent}” for this provider. Check its model, tools and Request Rules before trying again.",
       "provider_update_uncertain": "The update could not be confirmed. Check the entry and run diagnostics before trying again.",
       "provider_updated": "Home Assistant accepted the connection settings. Check the entry status and run diagnostics for each assistant after setup. Model access has not been verified.",
-      "reauth_successful": "Provider credentials updated successfully.",
+      "reauth_successful": "Home Assistant accepted the key. Check that the entry loads and run Diagnostics to verify access.",
       "reauth_failed": "The provider connection could not be found. Reopen its settings and try again."
     },
     "error": {

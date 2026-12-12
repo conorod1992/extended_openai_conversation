@@ -409,7 +409,10 @@ async def test_replace_api_key_rejects_empty_or_non_string_before_validation(
         (HomeAssistantError("provider settings changed"), "invalid_request"),
         (RuntimeError("runtime unavailable"), "invalid_request"),
         (ValueError("invalid request"), "invalid_request"),
-        (provider_credentials.ProviderCommitError("check before retrying"), "eoai_mutation_uncertain"),
+        (
+            provider_credentials.ProviderCommitError("check before retrying"),
+            "eoai_mutation_uncertain",
+        ),
     ],
 )
 async def test_websocket_update_api_key_translates_expected_failures(

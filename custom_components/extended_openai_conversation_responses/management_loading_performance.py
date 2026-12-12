@@ -30,11 +30,13 @@ from .const import (
     CONF_GUEST_POLICY_VERSION,
     CONF_GUEST_SEPARATE_CONTROL_RESTRICTIONS,
     CONF_KNOWLEDGE_ENABLED,
+    CONF_SKIP_AUTHENTICATION,
     CONF_TEMPORARY_MEMORY,
     DEFAULT_API_PROVIDER,
     DEFAULT_ARCHIVE_ENABLED,
     DEFAULT_CHAT_MODEL,
     DEFAULT_FUNCTION_GROUPS,
+    DEFAULT_SKIP_AUTHENTICATION,
     DEFAULT_TEMPORARY_MEMORY,
     DOMAIN,
     GUEST_POLICY_VERSION,
@@ -90,7 +92,6 @@ def _agent_identity(
     return {
         "entry_id": entry.entry_id,
         "entry_title": entry.title,
-        "provider_revision": provider_revision(entry),
         "subentry_id": subentry.subentry_id,
         "title": subentry.title,
         "provider": provider,
@@ -313,6 +314,15 @@ async def async_agent_catalog(
                     "function_count": None,
                     "feature_status": {},
                 }
+            if is_admin:
+                # Only the admin catalogue owns the key editor. Keep these out
+                # of the other views that also use the assistant snapshot.
+                snapshot["provider_revision"] = provider_revision(entry)
+                snapshot["provider_validation_skipped"] = bool(
+                    entry.data.get(
+                        CONF_SKIP_AUTHENTICATION, DEFAULT_SKIP_AUTHENTICATION
+                    )
+                )
             agents.append(overview_agent_projection(snapshot, is_admin=is_admin))
             snapshot_timings.append(timing)
     timings: dict[str, Any] = {

@@ -174,3 +174,27 @@ test("Provider key replacement keeps the reviewed connection across a stale save
   await expect(button).toBeFocused();
   await expectHarnessClean(page, errors);
 });
+
+
+test("The key editor discloses a skipped check before saving and uses the new revision next time", async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.setViewportSize({width:320, height:720});
+  await page.goto(fixtureUrl("usage-maintenance/diagnostics", "&skip_provider_probe=1"));
+  const panel = page.locator("extended-openai-management-panel");
+  const dialog = panel.locator("#eoc-api-key-dialog");
+  for (const value of ["first-synthetic", "second-synthetic"]) {
+    await panel.locator("#eoc-change-api-key").press("Enter");
+    await expect(dialog).toContainText("skips the model list check");
+    await expect(dialog.locator("#eoc-api-key-save")).toHaveText("Replace without testing");
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    const input = dialog.locator("#eoc-new-api-key");
+    await expect(input).toHaveValue("");
+    await input.fill(value);
+    await input.press("Enter");
+    await expect(dialog).toBeHidden();
+  }
+  expect(await page.evaluate(() => window.browserHarness.calls
+    .filter(call => call.type.endsWith("/update_api_key"))
+    .map(call => call.provider_revision))).toEqual(["fixture-revision", "updated-revision"]);
+  await expectHarnessClean(page, errors);
+});

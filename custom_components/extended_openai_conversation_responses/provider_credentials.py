@@ -379,12 +379,12 @@ class ProviderChange:
                 saved_rules = []
                 if child.subentry_type == "conversation":
                     rules = await async_get_request_rules(hass, self.entry_id, child_id)
-                    rule_revisions.append((rules, rules.revision()))
-                    snapshot = rules.snapshot()
-                    if endpoint_changed and snapshot.get("routing_unavailable"):
+                    if endpoint_changed and not rules.routing_available:
                         raise HomeAssistantError(
                             "Repair Request Rules before changing the endpoint"
                         )
+                    snapshot = rules.snapshot()
+                    rule_revisions.append((rules, snapshot["revision"]))
                     saved_rules = snapshot["rules"]
                 await async_validate_agent_provider_request(
                     hass,
@@ -398,7 +398,13 @@ class ProviderChange:
                 )
             except HomeAssistantError as err:
                 raise incompatible_provider_agent(child.title, err) from err
-        if any(rules.revision() != revision for rules, revision in rule_revisions):
+        # An unreadable first write can invalidate the rules manager while
+        # leaving the same digest as the original empty configuration.
+        if any(
+            (endpoint_changed and not rules.routing_available)
+            or rules.revision() != revision
+            for rules, revision in rule_revisions
+        ):
             raise ProviderChangeConflict(
                 "Request Rules changed during provider validation; retry with the latest settings"
             )

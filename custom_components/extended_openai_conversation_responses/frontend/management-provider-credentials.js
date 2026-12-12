@@ -114,6 +114,7 @@ function resetDiagnosticsAfterCredentialUpdate(panel, result) {
 function ensureApiKeyDialog(panel, agent) {
   const root = panel.shadowRoot;
   if (!root || root.querySelector("#eoc-api-key-dialog")) return;
+  const skipCheck = agent.provider_validation_skipped === true;
   const dialog = document.createElement("dialog");
   dialog.id = "eoc-api-key-dialog";
   dialog.className = "editor-dialog";
@@ -125,10 +126,12 @@ function ensureApiKeyDialog(panel, agent) {
         <p class="eoc-api-key-dialog-copy">Enter the replacement API key for ${panel._e(providerLabel(agent?.provider))}. Existing provider and endpoint settings are kept.</p>
         <p class="eoc-provider-scope"><strong>Affects this provider connection:</strong> ${panel._e(providerCredentialScope(agent))}</p>
         <label>New API key<input id="eoc-new-api-key" class="eoc-api-key-input" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required></label>
-        <small>The saved key is never displayed here. Extended OpenAI validates the replacement before saving it unless this provider connection is explicitly configured to skip authentication.</small>
+        <small>The saved key is never displayed here. ${skipCheck
+          ? "This connection skips the model list check. Requests will use the replacement key even though it has not been tested."
+          : "Extended OpenAI will ask the provider for a model list using this key before saving it. This does not verify access to a specific model."}</small>
         <div id="eoc-api-key-error" class="inline-error eoc-api-key-error" role="alert"></div>
       </div>
-      <div class="dialog-actions"><button type="button" class="secondary" id="eoc-api-key-cancel">Cancel</button><button type="submit" id="eoc-api-key-save">Validate & replace</button></div>
+      <div class="dialog-actions"><button type="button" class="secondary" id="eoc-api-key-cancel">Cancel</button><button type="submit" id="eoc-api-key-save">${skipCheck ? "Replace without testing" : "Validate & replace"}</button></div>
     </form>`;
   const dialogHost = root.querySelector("#eoc-dialog-host") || root;
   dialogHost.append(dialog);
@@ -155,7 +158,7 @@ function ensureApiKeyDialog(panel, agent) {
     error.textContent = "";
     const previousLabel = save.textContent;
     setDialogBusy(dialog, true);
-    save.textContent = "Validating…";
+    save.textContent = skipCheck ? "Updating…" : "Validating…";
     const submission = captureConfigurationOwner(panel);
     const revision = agent.provider_revision;
     try {

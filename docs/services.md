@@ -43,7 +43,7 @@ key to that destination. Check the endpoint and credentials together.
 
 A successful update retries setup for an enabled entry whose previous setup failed. Successfully validating an unchanged key also retries setup, allowing recovery after provider-side access is repaired. Disabled entries remain disabled; a changed, loaded entry uses its normal update-listener reload.
 
-Home Assistant can log the original action arguments when a background `change_config` call fails. For API key updates, use **Replace API key** in Management or Home Assistant's reauthentication flow to keep the key out of the action arguments.
+Home Assistant can log the original action arguments when a background `change_config` call fails. For API key updates, use [Change API key](getting-started/manage-connection.md#change-just-the-key) or Home Assistant's reauthentication flow to keep the key out of the action arguments.
 
 ## Request image analysis
 

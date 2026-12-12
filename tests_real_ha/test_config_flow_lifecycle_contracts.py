@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from copy import deepcopy
 from unittest.mock import AsyncMock, patch
 
@@ -503,6 +504,26 @@ async def test_reauth_does_not_send_a_key_to_another_destination(hass):
 
 
 @pytest.mark.asyncio
+async def test_reauth_refuses_blank_key_even_when_model_probe_is_skipped(hass):
+    entry = _entry(data={CONF_API_KEY: "existing", CONF_SKIP_AUTHENTICATION: True})
+    entry.add_to_hass(hass)
+    flow = await entry.start_reauth_flow(hass)
+    with (
+        patch(f"{CONFIG_FLOW_MODULE}.get_authenticated_client", AsyncMock()) as probe,
+        patch.object(hass.config_entries, "async_schedule_reload") as schedule,
+    ):
+        result = await _confirm(hass, flow, api_key="   ")
+        assert entry.data[CONF_API_KEY] == "existing"
+        assert result["errors"] == {CONF_API_KEY: "invalid_auth"}
+        probe.assert_not_awaited()
+        schedule.assert_not_called()
+        result = await _confirm(hass, result)
+        assert result["reason"] == "reauth_successful"
+        assert entry.data[CONF_API_KEY] == "replacement-key"
+        schedule.assert_called_once_with(entry.entry_id)
+
+
+@pytest.mark.asyncio
 async def test_reauth_invalid_legacy_endpoint_keeps_credential(hass, monkeypatch):
     monkeypatch.delenv("OPENAI_API_VERSION", raising=False)
     entry = _entry(data={CONF_API_KEY: "old", CONF_API_PROVIDER: "azure"})
@@ -608,7 +629,9 @@ async def test_provider_change_does_not_claim_rollback_on_reload_error(hass, sou
         ),
     ):
         if source == "management":
-            with pytest.raises(credentials.ProviderCommitError, match="before retrying") as err:
+            with pytest.raises(
+                credentials.ProviderCommitError, match="before retrying"
+            ) as err:
                 await credentials.async_replace_api_key(hass, entry, "replacement-key")
             assert "private" not in str(err.value)
         else:
@@ -652,6 +675,9 @@ async def test_old_management_page_cannot_forward_a_key_after_native_reconfigure
     from custom_components.extended_openai_conversation_responses import (
         provider_credentials,
     )
+    from custom_components.extended_openai_conversation_responses.management_loading_performance import (
+        async_agent_catalog,
+    )
     from tests_real_ha.test_management_backend_acceptance import (
         WS_COMMAND,
         _admin_client,
@@ -674,9 +700,16 @@ async def test_old_management_page_cannot_forward_a_key_after_native_reconfigure
         response = await client.receive_json()
         assert response["success"]
         assert "synthetic-old" not in repr(response)
-        return response["result"]["agents"][0]["provider_revision"]
+        row = response["result"]["agents"][0]
+        assert row["provider_validation_skipped"] is True
+        return row["provider_revision"]
 
     previous = await revision()
+    public = await async_agent_catalog(hass, "viewer", is_admin=False)
+    assert public["agents"]
+    for row in public["agents"]:
+        assert "provider_revision" not in row
+        assert "provider_validation_skipped" not in row
     review = await _review(
         hass, entry, base_url="https://other.example/v1", skip_authentication=True
     )
@@ -734,12 +767,12 @@ async def test_cancel_during_provider_probe_cannot_apply_settings(hass, kind):
         patch(f"{CONFIG_FLOW_MODULE}.get_authenticated_client", cancel),
         patch.object(hass.config_entries, "async_schedule_reload") as schedule,
     ):
-        try:
-            await _confirm(
+        # Some Core versions discard the response for an already closed flow.
+        with suppress(UnknownFlow):
+            result = await _confirm(
                 hass, review, **({"confirm": True} if kind == "reconfigure" else {})
             )
-        except UnknownFlow:
-            pass  # Some Core versions discard the response for an already closed flow.
+            assert result["reason"] == "provider_changed"
         assert entry.data == original
         schedule.assert_not_called()
 
@@ -775,3 +808,64 @@ async def test_reconfigure_cannot_publish_while_old_connection_is_loading(hass):
             release.set()
             await setup
             await hass.async_block_till_done()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("concurrent", ["child", "rules", "unreadable"])
+async def test_reconfigure_requires_current_dependants_at_commit(hass, concurrent):
+    """A first write with unreadable recovery can leave the original empty digest."""
+    from custom_components.extended_openai_conversation_responses import (
+        provider_credentials as credentials,
+    )
+    from custom_components.extended_openai_conversation_responses.request_rules import (
+        async_get_request_rules,
+    )
+
+    entry = _shared_connection(hass)
+    original = dict(entry.data)
+    child = next(
+        s for s in entry.subentries.values() if s.subentry_type == "conversation"
+    )
+    rules = await async_get_request_rules(hass, entry.entry_id, child.subentry_id)
+    revision = rules.revision()
+    review = await _review(hass, entry)
+
+    async def concurrent_edit(_hass, subentry_type, *args, **kwargs):
+        if subentry_type != "ai_task_data":
+            return
+        if concurrent == "child":
+            hass.config_entries.async_update_subentry(
+                entry, child, data={**child.data, "chat_model": "different"}
+            )
+        elif concurrent == "rules":
+            await rules.async_set_defaults(rules.snapshot()["defaults"])
+            assert rules.revision() != revision
+        else:
+            save = rules._store.async_save
+
+            async def lost_ack(data):
+                await save(data)
+                raise OSError("lost acknowledgement")
+
+            with (
+                patch.object(rules._store, "async_save", lost_ack),
+                patch.object(
+                    rules._store, "async_load", AsyncMock(side_effect=OSError)
+                ),
+                pytest.raises(OSError, match="lost acknowledgement"),
+            ):
+                await rules.async_set_defaults(rules.snapshot()["defaults"])
+            assert not rules.routing_available
+            assert rules.revision() == revision
+
+    with (
+        patch(f"{CONFIG_FLOW_MODULE}.get_authenticated_client", AsyncMock()),
+        patch.object(
+            credentials, "async_validate_agent_provider_request", concurrent_edit
+        ),
+        patch.object(hass.config_entries, "async_schedule_reload") as schedule,
+    ):
+        result = await _confirm(hass, review, confirm=True)
+        assert result["reason"] == "provider_changed"
+        assert entry.data == original
+        schedule.assert_not_called()

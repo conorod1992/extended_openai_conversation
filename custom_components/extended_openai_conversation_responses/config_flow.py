@@ -717,7 +717,9 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
         if self._reauth_entry is None:
             return self.async_abort(reason="reauth_failed")
         errors: dict[str, str] = {}
-        if user_input is not None:
+        if user_input is not None and not user_input[CONF_API_KEY].strip():
+            errors[CONF_API_KEY] = "invalid_auth"
+        elif user_input is not None:
             entry = self._reauth_entry
             try:
                 require_current_provider(
