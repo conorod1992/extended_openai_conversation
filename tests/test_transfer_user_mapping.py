@@ -15,6 +15,10 @@ from custom_components.extended_openai_conversation_responses.conversation_archi
     ArchiveSession,
 )
 from custom_components.extended_openai_conversation_responses.memory import MemoryRecord
+from custom_components.extended_openai_conversation_responses.shortcut_policy import (
+    shortcut_creator_ids,
+    shortcut_grant_summary,
+)
 from custom_components.extended_openai_conversation_responses.temporary_memory import (
     TemporaryMemoryRecord,
 )
@@ -55,6 +59,43 @@ async def test_restore_maps_selected_shortcut_creators_by_user_id(same_install):
     assert mapped.raw_configuration["shortcut_creators"] == [target_id]
 
 
+@pytest.mark.parametrize("policy", ["off", "admins", "anyone"])
+@pytest.mark.parametrize("same_install", [True, False])
+async def test_restore_keeps_dormant_shortcut_selection_without_activating_it(
+    policy, same_install
+):
+    config = {"shortcut_creation": policy, "shortcut_creators": ["source-a"]}
+    prepared = replace(_prepared(), config=config, raw_configuration=config)
+    selected = [transfer.SECTION_CONFIGURATION]
+    target_id = "source-a" if same_install else "destination-a"
+    hass = SimpleNamespace(
+        auth=_Auth([
+            SimpleNamespace(id=target_id, name="A", is_active=True),
+            SimpleNamespace(id="inactive", name="A", is_active=False),
+        ])
+    )
+    assert transfer.transfer_user_scope_ids(prepared, selected) == {"source-a"}
+    assert not transfer.transfer_user_scope_ids(prepared, [])
+    plan = await transfer.async_user_scope_mapping_plan(hass, prepared, selected)
+    assert plan["missing_source_user_ids"] == ([] if same_install else ["source-a"])
+    if not same_install:
+        with pytest.raises(backup.BackupError, match="unavailable"):
+            await transfer.async_user_scope_mapping_plan(
+                hass, prepared, selected, {"source-a": "inactive"}
+            )
+        plan = await transfer.async_user_scope_mapping_plan(
+            hass, prepared, selected, {"source-a": target_id}
+        )
+    mapped = await transfer.async_apply_user_scope_mappings(
+        prepared, selected, plan["resolved"]
+    )
+    for saved in (mapped.config, mapped.raw_configuration):
+        assert saved == {"shortcut_creation": policy, "shortcut_creators": [target_id]}
+        assert not shortcut_creator_ids(saved)
+        assert shortcut_grant_summary(saved)["selected_users"] == 0
+        assert shortcut_creator_ids({**saved, "shortcut_creation": "selected"}) == {target_id}
+
+
 def test_malformed_voice_owner_values_are_never_rebound_during_restore():
     configuration = {
         "voice_default_user_id": " user:alice",
@@ -83,7 +124,7 @@ async def test_old_configuration_backup_defaults_to_shortcut_creation_off():
     assert not snapshot["shortcut_creation_in_guest_mode"]
 
 
-def test_restore_preserves_legacy_voice_fallback_and_rejects_invalid_default_types():
+async def test_restore_preserves_legacy_voice_fallback_and_rejects_invalid_default_types(hass):
     legacy = {
         "voice_unmapped_policy": "device_mapping",
         "voice_default_user_id": " user:alice ",

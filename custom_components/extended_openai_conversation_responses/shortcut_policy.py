@@ -21,16 +21,21 @@ SHORTCUT_CONFIG_FIELDS = frozenset(
 )
 
 
-def shortcut_creator_ids(config: Mapping[str, Any]) -> frozenset[str]:
-    """Return HA user IDs that actually grant access in this configuration."""
+def saved_shortcut_creator_ids(config: Mapping[str, Any]) -> frozenset[str]:
+    """Include saved selections while a different creation policy is active."""
     ids = config.get(CONF_SHORTCUT_CREATORS)
-    if (
-        config.get(CONF_SHORTCUT_CREATION) != "selected"
-        or not isinstance(ids, list)
-        or not all(isinstance(item, str) and item for item in ids)
+    if not isinstance(ids, list) or not all(
+        isinstance(item, str) and item for item in ids
     ):
         return frozenset()
     return frozenset(ids)
+
+
+def shortcut_creator_ids(config: Mapping[str, Any]) -> frozenset[str]:
+    """Return HA user IDs that actually grant access in this configuration."""
+    if config.get(CONF_SHORTCUT_CREATION) != "selected":
+        return frozenset()
+    return saved_shortcut_creator_ids(config)
 
 
 def shortcut_configuration_key(config: Mapping[str, Any]) -> tuple[Any, Any, Any]:

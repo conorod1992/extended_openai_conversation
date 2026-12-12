@@ -32,6 +32,7 @@ from .bounded_json import JSONBudgetExceeded, check_utf8_budget
 from .const import (
     AGENT_CONFIG_EXPORT_VERSION,
     CONF_ARCHIVE_RETENTION_DAYS,
+    CONF_CAMERA_INSPECTION,
     CONF_SHORTCUT_CREATORS,
     CONF_VOICE_DEFAULT_USER_ID,
     CONF_VOICE_DEVICE_MAPPINGS,
@@ -84,7 +85,7 @@ from .secret_redaction import (
     redact_secrets,
     restore_redacted_secrets,
 )
-from .shortcut_policy import shortcut_creator_ids, shortcut_grant_summary
+from .shortcut_policy import saved_shortcut_creator_ids, shortcut_grant_summary
 from .strict_json import finite_json_loads
 from .temporary_memory import (
     TemporaryMemoryRecord,
@@ -316,7 +317,7 @@ def transfer_user_scope_ids(
     )
     if SECTION_CONFIGURATION in selected_set and prepared.config is not None:
         user_ids.update(_configured_voice_owner_ids(prepared.config))
-        user_ids.update(shortcut_creator_ids(prepared.config))
+        user_ids.update(saved_shortcut_creator_ids(prepared.config))
     return frozenset(user_ids)
 
 
@@ -390,7 +391,7 @@ async def async_user_scope_mapping_plan(
         else set()
     )
     shortcut_sources = (
-        shortcut_creator_ids(prepared.config)
+        saved_shortcut_creator_ids(prepared.config)
         if SECTION_CONFIGURATION in selected and prepared.config is not None
         else frozenset()
     )
@@ -497,7 +498,7 @@ def _map_configuration_users(value: Any, mapping: Mapping[str, str]) -> Any:
         result[CONF_SHORTCUT_CREATORS] = sorted(
             {
                 mapping[user_id]
-                for user_id in shortcut_creator_ids(result)
+                for user_id in saved_shortcut_creator_ids(result)
                 if user_id in mapping
             }
         )
@@ -2156,6 +2157,11 @@ async def async_materialize_restore(
                 preview.pop(key, None)
     preview["configuration"] = SECTION_CONFIGURATION in selected
     if preview["configuration"]:
+        if (
+            target.config.get(CONF_CAMERA_INSPECTION) is True
+            and subentry.data.get(CONF_CAMERA_INSPECTION) is not True
+        ):
+            preview["enables_camera_inspection"] = True
         preview["shortcut_creation"] = {
             "current": shortcut_grant_summary(subentry.data),
             "restored": shortcut_grant_summary(target.config),

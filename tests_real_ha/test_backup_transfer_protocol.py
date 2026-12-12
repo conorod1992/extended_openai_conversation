@@ -314,6 +314,7 @@ async def test_restore_reviews_exact_privacy_references_and_revalidates_destinat
             "guest_control_excluded_labels": [label.label_id, "source-label"],
             "voice_scope_policy": "device_mapping",
             "voice_device_mappings": assignments,
+            "camera_inspection": True,
             "shortcut_creation": "selected",
             "shortcut_creators": ["source-owner"],
             "shortcut_creation_in_guest_mode": True,
@@ -334,6 +335,7 @@ async def test_restore_reviews_exact_privacy_references_and_revalidates_destinat
     assert schedule_only["success"], schedule_only
     assert schedule_only["result"]["preview_token"]
     assert "destination_references" not in schedule_only["result"]["preview"]
+    assert not schedule_only["result"]["preview"].get("enables_camera_inspection")
 
     selection = {"session_id": session_id, "sections": ["configuration"]}
     needs_owner = await call("import_inspect", selection)
@@ -344,6 +346,7 @@ async def test_restore_reviews_exact_privacy_references_and_revalidates_destinat
     preview = await call("import_inspect", selection)
     assert preview["success"], preview
     result = preview["result"]
+    assert result["preview"]["enables_camera_inspection"] is True
     assert result["preview"]["shortcut_creation"] == {
         "current": {"policy": "off", "selected_users": 0, "guest_mode": False},
         "restored": {"policy": "selected", "selected_users": 1, "guest_mode": True},
@@ -383,6 +386,7 @@ async def test_restore_reviews_exact_privacy_references_and_revalidates_destinat
     )
     assert applied["success"], applied
     restored = _conversation_subentry(entry).data
+    assert restored["camera_inspection"] is True
     assert restored["shortcut_creation"] == "selected"
     assert restored["shortcut_creators"] == ["destination-owner"]
     assert restored["shortcut_creation_in_guest_mode"] is True
@@ -393,6 +397,14 @@ async def test_restore_reviews_exact_privacy_references_and_revalidates_destinat
         device.id: "user:destination-owner",
         "source-device": "user:destination-owner",
     }
+    for enabled in (True, False):
+        snapshot["agent"]["config"]["camera_inspection"] = enabled
+        document = encode_document(snapshot)
+        selection["session_id"] = await upload()
+        reviewed = await call("import_inspect", selection)
+        assert reviewed["success"], reviewed
+        assert reviewed["result"]["preview_token"]
+        assert not reviewed["result"]["preview"].get("enables_camera_inspection")
 
 
 async def test_optional_registry_failure_keeps_websocket_preview_usable(hass, hass_ws_client, monkeypatch):
