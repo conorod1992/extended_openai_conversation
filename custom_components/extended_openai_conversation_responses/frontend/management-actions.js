@@ -225,8 +225,9 @@ async function saveConfiguration(panel, button) {
   }
   const assistant = panel._selectedAgent?.();
   let cancelled = false;
-  const confirmSubmission = async (title, message, label) => {
-    if (!await panel._confirm(title, message, label, assistant)) {
+  // Validate in the dispatching continuation, without another promise hop.
+  const confirmed = accepted => {
+    if (!accepted) {
       cancelled = true;
       return false;
     }
@@ -265,19 +266,19 @@ async function saveConfiguration(panel, button) {
       });
     const conflicts = (panel._eocConfigurationConflictFields || []).filter(key => dirty.has(key)
       || key === "model_settings" && ["chat_model", "azure_model", "reasoning_effort"].some(field => dirty.has(field)));
-    if (conflicts.length && !await confirmSubmission("Save over newer settings?", `The saved values changed for ${conflicts.join(", ")}. Choose Save my changes to use the values in your draft.`, "Save my changes")) return;
-    if (destructive.length && !await confirmSubmission("Delete stored usage details?", `Saving these retention choices deletes ${destructive.join(" and ")} for this assistant. Overall usage totals are kept.`, "Save and delete details")) return;
+    if (conflicts.length && !confirmed(await panel._confirm("Save over newer settings?", `The saved values changed for ${conflicts.join(", ")}. Choose Save my changes to use the values in your draft.`, "Save my changes", assistant))) return;
+    if (destructive.length && !confirmed(await panel._confirm("Delete stored usage details?", `Saving these retention choices deletes ${destructive.join(" and ")} for this assistant. Overall usage totals are kept.`, "Save and delete details", assistant))) return;
     if (submission.fields.some(key => key.startsWith("voice_")) &&
         broadensPersonalVoiceAccess(
           submission.baseline, {...submission.baseline, ...changed},
           source => knownVoiceMappingDeviceKey(panel, source),
           user => unavailableVoiceUser(panel, user),
         )) {
-      if (!await confirmSubmission(
+      if (!confirmed(await panel._confirm(
         "Allow voice requests to use personal retained data?",
         "These changes allow affected voice requests to use a Home Assistant user's saved memories and conversation history. A device assignment applies to anyone speaking through that device.",
-        "Save Voice Identity changes",
-      )) return;
+        "Save Voice Identity changes", assistant,
+      ))) return;
     }
     const result = await panel._call("configuration", "save", {
       config: changed,
