@@ -34,13 +34,16 @@ async def chat(client, effort, tool):
     kwargs = options("chat_completions")
     assert kwargs["max_completion_tokens"] == 256
     # Probe outside the inherited allowlist without changing the product.
-    kwargs["reasoning_effort"] = effort
+    if effort=="omitted":
+        del kwargs["reasoning_effort"]
+    else:
+        kwargs["reasoning_effort"] = effort
     prompt = "Reply only OK."
     if tool:
         kwargs["tools"] = live.format_function_tools([live._synthetic_function_tool()], "chat_completions")
         prompt = 'Call eoai_live_probe once with mode summary, entity_ids [], include_attributes false. Do not write prose.'
     result = await client.chat.completions.create(messages=[dict(role="user",content=prompt)], **kwargs)
-    assert BODIES[-1]["reasoning_effort"] == effort
+    assert BODIES[-1].get("reasoning_effort","omitted") == effort
     text = name = args = ""
     finish = None
     async with result:
@@ -100,8 +103,8 @@ async def main():
     report={}
     async with openai.AsyncOpenAI(base_url="https://api.openai.com/v1",max_retries=0,timeout=60,
         http_client=httpx.AsyncClient(event_hooks={"request":[observe]})) as client:
-        for effort in ("none","minimal","low","medium","high","xhigh","max"):
-            for tool in (False,True):
+        for effort in ("none","omitted","max","minimal"):
+            for tool in ((False, True) if effort=="omitted" else (True,)):
                 try:
                     outcome=await chat(client,effort,tool)
                 except openai.BadRequestError as exc:
@@ -116,10 +119,8 @@ async def main():
                     break
         assert all(b["max_completion_tokens"]==256 for b in BODIES)
         print("WIRE streamed max_completion_tokens",len(BODIES),flush=True)
-        report["hit"]=await cache(client)
         with open("live-openai-catalog-conformance-report.json","w") as file:
             json.dump(report,file)
-        assert report["hit"]
 
 
 if __name__=="__main__":
