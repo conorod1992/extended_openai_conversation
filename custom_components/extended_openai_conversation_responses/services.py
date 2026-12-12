@@ -82,6 +82,7 @@ from .provider_errors import (
     normalize_provider_transport,
     provider_authentication_snapshot,
     provider_user_message,
+    raise_for_provider_error,
     request_reauthentication,
 )
 from .provider_output_budget import ProviderOutputBudget
@@ -475,6 +476,7 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
                         messages=messages,
                         **request_settings,
                     )
+                raise_for_provider_error(response)
                 _ensure_complete_image_result(response, api_mode)
             response_dict: dict = response.model_dump()
             _LOGGER.debug("Image query completed using %s", model)

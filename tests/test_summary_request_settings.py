@@ -426,7 +426,10 @@ async def test_history_trimming_rejects_invalid_threshold_without_changing_histo
 async def test_parent_summary_retries_on_captured_provider(
     hass, monkeypatch, mode, deferred
 ):
-    from custom_components.extended_openai_conversation_responses import request
+    from custom_components.extended_openai_conversation_responses import (
+        provider_errors,
+        request,
+    )
     from tests import (
         test_provider_tool_protocol as chat,
         test_tool_exchange_protocol as responses,
@@ -442,6 +445,8 @@ async def test_parent_summary_retries_on_captured_provider(
                 prompt_tokens=5000, completion_tokens=5, total_tokens=5005
             )
     entity = fixture._entity(hass, [])
+    entity.entry.entry_id = "summary-provider"
+    entity.entry.async_start_reauth = lambda _hass: None
     entity.entry.data = {
         "api_provider": "azure",
         "base_url": "https://azure.invalid/openai/v1",
@@ -511,6 +516,9 @@ async def test_parent_summary_retries_on_captured_provider(
             entity.entry.runtime_data = next_client
             entity.entry.data = {"api_provider": "openai"}
             entity._usage = next_usage
+            assert provider_errors.request_reauthentication(
+                hass, entity.entry, provider_errors.ProviderStreamError("new key", status_code=401)
+            )
 
             def replacement(*args, **kwargs):
                 capabilities = deepcopy(original_catalogue(*args, **kwargs))
@@ -533,6 +541,7 @@ async def test_parent_summary_retries_on_captured_provider(
 
     new_create.assert_not_awaited()
     next_usage.async_record_request.assert_not_awaited()
+    assert provider_errors.provider_authentication_rejected(hass, entity.entry)
     field = "max_output_tokens" if mode == "responses" else "max_completion_tokens"
     assert [call[field] for call in summary_calls] == [8192, 16384]
     assert [call["model"] for call in summary_calls] == ["primary-deployment"] * 2

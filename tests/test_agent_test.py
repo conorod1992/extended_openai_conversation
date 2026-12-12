@@ -1631,3 +1631,20 @@ async def test_probe_transport_failure_is_safe_and_does_not_request_a_key(monkey
     create.assert_awaited_once()
     assert (await async_test_agent(hass, entry, subentry)).status == "Passed"
     assert create.await_count == 2
+
+
+async def test_chat_probe_cannot_accept_content_alongside_a_provider_error(monkeypatch):
+    hass, entry, subentry, client, usage = _objects()
+    entry.async_start_reauth = MagicMock()
+    monkeypatch.setattr(agent_test, "async_get_usage", AsyncMock(return_value=usage))
+    monkeypatch.setattr(agent_test, "get_exposed_entities", lambda *_: [object()])
+    reply = _chat_reply()
+    reply.error = {"code": "insufficient_quota", "message": "private provider text"}
+    client.chat.completions.create.return_value = reply
+
+    result = await async_test_agent(hass, entry, subentry)
+
+    assert result.status == "Failed" and not result.authentication_rejected
+    assert "billing" in result.as_text() and "private provider text" not in result.as_text()
+    assert usage.async_record_request.await_args.kwargs["successful"] is False
+    entry.async_start_reauth.assert_not_called()

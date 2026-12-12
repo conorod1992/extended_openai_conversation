@@ -219,6 +219,7 @@ from .provider_errors import (
     provider_authentication_snapshot,
     provider_stream_error,
     provider_transport_error,
+    raise_for_provider_error,
     responses_incomplete_reason,
 )
 from .provider_loop import MAX_PROVIDER_REQUESTS, assert_provider_loop_completed
@@ -1933,11 +1934,11 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     raise HomeAssistantError(
                         "Camera access or selection changed. Please ask again."
                     )
-                if provider_authentication_snapshot(self.entry) != authentication:
-                    raise HomeAssistantError(
-                        "Provider connection changed during the request"
-                    )
                 rejection = current_authentication_rejection(hass, self.entry)
+                # This turn stays on its captured provider, even if a summary
+                # awaited across a reload. Only observe that client's warning.
+                if rejection is not None and rejection.authentication != authentication:
+                    rejection = None
                 request_started = time.monotonic()
                 recover_cutoff = (
                     recover_output_cutoff
@@ -4335,6 +4336,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     else getattr(response, "output_text", None)
                 )
             else:
+                raise_for_provider_error(response)
                 choices = provider_array(
                     getattr(response, "choices", ()), "Chat choices"
                 )

@@ -72,6 +72,7 @@ from .provider_errors import (
     normalize_provider_transport,
     provider_authentication_snapshot,
     provider_user_message,
+    raise_for_provider_error,
     request_reauthentication,
 )
 from .provider_output_budget import (
@@ -645,6 +646,7 @@ async def async_test_agent(
                         "Responses probe did not receive a completed text reply"
                     )
         else:
+            raise_for_provider_error(response)
             choices = provider_array(getattr(response, "choices", ()), "Chat choices")
             if len(choices) != 1:
                 raise HomeAssistantError("Chat Completions probe expected one reply")

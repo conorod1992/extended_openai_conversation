@@ -219,7 +219,8 @@ def test_explicit_budgets_below_api_minimum_are_rejected_not_inflated(mode, limi
 
 
 @pytest.mark.parametrize("mode", ["responses", "chat_completions"])
-async def test_query_image_transport_failure_does_not_expose_details_or_retry(hass, mode):
+@pytest.mark.parametrize("failure", ["cannot_connect", "insufficient_quota"])
+async def test_query_image_failure_does_not_expose_details_or_retry(hass, mode, failure):
     import httpx
 
     response = SimpleNamespace(
@@ -227,7 +228,17 @@ async def test_query_image_transport_failure_does_not_expose_details_or_retry(ha
         choices=[SimpleNamespace(finish_reason="stop")],
         model_dump=lambda: {"ok": True},
     )
-    create = AsyncMock(side_effect=[httpx.ReadError("private URL"), response])
+    failed = (
+        httpx.ReadError("private URL")
+        if failure == "cannot_connect"
+        else SimpleNamespace(
+            error={"code": failure, "message": "private URL"},
+            choices=[],
+            status="failed",
+            model_dump=lambda: {"error": "private URL"},
+        )
+    )
+    create = AsyncMock(side_effect=[failed, response])
     entry = SimpleNamespace(
         domain=services.DOMAIN,
         state=ConfigEntryState.LOADED,
@@ -249,7 +260,7 @@ async def test_query_image_transport_failure_does_not_expose_details_or_retry(ha
         "images": [{"url": "https://example.test/image.png"}],
     }))
 
-    with pytest.raises(HomeAssistantError, match="cannot_connect") as raised:
+    with pytest.raises(HomeAssistantError, match=failure) as raised:
         await handler(call)
     assert "private URL" not in str(raised.value)
     create.assert_awaited_once()

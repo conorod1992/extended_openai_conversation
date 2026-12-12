@@ -269,3 +269,24 @@ async def test_completed_chat_adapter_keeps_legacy_function_payload_for_rejectio
     assert delta.function_call is legacy
     assert delta.tool_calls == []
     assert events[0].choices[0].finish_reason == "function_call"
+
+
+async def test_explicit_error_precedes_any_completed_content_or_tool_calls():
+    from custom_components.extended_openai_conversation_responses.provider_errors import (
+        ProviderStreamError, provider_failure_category,
+    )
+
+    response = SimpleNamespace(
+        error={"code": "insufficient_quota", "message": "private"},
+        status="failed",
+        output=[SimpleNamespace(type="function_call")],
+        choices=[SimpleNamespace(
+            message=SimpleNamespace(content="Done"), finish_reason="stop",
+        )],
+    )
+    events = await _collect(completed_responses_events(response))
+    assert [event.type for event in events] == ["response.failed"]
+    assert events[0].response is response
+    with pytest.raises(ProviderStreamError) as raised:
+        await anext(completed_chat_chunks(response))
+    assert provider_failure_category(raised.value) == "insufficient_quota"

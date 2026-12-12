@@ -39,7 +39,12 @@ from .entity_context_cache import (
 from .ha_permissions import filter_entities_for_active_user
 from .model_capabilities import select_api_path
 from .model_catalog import compatibility_capabilities, model_metadata
-from .provider_errors import provider_transport_error
+from .provider_errors import (
+    ProviderStreamError,
+    classify_config_provider_error,
+    provider_transport_error,
+    raise_for_provider_error,
+)
 from .provider_transport_logging import protect_provider_transport_logging
 
 _LOGGER = logging.getLogger(__name__)
@@ -501,8 +506,19 @@ async def get_authenticated_client(
         # SDK 2 returns an async paginator immediately; SDK 3 returns a
         # coroutine. Materialize either awaitable exactly once before iterating.
         page = await response if isawaitable(response) else response
+        # The SDK can iterate a 200 error object like an empty model list.
+        # Check before accepting the probe, including pages with no items.
+        raise_for_provider_error(page)
         async for _ in page:
             break
+    except ProviderStreamError as err:
+        # Never validate a candidate on a failed probe. Existing connections
+        # can still answer when a gateway only rejects the model-list feature.
+        if (
+            not allow_transient_probe_failure
+            or classify_config_provider_error(err) == "invalid_auth"
+        ):
+            raise
     except (TimeoutError, ConnectionError, httpx.RequestError) as err:
         if not allow_transient_probe_failure:
             raise provider_transport_error(err) from err

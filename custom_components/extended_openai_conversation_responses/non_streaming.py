@@ -11,7 +11,7 @@ from .provider_chat_filter import (
     chat_prompt_filter_metadata,
     validate_azure_responses_filters,
 )
-from .provider_errors import ProviderStreamError
+from .provider_errors import ProviderStreamError, raise_for_provider_error
 from .provider_output_budget import (
     MAX_OUTPUT_ITEMS,
     ProviderOutputBudget,
@@ -30,13 +30,13 @@ async def completed_responses_events(
     """Emit only the events consumed by EOAI's Responses transformer."""
     _capture_provider_usage(request_usage, getattr(response, "usage", None))
     provider_record(response, "response")
+    if getattr(response, "error", None) is not None:
+        # Ignore contradictory content and tool calls in a failed response.
+        yield SimpleNamespace(type="response.failed", response=response)
+        return
     if moderate_azure:
         validate_azure_responses_filters(response, ProviderOutputBudget())
-    status = (
-        "failed"
-        if getattr(response, "error", None) is not None
-        else getattr(response, "status", None)
-    )
+    status = getattr(response, "status", None)
     if status is not None:
         provider_string(status, "response status")
     for event in completed_responses_output_events(response):
@@ -103,6 +103,7 @@ async def completed_chat_chunks(
     """Emit one completed choice and its usage through the existing chat parser."""
     _capture_provider_usage(request_usage, getattr(response, "usage", None))
     provider_record(response, "Chat response")
+    raise_for_provider_error(response)
     response_choices = provider_array(getattr(response, "choices", ()), "Chat choices")
     if len(response_choices) > 1:
         raise ProviderStreamError("Expected exactly one Chat Completions choice")

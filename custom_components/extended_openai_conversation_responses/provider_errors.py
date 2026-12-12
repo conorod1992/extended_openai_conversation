@@ -234,15 +234,19 @@ def responses_incomplete_reason(response: object | None) -> str | None:
     return _text(_value(_value(response, "incomplete_details"), "reason"))
 
 
-def ensure_successful_responses_result(response: object) -> None:
-    """Reject explicit failed or incomplete Responses API results."""
-    response_id = _value(response, "id")
+def raise_for_provider_error(response: object) -> None:
+    """Reject an explicit error even if the SDK returned an HTTP 200 object."""
     error = _value(response, "error")
     if error is not None:
         raise provider_stream_error(
-            "OpenAI response failed", error, response_id=response_id
+            "OpenAI response failed", error, response_id=_value(response, "id")
         )
 
+
+def ensure_successful_responses_result(response: object) -> None:
+    """Reject explicit failed or incomplete Responses API results."""
+    raise_for_provider_error(response)
+    response_id = _value(response, "id")
     raw_status = _value(response, "status")
     status = _text(raw_status)
     if raw_status is not None and status is None:
