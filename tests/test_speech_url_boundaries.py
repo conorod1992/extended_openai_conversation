@@ -218,6 +218,12 @@ def test_unspaced_dash_ends_overlong_bare_url(wrapper):
         "https://example.invalid/path#part—name",
         "https://example.invalid/path?query=test—never&lang=en",
         "https://example.invalid/path?query=test–never&lang=en",
+        "https://example.invalid/path?query=test—**never**&lang=de",
+        "https://example.invalid/path?query=test—_never_.html",
+        "https://example.invalid/path?query=test—_value_",
+        "https://example.invalid/path?query=test—**never**/details",
+        "https://example.invalid/path#part—niemals.html",
+        "https://demo:sample—**never**@example.invalid/path",
         "https://example.invalid/path#part—never.html",
         "https://example.invalid/path?query=東京、京都",
         "https://example.invalid/path?query=東京、京都&lang=ja",
@@ -268,6 +274,28 @@ def test_non_path_instruction_survives_url_removal(marker, value, tail):
     expected = ("Read " if tail.startswith(("—", "–")) else "Read") + tail
     assert process_speech_text(source, {"speech_processing_enabled": True}) == expected
     assert_all_splits(source, expected, max_buffer_chars=64)
+
+
+@pytest.mark.parametrize("suffix", ["", "?lang=de", "#setup", "?q=" + "a" * 160])
+@pytest.mark.parametrize(
+    ("tail", "spoken"),
+    [
+        ("—**never** press Reset.", "—never press Reset."),
+        ("—*never* press Reset.", "—never press Reset."),
+        ("—__never__ press Reset.", "—never press Reset."),
+        ("–_never_ press Reset.", "–never press Reset."),
+        ("—**don’t** press Reset.", "—don’t press Reset."),
+        ("—**never press Reset.**", "—never press Reset."),
+        ("—“never” press Reset.", "—“never” press Reset."),
+        ('—"**never**" press Reset.', '—"never" press Reset.'),
+        ("—niemals Reset drücken.", "—niemals Reset drücken."),
+        ("—**Niemals** Reset drücken.", "—Niemals Reset drücken."),
+        ("—nunca pulses Reset.", "—nunca pulses Reset."),
+    ],
+)
+def test_formatted_and_multilingual_negation_after_url(suffix, tail, spoken):
+    source = f"Read https://router.local/manual{suffix}{tail}"
+    assert_all_splits(source, f"Read {spoken}", max_buffer_chars=64)
 
 
 def test_overlong_bare_url_keeps_query_dash_hidden_across_buffers():

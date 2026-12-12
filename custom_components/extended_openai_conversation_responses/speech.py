@@ -135,6 +135,22 @@ _URL_INSTRUCTION_WORDS = frozenset(
         "shouldn't",
         "avoid",
         "stop",
+        # Common negative instructions. An arbitrary word alone is weak
+        # evidence in a query (for example, ?sig=opaque—value for details).
+        "niemals",
+        "nicht",
+        "nie",
+        "keinesfalls",
+        "nunca",
+        "jamás",
+        "jamais",
+        "não",
+        "nooit",
+        "niet",
+        "aldrig",
+        "nigdy",
+        "nikdy",
+        "никогда",
     }
 )
 _URL_PROSE_WORD = re.compile(r"[^\W\d_]+(?:['\u2019][^\W\d_]+)*")
@@ -178,6 +194,34 @@ _URL_QUOTES_BY_INITIAL = {pair[0]: (pair,) for pair in _URL_QUOTE_WRAPPERS}
 _URL_OPENER_BY_CLOSER = {closer: opener for opener, closer in _URL_WRAPPERS}
 _URL_QUOTE_MAP = dict(_URL_QUOTE_WRAPPERS)
 _URL_QUOTE_CLOSERS = frozenset(_URL_QUOTE_MAP.values())
+
+
+def _url_dash_prose(word: str, *, path: bool, wrapped: bool) -> bool:
+    """Classify a bounded token without consuming its original speech markup."""
+    if _URL_PROSE_WORD.fullmatch(word):
+        return path or (
+            not wrapped
+            and word.casefold().replace("\u2019", "'") in _URL_INSTRUCTION_WORDS
+        )
+    if wrapped:
+        return False
+    for opening, closing in _URL_WRAPPERS_BY_INITIAL.get(word[:1], ()):
+        if not word.startswith(opening):
+            continue
+        body = word[len(opening) :]
+        balanced = body.endswith(closing)
+        if balanced:
+            body = body[: -len(closing)].rstrip(".,;:!?")
+        # In "**never press Reset.**" only the opening marker is in the
+        # first token. Never release arbitrary URL data on that evidence.
+        if _URL_PROSE_WORD.fullmatch(body) and (
+            (path and balanced)
+            or body.casefold().replace("\u2019", "'") in _URL_INSTRUCTION_WORDS
+        ):
+            return True
+    return False
+
+
 _EMPHASIS_TOKENS = {"*": re.compile(r"`+|\*"), "_": re.compile(r"`+|_")}
 # A *viable prefix*, not merely a failed complete match, may suspend
 # progressive speech. This includes split closing asterisks.
@@ -961,17 +1005,10 @@ class StreamingSpeechSanitizer:
                     boundary = word_end < limit or (
                         final and word_end == len(text) and word != suffix
                     )
-                    if (
-                        boundary
-                        and _URL_PROSE_WORD.fullmatch(word)
-                        and (
-                            (phase == "path" and char == "\u2014")
-                            or (
-                                not closer
-                                and word.casefold().replace("\u2019", "'")
-                                in _URL_INSTRUCTION_WORDS
-                            )
-                        )
+                    if boundary and _url_dash_prose(
+                        word,
+                        path=phase == "path" and char == "\u2014",
+                        wrapped=bool(closer),
                     ):
                         break
                     if (
