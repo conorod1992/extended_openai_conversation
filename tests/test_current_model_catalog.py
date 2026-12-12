@@ -23,8 +23,14 @@ from custom_components.extended_openai_conversation_responses.request import (
 from homeassistant.exceptions import HomeAssistantError
 
 
-def test_gpt_61_sol_requires_responses_for_tools():
-    model = "gpt-6.1-sol"
+@pytest.mark.parametrize(
+    ("model", "provider_default", "tiers"),
+    [
+        ("gpt-6.1-sol", "medium", ["auto", "default", "flex", "fast", "priority"]),
+        ("gpt-6.3-astra", None, ["auto", "default", "fast", "priority"]),
+    ],
+)
+def test_reasoning_aliases_require_responses_for_tools(model, provider_default, tiers):
     capabilities = get_model_capabilities(model)
     assert capabilities["status"] == "current"
     assert capabilities["kind"] == "alias"
@@ -35,7 +41,7 @@ def test_gpt_61_sol_requires_responses_for_tools():
             "responses": {"efforts": ["low", "medium", "high", "xhigh", "max"]},
             "chat_completions": {"efforts": ["low", "medium", "high", "xhigh"]},
         },
-        "openai_default": "medium",
+        "openai_default": provider_default,
     }
     assert capabilities["limits"] == {
         "context_tokens": 1050000,
@@ -52,13 +58,7 @@ def test_gpt_61_sol_requires_responses_for_tools():
     assert capabilities["responses_web_search"] is True
     assert capabilities["structured_outputs"] is True
     assert capabilities["explicit_prompt_cache"] is True
-    assert capabilities["service_tiers"] == [
-        "auto",
-        "default",
-        "flex",
-        "fast",
-        "priority",
-    ]
+    assert capabilities["service_tiers"] == tiers
 
     with pytest.raises(HomeAssistantError, match="function/tool calling"):
         build_provider_request_snapshot(
@@ -89,7 +89,8 @@ def test_gpt_61_sol_requires_responses_for_tools():
 
 
 @pytest.mark.parametrize(
-    "model", ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"]
+    "model",
+    ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"],
 )
 def test_max_reasoning_requires_responses_for_affected_models(model):
     evaluations = frontend_capabilities(model)["evaluations"]
@@ -308,6 +309,23 @@ def test_pro_records_and_exact_output_ceiling(
     )
     assert snapshot.api_kwargs["stream"] is stream
     assert snapshot.structured_outputs is structured
+
+
+def test_gpt_63_astra_profile_and_tier_limits():
+    model = "gpt-6.3-astra"
+    record = BUNDLED_CATALOG.resolved[model]
+    assert record["auto_api"] == "responses"
+    assert record["recommended_profile"] == {
+        "api": "responses",
+        "reasoning_effort": "low",
+        "temperature": "omit",
+        "top_p": "omit",
+    }
+    for api in ("responses", "chat_completions"):
+        options = {"chat_model": model, "api_mode": api, "reasoning_effort": "low"}
+        for tier in ("flex", "ultrafast"):
+            with pytest.raises(HomeAssistantError, match="processing tier"):
+                build_provider_request_snapshot({**options, "service_tier": tier}, {})
 
 
 def test_catalog_scope_excludes_unverified_aliases():

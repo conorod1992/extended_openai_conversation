@@ -11,7 +11,7 @@
     "APIPathError:o3-pro does not support Web Search through responses at reasoning_effort=None.": 1,
     "APIPathError:o3-pro does not support chat_completions.": 11,
     "APIPathError:o3-pro-2025-06-10 does not support chat_completions.": 11,
-    "AgentConfigError:service_tier": 156,
+    "AgentConfigError:service_tier": 158,
     "ModelCapabilityError:Invalid reasoning_effort 'low' for gpt-5-pro through responses; allowed": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'low' for gpt-5-pro-2025-10-06 through responses; allow": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'low' for gpt-5.2-pro through responses; allowed": 1,
@@ -61,6 +61,7 @@
     "ModelCapabilityError:Invalid reasoning_effort 'max' for gpt-6.1-terra through chat_completions; allow": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'max' for gpt-6.2-astra through chat_completions; allow": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'max' for gpt-6.2-sol through chat_completions; allowed": 1,
+    "ModelCapabilityError:Invalid reasoning_effort 'max' for gpt-6.3-astra through chat_completions; allow": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'max' for o3 through chat_completions; allowed": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'max' for o3 through responses; allowed": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'max' for o3-2025-04-16 through chat_completions; allow": 1,
@@ -110,6 +111,8 @@
     "ModelCapabilityError:Invalid reasoning_effort 'minimal' for gpt-6.2-astra through responses; allowed": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'minimal' for gpt-6.2-sol through chat_completions; all": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'minimal' for gpt-6.2-sol through responses; allowed": 1,
+    "ModelCapabilityError:Invalid reasoning_effort 'minimal' for gpt-6.3-astra through chat_completions; a": 1,
+    "ModelCapabilityError:Invalid reasoning_effort 'minimal' for gpt-6.3-astra through responses; allowed": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'minimal' for o3 through chat_completions; allowed": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'minimal' for o3 through responses; allowed": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'minimal' for o3-2025-04-16 through chat_completions; a": 1,
@@ -139,6 +142,8 @@
     "ModelCapabilityError:Invalid reasoning_effort 'none' for gpt-6.2-astra through responses; allowed": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'none' for gpt-6.2-sol through chat_completions; allowe": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'none' for gpt-6.2-sol through responses; allowed": 1,
+    "ModelCapabilityError:Invalid reasoning_effort 'none' for gpt-6.3-astra through chat_completions; allo": 1,
+    "ModelCapabilityError:Invalid reasoning_effort 'none' for gpt-6.3-astra through responses; allowed": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'none' for o3 through chat_completions; allowed": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'none' for o3 through responses; allowed": 1,
     "ModelCapabilityError:Invalid reasoning_effort 'none' for o3-2025-04-16 through chat_completions; allo": 1,
@@ -231,6 +236,8 @@
     "ModelCapabilityError:gpt-6.2-astra has no supported API path for function/tool calling.": 4,
     "ModelCapabilityError:gpt-6.2-sol does not support function/tool calling through chat_completions at r": 8,
     "ModelCapabilityError:gpt-6.2-sol has no supported API path for function/tool calling.": 4,
+    "ModelCapabilityError:gpt-6.3-astra does not support function/tool calling through chat_completions at": 8,
+    "ModelCapabilityError:gpt-6.3-astra has no supported API path for function/tool calling.": 4,
     "ModelCapabilityError:o3 has no supported API path for function/tool calling.": 8,
     "ModelCapabilityError:o3-2025-04-16 has no supported API path for function/tool calling.": 8,
     "ModelCapabilityError:o3-pro does not support reasoning_effort; omit the setting.": 7,
@@ -238,6 +245,6 @@
     "ModelCapabilityError:o3-pro-2025-06-10 does not support reasoning_effort; omit the setting.": 7,
     "ModelCapabilityError:o3-pro-2025-06-10 has no supported API path for function/tool calling.": 14
   },
-  "obligation_count": 8968,
-  "obligation_digest": "dd82f8e61cd5e435ff08c8ac9c5515e3bb4a9f09a15d97d43102bc3917e28517"
+  "obligation_count": 9074,
+  "obligation_digest": "ae0ddb720179c6773f2874eb6f1e9f88e2d64571fb5e0c68ebf1a8aed45d1701"
 }

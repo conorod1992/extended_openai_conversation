@@ -893,6 +893,7 @@
       "gpt-6.1-terra",
       "gpt-6.2-astra",
       "gpt-6.2-sol",
+      "gpt-6.3-astra",
       "o3",
       "o3-2025-04-16",
       "o3-pro",
@@ -1129,5 +1130,5 @@
       240
     ]
   },
-  "catalogue_capability_digest": "1e8f34df9169714781188c7033c147c4f13dcdb6a586e298fa95f0af906bce41"
+  "catalogue_capability_digest": "d3b817ddab874954f2db599e733db6071d18329277721e595d457625ce89779a"
 }

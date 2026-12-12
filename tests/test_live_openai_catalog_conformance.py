@@ -31,6 +31,7 @@ def _model(model_id: str) -> dict:
         ("gpt-6.1-sol", ()),
         ("gpt-6.2-astra", ()),
         ("gpt-6.2-sol", ()),
+        ("gpt-6.3-astra", ()),
     ],
 )
 def test_assertion_mode_covers_every_api_specific_effort(
