@@ -12,6 +12,7 @@ on:
           - assertions
           - cartesian
           - exploratory
+          - astra63
       model_filter:
         description: "Optional model-id substring (for example: gpt-6 or gpt-5.6-luna)"
         required: false
@@ -70,7 +71,7 @@ jobs:
           persist-credentials: false
 
       - name: Checkout persistent coverage state
-        if: inputs.plan_only != true
+        if: inputs.plan_only != true && inputs.mode != 'astra63'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: live-openai-state
@@ -102,6 +103,11 @@ jobs:
       - name: Run catalogue conformance probes
         run: |
           set -euo pipefail
+          if [ "${{ inputs.mode }}" = "astra63" ]; then
+            test "${{ inputs.plan_only }}" = "false"
+            python -m ci.verify_astra63
+            exit 0
+          fi
           args=(
             --mode "${{ inputs.mode }}"
             --report live-openai-catalog-conformance-report.json
