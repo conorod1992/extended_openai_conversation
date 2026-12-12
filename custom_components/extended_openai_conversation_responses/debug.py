@@ -25,6 +25,7 @@ import time
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote, quote_plus
 from uuid import uuid4
+from weakref import ReferenceType, ref
 
 from openai import BaseModel as OpenAIModel, OpenAIError
 from openai.resources.embeddings import AsyncEmbeddings
@@ -460,15 +461,15 @@ def _original_payload_metrics(
     return len(encoded), hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def _frame_bytes(frame: CameraFrame) -> int:
+    return getsizeof(frame) + getsizeof(frame.data)
+
+
 def _retained_bytes(trace: DebugTrace) -> int:
     """Measure the bounded, retained Python object graph once at settlement."""
     seen: set[int] = set()
     pending: list[Any] = [trace]
-    total = (
-        getsizeof(trace.camera_frame) + getsizeof(trace.camera_frame.data)
-        if trace.camera_frame is not None
-        else 0
-    )
+    total = _frame_bytes(trace.camera_frame) if trace.camera_frame is not None else 0
     while pending:
         item = pending.pop()
         identity = id(item)
@@ -1037,6 +1038,7 @@ class DebugTrace:
     _started_monotonic: float = field(default=0.0, repr=False)
     _capture_camera: bool = field(default=False, repr=False)
     _camera_frame: CameraFrame | None = field(default=None, repr=False)
+    _camera_pool: ReferenceType[_DebugPool] | None = field(default=None, repr=False)
     _camera_expiry: TimerHandle | None = field(default=None, repr=False)
     _budget: _CaptureBudget = field(
         default_factory=lambda: _CaptureBudget(DEBUG_MAX_RUN_BYTES), repr=False
@@ -1059,7 +1061,7 @@ class DebugTrace:
             self._capture_camera
             and not self._closed
             and self._camera_frame is None
-            and self._budget.take(getsizeof(frame) + getsizeof(frame.data))
+            and self._budget.take(_frame_bytes(frame))
         ):
             self._camera_frame = frame
             self._camera_expiry = get_running_loop().call_later(
@@ -1068,6 +1070,9 @@ class DebugTrace:
 
     def clear_camera_frame(self) -> None:
         self._capture_camera = False
+        if self._camera_pool is not None and (pool := self._camera_pool()) is not None:
+            pool.release_frame(self)
+        self._camera_pool = None
         self._camera_frame = None
         if self._camera_expiry is not None:
             self._camera_expiry.cancel()
@@ -1473,6 +1478,16 @@ class _DebugPool:
         self.evictions: Counter[str] = Counter()
         self.omissions: Counter[str] = Counter()
 
+    def release_frame(self, trace: DebugTrace) -> None:
+        """Refund just the attachment if the rest of the run is still retained."""
+        item = self.retained.get(trace.debug_id)
+        if item is not None and trace.camera_frame is not None:
+            manager, _ = item
+            size = _frame_bytes(trace.camera_frame)
+            trace._retained_size -= size
+            manager._retained_bytes -= size
+            self.retained_bytes -= size
+
     def discard(self, trace: DebugTrace, reason: str) -> None:
         item = self.retained.pop(trace.debug_id, None)
         if item is not None:
@@ -1642,6 +1657,8 @@ class DebugManager:
         self._retained_bytes += trace._retained_size
         self._pool.retained[trace.debug_id] = (self, trace)
         self._pool.retained_bytes += trace._retained_size
+        if trace.camera_frame is not None:
+            trace._camera_pool = ref(self._pool)
         while len(self._runs) > self.limit:
             self._pool.discard(self._runs[0], "assistant_count")
         while self._retained_bytes > DEBUG_MAX_RETAINED_BYTES:

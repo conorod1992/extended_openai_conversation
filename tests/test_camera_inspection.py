@@ -6,8 +6,10 @@ from hashlib import sha256
 from inspect import unwrap
 from io import BytesIO
 import json
+from struct import pack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+import zlib
 
 from aiohttp import web
 from PIL import Image, ImageDraw
@@ -380,6 +382,80 @@ async def test_camera_action_boundary(hass, still, order):
     assert not create.await_args.kwargs.get("tools")
 
 
+@pytest.mark.parametrize("kind", ["RGBA", "WEBP", "P", "RGB", "LA"])
+def test_hidden_pixels_cannot_change_camera_jpeg(kind):
+    """Resolve transparency before resizing, including PNG transparency keys."""
+    outputs = []
+    for hidden in [(240, 30, 10), (10, 30, 240)]:
+        size = (1408, 64)
+        region = (0, 0, 704, 64)
+        if kind == "P":
+            src = Image.new("P", size, 1)
+            src.putpalette([*hidden, 150, 150, 150])
+            src.info["transparency"] = 0
+            src.paste(0, region)
+        elif kind == "RGB":
+            src = Image.new("RGB", size, (150, 150, 150))
+            src.info["transparency"] = hidden
+            src.paste(hidden, region)
+        elif kind == "LA":
+            src = Image.new("LA", size, (150, 128))
+            src.paste((hidden[0], 0), region)
+        else:
+            src = Image.new("RGBA", size, (150, 150, 150, 128))
+            src.paste((*hidden, 0), region)
+        buffer = BytesIO()
+        if kind == "WEBP":
+            src.save(buffer, "WEBP", lossless=True, exact=True)
+        else:
+            src.save(buffer, "PNG")
+        jpeg, width, _ = inspection._prepare_image(buffer.getvalue())
+        assert width == 1280
+        with Image.open(BytesIO(jpeg)) as decoded:
+            assert max(decoded.getpixel((40, 20))) < 4
+            expected = 150 if kind in {"P", "RGB"} else 75
+            assert abs(decoded.getpixel((980, 20))[0] - expected) < 3
+        outputs.append(jpeg)
+    assert outputs[0] == outputs[1]
+
+
+@pytest.mark.parametrize(
+    ("depth", "color_type", "key", "row"),
+    [
+        (2, 0, (2,), b"\xaa" * 4),
+        (4, 0, (12,), b"\xcc" * 8),
+        (16, 0, (40000,), pack(">H", 40000) * 16),
+        (16, 2, (32768, 10000, 40000), pack(">HHH", 32768, 10000, 40000) * 16),
+    ],
+)
+def test_png_transparency_keys_at_other_bit_depths_are_not_visible(
+    depth, color_type, key, row
+):
+    """All 16 pixels equal the key in the file, before Pillow rescales them."""
+    def chunk(name, body):
+        return pack(">I", len(body)) + name + body + pack(">I", zlib.crc32(name + body))
+
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", pack(">IIBBBBB", 16, 1, depth, color_type, 0, 0, 0))
+        + chunk(b"tRNS", b"".join(pack(">H", value) for value in key))
+        + chunk(b"IDAT", zlib.compress(b"\0" + row))
+        + chunk(b"IEND", b"")
+    )
+    with pytest.raises(inspection._UnusableImage, match="unsupported_transparency"):
+        inspection._prepare_image(png)
+
+
+@pytest.mark.parametrize("kind", ["PNG", "WEBP"])
+def test_fully_transparent_camera_frame_has_no_visual_evidence(kind):
+    buffer = BytesIO()
+    Image.new("RGBA", (90, 90), (200, 30, 40, 0)).save(
+        buffer, kind, lossless=True, exact=True
+    )
+    with pytest.raises(inspection._UnusableImage, match="transparent_frame"):
+        inspection._prepare_image(buffer.getvalue())
+
+
 @pytest.mark.parametrize(
     "reason",
     [
@@ -524,6 +600,12 @@ async def test_debug_preview_requires_current_camera_and_purges(hass, still, pur
     else:
         manager.configure(capture_camera_frames=False)
     assert trace.camera_frame is None
+    trace.clear_camera_frame()
+    expected = 0 if purge == "clear" else debug._retained_bytes(trace)
+    resources = manager.status()["resources"]
+    assert resources["retained_bytes"] == resources["integration_retained_bytes"] == expected
+    manager.clear()
+    assert manager.status()["resources"]["integration_retained_bytes"] == 0
     with pytest.raises(web.HTTPNotFound):
         await view.get(*args)
 
@@ -546,9 +628,15 @@ async def test_retained_frame_expires_independently_of_diagnostics(
     trace.retain_camera_frame(frame)
     manager.finish(trace, successful=True)
     assert trace.camera_frame is frame
+    charged = manager.status()["resources"]["retained_bytes"]
     await asyncio.sleep(0.001)
     assert trace.camera_frame is None
     assert manager.get_capture(trace.debug_id) is trace
+    assert trace._retained_size == debug._retained_bytes(trace) < charged
+    resources = manager.status()["resources"]
+    assert resources["retained_bytes"] == resources["integration_retained_bytes"] == trace._retained_size
+    manager.clear()
+    assert manager.status()["resources"]["integration_retained_bytes"] == 0
 
 
 async def test_http_export_explicit_and_server_authorized(

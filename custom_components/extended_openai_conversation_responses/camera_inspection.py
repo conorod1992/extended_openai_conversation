@@ -157,6 +157,30 @@ def _available_camera(hass: HomeAssistant, entity_id: str) -> camera.Camera | No
     return source if source is not None and source.available and source.is_on else None
 
 
+def _opaque_camera_image(original: Image.Image, data: bytes) -> Image.Image:
+    """Flatten onto black before sampling, without revealing hidden RGB values."""
+    ImageOps.exif_transpose(original, in_place=True)
+    if not original.has_transparency_data:
+        return original.convert("RGB")
+    # PNG can store transparency as a palette or a color key, without an A band.
+    # Pillow may rescale PNG samples but leave a grayscale/RGB tRNS key in
+    # the original sample range. Only trust those keys with 8-bit samples.
+    # The required first chunk is IHDR. Bit depth follows width and height.
+    if (
+        original.format == "PNG"
+        and "transparency" in original.info
+        and original.mode != "P"
+        and (data[12:16] != b"IHDR" or data[24:25] != b"\x08")
+    ):
+        raise _UnusableImage("unsupported_transparency")
+    rgba = original if original.mode == "RGBA" else original.convert("RGBA")
+    if rgba.getbbox(alpha_only=True) is None:
+        raise _UnusableImage("transparent_frame")
+    image = Image.new("RGB", rgba.size, "black")
+    image.paste(rgba, mask=rgba)
+    return image
+
+
 def _prepare_image(data: bytes) -> tuple[bytes, int, int]:
     """Decode bounded still formats and encode a metadata-free JPEG."""
     if not data or len(data) > MAX_CAMERA_SOURCE_BYTES:
@@ -169,7 +193,7 @@ def _prepare_image(data: bytes) -> tuple[bytes, int, int]:
                 raise _UnusableImage("pixel_limit")
             if getattr(original, "is_animated", False):
                 raise _UnusableImage("animated_image")
-            image = ImageOps.exif_transpose(original).convert("RGB")
+            image = _opaque_camera_image(original, data)
             image.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
             # A flat black frame is valid JPEG, but provides no visual evidence.
             extrema = cast(tuple[tuple[int, int], ...], image.getextrema())
