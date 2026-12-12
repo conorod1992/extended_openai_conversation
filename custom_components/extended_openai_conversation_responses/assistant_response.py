@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 import re
 from typing import Any, Literal
@@ -24,8 +24,7 @@ type ProviderOutputKind = Literal[
 
 OUTPUT_LIMIT_MESSAGE = "I hit the response limit."
 OUTPUT_CUTOFF_NOTICE = f"{OUTPUT_LIMIT_MESSAGE} Say 'continue' if you want the rest."
-# Internal listener metadata. The cutoff presentation removes it before delivery.
-FINAL_ANSWER_DELTA = "_eoc_final_answer"
+_FINAL_ANSWER_DELTA = "_eoc_final_answer"
 _OUTPUT_KIND_DELTA = "_eoc_output_kind"
 _COMPLETE_TEXT = re.compile(r"[.!?。\uff01\uff1f](?=\s|$)|\n")
 
@@ -40,6 +39,51 @@ def completed_cutoff_prefix(text: str) -> str:
     if answer.count("```") % 2:
         answer = answer[: answer.rfind("```")].rstrip()
     return answer
+
+
+class CutoffSpeech:
+    """Track only delivered, cleaned speech for this provider round."""
+
+    def __init__(self, listener: Callable[[Any, dict[str, Any]], None]) -> None:
+        self.listener = listener
+        self.spoken: list[str] = []
+        self.notice: str | None = None
+
+    def __call__(self, log: Any, delta: dict[str, Any]) -> None:
+        if isinstance(text := delta.get("content"), str) and text:
+            if self.notice is None:
+                self.spoken.append(text)
+            elif self.spoken:
+                # This is a continuation, possibly in the middle of a word.
+                # A fresh assistant role would insert a paragraph break.
+                delta = {
+                    "content": remaining_cutoff_speech(text, self.spoken, self.notice),
+                }
+        self.listener(log, delta)
+
+
+def remaining_cutoff_speech(text: str, spoken: list[str], notice: str) -> str:
+    """Compare two cleaned presentations, ignoring separator whitespace.
+
+    A completed snapshot may add sentences to an already streamed answer.
+    If they disagree, never guess which words were heard or repeat the claim.
+    """
+    fallback = f"\n\n{notice}"
+    if not text.endswith(notice):
+        return fallback
+    answer_end = len(text) - len(notice)
+    offset = 0
+    for part in spoken:
+        for char in part:
+            if char.isspace():
+                continue
+            while offset < answer_end and text[offset].isspace():
+                offset += 1
+            if offset == answer_end or text[offset] != char:
+                return fallback
+            offset += 1
+    suffix = text[offset:]
+    return suffix.lstrip() if spoken and spoken[-1][-1].isspace() else suffix
 
 
 def classify_provider_output(item: Any) -> ProviderOutputKind:
@@ -79,6 +123,25 @@ def is_confirmed_final_answer(item: Any) -> bool:
     return phase == "final_answer" and classify_provider_output(item) == "answer"
 
 
+def superseded_preambles(
+    output: Sequence[conversation.Content], confirmed_native: set[int]
+) -> set[int]:
+    """Suppress only provisional messages followed by a marked answer."""
+    superseded: set[int] = set()
+    pending: set[int] = set()
+    for item in output:
+        if not isinstance(item, conversation.AssistantContent) or item.tool_calls:
+            continue
+        if id(item.native) in confirmed_native or is_confirmed_final_answer(
+            item.native
+        ):
+            superseded.update(pending)
+            pending.clear()
+        elif item.content and classify_provider_output(item.native) == "answer":
+            pending.add(id(item))
+    return superseded
+
+
 def responses_answer_text(output: Sequence[Any]) -> str:
     """Read completed assistant answer parts, including unphased text."""
     output = provider_array(output, "response output", max_items=MAX_OUTPUT_ITEMS)
@@ -102,34 +165,65 @@ def tag_provider_delta(delta: Mapping[str, Any], item: Any) -> dict[str, Any]:
     return {
         **delta,
         _OUTPUT_KIND_DELTA: classify_provider_output(item),
-        FINAL_ANSWER_DELTA: is_confirmed_final_answer(item),
+        _FINAL_ANSWER_DELTA: is_confirmed_final_answer(item),
     }
 
 
 @contextmanager
 def provider_output_presentation(
-    chat_log: Any, *, mark_final_answers: bool = False
-) -> Iterator[None]:
-    """Filter listener text while ChatLog keeps the complete original stream."""
+    chat_log: Any, *, stage_unconfirmed: bool = False
+) -> Iterator[Callable[[], None]]:
+    """Commit unmarked tool-round speech only after a validated answer.
+
+    Keep the raw stream intact for HA and native replay. Hold provisional
+    listener deltas before speech cleanup so even a sanitizer flush, reader
+    failure or cancellation cannot publish a discarded preamble.
+    """
     listener = getattr(chat_log, "delta_listener", None)
+    pending: list[dict[str, Any]] = []
+    confirmed = False
 
     def present(log: Any, delta: dict[str, Any]) -> None:
+        nonlocal confirmed
+        final = False
         if _OUTPUT_KIND_DELTA in delta:
             delta = dict(delta)
             kind = delta.pop(_OUTPUT_KIND_DELTA)
-            final_answer = delta.pop(FINAL_ANSWER_DELTA)
+            final = delta.pop(_FINAL_ANSWER_DELTA)
             if kind != "answer":
                 delta.pop("content", None)
                 delta.pop("thinking_content", None)
-            if delta and mark_final_answers:
-                delta[FINAL_ANSWER_DELTA] = final_answer
-        if delta and listener is not None:
-            listener(log, delta)
+        if not delta or listener is None:
+            return
+        if stage_unconfirmed:
+            # Keep HA's structured progress events independent of assistant
+            # text, including calls that arrived in a delta with a preamble.
+            if delta.get("role") == "tool_result":
+                listener(log, delta)
+                return
+            if calls := delta.get("tool_calls"):
+                listener(log, {"role": "assistant", "tool_calls": calls})
+                return
+            if not final:
+                pending.append(dict(delta))
+                return
+            if not confirmed or pending:
+                confirmed = True
+                pending.clear()
+                # A final phase may first appear after the opening role.
+                delta.setdefault("role", "assistant")
+        listener(log, delta)
+
+    def commit() -> None:
+        if listener is not None:
+            for delta in pending:
+                listener(chat_log, delta)
+            pending.clear()
 
     if listener is not None:
         chat_log.delta_listener = present
     try:
-        yield
+        yield commit
     finally:
         if listener is not None and chat_log.delta_listener is present:
             chat_log.delta_listener = listener

@@ -551,6 +551,28 @@ async def test_scope_revoked_during_commit_wait_prevents_sql(hass, monkeypatch):
     read.assert_not_awaited()
 
 
+@pytest.mark.parametrize("name", sorted(STATE_HISTORY_TOOLS))
+@pytest.mark.parametrize("failed", [False, True])
+async def test_scope_revoked_during_read_withholds_results(hass, monkeypatch, name, failed):
+    exposed = [{"entity_id": _ENTITY}]
+
+    async def read(*args):
+        exposed.clear()
+        if failed:
+            raise OperationalError("read", {}, RuntimeError())
+        return {"evidence": "withheld"}
+
+    instance = SimpleNamespace(
+        recording=False, enabled=True, async_add_executor_job=read
+    )
+    monkeypatch.setattr(history.recorder, "get_instance", lambda _: instance)
+    monkeypatch.setattr(history.recorder, "is_entity_recorded", lambda *_: True)
+    with native_read_scope(lambda: exposed), pytest.raises(EntityNotExposed):
+        await NativeFunction().execute(
+            hass, {"name": name}, _ARGS, None, list(exposed)
+        )
+
+
 @pytest.mark.parametrize(
     "name,key",
     [

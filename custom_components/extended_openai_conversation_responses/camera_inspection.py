@@ -28,9 +28,10 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry, entity_registry
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import API_MODE_RESPONSES, DOMAIN
 from .entity_context_cache import get_entity_prompt_metadata
 from .ha_permissions import require_active_ha_context
+from .helpers import is_native_openai_connection
 
 if TYPE_CHECKING:
     from homeassistant.components import camera
@@ -60,6 +61,26 @@ CAMERA_ANSWER_INSTRUCTIONS = (
     "something is absent. If the receipt reports a refusal or failure, explain why "
     "you could not inspect the camera. Ask the user to make any action a separate request."
 )
+
+
+def camera_connection_supported(entry_data: Mapping[str, Any], client: Any) -> bool:
+    """Require the configured provider and the effective SDK destination."""
+    return str(getattr(client, "base_url", "")).rstrip(
+        "/"
+    ) == "https://api.openai.com/v1" and is_native_openai_connection(
+        entry_data, client=client
+    )
+
+
+def camera_route_supported(
+    entry_data: Mapping[str, Any], client: Any, api_mode: str, model: str
+) -> bool:
+    """Share the exact route policy between preview and live egress."""
+    return (
+        api_mode == API_MODE_RESPONSES
+        and model in CAMERA_MODELS
+        and camera_connection_supported(entry_data, client)
+    )
 
 
 class _UnusableImage(ValueError):
@@ -199,16 +220,29 @@ async def _async_acquire(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class CameraChoice:
+    """The source represented by one advertised menu entry, never serialized."""
+
+    source: ReferenceType[camera.Camera]
+    registry_id: str | None
+
+
 def camera_tool(
     hass: HomeAssistant, exposed: list[dict[str, Any]]
-) -> tuple[dict[str, Any], frozenset[str]] | None:
+) -> tuple[dict[str, Any], dict[str, CameraChoice]] | None:
     """Advertise only the resolved camera entities in this caller's Assist scope."""
     choices: dict[str, dict[str, Any]] = {}
+    sources: dict[str, CameraChoice] = {}
     areas = area_registry.async_get(hass)
     for entity in exposed:
         entity_id = entity.get("entity_id")
-        if not isinstance(entity_id, str) or _available_camera(hass, entity_id) is None:
+        if (
+            not isinstance(entity_id, str)
+            or (source := _available_camera(hass, entity_id)) is None
+        ):
             continue
+        sources[entity_id] = CameraChoice(ref(source), _registry_id(hass, entity_id))
         metadata = get_entity_prompt_metadata(hass, entity_id)
         area = areas.async_get_area(metadata.area_id) if metadata.area_id else None
         choices[entity_id] = {
@@ -236,7 +270,37 @@ def camera_tool(
             "additionalProperties": False,
         },
         "strict": True,
-    }, frozenset(choices)
+    }, sources
+
+
+@dataclass(frozen=True, slots=True)
+class CameraMenu:
+    """Bind the camera description to the caller's original prompt snapshot."""
+
+    offer: tuple[dict[str, Any], dict[str, CameraChoice]] | None
+    visible: Callable[[], list[dict[str, Any]]]
+
+    def current(self, hass: HomeAssistant) -> bool:
+        """Check only offered sources, in menu order, after request preparation."""
+        if self.offer is None:
+            return False
+        definition, sources = self.offer
+        live = {
+            item["entity_id"]: item
+            for item in self.visible()
+            if item["entity_id"] in sources
+        }
+        if live.keys() != sources.keys():
+            return False
+        latest = camera_tool(hass, [live[key] for key in sources])
+        if latest is None or latest[0] != definition:
+            return False
+        return all(
+            original.source() is not None
+            and original.source() is latest[1][key].source()
+            and original.registry_id == latest[1][key].registry_id
+            for key, original in sources.items()
+        )
 
 
 @dataclass(slots=True)
@@ -245,12 +309,13 @@ class CameraInspection:
 
     hass: HomeAssistant
     allowed: Callable[[], bool]
-    choices: frozenset[str] = frozenset()
+    choices: Mapping[str, CameraChoice] = field(default_factory=dict)
     diagnostics: dict[str, Any] = field(default_factory=dict)
     _valid_until: float = 0.0
 
     async def _authorize(self, entity_id: str) -> camera.Camera | None:
-        if entity_id not in self.choices or not self.allowed():
+        offered = self.choices.get(entity_id)
+        if offered is None or not self.allowed():
             return None
         context = require_active_ha_context()
         if (
@@ -261,9 +326,15 @@ class CameraInspection:
             )
         ):
             return None
-        if self.allowed():
-            return _available_camera(self.hass, entity_id)
-        return None
+        source = offered.source()
+        if (
+            source is None
+            or not self.allowed()
+            or _available_camera(self.hass, entity_id) is not source
+            or _registry_id(self.hass, entity_id) != offered.registry_id
+        ):
+            return None
+        return source
 
     async def acquire(self, args: Any) -> CameraFrame | None:
         entity_id = args.get("entity_id") if isinstance(args, Mapping) else None
@@ -295,7 +366,7 @@ class CameraInspection:
                     self.hass,
                     entity_id,
                     source,
-                    _registry_id(self.hass, entity_id),
+                    self.choices[entity_id].registry_id,
                     deadline,
                 ),
                 context=Context(),
@@ -346,6 +417,7 @@ class CameraContinuation:
     frame: CameraFrame
     call_id: str
     receipt: str
+    before_provider_request: Callable[[], None] | None = None
     _consumed: bool = False
 
     async def wire_input(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -367,6 +439,9 @@ class CameraContinuation:
             raise HomeAssistantError(
                 "Camera access or routing changed before the still could be sent"
             )
+        # Camera authorization can yield after the ordinary request guard.
+        if self.before_provider_request is not None:
+            self.before_provider_request()
         index = positions[0]
         wire = list(items)
         wire[index] = {

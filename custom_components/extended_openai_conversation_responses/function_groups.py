@@ -21,6 +21,7 @@ from .const import (
     FUNCTION_GROUP_LOADING_ON_DEMAND,
 )
 from .conversation_requests import ConversationRequests
+from .function_tool_policy import is_shortcut_creation_tool
 from .model_payload import count_model_function_tools
 from .skill_availability import function_group_enabled
 
@@ -516,6 +517,7 @@ class FunctionToolAdmission:
     loader_available: bool = True
     function_calls_available: bool = True
     request_tool_available: ToolAvailabilityPredicate | None = None
+    shortcut_creation_available: bool = True
 
     def admit(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Apply runtime eligibility, then fit the optional tools."""
@@ -528,6 +530,14 @@ class FunctionToolAdmission:
             tools = [tool for tool in tools if is_function_group_loader(tool)]
         if self.request_tool_available is not None:
             tools = [tool for tool in tools if self.request_tool_available(tool)]
+        # Creation is optional and first-round only. Never displace an
+        # existing configured function, group loader or scheduled tool pair.
+        if not self.shortcut_creation_available or (
+            self.max_tools is not None
+            and count_model_function_tools(tools) + self.extra_tool_count
+            > self.max_tools
+        ):
+            tools = [tool for tool in tools if not is_shortcut_creation_tool(tool)]
         tools = fit_scheduled_action_tools(
             tools, self.max_tools, extra_tool_count=self.extra_tool_count
         )

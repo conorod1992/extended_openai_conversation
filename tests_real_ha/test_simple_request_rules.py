@@ -1,6 +1,7 @@
 """Direct shortcut admission and ordinary invocation with real Home Assistant."""
 
 import asyncio
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -32,7 +33,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
 from homeassistant.helpers import config_validation as cv
 from tests.ha_store_test_helpers import prepared_disk_write_boundary
 from tests_real_ha.test_cross_feature_acceptance import _agent, _say, _speech
-from tests_real_ha.test_provider_wire_e2e import _chat_sse_tool_call, _install_wire
+from tests_real_ha.test_provider_wire_e2e import _chat_sse_text, _chat_sse_tool_call, _install_wire
 from tests_real_ha.test_user_permission_acceptance import _say_as_user
 
 _LIGHT = "light.living_room"
@@ -103,6 +104,124 @@ async def shortcut(hass, monkeypatch, shortcut_options):
     return agent, admin, wire, device_calls, create
 
 
+_CUSTOM_RULE_TOOL = {
+    "spec": {
+        "name": SHORTCUT_TOOL_NAME,
+        "description": "A previously configured template",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    "function": {"type": "template", "value_template": "Old template called"},
+}
+
+
+def _mixed_reply(first, second):
+    chunk = json.loads(first.splitlines()[0][6:])
+    extra = json.loads(second.splitlines()[0][6:])["choices"][0]["delta"]["tool_calls"][0]
+    chunk["choices"][0]["delta"]["tool_calls"].append({**extra, "index": 1})
+    return f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
+
+
+def _light_call(call_id):
+    return _chat_sse_tool_call(
+        call_id=call_id,
+        arguments={"list": [{"domain": "light", "service": "turn_on", "service_data": {"entity_id": _LIGHT}}]},
+    )
+
+
+@pytest.mark.parametrize(
+    "shortcut_options",
+    [
+        {"shortcut_creation": choice, "functions": [_CUSTOM_RULE_TOOL, DEFAULT_CONF_FUNCTION_TOOLS[0]]}
+        for choice in ("off", "anyone")
+    ],
+    indirect=True,
+)
+async def test_custom_rule_name_keeps_ordinary_multi_round_behavior(
+    hass, shortcut, monkeypatch, shortcut_options,
+):
+    agent, _, _, calls, create = shortcut
+    first = _chat_sse_tool_call(call_id="old-1", name=SHORTCUT_TOOL_NAME, arguments={})
+    second = _chat_sse_tool_call(call_id="old-2", name=SHORTCUT_TOOL_NAME, arguments={})
+    wire = _install_wire(
+        monkeypatch, agent, [_mixed_reply(first, _light_call("lamp")), second, _chat_sse_text("Finished.")],
+    )
+    result = await _say(hass, agent, "Read the template and use the light.")
+    assert _speech(result) == "Finished."
+    assert len(calls) == 1
+    assert len(wire.requests) == 3
+    for request in wire.requests:
+        named = [tool["function"] for tool in request["body"]["tools"] if tool["function"]["name"] == SHORTCUT_TOOL_NAME]
+        assert len(named) == 1
+        assert named[0]["description"] == _CUSTOM_RULE_TOOL["spec"]["description"]
+    returned = [message for message in wire.requests[-1]["body"]["messages"] if message["role"] == "tool"]
+    assert sum("Old template called" in str(message) for message in returned) == 2
+    assert not agent._request_rules.match(_PHRASE)
+    if shortcut_options["shortcut_creation"] != "off":
+        with pytest.raises(HomeAssistantError, match="already uses"):
+            await create()
+
+
+@pytest.mark.parametrize(
+    "shortcut_options",
+    [{"shortcut_creation": "anyone", "functions": [DEFAULT_CONF_FUNCTION_TOOLS[0]]}],
+    indirect=True,
+)
+@pytest.mark.parametrize("earlier", [False, True])
+async def test_mixed_creation_rejection_reports_only_this_batch(
+    hass, shortcut, monkeypatch, earlier,
+):
+    agent, _, _, calls, _ = shortcut
+    save = _chat_sse_tool_call(
+        call_id="shortcut", name=SHORTCUT_TOOL_NAME,
+        arguments={"phrase": _PHRASE, "actions": _ACTIONS[:1]},
+    )
+    replies = [_light_call("earlier")] if earlier else []
+    replies.append(_mixed_reply(save, _light_call("rejected")))
+    wire = _install_wire(monkeypatch, agent, replies)
+    result = await _say(hass, agent, "Turn on the light now and also save the shortcut.")
+    assert "in this batch" in _speech(result)
+    assert "No actions ran" not in _speech(result)
+    assert len(calls) == int(earlier)
+    assert len(wire.requests) == len(replies)
+    assert not agent._request_rules.match(_PHRASE)
+    assert SHORTCUT_TOOL_NAME in str(wire.requests[0]["body"]["tools"])
+    if earlier:
+        assert SHORTCUT_TOOL_NAME not in str(wire.requests[1]["body"]["tools"])
+
+
+@pytest.mark.parametrize(
+    "shortcut_options",
+    [
+        {
+            "shortcut_creation": "anyone", "functions": [_CUSTOM_RULE_TOOL],
+            "function_groups": [{
+                "id": "legacy", "name": "Legacy", "description": "Original functions",
+                "enabled": enabled, "loading_mode": "on_demand", "functions": [SHORTCUT_TOOL_NAME],
+            }],
+        }
+        for enabled in (False, True)
+    ],
+    indirect=True,
+)
+async def test_grouped_custom_name_blocks_generated_shortcut_even_when_hidden(
+    hass, shortcut, monkeypatch,
+):
+    agent, admin, _, calls, _ = shortcut
+    wire = _install_wire(monkeypatch, agent, [_chat_sse_text("Hello.")])
+    preview = await async_management_command(
+        hass, admin.id, True,
+        {"section": "configuration", "action": "request_preview",
+         "entry_id": agent.entry.entry_id, "subentry_id": agent.subentry.subentry_id},
+    )
+    assert any("Rename it in Functions" in note for note in preview["notes"])
+    assert not wire.requests
+    assert _speech(await _say(hass, agent, "Hello")) == "Hello."
+    assert SHORTCUT_TOOL_NAME not in [
+        item["function"]["name"] for item in wire.requests[0]["body"].get("tools", [])
+    ]
+    assert not calls
+
+
 async def test_create_and_invoke_locally(hass, shortcut):
     agent, admin, wire, calls, create = shortcut
     result = await create()
@@ -123,6 +242,149 @@ async def test_create_and_invoke_locally(hass, shortcut):
         ({"entity_id": [_LIGHT], "brightness_pct": 25}, admin.id),
         ({"entity_id": [_TV]}, admin.id),
     ]
+    assert wire.requests == []
+
+
+@pytest.mark.parametrize("signed", [False, True])
+async def test_shortcut_rechecks_all_targets_before_any_effect(hass, shortcut, signed):
+    agent, admin, wire, calls, create = shortcut
+    await create()
+    async_expose_entity(hass, "conversation", _TV, False)
+    result = (
+        await _say_as_user(hass, agent, admin, _PHRASE)
+        if signed else await _say(hass, agent, _PHRASE)
+    )
+    assert "Shortcut stopped" in _speech(result, successful=False)
+    assert calls == wire.requests == []
+
+
+@pytest.mark.parametrize("change", ["exposure", "guest", "lost_ack", "last_await"])
+async def test_shortcut_stops_without_replay_on_a_change(
+    hass, shortcut, monkeypatch, change
+):
+    from custom_components.extended_openai_conversation_responses import ha_actions
+
+    agent, admin, wire, calls, create = shortcut
+    await create()
+    dispatch = ha_actions.async_dispatch_ha_service
+    prepare = ha_actions.prepare_service_dispatch
+
+    async def after_first_action(*args, **kwargs):
+        result = await dispatch(*args, **kwargs)
+        if change == "lost_ack":
+            raise HomeAssistantError("lost acknowledgement")
+        if change == "guest":
+            await agent._guest_mode.async_update_trusted(indefinite=True)
+        if change == "exposure":
+            async_expose_entity(hass, "conversation", _TV, False)
+        return result
+
+    async def during_dispatch(*args, **kwargs):
+        result = await prepare(*args, **kwargs)
+        if change == "last_await":
+            async_expose_entity(hass, "conversation", _TV, False)
+        return result
+
+    monkeypatch.setattr(ha_actions, "async_dispatch_ha_service", after_first_action)
+    monkeypatch.setattr(ha_actions, "prepare_service_dispatch", during_dispatch)
+    result = await _say_as_user(hass, agent, admin, _PHRASE)
+    speech = _speech(result, successful=False)
+    if change == "last_await":
+        assert "Shortcut stopped" in speech
+        assert calls == []
+    else:
+        assert calls == [({"entity_id": [_LIGHT], "brightness_pct": 25}, admin.id)]
+        if change == "lost_ack":
+            assert "couldn't confirm action 1" in speech
+        else:
+            assert "Completed 1 of 2 actions" in speech
+    assert wire.requests == []
+
+
+async def test_guest_activation_during_dispatch_rejects_an_opaque_service(
+    hass, shortcut, monkeypatch
+):
+    from custom_components.extended_openai_conversation_responses import ha_actions
+
+    agent, _, wire, calls, create = shortcut
+    await create(actions=_ACTIONS[:1])
+    prepare = ha_actions.prepare_service_dispatch
+
+    async def activate(*args, **kwargs):
+        result = await prepare(*args, **kwargs)
+        await agent._guest_mode.async_update_trusted(indefinite=True)
+        return result
+
+    monkeypatch.setattr(ha_actions, "prepare_service_dispatch", activate)
+    for _ in range(2):
+        result = await _say(hass, agent, _PHRASE)
+        assert _speech(result, successful=False) == GUEST_MODE_UNAVAILABLE
+    assert calls == wire.requests == []
+
+
+async def test_shortcut_origin_survives_edits_duplicate_restore_and_restart(
+    hass, shortcut, real_store_io, monkeypatch
+):
+    from custom_components.extended_openai_conversation_responses.request_rules import RequestRules
+
+    agent, _, wire, calls, create = shortcut
+    rules = agent._request_rules
+    rule_id = (await create())["rule_id"]
+    draft = rules.rule_snapshot(rule_id)
+    assert draft.pop("shortcut_version") == 1
+    draft["name"] = "Updated"
+    draft["action"]["failure_response"] = "No movie tonight."
+    await rules.async_update(rule_id, draft)
+    await rules.async_update(rule_id, {"enabled": False})
+    await rules.async_update(rule_id, {"enabled": True})
+    duplicate = await rules.async_duplicate(rule_id)
+    assert duplicate["shortcut_version"] == 1
+    backup = await rules.async_backup_data()
+    assert [rule["shortcut_version"] for rule in backup["rules"]] == [1, 1]
+    await rules.async_replace_backup(backup)
+    restored = RequestRules(rules._store, hass=hass)
+    await restored.async_initialize()
+    try:
+        assert restored.match(_PHRASE).rule["shortcut_version"] == 1
+        monkeypatch.setattr(agent, "_request_rules", restored)
+        async_expose_entity(hass, "conversation", _LIGHT, False)
+        assert "No movie tonight." in _speech(await _say(hass, agent, _PHRASE), successful=False)
+        assert calls == wire.requests == []
+    finally:
+        restored.async_unload()
+
+
+async def test_shortcut_validation_does_not_reclassify_admin_scripts(hass, shortcut):
+    from custom_components.extended_openai_conversation_responses.request_rules import validate_rule
+
+    agent, _, wire, calls, create = shortcut
+    rules = agent._request_rules
+    rule_id = (await create())["rule_id"]
+    original = rules.rule_snapshot(rule_id)
+    for version in (True, None, 2):
+        with pytest.raises(ValueError, match="shortcut version"):
+            validate_rule({**original, "shortcut_version": version}, validate_script_schema=False)
+    with pytest.raises(ValueError, match="assigned by the assistant"):
+        await rules.async_create(original)
+
+    original.pop("shortcut_version")
+    original["action"]["actions"] = [{"delay": 1}]
+    with pytest.raises(ValueError, match="separate Request Rule"):
+        await rules.async_update(rule_id, original)
+    with pytest.raises(ValueError, match="separate Request Rule"):
+        validate_rule({**original, "shortcut_version": 1}, validate_script_schema=False)
+
+    manual = rules.rule_snapshot(rule_id)
+    manual.pop("shortcut_version")
+    manual.pop("id")
+    manual["phrases"] = ["Manual command"]
+    manual = await rules.async_create(manual)
+    assert "shortcut_version" not in manual
+    await rules.async_update(manual["id"], {**manual, "shortcut_version": 1})
+    assert "shortcut_version" not in rules.rule_snapshot(manual["id"])
+    async_expose_entity(hass, "conversation", _LIGHT, False)
+    assert _speech(await _say(hass, agent, "Manual command")) == "Done"
+    assert len(calls) == 2
     assert wire.requests == []
 
 

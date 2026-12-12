@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal, TypedDict
 
 from homeassistant.auth.permissions.const import POLICY_CONTROL
-from homeassistant.components import conversation
-from homeassistant.components.homeassistant.exposed_entities import async_should_expose
-from homeassistant.core import Context, HomeAssistant, valid_entity_id
+from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from .agent_config import configured_function_tools_from_data
 from .agent_maintenance import get_agent_maintenance_gate
-from .const import DOMAIN
+from .const import CONF_SHORTCUT_CREATION, DOMAIN
 from .function_tool_policy import runtime_function_tool_name
 from .guest_mode import (
     GuestCapabilityPolicy,
@@ -23,23 +21,59 @@ from .guest_mode import (
 )
 from .ha_permissions import cached_ha_user
 from .mutation_outcomes import mutation_failure
-from .native_action_plan import async_prepare_native_plan, require_current_action
+from .native_action_plan import require_current_action
 from .request_rules import (
     MAX_RULE_NAME_LENGTH,
     REQUEST_RULES_UNAVAILABLE,
     async_get_request_rules,
 )
+from .shortcut_actions import (
+    MAX_SHORTCUT_ACTIONS,
+    SHORTCUT_ACTIONS,
+    async_prepare_shortcut,
+    require_shortcut_exposure,
+    shortcut_records,
+)
 from .shortcut_policy import shortcut_guest_allows, shortcut_policy_allows
 
-_SUPPORTED_ACTIONS = {
-    "light.turn_on",
-    "light.turn_off",
-    "media_player.turn_on",
-    "media_player.turn_off",
-}
-_MAX_ACTIONS = 5
 SHORTCUT_TOOL_TYPE = "simple_request_rule"
 SHORTCUT_TOOL_NAME = runtime_function_tool_name(SHORTCUT_TOOL_TYPE, "create")
+
+
+def _shortcut_name_taken(catalogue: Sequence[Mapping[str, Any]]) -> bool:
+    return any(
+        tool.get("spec", {}).get("name") == SHORTCUT_TOOL_NAME for tool in catalogue
+    )
+
+
+def shortcut_unavailable_reason(
+    hass: HomeAssistant,
+    options: Mapping[str, Any],
+    context: Context | None,
+    *,
+    guest_available: bool,
+    policy: GuestCapabilityPolicy,
+    configured_tools: Sequence[Mapping[str, Any]],
+    catalogue: Sequence[Mapping[str, Any]],
+) -> str | None:
+    """Use one eligibility decision for a request and its management preview."""
+    if options.get(CONF_SHORTCUT_CREATION, "off") == "off":
+        return "Shortcut creation is off."
+    if _shortcut_name_taken(catalogue):
+        return (
+            f"A configured function already uses {SHORTCUT_TOOL_NAME}. "
+            "Rename it in Functions to enable voice shortcut creation."
+        )
+    user = (
+        cached_ha_user(hass, context.user_id) if context and context.user_id else None
+    )
+    if not shortcut_policy_allows(options, context, user):
+        return "This caller cannot create shortcuts for this assistant."
+    if not guest_available or not shortcut_guest_allows(
+        options, policy, configured_tools
+    ):
+        return "The current Guest Mode policy does not allow shortcut creation."
+    return None
 
 
 def shortcut_creation_tool() -> dict[str, Any]:
@@ -66,7 +100,7 @@ def shortcut_creation_tool() -> dict[str, Any]:
                     "actions": {
                         "type": "array",
                         "minItems": 1,
-                        "maxItems": _MAX_ACTIONS,
+                        "maxItems": MAX_SHORTCUT_ACTIONS,
                         "items": {
                             "type": "object",
                             "additionalProperties": False,
@@ -74,7 +108,7 @@ def shortcut_creation_tool() -> dict[str, Any]:
                             "properties": {
                                 "action": {
                                     "type": "string",
-                                    "enum": sorted(_SUPPORTED_ACTIONS),
+                                    "enum": sorted(SHORTCUT_ACTIONS),
                                 },
                                 "entity_id": {"type": "string"},
                                 "data": {
@@ -112,51 +146,6 @@ class UnconfirmedRequestRule(TypedDict):
 
     status: Literal["not_saved", "outcome_unknown"]
     description: str
-
-
-def _native_records(actions: Any) -> list[dict[str, Any]]:
-    if not isinstance(actions, list) or not 1 <= len(actions) <= _MAX_ACTIONS:
-        raise HomeAssistantError(f"Provide 1 to {_MAX_ACTIONS} immediate actions")
-    records = []
-    for action in actions:
-        if not isinstance(action, Mapping) or action.keys() - {
-            "action",
-            "entity_id",
-            "data",
-        }:
-            raise HomeAssistantError(
-                "Each action accepts only action, entity_id and data"
-            )
-        name, entity_id = action.get("action"), action.get("entity_id")
-        if not isinstance(name, str) or name not in _SUPPORTED_ACTIONS:
-            raise HomeAssistantError("Unsupported simple Request Rule action")
-        domain, service = name.split(".")
-        if (
-            not isinstance(entity_id, str)
-            or not valid_entity_id(entity_id)
-            or entity_id.partition(".")[0] != domain
-        ):
-            raise HomeAssistantError(
-                "Each action requires one concrete entity ID in its domain"
-            )
-        data = action.get("data", {})
-        allowed = {"brightness_pct"} if name == "light.turn_on" else set()
-        if not isinstance(data, Mapping) or data.keys() - allowed:
-            raise HomeAssistantError(f"Unsupported arguments for {name}")
-        if "brightness_pct" in data:
-            brightness = data["brightness_pct"]
-            if type(brightness) is not int or not 1 <= brightness <= 100:
-                raise HomeAssistantError(
-                    "brightness_pct must be an integer from 1 to 100"
-                )
-        records.append(
-            {
-                "domain": domain,
-                "service": service,
-                "service_data": {**data, "entity_id": entity_id},
-            }
-        )
-    return records
 
 
 async def async_create_simple_request_rule(
@@ -205,6 +194,10 @@ async def async_create_simple_request_rule(
             )
         guest_mode = await async_get_guest_mode(hass, entry_id, subentry_id)
         configured_tools = configured_function_tools_from_data(source)
+        if _shortcut_name_taken(configured_tools):
+            raise HomeAssistantError(
+                f"A configured function already uses {SHORTCUT_TOOL_NAME}"
+            )
 
         def check_access(entity_ids: set[str]) -> None:
             if not guest_mode.authoritative_available:
@@ -234,34 +227,18 @@ async def async_create_simple_request_rule(
 
         if not isinstance(phrase, str) or not (phrase := phrase.strip()):
             raise HomeAssistantError("A literal trigger phrase is required")
-        records = _native_records(actions)
+        try:
+            records = shortcut_records(actions)
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
         entity_ids = {record["service_data"]["entity_id"] for record in records}
         check_access(entity_ids)
 
-        def check_exposure() -> None:
-            if any(
-                not async_should_expose(hass, conversation.DOMAIN, entity_id)
-                for entity_id in entity_ids
-            ):
-                raise HomeAssistantError("Each target must be exposed to Assist")
-
-        check_exposure()
-        prepared = await async_prepare_native_plan(
-            hass,
-            "execute_service",
-            {"list": records},
-            context,
-            [{"entity_id": entity_id} for entity_id in entity_ids],
-            fixed_targets=True,
-        )
+        prepared = await async_prepare_shortcut(hass, context, records)
         script_actions = []
         descriptions = []
         for item, record in zip(prepared.actions, records, strict=True):
             entity_id = record["service_data"]["entity_id"]
-            if {target for target, _ in item.action.scope} != {entity_id}:
-                raise HomeAssistantError(
-                    "Each action must resolve to its one concrete target"
-                )
             data = {
                 key: value
                 for key, value in record["service_data"].items()
@@ -292,7 +269,7 @@ async def async_create_simple_request_rule(
             check_access(entity_ids)
             if not rules.routing_available:
                 raise HomeAssistantError(REQUEST_RULES_UNAVAILABLE)
-            check_exposure()
+            require_shortcut_exposure(hass, entity_ids)
             for item in prepared.actions:
                 require_current_action(hass, item)
 
@@ -308,6 +285,7 @@ async def async_create_simple_request_rule(
                     "action": {"actions": script_actions},
                 },
                 check_configuration=check_configuration,
+                shortcut=True,
                 unclaimed_phrase=phrase,
                 report_save_outcome=True,
             )

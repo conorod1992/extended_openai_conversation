@@ -55,7 +55,7 @@ from ..native_action_plan import (
     async_authorize_prepared_action,
     prepared_dispatch_plan,
 )
-from ..native_read_scope import current_native_read_entities
+from ..native_read_scope import current_native_read_entities, record_history_read
 from ..operational_errors import log_handled_failure
 from ..recorder_budget import bounded_history, bounded_statistics
 from ..recorder_state_history import async_state_history
@@ -591,7 +591,9 @@ class NativeFunction(Function):
                 )
 
             authorize()
-            return await async_state_history(hass, name, request, authorize)
+            evidence = await async_state_history(hass, name, request, authorize)
+            record_history_read(request.entity_id)
+            return evidence
         if name == "get_energy":
             return await self.get_energy(
                 hass, function_config, arguments, llm_context, exposed_entities
