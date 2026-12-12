@@ -24,6 +24,7 @@ for (const width of [390, 1280]) {
     const dialog = panel.locator("#confirm-dialog");
     await expect(dialog).toContainText("Delete stored usage details?");
     await expect(dialog.locator(".eoc-confirm-scope")).toContainText("Jarvis");
+    await expect(dialog).toHaveAccessibleDescription(/deletes all request details.*Jarvis/);
     await panel.locator("#confirm-cancel").press("Enter");
     await expect(save).toBeEnabled();
     await expect(save).toBeFocused();

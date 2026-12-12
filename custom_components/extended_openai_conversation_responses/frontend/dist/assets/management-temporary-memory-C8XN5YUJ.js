@@ -1,1 +1,0 @@
-import"./management-core-njd2jBBr.js";import{s as e}from"./management-temporary-memory-Ctertvnx.js";export{e as openTemporaryMemory};

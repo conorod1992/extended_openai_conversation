@@ -51,4 +51,7 @@ export function enhanceConfirmationScope(panel, subject, agent) {
   const dialog = panel.shadowRoot?.querySelector("#confirm-dialog");
   const body = dialog?.querySelector(".dialog-body");
   addScopeNode(body, "eoc-confirm-scope", assistantScopeLabel(agent), subject);
+  const scope = body?.querySelector(".eoc-confirm-scope");
+  if (scope) scope.id = "confirm-scope";
+  dialog?.setAttribute("aria-describedby", scope ? "confirm-message confirm-scope" : "confirm-message");
 }
