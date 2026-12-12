@@ -573,6 +573,19 @@ async def _record_assist_tts(hass, monkeypatch):
     return spoken
 
 
+@pytest.fixture
+def moderation_usage_window(monkeypatch):
+    """Allow the real SDK to parse accounting after a rejected moderation event."""
+    from custom_components.extended_openai_conversation_responses import (
+        context_usage_hardening as hardening,
+    )
+
+    # A busy runner can spend the entire 200 ms recovery window scheduling the
+    # reader. test_output_error_usage_recovery.py covers deadlines and cancellation.
+    monkeypatch.setattr(hardening, "_TRAILING_USAGE_TIMEOUT", 5)
+
+
+@pytest.mark.usefixtures("moderation_usage_window")
 @pytest.mark.parametrize(
     "decision",
     [
@@ -736,6 +749,7 @@ async def test_azure_moderation_precedes_assist_progress_and_tts(
     assert (refusal in history) is (decision == "refusal-only")
 
 
+@pytest.mark.usefixtures("moderation_usage_window")
 @pytest.mark.parametrize("streaming", [True, False], ids=["streamed", "completed"])
 @pytest.mark.parametrize(
     ("decision", "environment"),
