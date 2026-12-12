@@ -66,3 +66,103 @@ for (const viewport of reachabilityInventory.viewports) for (const bundled of [f
   await panel.locator(".close-usage-requests").first().click();
   await expectHarnessClean(page,errors);
 });
+
+test.describe("Usage dashboard visits", () => {
+  test.use({timezoneId:"America/Los_Angeles", locale:"en-GB"});
+  for (const bundled of [false, true]) {
+    test("Window reads belong to one visit and recover after errors, bundled=" + bundled, async ({page}) => {
+      const errors = trackPageErrors(page);
+      await page.clock.install({time:new Date("2026-09-29T12:00:00Z")});
+      await page.goto(fixtureUrl("overview", bundled ? "&bundle=1" : ""));
+      const panel = page.locator("extended-openai-management-panel");
+      await expect(panel.locator(".dashboard-grid")).toBeVisible();
+      await panel.evaluate(async host => {
+        const original = host._hass.callWS.bind(host._hass);
+        host._hass.config.time_zone = "Europe/Dublin";
+        let visits = 0;
+        host._hass.callWS = async msg => {
+          if (msg.section !== "usage") return original(msg);
+          if (msg.action === "runs") return {runs:["Z",""].map((suffix, index) => ({
+            run_id:"run-" + index, completed_at:"2026-09-13T18:00:00" + suffix,
+            total_tokens:10, request_count:1, successful:true,
+          }))};
+          if (msg.action !== "daily") return original(msg);
+          const daily = tokens => ({days:[{date:msg.end_date, total_tokens:tokens, input_tokens:tokens}]});
+          if (msg.start_date !== "2026-09-23") return daily(++visits === 1 ? 45 : 77);
+          return new Promise((resolve, reject) => {
+            host.releaseWindow = fail => {
+              delete host.releaseWindow;
+              if (fail) reject(new Error("Window unavailable"));
+              else resolve(daily(12));
+            };
+          });
+        };
+        await host._navigate("usage-maintenance","usage");
+      });
+      const selector = panel.locator("#usage-window");
+      const choose = async () => {
+        await selector.selectOption("7");
+        await expect(selector).toBeDisabled();
+        await expect.poll(() => panel.evaluate(h => !!h.releaseWindow)).toBe(true);
+      };
+      await expect(panel.locator("time")).toHaveCount(2);
+      for (const time of await panel.locator("time").all()) {
+        await expect(time).toHaveAttribute("datetime", "2026-09-13T18:00:00Z");
+        await expect(time).toHaveText(/13 Sept.*19:00/);
+      }
+      for (const reject of [false,true]) {
+        await choose();
+        await panel.evaluate(h => h._navigate("overview"));
+        await expect(panel.locator(".dashboard-grid")).toBeVisible();
+        await page.clock.fastForward(125000);
+        await panel.evaluate(h => h._navigate("usage-maintenance", "usage"));
+        await expect(panel.locator(".chart-column")).toHaveAttribute("aria-label", /77 total/);
+        await panel.evaluate((host, fire) => new Promise(resolve => {
+          host.releaseWindow(fire);
+          requestAnimationFrame(() => resolve());
+        }), reject);
+        await expect(selector).toHaveValue("30");
+        await expect(panel.locator(".chart-column")).toHaveAttribute("aria-label", /77 total/);
+        await expect(panel.locator("#toast")).not.toContainText("Window unavailable");
+      }
+      await choose();
+      await panel.evaluate(host => host.releaseWindow(true));
+      await expect(selector).toBeEnabled();
+      await expect(selector).toHaveValue("30");
+      await expect(panel.locator("#toast")).toContainText("Window unavailable");
+      await choose();
+      await panel.evaluate(host => host.releaseWindow(false));
+      await expect(panel.locator(".chart-column")).toHaveAttribute("aria-label", /12 total/);
+      await expectHarnessClean(page, errors);
+    });
+  }
+});
+
+test("Browse retained requests preserves both page anchors and retries", async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.goto(fixtureUrl("usage-maintenance/usage", "&bundle=1"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect(panel.locator("#usage-window")).toBeVisible();
+  await panel.evaluate(host => {
+    const original = host._hass.callWS.bind(host._hass);
+    host.pages = [];
+    host._hass.callWS = async msg => {
+      if (msg.section !== "usage" || msg.action !== "requests") return original(msg);
+      host.pages.push([msg.offset, msg.request_anchor ?? null]);
+      if (host.pages.length === 2) throw new Error("Temporary request error");
+      const id = msg.request_anchor || (host.pages.length === 1 ? "150" : "151");
+      const next = id === "150" ? "50" : null;
+      return {requests:[{request_id:id, model:"model-" + id, successful:true}],
+        has_more:!!next, next_offset:100, next_request_anchor:next};
+    };
+  });
+  await panel.locator("[data-usage-all-requests]").click();
+  await panel.locator("#usage-request-next").click();
+  await panel.locator("#usage-request-retry").click();
+  await expect(panel.locator(".usage-request-card")).toContainText("model-50");
+  await panel.locator("#usage-request-previous").click();
+  await expect(panel.locator(".usage-request-card")).toContainText("model-150");
+  await expect(panel.locator("#usage-request-previous")).toBeDisabled();
+  expect(await panel.evaluate(host => host.pages)).toEqual([[0,null],[100,"50"],[100,"50"],[0,"150"]]);
+  await expectHarnessClean(page,errors);
+});

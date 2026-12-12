@@ -1,3 +1,5 @@
+import {normalizeManagementTimestamp} from "./management-data-state.js";
+
 export const tokenCount = (value) => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? Math.max(0, Math.trunc(parsed)) : 0;
@@ -17,7 +19,8 @@ export function formatUsageNumber(value, locales = undefined) {
 
 export function formatUsageTimestamp(value, locales = undefined, timeZone = undefined) {
   const exact = typeof value === "string" ? value : "";
-  const date = new Date(exact);
+  const datetime = normalizeManagementTimestamp(exact);
+  const date = new Date(datetime);
   if (!exact || Number.isNaN(date.getTime())) {
     return {display: exact || "Unknown", datetime: exact};
   }
@@ -27,9 +30,9 @@ export function formatUsageTimestamp(value, locales = undefined, timeZone = unde
         year: "numeric", month: "short", day: "numeric",
         hour: "2-digit", minute: "2-digit", timeZone,
       }).format(date),
-      datetime: exact,
+      datetime,
     };
   } catch (_) {
-    return {display: date.toLocaleString(), datetime: exact};
+    return {display: date.toLocaleString(), datetime};
   }
 }

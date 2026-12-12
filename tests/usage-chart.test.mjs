@@ -19,6 +19,9 @@ assert.equal(formatUsageNumber("not-a-number", "en-US"), "not-a-number");
 
 const timestamp = "2026-08-17T18:43:58.806979+00:00";
 const friendly = formatUsageTimestamp(timestamp, "en-US", "UTC");
+const naive = "2026-09-13T18:00:00";
+assert.deepEqual(formatUsageTimestamp(naive, "en-GB", "Europe/Dublin"),
+  formatUsageTimestamp(naive + "Z", "en-GB", "Europe/Dublin"));
 assert.equal(friendly.datetime, timestamp);
 assert.notEqual(friendly.display, timestamp);
 assert.match(friendly.display, /2026/);
