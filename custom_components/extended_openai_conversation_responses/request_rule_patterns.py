@@ -147,6 +147,7 @@ class CompiledSentencePattern:
     capture_names: tuple[str, ...]
     required_fragments: tuple[str, ...]
     required_capture_names: tuple[str, ...] = ()
+    capture_priority_order: tuple[int, ...] = ()
 
     @property
     def state_count(self) -> int:
@@ -206,6 +207,9 @@ class CompiledSentencePattern:
             nonspace.append(nonspace[-1] + (char != " "))
         work = budget or MatchBudget()
         capture_index = {name: index for index, name in enumerate(self.capture_names)}
+        priority_order = self.capture_priority_order or tuple(
+            range(len(self.capture_names))
+        )
         empty_starts = (-1,) * len(self.capture_names)
         empty_lengths = (-1,) * len(self.capture_names)
         empty_spans: tuple[tuple[int, int] | None, ...] = (None,) * len(
@@ -233,8 +237,9 @@ class CompiledSentencePattern:
             spans: tuple[tuple[int, int] | None, ...],
             penalty: int,
         ) -> None:
-            # Free-text captures are deterministic: prefer the shortest value for
-            # the earliest capture, then the shortest value for the next capture.
+            # Compare free text first. Omitting an optional room or count
+            # must not win merely because an empty slot has length zero.
+            # Keep declaration order within each group.
             # The branch penalty keeps preferred NFA branches depth-first when no
             # capture length distinguishes them, avoiding combinatorial optional
             # exploration while preserving a hard shared work budget.
@@ -244,7 +249,7 @@ class CompiledSentencePattern:
                 else max(0, pos - starts[index])
                 if starts[index] >= 0
                 else 0
-                for index in range(len(self.capture_names))
+                for index in priority_order
             )
             heappush(
                 queue,
@@ -487,6 +492,14 @@ def compile_sentence_pattern(pattern: str) -> CompiledSentencePattern:
         states=tuple(compiler.states),
         start_state=fragment.start,
         capture_names=tuple(parser.capture_names),
+        capture_priority_order=tuple(
+            sorted(
+                range(len(parser.capture_names)),
+                key=lambda index: (
+                    parser.capture_names[index] not in parser.free_capture_names
+                ),
+            )
+        ),
         required_fragments=tuple(
             sorted(_required_fragments(expression), key=len, reverse=True)
         ),
@@ -510,7 +523,7 @@ class _Parser:
         self.source = source
         self.pos = 0
         self.capture_names: list[str] = []
-        self.free_capture_count = 0
+        self.free_capture_names: set[str] = set()
 
     def parse(self) -> object:
         """Parse one complete pattern into the small supported expression tree."""
@@ -655,8 +668,8 @@ class _Parser:
             )
 
         if not separator:
-            self.free_capture_count += 1
-            if self.free_capture_count > MAX_FREE_TEXT_CAPTURES:
+            self.free_capture_names.add(name)
+            if len(self.free_capture_names) > MAX_FREE_TEXT_CAPTURES:
                 raise SentencePatternError(
                     "sentence patterns support at most "
                     f"{MAX_FREE_TEXT_CAPTURES} free-text captures"
