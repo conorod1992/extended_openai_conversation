@@ -33,6 +33,10 @@ _BACKEND_GUIDANCE = {
 }
 
 
+type ReceiptOutcome = Literal["uncertain", "completed", "rejected"]
+type ExecutionOutcome = ReceiptOutcome | Literal["partial"]
+
+
 @dataclass(slots=True)
 class EffectReceipt:
     """Compact invocation-owned occurrence; prepared payloads are not retained."""
@@ -42,7 +46,7 @@ class EffectReceipt:
     child_path: tuple[int, ...]
     kind: str
     signature: str
-    outcome: Literal["uncertain", "completed", "rejected"] = "uncertain"
+    outcome: ReceiptOutcome = "uncertain"
     recovery_alias: str = ""
 
 
@@ -73,7 +77,7 @@ class ExecutionAttempt:
     producer_failed: bool | None = None
 
     @property
-    def outcome(self) -> str:
+    def outcome(self) -> ExecutionOutcome:
         outcomes = {receipt.outcome for receipt in self.receipts}
         if "uncertain" in outcomes:
             return "uncertain"

@@ -128,3 +128,30 @@ exclude = ["tests/"]
 [[tool.mypy.overrides]]
 module = "extended_openai_conversation_responses.debug"
 disable_error_code = ["method-assign"]
+
+# Use strict mypy checks at decision boundaries in the existing CI type check.
+# The strict shorthand applies globally. List its per-module options here
+# (warn_return_any is already enabled above).
+[[tool.mypy.overrides]]
+module = [
+    "extended_openai_conversation_responses.action_timing",
+    "extended_openai_conversation_responses.delayed_authorization",
+    "extended_openai_conversation_responses.execution_outcomes",
+    "extended_openai_conversation_responses.mutation_outcomes",
+    "extended_openai_conversation_responses.provider_content",
+    "extended_openai_conversation_responses.provider_credentials",
+    "extended_openai_conversation_responses.provider_errors",
+    "extended_openai_conversation_responses.provider_loop",
+    "extended_openai_conversation_responses.provider_output_budget",
+]
+disallow_any_generics = true
+disallow_subclassing_any = true
+disallow_untyped_calls = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+disallow_untyped_decorators = true
+warn_unused_ignores = true
+implicit_reexport = false
+strict_equality = true
+extra_checks = true
