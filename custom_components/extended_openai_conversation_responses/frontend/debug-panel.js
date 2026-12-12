@@ -167,13 +167,13 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
           this._render();
         }
         const message = action === "clear" ? "Debug captures cleared"
-          : frames !== undefined ? (frames ? "Camera frame capture enabled" : "Camera frame capture disabled")
-          : result.enabled ? "Request debugging enabled" : "Request debugging disabled";
+          : (frames === undefined ? "Request debugging" : "Camera frame capture")
+            + ((frames ?? result.enabled) ? " enabled" : " disabled");
         presentation = presentAcknowledgedMutation(this, current, message, () => this._fetchRuns(agent, revision), result);
       } catch (err) {
         if (current()) {
           presentation = this._fetchRuns(agent, revision).then(() => {
-            if (current()) this._toast(`Unable to update debugging: ${err.message || String(err)}`, true);
+            if (current()) this._toast(err.message || String(err), true);
           });
         }
       }
@@ -511,12 +511,13 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
       dialog{width:min(1200px,94vw);height:min(850px,90vh);border:1px solid var(--divider-color);border-radius:12px;background:var(--card-background-color);color:var(--primary-text-color);padding:0}dialog[open]:not(.confirm-dialog){display:grid;grid-template-rows:auto minmax(0,1fr) auto}dialog::backdrop{background:rgba(0,0,0,.45)}.confirm-dialog{width:min(520px,calc(100vw - 28px));height:auto}.dialog-head,.dialog-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px;border-bottom:1px solid var(--divider-color)}.dialog-foot{flex-wrap:wrap;border-top:1px solid var(--divider-color);border-bottom:0;justify-content:flex-end}.dialog-body{min-height:0;overflow:auto}.confirm-dialog .dialog-body{height:auto;padding:18px}pre{margin:0;padding:18px;white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--code-font-family,monospace);font-size:12px;line-height:1.5}
       .toast{position:fixed;right:24px;bottom:24px;z-index:10000;background:var(--primary-text-color);color:var(--primary-background-color);padding:11px 15px;border-radius:8px;opacity:0;pointer-events:none;transform:translateY(8px);transition:.15s}.toast.visible{opacity:1;transform:none}.toast.error{background:var(--eoc-error-background);color:#fff}
       @media(max-width:800px){.heading{display:grid}.controls{grid-template-columns:1fr 1fr}.controls label:first-child{grid-column:1/-1}}
-      @media(max-width:600px){.card{padding:16px}.controls{grid-template-columns:1fr;gap:8px}.switch-row{justify-content:space-between}.controls button{justify-self:start}.card-heading{margin-bottom:12px}}
+      @media(max-width:600px){.controls{grid-template-columns:1fr}.controls .switch-row{justify-content:space-between}.controls button{justify-self:start}}
     </style>`;
   }
 
   _render() {
     if (!this.shadowRoot) return;
+    const focused = this.shadowRoot.activeElement?.id;
     this._cancelClear?.();
     const status = this._status || {};
     const known = typeof status.enabled === "boolean";
@@ -603,6 +604,11 @@ export class ExtendedOpenAIDebugPanel extends HTMLElement {
       try { await this._copyText(event.currentTarget.dataset.text || ""); this._toast("Visible debug page copied"); }
       catch (err) { this._toast(`Unable to copy debug log: ${err.message || String(err)}`, true); }
     });
+    // Disabling frame capture while paused disables that checkbox too.
+    if (["enabled", "limit", "capture-camera-frames"].includes(focused)) {
+      const field = this.shadowRoot.getElementById(focused);
+      (field.disabled ? debugElement(this, "#enabled") : field).focus({preventScroll:true});
+    }
   }
 }
 

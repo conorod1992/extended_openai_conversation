@@ -20,13 +20,16 @@ test("Request debugging capture policy persists across a fresh panel", async ({p
   await expect(debug.locator("#limit")).toHaveValue("25");
   await debug.locator("#enabled").press("Space");
   await expect.poll(() => page.evaluate(() => browserHarness.getState().requestDebug.enabled)).toBe(false);
+  await expect(debug.locator("#enabled")).toBeFocused();
   const frames = debug.getByRole("checkbox", {name:"Capture camera frames"});
   await expect(frames).toBeChecked();
   await expect(frames).toBeEnabled();
+  await frames.focus();
   await frames.press("Space");
   await expect(debug.locator("#toast")).toContainText("Camera frame capture disabled");
   await expect(frames).not.toBeChecked();
   await expect(frames).toBeDisabled();
+  await expect(debug.locator("#enabled")).toBeFocused();
   expect(await page.evaluate(() => browserHarness.getState().requestDebug))
     .toMatchObject({enabled:false, capture_camera_frames:false});
   await expectHarnessClean(page, errors);

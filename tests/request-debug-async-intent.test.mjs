@@ -286,5 +286,6 @@ test("An unconfirmed frame capture change refreshes state without claiming succe
   assert.equal(host._status.capture_camera_frames, true);
   assert.equal(messages.length, 1);
   assert.equal(messages[0].error, true);
-  assert.doesNotMatch(messages[0].message, /Camera frame capture disabled/);
+  assert.match(messages[0].message, /outcome is unknown/);
+  assert.doesNotMatch(messages[0].message, /Camera frame capture disabled|Unable to update/);
 });
