@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from openai import AuthenticationError
+from openai import AuthenticationError, RateLimitError
 import pytest
 import voluptuous as vol
 
@@ -113,6 +113,40 @@ async def test_invalid_replacement_leaves_existing_key_untouched() -> None:
     )
     assert "provider echoed something" not in str(raised.value)
     assert entry.data[CONF_API_KEY] == "old-key"
+    hass.config_entries.async_update_entry.assert_not_called()
+    hass.config_entries.async_schedule_reload.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("detail", "guidance"),
+    [
+        ({"code": "rate_limit_exceeded"}, "Try again later"),
+        ({"error": {"type": "insufficient_quota"}}, "billing"),
+    ],
+)
+async def test_rate_or_quota_prevents_replacement_with_distinct_guidance(
+    detail, guidance
+) -> None:
+    entry = _entry()
+    hass = MagicMock()
+    hass.config_entries.async_get_entry.return_value = entry
+    error = RateLimitError(
+        "private provider text", response=MagicMock(status_code=429), body=detail
+    )
+    with (
+        patch.object(
+            provider_credentials,
+            "get_authenticated_client",
+            AsyncMock(side_effect=error),
+        ),
+        pytest.raises(HomeAssistantError) as raised,
+    ):
+        await async_replace_api_key(hass, entry, "candidate-key")
+
+    message = str(raised.value)
+    assert guidance in message
+    assert "private provider text" not in message and "candidate-key" not in message
+    assert "existing API key was not changed" in message
     hass.config_entries.async_update_entry.assert_not_called()
     hass.config_entries.async_schedule_reload.assert_not_called()
 
@@ -455,3 +489,37 @@ async def test_websocket_update_api_key_returns_safe_success_payload(
     connection.send_result.assert_called_once_with(23, result)
     connection.send_error.assert_not_called()
     assert "api_key" not in result
+
+
+@pytest.mark.parametrize("outcome", ["validated", "skipped", "newer-rejection"])
+async def test_unchanged_key_clears_only_the_rejection_preceding_a_real_probe(
+    outcome,
+) -> None:
+    from custom_components.extended_openai_conversation_responses.provider_errors import (
+        ProviderStreamError,
+        provider_authentication_rejected,
+        request_reauthentication,
+    )
+
+    entry = _entry(skip_authentication=outcome == "skipped")
+    entry.async_start_reauth = MagicMock()
+    hass = MagicMock(data={})
+    hass.config_entries.async_get_entry.return_value = entry
+    hass.config_entries.async_update_entry.return_value = False
+
+    def reject():
+        assert request_reauthentication(
+            hass, entry, ProviderStreamError("rejected", status_code=401)
+        )
+
+    async def probe(**kwargs):
+        assert kwargs["skip_authentication"] is (outcome == "skipped")
+        if outcome == "newer-rejection":
+            reject()
+
+    reject()
+    with patch.object(provider_credentials, "get_authenticated_client", probe):
+        result = await async_replace_api_key(hass, entry, "old-key")
+
+    assert not result["updated"]
+    assert provider_authentication_rejected(hass, entry) is (outcome != "validated")

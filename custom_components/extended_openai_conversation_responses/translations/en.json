@@ -17,6 +17,7 @@
             "unknown": "Unexpected error",
             "provider_forbidden": "Provider rejected access for these credentials or account permissions.",
             "provider_rate_limited": "Provider rate limit reached. Try again later.",
+            "insufficient_quota": "The provider reported a quota or billing limit. Check the account balance and project spending limit.",
             "provider_unavailable": "Provider is temporarily unavailable. Try again later.",
             "provider_error": "Provider rejected the request. Check the provider settings and Home Assistant logs.",
             "config_changed": "The connection changed or became unavailable during validation. Close this dialog and check the current entry before trying again."
@@ -692,7 +693,7 @@
     },
     "retired_model": {
             "title": "Retired model choices for an Extended OpenAI assistant",
-            "description": "OpenAI rejected the model choices **{model}** for **{assistant}** after their scheduled shutdown dates (**{shutdown_at}**). Review Model & responses and Request Rule model overrides in Extended OpenAI Conversation."
+            "description": "OpenAI rejected **{model}** for **{assistant}** after the scheduled shutdown date (**{shutdown_at}**). For a conversation assistant, check Assistant → Basics and model overrides in Request Rules. For an AI Task agent, choose Reconfigure on that agent in Home Assistant."
         }
     }
 }

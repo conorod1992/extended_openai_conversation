@@ -23,6 +23,7 @@ from .const import (
     CONF_API_PROVIDER,
     CONF_API_VERSION,
     CONF_BASE_URL,
+    CONF_EXPLICIT_OPENAI_APIM,
     CONF_ORGANIZATION,
     CONF_SKIP_AUTHENTICATION,
     DEFAULT_API_PROVIDER,
@@ -31,13 +32,20 @@ from .const import (
 )
 from .ha_schema import websocket_command as ha_websocket_command
 from .helpers import (
-    CONF_EXPLICIT_OPENAI_APIM,
     configured_api_provider,
     get_authenticated_client,
     resolve_provider_endpoint,
 )
 from .operational_errors import log_handled_failure
-from .provider_errors import classify_config_provider_error
+from .provider_errors import (
+    AuthenticationRejection,
+    ConfigProviderFailure,
+    classify_config_provider_error,
+    clear_provider_authentication_rejection,
+    current_authentication_rejection,
+    forget_provider_authentication_rejection,
+    provider_authentication_snapshot,
+)
 
 WS_UPDATE_API_KEY = f"{DOMAIN}/management/update_api_key"
 PROVIDER_RESTORE_OWNERS = f"{DOMAIN}.provider_restore_owners"
@@ -46,11 +54,12 @@ _WS_SETUP = f"{DOMAIN}.provider_credentials_ws_setup"
 # An admin can compare a connection revision, but cannot use the value as an
 # offline key verifier. A panel left open across a restart must refresh too.
 _REVISION_KEY = secrets.token_bytes(32)
-_VALIDATION_MESSAGES = {
+_VALIDATION_MESSAGES: dict[ConfigProviderFailure, str] = {
     "invalid_auth": "The provider rejected the new API key.",
     "cannot_connect": "Could not connect to the configured provider while validating the new API key.",
     "provider_forbidden": "The provider refused access for the new API key or account permissions.",
     "provider_rate_limited": "The provider rate limit prevented validation of the new API key. Try again later.",
+    "insufficient_quota": "The provider reported a quota or billing limit. Check the account balance and project spending limit.",
     "provider_unavailable": "The provider is temporarily unavailable, so the new API key could not be validated.",
     "provider_error": "The provider rejected the credential validation request.",
 }
@@ -271,11 +280,17 @@ def commit_provider_update(
     candidate: dict[str, Any],
     *,
     retry_unchanged: bool,
+    observed_rejection: AuthenticationRejection | None,
 ) -> tuple[bool, bool]:
     """Apply a checked update and request a reload without yielding to another writer."""
     state_before = entry.state
+    authentication = provider_authentication_snapshot(entry)
     try:
         changed = hass.config_entries.async_update_entry(entry, data=candidate)
+        if changed and authentication != provider_authentication_snapshot(entry):
+            forget_provider_authentication_rejection(hass, entry)
+        elif not candidate.get(CONF_SKIP_AUTHENTICATION, False):
+            clear_provider_authentication_rejection(hass, entry, observed_rejection)
         reload_requested = request_provider_reload_after_update(
             hass, entry, state_before, changed=changed, retry_unchanged=retry_unchanged
         )
@@ -355,6 +370,7 @@ class ProviderChange:
         if validate_provider_connection(candidate) == "azure":
             candidate[CONF_API_PROVIDER] = "azure"
         skip = candidate.get(CONF_SKIP_AUTHENTICATION, False)
+        rejection = current_authentication_rejection(hass, self.entry)
         await authenticate(
             hass=hass,
             api_key=candidate[CONF_API_KEY],
@@ -411,7 +427,13 @@ class ProviderChange:
 
         # No await between the last checks and HA's synchronous entry mutation.
         self.require_current(hass)
-        commit_provider_update(hass, self.entry, candidate, retry_unchanged=not skip)
+        commit_provider_update(
+            hass,
+            self.entry,
+            candidate,
+            retry_unchanged=not skip,
+            observed_rejection=rejection,
+        )
 
 
 async def async_replace_api_key(
@@ -436,6 +458,7 @@ async def async_replace_api_key(
         candidate.get(CONF_SKIP_AUTHENTICATION, DEFAULT_SKIP_AUTHENTICATION)
     )
 
+    rejection = current_authentication_rejection(hass, entry)
     validation_error = None
     try:
         await get_authenticated_client(
@@ -470,7 +493,11 @@ async def async_replace_api_key(
     require_current_provider(hass, entry, entry.entry_id, original_data)
 
     changed, reload_requested = commit_provider_update(
-        hass, entry, candidate, retry_unchanged=not skip_authentication
+        hass,
+        entry,
+        candidate,
+        retry_unchanged=not skip_authentication,
+        observed_rejection=rejection,
     )
 
     return {

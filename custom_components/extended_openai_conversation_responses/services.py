@@ -76,8 +76,10 @@ from .provider_chat_filter import (
 )
 from .provider_errors import (
     clear_provider_authentication_rejection,
+    current_authentication_rejection,
     ensure_successful_responses_result,
     log_provider_failure,
+    normalize_provider_transport,
     provider_authentication_snapshot,
     provider_user_message,
     request_reauthentication,
@@ -355,6 +357,7 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
         """Query an image."""
         await _async_require_service_admin(hass, call)
         entry = None
+        authentication = None
         try:
             if "max_tokens" in call.data and call.data["max_tokens"] in (None, ""):
                 raise HomeAssistantError("Output token limit is required")
@@ -403,6 +406,12 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             image_params = await hass.async_add_executor_job(
                 prepare_image_params, hass, call.data["images"]
             )
+            require_provider_restore_complete(hass, call.data["config_entry"])
+            if authentication != provider_authentication_snapshot(entry):
+                raise HomeAssistantError(
+                    "Provider connection changed while preparing images"
+                )
+            rejection = current_authentication_rejection(hass, entry)
 
             if api_mode == API_MODE_RESPONSES:
                 moderate_azure = (
@@ -430,12 +439,13 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
                     api_mode,
                     len(image_params),
                 )
-                response = await client.responses.create(
-                    model=model,
-                    input=messages,
-                    **request_settings,
-                    store=False,
-                )
+                with normalize_provider_transport():
+                    response = await client.responses.create(
+                        model=model,
+                        input=messages,
+                        **request_settings,
+                        store=False,
+                    )
                 if moderate_azure:
                     validate_azure_responses_filters(response, ProviderOutputBudget())
                 _ensure_complete_image_result(response, api_mode)
@@ -459,23 +469,26 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
                     api_mode,
                     len(image_params),
                 )
-                response = await client.chat.completions.create(
-                    model=model,
-                    messages=messages,
-                    **request_settings,
-                )
+                with normalize_provider_transport():
+                    response = await client.chat.completions.create(
+                        model=model,
+                        messages=messages,
+                        **request_settings,
+                    )
                 _ensure_complete_image_result(response, api_mode)
             response_dict: dict = response.model_dump()
             _LOGGER.debug("Image query completed using %s", model)
         except OpenAIError as err:
             log_provider_failure(_LOGGER, "Image query provider request failed", err)
-            if entry is not None:
+            if entry is not None and authentication == provider_authentication_snapshot(
+                entry
+            ):
                 request_reauthentication(hass, entry, err)
             provider_failure = HomeAssistantError(
                 f"Error generating image: {provider_user_message(err)}"
             )
         else:
-            clear_provider_authentication_rejection(hass, entry, authentication)
+            clear_provider_authentication_rejection(hass, entry, rejection)
             return response_dict
         raise provider_failure from None
 

@@ -69,8 +69,16 @@ def test_provider_metadata_is_bounded_and_body_free() -> None:
     assert "secret" not in str(metadata)
 
 
-async def test_config_and_reauth_use_same_provider_classification() -> None:
-    error = _status_error(RateLimitError, 429)
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("provider_code", "provider_rate_limited"),
+        ("insufficient_quota", "insufficient_quota"),
+        ("billing_hard_limit_reached", "insufficient_quota"),
+    ],
+)
+async def test_config_and_reauth_use_same_provider_classification(code, expected) -> None:
+    error = _status_error(RateLimitError, 429, code=code)
     flow = SimpleNamespace(
         hass=MagicMock(),
         _reauth_entry=SimpleNamespace(entry_id="entry", data={CONF_API_KEY: "old"}),
@@ -91,8 +99,9 @@ async def test_config_and_reauth_use_same_provider_classification() -> None:
         reauth = await ExtendedOpenAIConversationConfigFlow.async_step_reauth_confirm(
             flow, {CONF_API_KEY: "replacement"}
         )
-    assert initial["errors"]["base"] == "provider_rate_limited"
-    assert reauth["errors"]["base"] == "provider_rate_limited"
+    assert initial["errors"]["base"] == expected
+    assert reauth["errors"]["base"] == expected
+    flow.hass.config_entries.async_update_entry.assert_not_called()
 
 
 class FakeStream:

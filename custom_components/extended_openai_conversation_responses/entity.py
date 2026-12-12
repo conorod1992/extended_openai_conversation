@@ -213,6 +213,7 @@ from .provider_errors import (
     ProviderStreamError,
     annotate_provider_request,
     clear_provider_authentication_rejection,
+    current_authentication_rejection,
     ensure_successful_responses_result,
     malformed_provider_output,
     provider_authentication_snapshot,
@@ -1932,6 +1933,11 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     raise HomeAssistantError(
                         "Camera access or selection changed. Please ask again."
                     )
+                if provider_authentication_snapshot(self.entry) != authentication:
+                    raise HomeAssistantError(
+                        "Provider connection changed during the request"
+                    )
+                rejection = current_authentication_rejection(hass, self.entry)
                 request_started = time.monotonic()
                 recover_cutoff = (
                     recover_output_cutoff
@@ -2262,6 +2268,11 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         )
                         raise malformed from err
                     if isinstance(err, OpenAIError):
+                        # Errors can also arrive while consuming an established
+                        # stream, outside the SDK client's create() wrapper.
+                        err.__dict__.setdefault(
+                            "_eoai_authentication_snapshot", authentication
+                        )
                         annotate_provider_request(
                             err,
                             model,
@@ -2277,9 +2288,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 else:
                     duration_ms = int((time.monotonic() - request_started) * 1000)
                     debug_attempt.finish(missing_answer, measurements=request_usage)
-                    clear_provider_authentication_rejection(
-                        self.hass, self.entry, client_auth or authentication
-                    )
+                    clear_provider_authentication_rejection(hass, self.entry, rejection)
                     try:
                         if usage_manager is not None:
                             await usage_manager.async_record_request(

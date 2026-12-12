@@ -26,6 +26,7 @@ CONF_API_VERSION = "api_version"
 CONF_SKIP_AUTHENTICATION = "skip_authentication"
 DEFAULT_SKIP_AUTHENTICATION = False
 CONF_API_PROVIDER = "api_provider"
+CONF_EXPLICIT_OPENAI_APIM = "explicit_openai_apim"
 API_PROVIDERS = [
     {"key": "openai", "label": "OpenAI"},
     {"key": "azure", "label": "Azure OpenAI"},

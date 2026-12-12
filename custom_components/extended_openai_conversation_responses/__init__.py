@@ -9,7 +9,7 @@ from types import MappingProxyType
 from typing import Any
 
 from openai import AsyncClient
-from openai._exceptions import AuthenticationError, OpenAIError
+from openai._exceptions import OpenAIError
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigSubentry
 from homeassistant.const import CONF_API_KEY, Platform
@@ -360,19 +360,26 @@ async def async_setup_entry(
             api_provider=configured_api_provider(entry.data),
             allow_transient_probe_failure=True,
         )
-    except AuthenticationError:
-        setup_error = ConfigEntryAuthFailed("API credentials are invalid or expired")
     except ProviderEndpointError as err:
         setup_error = ConfigEntryError(str(err))
     except OpenAIError as err:
-        from .provider_errors import log_provider_failure, provider_log_remediation
-
-        log_provider_failure(
-            _LOGGER,
-            f"Provider setup failed entry={getattr(entry, 'entry_id', 'unknown')}",
-            err,
+        from .provider_errors import (
+            classify_config_provider_error,
+            log_provider_failure,
+            provider_log_remediation,
         )
-        setup_error = ConfigEntryNotReady(provider_log_remediation(err))
+
+        if classify_config_provider_error(err) == "invalid_auth":
+            setup_error = ConfigEntryAuthFailed(
+                "API credentials are invalid or expired"
+            )
+        else:
+            log_provider_failure(
+                _LOGGER,
+                f"Provider setup failed entry={getattr(entry, 'entry_id', 'unknown')}",
+                err,
+            )
+            setup_error = ConfigEntryNotReady(provider_log_remediation(err))
     if setup_error is not None:
         raise setup_error from None
 
@@ -592,12 +599,12 @@ async def update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Erase private agent data and stop global effects after the final removal."""
     from .agent_deletion import async_delete_entry_data
-    from .provider_errors import clear_provider_authentication_rejection
+    from .provider_errors import forget_provider_authentication_rejection
 
     try:
         await async_delete_entry_data(hass, entry)
     finally:
-        clear_provider_authentication_rejection(hass, entry)
+        forget_provider_authentication_rejection(hass, entry)
         if not hass.config_entries.async_entries(DOMAIN):
             await _async_remove_global_effects(hass)
 

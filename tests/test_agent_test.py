@@ -1248,10 +1248,14 @@ async def test_agent_test_chat_completions_probe_uses_wrapped_function_schema(
     result = await agent_test.async_test_agent(
         cast(Any, SimpleNamespace()),
         cast(Any, _coverage_entry(client)),
-        cast(Any, _coverage_subentry(api_mode=agent_test.API_MODE_CHAT_COMPLETIONS)),
+        # This probe tests the Chat Completions schema. An inherited model
+        # can independently warn that the saved API mode blocks migration.
+        cast(Any, _coverage_subentry(
+            chat_model="gpt-4.1-mini", api_mode=agent_test.API_MODE_CHAT_COMPLETIONS
+        )),
     )
 
-    assert result.status == "Passed"
+    assert result.status == "Passed", result.as_text()
     kwargs = create.calls[0]
     assert kwargs["stream"] is False
     assert kwargs["tools"][0]["type"] == "function"
@@ -1583,3 +1587,47 @@ async def test_guest_diagnostic_reports_pending_activation(monkeypatch):
     guest = next(check for check in result.checks if check.name == "Guest Mode")
     assert guest.status == "Passed"
     assert guest.message == f"Scheduled for {activation}"
+
+
+@pytest.mark.parametrize("successful", [True, False])
+async def test_diagnostics_discards_the_probes_of_a_replaced_connection(
+    monkeypatch, successful
+):
+    """Do not show a stale pass or offer to replace a newly installed key."""
+    hass, entry, subentry, client, usage = _objects()
+    entry.async_start_reauth = MagicMock()
+    monkeypatch.setattr(agent_test, "async_get_usage", AsyncMock(return_value=usage))
+    monkeypatch.setattr(agent_test, "get_exposed_entities", lambda *_: [object()])
+
+    async def probe(**kwargs):
+        entry.data = {"api_key": "replacement"}
+        if successful:
+            return _chat_reply()
+        raise AuthenticationError("old key", response=MagicMock(status_code=401), body=None)
+
+    client.chat.completions.create.side_effect = probe
+    result = await async_test_agent(hass, entry, subentry)
+
+    assert result.status == "Failed" and not result.authentication_rejected
+    assert "connection changed" in result.as_text()
+    entry.async_start_reauth.assert_not_called()
+    usage.async_record_request.assert_awaited_once()
+
+
+async def test_probe_transport_failure_is_safe_and_does_not_request_a_key(monkeypatch):
+    hass, entry, subentry, client, usage = _objects()
+    entry.async_start_reauth = MagicMock()
+    monkeypatch.setattr(agent_test, "async_get_usage", AsyncMock(return_value=usage))
+    monkeypatch.setattr(agent_test, "get_exposed_entities", lambda *_: [object()])
+    create = client.chat.completions.create
+    create.side_effect = [ConnectionError("private URL"), _chat_reply()]
+
+    result = await async_test_agent(hass, entry, subentry)
+
+    assert result.status == "Failed" and not result.authentication_rejected
+    assert "cannot_connect" in result.as_text()
+    assert "private URL" not in result.as_text()
+    entry.async_start_reauth.assert_not_called()
+    create.assert_awaited_once()
+    assert (await async_test_agent(hass, entry, subentry)).status == "Passed"
+    assert create.await_count == 2

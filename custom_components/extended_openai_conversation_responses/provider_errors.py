@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
 import errno
 import hashlib
 import json
@@ -10,20 +12,43 @@ import logging
 import re
 import socket
 import ssl
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from openai import APIConnectionError, AuthenticationError, OpenAIError
 
 from homeassistant.const import CONF_API_KEY
 
-from .const import CONF_API_PROVIDER, CONF_API_VERSION, CONF_BASE_URL, CONF_ORGANIZATION
+from .const import (
+    CONF_API_PROVIDER,
+    CONF_API_VERSION,
+    CONF_BASE_URL,
+    CONF_EXPLICIT_OPENAI_APIM,
+    CONF_ORGANIZATION,
+)
 from .operational_errors import failure_causes
 
 _MAX_MESSAGE = 1000
 _MAX_FIELD = 200
 _LOGGER = logging.getLogger(__name__)
 _AUTH_FAILURES = f"{__package__}.provider_auth_failures"
+
+type ConfigProviderFailure = Literal[
+    "invalid_auth",
+    "cannot_connect",
+    "provider_forbidden",
+    "provider_rate_limited",
+    "insufficient_quota",
+    "provider_unavailable",
+    "provider_error",
+]
+type ProviderFailure = (
+    ConfigProviderFailure
+    | Literal[
+        "model_unavailable", "context_length", "unsupported_parameter", "invalid_schema"
+    ]
+)
+
 _PARAMETER_SETTINGS = {
     "temperature": "Response creativity",
     "top_p": "Response diversity",
@@ -39,7 +64,7 @@ _PARAMETER_SETTINGS = {
 }
 
 
-def _value(source: object | None, name: str) -> Any:
+def _value(source: object | None, name: str) -> object:
     if source is None:
         return None
     if isinstance(source, Mapping):
@@ -62,7 +87,7 @@ def _text(value: object | None, limit: int = _MAX_FIELD) -> str | None:
     return normalized[:limit]
 
 
-def _safe_error_message(error: BaseException) -> str:
+def _safe_error_message(category: ProviderFailure) -> str:
     """Return a fixed category message, never remote prose or opaque identifiers."""
     return {
         "invalid_auth": "Provider authentication failed",
@@ -74,7 +99,7 @@ def _safe_error_message(error: BaseException) -> str:
         "insufficient_quota": "Provider quota or billing limit reached",
         "context_length": "Provider context limit exceeded",
         "unsupported_parameter": "Provider rejected an unsupported parameter",
-    }.get(provider_failure_category(error), "Provider request failed")
+    }.get(category, "Provider request failed")
 
 
 def _integer(value: object | None) -> int | None:
@@ -144,6 +169,15 @@ def provider_transport_error(
     if isinstance(error, (TimeoutError, httpx.TimeoutException)):
         return ProviderTransportError("Provider request timed out")
     return ProviderTransportError("Could not connect to provider")
+
+
+@contextmanager
+def normalize_provider_transport() -> Iterator[None]:
+    """Keep raw network failures from auxiliary SDK calls on the safe error path."""
+    try:
+        yield
+    except (TimeoutError, ConnectionError, httpx.RequestError) as err:
+        raise provider_transport_error(err) from err
 
 
 class ProviderStreamError(OpenAIError):
@@ -236,18 +270,19 @@ def ensure_successful_responses_result(response: object) -> None:
 
 def provider_error_metadata(error: BaseException) -> dict[str, Any]:
     """Return bounded failure metadata without request/response bodies or credentials."""
+    category = provider_failure_category(error)
     metadata: dict[str, Any] = {
-        "message": _safe_error_message(error),
+        "message": _safe_error_message(category),
+        "code": category,
     }
     status = _integer(getattr(error, "status_code", None))
     if status is not None and 100 <= status <= 599:
         metadata["status_code"] = status
-    metadata["code"] = provider_failure_category(error)
     cause_type, cause_category = _root_cause_category(error)
     if cause_type:
         metadata["root_cause_type"] = cause_type
         metadata["root_cause_category"] = cause_category
-    if provider_failure_category(error) == "unsupported_parameter" and (
+    if category == "unsupported_parameter" and (
         setting := _rejected_parameter_setting(error)
     ):
         metadata["affected_setting"] = setting
@@ -263,10 +298,10 @@ def provider_user_message(error: BaseException) -> str:
         details.append(f"HTTP {status}")
     if code := metadata.get("code"):
         details.append(f"code {code}")
-    if request_id := metadata.get("provider_request_id"):
-        details.append(f"request {request_id}")
     result = f"{message} ({', '.join(details)})" if details else message
-    if provider_failure_category(error) in {
+    if metadata["code"] in {
+        "invalid_auth",
+        "provider_rate_limited",
         "model_unavailable",
         "insufficient_quota",
         "context_length",
@@ -277,18 +312,26 @@ def provider_user_message(error: BaseException) -> str:
     return result
 
 
-def provider_failure_category(error: BaseException) -> str:
-    """Use explicit provider evidence, never a generic status, for specific causes."""
+def _provider_labels(error: BaseException) -> tuple[str, str]:
+    """Read bounded SDK error fields, never infer a category from remote prose."""
 
-    def label(value: Any) -> str:
+    def label(value: object) -> str:
         return (
             value.casefold()
             if isinstance(value, str) and len(value) <= _MAX_FIELD
             else ""
         )
 
+    error_type = label(getattr(error, "type", None)) or label(
+        getattr(error, "error_type", None)
+    )
+    if isinstance(error, ProviderStreamError) and error_type in {
+        "incomplete",
+        "response_status",
+    }:
+        # These synthetic codes describe terminal state, not a provider error.
+        return "", ""
     code = label(getattr(error, "code", None))
-    error_type = label(getattr(error, "type", None))
     # SDKs may retain the structured error inside body rather than attributes.
     body = getattr(error, "body", None)
     if isinstance(body, Mapping):
@@ -296,30 +339,42 @@ def provider_failure_category(error: BaseException) -> str:
         if isinstance(source, Mapping):
             code = code or label(source.get("code"))
             error_type = error_type or label(source.get("type"))
+    return code, error_type
+
+
+def provider_failure_category(error: BaseException) -> ProviderFailure:
+    """Prefer a connection failure to conflicting model or parameter details."""
+    code, error_type = _provider_labels(error)
+    connection = _connection_failure(error, code, error_type)
+    if connection != "provider_error":
+        return connection
     if code in {
         "model_not_found",
         "deploymentnotfound",
         "deployment_not_found",
         "model_not_available",
-    }:
+        "model_unavailable",
+        "model_deprecated",
+        "unsupported_model",
+    } or error_type in {"model_not_found", "model_unavailable", "model_deprecated"}:
         return "model_unavailable"
-    if (
-        code
-        in {"insufficient_quota", "billing_hard_limit_reached", "billing_limit_reached"}
-        or error_type == "insufficient_quota"
-    ):
-        return "insufficient_quota"
     if code in {"context_length_exceeded", "max_context_length_exceeded"}:
         return "context_length"
     if code in {"unsupported_parameter", "unsupported_value"}:
         return "unsupported_parameter"
     if code in {"invalid_json_schema", "invalid_response_format_schema"}:
         return "invalid_schema"
-    return classify_config_provider_error(error)
+    return "provider_error"
 
 
-def classify_config_provider_error(error: BaseException) -> str:
+def classify_config_provider_error(error: BaseException) -> ConfigProviderFailure:
     """Map provider failures to stable Home Assistant config-flow categories."""
+    return _connection_failure(error, *_provider_labels(error))
+
+
+def _connection_failure(
+    error: BaseException, code: str, error_type: str
+) -> ConfigProviderFailure:
     status = _integer(getattr(error, "status_code", None))
     if isinstance(error, AuthenticationError) or status == 401:
         return "invalid_auth"
@@ -327,10 +382,23 @@ def classify_config_provider_error(error: BaseException) -> str:
         return "cannot_connect"
     if status == 403:
         return "provider_forbidden"
-    if status == 429:
-        return "provider_rate_limited"
     if status is not None and status >= 500:
         return "provider_unavailable"
+    if (
+        code
+        in {"insufficient_quota", "billing_hard_limit_reached", "billing_limit_reached"}
+        or error_type == "insufficient_quota"
+    ):
+        return "insufficient_quota"
+    if status == 429:
+        return "provider_rate_limited"
+    # A successful HTTP handshake can be followed by an SDK stream error
+    # without a status. Only a specific key rejection can open a reauth flow.
+    if status is None and isinstance(error, OpenAIError):
+        if code == "invalid_api_key":
+            return "invalid_auth"
+        if code == "rate_limit_exceeded" or error_type == "rate_limit_error":
+            return "provider_rate_limited"
     return "provider_error"
 
 
@@ -343,15 +411,22 @@ def provider_authentication_snapshot(entry: Any) -> tuple[str, str]:
         data.get(CONF_API_VERSION),
         data.get(CONF_ORGANIZATION),
         data.get(CONF_API_PROVIDER),
+        data.get(CONF_EXPLICIT_OPENAI_APIM) is True,
     ]
     fingerprint = hashlib.sha256(json.dumps(authentication).encode()).hexdigest()
     return str(getattr(entry, "entry_id", "")), fingerprint
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class AuthenticationRejection:
+    """One observed rejection. Another rejection of the same key is distinct."""
+
+    authentication: tuple[str, str]
+
+
 def request_reauthentication(hass: Any, entry: Any, error: BaseException) -> bool:
     """Start Home Assistant reauthentication for runtime authentication failures."""
-    status = _integer(getattr(error, "status_code", None))
-    if not isinstance(error, AuthenticationError) and status != 401:
+    if classify_config_provider_error(error) != "invalid_auth":
         return False
     if entry is None:
         return False
@@ -362,7 +437,9 @@ def request_reauthentication(hass: Any, entry: Any, error: BaseException) -> boo
     if isinstance(getattr(hass, "data", None), dict) and getattr(
         entry, "entry_id", None
     ):
-        hass.data.setdefault(_AUTH_FAILURES, {})[entry.entry_id] = current_auth
+        hass.data.setdefault(_AUTH_FAILURES, {})[entry.entry_id] = (
+            AuthenticationRejection(current_auth)
+        )
     try:
         entry.async_start_reauth(hass)
     except Exception:
@@ -371,28 +448,42 @@ def request_reauthentication(hass: Any, entry: Any, error: BaseException) -> boo
     return True
 
 
-def provider_authentication_rejected(hass: Any, entry: Any) -> bool:
-    """Return whether this connection's current credentials were rejected."""
+def current_authentication_rejection(
+    hass: Any, entry: Any
+) -> AuthenticationRejection | None:
+    """Snapshot the current warning before a request or credential validation."""
     data = getattr(hass, "data", None)
     if not isinstance(data, dict):
-        return False
+        return None
     failure = data.get(_AUTH_FAILURES, {}).get(getattr(entry, "entry_id", None))
-    return failure is not None and failure == provider_authentication_snapshot(entry)
+    if isinstance(
+        failure, AuthenticationRejection
+    ) and failure.authentication == provider_authentication_snapshot(entry):
+        return failure
+    return None
+
+
+def provider_authentication_rejected(hass: Any, entry: Any) -> bool:
+    """Return whether this connection's current credentials were rejected."""
+    return current_authentication_rejection(hass, entry) is not None
 
 
 def clear_provider_authentication_rejection(
-    hass: Any, entry: Any, authentication: tuple[str, str] | None = None
+    hass: Any, entry: Any, observed: AuthenticationRejection | None
 ) -> None:
-    """Clear only the observation belonging to a successful connection or removed entry."""
-    data = getattr(hass, "data", None)
-    if not isinstance(data, dict):
-        return
-    failures = data.get(_AUTH_FAILURES, {})
-    entry_id = getattr(entry, "entry_id", None)
-    if entry_id in failures and (
-        authentication is None or failures[entry_id] == authentication
+    """An earlier success must never erase a rejection received while awaiting it."""
+    if (
+        observed is not None
+        and current_authentication_rejection(hass, entry) is observed
     ):
-        failures.pop(entry_id)
+        forget_provider_authentication_rejection(hass, entry)
+
+
+def forget_provider_authentication_rejection(hass: Any, entry: Any) -> None:
+    """Drop the entry's runtime warning on removal or credential replacement."""
+    data = getattr(hass, "data", None)
+    if isinstance(data, dict):
+        data.get(_AUTH_FAILURES, {}).pop(getattr(entry, "entry_id", None), None)
 
 
 def provider_log_remediation(error: BaseException) -> str:
@@ -446,7 +537,7 @@ def provider_log_remediation(error: BaseException) -> str:
             "configured model"
         )
     if category == "provider_rate_limited":
-        return "Check provider quota or rate limits and retry after the limit clears"
+        return "Wait until the limit clears. If it persists, check provider quota or rate limits"
     if category == "provider_unavailable":
         return (
             "The provider is currently unavailable; check provider status and the "
@@ -469,7 +560,7 @@ def log_provider_failure(
     # message. Deep provider text belongs in opt-in Request debugging, not HA logs.
     metadata.pop("message", None)
     metadata["error_type"] = type(error).__name__
-    metadata["classification"] = provider_failure_category(error)
+    metadata["classification"] = metadata["code"]
     if request := getattr(error, "_eoai_provider_request", None):
         metadata["effective_request"] = request
     logger.error(

@@ -216,3 +216,43 @@ def test_service_yaml_leaves_token_limit_unset():
 def test_explicit_budgets_below_api_minimum_are_rejected_not_inflated(mode, limit):
     with pytest.raises(HomeAssistantError, match="token limit"):
         request.query_image_request_settings("gpt-5", mode, {"max_tokens": limit}, {})
+
+
+@pytest.mark.parametrize("mode", ["responses", "chat_completions"])
+async def test_query_image_transport_failure_does_not_expose_details_or_retry(hass, mode):
+    import httpx
+
+    response = SimpleNamespace(
+        status="completed",
+        choices=[SimpleNamespace(finish_reason="stop")],
+        model_dump=lambda: {"ok": True},
+    )
+    create = AsyncMock(side_effect=[httpx.ReadError("private URL"), response])
+    entry = SimpleNamespace(
+        domain=services.DOMAIN,
+        state=ConfigEntryState.LOADED,
+        entry_id="entry",
+        data={},
+        async_start_reauth=Mock(),
+        runtime_data=SimpleNamespace(
+            responses=SimpleNamespace(create=create),
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
+        ),
+    )
+    hass.config_entries.async_get_entry.return_value = entry
+    handler = (await _handlers(hass))["query_image"]
+    call = _call(services.QUERY_IMAGE_SCHEMA({
+        "config_entry": "entry",
+        "model": "gpt-4.1",
+        "api_mode": mode,
+        "prompt": "Describe",
+        "images": [{"url": "https://example.test/image.png"}],
+    }))
+
+    with pytest.raises(HomeAssistantError, match="cannot_connect") as raised:
+        await handler(call)
+    assert "private URL" not in str(raised.value)
+    create.assert_awaited_once()
+    entry.async_start_reauth.assert_not_called()
+    assert await handler(call) == {"ok": True}
+    assert create.await_count == 2

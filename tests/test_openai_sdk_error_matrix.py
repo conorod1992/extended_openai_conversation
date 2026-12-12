@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from unittest.mock import Mock
 
 import httpx
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAIError
@@ -15,7 +16,9 @@ from custom_components.extended_openai_conversation_responses.const import (
 )
 from custom_components.extended_openai_conversation_responses.provider_errors import (
     classify_config_provider_error,
+    provider_authentication_rejected,
     provider_user_message,
+    request_reauthentication,
 )
 from tests.test_openai_sdk_wire import (
     _chat_log,
@@ -26,6 +29,7 @@ from tests.test_openai_sdk_wire import (
     _entity,
     _responses_text_stream,
     _responses_tool_stream,
+    _sse,
     _stream_response,
     _tool,
     _tool_result,
@@ -282,5 +286,115 @@ async def test_ai_task_real_sdk_body_failure_uses_ha_error_and_hooks(
         assert body.closed
         assert len(wire.requests) == 1
         assert "private stream details" not in str(caught.value)
+    finally:
+        await _close_client(client)
+
+
+@pytest.mark.parametrize("api_mode", API_MODES)
+@pytest.mark.parametrize(
+    ("code", "category", "guidance"),
+    [
+        ("invalid_api_key", "invalid_auth", "reauthenticate"),
+        ("rate_limit_exceeded", "provider_rate_limited", "limit clears"),
+        ("insufficient_quota", "insufficient_quota", "billing"),
+    ],
+    ids=["key", "rate", "quota"],
+)
+async def test_stream_failure_and_recovery_with_no_http_error_status(
+    hass, api_mode, code, category, guidance
+) -> None:
+    """The SDK can establish HTTP 200 before the provider rejects the request."""
+    error = {"code": code, "message": "private provider text"}
+    event = (
+        {"type": "response.failed", "response": {"status": "failed", "error": error}}
+        if api_mode == API_MODE_RESPONSES
+        else {"error": error}
+    )
+    wire = _Wire([_stream_response(_sse([event])), _text_reply(api_mode)])
+    client = _client(wire)
+    entity = _entity(hass, client, api_mode)
+    entity.entry.entry_id = "wire-stream"
+    entity.entry.async_start_reauth = Mock()
+    try:
+        with pytest.raises(OpenAIError) as caught:
+            await entity._async_handle_chat_log(_chat_log(hass), [], [])
+        message = provider_user_message(caught.value)
+        assert classify_config_provider_error(caught.value) == category
+        assert guidance in message and "private provider text" not in message
+        rejected = category == "invalid_auth"
+        assert request_reauthentication(hass, entity.entry, caught.value) is rejected
+        assert provider_authentication_rejected(hass, entity.entry) is rejected
+        assert entity.entry.async_start_reauth.call_count == int(rejected)
+        assert len(wire.requests) == 1
+
+        await entity._async_handle_chat_log(_chat_log(hass), [], [])
+        assert not provider_authentication_rejected(hass, entity.entry)
+        assert len(wire.requests) == 2
+    finally:
+        await _close_client(client)
+
+
+@pytest.mark.parametrize("api_mode", API_MODES)
+async def test_older_sdk_success_cannot_clear_a_newer_rejection_of_the_same_key(
+    hass, api_mode
+) -> None:
+    """Fingerprint equality alone cannot establish that a failed key recovered."""
+    from custom_components.extended_openai_conversation_responses.provider_errors import (
+        ProviderStreamError,
+    )
+
+    def reject() -> None:
+        assert request_reauthentication(
+            hass, entity.entry, ProviderStreamError("rejected", status_code=401)
+        )
+
+    def delayed_reply(request: httpx.Request) -> httpx.Response:
+        reject()
+        return _text_reply(api_mode)(request)
+
+    wire = _Wire([delayed_reply, _text_reply(api_mode)])
+    client = _client(wire)
+    entity = _entity(hass, client, api_mode)
+    entity.entry.entry_id = "wire-rejection"
+    entity.entry.async_start_reauth = Mock()
+    try:
+        reject()
+        await entity._async_handle_chat_log(_chat_log(hass), [], [])
+        assert provider_authentication_rejected(hass, entity.entry)
+        await entity._async_handle_chat_log(_chat_log(hass), [], [])
+        assert not provider_authentication_rejected(hass, entity.entry)
+        assert len(wire.requests) == 2
+    finally:
+        await _close_client(client)
+
+
+@pytest.mark.parametrize("api_mode", API_MODES)
+async def test_stream_error_is_bound_to_the_key_that_opened_the_stream(
+    hass, api_mode
+) -> None:
+    """A later in-stream failure is raised outside the client's create() call."""
+    def rotate(request: httpx.Request) -> httpx.Response:
+        entity.entry.data = {"api_key": "replacement"}
+        error = {"code": "invalid_api_key", "message": "old key"}
+        event = (
+            {"type": "response.failed", "response": {"status": "failed", "error": error}}
+            if api_mode == API_MODE_RESPONSES
+            else {"error": error}
+        )
+        return _stream_response(_sse([event]))(request)
+
+    wire = _Wire([rotate])
+    client = _client(wire)
+    entity = _entity(hass, client, api_mode)
+    entity.entry.entry_id = "wire-rotated"
+    entity.entry.async_start_reauth = Mock()
+    try:
+        with pytest.raises(OpenAIError) as caught:
+            await entity._async_handle_chat_log(_chat_log(hass), [], [])
+        assert classify_config_provider_error(caught.value) == "invalid_auth"
+        assert not request_reauthentication(hass, entity.entry, caught.value)
+        assert not provider_authentication_rejected(hass, entity.entry)
+        entity.entry.async_start_reauth.assert_not_called()
+        assert len(wire.requests) == 1
     finally:
         await _close_client(client)

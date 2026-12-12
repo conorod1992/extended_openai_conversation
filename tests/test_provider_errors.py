@@ -434,3 +434,49 @@ def test_log_provider_failure_serializes_only_safe_metadata() -> None:
     assert payload["effective_request"]["routing_rule"] == "rule-1"
     assert len(payload["effective_request"]["operation"]) == 12
     assert "private-run" not in str(payload)
+
+
+@pytest.mark.parametrize(
+    ("error", "category"),
+    [
+        (ProviderStreamError("invalid_api_key"), "provider_error"),
+        (ProviderStreamError("rejected", code="invalid_api_key", status_code=403), "provider_forbidden"),
+        (ProviderStreamError("rejected", code="invalid_api_key", status_code=429), "provider_rate_limited"),
+        (ProviderStreamError("rejected", code="invalid_api_key", status_code=503), "provider_unavailable"),
+        (ProviderStreamError("incomplete", code="invalid_api_key", error_type="incomplete"), "provider_error"),
+        (ProviderStreamError("status", code="invalid_api_key", error_type="response_status"), "provider_error"),
+        (ProviderStreamError("denied", code="unsupported_parameter"), "provider_error"),
+        (ProviderStreamError("busy", error_type="rate_limit_error"), "provider_rate_limited"),
+    ],
+    ids=["prose", "forbidden", "limited", "unavailable", "incomplete", "status", "capability", "rate-type"],
+)
+def test_only_explicit_credential_failures_can_start_reauthentication(error, category):
+    hass = SimpleNamespace(data={})
+    entry = SimpleNamespace(entry_id="entry", data={}, async_start_reauth=Mock())
+    assert classify_config_provider_error(error) == category
+    assert not request_reauthentication(hass, entry, error)
+    assert not provider_authentication_rejected(hass, entry)
+    entry.async_start_reauth.assert_not_called()
+
+
+def test_explicit_apim_selection_supersedes_the_old_clients_rejection():
+    from custom_components.extended_openai_conversation_responses import helpers
+
+    entry = SimpleNamespace(
+        entry_id="apim",
+        data={
+            "api_provider": "openai",
+            "base_url": "https://gateway.azure-api.net/home/models-team",
+            "api_version": "2024-10-21",
+        },
+        async_start_reauth=Mock(),
+    )
+    assert helpers.api_provider_from_data(entry.data) == "azure"
+    error = ProviderStreamError("rejected", status_code=401)
+    error._eoai_authentication_snapshot = provider_authentication_snapshot(entry)
+
+    helpers.save_explicit_apim_provider(entry.data)
+
+    assert helpers.api_provider_from_data(entry.data) == "openai"
+    assert not request_reauthentication(SimpleNamespace(data={}), entry, error)
+    entry.async_start_reauth.assert_not_called()

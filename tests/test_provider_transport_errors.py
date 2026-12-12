@@ -64,11 +64,14 @@ def test_standard_transport_errors_normalize_safely(
     assert "secret" not in str(error)
 
 
-async def test_authentication_probe_timeout_normalizes_before_config_callers() -> None:
+@pytest.mark.parametrize(
+    "failure", [TimeoutError("socket timed out"), httpx.ReadTimeout("private URL")]
+)
+async def test_authentication_probe_timeout_normalizes_before_config_callers(failure) -> None:
     """Raw timeout from the models probe should enter the OpenAIError-compatible path."""
     hass = SimpleNamespace(
         async_add_executor_job=AsyncMock(
-            side_effect=[{}, TimeoutError("socket timed out")]
+            side_effect=[{}, failure]
         )
     )
     client = SimpleNamespace(
@@ -96,7 +99,8 @@ async def test_authentication_probe_timeout_normalizes_before_config_callers() -
             api_provider="openai",
         )
 
-    assert isinstance(caught.value.__cause__, TimeoutError)
+    assert caught.value.__cause__ is failure
+    assert "private URL" not in str(caught.value)
 
 
 async def test_setup_treats_normalized_timeout_as_retryable(hass, monkeypatch) -> None:

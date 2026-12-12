@@ -112,7 +112,11 @@ from .provider_credentials import (
     commit_provider_update,
     require_current_provider,
 )
-from .provider_errors import classify_config_provider_error, provider_log_remediation
+from .provider_errors import (
+    classify_config_provider_error,
+    current_authentication_rejection,
+    provider_log_remediation,
+)
 from .request import (
     BasicProviderSettingError,
     capability_model_identity,
@@ -728,6 +732,7 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
             except ProviderChangeConflict:
                 return self.async_abort(reason="provider_changed")
             updated = {**self._reauth_data, CONF_API_KEY: user_input[CONF_API_KEY]}
+            rejection = current_authentication_rejection(self.hass, entry)
             try:
                 await validate_input(self.hass, updated)
             except ProviderEndpointError:
@@ -755,7 +760,11 @@ class ExtendedOpenAIConversationConfigFlow(ConfigFlow, domain=DOMAIN):
                         self.hass, entry, entry.entry_id, self._reauth_data
                     )
                     commit_provider_update(
-                        self.hass, entry, updated, retry_unchanged=True
+                        self.hass,
+                        entry,
+                        updated,
+                        retry_unchanged=True,
+                        observed_rejection=rejection,
                     )
                 except ProviderChangeConflict:
                     errors["base"] = "config_changed"

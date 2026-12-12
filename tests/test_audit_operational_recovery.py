@@ -88,9 +88,10 @@ def test_overview_observes_authentication_until_matching_recovery(monkeypatch):
             include_function_tools=False,
         )
 
-    previous = provider.provider_authentication_snapshot(entry)
     failure = provider.ProviderStreamError("private", status_code=401)
     assert provider.request_reauthentication(hass, entry, failure)
+    previous = provider.current_authentication_rejection(hass, entry)
+    assert previous is not None
     rejected = facts()
     assert rejected["provider_runtime"]["authentication_rejected"]
     assert (
@@ -103,7 +104,7 @@ def test_overview_observes_authentication_until_matching_recovery(monkeypatch):
     provider.clear_provider_authentication_rejection(hass, entry, previous)
     assert facts()["provider_runtime"]["authentication_rejected"]
     provider.clear_provider_authentication_rejection(
-        hass, entry, provider.provider_authentication_snapshot(entry)
+        hass, entry, provider.current_authentication_rejection(hass, entry)
     )
     assert not facts()["provider_runtime"]["authentication_rejected"]
     manager.needs_storage_repair = False

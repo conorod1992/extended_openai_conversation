@@ -67,7 +67,9 @@ from .provider_credentials import require_provider_restore_complete
 from .provider_errors import (
     classify_config_provider_error,
     clear_provider_authentication_rejection,
+    current_authentication_rejection,
     ensure_successful_responses_result,
+    normalize_provider_transport,
     provider_authentication_snapshot,
     provider_user_message,
     request_reauthentication,
@@ -179,9 +181,9 @@ async def async_test_agent(
     if client is None:
         checks.append(_check("Authentication", "Failed", "API client is unavailable"))
         return AgentTestResult(_overall(checks), checks)
-    authentication = getattr(client, "_eoai_authentication_snapshot", None) or (
-        provider_authentication_snapshot(entry)
-    )
+    authentication = getattr(client, "_eoai_authentication_snapshot", None)
+    if not isinstance(authentication, tuple):
+        authentication = provider_authentication_snapshot(entry)
     checks.append(_check("Authentication", "Passed", "API client is available"))
 
     if CONF_CHAT_MODEL not in subentry.data:
@@ -547,6 +549,12 @@ async def async_test_agent(
     request_started: float | None = None
     request_error: BaseException | None = None
     debug_attempt = DebugProviderAttempt(purpose="test_assistant")
+    connection_changed = "Provider connection changed. Run Test Assistant again."
+    if authentication != provider_authentication_snapshot(entry):
+        return AgentTestResult(
+            "Failed", [_check("Model access", "Failed", connection_changed)]
+        )
+    rejection = current_authentication_rejection(hass, entry)
     try:
         # Use the same reasoning default and validator as live requests without
         # imposing unrelated request settings on this minimal capability probe.
@@ -615,7 +623,8 @@ async def async_test_agent(
             endpoint = client.chat.completions
 
         request_started = time.monotonic()
-        response = await debug_attempt.create(endpoint, **response_kwargs)
+        with normalize_provider_transport():
+            response = await debug_attempt.create(endpoint, **response_kwargs)
         _capture_provider_usage(measurements, getattr(response, "usage", None))
         probe_usage = measurements.reported
         provider_record(response, "probe response")
@@ -667,16 +676,19 @@ async def async_test_agent(
         is_authentication_failure = (
             classify_config_provider_error(err) == "invalid_auth"
         )
-        if is_authentication_failure:
+        if (
+            is_authentication_failure
+            and authentication == provider_authentication_snapshot(entry)
+        ):
             # Authentication recovery is more important than diagnostics bookkeeping.
             # Request it first so a secondary usage-storage failure cannot suppress reauth.
             request_reauthentication(hass, entry, err)
             authentication_rejected = True
-            authentication = next(
+            authentication_check = next(
                 check for check in checks if check.name == "Authentication"
             )
-            authentication.status = "Failed"
-            authentication.message = provider_user_message(err)
+            authentication_check.status = "Failed"
+            authentication_check.message = provider_user_message(err)
             checks.append(_check("Model access", "Failed", "Authentication rejected"))
             if function_tools_required:
                 checks.append(
@@ -702,7 +714,7 @@ async def async_test_agent(
         request_error = err
         raise
     else:
-        clear_provider_authentication_rejection(hass, entry, authentication)
+        clear_provider_authentication_rejection(hass, entry, rejection)
         checks.append(
             _check(
                 "Model access",
@@ -745,6 +757,10 @@ async def async_test_agent(
                     affects_run_success=False,
                 )
 
+    if authentication != provider_authentication_snapshot(entry):
+        return AgentTestResult(
+            "Failed", [_check("Model access", "Failed", connection_changed)]
+        )
     return AgentTestResult(
         _overall(checks), checks, authentication_rejected=authentication_rejected
     )

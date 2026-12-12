@@ -10,6 +10,7 @@ import os
 from typing import Annotated, Any, cast, get_args, get_origin
 from urllib.parse import SplitResult, parse_qsl, urlsplit
 
+import httpx
 from openai import (
     APIConnectionError,
     APIStatusError,
@@ -25,7 +26,12 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.helpers.template import Template
 
-from .const import CONF_CHAT_MODEL, DEFAULT_API_PROVIDER, DEFAULT_CONF_BASE_URL
+from .const import (
+    CONF_CHAT_MODEL,
+    CONF_EXPLICIT_OPENAI_APIM,
+    DEFAULT_API_PROVIDER,
+    DEFAULT_CONF_BASE_URL,
+)
 from .entity_context_cache import (
     get_entity_prompt_metadata,
     normalize_entity_aliases as normalize_entity_aliases,
@@ -40,7 +46,6 @@ _LOGGER = logging.getLogger(__name__)
 
 
 AZURE_DOMAINS = ("openai.azure.com", "azure-api.net", "services.ai.azure.com")
-CONF_EXPLICIT_OPENAI_APIM = "explicit_openai_apim"
 _EXPLICIT_OPENAI_APIM = "openai-apim"
 DEFAULT_OPENAI_SETUP_MODEL = "gpt-6.1-terra"
 _OPENAI_ENDPOINT = urlsplit(DEFAULT_CONF_BASE_URL)
@@ -498,7 +503,7 @@ async def get_authenticated_client(
         page = await response if isawaitable(response) else response
         async for _ in page:
             break
-    except (TimeoutError, ConnectionError) as err:
+    except (TimeoutError, ConnectionError, httpx.RequestError) as err:
         if not allow_transient_probe_failure:
             raise provider_transport_error(err) from err
     except APIConnectionError:
