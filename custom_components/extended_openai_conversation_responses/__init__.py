@@ -457,8 +457,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             and not hass.is_stopping
             and hass.state is not CoreState.stopped
         ):
-            hass.async_create_background_task(
-                restore_after_unload(), "EOAI Quiet Hours recovery after unload"
+            # Home Assistant must drain this one-shot recovery after unload.
+            hass.async_create_task(
+                restore_after_unload(), name="EOAI Quiet Hours recovery after unload"
             )
     return True
 
