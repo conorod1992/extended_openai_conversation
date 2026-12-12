@@ -311,3 +311,56 @@ async def test_delayed_native_tool_reauthorizes_live_user_when_due(
     assert len(calls) == 1
     assert calls[0].context.user_id == user.id
     assert hass.states.get(_ENTITY_ID).state == "off"
+
+
+async def test_user_disabled_after_target_preparation_settles_without_replay(
+    hass, freezer, monkeypatch, caplog
+):
+    """Deactivate the real account after target checks on a claimed job."""
+    from custom_components.extended_openai_conversation_responses import (
+        ha_service_compat,
+    )
+
+    user = _restricted_user()
+    user.add_to_hass(hass)
+    agent = await _agent(hass, API_MODE_CHAT_COMPLETIONS)
+    update_live_subentry(
+        hass,
+        agent.entry,
+        agent.subentry,
+        data=normalize_agent_config(dict(agent.subentry.data)),
+    )
+    await hass.async_block_till_done()
+    calls = []
+
+    async def turn_off(call):
+        calls.append(call)
+
+    await install_lights(hass, [_ENTITY_ID], turn_off)
+    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    call_id = await _schedule_delayed_call(
+        agent, manager, user, "deactivate-during-dispatch"
+    )
+    original = ha_service_compat._entity_target_identity
+    reached = []
+
+    async def deactivate_after_check(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        reached.append(call_id)
+        await hass.auth.async_update_user(user, is_active=False)
+        return result
+
+    with monkeypatch.context() as change:
+        change.setattr(
+            ha_service_compat, "_entity_target_identity", deactivate_after_check
+        )
+        await _execute_now(hass, manager, call_id, freezer)
+    assert reached == [call_id]
+    assert not calls and not user.is_active
+    assert "outcome=rejected" in caplog.text
+    await hass.auth.async_update_user(user, is_active=True)
+    await hass.async_block_till_done()
+    assert not calls and call_id not in manager._records
+    fresh = await _schedule_delayed_call(agent, manager, user, "fresh-after-recovery")
+    await _execute_now(hass, manager, fresh, freezer)
+    assert [call.context.user_id for call in calls] == [user.id]

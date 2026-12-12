@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,8 +14,10 @@ from custom_components.extended_openai_conversation_responses.agent_config impor
     validate_function_tools,
 )
 from custom_components.extended_openai_conversation_responses.composite_scheduling import (
+    async_prepare_composite_plan,
     composite_scheduling_preview,
     render_composite_actions,
+    validate_composite_scheduling,
 )
 from custom_components.extended_openai_conversation_responses.const import (
     CONF_FUNCTION_TOOLS,
@@ -32,6 +35,7 @@ from custom_components.extended_openai_conversation_responses.yaml_serialization
     dump_yaml,
 )
 from homeassistant.core import Context
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar, entity_registry as er
 from homeassistant.helpers.template import Template
 from tests_real_ha.test_delayed_tool_due_reauthorization import _execute_now
@@ -525,6 +529,8 @@ async def test_management_yaml_previews_migration_without_editing_saved_tool(
     for tool, suggested in [
         (_tool(mode=None), "prepared"),
         (_tool(_LIVE_SELECTOR, mode=None), "deferred"),
+        (_tool(), "prepared"),
+        (_tool(_LIVE_SELECTOR, mode="deferred"), "deferred"),
     ]:
         result = await _management_call(
             client,
@@ -535,6 +541,137 @@ async def test_management_yaml_previews_migration_without_editing_saved_tool(
         )
         assert result["valid"]
         assert result["scheduling_preview"]["suggested_mode"] == suggested
+        assert result["scheduling_preview"]["mode"] == tool["function"].get(
+            "scheduling", {}
+        ).get("mode", "legacy")
         assert result["scheduling_preview"]["message"]
         assert result["config"] == tool
     assert entry.subentries == before
+
+
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        ("{{ records[0] ", "syntax is invalid"),
+        ("{{ undeclared }}", "declared inputs"),
+        ("{{ records" + "[0]" * 25 + " }}", "deeply nested"),
+        ("{{ [" + "1," * 128 + "] }}", "syntax nodes"),
+    ],
+)
+def test_invalid_preparation_templates_do_not_offer_fixed_targets(source, message):
+    """The preview and the save path agree before any template can be run."""
+    assert (
+        composite_scheduling_preview(_tool(source, mode=None))["suggested_mode"]
+        == "deferred"
+    )
+    with pytest.raises(HomeAssistantError, match=message):
+        validate_composite_scheduling(_tool(source))
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("empty", "eight Template"),
+        ("backend", "runs a backend"),
+        ("terminal", "End the sequence"),
+        ("invalid_alias", "named response_variable"),
+        ("timing", "reserved scheduling field"),
+        ("missing_list", "native action fields"),
+        ("unscheduled", "Enable action_timing"),
+    ],
+)
+def test_prepared_workflows_reject_incomplete_or_executable_preparation(
+    change, message
+):
+    tool = _tool()
+    steps = tool["function"]["sequence"]
+    if change == "empty":
+        steps.clear()
+    elif change == "backend":
+        steps.insert(0, {"type": "native", "name": "execute_service"})
+    elif change == "terminal":
+        steps.pop()
+    elif change == "unscheduled":
+        tool["action_timing"] = False
+        del tool["spec"]["parameters"]["properties"]["delay"]
+    else:
+        steps[0]["response_variable"] = (
+            "invalid alias" if change == "invalid_alias" else change
+        )
+    with pytest.raises(HomeAssistantError, match=message):
+        validate_composite_scheduling(tool)
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ([None] * 1024, "node limit"),
+        (1 << 4097, "integer"),
+        ({"bad": {1, 2}}, "bounded JSON"),
+        (float("nan"), "JSON values"),
+        ("🍊" * 2048, "8,192 bytes"),
+        (json.loads("[" * 25 + "]" * 25), "deeply nested"),
+    ],
+    ids=["nodes", "integer", "set", "nan", "byte-size", "depth"],
+)
+async def test_prepared_input_bounds_before_rendering(hass, value, message):
+    # Reject the input even when the template would ignore it.
+    with pytest.raises(NativeActionInputError, match=message):
+        render_composite_actions(hass, _tool("{{ [] }}"), {"fallback": value})
+
+
+async def test_prepared_action_shape_and_render_failure_do_not_dispatch(hass):
+    effects = await _install_timing_lights(hass, _TARGET, _OTHER)
+    for template, message in (
+        ("{{ delay }}", "must produce a list"),
+        ("{{ records[99]['private-argument'] }}", "could not render"),
+    ):
+        with pytest.raises(NativeActionInputError, match=message) as caught:
+            await async_prepare_composite_plan(
+                hass, _tool(template), _arguments(), Context(), [], due_at=None
+            )
+        assert "private-argument" not in str(caught.value)
+    assert not effects
+
+
+async def test_prepared_single_service_extracts_only_the_declared_action(hass):
+    tool = _tool()
+    tool["function"]["sequence"] = [
+        {"type": "native", "name": "execute_service_single"}
+    ]
+    tool["spec"]["parameters"]["properties"].update(
+        {
+            "domain": {"type": "string"},
+            "service": {"type": "string"},
+            "entity_id": {"type": "string"},
+        }
+    )
+    action = {"domain": "light", "service": "turn_on", "entity_id": _TARGET}
+    assert render_composite_actions(hass, tool, {**_arguments(), **action}) == (
+        "execute_service_single",
+        action,
+    )
+
+
+@pytest.mark.parametrize("api", _APIS)
+async def test_deferred_nested_timing_rejects_entire_batch_at_execution(
+    hass, monkeypatch, freezer, api
+):
+    """Live selection introduces conflicting timing after the job was admitted."""
+    freezer.move_to(_AT)
+    hass.config.time_zone = "UTC"
+    hass.states.async_set("input_boolean.composite_pick", "on")
+    agent = await _timed_agent(hass, api, tool=_tool(_LIVE_SELECTOR, "deferred"))
+    effects = await _install_timing_lights(hass, _TARGET, _OTHER)
+    arguments = _arguments()
+    arguments["fallback"].append({**arguments["records"][0], "timing": _LATER})
+    _install_call(monkeypatch, agent, api, arguments, _LATER)
+    await _converse(hass, agent, "Start the light workflow at 11 pm")
+    manager = hass.data[DOMAIN][DATA_DELAYED_TOOL_MANAGER]
+    (record,) = manager._records.values()
+    assert not effects
+    hass.states.async_set("input_boolean.composite_pick", "off")
+    await _execute_now(hass, manager, record.call_id, freezer)
+    assert not effects
+    assert not await manager._async_execute_due(record.call_id)
+    assert not manager._records and not effects

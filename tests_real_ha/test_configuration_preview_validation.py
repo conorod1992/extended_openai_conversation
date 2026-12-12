@@ -12,6 +12,7 @@ from custom_components.extended_openai_conversation_responses.management_ui impo
 )
 from homeassistant.components import conversation
 from homeassistant.core import Context
+from homeassistant.exceptions import HomeAssistantError
 from tests_real_ha.test_cross_feature_acceptance import _agent
 from tests_real_ha.test_provider_wire_e2e import _chat_sse_text, _install_wire
 
@@ -119,6 +120,18 @@ async def test_camera_and_shortcut_preview_matches_the_signed_in_first_request(
         assert cam.entity_id not in str(hidden["sections"])
     async_expose_entity(hass, "conversation", cam.entity_id, True)
     await hass.async_block_till_done()
+    async def activate_guest(*_args):
+        await agent._guest_mode.async_update_trusted(indefinite=True)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(preview, "async_prepare_exposed_entity_context", activate_guest)
+        with pytest.raises(HomeAssistantError, match="Refresh the preview"):
+            await command("request_preview", config=draft)
+    guest = await command("request_preview", config=draft)
+    assert CAMERA_TOOL not in str(tools(guest))
+    assert SHORTCUT_TOOL_NAME not in str(tools(guest))
+    assert any("Camera inspection is unavailable" in note for note in guest["notes"])
+    await agent._guest_mode.async_disable_trusted()
     assert not fetches and not wire.requests
     assert agent._request_rules.revision() == revision
 

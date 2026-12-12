@@ -414,6 +414,7 @@ jobs:
             tests_real_ha/test_backup_restore_live_runtime_refresh.py \
             tests_real_ha/test_composite_scheduling.py \
             tests_real_ha/test_config_flow_lifecycle_contracts.py \
+            tests_real_ha/test_configuration_preview_validation.py \
             tests_real_ha/test_conversation_contract_remediation.py \
             tests_real_ha/test_delayed_tool_due_reauthorization.py \
             tests_real_ha/test_entry_point_contract_matrix.py \
