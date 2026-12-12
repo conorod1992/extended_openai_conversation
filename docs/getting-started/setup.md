@@ -8,6 +8,8 @@ After the provider connection succeeds, connect the integration to a Home Assist
 
 A fresh installation creates a Conversation agent and a separate AI Task agent. AI Task is optional and does not replace the conversation agent used by Assist. Provider credentials belong to the integration connection; multiple agents on that connection share them.
 
+For an existing entry, see [Change or remove a provider connection](manage-connection.md).
+
 ## Select the conversation agent
 
 1. Open **Settings > Voice assistants**.

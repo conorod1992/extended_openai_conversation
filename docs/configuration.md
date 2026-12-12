@@ -1,5 +1,8 @@
 # Configuration
 
+To replace a key, change the destination, or remove an assistant, see
+[Change or remove a provider connection](getting-started/manage-connection.md).
+
 Home Assistant's native integration flow focuses on the provider connection: API provider/key, base URL, API version, organisation, and authentication/bootstrap options. Create, remove, and rename conversation subentries with normal Home Assistant lifecycle controls.
 
 Configure conversation-agent behaviour from **Extended OpenAI** in the sidebar:
