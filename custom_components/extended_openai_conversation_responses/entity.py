@@ -46,13 +46,14 @@ from .action_timing import (
 )
 from .agent_config import normalized_context_threshold, normalized_function_call_budget
 from .assistant_response import (
-    UnspokenProviderText,
-    async_add_provider_delta_content_stream,
     classify_provider_output,
     final_assistant_answer,
+    is_confirmed_final_answer,
+    provider_output_presentation,
     responses_answer_text,
     responses_leave_tool_results_unanswered,
     separate_assistant_messages,
+    tag_provider_delta,
 )
 from .composite_scheduling import (
     DEFERRED,
@@ -1895,21 +1896,34 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         listener = getattr(chat_log, "delta_listener", None)
                         if conditional_continue:
                             chat_log.delta_listener = None
+                        tool_round = bool(tools) and request_purpose == "conversation"
                         try:
-                            async for (
-                                content
-                            ) in async_add_provider_delta_content_stream(
-                                chat_log, self.entity_id, transformed_stream
-                            ):
-                                if isinstance(content, conversation.AssistantContent):
-                                    native = getattr(content, "native", None)
-                                    if getattr(native, "type", "") == "web_search_call":
-                                        request_usage.record_web_search()
-                                    if content.tool_calls:
-                                        pending_tool_calls.extend(content.tool_calls)
+                            with provider_output_presentation(
+                                chat_log, stage_unconfirmed=tool_round
+                            ) as commit_speech:
+                                async with aclosing(
+                                    chat_log.async_add_delta_content_stream(
+                                        self.entity_id, transformed_stream
+                                    )
+                                ) as updates:
+                                    async for content in updates:
+                                        if isinstance(
+                                            content, conversation.AssistantContent
+                                        ):
+                                            native = getattr(content, "native", None)
+                                            if (
+                                                getattr(native, "type", "")
+                                                == "web_search_call"
+                                            ):
+                                                request_usage.record_web_search()
+                                            if content.tool_calls:
+                                                pending_tool_calls.extend(
+                                                    content.tool_calls
+                                                )
                         finally:
                             chat_log.delta_listener = listener
                         output_consumed = True
+                        confirmed_only = False
                         debug_attempt.consumed()
                         if api_mode == API_MODE_RESPONSES and not pending_tool_calls:
                             new_output = [
@@ -1917,6 +1931,28 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                 for item in chat_log.content
                                 if id(item) not in existing_content_ids
                             ]
+                            confirmed_only = tool_round and any(
+                                isinstance(item, conversation.AssistantContent)
+                                and is_confirmed_final_answer(item.native)
+                                for item in new_output
+                            )
+                            if confirmed_only:
+                                # Keep protocol items for replay, but never mix their
+                                # provisional text back into the final Assist reply.
+                                superseded = {
+                                    id(item)
+                                    for item in new_output
+                                    if isinstance(item, conversation.AssistantContent)
+                                    and not item.tool_calls
+                                    and item.content
+                                    and classify_provider_output(item.native)
+                                    == "answer"
+                                    and not is_confirmed_final_answer(item.native)
+                                }
+                                if superseded:
+                                    _discard_conditional_drafts(
+                                        chat_log, superseded, preserve_native=True
+                                    )
                             if final_assistant_answer(new_output) is None:
                                 suffix = (
                                     " after tool results"
@@ -1941,6 +1977,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                     and draft_answer is None
                                 ):
                                     raise missing_answer
+                        if not pending_tool_calls and not confirmed_only:
+                            commit_speech()
                         if speech_presentation is not None and not streaming:
                             # Publish a completed provider response only after the
                             # parser and final-answer checks succeed.
@@ -3081,6 +3119,19 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         incomplete_item_error: ProviderStreamError | None = None
         completed_calls: list[llm.ToolInput] = []
         event_count = 0
+        presentation_item: Any = None
+        has_listener = getattr(chat_log, "delta_listener", None) is not None
+
+        def display_delta(
+            delta: conversation.AssistantContentDeltaDict,
+        ) -> conversation.AssistantContentDeltaDict:
+            if has_listener:
+                return cast(
+                    conversation.AssistantContentDeltaDict,
+                    tag_provider_delta(delta, presentation_item),
+                )
+            return delta
+
         normalized = normalized_responses_stream(chat_log, result, request_usage)
         if moderate_azure:
             # Buffer provider events before translation so replay and each
@@ -3092,7 +3143,6 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     result, request_usage
                 ),
             )
-        output_kind = "answer"
         async with (
             aclosing(
                 ordered_output_events(
@@ -3109,7 +3159,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                 event_count += 1
                 event_type = getattr(event, "type", "")
                 if event_type == "response.output_item.added":
-                    output_kind = classify_provider_output(event.item)
+                    presentation_item = event.item
                     item_type = getattr(event.item, "type", "")
                     if item_type == "message":
                         message.start(event.item)
@@ -3119,7 +3169,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                         "reasoning",
                         "web_search_call",
                     }:
-                        yield {"role": "assistant"}
+                        yield display_delta({"role": "assistant"})
                     continue
 
                 if event_type in {
@@ -3130,11 +3180,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     "response.content_part.done",
                 }:
                     if text := message.observe(event):
-                        yield {
-                            "content": text
-                            if output_kind == "answer"
-                            else UnspokenProviderText(text)
-                        }
+                        yield display_delta({"content": text})
                     continue
 
                 if event_type == "response.output_text.annotation.added":
@@ -3177,19 +3223,15 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                                 "Provider returned an unfinished assistant message",
                                 error_type="invalid_event_sequence",
                             )
-                        if not message.opened:
-                            yield {"role": "assistant"}
                         if (
                             getattr(item, "phase", None) is not None
                             or not message.opened
                         ):
-                            output_kind = classify_provider_output(item)
+                            presentation_item = item
+                        if not message.opened:
+                            yield display_delta({"role": "assistant"})
                         for text in message.complete(item):
-                            yield {
-                                "content": text
-                                if output_kind == "answer"
-                                else UnspokenProviderText(text)
-                            }
+                            yield display_delta({"content": text})
                         # Preserve native replay only when the provider supplied
                         # the message body. Legacy markers often carry no body.
                         if getattr(item, "content", None) is not None:

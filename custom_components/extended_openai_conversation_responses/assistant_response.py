@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, AsyncIterable, Iterator, Sequence
-from contextlib import aclosing, contextmanager
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from typing import Any, Literal
 
 from homeassistant.components import conversation
@@ -20,6 +20,9 @@ from .provider_output_budget import (
 type ProviderOutputKind = Literal[
     "answer", "commentary", "reasoning", "hosted_tool", "replay_only"
 ]
+
+_FINAL_ANSWER_DELTA = "_eoc_final_answer"
+_OUTPUT_KIND_DELTA = "_eoc_output_kind"
 
 
 def classify_provider_output(item: Any) -> ProviderOutputKind:
@@ -51,6 +54,14 @@ def classify_provider_output(item: Any) -> ProviderOutputKind:
     return "replay_only"
 
 
+def is_confirmed_final_answer(item: Any) -> bool:
+    """Identify a provider-marked assistant answer."""
+    phase = (
+        item.get("phase") if isinstance(item, dict) else getattr(item, "phase", None)
+    )
+    return phase == "final_answer" and classify_provider_output(item) == "answer"
+
+
 def responses_answer_text(output: Sequence[Any]) -> str:
     """Read completed assistant answer parts, including unphased text."""
     output = provider_array(output, "response output", max_items=MAX_OUTPUT_ITEMS)
@@ -69,34 +80,71 @@ def responses_answer_text(output: Sequence[Any]) -> str:
     )
 
 
-class UnspokenProviderText(str):
-    """Keep commentary in HA history while identifying its listener delta."""
+def tag_provider_delta(delta: Mapping[str, Any], item: Any) -> dict[str, Any]:
+    """Carry the presentation phase with a delta across HA's stream queue."""
+    return {
+        **delta,
+        _OUTPUT_KIND_DELTA: classify_provider_output(item),
+        _FINAL_ANSWER_DELTA: is_confirmed_final_answer(item),
+    }
 
 
-async def async_add_provider_delta_content_stream(
-    chat_log: conversation.ChatLog,
-    agent_id: str,
-    stream: AsyncIterable[
-        conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
-    ],
-) -> AsyncGenerator[conversation.AssistantContent | conversation.ToolResultContent]:
-    """Filter speech until HA has finished consuming the provider stream."""
+@contextmanager
+def provider_output_presentation(
+    chat_log: Any, *, stage_unconfirmed: bool = False
+) -> Iterator[Callable[[], None]]:
+    """Commit unmarked tool-round speech only after a validated answer.
+
+    Keep the raw stream intact for HA and native replay. Hold provisional
+    listener deltas before speech cleanup so even a sanitizer flush, reader
+    failure or cancellation cannot publish a discarded preamble.
+    """
     listener = getattr(chat_log, "delta_listener", None)
+    pending: list[dict[str, Any]] = []
+    confirmed = False
 
     def present(log: Any, delta: dict[str, Any]) -> None:
-        if isinstance(delta.get("content"), UnspokenProviderText):
-            delta = {key: value for key, value in delta.items() if key != "content"}
-        if delta and listener is not None:
-            listener(log, delta)
+        nonlocal confirmed
+        final = False
+        if _OUTPUT_KIND_DELTA in delta:
+            delta = dict(delta)
+            kind = delta.pop(_OUTPUT_KIND_DELTA)
+            final = delta.pop(_FINAL_ANSWER_DELTA)
+            if kind != "answer":
+                delta.pop("content", None)
+                delta.pop("thinking_content", None)
+        if not delta or listener is None:
+            return
+        if stage_unconfirmed:
+            # Keep HA's structured progress events independent of assistant
+            # text, including calls that arrived in a delta with a preamble.
+            if delta.get("role") == "tool_result":
+                listener(log, delta)
+                return
+            if calls := delta.get("tool_calls"):
+                listener(log, {"role": "assistant", "tool_calls": calls})
+                return
+            if not final:
+                if not confirmed:
+                    pending.append(dict(delta))
+                return
+            if not confirmed:
+                confirmed = True
+                pending.clear()
+                # A final phase may first appear after the opening role.
+                delta.setdefault("role", "assistant")
+        listener(log, delta)
+
+    def commit() -> None:
+        if listener is not None:
+            for delta in pending:
+                listener(chat_log, delta)
+            pending.clear()
 
     if listener is not None:
         chat_log.delta_listener = present
     try:
-        async with aclosing(
-            chat_log.async_add_delta_content_stream(agent_id, stream)
-        ) as updates:
-            async for content in updates:
-                yield content
+        yield commit
     finally:
         if listener is not None and chat_log.delta_listener is present:
             chat_log.delta_listener = listener
