@@ -306,12 +306,14 @@ async def test_archive_opt_out_and_assistant_text_recording(
 
 
 def test_function_tool_assembly_records_runtime_and_maps_failures(
+    hass,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     configured = [{"spec": {"name": "demo"}, "function": {"type": "script"}}]
     assembly = FunctionToolAssembly(configured, 1, 1, 0, [], 20)
     runtime = SimpleNamespace(record_request=Mock())
     agent = _agent()
+    agent.hass = hass
     agent._function_groups_runtime = runtime
     agent._temporary_memory = None
     agent._archive = None
