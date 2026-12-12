@@ -1,9 +1,37 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {saveConfiguration} from "../custom_components/extended_openai_conversation_responses/frontend/management-actions.js";
+import {permissionChangeText} from "../custom_components/extended_openai_conversation_responses/frontend/shortcut-settings.js";
+import {cameraGuidance} from "../custom_components/extended_openai_conversation_responses/frontend/management-configuration-guidance.js";
 import {captureGuestInterval, acknowledgeGuestInterval} from "../custom_components/extended_openai_conversation_responses/frontend/management-guest-feature.js";
 
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return {promise, resolve}; };
+
+test("Only wider grants need review, including a change of selected accounts", () => {
+  const selected = {shortcut_creation:"selected", shortcut_creators:["a", "b"]};
+  const anyone = {shortcut_creation:"anyone"};
+  assert.equal(permissionChangeText(selected, {...selected, prompt:"changed"}), "");
+  assert.equal(permissionChangeText(selected, {...selected, shortcut_creators:["b"]}), "");
+  assert.equal(permissionChangeText(anyone, selected), "");
+  assert.equal(permissionChangeText(selected, {shortcut_creation:"off"}), "");
+  assert.match(permissionChangeText(selected, {...selected, shortcut_creators:["b", "c"]}), /1 account added/);
+  assert.match(permissionChangeText({...selected, shortcut_creators:"a,b"}, selected), /2 accounts added/);
+  assert.match(permissionChangeText(anyone, {...selected, shortcut_creation_in_guest_mode:true}), /Guest Mode tool and device limits/);
+  assert.match(permissionChangeText({}, {shortcut_creation:"admins"}), /Home Assistant admins/);
+});
+
+test("Camera advice tracks the route, budget and model of the active draft", () => {
+  const config = {camera_inspection:true, api_mode:"auto", chat_model:"eligible"};
+  const runtime = {camera_models:["eligible", "other"], camera_route_model:"eligible", effective_api_mode:"responses"};
+  assert.equal(cameraGuidance({...config, camera_inspection:false}, runtime), null);
+  assert.equal(cameraGuidance(config, runtime).title, "Eligible camera route");
+  assert.equal(cameraGuidance({...config, chat_model:"other"}, runtime).title, "Check the route in Request Preview");
+  assert.equal(cameraGuidance({...config, api_mode:"chat_completions"}, runtime).action.target, "config-api_mode");
+  assert.equal(cameraGuidance({...config, max_function_calls_per_conversation:0}, runtime).action.target, "config-max_function_calls_per_conversation");
+  assert.equal(cameraGuidance({...config, chat_model:"unsupported"}, runtime).action.target, "config-chat_model");
+  assert.equal(cameraGuidance(config, {...runtime, camera_models:[]}).action, null);
+});
+
 function owner() {
   return {_agentId:"assistant", _draftAgentId:"assistant", _hass:{user:{id:"owner"}}, get hass() { return this._hass; },
     _selectedAgent:() => ({entry_id:"entry", subentry_id:"assistant"}), _viewKey:() => "assistant/basics",
@@ -32,6 +60,21 @@ for (const change of ["cancel", "assistant", "authentication", "draft"]) {
     assert.equal(panel._configurationSaving, false);
   });
 }
+
+test("destructive save dispatch stays in the same continuation as confirmation validation", async () => {
+  const panel = owner(), held = deferred(), writes = [];
+  panel._confirm = () => held.promise;
+  panel._call = (_section, _action, {config}) => {
+    writes.push([panel._draft.usage_request_retention_days, config.usage_request_retention_days]);
+    throw Error("Controlled failed save");
+  };
+  const pending = saveConfiguration(panel, null);
+  held.resolve(true);
+  queueMicrotask(() => { panel._draft.usage_request_retention_days = 30; });
+  await pending;
+  assert.deepEqual(writes, [[0, 0]]);
+  assert.equal(panel._draft.usage_request_retention_days, 30);
+});
 
 test("only a submitted positive-to-disabled retention change requires confirmation", async () => {
   for (const [saved, draft, confirmed] of [[30,0,true], [0,0,false], [30,90,false], [30,7,false]]) {

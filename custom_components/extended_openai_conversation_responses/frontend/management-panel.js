@@ -3331,7 +3331,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     await this._loadSection(true);
   }
 
-  _confirm(title, message, confirmLabel = "Confirm") {
+  _confirm(title, message, confirmLabel = "Confirm", agent = this._selectedAgent?.()) {
     const subject = this._eocDecisionConfirmSubject || "";
     this._eocDecisionConfirmSubject = "";
     const root = this.shadowRoot;
@@ -3341,8 +3341,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     root.querySelector("#confirm-title").textContent = title;
     root.querySelector("#confirm-message").textContent = message;
     root.querySelector("#confirm-accept").textContent = confirmLabel;
+    enhanceConfirmationScope(this, subject, agent);
     dialog.showModal();
-    enhanceConfirmationScope(this, subject);
     return new Promise((resolve) => { this._confirmResolver = resolve; });
   }
 

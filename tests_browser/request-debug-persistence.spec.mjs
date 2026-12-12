@@ -63,7 +63,7 @@ test("Request debugging browses retained fields and downloads the full capture",
           ? {text:"<private payload>", previous_offset:0}
           : {text:"First part", next_offset:4096};
       }
-      if (message.action === "download") return {path: message.include_camera_frame ? path + "/with_camera_frame" : path};
+      if (message.action === "download") return {path: message.include_camera_frame && !panel.omitFrame ? path + "/with_camera_frame" : path};
       if (message.action === "camera_preview") return {path: path + "/camera_preview"};
       return original(message);
     };
@@ -97,5 +97,15 @@ test("Request debugging browses retained fields and downloads the full capture",
   const downloadedFrame = page.waitForEvent("download");
   await debug.getByRole("button", {name:"Download retained capture"}).click();
   expect((await downloadedFrame).suggestedFilename()).toBe("request-debug-camera.json");
+  await debug.evaluate(panel => { panel.omitFrame = true; });
+  const button = debug.getByRole("button", {name:"Download retained capture"});
+  await button.press("Enter");
+  await expect(debug.locator("#debug-download-status")).toContainText("uncheck Include camera frame");
+  await expect(includeFrame).toBeChecked();
+  await includeFrame.press("Space");
+  const withoutFrame = page.waitForEvent("download");
+  await button.press("Enter");
+  expect((await withoutFrame).suggestedFilename()).toBe("request-debug-capture.json");
+  await expect(debug.locator("#debug-download-status")).toContainText("Download requested");
   await expectHarnessClean(page, errors);
 });

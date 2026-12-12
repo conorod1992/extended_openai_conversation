@@ -2,6 +2,8 @@ import {same, clone, saveBarMarkup} from "./unsaved-state.js";
 import {reconcileSavedConfiguration} from "./configuration-save-dom.js";
 import {isConfigurationSnapshot, isConfigurationRevisionConflict} from "./configuration-response.js";
 import {requireMutationAcknowledgement, captureConfigurationDraftOwner, captureConfigurationOwner, captureConfigurationSubmission, configurationSubmissionIsCurrent, completeConfigurationAcknowledgement, reconcileConfigurationAcknowledgement, discardConfigurationDraft, recoverCommittedRetention, USAGE_RETENTION_FIELDS, markConfigurationSaveRecovery, uncertainConfigurationSave} from "./configuration-acknowledgement.js";
+import {restoreConfirmationFocus} from "./management-confirmation-scope.js";
+import {permissionChangeText} from "./shortcut-settings.js";
 import {CONFIG_OWNER_BY_KEY} from "./management-config-owners.js";
 import {SETTING_LOOKUP} from "./management-setting-lookup.js";
 import {focusManagementSetting} from "./frontend-navigation.js";
@@ -219,11 +221,29 @@ async function saveConfiguration(panel, button) {
     panel._toast?.("Choose Use a device assignment to finish or remove the unfinished assignment.", true);
     return;
   }
+  const assistant = panel._selectedAgent?.();
+  let cancelled = false;
+  // Validate in the dispatching continuation, without another promise hop.
+  const confirmed = accepted => {
+    if (!accepted) {
+      cancelled = true;
+      return false;
+    }
+    if (!configurationSubmissionIsCurrent(panel, submission)) return false;
+    if (panel._configData?.revision !== submission.revision
+        || !same(panel._draft, submitted) || panel._draftTitle !== submittedTitle
+        || !same(captureVoiceMappingDraft(panel), submission.voiceMappingRows)) {
+      panel._toast("Settings changed while confirmation was open. Review your changes and save again.");
+      return false;
+    }
+    return true;
+  };
   panel._eocConfigurationSubmission = submission;
   panel._configurationSaving = true;
   // Disabling Save can blur it before a network response arrives. Retain that
   // focus intent only until the next user interaction, including outside EOAI.
-  let restoreErrorFocus = panel.shadowRoot.activeElement?.id === "save-config";
+  const hadFocus = panel.shadowRoot.activeElement === button;
+  let restoreErrorFocus = hadFocus;
   const focusDocument = panel.ownerDocument;
   const relinquishErrorFocus = () => { restoreErrorFocus = false; };
   const focusEvents = restoreErrorFocus ? ["focusin", "pointerdown", "keydown"] : [];
@@ -244,38 +264,22 @@ async function saveConfiguration(panel, button) {
       });
     const conflicts = (panel._eocConfigurationConflictFields || []).filter(key => dirty.has(key)
       || key === "model_settings" && ["chat_model", "azure_model", "reasoning_effort"].some(field => dirty.has(field)));
-    if (conflicts.length) {
-      if (!await panel._confirm("Save over newer settings?", `The saved values changed for ${conflicts.join(", ")}. Choose Save my changes to use the values in your draft.`, "Save my changes")) return;
-      if (!configurationSubmissionIsCurrent(panel, submission) || panel._configData?.revision !== submission.revision
-          || !same(panel._draft, submitted) || panel._draftTitle !== submittedTitle) return;
-    }
-    if (destructive.length) {
-      if (!await panel._confirm("Delete stored usage details?", `Saving these retention choices deletes ${destructive.join(" and ")} for this assistant. Overall usage totals are kept.`, "Save and delete details")) return;
-      if (!configurationSubmissionIsCurrent(panel, submission)) return;
-      if (!same(panel._draft, submitted) || panel._draftTitle !== submittedTitle) {
-        panel._toast("Settings changed while confirmation was open. Review your changes and save again.");
-        return;
-      }
-    }
+    if (conflicts.length && !confirmed(await panel._confirm("Save over newer settings?", `The saved values changed for ${conflicts.join(", ")}. Choose Save my changes to use the values in your draft.`, "Save my changes", assistant))) return;
+    if (destructive.length && !confirmed(await panel._confirm("Delete stored usage details?", `Saving these retention choices deletes ${destructive.join(" and ")} for this assistant. Overall usage totals are kept.`, "Save and delete details", assistant))) return;
     if (submission.fields.some(key => key.startsWith("voice_")) &&
         broadensPersonalVoiceAccess(
           submission.baseline, {...submission.baseline, ...changed},
           source => knownVoiceMappingDeviceKey(panel, source),
           user => unavailableVoiceUser(panel, user),
         )) {
-      if (!await panel._confirm(
+      if (!confirmed(await panel._confirm(
         "Allow voice requests to use personal retained data?",
         "These changes allow affected voice requests to use a Home Assistant user's saved memories and conversation history. A device assignment applies to anyone speaking through that device.",
-        "Save Voice Identity changes",
-      )) return;
-      if (!configurationSubmissionIsCurrent(panel, submission)) return;
-      if (!same(panel._draft, submitted) || panel._draftTitle !== submittedTitle
-          || panel._configData?.revision !== submission.revision
-          || !same(captureVoiceMappingDraft(panel), submission.voiceMappingRows)) {
-        panel._toast("Settings changed while confirmation was open. Review your changes and save again.");
-        return;
-      }
+        "Save Voice Identity changes", assistant,
+      ))) return;
     }
+    const permissions = permissionChangeText(submission.baseline, {...submission.baseline, ...changed});
+    if (permissions && !confirmed(await panel._confirm("Expand assistant access?", permissions, "Save permissions", assistant))) return;
     const result = await panel._call("configuration", "save", {
       config: changed,
       ...(dirty.has("__title") ? {title: submittedTitle} : {}),
@@ -337,6 +341,7 @@ async function saveConfiguration(panel, button) {
     panel._setSaving(panel.shadowRoot.querySelector("#save-config") || button, false);
     syncSharedConfigurationBar(panel);
     if (configurationSubmissionIsCurrent(panel, submission)) {
+      if (cancelled && hadFocus && panel._viewKey?.() === submission.view) restoreConfirmationFocus(panel, button);
       resumeSecondaryReads(panel);
       resumeOverviewDetails(panel);
     }

@@ -57,10 +57,9 @@ for (const item of SETTINGS_INDEX) {
   seenConfigKeys.add(item.configKey);
   assert.equal(CONFIG_OWNER_BY_KEY[item.configKey], route, `Generated owner drift for ${item.configKey}`);
   assert.equal(SETTING_LOOKUP[item.configKey]?.label, item.label, `Generated lookup drift for ${item.configKey}`);
-  assert(
-    String(SETTING_LOOKUP[item.configKey]?.aliases || "").includes(item.configKey.toLowerCase()),
-    `Generated lookup aliases omit ${item.configKey}`,
-  );
+  assert.equal(SETTING_LOOKUP[item.configKey]?.aliases,
+    [item.label, item.description, item.terms, item.configKey].join(" ").toLowerCase(),
+    `Generated lookup aliases differ for ${item.configKey}`);
 }
 assert.deepEqual(new Set(Object.keys(CONFIG_OWNER_BY_KEY)), seenConfigKeys);
 assert.deepEqual(new Set(Object.keys(SETTING_LOOKUP)), seenConfigKeys);
