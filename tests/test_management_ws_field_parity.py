@@ -37,8 +37,18 @@ def _shape(value: Any) -> dict[str, Any]:
         return {"kind": "enum", "values": list(value.container)}
     if isinstance(value, list) and len(value) == 1 and isinstance(value[0], vol.In):
         return {"kind": "enum_array", "values": list(value[0].container)}
-    if isinstance(value, vol.All):
-        return {"kind": "nonnegative_integer"}
+    if isinstance(value, vol.All) and len(value.validators) == 2:
+        primitive, constraint = value.validators
+        if primitive is str and isinstance(constraint, vol.Length) and (
+            constraint.min == 1 and constraint.max is None
+        ):
+            return {"kind": "nonempty_string"}
+        if isinstance(primitive, vol.Coerce):
+            primitive = primitive.type
+        if primitive is int and isinstance(constraint, vol.Range) and (
+            constraint.min == 0 and constraint.min_included and constraint.max is None
+        ):
+            return {"kind": "nonnegative_integer"}
     raise AssertionError(f"Unreviewed WebSocket validator: {value!r}")
 
 
@@ -58,6 +68,8 @@ def _values(spec: dict[str, Any]) -> list[Any]:
         return [spec["value"]]
     if kind == "string":
         return ["", "sample"]
+    if kind == "nonempty_string":
+        return ["a", "sample"]
     if kind == "object":
         return [{}, {"sample": 0}]
     if kind == "array":
@@ -135,6 +147,10 @@ def test_boundary_values_missing_fields_and_unknown_keys(handler_name: str) -> N
                 assert schema(base)[name] == spec["default"]
             else:
                 assert name not in schema(base)
+        if spec["kind"] == "nonempty_string":
+            for invalid in ("", 0, False, [], {}):
+                with pytest.raises(vol.Invalid):
+                    schema({**base, name: invalid})
         if spec["kind"] not in {"union"} or "null" not in spec["forms"]:
             with pytest.raises(vol.Invalid):
                 schema({**base, name: None})
