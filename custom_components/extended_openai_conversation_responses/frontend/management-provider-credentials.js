@@ -4,10 +4,8 @@ const CREDENTIAL_COMMAND = "extended_openai_conversation_responses/management/up
 
 export function providerCredentialScope(agent = {}) {
   const entryTitle = String(agent.entry_title || "").trim();
-  if (entryTitle) {
-    return `This credential belongs to “${entryTitle}” and is shared by its Conversation and AI Task agents.`;
-  }
-  return "This credential belongs to the parent provider connection and is shared by its Conversation and AI Task agents.";
+  const owner = entryTitle ? `“${entryTitle}”` : "the parent provider connection";
+  return `This credential belongs to ${owner} and is shared by its Conversation and AI Task agents.`;
 }
 
 export function diagnosticsAuthenticationRejected(result = {}) {
@@ -33,7 +31,7 @@ export async function updateProviderApiKey(panel, agent, apiKey) {
   const connection = panel?._hass;
   if (!connection?.callWS) throw new Error("Home Assistant connection is unavailable.");
   if (!agent?.entry_id) throw new Error("Provider connection is unavailable.");
-  if (!agent.provider_revision) throw new Error("Refresh the page to check the provider connection before replacing the key.");
+  if (!agent.provider_revision) throw new Error("Refresh the page and check the provider before replacing the key.");
   return callMutation(() => connection.callWS({
     type: CREDENTIAL_COMMAND,
     entry_id: agent.entry_id,
@@ -123,12 +121,12 @@ function ensureApiKeyDialog(panel, agent) {
     <form id="eoc-api-key-form">
       <div class="dialog-header"><h2 id="eoc-api-key-dialog-title">Replace API key</h2><button type="button" class="icon" id="eoc-api-key-close" aria-label="Close">×</button></div>
       <div class="dialog-body">
-        <p class="eoc-api-key-dialog-copy">Enter the replacement API key for ${panel._e(providerLabel(agent?.provider))}. Existing provider and endpoint settings are kept.</p>
-        <p class="eoc-provider-scope"><strong>Affects this provider connection:</strong> ${panel._e(providerCredentialScope(agent))}</p>
+        <p class="eoc-api-key-dialog-copy">Replace the key for the current ${panel._e(providerLabel(agent?.provider))} endpoint.</p>
+        <p class="eoc-provider-scope">${panel._e(providerCredentialScope(agent))}</p>
         <label>New API key<input id="eoc-new-api-key" class="eoc-api-key-input" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required></label>
         <small>The saved key is never displayed here. ${skipCheck
-          ? "This connection skips the model list check. Requests will use the replacement key even though it has not been tested."
-          : "Extended OpenAI will ask the provider for a model list using this key before saving it. This does not verify access to a specific model."}</small>
+          ? "This connection skips the model list check. Requests will use the untested key."
+          : "Before saving, EOAI requests the model list with this key. Access to individual models can vary."}</small>
         <div id="eoc-api-key-error" class="inline-error eoc-api-key-error" role="alert"></div>
       </div>
       <div class="dialog-actions"><button type="button" class="secondary" id="eoc-api-key-cancel">Cancel</button><button type="submit" id="eoc-api-key-save">${skipCheck ? "Replace without testing" : "Validate & replace"}</button></div>
@@ -166,11 +164,10 @@ function ensureApiKeyDialog(panel, agent) {
       requireMutationAcknowledgement(typeof result?.updated === "boolean", "updating provider credentials");
       // Never retain the submitted secret while refreshing the displayed state.
       input.value = "";
-      const validationNote = result.validation_performed === false ? " Authentication validation is skipped for this provider connection." : "";
-      const message = result.updated === false && result.reload_requested !== true ? `API key unchanged.${validationNote}`
-        : result.reload_requested === false ? `API key updated.${validationNote} The provider connection was not reloaded automatically.`
-        : result.updated === false ? `API key unchanged.${validationNote} Extended OpenAI is retrying the provider connection.`
-        : `API key updated.${validationNote} Extended OpenAI is reloading the provider connection.`;
+      let message = result.updated ? "API key updated." : "API key unchanged.";
+      if (result.validation_performed === false) message += " Model list check skipped.";
+      if (result.reload_requested === true) message += " Provider reload requested.";
+      if (result.updated && result.reload_requested === false) message += " Automatic reload skipped.";
       await presentAcknowledgedMutation(panel, submission, message, () => {
         // The same connection may have several assistants. A late reply must
         // not replace a fresher catalogue revision from another operation.
@@ -203,8 +200,8 @@ function ensureProviderCard(panel, agent) {
   card.id = "eoc-provider-credentials";
   card.className = "content-card";
   card.innerHTML = `
-    <div class="section-heading"><div><h2>Provider credentials</h2><p>Change the shared API key here. To change the provider or endpoint, open Settings → Devices &amp; services in Home Assistant and choose Reconfigure from the entry menu.</p></div></div>
-    <div class="eoc-provider-credential-row"><span><strong>${panel._e(providerLabel(agent?.provider))}</strong><small>API key configured on the parent integration entry. The saved value is never returned to this page.</small></span><button type="button" class="secondary" id="eoc-change-api-key">Change API key</button></div>
+    <div class="section-heading"><div><h2>Provider credentials</h2><p>To change the provider or endpoint, choose Reconfigure on the entry in Settings → Devices &amp; services.</p></div></div>
+    <div class="eoc-provider-credential-row"><span><strong>${panel._e(providerLabel(agent?.provider))}</strong><small>Shared API key</small></span><button type="button" class="secondary" id="eoc-change-api-key">Change API key</button></div>
     <p class="eoc-provider-scope">${panel._e(providerCredentialScope(agent))}</p>`;
   config.insertAdjacentElement("afterend", card);
   card.querySelector("#eoc-change-api-key")?.addEventListener("click", () => openApiKeyDialog(panel));
