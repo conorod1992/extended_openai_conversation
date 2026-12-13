@@ -258,7 +258,7 @@ async def test_run_diagnostics_explains_blocked_inherited_model_upgrade(monkeypa
     assert check.status == "Warning"
     assert "gpt-5-mini" in check.message
     assert "Select a current model" in check.message
-    assert "Assistant → Basics" in check.message
+    assert "Assistant → Model & provider" in check.message
     assert CONF_CHAT_MODEL not in subentry.data
 
 

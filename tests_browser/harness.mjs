@@ -5,6 +5,7 @@ import {createStateBackend} from "/tests_browser/harness-state.mjs";
 const params = new URLSearchParams(location.search);
 const route = params.get("route") || (location.pathname.startsWith("/extended-openai/") ? location.pathname.slice("/extended-openai/".length) : "guide");
 const isAdmin = params.get("admin") !== "0";
+let failCatalogueOnce = params.get("fail_catalogue_once") === "1";
 const predefine = params.get("predefine") === "1";
 const agentCount = params.get("agents") === "0" ? 0 : Math.max(1, Math.min(100, Number.parseInt(params.get("agents") || "1", 10) || 1));
 const backend = createStateBackend({partialOverview: params.get("partial") === "1", failConfigurationOnce: params.get("fail_config_once") === "1", seedConversations: params.get("seed_conversations") === "1", seedUsageBoundary: params.get("usage_boundary") === "1", seedQuietReplacement: params.get("quiet_replacement") === "1"});
@@ -16,14 +17,23 @@ const requestDebugType = "extended_openai_conversation_responses/request_debug";
 const modelCatalogType = "extended_openai_conversation_responses/model_catalog";
 const credentialType = "extended_openai_conversation_responses/management/update_api_key";
 const calls = [];
-const broadcast = {enabled: false, builtin_voice_command:true, history: []};
-history.replaceState({}, "", `/extended-openai/${route}`);
+const broadcastReady = params.get("broadcast_ready") === "1";
+const broadcastSatellites = broadcastReady
+  ? [{id:"assist_satellite.kitchen", name:"Kitchen", state:"idle"}]
+  : [];
+const broadcast = {enabled: broadcastReady, builtin_voice_command:true, history: []};
+history.replaceState({}, "", `/extended-openai/${route}${location.hash}`);
 
 const hass = {
+  themes: {darkMode: params.get("theme") === "dark"},
   config: {time_zone: "Europe/Dublin"},
   callWS: async (message) => {
     calls.push(structuredClone(message));
     if (message.type === managementType && message.action === "agents" && !message.section) {
+      if (failCatalogueOnce) {
+        failCatalogueOnce = false;
+        throw new Error("Initial assistant catalogue unavailable");
+      }
       const primary = backend.agent();
       return {is_admin: isAdmin, agents: Array.from({length:agentCount}, (_, index) => index === 0 ? primary : {
         ...primary, entry_id:`scale-entry-${index}`, subentry_id:`scale-agent-${index}`, title:`Scale agent ${index}`,
@@ -32,7 +42,7 @@ const hass = {
     if (message.type === backupTransferType) return backupTransfer(message);
     if (message.type === requestDebugType) return backend.debugCall(message);
     if (message.type === broadcastType) {
-      if (message.action === "snapshot") return {enabled: broadcast.enabled, builtin_voice_command:broadcast.builtin_voice_command, can_manage: isAdmin, retry_token:"fixture-window", catalog: {satellites: [], areas: []}, history: structuredClone(broadcast.history)};
+      if (message.action === "snapshot") return {enabled: broadcast.enabled, builtin_voice_command:broadcast.builtin_voice_command, can_manage: isAdmin, retry_token: broadcastReady ? "a".repeat(32) + ":1234" : "fixture-window", catalog: {satellites: broadcastSatellites, areas: []}, history: structuredClone(broadcast.history)};
       if (message.action === "set_enabled") {
         if (!isAdmin || typeof message.enabled !== "boolean") throw new Error("Invalid EOAI Broadcast setting request");
         broadcast.enabled = message.enabled;
@@ -47,6 +57,10 @@ const hass = {
         if (!isAdmin || !String(message.message || "").trim() || (!message.whole_home && !message.entity_ids?.length)) throw new Error("Invalid EOAI Broadcast send request");
         const item = {message: message.message, status: "queued", entity_ids: message.entity_ids || []};
         broadcast.history.unshift(item);
+        if (broadcastReady) return {
+          id:"fixture-admission",
+          targets:message.whole_home ? broadcastSatellites.map(satellite => satellite.id) : message.entity_ids,
+        };
         return structuredClone(item);
       }
       throw new Error(`Unsupported EOAI Broadcast fixture request: ${JSON.stringify(message)}`);

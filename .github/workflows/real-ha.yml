@@ -14,6 +14,11 @@ on:
     - cron: "30 0 * * *"
   workflow_dispatch:
     inputs:
+      upcoming_profile:
+        description: Upcoming HA lifecycle coverage to run
+        type: choice
+        default: full
+        options: [full, smoke]
       seed:
         description: Optional shared lifecycle seed supplied by Full Validation
         type: string
@@ -299,15 +304,7 @@ jobs:
 
   stable:
     name: Genuine Home Assistant lifecycle (stable / ${{ matrix.shard }})
-    runs-on: >-
-      ${{ contains(fromJSON('[
-      "process-restart-a",
-      "process-restart-b-active-request",
-      "process-restart-b-immediate-tool",
-      "process-restart-c-after-commit",
-      "process-restart-c-before-commit",
-      "stateful-serial"
-      ]'), matrix.shard) && 'avrea-ubuntu-latest-2-vcpu' || 'avrea-ubuntu-latest-4-vcpu' }}
+    runs-on: ubuntu-latest
     needs: classify
     if: needs.classify.outputs.backend == 'true'
     strategy:
@@ -596,7 +593,7 @@ jobs:
           retention-days: 7
 
   upcoming:
-    name: Genuine Home Assistant lifecycle (upcoming)
+    name: Genuine Home Assistant lifecycle (${{ inputs.upcoming_profile == 'smoke' && 'upcoming smoke' || 'upcoming' }})
     runs-on: ubuntu-latest
     needs:
       - classify
@@ -605,6 +602,7 @@ jobs:
 
     env:
       HA_DEV_IMAGE: ghcr.io/${{ github.repository_owner }}/extended-openai-ci-dev:ha-dev
+      EOAI_UPCOMING_PROFILE: ${{ inputs.upcoming_profile || 'full' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -639,6 +637,7 @@ jobs:
             -w /workspace \
             -e PYTHONPATH=/workspace \
             -e EXPECTED_HA_CORE_SHA="${{ needs.prepare.outputs.ha-core-sha }}" \
+            -e EOAI_UPCOMING_PROFILE \
             "$HA_DEV_IMAGE" \
             bash ci/run_prebuilt_ha_dev.sh upcoming
 

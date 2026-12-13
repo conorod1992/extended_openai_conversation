@@ -1,3 +1,4 @@
+import {clickRuleAction} from "./browser-helpers.mjs";
 import {expect, test} from "@playwright/test";
 import {acceptConfirmation, browserToolYaml, expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
 
@@ -75,8 +76,8 @@ test("agent A restore completion preserves agent B's pending Overview", async ({
   await page.evaluate(() => window.releaseRestoreA());
   await expect.poll(() => panel.evaluate(host => host._backupRestoreOperations.size)).toBe(0);
   await page.evaluate(() => pendingOverviewB.splice(0).forEach(resolve => resolve()));
-  await expect(panel.getByRole("heading", {name:"Assistant B’s confirmed Overview", level:1})).toBeVisible();
-  await expect(panel.locator('[data-overview-section="basics"]')).toContainText("assistant-b-model");
+  await expect(panel.getByRole("heading", {name:"Overview", level:1})).toBeVisible();
+  await expect.poll(() => panel.evaluate(host => host._result?.agent?.model)).toBe("assistant-b-model");
   await expect(panel.locator("#agent")).toHaveValue("scale-agent-1");
   await expect(panel.locator("#agent option:checked")).toHaveText("Assistant B’s confirmed Overview");
   await expectHarnessClean(page, errors);
@@ -261,7 +262,7 @@ test("full backup and restore round-trips settings, memories, rules, tools, and 
   await page.goto(fixtureUrl("capabilities/request-rules"));
   panel = page.locator("extended-openai-management-panel");
   card = panel.locator(".request-rule-card").filter({hasText: "Baseline rule"});
-  await card.locator(".rule-delete").click();
+  await clickRuleAction(card.locator(".rule-delete"));
   await acceptConfirmation(panel);
 
   await page.goto(fixtureUrl("capabilities/functions"));
@@ -311,7 +312,7 @@ test("restore warns about replacing an active configuration draft only when appl
   await panel.locator('.top-nav button[data-page="assistant"]').click();
   await panel.locator('[data-config="__title"]').fill("Unsaved restore draft");
   await panel.locator('.top-nav button[data-page="usage-maintenance"]').click();
-  await panel.locator("#local-section").selectOption("backup-restore", {force: true});
+  await panel.locator(".subsection-nav button[data-subsection=" + "backup-restore" + "]").click();
   await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", false);
   await expect(panel.locator("#transfer-export-mode")).toBeEnabled();
   await expect(panel.getByText("Exports use saved configuration.", {exact: false})).toBeVisible();

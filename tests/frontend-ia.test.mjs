@@ -17,7 +17,7 @@ import {renderConfiguration, renderConfigurationActions} from "../custom_compone
 const escape = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
 assert.deepEqual(NAVIGATION.map((item) => item.id), [
-  "overview", "guide", "assistant", "capabilities", "data-memory", "usage-maintenance",
+  "overview", "assistant", "capabilities", "data-memory", "usage-maintenance", "guide",
 ]);
 assert.deepEqual(NAVIGATION.find((item) => item.id === "assistant").sections.map((item) => item.id), [
   "basics", "model-responses", "conversation", "prompt-context", "voice", "speech",
@@ -28,9 +28,9 @@ assert.deepEqual(NAVIGATION.find((item) => item.id === "capabilities").sections.
 assert.deepEqual(routeFromPath("/extended-openai/assistant/advanced"), {page:"capabilities", section:"web-skills", legacy:true});
 assert.deepEqual(routeFromPath("/extended-openai/capabilities/web-skills"), {page:"capabilities", section:"web-skills", legacy:false});
 const dataMemory = NAVIGATION.find((item) => item.id === "data-memory");
-assert.equal(dataMemory.path, "/extended-openai/data-memory/memory-settings");
+assert.equal(dataMemory.path, "/extended-openai/data-memory/memories");
 assert.deepEqual(dataMemory.sections.map((item) => item.id), [
-  "memory-settings", "memories", "knowledge", "conversations",
+  "memories", "memory-settings", "knowledge", "conversations",
 ]);
 assert.ok(NAVIGATION.every((item) => item.label?.trim() && item.path));
 assert.ok(NAVIGATION.flatMap((item) => item.sections).every((item) => item.label?.trim() && item.description?.trim()));
@@ -51,7 +51,7 @@ for (const [oldRoute, expected] of Object.entries(legacy)) {
   assert.equal(route.legacy, true);
 }
 assert.deepEqual(routeFromPath("/extended-openai/assistant/conversation"), {page:"assistant", section:"conversation", legacy:false});
-assert.deepEqual(routeFromPath("/extended-openai/data-memory"), {page:"data-memory", section:"memory-settings", legacy:false});
+assert.deepEqual(routeFromPath("/extended-openai/data-memory"), {page:"data-memory", section:"memories", legacy:false});
 
 for (const query of ["archive", "memory", "timeout", "model", "Guest Mode", "voice", "backup", "embeddings", "context", "tools functions", "local handling", "web search", "skills", "knowledge", "tool calls", "markdown", "processing tier"]) {
   assert.ok(searchSettings(query).length, `global settings search should find ${query}`);
@@ -104,7 +104,7 @@ assert.deepEqual(settingCurrentState(searchSettings("conversation timeout")[0], 
 assert.deepEqual(settingCurrentState(searchSettings("voice device assignments")[0], currentPanel), {label:"Current",value:"2 assignments"});
 assert.deepEqual(settingCurrentState(searchSettings("custom speech replacements")[0], currentPanel), {label:"Current",value:"1 rule"});
 assert.deepEqual(settingCurrentState(searchSettings("skills")[0], currentPanel), {label:"Current",value:"2 skills"});
-assert.deepEqual(settingCurrentState(searchSettings("long-term memory")[0], currentPanel), {label:"Current",value:"Only when I ask (Manual)"});
+assert.deepEqual(settingCurrentState(searchSettings("long-term memory")[0], currentPanel), {label:"Current",value:"On request (Manual)"});
 assert.deepEqual(settingCurrentState(searchSettings("current date/time format")[0], currentPanel), {label:"Current",value:"Default"});
 assert.deepEqual(settingCurrentState(searchSettings("system prompt")[0], currentPanel), {label:"Current",value:"16 characters"});
 assert.deepEqual(settingCurrentState(searchSettings("response creativity")[0], currentPanel), {label:"Current",value:"Not supported by current model"});

@@ -6,7 +6,7 @@ const HELP_TITLES = Object.freeze({
   "web_search_context": "Web search detail",
   "knowledge_library": "Knowledge, memory, and archive",
   "memory_mode": "Persistent memory modes",
-  "temporary_memory": "Temporary memory",
+  "temporary_memory": "Short-term memory",
   "archive_model_search": "Model archive search",
   "shared_archive": "Shared-household archive",
   "archive_session_timeout": "Archive session timeout",

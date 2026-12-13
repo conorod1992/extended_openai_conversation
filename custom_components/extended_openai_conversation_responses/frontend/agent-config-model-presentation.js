@@ -69,6 +69,7 @@ export function resetReasoningEffort(panel, fallback) {
 // Presentation only: the catalogue and backend still own capability semantics.
 // Both browser and standalone renderers consume the same decisions before HTML.
 export function modelFieldPresentation(panel, key, value) {
+  if (key === "azure_model") return {visible:modelProviderForPanel(panel) === "azure"};
   const config = panel?._draft || panel?._result?.config || {};
   const catalog = panel?._modelCatalogData;
   const data = catalog?.requested_model === capabilityModelForPanel(panel, config)

@@ -103,7 +103,7 @@ const panelSource = await readFile(
   "utf8",
 );
 assert.match(panelSource, /from "\.\/management-confirmation-scope\.js"/);
-assert.match(panelSource, /enhanceConfirmationScope\(this, subject\)/);
+assert.match(panelSource, /enhanceConfirmationScope\(this, subject, agent\)/);
 assert.doesNotMatch(source, /prototype\._confirm|installManagementDecisionGuidance/);
 
 // Retained bindings and concurrent confirmation gestures cannot duplicate execution.

@@ -8,7 +8,7 @@ import {renderMemorySettings} from "../custom_components/extended_openai_convers
 const panel = {
   _e: (value) => String(value ?? ""), _titleCase: String,
   _result: {config:{api_mode:"auto",conversation_continuity:"ha_default",memory_retrieval_mode:"hybrid"},defaults:{api_mode:"auto",conversation_continuity:"ha_default"},options:{api_mode:[{value:"auto",label:"Auto"}],memory_retrieval_mode:[{value:"hybrid",label:"Hybrid"}]}},
-  _configSections:["general","conversation"],
+  _configSections:["general","conversation","model"],
 };
 const config = renderConfiguration(panel);
 assert.match(config, /<h2 class="eyebrow">General<\/h2>/);

@@ -17,7 +17,7 @@ test("Usage renders aggregate detail and navigates into retention settings", asy
   ).map((call) => call.action));
   expect(usageCalls).toEqual(expect.arrayContaining(["summary", "daily", "runs", "retention"]));
 
-  await panel.getByRole("button", {name: "Configure retention", exact: true}).click();
+  await panel.getByRole("button", {name: "Manage usage data retention", exact: true}).click();
   await expect(page).toHaveURL(/\/extended-openai\/usage-maintenance\/retention$/);
   await expect(panel.locator('[data-config="usage_request_retention_days"]')).toBeVisible();
   await expect(panel.locator('[data-config="usage_run_retention_days"]')).toBeVisible();

@@ -1,14 +1,18 @@
+import {syncOverviewBroadcastDestination} from "./overview-destination.js";
+import {bindMobileShell, globalManagementView, mobileDestinations, mobileScopeMarkup} from "./management-mobile-shell.js";
 import {captureOverviewFocus, restoreOverviewFocus} from "./overview-focus.js";
 import {updateDialogs} from "./management-dialogs.js";
 import {NAVIGATION, pageMetadata} from "./frontend-navigation.js";
 import {writeOptionalStorage} from "./browser-storage.js";
 import {retireAssistantDraft} from "./management-catalog-ownership.js";
-import {bindAssistantActions} from "./assistant-actions-menu.js";
-
-export const ASSISTANT_INTRO_MARKUP = '<section class="page-intro assistant-parent-intro"><h1>Assistant settings</h1><p>Configure how this assistant responds, handles conversations, uses context, and works with voice.</p></section>';
+import {assistantSetup, bindAssistantActions} from "./assistant-actions-menu.js";
 
 export function renderMemoriesIntro(panel) {
-  return panel._viewKey() === "data-memory/memories" ? '<section class="page-intro memories-intro"><h1>Memories</h1><p>Review and manage saved long-term and short-term memories for the selected scope.</p></section>' : "";
+  if (panel._viewKey() !== "data-memory/memories") return "";
+  return '<section class="page-intro memories-intro"><h1>Memories</h1>'
+    + (panel._canAccessView?.("data-memory", "memory-settings") !== false
+      ? '<button type="button" class="quiet inline-route" data-page="data-memory" data-subsection="memory-settings">Memory settings</button>' : "")
+    + '</section>';
 }
 
 export function renderManagementRoute(panel, agent) {
@@ -26,17 +30,16 @@ function renderRouteContent(panel, agent) {
   if (panel._eocRemovedAssistant) {
     const recovery = panel._eocRemovedAssistant;
     const mayReview = !recovery.isAdmin || panel._data?.is_admin === true;
-    return `<section class="content-card" aria-label="Assistant removed"><h1>Assistant removed</h1><p>The selected assistant is no longer available. Choose an available assistant to continue.</p>${mayReview ? recoveryValues(panel, recovery) : ""}</section>`;
+    return `<section class="content-card" data-assistant-recovery aria-label="Assistant removed"><h1>Assistant removed</h1><p>The selected assistant is no longer available. Choose an available assistant to continue.</p>${mayReview ? recoveryValues(panel, recovery) : ""}</section>`;
   }
   if (panel._canAccessView?.(panel._page, panel._subsection) === false && panel._data?.is_admin === false) {
     return panel._empty("Administrator permission is required for this section.");
   }
   if (panel._error) return panel._routeError(panel._error);
-  if (!agent && !["overview", "guide", "capabilities/quiet-hours"].includes(panel._viewKey())) {
-    return panel._empty("No conversation agents configured.");
-  }
   if (panel._busy) return panel._loadingContent?.(agent) || panel._loading();
-  return panel._content(agent);
+  if (!agent && !["overview", "guide", "capabilities/quiet-hours"].includes(panel._viewKey())) return assistantSetup(panel);
+  const section = panel._page === "assistant" && pageMetadata("assistant").sections.find(item => item.id === panel._subsection);
+  return (section ? `<section class="page-intro"><h1>${section.label}</h1><p>${section.description} Changes save together.</p></section>` : "") + panel._content(agent);
 }
 
 function recoveryValues(panel, copy) {
@@ -75,7 +78,9 @@ export function updateAgentPicker(panel, agent = panel._selectedAgent?.()) {
   const picker = root?.querySelector?.(".agent-picker");
   const select = picker?.querySelector("#agent");
   if (!picker || !select) return;
+  updateMobileScope(panel);
   const agents = panel._data?.agents || [];
+  picker.hidden = (!agent && !(panel._eocRemovedAssistant && agents.length)) || globalManagementView(panel);
   const signature = agents.map((item) => `${item.subentry_id}:${item.title}`).join("|");
   if (select.dataset.eocAgentSignature !== signature) {
     select.innerHTML = agents.map((item) => `<option value="${panel._e(item.subentry_id)}">${panel._e(item.title)}</option>`).join("");
@@ -103,8 +108,41 @@ function updateNavigation(panel, navigation) {
     if (active) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   });
-  const mobile = root.querySelector("#top-section-mobile");
-  if (mobile) mobile.value = panel._page;
+  updateRegion(root.querySelector("[data-mobile-destinations]"), mobileDestinations(panel, navigation));
+}
+
+export function bindManagementNavigation(panel) {
+  if (panel._eocNavigationCleanup) return;
+  const historyNavigation = () => {
+    const path = window.location.pathname;
+    if (path !== "/extended-openai" && !path.startsWith("/extended-openai/")) return;
+    panel.route = panel._route;
+    syncOverviewBroadcastDestination(panel, true);
+  };
+  // Match the horizontal strip layout in management.css. Entering this range
+  // reveals the current tab once and leaves subsequent manual scrolling alone.
+  const stripLayout = window.matchMedia?.("(800px < width <= 1050px)");
+  const revealOnEntry = event => {
+    if (event.matches) revealActiveSubsection(panel.shadowRoot?.querySelector(".subsection-nav"));
+  };
+  window.addEventListener("popstate", historyNavigation);
+  window.addEventListener("hashchange", historyNavigation);
+  stripLayout?.addEventListener("change", revealOnEntry);
+  panel._eocNavigationCleanup = () => {
+    window.removeEventListener("popstate", historyNavigation);
+    window.removeEventListener("hashchange", historyNavigation);
+    stripLayout?.removeEventListener("change", revealOnEntry);
+    panel._eocNavigationCleanup = null;
+  };
+}
+
+export function revealActiveSubsection(nav) {
+  const current = nav?.querySelector('[aria-current="page"]');
+  if (!current || nav.scrollWidth <= nav.clientWidth) return;
+  const {left, right} = current.getBoundingClientRect();
+  const start = nav.getBoundingClientRect().left + nav.clientLeft;
+  const end = start + nav.clientWidth;
+  nav.scrollLeft += Math.floor(Math.min(0, left - start)) + Math.ceil(Math.max(0, right - end));
 }
 
 // A pending route keeps its previous main content, but its destination controls
@@ -113,19 +151,7 @@ export function showPendingDestination(panel) {
   const root = panel.shadowRoot;
   if (!root?.querySelector("[data-eoc-persistent-shell]")) return;
   updateNavigation(panel, navigationFor(panel));
-  const local = panel._visibleSubsections();
-  const nav = root.querySelector(".subsection-nav");
-  if (nav) {
-    const markup = local.map((item) => `<button type="button" data-subsection="${panel._e(item.id)}" class="${item.id === panel._subsection ? "active" : ""}" ${item.id === panel._subsection ? 'aria-current="page"' : ""}>${panel._e(item.label)}</button>`).join("");
-    if (nav._eocMarkup !== markup) {
-      nav.innerHTML = markup;
-      nav._eocMarkup = markup;
-    }
-    nav.hidden = local.length <= 1;
-    nav.setAttribute("aria-label", `${pageMetadata(panel._page).label} sections`);
-  }
-  const sectionHost = root.querySelector("#eoc-section-host");
-  updateRegion(sectionHost, local.length > 1 ? `<div class="section-selector"><label><span>${panel._e(pageMetadata(panel._page).label)} section</span><select id="local-section" tabindex="0" aria-description="${panel._e(local.find((item) => item.id === panel._subsection)?.description || "")}">${local.map((item) => `<option value="${panel._e(item.id)}" ${item.id === panel._subsection ? "selected" : ""}>${panel._e(item.label)}</option>`).join("")}</select></label></div>` : "");
+  panel._enhanceSubsectionNavigation();
   const main = root.querySelector("[data-eoc-main]");
   if (main) {
     main.setAttribute("aria-busy", "true");
@@ -139,6 +165,7 @@ function bindDynamicBase(panel) {
   if (root.__eocRouteControlsBound) return;
   root.__eocRouteControlsBound = true;
   bindAssistantActions(panel);
+  bindMobileShell(panel, nextAgent => selectAssistant(panel, nextAgent));
 
   // WebKit can wrap Tab focus to a control above the current scroll position
   // without scrolling the shadow-root page. Keep keyboard focus in view.
@@ -197,7 +224,7 @@ function bindDynamicBase(panel) {
     }
     const routeButton = target?.closest?.(".inline-route");
     if (routeButton) {
-      void panel._navigate(routeButton.dataset.page, routeButton.dataset.subsection);
+      void panel._navigate(routeButton.dataset.page, routeButton.dataset.subsection, {focus:routeButton.dataset.target});
       return;
     }
     const guideButton = target?.closest?.(".guide-topic-link");
@@ -209,32 +236,10 @@ function bindDynamicBase(panel) {
 
   root.addEventListener("change", async (event) => {
     const control = event.target;
-    if (control?.id === "top-section-mobile") {
-      void panel._navigate(control.value);
-      return;
-    }
-    if (control?.id === "local-section") {
-      void panel._navigate(panel._page, control.value);
-      return;
-    }
     if (control?.id === "agent") {
       const nextAgent = control.value;
       control.value = panel._agentId;
-      if (!panel._data?.agents.some(agent => agent.subentry_id === nextAgent)) return;
-      if (panel._eocRemovedAssistant) {
-        if ((!panel._eocRemovedAssistant.isAdmin || panel._data?.is_admin === true)
-            && !await panel._confirm("Leave recovered draft?", "Your unsaved values stay tied to the original assistant for review.", "Choose assistant")) return;
-        panel._eocRemovedAssistant = null;
-      } else if (!await panel._confirmUnsavedNavigation(null)) return;
-      control.value = nextAgent;
-      // Editor protection belongs to the panel, not the selected assistant.
-      // The confirmed transition closed its old dialogs; future editors still
-      // need this scope even though connectedCallback will not run again.
-      retireAssistantDraft(panel,nextAgent);
-      writeOptionalStorage("extended-openai-agent", panel._agentId);
-      writeOptionalStorage("extended-openai-agent-entry", panel._selectedAgent()?.entry_id);
-      panel._applyScopes(panel._scopeCatalogCache.get(panel._scopeCatalogKey()) || panel._baseScopes);
-      await panel._loadSection();
+      await selectAssistant(panel, nextAgent);
       return;
     }
     if (control?.id === "scope") {
@@ -251,6 +256,34 @@ function bindDynamicBase(panel) {
       panel._render();
     }
   });
+}
+
+async function selectAssistant(panel, nextAgent) {
+  if (panel._eocAgentMutations || !panel._data?.agents.some(agent => agent.subentry_id === nextAgent)) return;
+  if (panel._eocRemovedAssistant) {
+    if ((!panel._eocRemovedAssistant.isAdmin || panel._data?.is_admin === true)
+        && !await panel._confirm("Leave recovered draft?", "Your unsaved values stay tied to the original assistant for review.", "Choose assistant")) return;
+    panel._eocRemovedAssistant = null;
+  } else if (!await panel._confirmUnsavedNavigation(null)) return;
+  // Editor protection belongs to the panel, not the selected assistant.
+  // The confirmed transition closed its old dialogs; future editors still
+  // need this scope even though connectedCallback will not run again.
+  retireAssistantDraft(panel, nextAgent);
+  updateAgentPicker(panel);
+  writeOptionalStorage("extended-openai-agent", panel._agentId);
+  writeOptionalStorage("extended-openai-agent-entry", panel._selectedAgent()?.entry_id);
+  panel._applyScopes(panel._scopeCatalogCache.get(panel._scopeCatalogKey()) || panel._baseScopes);
+  await panel._loadSection();
+}
+
+function updateMobileScope(panel) {
+  const host = panel.shadowRoot.querySelector("[data-mobile-scope]");
+  if (!host) return;
+  const wasFocused = host.contains(panel.shadowRoot.activeElement);
+  updateRegion(host, mobileScopeMarkup(panel));
+  if (wasFocused && !host.contains(panel.shadowRoot.activeElement)) {
+    host.querySelector("summary")?.focus({preventScroll:true});
+  }
 }
 
 const regionMarkup = new WeakMap();
@@ -299,8 +332,6 @@ export function reconcileHistoryConfiguration(panel, markup) {
 function renderDynamicRegions(panel) {
   const root = panel.shadowRoot;
   const agent = panel._selectedAgent();
-  const local = panel._visibleSubsections();
-
   updateAgentPicker(panel, agent);
   updateNavigation(panel, navigationFor(panel));
   updateAgentActions(panel);
@@ -308,17 +339,6 @@ function renderDynamicRegions(panel) {
   updateRegion(root.querySelector("#eoc-memories-intro-host"), renderMemoriesIntro(panel));
   const scopeHost = root.querySelector("#eoc-scope-host");
   updateRegion(scopeHost, ["data-memory/conversations", "data-memory/memories"].includes(panel._viewKey()) ? panel._scopePicker() : "");
-
-  const sectionHost = root.querySelector("#eoc-section-host");
-  if (sectionHost) {
-    updateRegion(sectionHost, local.length > 1 ? `<div class="section-selector"><label><span>${panel._e(pageMetadata(panel._page).label)} section</span><select id="local-section" tabindex="0" aria-description="${panel._e(local.find((item) => item.id === panel._subsection)?.description || "")}">${local.map((item) => `<option value="${panel._e(item.id)}" ${item.id === panel._subsection ? "selected" : ""}>${panel._e(item.label)}</option>`).join("")}</select></label></div>` : "");
-  }
-
-  const assistantIntroHost = root.querySelector("#eoc-assistant-intro-host");
-  const assistantIntro = agent && panel._page === "assistant" ? ASSISTANT_INTRO_MARKUP : "";
-  if (assistantIntroHost && assistantIntroHost.innerHTML !== assistantIntro) {
-    updateRegion(assistantIntroHost, assistantIntro);
-  }
 
   const main = root.querySelector("[data-eoc-main]") || root.querySelector("main");
   if (main) main.toggleAttribute("data-eoc-guide-layout", panel._page === "guide");
@@ -347,7 +367,15 @@ function renderDynamicRegions(panel) {
     if (updateOverview) captureOverviewFocus(panel, main);
     else panel._eocOverviewFocus = null;
     const preserveBroadcast = updateOverview && updateOverviewAroundBroadcast(main, markup);
-    if (!preserveBroadcast) main.innerHTML = markup;
+    if (!preserveBroadcast) {
+      const open = new Set(route === panel._eocRenderedRoute
+        ? [...main.querySelectorAll("details[data-keep-disclosure][open]")].map(node => node.dataset.keepDisclosure)
+        : []);
+      main.innerHTML = markup;
+      for (const disclosure of main.querySelectorAll("details[data-keep-disclosure]")) {
+        if (open.has(disclosure.dataset.keepDisclosure)) disclosure.open = true;
+      }
+    }
     delete main.dataset.eocInitialLoading;
     panel._eocMainRevision = (panel._eocMainRevision || 0) + 1;
     panel._eocMainMarkup = markup;

@@ -116,7 +116,7 @@ test(`critical CSS prevents shell and route-title FOUC while full stylesheet is 
       titleSize: getComputedStyle(shellTitle).fontSize,
       mainDisplay: getComputedStyle(root.querySelector("main")).display,
       mainGap: getComputedStyle(root.querySelector("main")).gap,
-      mobileNav: getComputedStyle(root.querySelector(".mobile-nav")).display,
+      mobileNav: getComputedStyle(root.querySelector(".mobile-destinations")).display,
       host: rect(host),
       shell: rect(root.querySelector(".page-shell")),
       shellTitle: textRect(shellTitle),
@@ -132,7 +132,7 @@ test(`critical CSS prevents shell and route-title FOUC while full stylesheet is 
     headerDisplay:"flex",
     titleSize:"30px",
     mainDisplay:"grid",
-    mainGap:"30px",
+    mainGap:"24px",
     mobileNav:"none",
   });
   expect(before.shell.width).toBe(1380);
@@ -237,7 +237,7 @@ test("large route styles arrive with their lazy feature and keep mobile layouts"
   expect(coldRadius).toBe("0px");
 
   await panel.evaluate(host => host._navigate("capabilities", "functions"));
-  await expect(panel.locator(".function-group-card").first()).toBeVisible();
+  await expect(panel.locator(".function-group-card:visible").first()).toBeVisible();
   const functions = await panel.evaluate(host => ({
     radius:getComputedStyle(host.shadowRoot.querySelector(".function-group-card")).borderTopLeftRadius,
     heading:getComputedStyle(host.shadowRoot.querySelector(".function-group-heading")).display,
@@ -259,6 +259,7 @@ test("large route styles arrive with their lazy feature and keep mobile layouts"
   ).display)).toBe("grid");
 
   await panel.evaluate(host => host._navigate("overview"));
+  await panel.getByRole("link", {name:"Set up Broadcast",exact:true}).click();
   await expect(panel.locator(".broadcast-toggle-row")).toHaveCount(2);
   await expect(panel.locator(".broadcast-toggle-row").nth(0)).toBeVisible();
   await expect(panel.locator(".broadcast-toggle-row").nth(1)).toBeVisible();
@@ -877,8 +878,8 @@ test("navigation acknowledges the destination while keeping useful content mount
     return {
       page: root.querySelector(".top-nav button.active")?.dataset.page,
       subsection: root.querySelector(".subsection-nav button.active")?.dataset.subsection,
-      mobilePage: root.querySelector("#top-section-mobile")?.value,
-      mobileSection: root.querySelector("#local-section")?.value,
+      mobilePage: root.querySelector("[data-mobile-destinations] [aria-current]")?.dataset.page,
+      mobileSection: root.querySelector("[data-mobile-destinations] [aria-current]")?.dataset.subsection,
       retained: main.firstElementChild === window.previousMain,
       busy: main.getAttribute("aria-busy"),
       inert: main.inert,

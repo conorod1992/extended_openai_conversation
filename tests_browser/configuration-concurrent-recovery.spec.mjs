@@ -8,9 +8,9 @@ async function prepare(page, bundled, {sourceRetention, sourceModel = false} = {
   await panel.evaluate(host => { host.hass = {...host.hass, user:{id:"admin", is_admin:true}}; });
   await panel.locator('[data-config="prompt"]').fill("Original retained prompt draft");
   if (sourceModel) {
-    await panel.evaluate(host => host._navigate("assistant", "basics"));
+    await panel.evaluate(host => host._navigate("assistant", "model-responses"));
     await panel.locator('[data-config="chat_model"]').fill("gpt-4o");
-    await panel.locator('[data-config="max_tokens"]').focus();
+    await panel.locator('[data-config="api_mode"]').focus();
     await expect.poll(() => panel.evaluate(host => Boolean(host._eocPendingModelPreparation))).toBe(false);
   }
   await panel.evaluate(host => host._navigate("usage-maintenance", "retention"));
@@ -115,14 +115,14 @@ for (const bundled of [false, true]) test(`conflicting Retention drafts remain a
 
 for (const bundled of [false, true]) test(`assistant recovery ignores cleared model ownership from another assistant (${bundled ? "bundle" : "source"})`, async ({page}) => {
   const errors = trackPageErrors(page);
-  await page.goto(fixtureUrl("assistant/basics", `&agents=2${bundled ? "&bundle=1" : ""}`));
+  await page.goto(fixtureUrl("assistant/model-responses", `&agents=2${bundled ? "&bundle=1" : ""}`));
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator('[data-config="chat_model"]')).toBeVisible();
   await panel.evaluate(host => {host.hass = {...host.hass, user:{id:"admin", is_admin:true}};});
   await panel.locator("#agent").selectOption("scale-agent-1");
   await expect.poll(() => panel.evaluate(host => !host._busy && host._agentId === "scale-agent-1")).toBe(true);
   await panel.locator('[data-config="chat_model"]').fill("gpt-4o");
-  await panel.locator('[data-config="max_tokens"]').focus();
+  await panel.locator('[data-config="api_mode"]').focus();
   await expect.poll(() => panel.evaluate(host => Boolean(host._eocPendingModelPreparation))).toBe(false);
   await panel.evaluate(host => host._navigate("assistant", "prompt-context"));
   await panel.locator('[data-config="prompt"]').fill("B retained model draft");
@@ -138,7 +138,7 @@ for (const bundled of [false, true]) test(`assistant recovery ignores cleared mo
   });
   await expect.poll(() => panel.evaluate(host => !host._busy && host._agentId === "agent-1")).toBe(true);
   {
-    await panel.evaluate(host => host._navigate("assistant", "basics"));
+    await panel.evaluate(host => host._navigate("assistant", "model-responses"));
     await panel.evaluate(host => {
       const original = host.hass.callWS.bind(host.hass);
       host.hass.callWS = async request => {
@@ -151,7 +151,7 @@ for (const bundled of [false, true]) test(`assistant recovery ignores cleared mo
       };
     });
     await panel.locator('[data-config="chat_model"]').fill("gpt-5");
-    await panel.locator('[data-config="max_tokens"]').focus();
+    await panel.locator('[data-config="api_mode"]').focus();
     await expect.poll(() => page.evaluate(() => Boolean(oldModelLookupEntered))).toBe(true);
 
   }

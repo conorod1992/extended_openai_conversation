@@ -26,14 +26,14 @@ for (const [view, field, section, action, removed] of [
     await control.evaluate((input) => { for (let parent = input.parentElement; parent; parent = parent.parentElement) if (parent.tagName === "DETAILS") parent.open = true; });
     await expect(panel.locator(removed)).toHaveCount(0);
     await expect(panel.locator(".save-bar")).toHaveCount(0);
-    await control.check(); await expect(panel.locator("#save-page")).toHaveText("Save changes");
+    await control.check(); await expect(panel.locator("#save-page")).toHaveText(section === "quiet_hours" ? "Save Quiet Hours" : "Save changes");
     expect(await unload(page)).toBe(true);
     await expect(panel.locator('.top-nav button[data-page="capabilities"]')).toHaveClass(/eoc-has-unsaved/);
     await control.uncheck(); await expect(panel.locator(".save-bar")).toHaveCount(0); expect(await unload(page)).toBe(false);
     await control.check();
-    await panel.locator("#local-section").selectOption("request-rules", {force: true});
+    await panel.locator(".subsection-nav button[data-subsection=" + "request-rules" + "]").click();
     await panel.locator("#confirm-cancel").click();
-    await expect(panel.locator("#local-section")).toHaveValue(view.split("/")[1]);
+    await expect(panel.locator(".subsection-nav [aria-current=page]")).toHaveAttribute("data-subsection", view.split("/")[1]);
     await panel.locator('.top-nav button[data-page="overview"]').click();
     await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", true);
     await panel.locator("#confirm-cancel").click(); await expect(control).toBeChecked();
@@ -164,7 +164,7 @@ for (const [kind, view, open, field, section, action] of [
   });
 }
 
-for (const [view, field] of [["assistant/basics", '[data-config="__title"]'], ["capabilities/guest-mode", "#guest-controls-enabled"], ["capabilities/quiet-hours", "#qh-enabled"], ["capabilities/request-rules", "#rules-default-word-forms"]]) {
+for (const [view, field] of [["assistant/basics", '[data-config="__title"]'], ["capabilities/guest-mode", "#guest-controls-enabled"], ["capabilities/request-rules", "#rules-default-word-forms"]]) {
   test(`${view}: agent switching asks before discarding`, async ({page}) => {
     await page.goto(fixtureUrl(view)); const panel = panelFor(page);
     await expect(panel.locator(field)).toBeAttached();

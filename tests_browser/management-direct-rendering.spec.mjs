@@ -8,13 +8,14 @@ test("configuration and Knowledge return final markup before any enhancement can
   await page.goto(fixtureUrl("assistant/basics"));
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator("details.general-advanced summary")).toBeVisible();
-  await expect(panel.locator("[data-config='api_mode']")).toBeAttached();
+  await panel.evaluate(host => host._navigate("assistant", "model-responses"));
+  await expect(panel.locator("[data-config='api_mode']")).toBeVisible();
   const result = await page.evaluate(async (base) => {
     const {renderConfiguration} = await import(`${base}agent-config-editor-base.js`);
     const {renderMemorySettings} = await import(`${base}memory-settings-ui.js`);
     const {modelDataControls} = await import(`${base}model-catalog.js`);
     const {panel} = window.browserHarness;
-    const owner = {_e:panel._e.bind(panel),_titleCase:panel._titleCase.bind(panel),_configSections:["general","conversation"],_result:{config:{api_mode:"auto",conversation_continuity:"ha_default",memory_retrieval_mode:"hybrid"},defaults:{api_mode:"auto",conversation_continuity:"ha_default"},options:{api_mode:[{value:"auto",label:"Auto"}],memory_retrieval_mode:[{value:"hybrid",label:"Hybrid"}]}}};
+    const owner = {_e:panel._e.bind(panel),_titleCase:panel._titleCase.bind(panel),_configSections:["general","conversation","model"],_result:{config:{api_mode:"auto",conversation_continuity:"ha_default",memory_retrieval_mode:"hybrid"},defaults:{api_mode:"auto",conversation_continuity:"ha_default"},options:{api_mode:[{value:"auto",label:"Auto"}],memory_retrieval_mode:[{value:"hybrid",label:"Hybrid"}]}}};
     // Detached markup is inspected synchronously, without panel render hooks or a microtask.
     const host = document.createElement("div");
     host.innerHTML = renderConfiguration(owner) + renderMemorySettings(owner) + modelDataControls(owner);

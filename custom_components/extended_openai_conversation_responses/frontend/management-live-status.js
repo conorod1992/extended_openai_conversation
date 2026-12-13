@@ -111,7 +111,7 @@ export function watchTimedFeatureStatus(panel, feature) {
         const mounted = panel._result;
         if (!current() || pending() || panel._loadToken !== read.visit || mounted?.status !== previous?.status) return;
         const status = {...previous?.status, state:"unavailable", currently_active:null};
-        panel._result = {...mounted, status, ...emptyGuestMetrics};
+        panel._result = {...mounted, status, pipeline_conflict_check:false, pipeline_conflicts:[], ...emptyGuestMetrics};
         const agent = panel._selectedAgent?.();
         if (agent) agent.guest_mode = status;
         feature?.refreshTimedStatus(panel);
@@ -142,7 +142,7 @@ export function watchTimedFeatureStatus(panel, feature) {
         if (!current() || pending() || panel._result !== previous) return;
         if (detail?.revision === fresh.revision) policy = detail;
       }
-      const result = guest ? {...previous, policy_repair:[], ...fresh,
+      const result = guest ? {...previous, policy_repair:[], pipeline_conflicts:[], pipeline_conflict_check:false, ...fresh,
         ...emptyGuestMetrics, ...policy, revision:fresh.revision} : fresh;
       if (!acceptPageRead(panel, result, read, {publish:true})) return;
       if (guest) {

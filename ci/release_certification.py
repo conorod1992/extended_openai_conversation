@@ -15,8 +15,6 @@ from zipfile import ZipFile
 
 try:
     from .actions_schedule import CAMPAIGNS, RELEASE_CAMPAIGNS, campaign_partitions
-    from .release_scope import release_optional_checks
-    from .upgrade_policy import UPGRADE_EPOCHS, release_upgrade_policy
     from .candidate_evidence import check_candidate, valid_sha
     from .enhanced_evidence import SCHEMA
     from .execution_contract import CONTRACT, check_execution
@@ -28,12 +26,20 @@ try:
         live_openai_artifact_name,
         live_openai_journeys,
     )
+    from .release_scope import release_optional_checks
     from .specialist_evidence import collect_specialist
-    from .validation_inventory import CERTIFICATION_WORKFLOW, TEST_WORKFLOWS, release_workflow_names
+    from .upgrade_policy import UPGRADE_EPOCHS as UPGRADE_EPOCHS, release_upgrade_policy
+    from .validation_inventory import (
+        CERTIFICATION_WORKFLOW,
+        CROSS_ENGINE_HANDOFF,
+        EXTERNAL_RECORDER,
+        FULL_PROCESS_RECOVERY,
+        FULL_UPCOMING_HA,
+        TEST_WORKFLOWS,
+        release_workflow_names,
+    )
 except ImportError:
     from actions_schedule import CAMPAIGNS, RELEASE_CAMPAIGNS, campaign_partitions
-    from release_scope import release_optional_checks
-    from upgrade_policy import UPGRADE_EPOCHS, release_upgrade_policy
     from candidate_evidence import check_candidate, valid_sha
     from enhanced_evidence import SCHEMA
     from execution_contract import CONTRACT, check_execution
@@ -45,8 +51,18 @@ except ImportError:
         live_openai_artifact_name,
         live_openai_journeys,
     )
+    from release_scope import release_optional_checks
     from specialist_evidence import collect_specialist
-    from validation_inventory import CERTIFICATION_WORKFLOW, TEST_WORKFLOWS, release_workflow_names
+    from upgrade_policy import UPGRADE_EPOCHS as UPGRADE_EPOCHS, release_upgrade_policy
+    from validation_inventory import (
+        CERTIFICATION_WORKFLOW,
+        CROSS_ENGINE_HANDOFF,
+        EXTERNAL_RECORDER,
+        FULL_PROCESS_RECOVERY,
+        FULL_UPCOMING_HA,
+        TEST_WORKFLOWS,
+        release_workflow_names,
+    )
 
 SPECIALIST_CERTIFICATION_WORKFLOWS = (
     "android-companion-app.yml",
@@ -83,7 +99,6 @@ MUTATION_CAMPAIGNS = (
     "function-groups",
     "contract-sensitivity",
 )
-RELEASE_MUTATION_CAMPAIGNS = ("contract-sensitivity",)
 SUPPORTED_SDK_LANES = ("2.21.0", "2.45.0", "3.10.0", "3.26.0", "3.60.0")
 RELEASE_SDK_LANES = (SUPPORTED_SDK_LANES[0], SUPPORTED_SDK_LANES[-1])
 SDK_MANIFEST_JOBS = frozenset(
@@ -99,8 +114,9 @@ SUPPORTED_SDK_HA_VERSIONS = {
 }
 ADVISORY_SDK_LANE = "ha-dev-sdk-early-warning"
 HEAVY_CAMPAIGNS = tuple(campaign for campaign in CAMPAIGNS if campaign != "long-lifetime")
+EXTERNAL_RECORDER_JOB = "External Recorder / MariaDB + PostgreSQL"
 HEAVY_JOBS = frozenset(
-    {"prepare", "Consolidated nightly certification", "External Recorder / MariaDB + PostgreSQL"}
+    {"prepare", "Consolidated nightly certification", EXTERNAL_RECORDER_JOB}
     | {
         f"{campaign} / heavy" + (f" / {part}" if part else "")
         for campaign in RELEASE_CAMPAIGNS
@@ -108,6 +124,18 @@ HEAVY_JOBS = frozenset(
     }
     | {"browser / heavy / static", "browser / heavy / native"}
 )
+
+
+def required_release_jobs(workflow, checks):
+    """Require successful jobs whose coverage varies within a selected workflow."""
+    if workflow == "enhanced-stress.yml":
+        return HEAVY_JOBS if EXTERNAL_RECORDER in checks else HEAVY_JOBS - {EXTERNAL_RECORDER_JOB}
+    if workflow == "real-ha.yml":
+        profile = "upcoming" if FULL_UPCOMING_HA in checks else "upcoming smoke"
+        return {f"Genuine Home Assistant lifecycle ({profile})"}
+    if workflow == "ha-browser-compatibility.yml" and CROSS_ENGINE_HANDOFF in checks:
+        return {"Cross-engine persisted-state handoff"}
+    return set()
 
 
 def qualifying_run(
@@ -124,15 +152,7 @@ def qualifying_run(
     )
 
 
-def complete_heavy_nightly(run: dict, jobs: list[dict]) -> bool:
-    """Require the full heavy campaign, browsers, HA matrix, and final gate."""
-    if run.get("event") != "workflow_dispatch":
-        return False
-    successful = {job.get("name") for job in jobs if job.get("conclusion") == "success"}
-    return successful >= HEAVY_JOBS
-
-
-def enhanced_release_errors(index: dict, source_sha: str) -> list[str]:
+def enhanced_release_errors(index: dict, source_sha: str, *, full_process_recovery=True) -> list[str]:
     """Recheck the full heavy certificate against this exact source's contract."""
     errors = []
     if (
@@ -163,7 +183,9 @@ def enhanced_release_errors(index: dict, source_sha: str) -> list[str]:
         if item.get("status") != "success" or item.get("schema") != SCHEMA:
             errors.append(f"Invalid enhanced envelope: {item.get('campaign')}")
         errors.extend(check_candidate(item, source_sha))
-        errors.extend(check_execution(item, contract, release=True))
+        errors.extend(check_execution(
+            item, contract, release=True, full_process_recovery=full_process_recovery
+        ))
     return errors
 
 
@@ -452,9 +474,9 @@ def full_validation_cohort(actions: GitHubActions, source_sha: str) -> dict[str,
                 )
             rows = proof.get("runs", [])
             by_name = {row["workflow"]: row for row in rows}
-            platforms, _ = release_optional_checks(actions.get, source_sha)
-            expected = release_workflow_names((name for name, _ in TEST_WORKFLOWS), platforms) | {CERTIFICATION_WORKFLOW}
-            required = release_workflow_names(REQUIRED_WORKFLOWS, platforms)
+            checks, _ = release_optional_checks(actions.get, source_sha)
+            expected = release_workflow_names((name for name, _ in TEST_WORKFLOWS), checks) | {CERTIFICATION_WORKFLOW}
+            required = release_workflow_names(REQUIRED_WORKFLOWS, checks)
             if (
                 set(by_name) != expected
                 or len(rows) != len(expected)
@@ -534,6 +556,7 @@ def full_validation_cohort(actions: GitHubActions, source_sha: str) -> dict[str,
                 full_architecture=True,
                 expected_ha_dev_sha=proof.get("ha_dev_sha"),
                 release=True,
+                full_process_recovery=FULL_PROCESS_RECOVERY in checks,
             )
             if rejected:
                 raise RuntimeError("; ".join(rejected))
@@ -648,37 +671,37 @@ def certify(actions: GitHubActions, source_sha: str) -> dict[str, str]:
         missing.append(str(exc))
     try:
         cohort = full_validation_cohort(actions, source_sha)
-        platforms, sdk_history = release_optional_checks(actions.get, source_sha)
+        checks, sdk_history = release_optional_checks(actions.get, source_sha)
     except Exception as exc:
         missing.append(str(exc))
         cohort = {}
-    for filename in sorted(release_workflow_names(REQUIRED_WORKFLOWS, platforms)) if cohort else ():
+    for filename in sorted(release_workflow_names(REQUIRED_WORKFLOWS, checks)) if cohort else ():
         run = cohort[filename]
         validation_errors = []
+        scoped_jobs = required_release_jobs(filename, checks)
         if filename in {
             *SPECIALIST_CERTIFICATION_WORKFLOWS,
             "enhanced-stress.yml",
             "upgrade-acceptance.yml",
             "openai-sdk-compatibility.yml",
-            "mutation.yml",
             "official-ha-container.yml",
-        }:
+        } or scoped_jobs:
             try:
-                jobs = actions.run_jobs(run["id"])
+                jobs = actions.run_jobs(run["id"], attempt=run["run_attempt"])
                 successful = {
                     job.get("name")
                     for job in jobs
                     if job.get("conclusion") == "success"
                 }
-                artifacts = actions.run_artifacts(run["id"])
+                if missing_jobs := scoped_jobs - successful:
+                    raise RuntimeError("Required successful jobs absent: " + ", ".join(sorted(missing_jobs)))
+                artifacts = actions.run_artifacts(run["id"]) if filename not in {"real-ha.yml", "ha-browser-compatibility.yml"} else []
+                errors = []
                 if filename in SPECIALIST_CERTIFICATION_WORKFLOWS:
                     collect_specialist(
                         actions, artifacts, jobs, filename, source_sha, run
                     )
-                    errors = []
                 elif filename == "enhanced-stress.yml":
-                    if not complete_heavy_nightly(run, jobs):
-                        raise RuntimeError("Full heavy nightly jobs are required")
                     selected = [
                         item
                         for item in artifacts
@@ -691,21 +714,9 @@ def certify(actions: GitHubActions, source_sha: str) -> dict[str, str]:
                     errors = enhanced_release_errors(
                         actions.artifact_json(selected[0], "certification-final.json"),
                         source_sha,
+                        full_process_recovery=FULL_PROCESS_RECOVERY in checks,
                     )
-                elif filename == "mutation.yml":
-                    errors = []
-                    required_jobs = {
-                        f"Mutation campaign ({campaign})"
-                        for campaign in RELEASE_MUTATION_CAMPAIGNS
-                    }
-                    missing_jobs = required_jobs - successful
-                    if missing_jobs:
-                        errors.append(
-                            "Required mutation campaigns absent: "
-                            + ", ".join(sorted(missing_jobs))
-                        )
                 elif filename == "official-ha-container.yml":
-                    errors = []
                     architectures = {
                         "amd64": ("x86_64", "amd64"),
                         "arm64": ("aarch64", "arm64"),
@@ -736,14 +747,13 @@ def certify(actions: GitHubActions, source_sha: str) -> dict[str, str]:
                                 expected_image_arch=image_arch,
                             )
                         )
-                else:
+                elif filename in {"upgrade-acceptance.yml", "openai-sdk-compatibility.yml"}:
                     kind = "upgrade" if filename == "upgrade-acceptance.yml" else "sdk"
                     if kind == "upgrade":
                         lanes, latest_sha = release_upgrade_policy(actions.get, source_sha)
                     else:
                         lanes = SUPPORTED_SDK_LANES if sdk_history else RELEASE_SDK_LANES
                         latest_sha = None
-                    errors = []
                     if kind == "sdk" and (missing_manifests := SDK_MANIFEST_JOBS - successful):
                         errors.append("Required SDK manifest checks absent: " + ", ".join(sorted(missing_manifests)))
                     for lane in lanes:

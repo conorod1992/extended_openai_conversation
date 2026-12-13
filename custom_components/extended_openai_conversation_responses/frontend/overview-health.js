@@ -1,5 +1,6 @@
 import {CONFIG_OWNER_BY_KEY} from "./management-config-owners.js";
 const [modelPage, modelSection] = CONFIG_OWNER_BY_KEY.chat_model.split("/");
+const [apiPage, apiSection] = CONFIG_OWNER_BY_KEY.api_mode.split("/");
 
 const action = (page, subsection, target = null) => ({page, subsection, target});
 
@@ -341,7 +342,7 @@ function webSearchCheck(facts) {
       value: "Needs attention",
       detail: web.message || "The current provider configuration cannot attach hosted Web Search.",
       action: needsResponses
-        ? action("assistant", "basics", "config-api_mode")
+        ? action(apiPage, apiSection, "config-api_mode")
         : action("capabilities", "web-skills", "config-web_search"),
     };
   }

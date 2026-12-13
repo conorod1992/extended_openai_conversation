@@ -3,6 +3,33 @@ import {openColdHaRoute} from "./real-ha-shell-helpers.mjs";
 
 test.skip(!process.env.REAL_HA_FRONTEND_URL, "requires isolated genuine Home Assistant shell");
 
+test.describe("phone layout", () => {
+  test.use({viewport:{width:390, height:844}, hasTouch:true, isMobile:true});
+
+  test("opens the Home Assistant sidebar separately from EOAI destinations", async ({context, page}) => {
+    const panel = await openColdHaRoute(context, page, "overview");
+    const drawer = page.locator("home-assistant-main ha-drawer");
+    const sidebar = panel.getByRole("button", {name:"Sidebar toggle", exact:true});
+    const navigate = panel.locator(".mobile-destinations summary");
+    const destinations = panel.getByRole("navigation", {name:"Settings destinations"});
+    await expect(panel).toHaveJSProperty("narrow", true);
+    await expect(drawer).toHaveJSProperty("open", false);
+
+    await navigate.tap();
+    await destinations.getByRole("group", {name:"Capabilities", exact:true})
+      .getByRole("link", {name:"Guest Mode", exact:true}).tap();
+    await expect(panel.getByRole("heading", {name:"Guest Mode", level:1})).toBeVisible();
+    await expect(drawer).toHaveJSProperty("open", false);
+
+    await navigate.tap();
+    await sidebar.tap();
+    await expect(drawer).toHaveJSProperty("open", true);
+    await expect(drawer.locator("ha-sidebar").getByText("Settings", {exact:true})).toBeInViewport();
+    await expect(destinations).toBeHidden();
+    await expect(page).toHaveURL(/\/capabilities\/guest-mode$/);
+  });
+});
+
 test("native HA Guest intervals retain finite values through indefinite saves and navigation", async ({context, page}) => {
   const panel = await openColdHaRoute(context, page, "capabilities/guest-mode");
   const values = await panel.evaluate(host => ({
@@ -93,7 +120,7 @@ test("shared Save cancellation preserves real usage details and confirmed disabl
   await panel.locator('[data-retention-config="usage_request_retention_days"]').selectOption("0");
   await panel.locator('[data-retention-config="usage_run_retention_days"]').selectOption("0");
   await panel.getByRole("button", {name:/^Assistant(?:,|$)/}).click();
-  await panel.getByRole("button", {name:"Basics", exact:true}).click();
+  await panel.getByRole("button", {name:"General", exact:true}).click();
   await panel.locator("#save-config").click();
   await expect(panel.locator("#confirm-message")).toContainText("all request details and all run details");
   await panel.locator("#confirm-cancel").click();

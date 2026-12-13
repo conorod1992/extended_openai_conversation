@@ -1,3 +1,4 @@
+import {clickRuleAction} from "./browser-helpers.mjs";
 import {test, expect} from "@playwright/test";
 import {acceptConfirmation, expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
 import {openCollection, beginCollectionMeasure, finishCollectionMeasure} from "./collection-helpers.mjs";
@@ -130,7 +131,7 @@ test("Request Rules: edit/save, delete and create retain unrelated cards and fil
   await rule(panel, "rule-1").locator(".rule-edit").click();
   await expect(panel.locator("#rule-name")).toHaveValue("Changed rule");
   await panel.locator(".rule-close").last().click();
-  await rule(panel, "rule-1").locator(".rule-delete").click();
+  await clickRuleAction(rule(panel, "rule-1").locator(".rule-delete"));
   await acceptConfirmation(panel);
   await expect(rule(panel, "rule-1")).toHaveCount(0);
   await expectRetained(page, '[data-rule-key="rule-2"]');
@@ -363,7 +364,7 @@ test("Request Rules: duplicate preserves existing cards and fires once after rep
   await panel.locator("#rule-search").fill("fixture rule 0");
   for (let i = 0; i < 2; i++) {
     await beginCollectionMeasure(page);
-    await rule(panel, "rule-1").locator(".rule-duplicate").click();
+    await clickRuleAction(rule(panel, "rule-1").locator(".rule-duplicate"));
     await expect(rule(panel, `rule-${41 + i}`)).toBeVisible();
     await expect(panel.locator(".rule-toolbar .count")).toHaveText(`Showing ${2 + i} of ${41 + i} rules`);
     await expectRetained(page, '[data-rule-key="rule-2"]');

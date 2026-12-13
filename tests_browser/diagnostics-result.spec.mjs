@@ -55,7 +55,7 @@ for (const transition of ["assistant switch", "assistant round trip", "disconnec
     const errors = trackPageErrors(page);
     await page.goto(fixtureUrl("usage-maintenance/diagnostics"));
     const panel = page.locator("extended-openai-management-panel");
-    await expect(panel.locator("#eoc-change-api-key")).toBeVisible();
+    await expect(panel.locator("#eoc-credentials-recovery")).toBeVisible();
     if (transition === "account round trip") {
       await panel.evaluate(host => { host.hass = {...host.hass, user: {id: "original-user"}}; });
     }
@@ -106,7 +106,7 @@ test("A late diagnostics transport error cannot clear the newer credential warni
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("usage-maintenance/diagnostics"));
   const panel = page.locator("extended-openai-management-panel");
-  await expect(panel.locator("#eoc-change-api-key")).toBeVisible();
+  await expect(panel.locator("#eoc-credentials-recovery")).toBeVisible();
   await holdDiagnostics(panel);
   await startDiagnostic(panel, 0, "agent-1");
   await panel.evaluate(async host => {
@@ -125,15 +125,17 @@ test("An acknowledged credential update retires an older diagnostic", async ({pa
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("usage-maintenance/diagnostics"));
   const panel = page.locator("extended-openai-management-panel");
-  await expect(panel.locator("#eoc-change-api-key")).toBeVisible();
+  await expect(panel.locator("#eoc-credentials-recovery")).toBeVisible();
   await holdDiagnostics(panel);
   await startDiagnostic(panel, 0, "agent-1");
+  await panel.evaluate(host => host._navigate("assistant", "model-responses"));
   await panel.locator("#eoc-change-api-key").click();
   await panel.locator("#eoc-new-api-key").fill("fixture-credential");
   await panel.locator("#eoc-api-key-save").click();
-  await expect(panel.locator("#test-result")).toContainText("Credential updated or validated");
+  await expect(panel.locator("#toast")).toContainText("API key updated");
+  await panel.evaluate(host => host._navigate("usage-maintenance", "diagnostics"));
   await settleDiagnostic(panel, 0, {authentication: true});
-  await expect(panel.locator("#test-result")).toContainText("Credential updated or validated");
+  await expect(panel.locator("#test-result")).not.toContainText("Result 0");
   await expect(panel.locator("#eoc-auth-recovery")).toHaveCount(0);
   await expect(panel.locator("#test-agent")).toBeEnabled();
   await expectHarnessClean(page, errors);

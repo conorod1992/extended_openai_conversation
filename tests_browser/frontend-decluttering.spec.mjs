@@ -52,7 +52,8 @@ test("rule movement is compact, keyboard-accessible, dismissible, and disabled w
   const menu = first.locator(".rule-move-menu");
   const summary = menu.locator("summary");
   await expect(menu).toHaveJSProperty("open", false);
-  await expect(first.locator(".actions > button")).toHaveCount(3);
+  await expect(first.locator(".actions > button")).toHaveCount(1);
+  await expect(first.getByRole("button", {name:"Delete",exact:true})).toBeHidden();
   await expect(first.locator(".phrase-chips b")).toHaveCount(0);
   await expect(first.locator(".meta").last()).toContainText("Equals");
   await summary.focus();

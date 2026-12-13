@@ -522,9 +522,20 @@ def _signature(
                 normalized, delay = split_legacy_execution_delay(spec, normalized)
                 if delay is not None:
                     delay_seconds = _delay_as_timedelta(delay).total_seconds()
-            normalized = execution_identity(
-                spec.get("_execution_config", {}), normalized
-            )
+            config = spec.get("_execution_config", {})
+            if config.get("type") == "composite":
+                try:
+                    normalized = execution_identity(
+                        config,
+                        normalized,
+                        identify_leaf=lambda value: effect_signature(
+                            "composite_input", value
+                        ),
+                    )
+                except UnidentifiableEffect:
+                    return _call_signature_text(tool_input.tool_name, None)
+            else:
+                normalized = execution_identity(config, normalized)
             if timing is not None and timing.due_at is not None:
                 normalized = {
                     "execution": normalized,

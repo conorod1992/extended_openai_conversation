@@ -2,7 +2,7 @@ import {expect, test} from "@playwright/test";
 import {fixtureUrl, trackPageErrors, expectHarnessClean} from "./browser-helpers.mjs";
 
 async function prepare(page, bundled) {
-  await page.goto(fixtureUrl("assistant/basics", bundled ? "&bundle=1" : ""));
+  await page.goto(fixtureUrl("assistant/model-responses", bundled ? "&bundle=1" : ""));
   const panel = page.locator("extended-openai-management-panel");
   await expect.poll(() => panel.evaluate(host => Boolean(host._modelCatalogData))).toBe(true);
   await panel.evaluate(async host => {
@@ -57,8 +57,9 @@ async function prepare(page, bundled) {
 }
 
 async function beginModelChange(page, panel, explicitEffort, enterParameters = true) {
+  await panel.evaluate(host => host._navigate("assistant", "model-responses"));
   await panel.locator('[data-config="chat_model"]').fill("gpt-5");
-  await panel.locator('[data-config="max_tokens"]').focus();
+  await panel.locator('[data-config="api_mode"]').focus();
   await expect.poll(() => page.evaluate(() => Boolean(window.ackModelWaiting))).toBe(true);
   if (enterParameters) {
     await panel.evaluate(host => host._navigate("assistant", "model-responses"));
@@ -99,20 +100,21 @@ for (const bundled of [false, true]) test.describe(bundled ? "production model p
     const errors = trackPageErrors(page);
     const panel = await prepare(page, bundled);
     await page.evaluate(() => {window.holdOlderConfigurationSave = true;});
-    await panel.locator('[data-config="max_tokens"]').fill("1300");
+    await panel.getByText("Advanced provider options", {exact:true}).click();
+    await panel.locator('[data-config="shorten_tool_call_id"]').check();
     await panel.locator("#save-config").click();
     await expect.poll(() => page.evaluate(() => Boolean(window.olderConfigurationSaveWaiting))).toBe(true);
     await beginModelChange(page, panel, null, false);
     await page.evaluate(() => window.releaseOlderConfigurationSave());
     await expect.poll(() => panel.evaluate(host => Boolean(host._configurationSaving))).toBe(false);
     expect(await panel.evaluate(host => host._configData.config.chat_model)).toBe("gpt-5.2");
-    expect(await panel.evaluate(host => host._draft.max_tokens)).toBe(1300);
+    expect(await panel.evaluate(host => host._draft.shorten_tool_call_id)).toBe(true);
     await panel.evaluate(host => host._navigate("assistant", "model-responses"));
     await expect(panel.locator('[data-config="reasoning_effort"]')).toBeEnabled();
     if (explicitEffort) await panel.locator('[data-config="reasoning_effort"]').selectOption(explicitEffort);
     await finishModelChange(page, panel, explicitEffort || "minimal");
     expect(await page.evaluate(() => browserHarness.getState().configuration.config.chat_model)).toBe("gpt-5.2");
-    expect(await page.evaluate(() => browserHarness.getState().configuration.config.max_tokens)).toBe(1300);
+    expect(await page.evaluate(() => browserHarness.getState().configuration.config.shorten_tool_call_id)).toBe(true);
     await expectHarnessClean(page, errors);
   });
 

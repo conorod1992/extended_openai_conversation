@@ -398,7 +398,7 @@ def test_retired_model_failure_uses_actionable_assist_error(monkeypatch) -> None
         "record_entity_retirement_failure",
         lambda _entity, _err, logger=None: (
             "The configured model gpt-5.1 appears to have been retired by OpenAI on "
-            "2027-04-01. Select a different model for this assistant in Model & responses."
+            "2027-04-01. Select a different model for this assistant in Model & provider."
         ),
     )
 

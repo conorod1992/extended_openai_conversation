@@ -198,6 +198,7 @@ const featureLoaders = {
   "usage-maintenance/retention": () => import("./retention-settings-ui.js"),
   "usage-maintenance/request-debug": () => import("./debug-management.js"),
   "usage-maintenance/diagnostics": () => import("./management-provider-credentials.js"),
+  "assistant/model-responses": () => import("./management-provider-credentials.js"),
   "assistant/voice": () => import("./voice-identity-core.js"),
   "data-memory/memory-settings": () => import("./memory-settings-ui.js"),
 };

@@ -46,7 +46,7 @@ for (const admin of [true, false]) {
           Promise.resolve(snapshot),
         );
         return {
-          hasIntro: Boolean(root.querySelector(".broadcast-heading p")?.textContent.trim()),
+          hasIntro: Boolean(root.querySelector("#broadcast-card")?.textContent.includes("Applies to all assistants")),
           hasState: Boolean(root.querySelectorAll(".broadcast-toggle-row")[0]?.querySelector("p")?.textContent.trim()),
           hasCommandHelp: root.querySelectorAll(".broadcast-toggle-row")[1]?.querySelector("p")?.textContent.includes("without AI"),
           hasFootnote: Boolean(root.querySelector(".setup-health-footnote")?.textContent.trim()),

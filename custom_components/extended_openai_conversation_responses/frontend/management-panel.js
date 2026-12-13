@@ -1,3 +1,6 @@
+import {syncOverviewBroadcastDestination} from "./overview-destination.js";
+import {MANAGEMENT_THEME} from "./management-theme.js";
+import {globalManagementView, mobileDestinations, mobileScopeMarkup} from "./management-mobile-shell.js";
 import {showFrontendAssetFailure} from "./frontend-assets-ui.js";
 import {functionUncertainty, requireFunctionAcknowledgement, markFunctionUncertainty, settleFunctionRead} from "./function-acknowledgement.js";
 import {clearRequestRuleUncertainty, requestRuleUncertainty, requireRequestRuleAcknowledgement, markUncertainRuleMutation} from "./request-rule-acknowledgement.js";
@@ -25,7 +28,7 @@ import {
 import {cacheTimestampIsFresh, readSectionCache, writeSectionCache, pruneCacheTimes, SCOPE_CACHE_TTL_MS, CLEAN_CONFIG_TTL_MS} from "./management-cache.js";
 import {bindPanelDialogs, knowledgeSourceAvailabilityControl, updateDialogs, setDialogBaseline, dialogState} from "./management-dialogs.js";
 import {knowledgeSourcesReadOnly} from "./knowledge-presentation.js";
-import {ASSISTANT_INTRO_MARKUP, renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileHistoryConfiguration} from "./management-renderer.js";
+import {bindManagementNavigation, renderMemoriesIntro, renderManagement, renderManagementRoute, showPendingDestination, reconcileHistoryConfiguration, revealActiveSubsection} from "./management-renderer.js";
 import {renderConfigurationActions} from "./assistant-actions-menu.js";
 import {bindSingleRequestSave, bindFrontendCorrectness, normalizeGuestModeTimestamp, syncAgentPicker, refreshConfigurationErrors, syncSharedConfigurationBar} from "./management-actions.js";
 import {callMutation, captureConfigurationOwner, configurationSubmissionIsCurrent, configurationReadOvertookSubmission, mergeConfigurationRead, presentAcknowledgedMutation, processMutationResponse, requireMutationAcknowledgement, USAGE_RETENTION_FIELDS, uncertainConfigurationSave, settleConfigurationSaveRecovery} from "./configuration-acknowledgement.js";
@@ -137,65 +140,74 @@ try {
 const MANAGEMENT_STYLESHEET_URL = new URL("./management.css", import.meta.url).href;
 // Keep this deliberately small and geometry-identical to management.css: it exists
 // only to prevent FOUC/layout shift while the external stylesheet is still pending.
-const CRITICAL_STYLE = `
-  :host{--eoc-success-text:light-dark(color-mix(in srgb,var(--primary-text-color) 32%,var(--success-color,#0f9d58)),color-mix(in srgb,var(--primary-text-color) 14%,var(--success-color,#0f9d58)));--eoc-error-text:light-dark(color-mix(in srgb,var(--primary-text-color) 14%,var(--error-color,#db4437)),color-mix(in srgb,var(--primary-text-color) 24%,var(--error-color,#db4437)));--eoc-accent-text:light-dark(color-mix(in srgb,var(--primary-text-color) 31%,var(--primary-color)),color-mix(in srgb,var(--primary-text-color) 12%,var(--primary-color)));--eoc-action-background:light-dark(color-mix(in srgb,var(--primary-text-color) 20%,var(--primary-color)),var(--primary-color));--eoc-error-background:color-mix(in srgb,var(--error-color,#db4437) 97%,#000);display:block;min-height:100%;padding:28px;color:var(--primary-text-color);font-family:var(--paper-font-body1_-_font-family,system-ui);font-size:14px;line-height:1.45;box-sizing:border-box;background:color-mix(in srgb,var(--secondary-background-color) 42%,var(--primary-background-color))}
+const CRITICAL_STYLE = `${MANAGEMENT_THEME}
+  :host{display:block;min-height:100%;padding:28px;color:var(--primary-text-color);font-family:var(--paper-font-body1_-_font-family,system-ui);font-size:14px;line-height:1.45;box-sizing:border-box;background:color-mix(in srgb,var(--secondary-background-color) 42%,var(--primary-background-color))}
   *{box-sizing:border-box}
   [hidden]{display:none!important}
   .page-shell{max-width:1380px;margin-inline:auto}
   header{display:flex;justify-content:space-between;gap:36px;align-items:end;margin-bottom:28px}
   .page-heading .product-title{margin:0;font-size:30px;font-weight:500}
-  .page-heading p{margin:6px 0 0;color:var(--secondary-text-color);line-height:1.5}
+  .page-heading p{margin:6px 0 0;color:var(--eoc-muted-text);line-height:1.5}
   header .global-search.eoc-global-search{width:min(380px,100%);max-width:100%;min-width:280px;margin:0;align-self:end;position:relative}
   header .eoc-global-search>label{display:block}
   header .eoc-global-search .search-label{display:none}
-  label{display:grid;gap:7px;font-size:14px;color:var(--secondary-text-color)}
+  label{display:grid;gap:7px;font-size:14px;color:var(--eoc-muted-text)}
   input,select,textarea,button{font:inherit}
   input,select,textarea{width:100%;min-height:42px;color:var(--primary-text-color);background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:9px;padding:10px 12px}
-  button{min-height:42px;border:0;border-radius:9px;padding:9px 16px;cursor:pointer;background:var(--eoc-action-background);color:var(--card-background-color)}
-  .mobile-nav{display:none}
+  button{min-height:42px;border:0;border-radius:9px;padding:9px 16px;cursor:pointer;background:var(--eoc-action-background,var(--primary-color));color:var(--eoc-action-text,var(--card-background-color))}
+  .mobile-destinations,.mobile-search-toggle,.mobile-product-title,[data-mobile-scope]{display:none}
   .eoc-agent-context-row{display:flex;align-items:end;gap:12px;margin:0 0 14px}
   .eoc-agent-context-row .agent-picker{width:min(390px,100%);min-width:0;margin:0}
   .eoc-agent-context-row .agent-picker.eoc-agent-context{min-width:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none}
   .eoc-agent-actions{display:grid;justify-items:end;gap:5px;margin-left:auto}
-  nav{display:flex;overflow:auto;border-bottom:1px solid var(--divider-color);margin-bottom:28px}
-  .top-nav{overflow:visible}
-  nav button{background:transparent;color:var(--secondary-text-color);border-radius:0;padding:13px 18px;white-space:nowrap}
+  .top-nav{display:flex;overflow:visible;border-bottom:1px solid var(--divider-color);margin-bottom:28px}
+  .header-navigation,.ha-sidebar-control,.ha-sidebar-control ha-menu-button:not(:defined),
+  .ha-sidebar-control ha-menu-button:defined+button{display:none}
+  :host([data-ha-sidebar]) .header-navigation{display:flex;align-items:center}
+  :host([data-ha-sidebar]) .ha-sidebar-control{display:block}
+  nav button{background:transparent;color:var(--eoc-muted-text);border-radius:0;padding:13px 18px;white-space:nowrap}
   nav button.active{color:var(--eoc-accent-text);border-bottom:3px solid var(--primary-color)}
   .subsection-nav{display:flex;gap:8px;flex-wrap:wrap;overflow:visible;border:0;margin:0 0 12px;padding:0}
-  .subsection-nav button{min-height:38px;padding:8px 13px;border:1px solid var(--divider-color);border-radius:999px;background:var(--card-background-color);color:var(--secondary-text-color)}
+  .subsection-nav button{min-height:38px;padding:8px 13px;border:1px solid var(--divider-color);border-radius:999px;background:var(--card-background-color);color:var(--eoc-muted-text)}
   .subsection-nav button.active{border-color:var(--primary-color);background:color-mix(in srgb,var(--primary-color) 10%,var(--card-background-color));color:var(--eoc-accent-text)}
   .section-layout{display:block}
-  .section-selector{margin:0 0 20px}
-  main{display:grid;gap:30px}
-  .memories-intro{margin-bottom:30px}
+  main{display:grid;gap:var(--eoc-page-gap,24px)}
+  .memories-intro{margin-bottom:var(--eoc-page-gap)}
   .page-intro{display:grid;gap:7px;max-width:780px}
   .page-intro h1,.page-intro p{margin:0}
   .page-intro h1{font-size:24px;font-weight:600;line-height:1.25}
-  .page-intro p{color:var(--secondary-text-color);line-height:1.5}
-  .dashboard-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+  .page-intro p{color:var(--eoc-muted-text);line-height:1.5}
+  .dashboard-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--eoc-peer-gap)}
   .dashboard-card{display:flex;justify-content:space-between;align-items:end;gap:18px;padding:22px;background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:13px}
   .dashboard-card h2,.dashboard-card p{margin:0}
   .dashboard-card strong{display:block;margin-top:12px;font-size:18px}
-  .dashboard-card p{margin-top:7px;color:var(--secondary-text-color);line-height:1.45}
+  .dashboard-card p{margin-top:7px;color:var(--eoc-muted-text);line-height:1.45}
   @media (min-width:680px) and (max-width:1100px){.dashboard-grid{grid-template-columns:1fr}}
-  .loading{display:flex;align-items:center;justify-content:center;gap:10px;min-height:130px;color:var(--secondary-text-color)}
+  .loading{display:flex;align-items:center;justify-content:center;gap:10px;min-height:130px;color:var(--eoc-muted-text)}
   .spinner{width:20px;height:20px;border:2px solid var(--divider-color);border-top-color:var(--primary-color);border-radius:50%}
-  @media (min-width:801px){.section-selector{display:none}}
+  @media (800px < width <= 1050px){
+    .page-shell>header{gap:16px;margin-bottom:16px}
+    .top-nav{margin-bottom:16px}
+    .subsection-nav{flex-wrap:nowrap;overflow-x:auto;padding-block:4px}
+    .subsection-nav button{flex:none}
+  }
   @media (max-width:800px){
-    header{flex-direction:column;align-items:stretch;gap:18px}
-    header .global-search.eoc-global-search{width:100%;min-width:0;align-self:stretch}
-    .eoc-agent-context-row{display:grid;grid-template-columns:1fr;align-items:stretch;gap:10px;margin-bottom:18px}
-    .eoc-agent-context-row .agent-picker{width:100%}
-    .eoc-agent-actions{width:100%;margin-left:0;justify-items:stretch}
-    .subsection-nav{display:none}
+    header{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;align-items:center;margin-bottom:12px}
+    .header-navigation{display:flex;align-items:center;gap:4px}
+    .mobile-destinations,.mobile-search-toggle,.mobile-product-title,[data-mobile-scope]{display:block}
+    .page-heading{text-align:center}
+    .page-heading .product-title,.eoc-agent-context-row>.agent-picker,.top-nav,.subsection-nav,
+    header:not([data-mobile-search-open]) .eoc-global-search{display:none}
+    header .global-search.eoc-global-search{grid-column:1/-1;width:100%;min-width:0}
+    .eoc-agent-context-row{align-items:center;margin-bottom:12px}
+    :host{padding:12px}
   }
   @media (max-width:760px){
     .dashboard-grid{grid-template-columns:1fr}
     .dashboard-card{align-items:stretch;flex-direction:column}
     .dashboard-card button{width:100%}
     .top-nav{display:none}
-    .mobile-nav{display:grid;margin-bottom:18px}
-  }
+    }
 `;
 
 
@@ -285,6 +297,19 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
 
   get hass() { return this._hass; }
 
+  get narrow() { return this._narrow ?? false; }
+
+  set narrow(value) {
+    this._narrow = value;
+    this._syncHaSidebar();
+  }
+
+  _syncHaSidebar() {
+    const hass = this._hass;
+    this.toggleAttribute?.("data-ha-sidebar", Boolean(hass && !hass.kioskMode
+      && !hass.auth?.external?.config?.hasSidebar && (this.narrow || hass.dockedSidebar === "always_hidden")));
+  }
+
   get _eocAuthenticationGeneration() { return this._eocAuthentication?.generation || 0; }
 
   set hass(value) {
@@ -314,6 +339,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     }
     const wasBlocked = this._eocPresentationBlocked;
     this._hass = value;
+    this._syncHaSidebar();
     updateAuthenticationPresentation(this, previousUser);
     const downgrade = observedAdmin === false && this._data?.is_admin === true;
     const upgrade = !changed && previousAdmin === false && observedAdmin === true && this._data?.is_admin === false;
@@ -500,14 +526,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     const retry = Boolean(this._eocCatalogBootstrap?.interrupted);
     this._eocCatalogBootstrap = null;
     this._markColdLifecycle("connected");
-    if (!this._onHistoryNavigation) {
-      this._onHistoryNavigation = () => {
-        const path = window.location.pathname;
-        if (path !== "/extended-openai" && !path.startsWith("/extended-openai/")) return;
-        this.route = this._route;
-      };
-      window.addEventListener("popstate", this._onHistoryNavigation);
-    }
+    bindManagementNavigation(this);
     // Home Assistant can assign properties before custom-element upgrade. Replay
     // own properties so the class setters receive the values after definition.
     for (const name of ["hass", "route"]) {
@@ -551,10 +570,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     this._resolveConfirm(false);
     retainPanelDrafts(this);
     stopDraftRecovery(this);
-    if (this._onHistoryNavigation) {
-      window.removeEventListener("popstate", this._onHistoryNavigation);
-      this._onHistoryNavigation = null;
-    }
+    this._eocNavigationCleanup?.();
     pauseLiveStatus(this);
     getRouteFeature("status")?.retireDiagnostics(this);
     getRouteFeature("usage-maintenance/diagnostics")?.stopDiagnosticsWatch(this);
@@ -904,7 +920,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
   }
 
   _configurationActions() {
-    return this._data?.is_admin === true && this._selectedAgent() ? renderConfigurationActions(this) : "";
+    return this._data?.is_admin === true && this._selectedAgent() && !globalManagementView(this) ? renderConfigurationActions(this) : "";
   }
 
   _canAccessView(page, subsection = null) {
@@ -940,6 +956,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       this._eocNavigationRevision = (this._eocNavigationRevision || 0) + 1;
       nav.hidden = !markup;
       nav.setAttribute("aria-label", `${pageMetadata(this._page).label} sections`);
+      revealActiveSubsection(nav);
     }
   }
 
@@ -2111,10 +2128,6 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     if (!this._canAccessView(page, targetSubsection)
         || !await confirmStateSafeNavigation(this, destination) || !authenticated() || this.isConnected === false
         || !this._canAccessView(page, targetSubsection)) {
-      const local = this.shadowRoot?.querySelector?.("#local-section");
-      const top = this.shadowRoot?.querySelector?.("#top-section-mobile");
-      if (local) local.value = this._subsection;
-      if (top) top.value = this._page;
       return false;
     }
     return trackAsync(this, NAVIGATION_MARK_PREFIX, async () => {
@@ -2179,6 +2192,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       if (view === "capabilities/functions") getRouteFeature(view)?.bindFunctionRepair(this);
       if (view === "usage-maintenance/request-debug") getRouteFeature(view)?.bindManagementDebug(this);
       if (view === "usage-maintenance/diagnostics") getRouteFeature(view)?.enhanceDiagnostics(this);
+      if (view === "assistant/model-responses") getRouteFeature(view)?.enhanceProviderSettings(this);
       if (preserve) return undefined;
       return result;
     } finally {
@@ -2236,6 +2250,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     if (ownsConfigurationGuidance) {
       getRouteFeature("configuration")?.enhanceConfigurationGuidance(this);
     }
+    syncOverviewBroadcastDestination(this);
     if (this._page === "overview") {
       bindOverviewBroadcast(this);
       queueMicrotask(() => enhanceOverviewHealthClarity(this));
@@ -2248,7 +2263,6 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     const agent = this._selectedAgent();
     const navigation = NAVIGATION.filter((item) => this._canAccessView(item.id));
     const local = this._visibleSubsections();
-    const currentSection = local.find((item) => item.id === this._subsection);
     this._eocMainMarkup = renderManagementRoute(this, agent);
     const configurationActions = this._configurationActions();
     this._eocDialogMarkup = this._dialogs();
@@ -2257,20 +2271,26 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     shell.innerHTML = `
       <div class="page-shell" data-eoc-persistent-shell>
         <header>
-          <div class="page-heading"><div class="product-title">Extended OpenAI</div></div>
+          <div class="header-navigation">
+            <span class="ha-sidebar-control"><ha-menu-button></ha-menu-button><button type="button" class="secondary ha-sidebar-fallback" aria-label="Sidebar toggle">☰</button></span>
+            <details class="mobile-destinations" data-shell-disclosure>
+              <summary>Navigate</summary>
+              <nav class="mobile-destination-list" aria-label="Settings destinations" data-mobile-destinations>${mobileDestinations(this, navigation)}</nav>
+            </details>
+          </div>
+          <div class="page-heading"><div class="product-title">Extended OpenAI</div><span class="mobile-product-title">EOAI</span></div>
+          <button type="button" class="secondary mobile-search-toggle" aria-label="Search settings" aria-expanded="false" aria-controls="settings-search">Search</button>
           ${settingsSearchShellMarkup(this)}
         </header>
-        <label class="mobile-nav"><span>Page</span><select id="top-section-mobile" tabindex="0">${navigation.map((item) => `<option value="${item.id}" ${item.id === this._page ? "selected" : ""}>${item.label}</option>`).join("")}</select></label>
-        <div class="eoc-agent-context-row" aria-label="Assistant context">
-          <label class="agent-picker"><span>Conversation agent</span><select id="agent">${(this._data?.agents || []).map((a) => `<option value="${this._e(a.subentry_id)}" ${a.subentry_id === this._agentId ? "selected" : ""}>${this._e(a.title)}</option>`).join("")}</select>${agent ? `<small>${this._e(agent.provider)} · ${this._e(agent.model)}</small>` : ""}</label>
+        <div class="eoc-agent-context-row">
+          <div data-mobile-scope>${mobileScopeMarkup(this)}</div>
+          <label class="agent-picker" ${(!agent && !(this._eocRemovedAssistant && this._data?.agents?.length)) || globalManagementView(this) ? "hidden" : ""}><span>Editing assistant</span><select id="agent">${(this._data?.agents || []).map((a) => `<option value="${this._e(a.subentry_id)}" ${a.subentry_id === this._agentId ? "selected" : ""}>${this._e(a.title)}</option>`).join("")}</select>${agent ? `<small>${this._e(agent.provider)} · ${this._e(agent.model)}</small>` : ""}</label>
           <div id="eoc-agent-actions-host" class="eoc-agent-actions" ${configurationActions ? "" : "hidden"}>${configurationActions}</div>
         </div>
         <nav class="top-nav" aria-label="Management sections">${navigation.map((item) => `<button type="button" data-page="${item.id}" class="${item.id === this._page ? "active" : ""}" ${item.id === this._page ? 'aria-current="page"' : ""}>${item.label}</button>`).join("")}</nav>
         <nav class="subsection-nav" aria-label="${this._e(pageMetadata(this._page).label)} sections" ${local.length > 1 ? "" : "hidden"}>${local.length > 1 ? local.map((item) => `<button type="button" data-subsection="${this._e(item.id)}" class="${item.id === this._subsection ? "active" : ""}" ${item.id === this._subsection ? 'aria-current="page"' : ""}>${this._e(item.label)}</button>`).join("") : ""}</nav>
         <div id="eoc-memories-intro-host">${renderMemoriesIntro(this)}</div>
         <div id="eoc-scope-host">${["data-memory/conversations", "data-memory/memories"].includes(this._viewKey()) ? this._scopePicker() : ""}</div>
-        <div id="eoc-section-host">${local.length > 1 ? `<div class="section-selector"><label><span>${this._e(pageMetadata(this._page).label)} section</span><select id="local-section" tabindex="0" aria-description="${this._e(currentSection?.description || "")}">${local.map((item) => `<option value="${this._e(item.id)}" ${item.id === this._subsection ? "selected" : ""}>${this._e(item.label)}</option>`).join("")}</select></label></div>` : ""}</div>
-        <div id="eoc-assistant-intro-host">${agent && this._page === "assistant" ? ASSISTANT_INTRO_MARKUP : ""}</div>
         <div class="section-layout">
           <main data-eoc-main ${this._page === "guide" ? 'data-eoc-guide-layout=""' : ""}>${this._eocMainMarkup}</main>
         </div>
@@ -2682,7 +2702,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       q("#guest-indefinite")?.addEventListener("change", (event) => { const end = q("#guest-end"); if (end) end.disabled = event.target.checked; });
       q("#guest-review-converted")?.addEventListener("click", () => { this._guestMigrationReview = true; this._render(); });
       q("#guest-start-fresh")?.addEventListener("click", () => this._startFreshGuestPolicy());
-      q("#guest-separate-control")?.addEventListener("change", (event) => { this._guestDraft.guest_separate_control_restrictions = event.target.checked; this._render(); });
+      q("#guest-separate-control")?.addEventListener("change", (event) => { this._guestDraft.guest_separate_control_restrictions = event.target.checked; this._render(); q("#guest-separate-control")?.focus({preventScroll:true}); });
       q("#guest-controls-enabled")?.addEventListener("change", (event) => { this._guestDraft.guest_mode_enabled = event.target.checked; });
       root.querySelectorAll("[data-guest-mode]").forEach((element) => element.addEventListener("change", () => { this._guestDraft[element.dataset.guestMode] = element.value; this._render(); }));
       this._setupGuestSelectors();
@@ -3331,7 +3351,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     await this._loadSection(true);
   }
 
-  _confirm(title, message, confirmLabel = "Confirm") {
+  _confirm(title, message, confirmLabel = "Confirm", agent = this._selectedAgent?.()) {
     const subject = this._eocDecisionConfirmSubject || "";
     this._eocDecisionConfirmSubject = "";
     const root = this.shadowRoot;
@@ -3341,8 +3361,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     root.querySelector("#confirm-title").textContent = title;
     root.querySelector("#confirm-message").textContent = message;
     root.querySelector("#confirm-accept").textContent = confirmLabel;
+    enhanceConfirmationScope(this, subject, agent);
     dialog.showModal();
-    enhanceConfirmationScope(this, subject);
     return new Promise((resolve) => { this._confirmResolver = resolve; });
   }
 
@@ -3387,7 +3407,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     if (this._viewKey() === "data-memory/memories" && this._memoryKind === "temporary") return getRouteFeature("data-memory/memories")?.renderTemporaryScopePicker(this);
     const memories = this._viewKey() === "data-memory/memories";
     const hasEmpty = (this._data?.scopes || []).some((scope) => (memories ? scope.memory_count : scope.conversation_count) === 0 && scope.scope_type === "user" && !scope.is_current_user);
-    return `${memories ? "" : `<section class="page-intro"><h1>Conversation history</h1><p>Recent conversations can continue when the same user or device speaks again. Review or search retained conversations below.</p></section>`}<section class="scope-bar" aria-label="${memories ? "Memory scope" : "Conversation scope"}"><span class="scope-title">${memories ? "Memory scope" : "Conversation scope"}</span><label><span>${memories ? "Show memories available to" : "Show conversations belonging to"}</span><select id="scope">${this._scopeOptions(memories ? "memories" : "conversations")}</select></label>${hasEmpty ? `<label class="show-empty"><input id="show-empty-scopes" type="checkbox" ${this._showEmptyScopes ? "checked" : ""}> Show users with no ${memories ? "memories" : "conversations"}</label>` : ""}${this._data?.is_admin ? `<small>You can view data for all users because you are an administrator.</small>` : ""}</section>`;
+    return `${memories ? "" : `<section class="page-intro"><h1>Conversation history</h1><p>Recent conversations can continue when the same user or device speaks again. Review or search retained conversations below.</p></section>`}<section class="scope-bar ${memories ? "memory-scope" : ""}" aria-label="${memories ? "Memory scope" : "Conversation scope"}"><span class="scope-title">${memories ? "Memory scope" : "Conversation scope"}</span><label><span>${memories ? "Show memories available to" : "Show conversations belonging to"}</span><select id="scope">${this._scopeOptions(memories ? "memories" : "conversations")}</select></label>${hasEmpty ? `<label class="show-empty"><input id="show-empty-scopes" type="checkbox" ${this._showEmptyScopes ? "checked" : ""}> Show users with no ${memories ? "memories" : "conversations"}</label>` : ""}${this._data?.is_admin ? `<small>You can view data for all users because you are an administrator.</small>` : ""}</section>`;
   }
 
   _scopeOptions(section, includeEmpty = this._showEmptyScopes, excludeLegacy = false) {

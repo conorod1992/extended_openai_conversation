@@ -1172,7 +1172,7 @@ def select_inherited_openai_replacement(
 
 def _inherited_model_settings_notice(subentry_type: str) -> str:
     destination = (
-        "Assistant → Basics"
+        "Assistant → Model & provider"
         if subentry_type == "conversation"
         else "the AI Task's Reconfigure flow in Settings → Devices & services"
     )

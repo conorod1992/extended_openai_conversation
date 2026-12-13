@@ -8,9 +8,13 @@ on:
   workflow_dispatch:
     inputs:
       release_profile:
-        description: Use only the release Chromium matrix and cross-engine handoff
+        description: Limit browser smoke to the release Chromium matrix
         type: boolean
         default: false
+      cross_engine_handoff:
+        description: Include the cross-engine persisted-state handoff on a release candidate
+        type: boolean
+        default: true
       ha_dev_sha:
         description: Optional immutable Home Assistant dev commit supplied by Full Validation
         type: string
@@ -18,9 +22,13 @@ on:
   workflow_call:
     inputs:
       release_profile:
-        description: Use only the release Chromium matrix and cross-engine handoff
+        description: Limit browser smoke to the release Chromium matrix
         type: boolean
         default: false
+      cross_engine_handoff:
+        description: Include the cross-engine persisted-state handoff on a release candidate
+        type: boolean
+        default: true
       ha_dev_sha:
         description: Optional immutable Home Assistant dev commit supplied by Full Validation
         type: string
@@ -182,7 +190,7 @@ jobs:
 
 
   cross-engine-handoff:
-    if: github.event_name != 'schedule' || github.event.schedule == '45 3 * * 0'
+    if: github.event.schedule == '45 3 * * 0' || (github.event_name != 'schedule' && (!inputs.release_profile || inputs.cross_engine_handoff))
     name: Cross-engine persisted-state handoff
     runs-on: ubuntu-24.04
     needs: prepare

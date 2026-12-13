@@ -4,7 +4,7 @@ import {expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers
 async function openBasics(page) {
   await page.goto(fixtureUrl("assistant/basics"));
   const panel = page.locator("extended-openai-management-panel");
-  await expect(panel.getByRole("heading", {name: "Assistant settings", exact: true})).toBeVisible();
+  await expect(panel.getByRole("heading", {name: "General", exact: true})).toBeVisible();
   return panel;
 }
 

@@ -54,7 +54,7 @@ test("Leaving the Retention projection loads the full configuration editor", asy
   await page.goto(fixtureUrl("usage-maintenance/retention"));
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator('[data-config="usage_run_retention_days"]')).toBeVisible();
-  await panel.evaluate(host => host._navigate("assistant", "basics"));
+  await panel.evaluate(host => host._navigate("assistant", "model-responses"));
   await expect(panel.locator('[data-config="chat_model"]')).toHaveValue("gpt-5-mini");
   expect(await page.evaluate(() => browserHarness.calls.filter(call => call.section === "configuration").map(call => call.action))).toEqual(["retention_get", "get"]);
   await expectHarnessClean(page, errors);

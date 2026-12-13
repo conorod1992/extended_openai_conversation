@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
@@ -86,9 +86,15 @@ class _ResponseIdentity:
 
 
 def execution_identity(
-    function_config: Mapping[str, Any], arguments: Mapping[str, Any]
+    function_config: Mapping[str, Any],
+    arguments: Mapping[str, Any],
+    *,
+    identify_leaf: Callable[[Any], str] | None = None,
 ) -> Any:
     """Compare every child observer without rewriting Composite shared inputs."""
+
+    def leaf(value: dict[str, Any]) -> Any:
+        return identify_leaf(value) if identify_leaf is not None else value
 
     def identity(
         config: Mapping[str, Any], inputs: Mapping[str, Any], path: tuple[int, ...]
@@ -107,20 +113,32 @@ def execution_identity(
                     else None
                 )
                 if isinstance(mapping, _ResponseIdentity):
-                    return deepcopy(dict(inputs))
+                    return leaf(deepcopy(dict(inputs)))
             try:
-                return prepare_execution_arguments(config, inputs, replay=True)
+                return leaf(prepare_execution_arguments(config, inputs, replay=True))
             except HomeAssistantError:
                 # Replay comparison cannot prevalidate a later Composite child.
                 # Preserve invalid inputs exactly so dispatch rejects at its own step.
-                return deepcopy(dict(inputs))
+                return leaf(deepcopy(dict(inputs)))
         shared = deepcopy(dict(inputs))
         identities = []
+        shared_identity = None
         for index, child in enumerate(config.get("sequence", [])):
             child_path = (*path, index)
-            identities.append(identity(child, shared, child_path))
+            if identify_leaf is not None and child.get("type") not in {
+                "native",
+                "composite",
+            }:
+                # Between response assignments every ordinary child observes the
+                # same input snapshot. Hash it once, without retaining its payload.
+                if shared_identity is None:
+                    shared_identity = identify_leaf(shared)
+                identities.append(shared_identity)
+            else:
+                identities.append(identity(child, shared, child_path))
             if variable := child.get("response_variable"):
                 shared[variable] = _ResponseIdentity(child_path)
+                shared_identity = None
         # Each nested composite has its own shared-input copy. Only its own
         # response_variable publishes an output to its parent's later siblings.
         return {"composite": identities}

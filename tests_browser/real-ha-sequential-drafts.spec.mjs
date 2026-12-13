@@ -12,7 +12,7 @@ for (const mutate of [process.env.AUDIT_MUTATE === "1"]) {
     const draft = `Sequential ${operation} draft ${mutate}`;
     await panel.locator('[data-config="prompt"]').fill(draft);
     await panel.getByRole("button", {name:"Capabilities",exact:true}).click();
-    await panel.getByRole("button", {name:operation === "guest" ? "Guest Mode" : "Functions",exact:true}).click();
+    await panel.getByRole("button", {name:operation === "guest" ? "Guest Mode" : "Function Tools",exact:true}).click();
     console.log(JSON.stringify({operation, mutate, precondition:await panel.evaluate(async host=>({
       view:host._viewKey(), legacyPolicy:host._result?.legacy_policy,
       guestVersion:host._result?.config?.guest_policy_version,

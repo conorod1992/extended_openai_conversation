@@ -258,7 +258,7 @@ test("the Voice editor opens a damaged default owner and clears it only on save"
 });
 
 test("renaming a bound Azure deployment keeps its explicit reasoning effort", async ({page}) => {
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   const panel = page.locator("extended-openai-management-panel");
   await expect.poll(() => panel.evaluate(host => Boolean(host._modelCatalogData))).toBe(true);
   await panel.evaluate(async host => {
@@ -277,14 +277,14 @@ test("renaming a bound Azure deployment keeps its explicit reasoning effort", as
   const deployment = panel.locator('[data-config="chat_model"]');
   await expect(deployment).toHaveValue("production-luna");
   await deployment.fill("secondary-luna");
-  await panel.locator('[data-config="max_tokens"]').focus();
+  await panel.locator('[data-config="api_mode"]').focus();
   await panel.locator("#save-config").click();
   await expect.poll(() => page.evaluate(() => browserHarness.getState().configuration.config.chat_model)).toBe("secondary-luna");
   expect(await page.evaluate(() => browserHarness.getState().configuration.config.reasoning_effort)).toBe("high");
 });
 
 test("a stale Azure binding does not determine OpenAI model options", async ({page}) => {
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   const panel = page.locator("extended-openai-management-panel");
   await expect.poll(() => panel.evaluate(host => Boolean(host._modelCatalogData))).toBe(true);
   await panel.evaluate(async host => {
@@ -309,7 +309,7 @@ test("a stale Azure binding does not determine OpenAI model options", async ({pa
   const model = panel.locator('[data-config="chat_model"]');
   await expect(model).toHaveValue("gpt-5.2");
   await model.fill("gpt-5.6");
-  await panel.locator('[data-config="max_tokens"]').focus();
+  await panel.locator('[data-config="api_mode"]').focus();
   await expect.poll(() => page.evaluate(() => window.openaiModelLookups)).toEqual(["gpt-5.6"]);
   await expect.poll(() => panel.evaluate(host => host._draft.reasoning_effort)).toBe("low");
 });

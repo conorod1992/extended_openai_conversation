@@ -1,3 +1,4 @@
+import {clickRuleAction} from "./browser-helpers.mjs";
 import {expect, test} from "@playwright/test";
 import {expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
 
@@ -250,7 +251,7 @@ test("nightly saved wording defaults change the real Safe Preview matcher result
       if (ruleCreated) {
         const card = panel.locator(".request-rule-card").filter({hasText:unique});
         if (await card.count()) {
-          await card.locator(".rule-delete").click();
+          await clickRuleAction(card.locator(".rule-delete"));
           await panel.locator("#confirm-accept").click();
           // Deletion reconciles the whole page asynchronously. Wait before
           // opening the wording editor so its replacement does not close it.

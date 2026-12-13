@@ -37,7 +37,7 @@ describe("native management rendering", () => {
       _e:(value) => String(value ?? ""),
     };
     const markup = settingsResultsMarkup(panel);
-    expect(markup).toContain("Conversation timeout");
+    expect(markup).toContain("Resume recent context for");
     expect(markup).toContain('data-target="config-conversation_timeout_minutes"');
     expect(markup).toContain("settings-result");
   });

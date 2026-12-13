@@ -77,7 +77,7 @@ assert.deepEqual(
 );
 assert.deepEqual(
   dirtyConfigurationDestinations(panel),
-  new Set(["assistant/basics", "data-memory/memory-settings", "data-memory/conversations"]),
+  new Set(["assistant/basics", "assistant/model-responses", "data-memory/memory-settings", "data-memory/conversations"]),
 );
 
 panel._unsavedState = {destinations: () => new Set(["capabilities/guest-mode"])};

@@ -24,7 +24,7 @@ try {
     assert.doesNotMatch(html, /agent-actions-menu|config-toolbar|action-help/);
     assert.match(actions, /class="[^"]*\bagent-actions-menu\b[^"]*"/);
     assert.equal((html.match(/<details class="local-handling-help">/g) || []).length, 1);
-    assert.match(html, /Use EOAI for delayed actions/);
+    assert.match(html, /Send delayed actions to Function Tools/);
     const switchControl = html.match(/<input id="config-local_intent_delayed_commands_to_ai"[^>]+>/)?.[0];
     assert.ok(switchControl);
     assert.equal(switchControl.includes("checked"), delayed);
@@ -81,7 +81,7 @@ try {
   for (const key of ["temperature","top_p"]) {
     assert.match(
       unsupportedHtml,
-      new RegExp(`class="setting is-disabled eoc-unavailable-model-setting"[^>]*data-field="${key}"`),
+      new RegExp(`class="setting eoc-scalar-field is-disabled eoc-unavailable-model-setting"[^>]*data-field="${key}"`),
       `${key} should be rendered at source as unavailable`,
     );
     assert.match(

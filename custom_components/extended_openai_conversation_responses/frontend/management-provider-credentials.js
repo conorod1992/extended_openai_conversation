@@ -47,7 +47,7 @@ function ensureStyles(panel) {
   style.dataset.eocProviderCredentials = "";
   style.textContent = `
     .eoc-provider-credential-row{display:flex;align-items:center;justify-content:space-between;gap:18px;margin-top:14px;padding:13px 0;border-top:1px solid var(--divider-color)}
-    .eoc-provider-credential-row span{display:grid;gap:3px;min-width:0}.eoc-provider-credential-row small,.eoc-provider-scope{color:var(--secondary-text-color);line-height:1.45}
+    .eoc-provider-credential-row span{display:grid;gap:3px;min-width:0}.eoc-provider-credential-row small,.eoc-provider-scope{color:var(--eoc-muted-text);line-height:1.45}
     .eoc-provider-scope{margin:12px 0 0}.eoc-auth-recovery{margin-top:14px}.eoc-auth-recovery .section-actions{margin-top:10px}
     .eoc-api-key-input{width:100%;box-sizing:border-box}.eoc-api-key-dialog-copy{margin-top:0}.eoc-api-key-error:empty{display:none}
     @media (max-width:600px){.eoc-provider-credential-row{align-items:flex-start;flex-direction:column}.eoc-provider-credential-row button{width:100%}}
@@ -75,6 +75,10 @@ function setDialogBusy(dialog, busy) {
 }
 
 function openApiKeyDialog(panel) {
+  const agent = panel._selectedAgent?.();
+  if (!agent?.entry_id || !panel._data?.is_admin) return;
+  // Import and other editors may have refreshed the shared dialog host.
+  ensureApiKeyDialog(panel, agent);
   const dialog = panel.shadowRoot?.querySelector("#eoc-api-key-dialog");
   const input = dialog?.querySelector("#eoc-new-api-key");
   const error = dialog?.querySelector("#eoc-api-key-error");
@@ -101,7 +105,7 @@ function resetDiagnosticsAfterCredentialUpdate(panel, result) {
   syncAuthenticationRecovery(panel, {authentication_rejected: false});
   const output = panel.shadowRoot?.querySelector("#test-result");
   if (output) {
-    output.textContent = "Credential updated or validated. Run the connection test again to verify this agent.";
+    output.textContent = "Credential updated or validated. Run the connection test again to verify this assistant.";
   }
 }
 
@@ -178,9 +182,8 @@ function ensureApiKeyDialog(panel, agent) {
 
 function ensureProviderCard(panel, agent) {
   const root = panel.shadowRoot;
-  const testButton = root?.querySelector("#test-agent");
-  const testCard = testButton?.closest(".content-card");
-  if (!root || !testCard || root.querySelector("#eoc-provider-credentials")) return;
+  const config = root?.querySelector(".config-surface");
+  if (!config || root.querySelector("#eoc-provider-credentials")) return;
   const card = document.createElement("section");
   card.id = "eoc-provider-credentials";
   card.className = "content-card";
@@ -188,7 +191,7 @@ function ensureProviderCard(panel, agent) {
     <div class="section-heading"><div><h2>Provider credentials</h2><p>Replace the API key used by this provider connection without changing the selected assistant's model or other configuration.</p></div></div>
     <div class="eoc-provider-credential-row"><span><strong>${panel._e(providerLabel(agent?.provider))}</strong><small>API key configured on the parent integration entry. The saved value is never returned to this page.</small></span><button type="button" class="secondary" id="eoc-change-api-key">Change API key</button></div>
     <p class="eoc-provider-scope">${panel._e(providerCredentialScope(agent))}</p>`;
-  testCard.insertAdjacentElement("beforebegin", card);
+  config.insertAdjacentElement("afterend", card);
   card.querySelector("#eoc-change-api-key")?.addEventListener("click", () => openApiKeyDialog(panel));
 }
 
@@ -239,6 +242,17 @@ export function enhanceDiagnostics(panel) {
   if (!agent?.entry_id || !panel.shadowRoot) return;
   ensureStyles(panel);
   ensureApiKeyDialog(panel, agent);
-  ensureProviderCard(panel, agent);
   bindDiagnosticsResult(panel);
+  const test = panel.shadowRoot.querySelector("#test-agent");
+  if (test && !panel.shadowRoot.querySelector("#eoc-credentials-recovery")) {
+    test.insertAdjacentHTML("afterend", ' <button type="button" class="quiet inline-route" id="eoc-credentials-recovery" data-page="assistant" data-subsection="model-responses" data-target="eoc-change-api-key">Provider credentials</button>');
+  }
+}
+
+export function enhanceProviderSettings(panel) {
+  const agent = panel._selectedAgent?.();
+  if (!agent?.entry_id || panel._data?.is_admin !== true) return;
+  ensureStyles(panel);
+  ensureApiKeyDialog(panel, agent);
+  ensureProviderCard(panel, agent);
 }

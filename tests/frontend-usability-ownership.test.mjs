@@ -33,6 +33,21 @@ for (const change of ["cancel", "assistant", "authentication", "draft"]) {
   });
 }
 
+test("destructive save dispatch stays in the same continuation as confirmation validation", async () => {
+  const panel = owner(), held = deferred(), writes = [];
+  panel._confirm = () => held.promise;
+  panel._call = (_section, _action, {config}) => {
+    writes.push([panel._draft.usage_request_retention_days, config.usage_request_retention_days]);
+    throw Error("Controlled failed save");
+  };
+  const pending = saveConfiguration(panel, null);
+  held.resolve(true);
+  queueMicrotask(() => { panel._draft.usage_request_retention_days = 30; });
+  await pending;
+  assert.deepEqual(writes, [[0, 0]]);
+  assert.equal(panel._draft.usage_request_retention_days, 30);
+});
+
 test("only a submitted positive-to-disabled retention change requires confirmation", async () => {
   for (const [saved, draft, confirmed] of [[30,0,true], [0,0,false], [30,90,false], [30,7,false]]) {
     const panel = owner();

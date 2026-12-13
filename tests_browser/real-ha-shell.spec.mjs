@@ -562,7 +562,7 @@ async function openFunctionsFromOverview(page) {
   const panel = await openAssistantFromOverview(page);
   await panel.getByRole("button", {name: "Capabilities", exact: true}).click();
   await expect(page).toHaveURL(/\/extended-openai\/capabilities\/home-assistant$/);
-  await panel.getByRole("button", {name: "Functions", exact: true}).click();
+  await panel.getByRole("button", {name: "Function Tools", exact: true}).click();
   await expect(page).toHaveURL(/\/extended-openai\/capabilities\/functions$/);
   await expect(panel.getByRole("heading", {name: "Function Tools & Groups", exact: true})).toBeVisible();
   return panel;
@@ -702,7 +702,8 @@ test("shipped management panel loads and persists one configuration change insid
   // Genuine HA owns authentication, routing, custom-panel registration, and the
   // websocket. This test proves only that integration boundary plus one real save.
   let panel = await openAssistantFromOverview(page);
-  await expect(panel.locator('[data-config="chat_model"]')).toBeVisible();
+  await expect(panel.getByRole("heading", {name:"General", level:1})).toBeVisible();
+  await expect(panel.locator("#config-max_tokens")).toBeVisible();
 
   const title = panel.locator('[data-config="__title"]');
   await title.fill("Real HA shell saved");
@@ -750,7 +751,7 @@ test("genuine Home Assistant shell follows deep links and browser history", asyn
   await expect(page).toHaveURL(`${baseUrl}/extended-openai/capabilities/home-assistant`);
   await expect(panel.getByText("Use Extended OpenAI local handling", {exact: true})).toBeVisible();
 
-  await panel.getByRole("button", {name: "Functions", exact: true}).click();
+  await panel.getByRole("button", {name: "Function Tools", exact: true}).click();
   await expect(page).toHaveURL(`${baseUrl}/extended-openai/capabilities/functions`);
   await expect(panel.getByRole("heading", {name: "Function Tools & Groups", exact: true})).toBeVisible();
 

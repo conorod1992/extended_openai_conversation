@@ -3,7 +3,7 @@ import {expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers
 
 test("model validation preserves the next configuration field and its focus", async ({page}) => {
   const errors = trackPageErrors(page);
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   const panel = page.locator("extended-openai-management-panel");
   const model = panel.locator('[data-config="chat_model"]');
   const tokens = panel.locator('[data-config="max_tokens"]');
@@ -34,7 +34,7 @@ test("model validation preserves the next configuration field and its focus", as
   expect(await panel.evaluate(host => host.shadowRoot.activeElement === host._nextFieldBeforeValidation)).toBe(true);
   await panel.locator("#save-config").click();
   await expect(panel.locator("#save-config")).toHaveCount(0);
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   await expect(model).toHaveValue("gpt-5-mini nightly");
   await expect(tokens).toHaveValue("1234");
   await expectHarnessClean(page, errors);

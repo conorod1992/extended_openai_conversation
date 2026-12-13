@@ -2,7 +2,7 @@ import {expect, test} from "@playwright/test";
 import {fixtureUrl, trackPageErrors, expectHarnessClean} from "./browser-helpers.mjs";
 
 async function prepare(page, bundled, {baselineModel = "gpt-5.2", initialEffort = "xhigh"} = {}) {
-  await page.goto(fixtureUrl("assistant/basics", bundled ? "&bundle=1" : ""));
+  await page.goto(fixtureUrl("assistant/model-responses", bundled ? "&bundle=1" : ""));
   const panel = page.locator("extended-openai-management-panel");
   await expect.poll(() => panel.evaluate(host => Boolean(host._modelCatalogData))).toBe(true);
   await panel.evaluate(async (host, {baselineModel, initialEffort}) => {
@@ -66,7 +66,7 @@ async function prepare(page, bundled, {baselineModel = "gpt-5.2", initialEffort 
 
 async function startModel(page, panel, model = "gpt-5") {
   await panel.locator('[data-config="chat_model"]').fill(model);
-  await panel.locator('[data-config="max_tokens"]').focus();
+  await panel.locator('[data-config="api_mode"]').focus();
   await expect.poll(() => page.evaluate(model => Boolean(window.releaseReadModels[model]), model)).toBe(true);
 }
 
@@ -102,7 +102,7 @@ for (const bundled of [false, true]) test.describe(bundled ? "production model r
     const panel = await prepare(page, bundled);
     await panel.evaluate(host => host._navigate("assistant", "model-responses"));
     await panel.locator('[data-config="reasoning_effort"]').selectOption("low");
-    await panel.evaluate(host => host._navigate("assistant", "basics"));
+    await panel.evaluate(host => host._navigate("assistant", "model-responses"));
     await startModel(page, panel);
     await panel.evaluate(host => host._navigate("assistant", "model-responses"));
     await page.evaluate(() => {window.holdModelReadSave = true;});
@@ -137,10 +137,11 @@ for (const bundled of [false, true]) test.describe(bundled ? "production model r
     // intermediate lookup is held. Only tokens are dirty in the actual Save.
     await page.evaluate(() => {window.transientReadModel = "gpt-5.2";});
     await panel.locator('[data-config="chat_model"]').fill("gpt-5.2");
-    await panel.locator('[data-config="max_tokens"]').focus();
+    await panel.locator('[data-config="api_mode"]').focus();
     await expect.poll(() => page.evaluate(() => Boolean(window.transientReadModelWaiting))).toBe(true);
     await startModel(page, panel);
     await page.evaluate(() => {window.transientReadModel = null; window.releaseTransientReadModel();});
+    await panel.evaluate(host => host._navigate("assistant", "basics"));
     await panel.locator('[data-config="max_tokens"]').fill("1300");
     await panel.evaluate(host => host._navigate("assistant", "model-responses"));
     await page.evaluate(() => {window.holdModelReadSave = true;});
@@ -168,7 +169,7 @@ for (const bundled of [false, true]) test.describe(bundled ? "production model r
     const panel = await prepare(page, bundled);
     await panel.evaluate(host => host._navigate("assistant", "model-responses"));
     await panel.locator('[data-config="reasoning_effort"]').selectOption("low");
-    await panel.evaluate(host => host._navigate("assistant", "basics"));
+    await panel.evaluate(host => host._navigate("assistant", "model-responses"));
     await startModel(page, panel);
     await panel.evaluate(host => host._navigate("assistant", "model-responses"));
     await page.evaluate(() => {window.holdModelReadSave = true;});

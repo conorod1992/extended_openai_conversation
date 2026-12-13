@@ -2,7 +2,7 @@ import {expect, test} from "@playwright/test";
 import {fixtureUrl, trackPageErrors, expectHarnessClean} from "./browser-helpers.mjs";
 
 async function completedModel(page, bundled, choice) {
-  await page.goto(fixtureUrl("assistant/basics", bundled ? "&bundle=1" : ""));
+  await page.goto(fixtureUrl("assistant/model-responses", bundled ? "&bundle=1" : ""));
   const panel = page.locator("extended-openai-management-panel");
   await expect.poll(() => panel.evaluate(host => Boolean(host._modelCatalogData))).toBe(true);
   await panel.evaluate(async host => {
@@ -36,7 +36,7 @@ async function completedModel(page, bundled, choice) {
     };
   });
   await panel.locator('[data-config="chat_model"]').fill("gpt-5");
-  await panel.locator('[data-config="max_tokens"]').focus();
+  await panel.locator('[data-config="api_mode"]').focus();
   await expect.poll(() => panel.evaluate(host => host._draft.reasoning_effort)).toBe("minimal");
   await expect.poll(() => panel.evaluate(host => Boolean(host._eocPendingModelPreparation))).toBe(false);
   await panel.evaluate(host => host._navigate("assistant", "model-responses"));

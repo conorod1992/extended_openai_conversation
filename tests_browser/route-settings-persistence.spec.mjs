@@ -19,6 +19,7 @@ for (const [route, field, kind, value] of cases) {
     await page.goto(fixtureUrl(route));
     let panel = page.locator("extended-openai-management-panel");
     let control = panel.locator(`[data-eoc-main] [data-config="${field}"]`);
+    if (field === "shorten_tool_call_id") await panel.getByText("Advanced provider options", {exact:true}).click();
     await expect(control).toBeVisible();
     if (kind === "checkbox") await control.setChecked(value);
     else if (kind === "select") await control.selectOption(value);

@@ -90,7 +90,7 @@ describe("settings search configuration loading", () => {
     const markup = searchMarkup(panel);
     expect(markup).toContain("Current setting values couldn’t be loaded.");
     expect(markup).toContain('id="settings-search-retry"');
-    expect(markup).toContain("Conversation timeout");
+    expect(markup).toContain("Resume recent context for");
   });
 
   it("waits for explicit retry and recovers after the transient failure", async () => {

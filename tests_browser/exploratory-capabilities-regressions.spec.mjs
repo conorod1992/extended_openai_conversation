@@ -1,3 +1,4 @@
+import {clickRuleAction} from "./browser-helpers.mjs";
 import {expect, test} from "@playwright/test";
 import {acceptConfirmation, expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
 
@@ -66,7 +67,7 @@ test("Request Rules distinguish an emptied group from a failed text search", asy
   await panel.locator("#rule-search").fill("");
   await expect(empty).toBeHidden();
   await expect(panel.locator(".request-rule-card")).toBeVisible();
-  await panel.locator(".rule-delete").click();
+  await clickRuleAction(panel.locator(".rule-delete"));
   await acceptConfirmation(panel);
   await expect(panel.locator(".request-rule-card")).toHaveCount(0);
   await panel.locator("#rule-group-filter").selectOption({label:"Temporary group"});

@@ -1,3 +1,4 @@
+import {clickRuleAction} from "./browser-helpers.mjs";
 import {retentionGrowth, sampleRetainedRuntime} from "./browser-retention-metrics.mjs";
 import {expect, test} from "@playwright/test";
 import {mkdirSync, writeFileSync} from "node:fs";
@@ -119,7 +120,7 @@ test("one mounted panel survives a long seeded route journey", async ({page}, te
           await panel.locator("#rule-save").click();
           owned.rule[0] = updated; marker = updated; counts.edits++;
         } else {
-          await panel.locator(".request-rule-card").filter({hasText: marker}).locator(".rule-delete").click();
+          await clickRuleAction(panel.locator(".request-rule-card").filter({hasText: marker}).locator(".rule-delete"));
           await acceptConfirmation(panel);
           owned.rule.shift(); counts.deletes++;
         }

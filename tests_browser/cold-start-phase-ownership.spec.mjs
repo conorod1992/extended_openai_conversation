@@ -114,17 +114,17 @@ for(const bundled of [false,true]) {
     const {panel,errors}=await mountCold(page,{bundled,user:false,holdCatalog:true});
     await panel.evaluate(host => {host.hass={...host.hass,user:{id:"admin",is_admin:true}};});
     await expect.poll(() => page.evaluate(() => Boolean(coldPhase.releaseCatalog))).toBe(true);
-    // The first page is still loading, so use browser history rather than
-    // controls that have not rendered yet. Guide exposes the normal picker.
-    await page.evaluate(() => {
-      history.replaceState({},"","/extended-openai/guide");
-      history.pushState({},"","/extended-openai/assistant/basics");
-    });
+    // The first page is still loading. Use browser history to reach Guide,
+    // or a scoped destination where the assistant picker remains available.
+    const destination = change === "assistant" ? "assistant/basics" : "guide";
+    await page.evaluate(path => {
+      history.replaceState({}, "", "/extended-openai/" + path);
+      history.pushState({}, "", path === "guide" ? "/extended-openai/assistant/basics" : "/extended-openai/overview");
+    }, destination);
     await page.goBack();
-    await expect.poll(() => panel.evaluate(host => host._page)).toBe("guide");
+    await expect.poll(() => panel.evaluate(host => host._viewKey())).toBe(destination);
     if(change === "assistant") {
       await panel.locator("#agent").selectOption("scale-agent-1");
-      await panel.getByRole("button",{name:"Assistant",exact:true}).click();
       await expect(panel.locator('[data-config="max_tokens"]')).toHaveValue("1200");
       await panel.locator('[data-config="max_tokens"]').fill("1777");
       await panel.locator('[data-config="max_tokens"]').press("Tab");

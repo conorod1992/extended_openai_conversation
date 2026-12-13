@@ -79,8 +79,8 @@ test("destructive retention is confirmed at shared Save; cancellation and change
   });
   await panel.locator('[data-retention-config="usage_request_retention_days"]').selectOption("0");
   await panel.getByRole("button", {name:/^Assistant(?:,|$)/}).click();
-  await panel.getByRole("button", {name:"Basics", exact:true}).click();
-  await panel.getByRole("textbox", {name:"Agent name", exact:true}).fill("Assistant with draft");
+  await panel.getByRole("button", {name:"General", exact:true}).click();
+  await panel.getByRole("textbox", {name:"Assistant name", exact:true}).fill("Assistant with draft");
   await expect(panel.locator(".save-bar")).toContainText("configuration draft, including edits in other sections");
   await panel.locator("#save-config").click();
   await expect(panel.locator("#confirm-dialog")).toBeVisible();
@@ -88,7 +88,7 @@ test("destructive retention is confirmed at shared Save; cancellation and change
   await expect(panel.locator("#confirm-dialog")).toContainText("Jarvis");
   await panel.locator("#confirm-cancel").click();
   expect(await page.evaluate(() => browserHarness.calls.filter(call => call.section === "configuration" && call.action === "save").length)).toBe(0);
-  await expect(panel.getByRole("textbox", {name:"Agent name", exact:true})).toHaveValue("Assistant with draft");
+  await expect(panel.getByRole("textbox", {name:"Assistant name", exact:true})).toHaveValue("Assistant with draft");
   await panel.locator("#save-config").click();
   await panel.evaluate(host => { host._draftTitle = "Newer draft"; });
   await panel.locator("#confirm-accept").click();
@@ -98,7 +98,7 @@ test("destructive retention is confirmed at shared Save; cancellation and change
   await panel.locator("#confirm-accept").click();
   await expect.poll(() => page.evaluate(() => browserHarness.getState().configuration.config.usage_request_retention_days)).toBe(0);
   await expect.poll(() => panel.evaluate(host => host._configDirty)).toBe(false);
-  await panel.getByRole("textbox", {name:"Agent name", exact:true}).fill("Ordinary edit");
+  await panel.getByRole("textbox", {name:"Assistant name", exact:true}).fill("Ordinary edit");
   await panel.locator("#save-config").click();
   await expect.poll(() => page.evaluate(() => browserHarness.getState().configuration.title)).toBe("Ordinary edit");
   await expect(panel.locator("#confirm-dialog")).not.toBeVisible();
@@ -173,7 +173,7 @@ for (const destination of ["field", "outside", "navigation"]) {
     await expect.poll(() => page.evaluate(() => Boolean(window.releaseConfigurationErrors))).toBe(true);
     let target;
     if (destination === "field") {
-      target = panel.getByRole("textbox", {name:"Agent name", exact:true});
+      target = panel.getByRole("textbox", {name:"Assistant name", exact:true});
       await target.fill("Newer draft while saving");
     } else if (destination === "outside") {
       await page.evaluate(() => { const button = document.createElement("button"); button.id = "outside-focus"; button.textContent = "Outside the panel"; document.body.append(button); });

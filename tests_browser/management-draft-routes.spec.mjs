@@ -47,12 +47,12 @@ test("shared and page drafts expose distinct actions and remain independent", as
   const desired = !await enabled.isChecked();
   await enabled.setChecked(desired);
   await expect(panel.getByRole("button", {name:"Discard Assistant settings", exact:true})).toBeVisible();
-  await expect(panel.getByRole("button", {name:"Discard changes", exact:true})).toBeVisible();
+  await expect(panel.getByRole("button", {name:"Discard Quiet Hours", exact:true})).toBeVisible();
   await panel.getByRole("button", {name:"Save Assistant settings", exact:true}).click();
   await expect(panel.locator("#agent option:checked")).toHaveText("Renamed assistant");
-  await expect(panel.getByRole("button", {name:"Save changes", exact:true})).toBeEnabled();
+  await expect(panel.getByRole("button", {name:"Save Quiet Hours", exact:true})).toBeEnabled();
   expect(await enabled.isChecked()).toBe(desired);
-  await panel.getByRole("button", {name:"Save changes", exact:true}).click();
+  await panel.getByRole("button", {name:"Save Quiet Hours", exact:true}).click();
   await expect(panel.locator("#save-page")).toHaveCount(0);
   await expectHarnessClean(page, errors);
 });
@@ -184,6 +184,7 @@ test("a shared save refreshes authoritative Overview health without replacing Br
   await page.goto(fixtureUrl("assistant/basics", "&bundle=1"));
   const panel = page.locator("extended-openai-management-panel");
   await panel.locator('[data-config="__title"]').fill("Renamed overview assistant");
+  await panel.evaluate(host => host._navigate("assistant", "model-responses"));
   const model = panel.locator('[data-config="chat_model"]');
   await model.fill("gpt-4o");
   await model.press("Tab");
@@ -226,13 +227,13 @@ test("a shared save refreshes authoritative Overview health without replacing Br
   await panel.locator("#save-config").click();
   await expect(panel.locator("#toast")).toContainText("Changes saved");
   await expect.poll(() => page.evaluate(() => Boolean(window.releaseOverviewPrimary))).toBe(true);
-  await expect(panel.locator("main h1")).toHaveText("Renamed overview assistant");
+  await expect(panel.getByRole("heading", {name:"Overview",level:1})).toBeVisible();
   await expect(panel.locator("#agent option:checked")).toHaveText("Renamed overview assistant");
   await expect(panel.locator(".agent-picker small")).toContainText("gpt-4o");
   await composer.evaluate(node => { node.focus(); node.setSelectionRange(4, 4); });
   await page.evaluate(() => window.releaseOverviewPrimary());
   await expect(panel.locator(".dashboard-card").filter({has:page.getByRole("heading", {name:"Assistant", exact:true})}).locator("strong"))
-    .toContainText("gpt-4o");
+    .toHaveText("Renamed overview assistant");
   await expect(panel.locator("#eoc-getting-started")).toContainText("gpt-4o");
   await expect(panel.locator('[data-health-check="provider_runtime"] strong')).toContainText("gpt-4o");
   await expect(panel.locator('[data-health-check="model_lifecycle"]')).toHaveCount(0);
@@ -399,7 +400,8 @@ for (const [pageName, section, ready] of [
     await draft.fill("Preserved draft");
     if (section) {
       await panel.locator(`.top-nav button[data-page="${pageName}"]`).click();
-      await panel.locator(`#local-section`).selectOption(section, {force: true});
+      if (section === "retention") await panel.locator("main [data-subsection=retention]").click();
+      else await panel.locator(".subsection-nav button[data-subsection=" + section + "]").click();
     } else await panel.locator(`.top-nav button[data-page="${pageName}"]`).click();
     await expect(panel.locator(ready)).toBeVisible();
     await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", false);
@@ -449,7 +451,7 @@ test("dirty retention projection joins the full agent draft without losing its c
   await expect(panel.locator('[data-config="__title"]')).toHaveValue("Jarvis");
   await expect(panel.locator("#dirty-state")).toBeVisible();
   await panel.locator('.top-nav button[data-page="usage-maintenance"]').click();
-  await panel.locator("#local-section").selectOption("retention", {force: true});
+  await panel.locator(".subsection-nav button[data-subsection=" + "retention" + "]").click();
   await expect(retention).toHaveValue(alternative);
   await expect(panel.locator("#confirm-dialog")).toHaveJSProperty("open", false);
   await expectHarnessClean(page, errors);

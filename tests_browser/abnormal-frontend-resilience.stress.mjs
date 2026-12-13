@@ -76,7 +76,7 @@ test("complete management stylesheet failure leaves the critical shell navigable
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator("style[data-eoc-critical-styles]")).toHaveCount(1);
   await expect(panel.locator(".page-heading .product-title")).toHaveText("Extended OpenAI");
-  await expect(panel.getByRole("heading", {name: "Assistant settings", exact: true})).toBeVisible();
+  await expect(panel.getByRole("heading", {name: "General", exact: true})).toBeVisible();
   const title = panel.locator('[data-config="__title"]');
   await expect(title).toBeVisible();
   await title.fill("Usable without full stylesheet");

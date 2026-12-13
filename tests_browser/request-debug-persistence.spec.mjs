@@ -56,9 +56,12 @@ test("Request debugging browses retained fields and downloads the full capture",
     };
   }, downloadPath);
   await debug.locator("#refresh").click();
-  const rows = debug.locator("tbody tr");
-  await expect(rows.first().getByRole("cell").nth(3)).toHaveText("0");
-  await expect(rows.nth(1).getByRole("cell").nth(3)).toHaveText("—");
+  const rows = debug.locator(".debug-mobile article");
+  for (const [index, cached] of ["0", "—"].entries()) {
+    const row = rows.nth(index);
+    await row.getByText("Timing and request details").click();
+    await expect(row.locator("dl > div").filter({hasText:"Cached input"}).locator("dd")).toHaveText(cached);
+  }
   const replaced = rows.filter({hasText:"New HA session"});
   await replaced.getByRole("button", {name:"View", exact:true}).click();
   await debug.getByRole("button", {name:"Browse run"}).click();

@@ -62,7 +62,7 @@ for (const window of ["7", "30", "90", "year"]) {
       calls.length = 0;
       panel._render();
       assert.match(panel.markup, new RegExp(`${bounds.startDate} to ${today}`));
-      assert.equal(metrics.get(bounds.label), 0, "old activity cannot be counted in a current relative period");
+      assert.equal(metrics.get("Total tokens"), 0, "old activity cannot be counted in a current relative period");
       assert.equal(metrics.get("Provider requests"), 0);
       assert.doesNotMatch(panel.markup, /Older provider|Older model|class="chart-column"/);
 
@@ -74,7 +74,7 @@ for (const window of ["7", "30", "90", "year"]) {
         entry_id:"entry", subentry_id:"assistant",
         start_date:bounds.startDate, end_date:today}]);
       assert.equal(panel._usageHistoryWindow, window);
-      assert.equal(metrics.get(bounds.label), 0);
+      assert.equal(metrics.get("Total tokens"), 0);
       assert.match(panel.markup, new RegExp(`${bounds.startDate} to ${today}`));
     });
   }
@@ -92,7 +92,7 @@ test("relative snapshots retain the date and timezone of the read across rollove
   assert.equal(panel._result.days.window_provenance.end_date, today);
   assert.equal(usageDaysMatchWindow(panel, panel._result.days), false);
   panel._render();
-  assert.equal(metrics.get("7 days"), "—");
+  assert.equal(metrics.get("Total tokens"), "—");
   assert.match(panel.markup, /refreshed for this calendar period/);
   assert.doesNotMatch(panel.markup, /class="chart-column"/);
 
@@ -103,5 +103,5 @@ test("relative snapshots retain the date and timezone of the read across rollove
   panel._call = async () => ({days:[{date:today, total_tokens:321}]});
   panel._result.days = await loadUsageWindow(panel, "7");
   panel._render();
-  assert.equal(metrics.get("7 days"), 321);
+  assert.equal(metrics.get("Total tokens"), 321);
 });

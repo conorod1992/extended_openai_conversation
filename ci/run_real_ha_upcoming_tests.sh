@@ -2,11 +2,6 @@
 set -euo pipefail
 set -o pipefail
 
-# Resolve ESPHome and its transitive dependencies from the selected HA Core.
-# Both the prebuilt and live-fallback upcoming lanes use this runner.
-ESPHOME_MANIFEST="$(python -c 'from pathlib import Path; import homeassistant; print(Path(homeassistant.__file__).parent / "components/esphome/manifest.json")')"
-python ci/install_ha_dependencies.py --manifest "$ESPHOME_MANIFEST"
-
 TEST_PATHS=(
   tests_real_ha/test_exact_action_timing_esphome.py
   tests_real_ha/test_quiet_hours_identity_shutdown.py
@@ -76,6 +71,28 @@ TEST_PATHS=(
   tests_real_ha/test_privacy_ownership_remediation.py
   tests_real_ha/test_user_permission_acceptance.py
 )
+
+case "${EOAI_UPCOMING_PROFILE:-full}" in
+  smoke)
+    TEST_PATHS=(
+      tests_real_ha/test_acceptance_lifecycle.py::test_real_ha_setup_loads_platforms_agent_and_runtime
+      tests_real_ha/test_acceptance_lifecycle.py::test_real_ha_unload_reload_cleans_and_recreates_runtime
+      tests_real_ha/test_acceptance_lifecycle.py::test_real_ha_public_conversation_api_can_complete_locally
+      tests_real_ha/test_config_entry_disable_enable.py
+      tests_real_ha/test_frontend_asset_registration.py
+      tests_real_ha/test_ha_llm_tool_acceptance.py::test_real_ha_llm_tool_catalog_add_reload_and_dispatch
+    )
+    ;;
+  full)
+    # Resolve ESPHome from the selected Core for the full lifecycle suite.
+    ESPHOME_MANIFEST="$(python -c 'from pathlib import Path; import homeassistant; print(Path(homeassistant.__file__).parent / "components/esphome/manifest.json")')"
+    python ci/install_ha_dependencies.py --manifest "$ESPHOME_MANIFEST"
+    ;;
+  *)
+    echo "Unknown upcoming HA profile: $EOAI_UPCOMING_PROFILE" >&2
+    exit 2
+    ;;
+esac
 
 # Initialize HA's HTTP client alias before pytest autoloads plugins.
 python ci/run_ha_dev_pytest.py --core-sha "${EXPECTED_HA_CORE_SHA:?}" "${TEST_PATHS[@]}"   -v   --asyncio-mode=auto   --timeout=60   --durations=30   --junitxml=real-ha-junit.xml   2>&1 | tee real-ha-pytest.log

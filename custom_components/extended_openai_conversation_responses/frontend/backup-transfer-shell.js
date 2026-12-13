@@ -31,7 +31,7 @@ export const TRANSFER_SECTIONS = Object.freeze([
 ]);
 
 export function renderBackupTransferPanel(hasDraft = false) {
-  return `<section class="page-intro"><h1>Export, Backup, Import & Restore</h1><p>Back up, restore, or move your assistant setup and saved data.</p></section><section class="content-card backup-surface">
+  return `<section class="page-intro"><h1>Backup & Restore</h1><p>Back up, restore, or move your assistant setup and saved data.</p></section><section class="content-card backup-surface">
     <div class="backup-panel transfer-panel" data-setting data-search="export backup import restore custom memories knowledge usage archive request rules">
     <div class="section-heading"><div><h2 id="transfer-export-heading">Export type</h2><p>Choose what you'd like to export.</p></div></div>
     <select id="transfer-export-mode" aria-labelledby="transfer-export-heading" aria-describedby="transfer-export-description"><option value="full">Full Backup (private)</option><option value="custom">Custom (private)</option></select>

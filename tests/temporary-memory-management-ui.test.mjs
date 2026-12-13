@@ -112,7 +112,7 @@ for (const editor of [false, true]) {
     assert.equal(toasts.length, 1);
     assert.equal(toasts[0][1], !succeeded);
     if (response.deleted === 0) assert.match(toasts[0][0], /Refresh the list/);
-    if (succeeded) assert.equal(toasts[0][0], "Temporary memory deleted");
+    if (succeeded) assert.equal(toasts[0][0], "Short-term memory deleted");
   }
 }
 

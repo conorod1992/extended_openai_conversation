@@ -7,17 +7,17 @@ const settingsFor = (page, section, entries) => entries.map(
 
 export const SETTINGS_INDEX = [
   ...settingsFor("assistant", "basics", [
-    ["Agent name", "Name shown for this conversation agent.", "title assistant", "__title", {format:"text"}],
-    ["Chat model", "Provider model used for responses.", "model provider", "chat_model", {format:"text"}],
-    ["Azure underlying model", "Underlying model ID used to select capabilities for a custom Azure deployment name.", "azure deployment capabilities underlying model", "azure_model", {format:"text"}],
-    ["Provider API format", "How requests are formatted for the configured provider.", "api responses chat completions auto provider format", "api_mode"],
+    ["Assistant name", "Name shown for this assistant.", "agent name title basics general", "__title", {format:"text"}],
     ["Maximum response length", "Maximum tokens the model may use in one response.", "tokens max output response length", "max_tokens", {suffix:" tokens"}],
     ["Maximum tool calls per request", "Limits tool calls within each request (conversation turn); resets on the next turn.", "function tools calls budget conversation", "max_function_calls_per_conversation"],
     ["Correct safe tool-call errors automatically", "Lets the assistant correct and retry safe tool-call mistakes when no action could already have started.", "tool function error recovery retry safe", "function_tool_error_recovery", {format:"boolean"}],
-    ["Listen for a follow-up", "Whether Home Assistant keeps listening after a response.", "continue conversation follow up voice", "continue_conversation"],
   ]),
 
   ...settingsFor("assistant", "model-responses", [
+    ["Change API key", "Replace the key for this provider connection.", "credentials authentication provider options", null, {target:"eoc-change-api-key"}],
+    ["Chat model", "Provider model used for responses.", "model provider model responses model parameters basics", "chat_model", {format:"text"}],
+    ["Azure underlying model", "Underlying model ID used to select capabilities for a custom Azure deployment name.", "azure deployment capabilities underlying model", "azure_model", {format:"text"}],
+    ["Provider API format", "How requests are formatted for the configured provider.", "api responses chat completions auto provider format", "api_mode"],
     ["Response creativity (temperature)", "Controls how varied supported model responses may be.", "temperature creative predictable", "temperature", {capability:"supports_temperature"}],
     ["Response diversity (Top P)", "Controls how widely a supported model samples possible words.", "top p diversity sampling", "top_p", {capability:"supports_top_p"}],
     ["Reasoning effort", "How much work a supported model spends on difficult tasks.", "reasoning thinking effort", "reasoning_effort", {capability:"supports_reasoning_effort"}],
@@ -27,16 +27,16 @@ export const SETTINGS_INDEX = [
 
   ...settingsFor("assistant", "conversation", [
     ["Remember recent conversation", "How a new Assist request resumes recent context.", "conversation continuity resume device user session", "conversation_continuity"],
-    ["Conversation timeout", "Starts a fresh conversation after this much inactivity.", "timeout inactivity fresh session minutes", "conversation_timeout_minutes", {suffix:" min"}],
+    ["Resume recent context for", "Starts with fresh model context after this much inactivity.", "conversation timeout inactivity fresh session minutes", "conversation_timeout_minutes", {suffix:" min"}],
     ["Trim history after", "Input-token threshold that triggers conversation-history reduction.", "context threshold tokens truncate history", "context_threshold", {suffix:" input tokens"}],
     ["Conversation history trimming", "Strategy used when recent context becomes too large.", "truncate summarize clear recent strategy context", "context_truncate_strategy"],
   ]),
 
   ...settingsFor("assistant", "prompt-context", [
     ["Include current date & time", "Adds the Home Assistant-local date and time to the model context.", "date time current context prompt", "current_datetime_enabled", {format:"boolean"}],
-    ["Include exposed devices", "Adds exposed entity names and current states to the model context.", "devices entities exposed states context prompt", "exposed_entities_enabled", {format:"boolean"}],
+    ["Include exposed entity context", "Adds exposed entity names and current states to the model context.", "devices entities exposed states context prompt", "exposed_entities_enabled", {format:"boolean"}],
     ["Current date/time format", "Optional custom prompt template for current date and time.", "advanced context template datetime format", "current_datetime_template", {format:"template"}],
-    ["Device context format", "Optional custom prompt template for exposed entity context.", "advanced context template devices entities format", "exposed_entities_template", {format:"template"}],
+    ["Exposed entity context format", "Optional custom prompt template for exposed entity context.", "device context format advanced context template devices entities format", "exposed_entities_template", {format:"template"}],
     ["System prompt", "Instructions supplied to the assistant on each request.", "prompt instructions system template", "prompt", {target:"prompt-editor", format:"prompt"}],
   ]),
 
@@ -48,7 +48,8 @@ export const SETTINGS_INDEX = [
   ]),
 
   ...settingsFor("assistant", "speech", [
-    ["Speech post-processing", "Cleans text before it is spoken while keeping the original response.", "speech tts processing", "speech_processing_enabled", {format:"boolean"}],
+    ["Listen for a follow-up", "Whether Home Assistant keeps listening after a response.", "continue conversation follow up voice", "continue_conversation"],
+    ["Clean responses for speech", "Cleans text before it is spoken while keeping the original response.", "speech tts post-processing", "speech_processing_enabled", {format:"boolean"}],
     ["Remove Markdown links and formatting", "Prevents Markdown formatting from being spoken.", "speech markdown links formatting tts", "speech_strip_markdown", {format:"boolean"}],
     ["Remove bare URLs", "Prevents raw web addresses from being spoken.", "speech urls web addresses tts", "speech_strip_urls", {format:"boolean"}],
     ["Custom speech replacements", "Completed-response replacement rules used for spoken output only.", "speech regex custom replacements rules", "speech_regex_replacements", {target:"regex-rules", format:"count", singular:"rule", plural:"rules"}],
@@ -56,7 +57,7 @@ export const SETTINGS_INDEX = [
 
   ...settingsFor("capabilities", "home-assistant", [
     ["Use Extended OpenAI local handling", "Try Home Assistant's built-in commands after Request Rules and before AI.", "local home assistant intents prefer handling", "local_intents_enabled", {target:"config-local", format:"boolean"}],
-    ["Use EOAI for delayed actions", "Use delay-capable Function Tools for delayed commands and keep ordinary Home Assistant timers.", "local delayed scheduled deferred commands ai", "local_intent_delayed_commands_to_ai", {target:"config-local", format:"boolean"}],
+    ["Send delayed actions to Function Tools", "Use delay-capable Function Tools for delayed commands and keep ordinary Home Assistant timers.", "local delayed scheduled deferred commands ai", "local_intent_delayed_commands_to_ai", {target:"config-local", format:"boolean"}],
     ["Command types sent to AI", "Home Assistant intent types excluded from Extended OpenAI local handling.", "local exclusions intents command types ai", "local_intent_exclusions", {target:"config-local", format:"count", singular:"command type", plural:"command types"}],
   ]),
 
@@ -98,7 +99,7 @@ export const SETTINGS_INDEX = [
   ...settingsFor("data-memory", "conversations", [
     ["Save conversation history", "Stores conversations locally for later review and optional search.", "archive history save retain conversations", "archive_enabled", {format:"boolean"}],
     ["Keep archived conversations for", "How long saved conversations remain available.", "archive retention days history", "archive_retention_days", {suffix:" days"}],
-    ["Start a new archive after", "Inactivity interval that starts a new archived conversation.", "archive session timeout inactivity", "archive_session_timeout_minutes", {suffix:" min"}],
+    ["Start a new saved conversation after", "Groups later turns into a new saved conversation without changing live model context.", "start a new archive after archive session timeout inactivity", "archive_session_timeout_minutes", {suffix:" min"}],
     ["Let the assistant search the archive", "Allows model search across retained conversations.", "archive model search conversations", "archive_model_search_enabled", {format:"boolean"}],
     ["Save shared-household conversations", "Also archives eligible conversations assigned to the shared household.", "archive shared household conversations", "shared_archive_enabled", {format:"boolean"}],
   ]),

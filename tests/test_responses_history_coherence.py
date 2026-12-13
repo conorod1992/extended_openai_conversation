@@ -173,14 +173,13 @@ async def exercise_reasoning_finalizer_history(hass, commentary):
     assert len(outputs) == 1
 
 
-async def exercise_interrupted_response_history(
-    hass,
-):
+async def exercise_interrupted_response_history(hass, *, queued_call=False):
     completed = [reasoning("rs_completed"), call("effect", "completed")]
-    failed = [
-        reasoning("rs_interrupted"),
-        message("msg_commentary", "I will check the light."),
-    ]
+    failed = [reasoning("rs_interrupted")]
+    if queued_call:
+        failed.append(call("effect", "queued"))
+    # The next item flushes the tool call into ChatLog before the stream fails.
+    failed.append(message("msg_commentary", "I will check the light."))
     obj, client = entity(
         hass,
         [
@@ -222,6 +221,13 @@ async def exercise_interrupted_response_history(
     )
     assert any(item.get("id") == "rs_completed" for item in outgoing)
     assert any(item.get("id") == "fc_completed" for item in outgoing)
+    if queued_call:
+        queued_items = [item for item in outgoing if item.get("call_id") == "queued"]
+        queued, error = queued_items
+        assert queued["type"] == "function_call"
+        assert "id" not in queued
+        assert error["type"] == "function_call_output"
+        assert json.loads(error["output"])["result"]["status"] == "error"
     assert not any(
         item.get("type") == "message"
         and item.get("content") == "I will check the light."
@@ -248,10 +254,12 @@ async def test_reasoning_finalizer_replayed_with_original_call_and_result(
     await exercise_reasoning_finalizer_history(hass, commentary)
 
 
+@pytest.mark.parametrize("queued_call", [False, True], ids=["no-call", "queued-call"])
 async def test_interrupted_response_drops_native_ids_without_losing_completed_effect(
     hass,
+    queued_call,
 ):
-    await exercise_interrupted_response_history(hass)
+    await exercise_interrupted_response_history(hass, queued_call=queued_call)
 
 
 @pytest.mark.parametrize("draft", [False, True])
@@ -462,9 +470,14 @@ async def test_o3_pro_replays_reasoning_without_adjustable_effort(hass, model, a
         for item in client.responses.create.await_args_list[2].kwargs["input"]
     )
     obj.subentry.data = (
-        {"chat_model": "deployment", "azure_model": model, "api_mode": "responses",
-         "reasoning_effort": "low"}
-        if azure else {"chat_model": model, "api_mode": "responses"}
+        {
+            "chat_model": "deployment",
+            "azure_model": model,
+            "api_mode": "responses",
+            "reasoning_effort": "low",
+        }
+        if azure
+        else {"chat_model": model, "api_mode": "responses"}
     )
     log.async_add_user_content(conversation.UserContent(content="Again"))
     await obj._async_handle_chat_log(log, [], [])

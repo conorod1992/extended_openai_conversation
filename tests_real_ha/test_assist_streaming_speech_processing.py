@@ -154,10 +154,95 @@ async def test_failed_provider_stream_does_not_publish_pending_speech(
         await hass_ws_client(hass), pipeline_id=agent.entity_id,
         conversation_id=f"failed-speech-{api_mode}",
     )
-    assert _progressive_text(events).rstrip() == "Already heard"
+    # Chat Completions offers no confirmed phase before a terminal chunk.
+    # Responses had already delivered its explicitly marked final answer.
+    assert _progressive_text(events).rstrip() == (
+        "Already heard" if api_mode == API_MODE_RESPONSES else ""
+    )
     assert "http:" not in _final_speech(events)
     assert len(wire.requests) == 1
     assert not agent._usage.runs[-1].successful
+
+
+def _speech_frames(body):
+    return [json.loads(line[6:]) for line in body.splitlines() if line.startswith(b"data: {")]
+
+
+def _speech_events(frames):
+    return b"".join(b"data: " + json.dumps(frame).encode() + b"\n\n" for frame in frames)
+
+
+@pytest.mark.parametrize("api_mode", [API_MODE_CHAT_COMPLETIONS, API_MODE_RESPONSES])
+async def test_disconnect_before_tool_completion_never_speaks_a_success_claim(
+    hass, hass_ws_client, monkeypatch, api_mode
+):
+    agent = await _speech_agent(hass, **{CONF_API_MODE: api_mode})
+    spoken = await _record_assist_tts(hass, monkeypatch)
+    calls = await _prepare_service(hass)
+    claim = "I have switched off the provider wire test light for you. All the lights are now off. "
+    if api_mode == API_MODE_CHAT_COMPLETIONS:
+        first = _speech_frames(_chat_sse_text(claim))[0]
+        first["choices"][0]["finish_reason"] = None
+        call = _speech_frames(_chat_sse_tool_call(raw_arguments='{"list": ['))[0]
+        call["id"] = first["id"]
+        call["choices"][0]["finish_reason"] = None
+        del call["choices"][0]["delta"]["role"]
+        frames = [first, call]
+    else:
+        call = _speech_frames(_responses_sse_tool_call())[0]
+        call.update(output_index=1, sequence_number=3)
+        frames = [*_speech_frames(_responses_sse_text(claim))[:3], call]
+    wire = _install_wire(monkeypatch, agent, [_speech_events(frames)])
+    events = await _run_assist(
+        await hass_ws_client(hass), pipeline_id=agent.entity_id,
+        text="Turn off the provider wire test light", end_stage="tts",
+        conversation_id="disconnect-before-tool",
+    )
+    assert not calls and len(wire.requests) == 1
+    assert "execute_services" in str(wire.requests[0]["body"]["tools"])
+    assert not agent._usage.runs[-1].successful
+    assert not _progressive_text(events).strip()
+    assert "switched off" not in _final_speech(events)
+    assert spoken == [_final_speech(events)]
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_final_answer_supersedes_provisional_tool_speech(
+    hass, hass_ws_client, monkeypatch, streaming
+):
+    from homeassistant.components.conversation.chat_log import DATA_CHAT_LOGS
+
+    agent = await _speech_agent(hass, api_mode=API_MODE_RESPONSES,
+                                chat_model="gpt-5.6" if streaming else "o3-pro")
+    spoken = await _record_assist_tts(hass, monkeypatch)
+    calls = await _prepare_service(hass)
+    claim = "I switched off the light. "
+    correction = "I couldn't turn off that light."
+    first = _speech_frames(_responses_sse_text(claim))[:3]
+    opening, delta, done, end = _speech_frames(_responses_sse_text(correction))
+    for sequence, frame in enumerate((opening, delta, done), 3):
+        frame.update(output_index=1, sequence_number=sequence)
+        if frame is delta:
+            frame["item_id"] = "msg-final"
+        else:
+            frame["item"].update(id="msg-final", phase="final_answer")
+    end["sequence_number"] = 6
+    end["response"]["output"] = [first[-1]["item"], done["item"]]
+    body = _speech_events([*first, opening, delta, done, end])
+    wire = _install_wire(monkeypatch, agent, [_speech_wire_reply(body, API_MODE_RESPONSES, streaming)])
+    events = await _run_assist(
+        await hass_ws_client(hass), pipeline_id=agent.entity_id,
+        text="Turn off the provider wire test light", end_stage="tts",
+        conversation_id="provisional-tool-speech",
+    )
+    assert not calls and len(wire.requests) == 1
+    assert bool(wire.requests[0]["body"].get("stream")) is streaming
+    assert _progressive_text(events) == _final_speech(events) == correction
+    assert spoken == [correction]
+    history = [item.content for log in hass.data[DATA_CHAT_LOGS].values()
+               for item in log.content if isinstance(item, conversation.AssistantContent)]
+    assert correction in history
+    assert all("switched off" not in text for text in history if text)
 
 
 @pytest.mark.parametrize("raw,expected,progressive_expected", [

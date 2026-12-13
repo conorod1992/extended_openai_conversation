@@ -13,7 +13,7 @@ assert.match(editor, /class="yaml-editor request-preview-output" readonly/);
 assert.match(editor, /id="copy-prompt-preview"/);
 assert.match(editor, /User input and conversation history are excluded/);
 assert.match(editor, /Include current date & time/);
-assert.match(editor, /Include exposed devices/);
+assert.match(editor, /Include exposed entity context/);
 assert.match(editor, /Advanced context formatting/);
 assert.match(editor, /Saved by Function Groups/);
 assert.match(editor, /Previewed Request Content/);

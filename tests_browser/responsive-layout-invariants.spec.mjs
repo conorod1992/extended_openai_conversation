@@ -4,9 +4,9 @@ import {waitForManagementRouteReady} from "../ci/frontend_latency/routes.mjs";
 import {auditResponsive} from "./responsive-layout-audit.mjs";
 
 const cases = [
-  {route:"assistant/basics", controls:["#agent"]},
-  {route:"data-memory/knowledge", controls:["#agent", "#add-source"]},
-  {route:"data-memory/memories", controls:["#agent", "#add-memory"]},
+  {route:"assistant/basics", controls:[".eoc-agent-context-row"]},
+  {route:"data-memory/knowledge", controls:[".eoc-agent-context-row", "#add-source"]},
+  {route:"data-memory/memories", controls:[".eoc-agent-context-row", "#add-memory"]},
 ];
 
 for (const {route, controls} of cases) {
@@ -22,7 +22,7 @@ for (const {route, controls} of cases) {
     const reports = [desktop];
     for (const width of [1024, 768, 480, 390, 320]) {
       await page.setViewportSize({width,height:900});
-      await expect(page.locator("extended-openai-management-panel #agent")).toBeAttached();
+      await expect(page.locator("extended-openai-management-panel .eoc-agent-context-row")).toBeAttached();
       reports.push(await auditResponsive(page, controls, {baseline}));
     }
     await testInfo.attach("responsive-layout-audit", {

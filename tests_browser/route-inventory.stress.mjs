@@ -23,15 +23,18 @@ for (const [viewport, width] of [["mobile", 390], ["tablet", 820], ["desktop", 1
     await page.setViewportSize({width, height: 850});
     await page.goto(fixtureUrl("overview"));
     const panel = page.locator("extended-openai-management-panel");
-    const choosePage = async pageId => width < 600
-      ? panel.locator("#top-section-mobile").selectOption(pageId)
-      : panel.locator(`.top-nav button[data-page="${pageId}"]`).click();
-    for (const route of routes) {
+    const chooseRoute = async route => {
       const [pageId, subsection] = route.split("/");
-      await choosePage(pageId);
-      if (subsection) {
-        await panel.locator("#local-section").selectOption(subsection, {force: true});
+      if (width <= 800) {
+        await panel.locator(".mobile-destinations summary").click();
+        await panel.locator('.mobile-destination-list a[href="/extended-openai/' + route + '"]').click();
+        return;
       }
+      await panel.locator('.top-nav button[data-page="' + pageId + '"]').click();
+      if (subsection) await panel.locator('.subsection-nav button[data-subsection="' + subsection + '"]').click();
+    };
+    for (const route of routes) {
+      await chooseRoute(route);
       await expect(page, route).toHaveURL(new RegExp(`/extended-openai/${route}$`));
       const main = panel.locator("[data-eoc-main]");
       await expect(main, route).toBeVisible();
@@ -47,10 +50,9 @@ for (const [viewport, width] of [["mobile", 390], ["tablet", 820], ["desktop", 1
         const calls = await page.evaluate(() => window.browserHarness.calls.length);
         expect(calls, `${route} should finish a management request`).toBeGreaterThan(0);
       }
-      await choosePage("overview");
+      await chooseRoute("overview");
       await expect(page).toHaveURL(/\/extended-openai\/overview$/);
-      await choosePage(pageId);
-      if (subsection) await panel.locator("#local-section").selectOption(subsection, {force: true});
+      await chooseRoute(route);
       await expect(page).toHaveURL(new RegExp(`/extended-openai/${route}$`));
     }
     await expectHarnessClean(page, errors);
