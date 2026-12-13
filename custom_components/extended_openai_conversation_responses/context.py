@@ -51,8 +51,11 @@ def replace_chat_log_content(
     chat_log: conversation.ChatLog, replacement: list[conversation.Content]
 ) -> bool:
     """Publish history changes without moving Core's current-turn trace boundary."""
-    turn_start = getattr(chat_log, "turn_start", None)
-    if isinstance(turn_start, int) and 0 <= turn_start < len(chat_log.content):
+    if (
+        hasattr(chat_log, "turn_start")
+        and isinstance(turn_start := chat_log.turn_start, int)
+        and 0 <= turn_start < len(chat_log.content)
+    ):
         current = chat_log.content[turn_start]
         if isinstance(current, conversation.UserContent):
             # The same text can occur in several turns. Find the actual item

@@ -540,6 +540,8 @@ def _resolve_action_targets(
         # An opaque handler can interpret an "exclude" field as ordinary data.
         return _resolve_target_entity_ids(hass, data, target), explicit
 
+    if not hasattr(cv, "TARGET_EXCLUDE_SCHEMA"):
+        raise HomeAssistantError("Home Assistant cannot validate target exclusions")
     try:
         exclusion = cv.TARGET_EXCLUDE_SCHEMA(merged[CONF_EXCLUDE])
     except _SERVICE_SCHEMA_ERRORS as err:
