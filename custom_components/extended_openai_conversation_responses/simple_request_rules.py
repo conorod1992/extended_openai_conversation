@@ -12,7 +12,7 @@ from homeassistant.exceptions import HomeAssistantError
 from .agent_config import configured_function_tools_from_data
 from .agent_maintenance import get_agent_maintenance_gate
 from .const import DOMAIN
-from .function_tool_policy import is_shortcut_creation_tool, runtime_function_tool_name
+from .function_tool_policy import runtime_function_tool_name
 from .guest_mode import (
     GuestCapabilityPolicy,
     GuestModeDenied,
@@ -20,13 +20,8 @@ from .guest_mode import (
     resolve_guest_policy,
 )
 from .ha_permissions import cached_ha_user
-from .ha_tool_result_compat import (
-    is_tool_result_content,
-    tool_result_data,
-    tool_result_has_execution_error,
-)
 from .mutation_outcomes import mutation_failure
-from .native_action_plan import require_current_action, stock_native_implementation
+from .native_action_plan import require_current_action
 from .request_rules import (
     MAX_RULE_NAME_LENGTH,
     REQUEST_RULES_UNAVAILABLE,
@@ -50,93 +45,10 @@ SHORTCUT_TOOL_NAME = runtime_function_tool_name(SHORTCUT_TOOL_TYPE, "create")
 
 
 RULE_SUGGESTION = (
-    "Only if this looks like a genuinely useful recurring routine, briefly suggest "
-    "one memorable phrase for a Request Rule. Skip one-offs, duplicates and declined "
-    "ideas. Invite an explicit save request in a later turn. Never save now."
+    "Suggest Request Rules sparingly. Skip most turns. Only offer a short phrase "
+    "when it would clearly simplify a recurring routine. Never repeat suggestions "
+    "or revisit declined ideas. Save a suggestion only on a later explicit request."
 )
-SUGGESTION_INTERVAL = 24 * 60 * 60
-
-
-def suggestion_candidate(
-    tools: Sequence[Mapping[str, Any]],
-    calls: Sequence[Any],
-    content: Sequence[Any],
-    can_suggest: Callable[[list[dict[str, Any]]], bool],
-) -> bool:
-    """Consider only supported, successful, immediate actions from this round."""
-    if not 1 <= len(calls) <= MAX_SHORTCUT_ACTIONS or not any(
-        map(is_shortcut_creation_tool, tools)
-    ):
-        return False
-    native = {
-        tool["spec"]["name"]: implementation
-        for tool in tools
-        if (implementation := stock_native_implementation(tool)) is not None
-    }
-    # Match the actual exchange, never a successful older call in history.
-    results = content[-len(calls) :]
-    if len(results) != len(calls):
-        return False
-    actions: list[dict[str, Any]] = []
-    for call, result in zip(calls, results, strict=True):
-        implementation = native.get(call.tool_name)
-        args = call.tool_args
-        if (
-            not implementation
-            or not isinstance(args, Mapping)
-            or not is_tool_result_content(result)
-            or result.tool_call_id != call.id
-            or getattr(result, "tool_name", None) != call.tool_name
-            or tool_result_has_execution_error(result)
-        ):
-            return False
-        payload = tool_result_data(result)
-        returned = payload.get("result") if isinstance(payload, dict) else None
-        if "timing" in args and args["timing"] != {"mode": "now"}:
-            return False
-        if implementation == "execute_service":
-            if args.keys() - {"list", "timing"}:
-                return False
-            rows = args.get("list")
-        else:
-            rows = [{key: value for key, value in args.items() if key != "timing"}]
-            returned = [returned]
-        if (
-            not isinstance(rows, list)
-            or not 1 <= len(rows) <= MAX_SHORTCUT_ACTIONS - len(actions)
-            or not isinstance(returned, list)
-            or len(returned) != len(rows)
-        ):
-            return False
-        for row, receipt in zip(rows, returned, strict=True):
-            if (
-                not isinstance(receipt, Mapping)
-                or receipt.get("success") is not True
-                or not isinstance(row, Mapping)
-                or row.keys() != {"domain", "service", "service_data"}
-                or not isinstance(data := row["service_data"], Mapping)
-            ):
-                return False
-            actions.append(
-                {
-                    "action": f"{row['domain']}.{row['service']}",
-                    "target": {"entity_id": data.get("entity_id")},
-                    "data": {
-                        key: value for key, value in data.items() if key != "entity_id"
-                    },
-                }
-            )
-    try:
-        records = shortcut_records(actions, stored=True)
-    except ValueError:
-        return False
-    # A basic one-device toggle hardly benefits from another name.
-    targets = {record["service_data"]["entity_id"] for record in records}
-    return (
-        len(targets) == len(actions)
-        and (len(actions) > 1 or bool(actions[0]["data"]))
-        and can_suggest(records)
-    )
 
 
 def _shortcut_name_taken(catalogue: Sequence[Mapping[str, Any]]) -> bool:

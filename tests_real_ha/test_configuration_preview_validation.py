@@ -43,7 +43,7 @@ async def test_camera_and_shortcut_preview_matches_the_signed_in_first_request(
 ):
     from custom_components.extended_openai_conversation_responses import management_request_preview as preview
     from custom_components.extended_openai_conversation_responses.camera_inspection import CAMERA_TOOL
-    from custom_components.extended_openai_conversation_responses.simple_request_rules import SHORTCUT_TOOL_NAME
+    from custom_components.extended_openai_conversation_responses.simple_request_rules import RULE_SUGGESTION, SHORTCUT_TOOL_NAME
     from homeassistant.components import camera
     from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
     from homeassistant.setup import async_setup_component
@@ -98,11 +98,17 @@ async def test_camera_and_shortcut_preview_matches_the_signed_in_first_request(
         "request_preview", config=draft | {"shortcut_creation_mode": "proactive"}
     )
     assert tools(proactive) == offered
-    assert any("may suggest a Request Rule" in note for note in proactive["notes"])
-    assert not any("may suggest a Request Rule" in note for note in request["notes"])
+    assert proactive["prompt"].count(RULE_SUGGESTION) == 1
+    assert RULE_SUGGESTION not in request["prompt"]
+    blocked = await command(
+        "request_preview",
+        config=draft | {"shortcut_creation_mode": "proactive", "max_function_calls_per_conversation": 0},
+    )
+    assert RULE_SUGGESTION not in blocked["prompt"]
     disabled = await command(
         "request_preview", config=draft | {"shortcut_creation_mode": "disabled"}
     )
+    assert RULE_SUGGESTION not in disabled["prompt"]
     assert SHORTCUT_TOOL_NAME not in str(tools(disabled))
     names = {tool.get("name") for tool in offered}
     assert {CAMERA_TOOL, SHORTCUT_TOOL_NAME} <= names

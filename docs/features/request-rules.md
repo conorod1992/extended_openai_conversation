@@ -14,7 +14,7 @@ Open **Capabilities → Home Assistant & local handling → Request Rule creatio
 
 - **Disabled** is the default. The assistant cannot create rules in conversation. Existing rules still work.
 - **On request** lets you ask the assistant to create a rule. Assistants that previously allowed creation keep their existing audience in this mode.
-- **Proactive** also lets the assistant occasionally suggest a useful rule after an action. A suggestion does not save a rule. Ask to save it in a separate request.
+- **Proactive** also lets the assistant suggest a useful rule during conversation. A suggestion does not save a rule. Ask to save it in a separate request.
 
 Under **Who can create Request Rules?**, choose **Administrators only**, **Selected signed-in users**, or **Anyone using this assistant**. Anyone includes people speaking through shared satellites without signing in. Guest Mode blocks creation unless you allow it here. Guest Mode tool and device restrictions still apply. Disabling creation keeps your audience settings for next time.
 
@@ -31,9 +31,9 @@ If a configured Function Tool already uses `create_request_rule`, it keeps that 
 
 For example, after dimming the lounge light and turning on the TV, the assistant might ask “Would you like to call that movie night?” To save it, say “Create a Request Rule for movie night with those actions.” If the conversation has changed, include the actions again.
 
-EOAI looks for a successful first round of supported immediate actions through the native `execute_service` or `execute_service_single` functions. It considers a specific light brightness or actions on multiple distinct entities. It skips matching fixed actions already saved as a local rule, even when the rule is disabled. A single on/off request, a delayed action, a failed call or a locally handled command does not trigger a suggestion prompt.
+The model decides when a rule would help. For example, you might describe your evening routine without asking the assistant to control anything. EOAI includes brief guidance in the normal model request whenever Proactive is enabled and you can create rules. Requests handled entirely locally stay local.
 
-EOAI adds a short instruction to the normal follow-up request to the model. It allows one such prompt per assistant in 24 hours, even if the model decides to skip the suggestion. Reloading the assistant or restarting Home Assistant resets that limit. The limit applies to these prompts, not to explicit requests to create rules. The model decides what to say.
+The guidance asks the model to suggest rules rarely, focus on recurring routines and avoid repeating suggestions or revisiting declined ideas. There is no fixed cooldown or guaranteed limit. Choose **On request** if you prefer to initiate rule creation yourself.
 
 ## Build a rule
 

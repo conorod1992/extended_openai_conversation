@@ -144,8 +144,15 @@ def _light_call(call_id):
 @pytest.mark.parametrize(
     "shortcut_options",
     [
-        {"shortcut_creation": choice, "functions": [_CUSTOM_RULE_TOOL, DEFAULT_CONF_FUNCTION_TOOLS[0]]}
-        for choice in ("off", "anyone")
+        {
+            **policy,
+            "functions": [_CUSTOM_RULE_TOOL, DEFAULT_CONF_FUNCTION_TOOLS[0]],
+        }
+        for policy in (
+            {"shortcut_creation": "off"},
+            {"shortcut_creation": "anyone"},
+            {"shortcut_creation": "anyone", "shortcut_creation_mode": "proactive"},
+        )
     ],
     indirect=True,
 )
@@ -165,6 +172,7 @@ async def test_custom_rule_name_keeps_ordinary_multi_round_behavior(
     for request in wire.requests:
         named = [tool["function"] for tool in request["body"]["tools"] if tool["function"]["name"] == SHORTCUT_TOOL_NAME]
         assert len(named) == 1
+        assert RULE_SUGGESTION not in str(request["body"])
         assert named[0]["description"] == _CUSTOM_RULE_TOOL["spec"]["description"]
     returned = [message for message in wire.requests[-1]["body"]["messages"] if message["role"] == "tool"]
     assert sum("Old template called" in str(message) for message in returned) == 2
@@ -868,6 +876,36 @@ async def test_create_reports_reconciled_disk_outcome(
 
 
 @pytest.mark.parametrize(
+    "shortcut_options",
+    [
+        {
+            "shortcut_creation": "anyone",
+            "shortcut_creation_mode": "proactive",
+            "api_mode": api,
+            "functions": [],
+        }
+        for api in ("chat_completions", "responses")
+    ],
+    indirect=True,
+)
+async def test_proactive_guidance_without_actions(hass, shortcut, monkeypatch, shortcut_options):
+    """Consecutive conversational turns need no tool call or extra model request."""
+    agent, _, _, calls, _ = shortcut
+    answer = _responses_sse_text if shortcut_options["api_mode"] == "responses" else _chat_sse_text
+    wire = _install_wire(monkeypatch, agent, [
+        answer("Would you like a movie night rule?"),
+        answer("Understood."),
+    ])
+    await _say(hass, agent, "I dim the lights and watch TV every evening.")
+    await _say(hass, agent, "No thanks.")
+    assert len(wire.requests) == 2
+    for request in wire.requests:
+        assert str(request["body"]).count(RULE_SUGGESTION) == 1
+    assert not calls
+    assert not agent._request_rules.snapshot()["rules"]
+
+
+@pytest.mark.parametrize(
     "shortcut_options,expected",
     [
         (
@@ -884,7 +922,7 @@ async def test_create_reports_reconciled_disk_outcome(
     ],
     indirect=["shortcut_options"],
 )
-async def test_proactive_rule_is_an_occasional_hint_only_after_dispatch(
+async def test_proactive_guidance_in_every_round_with_save_only_in_first(
     hass,
     shortcut,
     monkeypatch,
@@ -928,7 +966,7 @@ async def test_proactive_rule_is_an_occasional_hint_only_after_dispatch(
     assert len(wire.requests) == 6
     for index, request in enumerate(wire.requests):
         body = request["body"]
-        assert (RULE_SUGGESTION in str(body)) == (expected and index == 3)
+        assert str(body).count(RULE_SUGGESTION) == int(expected)
         assert (SHORTCUT_TOOL_NAME in str(body.get("tools"))) == (
             mode != "disabled" and index % 2 == 0
         )
@@ -937,7 +975,6 @@ async def test_proactive_rule_is_an_occasional_hint_only_after_dispatch(
         with pytest.raises(HomeAssistantError, match="does not allow"):
             await create(context=Context())
     elif expected:
-        # The cooldown never blocks an explicitly requested save.
         wire = _install_wire(
             monkeypatch,
             agent,
@@ -1019,10 +1056,10 @@ async def test_suggestion_cannot_save_in_action_continuation(
     ],
     indirect=["shortcut_options"],
 )
-async def test_proactive_respects_audience_and_skips_saved_routines(
+async def test_proactive_respects_audience_without_filtering_saved_routines(
     hass, shortcut, monkeypatch, expected
 ):
-    """Neither an ineligible user nor a previously saved routine uses up the prompt."""
+    """Only the audience matters, even when actions match an existing rule."""
     agent, _, _, calls, create = shortcut
     await create()
     # Reverse the existing rule's order. No need to disclose the rule to the model.
@@ -1050,12 +1087,10 @@ async def test_proactive_respects_audience_and_skips_saved_routines(
     )
     await _say(hass, agent, "Turn on the TV and set the light to 25 percent.")
     assert len(calls) == 2
-    assert agent._next_rule_suggestion == 0
-    assert all(RULE_SUGGESTION not in str(r["body"]) for r in wire.requests)
     await _say(hass, agent, "Dim the light to 25 percent.")
     assert len(wire.requests) == 4 and len(calls) == 3
-    assert (RULE_SUGGESTION in str(wire.requests[-1]["body"])) == expected
-    assert (agent._next_rule_suggestion > 0) == expected
+    for request in wire.requests:
+        assert (RULE_SUGGESTION in str(request["body"])) == expected
     assert len(agent._request_rules.snapshot()["rules"]) == 1
 
 

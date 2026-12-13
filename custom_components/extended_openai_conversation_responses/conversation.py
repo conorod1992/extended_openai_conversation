@@ -1998,7 +1998,6 @@ class ExtendedOpenAIAgentEntity(
             authentication = provider_authentication_snapshot(
                 getattr(self, "entry", None)
             )
-            rules = getattr(self, "_request_rules", None)
             conditional_decision = await self._async_handle_chat_log(
                 chat_log,
                 function_tools=[],
@@ -2024,11 +2023,6 @@ class ExtendedOpenAIAgentEntity(
                 prompt_for_admitted_tools=prompt_for_admitted_tools,
                 camera_route_is_current=camera_route,
                 camera_menu=camera_menu,
-                can_suggest_rule=(
-                    rules.can_suggest_actions
-                    if isinstance(rules, RequestRules)
-                    else None
-                ),
                 recover_output_cutoff=True,
             )
             continuation_accepted = True

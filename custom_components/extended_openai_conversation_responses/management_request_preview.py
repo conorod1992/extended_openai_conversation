@@ -64,7 +64,11 @@ from .request import (
     validate_provider_tool_count,
 )
 from .shortcut_policy import creation_mode
-from .simple_request_rules import shortcut_creation_tool, shortcut_unavailable_reason
+from .simple_request_rules import (
+    RULE_SUGGESTION,
+    shortcut_creation_tool,
+    shortcut_unavailable_reason,
+)
 from .skill_availability import is_canonical_skill_loader
 from .skill_runtime_availability import effective_tool_runtime_scope
 from .skills import SkillManager
@@ -391,11 +395,6 @@ async def async_preview_effective_request(
             notes.append(
                 "The tool or function call limit leaves no room for Request Rule creation."
             )
-        elif shortcut is not None and creation_mode(options) == "proactive":
-            notes.append(
-                "After eligible actions, the assistant may suggest a Request Rule. "
-                "A fresh request preview does not include that follow-up instruction."
-            )
         if any(
             tool is not shortcut and id(tool) not in admitted_ids
             for tool in integration_tools
@@ -491,6 +490,11 @@ async def async_preview_effective_request(
                 None,
                 (
                     preview.text,
+                    RULE_SUGGESTION
+                    if shortcut is not None
+                    and id(shortcut) in admitted_ids
+                    and creation_mode(options) == "proactive"
+                    else "",
                     ha_snapshot.prompt_for(admitted_grouped_tools),
                     action_timing_prompt(hass.config.time_zone, future_only=False)
                     if any(map(uses_action_timing, admitted_grouped_tools))

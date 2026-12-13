@@ -712,39 +712,6 @@ class RequestRules:
         """Return whether the saved policy is authoritative for requests."""
         return self._initialized and not self._routing_repair_required
 
-    def can_suggest_actions(self, records: list[dict[str, Any]]) -> bool:
-        """Avoid proposing a full, unavailable, or already saved local routine."""
-        if (
-            self._retired
-            or self._repair_required
-            or not self.routing_available
-            or self._committed_state is None
-            or len(self._committed_state["rules"]) >= MAX_RULES
-        ):
-            return False
-        # Suggested actions have distinct targets. Compare locally, regardless
-        # of order, and include disabled rules so we don't suggest reviving one.
-        proposed = {item["service_data"]["entity_id"]: item for item in records}
-        for rule in self._committed_state["rules"]:
-            if rule.get("action_type") != "local_action":
-                continue
-            action = rule.get("action")
-            if not isinstance(action, Mapping):
-                continue
-            actions = action.get("actions")
-            if not isinstance(actions, list) or len(actions) != len(records):
-                continue
-            try:
-                existing = shortcut_records(actions, stored=True)
-            except ValueError:
-                # A hand-authored script can use more than the fixed actions.
-                continue
-            if proposed == {
-                item["service_data"]["entity_id"]: item for item in existing
-            }:
-                return False
-        return True
-
     def revision(self) -> str:
         """Return a revision that also detects a committed A -> B -> A cycle."""
         payload = json.dumps(
