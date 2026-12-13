@@ -94,6 +94,11 @@ If you are moving from the original project, see [Migration](../migration.md).
 
 ## Updating
 
+Save or copy unsaved edits before updating. An open tab may recover a draft
+when Home Assistant reconnects. If a recovery dialog appears, copy the edits
+before refreshing or closing the tab. The Function editor keeps its
+unsaved draft in the current page's memory.
+
 When installed through HACS, update the integration through HACS in the normal way and restart Home Assistant when required.
 
 For a manual installation, replace the integration folder with the new version while preserving your Home Assistant configuration, then restart Home Assistant.

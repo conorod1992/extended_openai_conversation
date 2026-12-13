@@ -1,1 +1,0 @@
-import"./management-core-DCW-p_mS.js";import{s as e}from"./management-temporary-memory-BkHW3v_8.js";export{e as openTemporaryMemory};

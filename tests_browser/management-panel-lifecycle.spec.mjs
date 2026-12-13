@@ -41,6 +41,36 @@ async function holdToolRecovery(panel, marker) {
   }, marker);
 }
 
+// An upgrade replaces the hashed files while the old document and its loaded
+// modules stay alive. An ordinary same-build remount would hide a late import.
+async function retireEditorAssets(page) {
+  await page.route(/\/(?:agent-config-tools(?:-base)?|tool-yaml-editor-adapter|agent-config-native-yaml|management-temporary-memory)-[\w-]+\.js$/, route =>
+    route.fulfill({status:404,body:"Retired frontend asset"}));
+}
+
+for (const group of [false, true]) {
+  test(`an open tab restores a Function ${group ? "Group" : "Tool"} after its bundle is replaced`, async ({page}) => {
+    const errors = trackPageErrors(page);
+    await page.goto(fixtureUrl("capabilities/functions", "&bundle=1"));
+    const panel = page.locator("extended-openai-management-panel");
+    await expect(panel.locator("#function-add")).toBeVisible();
+    await identify(page);
+    if (!group) await panel.getByText("Show member functions", {exact:true}).click();
+    await panel.locator(group ? ".edit-group" : ".edit-tool").first().click();
+    const field = panel.locator(group ? "#group-description" : "#tool-yaml");
+    if (!group) await expect.poll(() => panel.evaluate(host => typeof host._toolInitialYaml)).toBe("string");
+    const draft = group ? "Unsaved group description" : "# Keep formatting\nspec:\n  name: [unfinished\n";
+    await field.fill(draft);
+    await retireEditorAssets(page);
+    await replacePanel(page);
+    await expect(field).toBeVisible();
+    await expect(field).toHaveValue(draft);
+    expect(await panel.evaluate(host => host._unsavedState.hasChanges())).toBe(true);
+    expect(await page.evaluate(() => browserHarness.calls.filter(call => call.action === "save"))).toEqual([]);
+    await expectHarnessClean(page, errors);
+  });
+}
+
 for (const bundled of [false, true]) {
   test(`an expired Short-term Memory editor retains its unsaved values for review (${bundled ? "bundle" : "source"})`, async ({page}) => {
     const errors = trackPageErrors(page);
@@ -81,6 +111,7 @@ for (const bundled of [false, true]) {
     await panel.locator(".edit-temporary-memory").first().click();
     await panel.locator("#temporary-memory-content").fill("Preserve the existing memory draft");
     await panel.evaluate(host => { window.existingMemorySource = host; });
+    if (bundled) await retireEditorAssets(page);
     await replacePanel(page, "admin", "temporary");
     await expect(panel.locator("#temporary-memory-dialog")).toHaveJSProperty("open", true);
     await expect(panel.locator("#temporary-memory-content")).toHaveValue("Preserve the existing memory draft");

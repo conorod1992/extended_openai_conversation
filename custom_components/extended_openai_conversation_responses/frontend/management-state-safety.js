@@ -1,4 +1,4 @@
-import {getRouteFeature} from "./management-route.js";
+import {getConfigurationTools, getRouteFeature, routeAssetPromise} from "./management-route.js";
 import {pageCoordinator, currentPageScope} from "./management-page-drafts.js";
 import {same, clone} from "./unsaved-state.js";
 import {cacheTimestampIsFresh, SECTION_CACHE_TTL_MS} from "./management-cache.js";
@@ -244,43 +244,38 @@ export async function recoverDisconnectedEditor(panel, source, retry = () => rec
       const {openRequestRuleEditor} = await import("./request-rules-ui-impl.js");
       if (!canOpen()) return;
       openRequestRuleEditor(panel, source._editingRuleId);
-    } else if (old.id === "tool-dialog") {
-      const {openTool} = await import("./agent-config-tools-base.js");
+    } else if (old.id === "tool-dialog" || old.id === "group-dialog") {
+      // Reuse the route's loaded module. Importing its dependencies directly
+      // can request new re-export chunks from a build HA has since replaced.
+      await routeAssetPromise("agent-config-tools");
       if (!canOpen()) return;
-      const index = source._toolOriginalName == null ? null : panel._draft?.functions?.findIndex(tool => tool.spec?.name === source._toolOriginalName);
-      if (index === -1 || index === undefined) return showRecoveredEditorValues(panel, old, values, ownsContext);
-      if (!await openRecoveryEditor(() => openTool(panel, index), () => panel._toolEditorLoad)) return;
-    } else if (old.id === "group-dialog") {
-      const {openFunctionGroup} = await import("./agent-config-tools-base.js");
-      if (!canOpen()) return;
-      openFunctionGroup(panel, source._groupOriginalId, source._groupRepair);
+      const tools = getConfigurationTools();
+      if (old.id === "group-dialog") {
+        tools.openFunctionGroup(panel, source._groupOriginalId, source._groupRepair);
+      } else {
+        const index = source._toolOriginalName == null ? null : panel._draft?.functions?.findIndex(tool => tool.spec?.name === source._toolOriginalName);
+        if (index === -1 || index === undefined) return showRecoveredEditorValues(panel, old, values, ownsContext);
+        if (!await openRecoveryEditor(() => tools.openTool(panel, index), () => panel._toolEditorLoad)) return;
+      }
     } else if (old.id === "memory-dialog") await panel._openMemory(source._editingMemory?.memory_id);
     else if (old.id === "knowledge-dialog") {
       if (!await openRecoveryEditor(() => panel._openKnowledge(source._editingSource?.source_id), () => panel._knowledgeLoadToken)) return;
     }
     else if (old.id === "temporary-memory-dialog") {
-      const {openTemporaryMemory} = await import("./management-temporary-memory.js");
       if (!canOpen()) return;
       const memoryId = source._temporaryMemoryDraft?.memory_id;
       // Expiry or deletion can remove the saved item during a disconnect. Do
       // not silently leave its retained edits in the detached panel, or reopen
       // them as a new record. Preserve the original until explicit discard.
       if (!panel._result?.memories?.some(memory => memory.memory_id === memoryId)) return showRecoveredEditorValues(panel, old, values, ownsContext);
-      openTemporaryMemory(panel, memoryId);
+      getRouteFeature(view).openTemporaryMemory(panel, memoryId);
     } else if (old.id === "ha-llm-tools-dialog") {
       await panel._ensureHALlmTools?.();
       if (!canOpen()) return;
       if (!await openRecoveryEditor(() => panel._openHALlmTools?.(), () => panel.shadowRoot.querySelector("#ha-llm-tools-dialog"))) return;
     } else return;
     if (!current()) return;
-    // Finish asynchronous preparation before checking the fresh baseline or
-    // publishing edits. A detach must never retain a half-transferred source.
-    let toolEditor;
-    if (old.id === "tool-dialog") {
-      const {getToolYamlEditor} = await import("./tool-yaml-editor-adapter.js");
-      if (!current() || !openedEditor?.owns()) return;
-      toolEditor = getToolYamlEditor(panel);
-    }
+    if (openedEditor && !openedEditor.owns()) return;
     const dialog = panel.shadowRoot.querySelector(`#${old.id}`);
     if (!dialog?.open) return;
     // A changed saved baseline needs review, not an automatic rebase of an
@@ -304,6 +299,7 @@ export async function recoverDisconnectedEditor(panel, source, retry = () => rec
       showRecoveredEditorValues(panel, old, values, ownsContext);
       return;
     }
+    const toolEditor = old.id === "tool-dialog" ? getConfigurationTools().getToolYamlEditor(panel) : null;
     const controls = editorControls(dialog);
     for (const [index, value] of values.entries()) {
       const control = value.id ? controls.find(control => (control.id || control.name) === value.id) : controls[index];
