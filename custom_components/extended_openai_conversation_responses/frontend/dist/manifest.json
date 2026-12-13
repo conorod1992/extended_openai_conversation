@@ -1,15 +1,15 @@
 {
   "../custom_components/extended_openai_conversation_responses/frontend/agent-config-editor.js": {
-    "file": "assets/agent-config-editor-C1AVyUxU.js",
+    "file": "assets/agent-config-editor-B7abUtWn.js",
     "name": "agent-config-editor",
     "src": "../custom_components/extended_openai_conversation_responses/frontend/agent-config-editor.js",
     "isDynamicEntry": true,
     "imports": [
-      "_management-route-BMRWHtXA.js",
-      "_management-page-drafts-DJyzzWQN.js",
+      "_management-route-Be3cvbeA.js",
+      "_management-page-drafts-CnAriutB.js",
       "_model-catalog-BTZ4E07n.js",
-      "_configuration-inputs-C6qTNoSy.js",
-      "_agent-config-editor-base-Bbd3k6ly.js"
+      "_configuration-inputs-BQem4xqe.js",
+      "_agent-config-editor-base-CIXrzCnv.js"
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/agent-config-help-content.js": {
@@ -28,41 +28,42 @@
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/agent-config-sections-capabilities.js": {
-    "file": "assets/agent-config-sections-capabilities-CArEAQig.js",
+    "file": "assets/agent-config-sections-capabilities-CjCslrUV.js",
     "name": "agent-config-sections-capabilities",
     "src": "../custom_components/extended_openai_conversation_responses/frontend/agent-config-sections-capabilities.js",
     "isDynamicEntry": true,
     "imports": [
-      "_agent-config-editor-base-Bbd3k6ly.js"
+      "_agent-config-editor-base-CIXrzCnv.js"
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/agent-config-sections-maintenance.js": {
-    "file": "assets/agent-config-sections-maintenance-mP0qrHmZ.js",
+    "file": "assets/agent-config-sections-maintenance-BAtQ4214.js",
     "name": "agent-config-sections-maintenance",
     "src": "../custom_components/extended_openai_conversation_responses/frontend/agent-config-sections-maintenance.js",
     "isDynamicEntry": true,
     "imports": [
-      "_agent-config-editor-base-Bbd3k6ly.js"
+      "_agent-config-editor-base-CIXrzCnv.js"
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/agent-config-sections-media.js": {
-    "file": "assets/agent-config-sections-media-xpAFU8am.js",
+    "file": "assets/agent-config-sections-media-ChWOZIcd.js",
     "name": "agent-config-sections-media",
     "src": "../custom_components/extended_openai_conversation_responses/frontend/agent-config-sections-media.js",
     "isDynamicEntry": true,
     "imports": [
       "_management-core-DBbFfIMC.js",
-      "_agent-config-editor-base-Bbd3k6ly.js"
+      "_agent-config-editor-base-CIXrzCnv.js"
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/agent-config-sections-primary.js": {
-    "file": "assets/agent-config-sections-primary-DA76I3jN.js",
+    "file": "assets/agent-config-sections-primary-u7ppifeV.js",
     "name": "agent-config-sections-primary",
     "src": "../custom_components/extended_openai_conversation_responses/frontend/agent-config-sections-primary.js",
     "isDynamicEntry": true,
     "imports": [
       "_model-catalog-BTZ4E07n.js",
-      "_agent-config-editor-base-Bbd3k6ly.js"
+      "_configuration-inputs-BQem4xqe.js",
+      "_agent-config-editor-base-CIXrzCnv.js"
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/agent-config-tools-base.js": {
@@ -85,16 +86,16 @@
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/assistant-configuration-actions.js": {
-    "file": "assets/assistant-configuration-actions-Crlioz-i.js",
+    "file": "assets/assistant-configuration-actions-CnsDR3Ai.js",
     "name": "assistant-configuration-actions",
     "src": "../custom_components/extended_openai_conversation_responses/frontend/assistant-configuration-actions.js",
     "isDynamicEntry": true,
     "imports": [
-      "_assistant-configuration-actions-DkEHWZ1m.js"
+      "_assistant-configuration-actions-B-FYBOmW.js"
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/backup-route-ui.js": {
-    "file": "assets/backup-route-ui-Bnk8GSkE.js",
+    "file": "assets/backup-route-ui-T1UsxsMn.js",
     "name": "backup-route-ui",
     "src": "../custom_components/extended_openai_conversation_responses/frontend/backup-route-ui.js",
     "isDynamicEntry": true,
@@ -108,15 +109,15 @@
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/backup-transfer-ui.js": {
-    "file": "assets/backup-transfer-ui-DUVmcOy0.js",
+    "file": "assets/backup-transfer-ui-Br9UKyNw.js",
     "name": "backup-transfer-ui",
     "src": "../custom_components/extended_openai_conversation_responses/frontend/backup-transfer-ui.js",
     "isDynamicEntry": true,
     "imports": [
       "_management-core-DBbFfIMC.js",
-      "_management-page-drafts-DJyzzWQN.js",
+      "_management-page-drafts-CnAriutB.js",
       "_authentication-presentation-B66CZCWc.js",
-      "_retention-settings-ui-UdLSlTUD.js",
+      "_retention-settings-ui-01SiEfMY.js",
       "_management-decision-guidance-DMkIiBUp.js",
       "_backup-transfer-shell-CcGh7N2d.js"
     ]
@@ -143,12 +144,12 @@
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/exposed-attributes-ui.js": {
-    "file": "assets/exposed-attributes-ui-DNFWp2aH.js",
+    "file": "assets/exposed-attributes-ui-CeOifmVw.js",
     "name": "exposed-attributes-ui",
     "src": "../custom_components/extended_openai_conversation_responses/frontend/exposed-attributes-ui.js",
     "isDynamicEntry": true,
     "imports": [
-      "_management-page-drafts-DJyzzWQN.js",
+      "_management-page-drafts-CnAriutB.js",
       "_keyed-collection-C-Ygqs3p.js"
     ]
   },
@@ -181,23 +182,23 @@
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/management-capabilities-ia.js": {
-    "file": "assets/management-capabilities-ia-BigxMo_T.js",
+    "file": "assets/management-capabilities-ia-D7iYWIhF.js",
     "name": "management-capabilities-ia",
     "src": "../custom_components/extended_openai_conversation_responses/frontend/management-capabilities-ia.js",
     "isDynamicEntry": true,
     "imports": [
-      "_management-route-BMRWHtXA.js"
+      "_management-route-Be3cvbeA.js"
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/management-configuration-feature.js": {
-    "file": "assets/management-configuration-feature-DkfFCUyh.js",
+    "file": "assets/management-configuration-feature-DurGoZoR.js",
     "name": "management-configuration-feature",
     "src": "../custom_components/extended_openai_conversation_responses/frontend/management-configuration-feature.js",
     "isDynamicEntry": true,
     "imports": [
-      "_management-route-BMRWHtXA.js",
+      "_management-route-Be3cvbeA.js",
       "_management-core-DBbFfIMC.js",
-      "_configuration-inputs-C6qTNoSy.js"
+      "_configuration-inputs-BQem4xqe.js"
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/management-decision-guidance.js": {
@@ -235,13 +236,13 @@
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/management-guest-feature.js": {
-    "file": "assets/management-guest-feature-BgPT7wDq.js",
+    "file": "assets/management-guest-feature-BW-5dj_F.js",
     "name": "management-guest-feature",
     "src": "../custom_components/extended_openai_conversation_responses/frontend/management-guest-feature.js",
     "isDynamicEntry": true,
     "imports": [
       "_management-core-DBbFfIMC.js",
-      "_management-page-drafts-DJyzzWQN.js",
+      "_management-page-drafts-CnAriutB.js",
       "_schedule-time-Bnt4eUgh.js",
       "_guest-mode-ui-BsqOhJwA.js"
     ]
@@ -269,12 +270,12 @@
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/management-live-status.js": {
-    "file": "assets/management-live-status-BJPIsk_-.js",
+    "file": "assets/management-live-status-xo4DPBnG.js",
     "name": "management-live-status",
     "src": "../custom_components/extended_openai_conversation_responses/frontend/management-live-status.js",
     "isDynamicEntry": true,
     "imports": [
-      "_management-live-status-CKcJhExO.js"
+      "_management-live-status-CnFGnVl7.js"
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/management-memory-feature.js": {
@@ -314,15 +315,15 @@
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/management-panel.js": {
-    "file": "assets/management-B63_IBl6.js",
+    "file": "assets/management-DV2JCPeb.js",
     "name": "management",
     "src": "../custom_components/extended_openai_conversation_responses/frontend/management-panel.js",
     "isEntry": true,
     "imports": [
-      "_management-route-BMRWHtXA.js",
+      "_management-route-Be3cvbeA.js",
       "_management-core-DBbFfIMC.js",
       "_request-rule-acknowledgement-BxfZqsY8.js",
-      "_management-page-drafts-DJyzzWQN.js",
+      "_management-page-drafts-CnAriutB.js",
       "_authentication-presentation-B66CZCWc.js",
       "_model-catalog-BTZ4E07n.js",
       "_schedule-time-Bnt4eUgh.js",
@@ -330,7 +331,7 @@
       "_page-save-acknowledgement-BC2XVpJL.js",
       "_overview-snapshot-C9AsomNw.js",
       "_management-cache-C-1ROoyh.js",
-      "_management-live-status-CKcJhExO.js",
+      "_management-live-status-CnFGnVl7.js",
       "_management-config-destinations-BemKDfKd.js",
       "_knowledge-presentation-BTlVZ6cL.js",
       "_usage-calendar-BUIaXiHk.js"
@@ -378,14 +379,14 @@
     "src": "../custom_components/extended_openai_conversation_responses/frontend/management.css"
   },
   "../custom_components/extended_openai_conversation_responses/frontend/memory-settings-ui.js": {
-    "file": "assets/memory-settings-ui-D38kzO2N.js",
+    "file": "assets/memory-settings-ui-DQAjH1Wo.js",
     "name": "memory-settings-ui",
     "src": "../custom_components/extended_openai_conversation_responses/frontend/memory-settings-ui.js",
     "isDynamicEntry": true,
     "imports": [
       "_management-core-DBbFfIMC.js",
       "_management-setting-metadata-BD7jzWVn.js",
-      "_configuration-inputs-C6qTNoSy.js",
+      "_configuration-inputs-BQem4xqe.js",
       "_management-decision-guidance-DMkIiBUp.js"
     ]
   },
@@ -399,14 +400,14 @@
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/overview-broadcast.js": {
-    "file": "assets/overview-broadcast-Bk9Q2yHc.js",
+    "file": "assets/overview-broadcast-BHLL4MOn.js",
     "name": "overview-broadcast",
     "src": "../custom_components/extended_openai_conversation_responses/frontend/overview-broadcast.js",
     "isDynamicEntry": true,
     "imports": [
       "_management-core-DBbFfIMC.js",
       "_authentication-presentation-B66CZCWc.js",
-      "_management-live-status-CKcJhExO.js"
+      "_management-live-status-CnFGnVl7.js"
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/overview-onboarding.js": {
@@ -420,7 +421,7 @@
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/overview-page-impl.js": {
-    "file": "assets/overview-page-impl-BaxslClj.js",
+    "file": "assets/overview-page-impl-0FHkSe8y.js",
     "name": "overview-page-impl",
     "src": "../custom_components/extended_openai_conversation_responses/frontend/overview-page-impl.js",
     "isDynamicEntry": true,
@@ -482,12 +483,12 @@
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/retention-settings-ui.js": {
-    "file": "assets/retention-settings-ui-8sBvDZMj.js",
+    "file": "assets/retention-settings-ui-CoE6N9pG.js",
     "name": "retention-settings-ui",
     "src": "../custom_components/extended_openai_conversation_responses/frontend/retention-settings-ui.js",
     "isDynamicEntry": true,
     "imports": [
-      "_retention-settings-ui-UdLSlTUD.js"
+      "_retention-settings-ui-01SiEfMY.js"
     ]
   },
   "../custom_components/extended_openai_conversation_responses/frontend/tool-yaml-editor-adapter.js": {
@@ -543,22 +544,22 @@
       "_voice-user-picker-DBj_h2G7.js"
     ]
   },
-  "_agent-config-editor-base-Bbd3k6ly.js": {
-    "file": "assets/agent-config-editor-base-Bbd3k6ly.js",
+  "_agent-config-editor-base-CIXrzCnv.js": {
+    "file": "assets/agent-config-editor-base-CIXrzCnv.js",
     "name": "agent-config-editor-base",
     "imports": [
       "_management-core-DBbFfIMC.js",
-      "_management-page-drafts-DJyzzWQN.js",
+      "_management-page-drafts-CnAriutB.js",
       "_authentication-presentation-B66CZCWc.js",
       "_model-catalog-BTZ4E07n.js",
       "_management-owned-events-ChIsqncC.js",
       "_management-config-owners-CqBff6Gn.js",
       "_clipboard-CwbJzfQw.js",
-      "_assistant-configuration-actions-DkEHWZ1m.js",
+      "_assistant-configuration-actions-B-FYBOmW.js",
       "_function-search-DbtHOU4s.js",
       "_compact-choice-styles-BNamTTm8.js",
       "_management-setting-metadata-BD7jzWVn.js",
-      "_configuration-inputs-C6qTNoSy.js",
+      "_configuration-inputs-BQem4xqe.js",
       "_management-decision-guidance-DMkIiBUp.js"
     ]
   },
@@ -579,16 +580,16 @@
       "../custom_components/extended_openai_conversation_responses/frontend/ha-llm-tools.js"
     ]
   },
-  "_assistant-configuration-actions-DkEHWZ1m.js": {
-    "file": "assets/assistant-configuration-actions-DkEHWZ1m.js",
+  "_assistant-configuration-actions-B-FYBOmW.js": {
+    "file": "assets/assistant-configuration-actions-B-FYBOmW.js",
     "name": "assistant-configuration-actions",
     "imports": [
-      "_management-route-BMRWHtXA.js",
+      "_management-route-Be3cvbeA.js",
       "_management-core-DBbFfIMC.js",
-      "_management-page-drafts-DJyzzWQN.js",
+      "_management-page-drafts-CnAriutB.js",
       "_operation-ownership-D1StlZKB.js",
       "_management-owned-events-ChIsqncC.js",
-      "_retention-settings-ui-UdLSlTUD.js"
+      "_retention-settings-ui-01SiEfMY.js"
     ]
   },
   "_authentication-presentation-B66CZCWc.js": {
@@ -615,12 +616,13 @@
     "file": "assets/compact-choice-styles-BNamTTm8.js",
     "name": "compact-choice-styles"
   },
-  "_configuration-inputs-C6qTNoSy.js": {
-    "file": "assets/configuration-inputs-C6qTNoSy.js",
+  "_configuration-inputs-BQem4xqe.js": {
+    "file": "assets/configuration-inputs-BQem4xqe.js",
     "name": "configuration-inputs",
     "imports": [
       "_management-core-DBbFfIMC.js",
-      "_management-page-drafts-DJyzzWQN.js",
+      "_management-page-drafts-CnAriutB.js",
+      "_model-catalog-BTZ4E07n.js",
       "_management-config-owners-CqBff6Gn.js",
       "_management-setting-metadata-BD7jzWVn.js"
     ]
@@ -704,12 +706,12 @@
     "file": "assets/management-feature-status-core-BofLim_3.js",
     "name": "management-feature-status-core"
   },
-  "_management-live-status-CKcJhExO.js": {
-    "file": "assets/management-live-status-CKcJhExO.js",
+  "_management-live-status-CnFGnVl7.js": {
+    "file": "assets/management-live-status-CnFGnVl7.js",
     "name": "management-live-status",
     "imports": [
       "_management-core-DBbFfIMC.js",
-      "_management-page-drafts-DJyzzWQN.js",
+      "_management-page-drafts-CnAriutB.js",
       "_authentication-presentation-B66CZCWc.js",
       "_page-save-acknowledgement-BC2XVpJL.js"
     ]
@@ -718,11 +720,11 @@
     "file": "assets/management-owned-events-ChIsqncC.js",
     "name": "management-owned-events"
   },
-  "_management-page-drafts-DJyzzWQN.js": {
-    "file": "assets/management-page-drafts-DJyzzWQN.js",
+  "_management-page-drafts-CnAriutB.js": {
+    "file": "assets/management-page-drafts-CnAriutB.js",
     "name": "management-page-drafts",
     "imports": [
-      "_management-route-BMRWHtXA.js",
+      "_management-route-Be3cvbeA.js",
       "_management-core-DBbFfIMC.js",
       "_page-save-acknowledgement-BC2XVpJL.js",
       "_management-cache-C-1ROoyh.js",
@@ -739,8 +741,8 @@
       "../custom_components/extended_openai_conversation_responses/frontend/tool-yaml-editor-adapter.js"
     ]
   },
-  "_management-route-BMRWHtXA.js": {
-    "file": "assets/management-route-BMRWHtXA.js",
+  "_management-route-Be3cvbeA.js": {
+    "file": "assets/management-route-Be3cvbeA.js",
     "name": "management-route",
     "imports": [
       "_management-core-DBbFfIMC.js",
@@ -868,12 +870,12 @@
       "_keyed-collection-C-Ygqs3p.js"
     ]
   },
-  "_retention-settings-ui-UdLSlTUD.js": {
-    "file": "assets/retention-settings-ui-UdLSlTUD.js",
+  "_retention-settings-ui-01SiEfMY.js": {
+    "file": "assets/retention-settings-ui-01SiEfMY.js",
     "name": "retention-settings-ui",
     "imports": [
       "_management-core-DBbFfIMC.js",
-      "_management-page-drafts-DJyzzWQN.js"
+      "_management-page-drafts-CnAriutB.js"
     ]
   },
   "_schedule-time-Bnt4eUgh.js": {

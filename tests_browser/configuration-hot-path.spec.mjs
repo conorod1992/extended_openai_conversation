@@ -4,6 +4,69 @@ import {fixtureUrl as routeFixture, trackPageErrors, expectHarnessClean} from ".
 for (const bundle of [false, true]) test.describe(bundle ? "production configuration inputs" : "source configuration inputs", () => {
 const fixtureUrl = (route) => routeFixture(route, bundle ? "&bundle=1" : "");
 
+for (const reverse of [false, true]) test(`model lookup updates mounted controls before blur: reverse=${reverse}`, async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.goto(fixtureUrl("assistant/basics"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect.poll(() => panel.evaluate(host => Boolean(host._modelCatalogData))).toBe(true);
+  await panel.evaluate(async (host, reverse) => {
+    const from = reverse ? "gpt-5-mini" : "gpt-4o";
+    const capabilities = reasoning => ({
+      supports_temperature:!reasoning, supports_top_p:!reasoning, supports_reasoning_effort:reasoning,
+      temperature:{support:reasoning ? "never" : "always"}, top_p:{support:reasoning ? "never" : "always"},
+      reasoning:{supported:reasoning, efforts:reasoning ? ["low", "high"] : []},
+      recommended_profile:{reasoning_effort:reasoning ? "low" : null},
+    });
+    Object.assign(host._draft, {chat_model:from, temperature:0.4, top_p:null});
+    if (reverse) host._draft.reasoning_effort = "high";
+    else delete host._draft.reasoning_effort;
+    host._configData.config = structuredClone(host._draft);
+    host._configData.model_capabilities = capabilities(reverse);
+    host._modelCatalogData = {requested_model:from, model_capabilities:capabilities(reverse)};
+    const model = host.shadowRoot.querySelector('[data-config="chat_model"]');
+    model.value = from;
+    await host._navigate("assistant", "model-responses");
+    // Mount the real model input alongside the parameters to exercise both
+    // directions through delegated change/Tab without a navigation redraw.
+    const tier = host.shadowRoot.querySelector('[data-config="service_tier"]');
+    tier.before(model);
+    const call = host._hass.callWS.bind(host._hass);
+    host._hass.callWS = async message => {
+      const result = await call(message);
+      if (message.type.endsWith("/model_catalog") && message.action === "lookup") {
+        await new Promise(resolve => {window.releaseLookup = resolve;});
+        return {...result, model_capabilities:capabilities(!reverse), model_metadata:capabilities(!reverse)};
+      }
+      if (message.section === "configuration" && message.action === "validate") {
+        window.modelValidated = true;
+        return {...result, valid:!reverse, model_capabilities:capabilities(!reverse)};
+      }
+      return result;
+    };
+  }, reverse);
+  const control = key => panel.locator(`[data-config="${key}"]`);
+  const model = control("chat_model");
+  const tier = control("service_tier");
+  await expect(control("reasoning_effort")).toBeEnabled({enabled:reverse});
+  await model.fill(reverse ? "gpt-4o" : "gpt-5-mini");
+  await model.press("Tab");
+  await expect(tier).toBeFocused();
+  await expect.poll(() => page.evaluate(() => typeof window.releaseLookup)).toBe("function");
+  await page.evaluate(() => window.releaseLookup());
+  await expect.poll(() => page.evaluate(() => window.modelValidated)).toBe(true);
+  for (const key of ["temperature", "top_p", "reasoning_effort"]) {
+    const disabled = key === "reasoning_effort" ? reverse : !reverse;
+    await expect(control(key)).toBeEnabled({enabled:!disabled, timeout:2000});
+    const field = panel.locator(`[data-field="${key}"]`);
+    await expect(field.locator(".capability-note, [data-eoc-guidance-generated]")).toHaveCount(disabled ? 1 : 0);
+    expect(await field.evaluate(node => node.classList.contains("is-disabled"))).toBe(disabled);
+  }
+  await expect(control("temperature")).toHaveValue("0.4");
+  if (!reverse) await expect(control("reasoning_effort")).toHaveValue("low");
+  await expect(tier).toBeFocused();
+  await expectHarnessClean(page, errors);
+});
+
 test("unrelated collection invalidation releases mounted model-data controls without adopting stale data", async ({page}) => {
   const errors = trackPageErrors(page);
   await page.goto(fixtureUrl("assistant/model-responses"));
@@ -252,6 +315,50 @@ for (const activation of ["save", "check", "tab"]) test(`deferred model presenta
     await expect(panel.locator('[data-config="reasoning_effort"]')).toHaveValue("low");
   }
   expect(await panel.evaluate(host => host._draft.reasoning_effort)).toBe("low");
+  await expectHarnessClean(page, errors);
+});
+
+test("late catalogue disables the active input without losing its edit or the keyboard position", async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.goto(fixtureUrl("assistant/basics"));
+  const panel = page.locator("extended-openai-management-panel");
+  await expect.poll(() => panel.evaluate(host => Boolean(host._modelCatalogData))).toBe(true);
+  await panel.evaluate(async host => {
+    const call = host._hass.callWS.bind(host._hass);
+    const wait = new Promise(resolve => {window.releaseParameters = resolve;});
+    host._hass.callWS = async message => {
+      const result = await call(message);
+      if (!message.type.endsWith("/model_catalog") || message.action !== "lookup") return result;
+      await wait;
+      return {...result, model_capabilities:{
+        supports_temperature:false, temperature:{support:"never"}, supports_reasoning_effort:true,
+        reasoning:{supported:true, efforts:["low", "high"]}, recommended_profile:{reasoning_effort:"low"},
+      }};
+    };
+    delete host._draft.reasoning_effort;
+    host._configData.model_capabilities = {
+      supports_temperature:true, temperature:{support:"always"}, supports_reasoning_effort:false,
+      reasoning:{supported:false},
+    };
+    host._modelCatalogData = null;
+    await host._navigate("assistant", "model-responses");
+  });
+  const temperature = panel.locator('[data-config="temperature"]');
+  const effort = panel.locator('[data-config="reasoning_effort"]');
+  await expect(effort).toBeDisabled();
+  await temperature.fill("0.6");
+  await page.evaluate(() => window.releaseParameters());
+  await expect(temperature).toBeDisabled();
+  await expect(panel.locator('[data-field="temperature"]')).toBeFocused();
+  await expect(temperature).toHaveAccessibleDescription(/not supported/);
+  await expect(effort).toBeEnabled();
+  await expect(effort.locator("option")).toHaveText(["Low", "High"]);
+  await expect(effort).toHaveValue("low");
+  await page.keyboard.press("Tab");
+  await expect(panel.locator('[data-help="reasoning_effort"]')).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(effort).toBeFocused();
+  expect(await panel.evaluate(host => host._draft.temperature)).toBe(0.6);
   await expectHarnessClean(page, errors);
 });
 

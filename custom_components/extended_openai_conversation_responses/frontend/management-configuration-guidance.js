@@ -1,6 +1,7 @@
 import {CONFIG_OWNER_BY_KEY} from "./management-config-owners.js";
 import {enhancementChanged} from "./management-enhancement-state.js";
 import {MODEL_PARAMETERS} from "./management-model-parameters.js";
+import {modelCapabilitiesForDraft} from "./agent-config-model-presentation.js";
 import {storeRuntimeGuidance} from "./management-data-state.js";
 
 function activeConfig(panel) {
@@ -261,9 +262,8 @@ function decorateProviderGuidance(panel) {
     skillLoaderConflict(config, runtime), "skills-loader-conflict");
 }
 
-function decorateModelParameters(panel) {
+function decorateModelParameters(panel, capabilities) {
   const root = panel.shadowRoot;
-  const capabilities = activeCapabilities(panel);
   for (const spec of MODEL_PARAMETERS) {
     const field = root.querySelector(`#config-model [data-field="${spec.key}"]`);
     if (field?.querySelector(".capability-note")) continue;
@@ -316,11 +316,18 @@ function enhanceGroup(panel, name, dependencies, enhance) {
   groups.set(name, desired);
 }
 
+export function refreshModelGuidance(panel) {
+  const config = activeConfig(panel);
+  const capabilities = modelCapabilitiesForDraft(panel);
+  enhanceGroup(panel, "model", [MODEL_PARAMETERS.map((spec) => config[spec.key]), capabilities, panel._result?.options || panel._configData?.options],
+    () => decorateModelParameters(panel, capabilities));
+}
+
 export function enhanceConfigurationGuidance(panel) {
   if (!panel.shadowRoot) return;
   const config = activeConfig(panel);
   const capabilities = activeCapabilities(panel);
-  enhanceGroup(panel, "model", [MODEL_PARAMETERS.map((spec) => config[spec.key]), capabilities, panel._result?.options || panel._configData?.options], decorateModelParameters);
+  refreshModelGuidance(panel);
   enhanceGroup(panel, "dependencies", [config.conversation_continuity, config.web_search, config.archive_enabled, config.speech_processing_enabled, config.local_intents_enabled, panel._result?.local_handling || panel._configData?.local_handling], decorateDependencies);
   enhanceGroup(panel, "memory", [config.memory_retrieval_mode], decorateMemory);
   enhanceGroup(panel, "provider", [config.camera_inspection, config.chat_model, config.max_function_calls_per_conversation, config.api_mode, config.web_search, config.web_search_context, config.skills, activeRuntimeGuidance(panel)], decorateProviderGuidance);
