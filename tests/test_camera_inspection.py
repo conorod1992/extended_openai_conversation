@@ -163,10 +163,12 @@ def _agent(hass, streams):
 
 @pytest.mark.parametrize("capture", [False, True])
 @pytest.mark.parametrize("user_id", [None, "signed-in"])
-async def test_image_only_on_wire_once(hass, still, capture, user_id, request):
+@pytest.mark.parametrize("model", ["gpt-6.1-terra", "gpt-6.3-astra"])
+async def test_image_only_on_wire_once(hass, still, capture, user_id, model, request):
     entity, chat, create, sdk = _agent(
         hass, [_calls(_camera_call()), _answer(), _answer()]
     )
+    entity.subentry.data[CONF_CHAT_MODEL] = model
     manager = debug.get_debug_manager(hass, "provider", "assistant")
     manager.configure(enabled=True, capture_camera_frames=capture)
     with (
@@ -185,6 +187,7 @@ async def test_image_only_on_wire_once(hass, still, capture, user_id, request):
         )
     assert decision is False
     first, sent = (call.kwargs for call in create.await_args_list)
+    assert first["model"] == sent["model"] == model
     assert inspection.CAMERA_TOOL in {tool.get("name") for tool in first["tools"]}
     assert any(tool["type"] == "web_search" for tool in first["tools"])
     assert "tools" not in sent and "tool_choice" not in sent and sent["store"] is False

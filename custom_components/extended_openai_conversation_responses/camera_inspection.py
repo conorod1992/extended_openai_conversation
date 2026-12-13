@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 CAMERA_TOOL = "inspect_assist_camera_still"
 CAMERA_MODELS = frozenset(
-    {"gpt-6.1-terra", "gpt-6.2-sol", "gpt-6-luna", "gpt-6.2-astra"}
+    {"gpt-6.1-terra", "gpt-6.2-sol", "gpt-6-luna", "gpt-6.2-astra", "gpt-6.3-astra"}
 )
 CAMERA_DETAIL = "high"
 CAMERA_IMAGE_TOKEN_BUDGET = 2_048

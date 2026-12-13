@@ -1139,14 +1139,6 @@ async def _child_main() -> dict[str, Any]:
         try:
             entry = await _create_entry(hass)
             camera_turn = os.environ.get(_PROFILE_ENV) == _CAMERA_PROFILE
-            if camera_turn and os.environ[_MODEL_ENV] == "gpt-6.3-astra":
-                # Probe the candidate in this disposable process before
-                # granting the model access in the shipped allowlist.
-                from custom_components.extended_openai_conversation_responses import (
-                    camera_inspection,
-                )
-
-                camera_inspection.CAMERA_MODELS |= {"gpt-6.3-astra"}
             agent, effort = await _configure_agent(hass, entry, camera_turn=camera_turn)
             _require(
                 Path(inspect.getfile(type(agent)))

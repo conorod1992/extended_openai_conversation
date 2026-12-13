@@ -24,7 +24,7 @@ Administrator-only management operations are also enforced by the backend, not j
 
 Turn on **Enable camera inspection** under the assistant’s **General** settings. It is off by default. The assistant can then send one still from a camera exposed to Assist to OpenAI to answer a visual question such as “Is there a parcel at the front door?” If several cameras match, identify the one you want by name or area.
 
-Assist exposure is the camera allowlist. Signed-in requests also require the Home Assistant caller’s current read permission. Unsigned Assist requests use exposure and the assistant’s restrictions. Guest Mode blocks camera inspection. The effective model and provider route, including any Request Rule overrides, must use direct OpenAI Responses at `api.openai.com` with `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6-luna`, or `gpt-6.2-astra`.
+Assist exposure is the camera allowlist. Signed-in requests also require the Home Assistant caller’s current read permission. Unsigned Assist requests use exposure and the assistant’s restrictions. Guest Mode blocks camera inspection. The effective model and provider route, including any Request Rule overrides, must use direct OpenAI Responses at `api.openai.com` with `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6-luna`, `gpt-6.2-astra`, or `gpt-6.3-astra`.
 
 Use [Preview effective request](request-debugging.md#preview-effective-request-vs-request-debugging) to check whether the camera tool is available to your account. The assistant checks that the camera it offered is still the same Home Assistant entity and that access still applies before retrieving and sending the image. If the camera is replaced or access changes during the request, review the camera and its exposure before asking again.
 
