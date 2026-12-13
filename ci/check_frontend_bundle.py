@@ -122,7 +122,9 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # Camera permissions and debugging, shortcuts, timing upgrades and live
 # model controls on the mobile shell bring JS to 993,171 bytes. HA fragment
 # navigation and assistant isolation add 251 bytes, including 57 in the entry.
-CEILINGS = {"javascript": 993_500, "css": 65_000, "management_entry": 132_500}
+# Request Rule creation modes, satellite replay settings and requested-call
+# help bring total JS to 995,897 bytes. Keep the existing entry and CSS limits.
+CEILINGS = {"javascript": 995_950, "css": 65_000, "management_entry": 132_500}
 
 
 def measure(dist: Path) -> dict[str, int]:

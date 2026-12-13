@@ -1880,7 +1880,7 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
     const mine = record => record && record.agentId === agentId && record.entryId === entryId
       && record.epoch === epoch && record.revision === revision && record.authenticated();
     const renderMetadata = () => {
-      // The command list shares its form with Shortcuts. Keep the current
+      // The command list shares its form with Request Rule creation. Keep the current
       // keyboard position, even if the user moved on after a search.
       const root = this.shadowRoot, active = root?.activeElement;
       const id = active?.closest?.("[data-shortcut-settings]") && active.id;

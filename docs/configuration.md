@@ -190,7 +190,7 @@ data:
 response_variable: result
 ```
 
-The response contains final `response` text, the `conversation_id`, and `handled_locally`. Optional agent, conversation, device, satellite, and language fields preserve available context. The Request Rules page can run the same real path from **Run live request**. Testing can perform Home Assistant actions; it is not a dry run.
+The response contains final `response` text, the `conversation_id`, and `handled_locally`. When a local handler identifies the intent, the response also includes `matched_intent`. Optional agent, conversation, device, satellite, and language fields preserve available context. The Request Rules page can run the same real path from **Run live request**. Testing can perform Home Assistant actions; it is not a dry run.
 
 ## Context management
 

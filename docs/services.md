@@ -30,7 +30,7 @@ response_variable: result
 
 The action also accepts `conversation_id`, `device_id`, `satellite_id`, and `language` where relevant. `agent_id` can be omitted when only one integration agent is available.
 
-The response retains `response`, `conversation_id`, and local-handling metadata. It also returns `successful`, `error_code`, `error_message`, `continue_conversation`, and the structured `intent_response`. Automations can check `successful` before using the answer and honor `continue_conversation` for follow-up turns.
+The response includes `response`, `conversation_id` and `handled_locally`. A locally matched intent also returns `matched_intent` (for example, `HassTurnOn` or `ExtendedBroadcast`). A Request Rule match returns `matched_rule` and `captured_values`. When no intent matched, the `matched_intent` key is absent. It also returns `successful`, `error_code`, `error_message`, `continue_conversation`, and the structured `intent_response`. Automations can check `successful` before using the answer and honor `continue_conversation` for follow-up turns.
 
 ## Update provider settings
 

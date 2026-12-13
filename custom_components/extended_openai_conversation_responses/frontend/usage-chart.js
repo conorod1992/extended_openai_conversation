@@ -264,7 +264,7 @@ export function renderUsageDiagnostics(panel, result = {}) {
         <section class="usage-diagnostic-panel"><h3>Activity</h3><div class="usage-facts">
           <div class="usage-fact"><span>Conversation runs</span><strong>${formatUsageNumber(summary.run_count)}</strong></div>
           <div class="usage-fact"><span>Provider requests</span><strong>${formatUsageNumber(summary.api_request_count)}</strong></div>
-          <div class="usage-fact"><span>Tool calls</span><strong>${formatUsageNumber(summary.tool_call_count)}</strong></div>
+          <div class="usage-fact"><span>Tool calls requested</span><strong>${formatUsageNumber(summary.tool_call_count)}</strong><small>Includes calls the model requested even if they never ran.</small></div>
           <div class="usage-fact"><span>Web-search runs</span><strong>${formatUsageNumber(summary.web_search_run_count)}</strong></div>
           <div class="usage-fact"><span>Retained runs without provider requests</span><strong>${localRunCount}</strong><small>Selected period; individual run retention may exclude older runs.</small></div>
           <div class="usage-fact"><span>Failed provider requests</span><strong>${formatUsageNumber(summary.failed_request_count)}</strong></div>

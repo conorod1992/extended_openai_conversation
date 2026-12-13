@@ -13,6 +13,9 @@ test("Only wider grants need review, including a change of selected accounts", (
   assert.equal(permissionChangeText(selected, {...selected, prompt:"changed"}), "");
   assert.equal(permissionChangeText(selected, {...selected, shortcut_creators:["b"]}), "");
   assert.equal(permissionChangeText(anyone, selected), "");
+  const disabled = {...anyone, shortcut_creation_mode:"disabled"};
+  assert.equal(permissionChangeText(selected, disabled), "");
+  assert.match(permissionChangeText(disabled, anyone), /shared satellites/);
   assert.equal(permissionChangeText(selected, {shortcut_creation:"off"}), "");
   assert.match(permissionChangeText(selected, {...selected, shortcut_creators:["b", "c"]}), /1 account added/);
   assert.match(permissionChangeText({...selected, shortcut_creators:"a,b"}, selected), /2 accounts added/);

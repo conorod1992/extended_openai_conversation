@@ -1638,7 +1638,7 @@ async def _async_add_configured_assistant(
                         subentry.title,
                         subentry.data,
                     ),
-                    "Imported shortcut permissions could not be durably verified",
+                    "Imported Request Rule permissions could not be durably verified",
                 )
             except Exception:
                 hass.config_entries.async_remove_subentry(entry, subentry.subentry_id)

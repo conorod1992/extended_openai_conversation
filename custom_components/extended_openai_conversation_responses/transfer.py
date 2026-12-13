@@ -424,7 +424,7 @@ async def async_user_scope_mapping_plan(
             )
         if destination_id in ineligible_destinations:
             purpose = (
-                "shortcut creation"
+                "Request Rule creation"
                 if source_id in shortcut_sources
                 else "Voice Identity"
                 if source_id in voice_sources

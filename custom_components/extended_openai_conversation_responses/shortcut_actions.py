@@ -54,7 +54,9 @@ def shortcut_records(actions: Any, *, stored: bool = False) -> list[dict[str, An
                 or not isinstance(target := action.get("target"), Mapping)
                 or target.keys() != {"entity_id"}
             ):
-                raise ValueError("Shortcuts require a single fixed entity per action")
+                raise ValueError(
+                    "Conversational Request Rules require a single fixed entity per action"
+                )
             entity = target["entity_id"]
             # HA's target picker can round-trip a singleton as a list.
             if isinstance(entity, list) and len(entity) == 1:
@@ -147,7 +149,9 @@ async def async_run_shortcut(
     dispatching = False
     try:
         if context is None:
-            raise HomeAssistantError("Shortcut invocation requires a request context")
+            raise HomeAssistantError(
+                "Request Rule invocation requires a request context"
+            )
         records = shortcut_records(actions, stored=True)
         targets = {record["service_data"]["entity_id"] for record in records}
         plan = await async_prepare_shortcut(hass, context, records)
@@ -178,7 +182,7 @@ async def async_run_shortcut(
                         for entity_id in ids
                     )
                 ):
-                    raise HomeAssistantError("Shortcut permission changed")
+                    raise HomeAssistantError("Request Rule permission changed")
 
         def before_dispatch(_hass: HomeAssistant, ids: set[str]) -> None:
             nonlocal dispatching
@@ -213,7 +217,7 @@ async def async_run_shortcut(
             completed += 1
             dispatching = False
     except Exception as err:
-        log_handled_failure(_LOGGER, "Shortcut stopped", err)
+        log_handled_failure(_LOGGER, "Request Rule stopped", err)
         prefix = (
             f"Completed {completed} of {len(actions)} actions. " if completed else ""
         )
@@ -223,5 +227,5 @@ async def async_run_shortcut(
             return prefix + GUEST_MODE_UNAVAILABLE
         return (
             prefix or f"{failure_response} "
-        ) + "Shortcut stopped. Check the targets, Assist exposure and permissions."
+        ) + "Request Rule stopped. Check the targets, Assist exposure and permissions."
     return None

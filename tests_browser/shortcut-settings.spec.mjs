@@ -1,18 +1,26 @@
 import {expect, test} from "@playwright/test";
 import {expectHarnessClean, fixtureUrl, trackPageErrors} from "./browser-helpers.mjs";
 
-test("shortcut creation is off by default and discloses shared satellite access on mobile", async ({page}) => {
+test("Request Rule creation is disabled by default and discloses shared satellite access on mobile", async ({page}) => {
   const diagnostics = trackPageErrors(page);
   await page.setViewportSize({width: 390, height: 844});
   await page.goto(fixtureUrl("capabilities/home-assistant"));
   const panel = page.locator("extended-openai-management-panel");
-  const policy = panel.getByLabel("Who can create shortcuts?", {exact: true});
-  const guest = panel.getByRole("switch", {name: "Allow shortcut creation during Guest Mode"});
-  const disclosure = panel.getByText("Anyone speaking to a shared satellite using this assistant can create eligible shortcuts.");
-  await expect(policy).toHaveValue("off");
+  const policy = panel.getByLabel("Who can create Request Rules?", {exact: true});
+  const mode = panel.getByLabel("Creation mode", {exact: true});
+  const guest = panel.locator("#config-shortcut_creation_in_guest_mode");
+  const disclosure = panel.getByText("Anyone speaking to a shared satellite using this assistant can create Request Rules.");
+  await expect(mode).toHaveValue("disabled");
+  await expect(panel.getByRole("heading", {name:"Request Rule creation"})).toBeVisible();
+  await expect(policy).toBeHidden();
+  await expect(guest).toBeHidden();
   await expect(guest).toBeDisabled();
   await expect(guest).not.toBeChecked();
   await expect(disclosure).toBeHidden();
+  await mode.press("End");
+  await expect(mode).toHaveValue("proactive");
+  await expect(mode).toHaveAccessibleDescription(/occasionally suggest/);
+  await expect(policy).toHaveValue("admins");
   await policy.focus();
   await policy.press("End");
   await expect(policy).toHaveValue("anyone");
@@ -31,7 +39,7 @@ test("shortcut creation is off by default and discloses shared satellite access 
   await confirm.getByRole("button", {name: "Save permissions"}).press("Enter");
   await expect.poll(() => page.evaluate(() => browserHarness.calls
     .findLast((call) => call.section === "configuration" && call.action === "save")?.config))
-    .toMatchObject({shortcut_creation: "anyone", shortcut_creation_in_guest_mode: true});
+    .toMatchObject({shortcut_creation_mode: "proactive", shortcut_creation: "anyone", shortcut_creation_in_guest_mode: true});
   await expectHarnessClean(page, diagnostics);
 });
 
@@ -43,8 +51,9 @@ test("selected shortcut creators use Home Assistant IDs and the existing Save", 
   });
   await page.goto(fixtureUrl("capabilities/home-assistant"));
   const panel = page.locator("extended-openai-management-panel");
-  const policy = panel.getByLabel("Who can create shortcuts?", {exact: true});
-  await expect(policy).toHaveValue("off");
+  const policy = panel.getByLabel("Who can create Request Rules?", {exact: true});
+  await panel.locator("#config-shortcut_creation_mode").selectOption("on_request");
+  await expect(policy).toHaveValue("admins");
   await page.evaluate(() => {
     const hass = browserHarness.hass;
     const call = hass.callWS.bind(hass);
@@ -60,14 +69,14 @@ test("selected shortcut creators use Home Assistant IDs and the existing Save", 
       element.dispatchEvent(new CustomEvent("value-changed", {detail: {value}, bubbles: true}));
     }, id);
   }
-  await expect(panel.getByRole("list", {name: "Selected shortcut creators"}).getByRole("listitem")).toHaveCount(2);
+  await expect(panel.getByRole("list", {name: "Selected Request Rule creators"}).getByRole("listitem")).toHaveCount(2);
   await panel.getByRole("button", {name: "Remove Alex"}).click();
   await panel.getByRole("button", {name: "Save changes", exact: true}).click();
   await expect(panel.locator("#confirm-dialog")).toContainText("Selected signed-in users (1)");
   await expect(panel.locator("#confirm-dialog")).toContainText("1 account added");
   await panel.getByRole("button", {name: "Save permissions"}).click();
   await expect.poll(() => page.evaluate(() => browserHarness.getState().configuration.config))
-    .toMatchObject({shortcut_creation: "selected", shortcut_creators: ["shortcut-user-b"]});
+    .toMatchObject({shortcut_creation_mode: "on_request", shortcut_creation: "selected", shortcut_creators: ["shortcut-user-b"]});
 });
 
 for (const persisted of [false, true]) {
@@ -126,6 +135,7 @@ for (const width of [320, 1280]) {
     await guidance.getByRole("button", {name:"Review model"}).press("Enter");
     await expect(panel.locator("#config-chat_model")).toBeFocused();
     await panel.evaluate(el => el._navigate("capabilities", "home-assistant"));
+    await panel.locator("#config-shortcut_creation_mode").selectOption("on_request");
     await panel.locator("#config-shortcut_creation").press("End");
     await panel.locator("#config-shortcut_creation_in_guest_mode").press("Space");
     await panel.evaluate(el => el._navigate("assistant", "prompt-context"));
@@ -189,8 +199,8 @@ for (const bundled of [false, true]) {
     });
     const findCreators = async () => {
       await revealSearch();
-      await search.fill("Selected shortcut creators");
-      await panel.locator(".settings-result").filter({hasText:"Selected shortcut creators"}).first().press("Enter");
+      await search.fill("Selected Request Rule creators");
+      await panel.locator(".settings-result").filter({hasText:"Selected Request Rule creators"}).first().press("Enter");
       await page.waitForFunction(() => !!window.finishCommands);
     };
     const finish = async fail => {
@@ -198,15 +208,17 @@ for (const bundled of [false, true]) {
       await expect(panel.locator(fail ? "#retry-local-handling" : '[data-local-intent-exclusion][value="HassTurnOn"]')).toHaveCount(1);
     };
     await findCreators();
-    const policy = panel.getByLabel("Who can create shortcuts?", {exact:true});
-    await expect(policy).toBeFocused();
+    const policy = panel.getByLabel("Who can create Request Rules?", {exact:true});
+    const mode = panel.locator("#config-shortcut_creation_mode");
+    await expect(mode).toBeFocused();
     await finish(bundled);
-    await expect(policy).toBeFocused();
-    await expect(policy).toBeInViewport();
-    await expect(policy).toHaveValue("off");
+    await expect(mode).toBeFocused();
+    await expect(mode).toBeInViewport();
+    await expect(mode).toHaveValue("disabled");
     await expect(panel.locator("#shortcut-user-picker")).toBeHidden();
     expect(await panel.evaluate(host => !!host._configDirty)).toBe(false);
 
+    await mode.selectOption("on_request");
     await policy.selectOption("selected");
     await findCreators();
     const label = panel.locator("#shortcut-picker-label");
@@ -230,6 +242,45 @@ for (const bundled of [false, true]) {
     await search.focus();
     await finish(!bundled);
     await expect(search).toBeFocused();
+    await expectHarnessClean(page, errors);
+  });
+}
+
+for (const bundled of [false, true]) {
+  test("Disabling rule creation preserves the audience and saves repeat independently, bundle=" + bundled, async ({page}) => {
+    const errors = trackPageErrors(page);
+    await page.goto(fixtureUrl("capabilities/home-assistant", bundled ? "&bundle=1" : ""));
+    const panel = page.locator("extended-openai-management-panel");
+    const mode = panel.getByLabel("Creation mode", {exact:true});
+    const policy = panel.getByLabel("Who can create Request Rules?", {exact:true});
+    const guest = panel.locator("#config-shortcut_creation_in_guest_mode");
+    const repeat = panel.locator("#config-repeat_last_response");
+    const save = panel.getByRole("button", {name:"Save changes", exact:true});
+    const config = () => page.evaluate(() => browserHarness.getState().configuration.config);
+    await expect(repeat).toBeChecked();
+    await mode.selectOption("on_request");
+    await policy.selectOption("anyone");
+    await guest.press("Space");
+    await save.click();
+    await panel.getByRole("button", {name:"Save permissions"}).click();
+    await expect.poll(config).toMatchObject({shortcut_creation_mode:"on_request", shortcut_creation:"anyone", shortcut_creation_in_guest_mode:true});
+    await mode.selectOption("disabled");
+    await expect(policy).toBeHidden();
+    await expect(guest).toBeHidden();
+    await repeat.press("Space");
+    await save.click();
+    await expect.poll(config).toMatchObject({
+      shortcut_creation_mode:"disabled", shortcut_creation:"anyone", shortcut_creation_in_guest_mode:true, repeat_last_response:false,
+    });
+    await expect(repeat).not.toBeChecked();
+    await expect(policy).toBeHidden();
+    await mode.selectOption("proactive");
+    await expect(policy).toHaveValue("anyone");
+    await expect(guest).toBeChecked();
+    await save.click();
+    await expect(panel.locator("#confirm-dialog")).toContainText("shared satellites");
+    await panel.getByRole("button", {name:"Save permissions"}).click();
+    await expect.poll(config).toMatchObject({shortcut_creation_mode:"proactive", repeat_last_response:false});
     await expectHarnessClean(page, errors);
   });
 }

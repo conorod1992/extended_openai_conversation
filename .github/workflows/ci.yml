@@ -428,6 +428,7 @@ jobs:
             tests_real_ha/test_knowledge_provider_wire_e2e.py \
             tests_real_ha/test_live_config_mutation_semantics.py \
             tests_real_ha/test_local_intent_exclusions.py \
+            tests_real_ha/test_satellite_repeat.py \
             tests_real_ha/test_management_typed_yaml.py \
             tests_real_ha/test_memory_intent_provider_wire.py \
             tests_real_ha/test_model_catalog.py \

@@ -10,7 +10,7 @@ This is separate from Home Assistant's **Enable debug logging**, which records i
 
 Under **Assistant → Prompt & context**, **Preview effective request** shows the instructions, context, available tools and request settings for a brand-new message. It runs locally without calling the provider or saving changes. Review anything you copy because it can include private instructions or Home Assistant entity state.
 
-For camera inspection and [voice shortcuts](request-rules.md#create-a-shortcut-by-voice), the preview reflects your signed-in account and current settings. An unsigned satellite request or a Request Rule override can have different tools. Previewing does not fetch a camera frame, create a rule or run a device action.
+For camera inspection and [Request Rule creation](request-rules.md#create-a-request-rule-in-conversation), the preview reflects your signed-in account and current settings. An unsigned satellite request or a Request Rule override can have different tools. Previewing does not fetch a camera frame, create a rule or run a device action.
 
 Because it is only a preview, it cannot include details that exist only during a real conversation, such as the actual user message, previous conversation/tool-call history, memories chosen for that request, credentials, or provider-only framing.
 

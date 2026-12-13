@@ -124,6 +124,7 @@ export function renderLocalHandling(panel, config) {
     : `${conflictNames.length} Assist pipelines using this agent still have Home Assistant's Prefer local handling turned on: ${conflictNames.join(", ")}.`;
   return `<div class="config-stack local-handling-layout">
     ${renderShortcutSettings(panel, config, select, toggle)}
+    ${toggle(panel,"repeat_last_response","Repeat last response",config.repeat_last_response ?? true,"Anyone at the same Assist satellite can say “repeat that” within two minutes. EOAI repeats the last conversation answer locally if available. Otherwise, normal handling applies. Guest Mode and incoming broadcasts are excluded.")}
     ${unavailable ? '<p role="status">Home Assistant command types are unavailable. <button type="button" class="secondary" id="retry-local-handling">Retry command list</button></p>' : ""}
     ${toggle(panel,"local_intents_enabled","Use Extended OpenAI local handling",config.local_intents_enabled,"Request Rules run first, then built-in commands. Unmatched or excluded commands continue to Function Tools or the AI model.",state.supported === false)}
     ${state.supported === false ? `<div class="notice warning local-handling-warning" role="status"><div class="local-handling-warning-title"><ha-icon icon="mdi:alert-outline" aria-hidden="true"></ha-icon><strong>Local handling is not available</strong></div><p>This Home Assistant version does not provide the local command interface this feature needs. Extended OpenAI will continue to use the AI path normally.</p></div>` : ""}

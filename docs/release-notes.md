@@ -34,7 +34,7 @@ These notes cover the changes since 6.8.3.
 - **Request Rules** can run native Home Assistant actions locally, send
   original, captured or custom input to AI, or change the settings for the
   current conversation. Native conditions, response variables and rule groups
-  support more complex shortcuts. [Request Rules](features/request-rules.md)
+  support more complex rules. [Request Rules](features/request-rules.md)
 - **Configuration** lives in the **Extended OpenAI** sidebar for conversation
   assistants. Related settings share a draft and dedicated editors keep their
   own save controls. AI Task retains its Home Assistant options flow.

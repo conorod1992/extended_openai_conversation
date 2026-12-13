@@ -102,6 +102,7 @@
     "tests_real_ha/test_runtime_stress.py",
     "tests_real_ha/test_same_title_subentry_recreation.py",
     "tests_real_ha/test_sampling_validation.py",
+    "tests_real_ha/test_satellite_repeat.py",
     "tests_real_ha/test_script_structure_inspection.py",
     "tests_real_ha/test_script_transformer_migration.py",
     "tests_real_ha/test_service_handler_contracts.py",
@@ -904,6 +905,12 @@
       "job": "stable",
       "selector": "tests_real_ha/",
       "reason": "Live ChatLog admission isolation is exercised by the genuine HA acceptance version matrix; Enhanced retains separate Guest stress campaigns."
+    },
+    "tests_real_ha/test_satellite_repeat.py": {
+      "workflow": "ci.yml",
+      "job": "stable-test",
+      "selector": "tests_real_ha/test_satellite_repeat.py",
+      "reason": "Satellite replay runs in the stable coverage suite and ordinary genuine HA acceptance."
     },
     "tests_real_ha/test_sampling_validation.py": {
       "workflow": "real-ha.yml",

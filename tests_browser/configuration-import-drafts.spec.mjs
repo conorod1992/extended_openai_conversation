@@ -141,7 +141,7 @@ for (const bundled of [false, true]) {
       await expect(summary).not.toContainText(warning);
       await panel.locator("#import-preview").click();
       await expect(apply).toBeEnabled();
-      await expect(summary).toContainText("Shortcut creation will be off.");
+      await expect(summary).toContainText("Request Rule creation will be disabled.");
     };
     for (const mode of ["new", "current"]) {
       await panel.locator('input[name="import-mode"][value="' + mode + '"]').check();

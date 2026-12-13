@@ -32,6 +32,8 @@ async def test_permission_recovery_read_supplies_disabled_defaults(hass, hass_ad
     )
     assert snapshot["config"]["camera_inspection"] is False
     assert snapshot["config"]["shortcut_creation"] == "off"
+    assert snapshot["config"]["shortcut_creation_mode"] == "disabled"
+    assert snapshot["config"]["repeat_last_response"] is True
     assert snapshot["config"]["shortcut_creators"] == []
     assert snapshot["config"]["shortcut_creation_in_guest_mode"] is False
 
@@ -89,8 +91,19 @@ async def test_camera_and_shortcut_preview_matches_the_signed_in_first_request(
         ]
 
     draft = (await command("get"))["config"]
+    assert draft["shortcut_creation_mode"] == "on_request"
     request = await command("request_preview", config=draft)
     offered = tools(request)
+    proactive = await command(
+        "request_preview", config=draft | {"shortcut_creation_mode": "proactive"}
+    )
+    assert tools(proactive) == offered
+    assert any("may suggest a Request Rule" in note for note in proactive["notes"])
+    assert not any("may suggest a Request Rule" in note for note in request["notes"])
+    disabled = await command(
+        "request_preview", config=draft | {"shortcut_creation_mode": "disabled"}
+    )
+    assert SHORTCUT_TOOL_NAME not in str(tools(disabled))
     names = {tool.get("name") for tool in offered}
     assert {CAMERA_TOOL, SHORTCUT_TOOL_NAME} <= names
     assert cam.entity_id in str(offered)

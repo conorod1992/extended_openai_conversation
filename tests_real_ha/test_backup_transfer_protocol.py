@@ -316,6 +316,7 @@ async def test_restore_reviews_exact_privacy_references_and_revalidates_destinat
             "voice_device_mappings": assignments,
             "camera_inspection": True,
             "shortcut_creation": "selected",
+            "shortcut_creation_mode": "proactive",
             "shortcut_creators": ["source-owner"],
             "shortcut_creation_in_guest_mode": True,
         }
@@ -348,8 +349,8 @@ async def test_restore_reviews_exact_privacy_references_and_revalidates_destinat
     result = preview["result"]
     assert result["preview"]["enables_camera_inspection"] is True
     assert result["preview"]["shortcut_creation"] == {
-        "current": {"policy": "off", "selected_users": 0, "guest_mode": False},
-        "restored": {"policy": "selected", "selected_users": 1, "guest_mode": True},
+        "current": {"mode": "disabled", "policy": "off", "selected_users": 0, "guest_mode": False},
+        "restored": {"mode": "proactive", "policy": "selected", "selected_users": 1, "guest_mode": True},
     }
     references = result["preview"]["destination_references"]
     assert references["requires_acknowledgement"] is True
@@ -388,6 +389,7 @@ async def test_restore_reviews_exact_privacy_references_and_revalidates_destinat
     restored = _conversation_subentry(entry).data
     assert restored["camera_inspection"] is True
     assert restored["shortcut_creation"] == "selected"
+    assert restored["shortcut_creation_mode"] == "proactive"
     assert restored["shortcut_creators"] == ["destination-owner"]
     assert restored["shortcut_creation_in_guest_mode"] is True
     assert restored["guest_excluded_areas"] == [area.id, area.name]

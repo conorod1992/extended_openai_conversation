@@ -91,6 +91,8 @@ const diagnosticHtml = renderUsageDiagnostics({
   runs:{runs:[{run_id:"run-1",completed_at:"2026-08-29T12:00:00+00:00",successful:false,error_type:"TimeoutError",request_count:2,duration_ms:3000}]},
 });
 assert.match(diagnosticHtml, /Usage diagnostics/);
+assert.match(diagnosticHtml, /Tool calls requested<\/span><strong>2<\/strong>/);
+assert.match(diagnosticHtml, /even if they never ran/);
 assert.match(diagnosticHtml, /Cached input/);
 assert.match(diagnosticHtml, /50\.0%/);
 assert.match(diagnosticHtml, /Models/);

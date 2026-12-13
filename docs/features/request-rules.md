@@ -1,6 +1,6 @@
 # Request Rules
 
-Request Rules examine text received by Extended OpenAI Conversation before its normal provider request. They provide deterministic local voice shortcuts and AI-routing commands without asking a model to interpret the trigger.
+Request Rules examine text received by Extended OpenAI Conversation before its normal provider request. They match requests locally and can run actions or route a request to AI.
 
 Open **Extended OpenAI > Capabilities > Request Rules**. Rules, groups, matching defaults, and equivalent phrases are stored locally per conversation agent and included in that agent's backup.
 
@@ -8,18 +8,32 @@ Request Rules only see text that Home Assistant routes to this conversation agen
 
 Rules are checked in the order shown. The first text match whose **Only when** conditions pass handles the request; a false condition skips that rule. An AI handoff, failed action, denied Guest Mode action, or rule evaluation error stops further matching. Put steps that should run together in one rule, and use **Continue to AI** for a handoff after eligible local completion. Older rules that used **Continue matching** may [require repair](#repairing-rules-that-used-continue-matching).
 
-## Create a shortcut by voice
+## Create a Request Rule in conversation
 
-Open **Capabilities → Home Assistant & local handling → Shortcuts** for the assistant. **Who can create shortcuts?** defaults to **Off**. You can allow **Admins only**, **Selected signed-in users**, or **Anyone using this assistant**. Anyone includes unsigned requests from shared satellites. Guest Mode blocks creation unless you also allow it there. Guest tool and device restrictions still apply.
+Open **Capabilities → Home Assistant & local handling → Request Rule creation** and choose a **Creation mode** for this assistant.
+
+- **Disabled** is the default. The assistant cannot create rules in conversation. Existing rules still work.
+- **On request** lets you ask the assistant to create a rule. Assistants that previously allowed creation keep their existing audience in this mode.
+- **Proactive** also lets the assistant occasionally suggest a useful rule after an action. A suggestion does not save a rule. Ask to save it in a separate request.
+
+Under **Who can create Request Rules?**, choose **Administrators only**, **Selected signed-in users**, or **Anyone using this assistant**. Anyone includes people speaking through shared satellites without signing in. Guest Mode blocks creation unless you allow it here. Guest Mode tool and device restrictions still apply. Disabling creation keeps your audience settings for next time.
 
 Try “When I say movie night, turn off the hall light and set the lounge light to 20 percent.” The built-in creation tool saves an enabled Request Rule with an exact trigger phrase. The tool does not run the actions. Check the rule under **Capabilities → Request Rules**. If the assistant cannot confirm the save, check there before asking again. **Preview match** tests the trigger without running it.
 
 - Use one to five immediate actions. Each action can turn one Assist-exposed light or media player on or off. Turning on a light can also set brightness from 1 to 100 percent.
-- Creation permission controls who can save new shortcuts. Turning it off leaves saved rules in place. Disable or delete a rule to stop it. When someone uses the phrase, the assistant checks current exposure, the caller's control permissions for signed-in requests, and Guest Mode restrictions. Unsigned requests have no signed-in user's permissions.
+- Disable or delete a saved rule to stop it. When someone uses the phrase, the assistant checks current exposure, the caller's control permissions for signed-in requests, and Guest Mode restrictions. Unsigned requests have no signed-in user's permissions.
 - If an action is denied or its outcome is uncertain, later steps stop. Earlier steps may already have run. Check the devices before repeating the phrase.
-- Editing or duplicating a voice shortcut keeps these action limits. For scripts, templates or an AI handoff, create a separate rule. Existing manually authored rules keep their normal script behavior.
+- Editing or duplicating a rule created in conversation keeps these action limits. For scripts, templates or an AI handoff, create a separate rule. Existing manually authored rules keep their normal script behavior.
 
 If a configured Function Tool already uses `create_request_rule`, it keeps that name and the built-in creation tool stays unavailable. Rename the configured tool if you want to enable built-in creation.
+
+### When Proactive can suggest a rule
+
+For example, after dimming the lounge light and turning on the TV, the assistant might ask “Would you like to call that movie night?” To save it, say “Create a Request Rule for movie night with those actions.” If the conversation has changed, include the actions again.
+
+EOAI looks for a successful first round of supported immediate actions through the native `execute_service` or `execute_service_single` functions. It considers a specific light brightness or actions on multiple distinct entities. It skips matching fixed actions already saved as a local rule, even when the rule is disabled. A single on/off request, a delayed action, a failed call or a locally handled command does not trigger a suggestion prompt.
+
+EOAI adds a short instruction to the normal follow-up request to the model. It allows one such prompt per assistant in 24 hours, even if the model decides to skip the suggestion. Reloading the assistant or restarting Home Assistant resets that limit. The limit applies to these prompts, not to explicit requests to create rules. The model decides what to say.
 
 ## Build a rule
 

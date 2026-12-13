@@ -11,8 +11,8 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .agent_config import configured_function_tools_from_data
 from .agent_maintenance import get_agent_maintenance_gate
-from .const import CONF_SHORTCUT_CREATION, DOMAIN
-from .function_tool_policy import runtime_function_tool_name
+from .const import DOMAIN
+from .function_tool_policy import is_shortcut_creation_tool, runtime_function_tool_name
 from .guest_mode import (
     GuestCapabilityPolicy,
     GuestModeDenied,
@@ -20,8 +20,13 @@ from .guest_mode import (
     resolve_guest_policy,
 )
 from .ha_permissions import cached_ha_user
+from .ha_tool_result_compat import (
+    is_tool_result_content,
+    tool_result_data,
+    tool_result_has_execution_error,
+)
 from .mutation_outcomes import mutation_failure
-from .native_action_plan import require_current_action
+from .native_action_plan import require_current_action, stock_native_implementation
 from .request_rules import (
     MAX_RULE_NAME_LENGTH,
     REQUEST_RULES_UNAVAILABLE,
@@ -34,10 +39,104 @@ from .shortcut_actions import (
     require_shortcut_exposure,
     shortcut_records,
 )
-from .shortcut_policy import shortcut_guest_allows, shortcut_policy_allows
+from .shortcut_policy import (
+    creation_mode,
+    shortcut_guest_allows,
+    shortcut_policy_allows,
+)
 
 SHORTCUT_TOOL_TYPE = "simple_request_rule"
 SHORTCUT_TOOL_NAME = runtime_function_tool_name(SHORTCUT_TOOL_TYPE, "create")
+
+
+RULE_SUGGESTION = (
+    "Only if this looks like a genuinely useful recurring routine, briefly suggest "
+    "one memorable phrase for a Request Rule. Skip one-offs, duplicates and declined "
+    "ideas. Invite an explicit save request in a later turn. Never save now."
+)
+SUGGESTION_INTERVAL = 24 * 60 * 60
+
+
+def suggestion_candidate(
+    tools: Sequence[Mapping[str, Any]],
+    calls: Sequence[Any],
+    content: Sequence[Any],
+    can_suggest: Callable[[list[dict[str, Any]]], bool],
+) -> bool:
+    """Consider only supported, successful, immediate actions from this round."""
+    if not 1 <= len(calls) <= MAX_SHORTCUT_ACTIONS or not any(
+        map(is_shortcut_creation_tool, tools)
+    ):
+        return False
+    native = {
+        tool["spec"]["name"]: implementation
+        for tool in tools
+        if (implementation := stock_native_implementation(tool)) is not None
+    }
+    # Match the actual exchange, never a successful older call in history.
+    results = content[-len(calls) :]
+    if len(results) != len(calls):
+        return False
+    actions: list[dict[str, Any]] = []
+    for call, result in zip(calls, results, strict=True):
+        implementation = native.get(call.tool_name)
+        args = call.tool_args
+        if (
+            not implementation
+            or not isinstance(args, Mapping)
+            or not is_tool_result_content(result)
+            or result.tool_call_id != call.id
+            or getattr(result, "tool_name", None) != call.tool_name
+            or tool_result_has_execution_error(result)
+        ):
+            return False
+        payload = tool_result_data(result)
+        returned = payload.get("result") if isinstance(payload, dict) else None
+        if "timing" in args and args["timing"] != {"mode": "now"}:
+            return False
+        if implementation == "execute_service":
+            if args.keys() - {"list", "timing"}:
+                return False
+            rows = args.get("list")
+        else:
+            rows = [{key: value for key, value in args.items() if key != "timing"}]
+            returned = [returned]
+        if (
+            not isinstance(rows, list)
+            or not 1 <= len(rows) <= MAX_SHORTCUT_ACTIONS - len(actions)
+            or not isinstance(returned, list)
+            or len(returned) != len(rows)
+        ):
+            return False
+        for row, receipt in zip(rows, returned, strict=True):
+            if (
+                not isinstance(receipt, Mapping)
+                or receipt.get("success") is not True
+                or not isinstance(row, Mapping)
+                or row.keys() != {"domain", "service", "service_data"}
+                or not isinstance(data := row["service_data"], Mapping)
+            ):
+                return False
+            actions.append(
+                {
+                    "action": f"{row['domain']}.{row['service']}",
+                    "target": {"entity_id": data.get("entity_id")},
+                    "data": {
+                        key: value for key, value in data.items() if key != "entity_id"
+                    },
+                }
+            )
+    try:
+        records = shortcut_records(actions, stored=True)
+    except ValueError:
+        return False
+    # A basic one-device toggle hardly benefits from another name.
+    targets = {record["service_data"]["entity_id"] for record in records}
+    return (
+        len(targets) == len(actions)
+        and (len(actions) > 1 or bool(actions[0]["data"]))
+        and can_suggest(records)
+    )
 
 
 def _shortcut_name_taken(catalogue: Sequence[Mapping[str, Any]]) -> bool:
@@ -57,22 +156,22 @@ def shortcut_unavailable_reason(
     catalogue: Sequence[Mapping[str, Any]],
 ) -> str | None:
     """Use one eligibility decision for a request and its management preview."""
-    if options.get(CONF_SHORTCUT_CREATION, "off") == "off":
-        return "Shortcut creation is off."
+    if creation_mode(options) == "disabled":
+        return "Request Rule creation is disabled."
     if _shortcut_name_taken(catalogue):
         return (
             f"A configured function already uses {SHORTCUT_TOOL_NAME}. "
-            "Rename it in Functions to enable voice shortcut creation."
+            "Rename it in Functions to enable Request Rule creation."
         )
     user = (
         cached_ha_user(hass, context.user_id) if context and context.user_id else None
     )
     if not shortcut_policy_allows(options, context, user):
-        return "This caller cannot create shortcuts for this assistant."
+        return "This caller cannot create Request Rules for this assistant."
     if not guest_available or not shortcut_guest_allows(
         options, policy, configured_tools
     ):
-        return "The current Guest Mode policy does not allow shortcut creation."
+        return "The current Guest Mode policy does not allow Request Rule creation."
     return None
 
 
@@ -82,8 +181,9 @@ def shortcut_creation_tool() -> dict[str, Any]:
         "spec": {
             "name": SHORTCUT_TOOL_NAME,
             "description": (
-                "Save a shortcut only when the user explicitly asks to create one, "
-                "such as 'when I say movie night'. Ask for clarification if the exact "
+                "Save a Request Rule only when the user explicitly asks to create one, "
+                "such as 'when I say movie night'. Only suggest rules when instructed. "
+                "A suggestion is not consent. Ask for clarification if the exact "
                 "phrase or target is ambiguous. Use the actual entity IDs. Do not "
                 "execute any actions in the creation turn. Preserve the requested phrase "
                 "and report any conflict. Call this tool at most once per turn. "
@@ -158,7 +258,7 @@ async def async_create_simple_request_rule(
     actions: list[dict[str, Any]],
     live_guest_policy: Callable[[], GuestCapabilityPolicy] | None = None,
 ) -> CreatedRequestRule | UnconfirmedRequestRule:
-    """Save an enabled literal shortcut under the assistant's creation policy.
+    """Save an enabled literal Request Rule under the assistant's creation policy.
 
     Pass the actual HA request context and the selected conversation agent.
     Pass one to five actions with an "action" service name, one Assist-exposed
@@ -170,7 +270,9 @@ async def async_create_simple_request_rule(
     the current rules before attempting creation again.
     """
     if not isinstance(context, Context):
-        raise HomeAssistantError("Shortcut creation requires a Home Assistant request")
+        raise HomeAssistantError(
+            "Request Rule creation requires a Home Assistant request"
+        )
     async with get_agent_maintenance_gate(hass, entry_id, subentry_id).shared():
         entry = hass.config_entries.async_get_entry(entry_id)
         subentry = (
@@ -190,7 +292,7 @@ async def async_create_simple_request_rule(
         )
         if not shortcut_policy_allows(source, context, user):
             raise HomeAssistantError(
-                "This assistant does not allow this caller to create shortcuts"
+                "This assistant does not allow this caller to create Request Rules"
             )
         guest_mode = await async_get_guest_mode(hass, entry_id, subentry_id)
         configured_tools = configured_function_tools_from_data(source)
@@ -222,7 +324,7 @@ async def async_create_simple_request_rule(
                 )
             ):
                 raise HomeAssistantError(
-                    "Home Assistant permissions do not allow this shortcut"
+                    "Home Assistant permissions do not allow this Request Rule"
                 )
 
         if not isinstance(phrase, str) or not (phrase := phrase.strip()):

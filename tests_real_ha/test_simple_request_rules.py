@@ -16,6 +16,7 @@ from custom_components.extended_openai_conversation_responses.management_ui impo
     persisted_config_projection,
 )
 from custom_components.extended_openai_conversation_responses.simple_request_rules import (
+    RULE_SUGGESTION,
     SHORTCUT_TOOL_NAME,
     async_create_simple_request_rule,
 )
@@ -34,7 +35,13 @@ from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
 from homeassistant.helpers import config_validation as cv
 from tests.ha_store_test_helpers import prepared_disk_write_boundary
 from tests_real_ha.test_cross_feature_acceptance import _agent, _say, _speech
-from tests_real_ha.test_provider_wire_e2e import _chat_sse_text, _chat_sse_tool_call, _install_wire
+from tests_real_ha.test_provider_wire_e2e import (
+    _chat_sse_text,
+    _chat_sse_tool_call,
+    _install_wire,
+    _responses_sse_text,
+    _responses_sse_tool_call,
+)
 from tests_real_ha.test_user_permission_acceptance import _say_as_user
 
 _LIGHT = "light.living_room"
@@ -260,7 +267,7 @@ async def test_shortcut_rechecks_all_targets_before_any_effect(hass, shortcut, s
         await _say_as_user(hass, agent, admin, _PHRASE)
         if signed else await _say(hass, agent, _PHRASE)
     )
-    assert "Shortcut stopped" in _speech(result, successful=False)
+    assert "Request Rule stopped" in _speech(result, successful=False)
     assert calls == wire.requests == []
 
 
@@ -296,7 +303,7 @@ async def test_shortcut_stops_without_replay_on_a_change(
     result = await _say_as_user(hass, agent, admin, _PHRASE)
     speech = _speech(result, successful=False)
     if change == "last_await":
-        assert "Shortcut stopped" in speech
+        assert "Request Rule stopped" in speech
         assert calls == []
     else:
         assert calls == [({"entity_id": [_LIGHT], "brightness_pct": 25}, admin.id)]
@@ -368,7 +375,7 @@ async def test_shortcut_validation_does_not_reclassify_admin_scripts(hass, short
     rule_id = (await create())["rule_id"]
     original = rules.rule_snapshot(rule_id)
     for version in (True, None, 2):
-        with pytest.raises(ValueError, match="shortcut version"):
+        with pytest.raises(ValueError, match="conversational Request Rule version"):
             validate_rule({**original, "shortcut_version": version}, validate_script_schema=False)
     with pytest.raises(ValueError, match="assigned by the assistant"):
         await rules.async_create(original)
@@ -455,7 +462,7 @@ async def test_creation_requires_authenticated_admin_and_guest_mode_off(hass, sh
         Context(user_id="unknown"),
     ):
         with pytest.raises(
-            HomeAssistantError, match="create shortcuts|Home Assistant request"
+            HomeAssistantError, match=r"create Request Rules|Home Assistant request"
         ):
             await create(context=context)
     await agent._guest_mode.async_update_trusted(indefinite=True)
@@ -485,7 +492,7 @@ async def test_unsigned_voice_creates_then_runs_locally(hass, monkeypatch, short
         agent,
         "When I say 'movie night', dim the living-room light to 25% and turn on the TV.",
     )
-    assert _speech(saved).startswith("Shortcut saved.")
+    assert _speech(saved).startswith("Request Rule saved.")
     assert calls == []
     assert len(wire.requests) == 1
     assert _speech(await _say(hass, agent, "movie night")) == "Done"
@@ -522,7 +529,7 @@ async def test_voice_returns_save_outcome_without_retry(
     if status == "outcome_unknown":
         assert "Check Request Rules before trying again" in speech
     else:
-        assert "Shortcut not saved" in speech
+        assert "Request Rule not saved" in speech
     backend.assert_awaited_once()
     assert calls == []
     assert len(wire.requests) == 1
@@ -695,7 +702,7 @@ async def test_earlier_manual_rule_conflicts(shortcut, match_type, phrase):
         }
     )
     revision = rules.revision()
-    with pytest.raises(HomeAssistantError, match="conflicts.*Earlier shortcut"):
+    with pytest.raises(HomeAssistantError, match=r"conflicts.*Earlier shortcut"):
         await create()
     assert rules.match(_PHRASE).rule["id"] == original["id"]
     assert rules.revision() == revision
@@ -826,3 +833,237 @@ async def test_create_reports_reconciled_disk_outcome(
             await rules.async_initialize()
             assert rules.match(_PHRASE) is not None
     assert calls == wire.requests == []
+
+
+@pytest.mark.parametrize(
+    "shortcut_options,expected",
+    [
+        (
+            {
+                "shortcut_creation": "anyone",
+                "shortcut_creation_mode": mode,
+                "functions": [DEFAULT_CONF_FUNCTION_TOOLS[0]],
+                "api_mode": api,
+            },
+            mode == "proactive",
+        )
+        for api in ("chat_completions", "responses")
+        for mode in ("disabled", "on_request", "proactive")
+    ],
+    indirect=["shortcut_options"],
+)
+async def test_proactive_rule_is_an_occasional_hint_only_after_dispatch(
+    hass,
+    shortcut,
+    monkeypatch,
+    shortcut_options,
+    expected,
+):
+
+    agent, _, _, calls, create = shortcut
+    mode = shortcut_options["shortcut_creation_mode"]
+    responses = shortcut_options["api_mode"] == "responses"
+    answer = _responses_sse_text if responses else _chat_sse_text
+    tool_call = _responses_sse_tool_call if responses else _chat_sse_tool_call
+    items = [
+        {
+            "domain": "light",
+            "service": "turn_on",
+            "service_data": {"entity_id": _LIGHT},
+        },
+        {
+            "domain": "media_player",
+            "service": "turn_on",
+            "service_data": {"entity_id": _TV},
+        },
+    ]
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            tool_call("one", "execute_services", {"list": items[:1]}),
+            answer("On."),
+            tool_call("two", "execute_services", {"list": items}),
+            answer("Ready."),
+            tool_call("three", "execute_services", {"list": items}),
+            answer("Done."),
+        ],
+    )
+    assert _speech(await _say(hass, agent, "Turn on the light.")) == "On."
+    assert _speech(await _say(hass, agent, "Turn on the light and TV.")) == "Ready."
+    assert _speech(await _say(hass, agent, "Turn on both for the evening.")) == "Done."
+    assert len(calls) == 5
+    assert len(wire.requests) == 6
+    for index, request in enumerate(wire.requests):
+        body = request["body"]
+        assert (RULE_SUGGESTION in str(body)) == (expected and index == 3)
+        assert (SHORTCUT_TOOL_NAME in str(body.get("tools"))) == (
+            mode != "disabled" and index % 2 == 0
+        )
+    assert not agent._request_rules.match(_PHRASE)
+    if mode == "disabled":
+        with pytest.raises(HomeAssistantError, match="does not allow"):
+            await create(context=Context())
+    elif expected:
+        # The cooldown never blocks an explicitly requested save.
+        wire = _install_wire(
+            monkeypatch,
+            agent,
+            [
+                tool_call(
+                    "save", SHORTCUT_TOOL_NAME, {"phrase": _PHRASE, "actions": _ACTIONS}
+                ),
+            ],
+        )
+        result = await _say(
+            hass,
+            agent,
+            "When I say movie night, set the light to 25% and turn on the TV.",
+        )
+        assert _speech(result).startswith("Request Rule saved.")
+        assert agent._request_rules.match(_PHRASE)
+        assert len(wire.requests) == 1
+        assert len(calls) == 5
+
+
+@pytest.mark.parametrize(
+    "shortcut_options",
+    [
+        {
+            "shortcut_creation": "anyone",
+            "shortcut_creation_mode": "proactive",
+            "functions": [DEFAULT_CONF_FUNCTION_TOOLS[0]],
+        }
+    ],
+    indirect=True,
+)
+async def test_suggestion_cannot_save_in_action_continuation(
+    hass, shortcut, monkeypatch
+):
+    agent, _, _, calls, _ = shortcut
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _chat_sse_tool_call(
+                "now",
+                arguments={
+                    "list": [
+                        {
+                            "domain": "light",
+                            "service": "turn_on",
+                            "service_data": {"entity_id": _LIGHT, "brightness_pct": 25},
+                        },
+                    ]
+                },
+            ),
+            _chat_sse_tool_call(
+                "unexpected",
+                name=SHORTCUT_TOOL_NAME,
+                arguments={"phrase": _PHRASE, "actions": _ACTIONS},
+            ),
+        ],
+    )
+    await _say(hass, agent, "Set the light to 25 percent.")
+    assert len(wire.requests) == 2
+    assert RULE_SUGGESTION in str(wire.requests[1]["body"])
+    assert SHORTCUT_TOOL_NAME not in str(wire.requests[1]["body"].get("tools"))
+    assert not agent._request_rules.match(_PHRASE)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "shortcut_options, expected",
+    [
+        (
+            {
+                "shortcut_creation": audience,
+                "shortcut_creation_mode": "proactive",
+                "functions": [DEFAULT_CONF_FUNCTION_TOOLS[0]],
+            },
+            audience == "anyone",
+        )
+        for audience in ("admins", "anyone")
+    ],
+    indirect=["shortcut_options"],
+)
+async def test_proactive_respects_audience_and_skips_saved_routines(
+    hass, shortcut, monkeypatch, expected
+):
+    """Neither an ineligible user nor a previously saved routine uses up the prompt."""
+    agent, _, _, calls, create = shortcut
+    await create()
+    # Reverse the existing rule's order. No need to disclose the rule to the model.
+    items = [
+        {
+            "domain": "media_player",
+            "service": "turn_on",
+            "service_data": {"entity_id": _TV},
+        },
+        {
+            "domain": "light",
+            "service": "turn_on",
+            "service_data": {"entity_id": _LIGHT, "brightness_pct": 25},
+        },
+    ]
+    wire = _install_wire(
+        monkeypatch,
+        agent,
+        [
+            _chat_sse_tool_call("duplicate", arguments={"list": items}),
+            _chat_sse_text("Done."),
+            _chat_sse_tool_call("new", arguments={"list": items[1:]}),
+            _chat_sse_text("Dimmed."),
+        ],
+    )
+    await _say(hass, agent, "Turn on the TV and set the light to 25 percent.")
+    assert len(calls) == 2
+    assert agent._next_rule_suggestion == 0
+    assert all(RULE_SUGGESTION not in str(r["body"]) for r in wire.requests)
+    await _say(hass, agent, "Dim the light to 25 percent.")
+    assert len(wire.requests) == 4 and len(calls) == 3
+    assert (RULE_SUGGESTION in str(wire.requests[-1]["body"])) == expected
+    assert (agent._next_rule_suggestion > 0) == expected
+    assert len(agent._request_rules.snapshot()["rules"]) == 1
+
+
+@pytest.mark.parametrize(
+    "shortcut_options", [{"shortcut_creation": "anyone"}], indirect=True
+)
+async def test_live_mode_change_alone_revokes_and_restores_legacy_access(
+    real_store_io, hass, shortcut
+):
+    """Saving Disabled must not lose the old audience or silently reactivate it."""
+    from custom_components.extended_openai_conversation_responses.shortcut_policy import (
+        creation_mode,
+    )
+
+    agent, admin, _, calls, create = shortcut
+    assert creation_mode(agent.subentry.data) == "on_request"
+
+    async def set_mode(mode):
+        saved = await async_management_command(
+            hass,
+            admin.id,
+            True,
+            {
+                "section": "configuration",
+                "action": "save",
+                "entry_id": agent.entry.entry_id,
+                "subentry_id": agent.subentry.subentry_id,
+                "revision": persisted_config_projection(agent.subentry).revision,
+                "config": {"shortcut_creation_mode": mode},
+            },
+        )
+        assert saved["valid"]
+        assert agent.subentry.data["shortcut_creation"] == "anyone"
+        assert creation_mode(agent.subentry.data) == mode
+
+    for mode in ("proactive", "disabled"):
+        await set_mode(mode)
+    for context in (Context(), Context(user_id=admin.id)):
+        with pytest.raises(HomeAssistantError, match="does not allow"):
+            await create(context=context)
+    await set_mode("on_request")
+    assert (await create(context=Context()))["status"] == "saved"
+    assert calls == []

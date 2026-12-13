@@ -81,6 +81,9 @@ export function focusManagementSetting(element, options) {
     element = element.getRootNode().getElementById(
       element.closest("[hidden]") ? "config-shortcut_creation" : "shortcut-picker-label");
   }
+  if (element?.closest?.("[data-shortcut-permissions][hidden]")) {
+    element = element.getRootNode().getElementById("config-shortcut_creation_mode");
+  }
   if (!element) return;
   for (let parent = element.parentElement; parent; parent = parent.parentElement) {
     if (parent.tagName === "DETAILS") parent.open = true;

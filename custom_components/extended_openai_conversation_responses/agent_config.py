@@ -83,12 +83,14 @@ from .const import (
     CONF_MEMORY_RETRIEVAL_MODE,
     CONF_PROMPT,
     CONF_REASONING_EFFORT,
+    CONF_REPEAT_LAST_RESPONSE,
     CONF_RESPONSE_VERBOSITY,
     CONF_SERVICE_TIER,
     CONF_SHARED_ARCHIVE_ENABLED,
     CONF_SHARED_MEMORY_MODE,
     CONF_SHORTCUT_CREATION,
     CONF_SHORTCUT_CREATION_IN_GUEST_MODE,
+    CONF_SHORTCUT_CREATION_MODE,
     CONF_SHORTCUT_CREATORS,
     CONF_SHORTEN_TOOL_CALL_ID,
     CONF_SKILLS,
@@ -179,6 +181,7 @@ from .const import (
     RESPONSE_VERBOSITY_OPTIONS,
     SERVICE_TIER_OPTIONS,
     SHARED_MEMORY_MODES,
+    SHORTCUT_CREATION_MODES,
     SHORTCUT_CREATION_POLICIES,
     TEMPORARY_MEMORY_OPTIONS,
     USAGE_RETENTION_FIELDS,
@@ -300,6 +303,8 @@ AGENT_CONFIG_DEFAULTS = MappingProxyType(
         CONF_CONTEXT_TRUNCATE_STRATEGY: DEFAULT_CONTEXT_TRUNCATE_STRATEGY,
         CONF_CONTINUE_CONVERSATION: DEFAULT_CONTINUE_CONVERSATION,
         CONF_CAMERA_INSPECTION: False,
+        CONF_REPEAT_LAST_RESPONSE: True,
+        CONF_SHORTCUT_CREATION_MODE: "disabled",
         CONF_SHORTCUT_CREATION: "off",
         CONF_SHORTCUT_CREATORS: [],
         CONF_SHORTCUT_CREATION_IN_GUEST_MODE: False,
@@ -1370,6 +1375,11 @@ def _agent_config_value_base(
     """Interpret stored scalar values before either validation or projection."""
     result = agent_config_defaults() if apply_defaults else {}
     result.update(deepcopy(data))
+    if apply_defaults and CONF_SHORTCUT_CREATION_MODE not in data:
+        # Legacy configurations combined permission and enablement in one field.
+        from .shortcut_policy import creation_mode
+
+        result[CONF_SHORTCUT_CREATION_MODE] = creation_mode(data)
     prompt = result.get(CONF_PROMPT)
     if isinstance(prompt, str) and prompt in LEGACY_DEFAULT_PROMPTS:
         result[CONF_PROMPT] = DEFAULT_PROMPT
@@ -1568,6 +1578,7 @@ def normalize_agent_config(
             CONF_SPEECH_STRIP_URLS,
             CONF_LOCAL_INTENTS_ENABLED,
             CONF_CAMERA_INSPECTION,
+            CONF_REPEAT_LAST_RESPONSE,
             CONF_SHORTCUT_CREATION_IN_GUEST_MODE,
             CONF_LOCAL_INTENT_DELAYED_COMMANDS_TO_AI,
         ),
@@ -1616,6 +1627,7 @@ def normalize_agent_config(
 
     choices: dict[str, list[Any]] = {
         CONF_RESPONSE_VERBOSITY: list(RESPONSE_VERBOSITY_OPTIONS),
+        CONF_SHORTCUT_CREATION_MODE: list(SHORTCUT_CREATION_MODES),
         CONF_SHORTCUT_CREATION: list(SHORTCUT_CREATION_POLICIES),
         CONF_API_MODE: [item["key"] for item in API_MODE_OPTIONS],
         CONF_CONTINUE_CONVERSATION: CONTINUE_CONVERSATION_OPTIONS,

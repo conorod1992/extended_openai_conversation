@@ -177,7 +177,7 @@ for (const bundled of [false, true]) {
     const apply = panel.locator("#restore-transfer-apply");
     const warning = /shared voice requests.*one still.*OpenAI.*off during Guest Mode/;
     await expect(summary).toContainText(warning);
-    await expect(summary).toContainText("Shortcut creation will be off.");
+    await expect(summary).toContainText("Request Rule creation will be disabled.");
     await config.uncheck();
     await expect(apply).toBeEnabled();
     await expect(summary).not.toContainText(warning);

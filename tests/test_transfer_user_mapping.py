@@ -59,12 +59,14 @@ async def test_restore_maps_selected_shortcut_creators_by_user_id(same_install):
     assert mapped.raw_configuration["shortcut_creators"] == [target_id]
 
 
-@pytest.mark.parametrize("policy", ["off", "admins", "anyone"])
+@pytest.mark.parametrize("policy", ["off", "admins", "anyone", "selected"])
 @pytest.mark.parametrize("same_install", [True, False])
 async def test_restore_keeps_dormant_shortcut_selection_without_activating_it(
     policy, same_install
 ):
     config = {"shortcut_creation": policy, "shortcut_creators": ["source-a"]}
+    if policy == "selected":
+        config["shortcut_creation_mode"] = "disabled"
     prepared = replace(_prepared(), config=config, raw_configuration=config)
     selected = [transfer.SECTION_CONFIGURATION]
     target_id = "source-a" if same_install else "destination-a"
@@ -90,10 +92,18 @@ async def test_restore_keeps_dormant_shortcut_selection_without_activating_it(
         prepared, selected, plan["resolved"]
     )
     for saved in (mapped.config, mapped.raw_configuration):
-        assert saved == {"shortcut_creation": policy, "shortcut_creators": [target_id]}
+        assert saved == {**config, "shortcut_creators": [target_id]}
         assert not shortcut_creator_ids(saved)
         assert shortcut_grant_summary(saved)["selected_users"] == 0
-        assert shortcut_creator_ids({**saved, "shortcut_creation": "selected"}) == {target_id}
+        if policy == "selected":
+            assert shortcut_grant_summary(saved)["policy"] == "off"
+        assert shortcut_creator_ids(
+            {
+                **saved,
+                "shortcut_creation": "selected",
+                "shortcut_creation_mode": "on_request",
+            }
+        ) == {target_id}
 
 
 def test_malformed_voice_owner_values_are_never_rebound_during_restore():
@@ -120,6 +130,8 @@ def test_malformed_voice_owner_values_are_never_rebound_during_restore():
 async def test_old_configuration_backup_defaults_to_shortcut_creation_off():
     snapshot = backup.recoverable_configuration_snapshot({"functions": []})
     assert snapshot["shortcut_creation"] == "off"
+    assert snapshot["shortcut_creation_mode"] == "disabled"
+    assert snapshot["repeat_last_response"] is True
     assert snapshot["shortcut_creators"] == []
     assert not snapshot["shortcut_creation_in_guest_mode"]
 

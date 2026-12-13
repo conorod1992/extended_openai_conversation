@@ -254,7 +254,13 @@ from .responses_stream_order import (
     ordered_output_events,
 )
 from .schema_normalization import normalize_exclusive_bounds
-from .simple_request_rules import SHORTCUT_TOOL_NAME
+from .shortcut_policy import creation_mode
+from .simple_request_rules import (
+    RULE_SUGGESTION,
+    SHORTCUT_TOOL_NAME,
+    SUGGESTION_INTERVAL,
+    suggestion_candidate,
+)
 from .speech import async_streaming_speech_cleanup
 from .strict_json import check_document_unicode, strict_json_loads
 from .timing_dispatch import supports_legacy_action_delay
@@ -1218,6 +1224,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
     _attr_has_entity_name = True
     _attr_name = None
     _usage: UsageManager | None = None
+    _next_rule_suggestion: float = 0.0
 
     def __init__(
         self, entry: ExtendedOpenAIConfigEntry, subentry: ConfigSubentry
@@ -1266,6 +1273,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         | None = None,
         camera_route_is_current: Callable[[], bool] | None = None,
         camera_menu: CameraMenu | None = None,
+        can_suggest_rule: Callable[[list[dict[str, Any]]], bool] | None = None,
         recover_output_cutoff: bool = False,
     ) -> bool | Literal["output_limit"] | None:
         """Generate an answer for the chat log with streaming support."""
@@ -1605,6 +1613,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             integration_loader_seen = False
             force_finalizer_only = False
             timing_zone: str | None = None
+            suggest_rule = False
 
             def prepare_round_tools(
                 candidates: list[dict[str, Any]],
@@ -1779,6 +1788,21 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     # are still visible in conversation history.
                     round_prompt = "\n\n".join(
                         filter(None, (round_prompt.rstrip(), RETRIEVED_DATA_SAFETY))
+                    )
+                # Creation is first-round only. Invite a suggestion in the
+                # answer round, where no generated save tool is available.
+                if (
+                    suggest_rule
+                    and n_requests == 1
+                    and any(map(is_shortcut_creation_tool, candidates))
+                    and creation_mode(request_config_data or {}) == "proactive"
+                    and (now := time.monotonic()) >= self._next_rule_suggestion
+                ):
+                    # Reserve before yielding. Concurrent turns share one
+                    # opportunity per loaded assistant without tracking people.
+                    self._next_rule_suggestion = now + SUGGESTION_INTERVAL
+                    round_prompt = "\n\n".join(
+                        filter(None, (round_prompt, RULE_SUGGESTION))
                     )
                 ha_prompt = current_snapshot().prompt_for(admitted_tools)
                 if timing_specs and timing_zone is not None:
@@ -2383,8 +2407,8 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     shortcut_call = None
                 if shortcut_call is not None and len(round_tool_calls) != 1:
                     message = (
-                        "I didn't save a shortcut or run the actions in this batch. "
-                        "Please ask to save one shortcut on its own."
+                        "I didn't save a Request Rule or run the actions in this batch. "
+                        "Please ask to save one Request Rule on its own."
                     )
                     append_unresolved_tool_results(
                         chat_log,
@@ -2658,13 +2682,13 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                             and isinstance(reply.get("rule_id"), str)
                             and isinstance(reply.get("description"), str)
                         ):
-                            message = f"Shortcut saved. {reply['description']}"
+                            message = f"Request Rule saved. {reply['description']}"
                         elif reply.get("status") == "not_saved":
                             description = reply.get("description")
                             message = (
-                                f"Shortcut not saved. {description}"
+                                f"Request Rule not saved. {description}"
                                 if isinstance(description, str)
-                                else "The shortcut was not saved."
+                                else "The Request Rule was not saved."
                             )
                         elif reply.get("status") == "outcome_unknown":
                             message = "I couldn't confirm the save. Check Request Rules before trying again."
@@ -2675,6 +2699,21 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
                     )
                     continuation_decision = False
                     break
+                if (
+                    n_requests == 0
+                    and request_purpose == "conversation"
+                    and pending_tool_calls
+                    and can_suggest_rule is not None
+                    and _ACTIVE_INVOCATION.get().routing_rule is None
+                    and creation_mode(options) == "proactive"
+                    and time.monotonic() >= self._next_rule_suggestion
+                ):
+                    suggest_rule = suggestion_candidate(
+                        request_function_tools,
+                        round_tool_calls,
+                        chat_log.content[request_history_length:],
+                        can_suggest_rule,
+                    )
                 await async_prepare_tool_results(chat_log.content)
 
                 if api_mode == API_MODE_RESPONSES:

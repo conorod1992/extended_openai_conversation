@@ -22,7 +22,6 @@ from .const import (
     CONF_FUNCTION_GROUPS,
     CONF_KNOWLEDGE_ENABLED,
     CONF_MEMORY_AUTO_RETRIEVE_LIMIT,
-    CONF_SHORTCUT_CREATION,
     CONF_TEMPORARY_MEMORY,
     CONTINUE_CONVERSATION_CONDITIONAL,
     DEFAULT_ARCHIVE_ENABLED,
@@ -64,6 +63,7 @@ from .request import (
     request_function_tools,
     validate_provider_tool_count,
 )
+from .shortcut_policy import creation_mode
 from .simple_request_rules import shortcut_creation_tool, shortcut_unavailable_reason
 from .skill_availability import is_canonical_skill_loader
 from .skill_runtime_availability import effective_tool_runtime_scope
@@ -281,14 +281,14 @@ async def async_preview_effective_request(
         )
         shortcut = None
         if (
-            options.get(CONF_SHORTCUT_CREATION, "off") != "off"
+            creation_mode(options) != "disabled"
             or options.get(CONF_CAMERA_INSPECTION) is True
         ):
             notes.append(
-                "Camera and shortcut tools reflect a fresh request by the signed-in user. "
+                "Camera and Request Rule creation tools reflect a fresh request by the signed-in user. "
                 "Shared voice devices, Guest Mode and Request Rules can change availability."
             )
-        if options.get(CONF_SHORTCUT_CREATION, "off") != "off":
+        if creation_mode(options) != "disabled":
             reason = shortcut_unavailable_reason(
                 hass,
                 options,
@@ -389,7 +389,12 @@ async def async_preview_effective_request(
         admitted_ids = {id(tool) for tool in admitted_tools}
         if shortcut is not None and id(shortcut) not in admitted_ids:
             notes.append(
-                "The tool or function call limit leaves no room for shortcut creation."
+                "The tool or function call limit leaves no room for Request Rule creation."
+            )
+        elif shortcut is not None and creation_mode(options) == "proactive":
+            notes.append(
+                "After eligible actions, the assistant may suggest a Request Rule. "
+                "A fresh request preview does not include that follow-up instruction."
             )
         if any(
             tool is not shortcut and id(tool) not in admitted_ids

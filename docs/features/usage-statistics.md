@@ -98,7 +98,7 @@ Recent failed runs are called out separately. Recent-run and provider-request de
 
 When browsing retained requests, new calls do not move the start of the next page. Close and reopen the list to see the latest calls, or if a page has expired. Usage displays timestamps in Home Assistant’s time zone. Older timestamps with no offset are interpreted as UTC.
 
-Requested tool calls include valid calls received before a provider failure. They count what the provider asked to run, including calls that never executed. Use [Request debugging](request-debugging.md) to investigate actual dispatch and effects for a captured turn. Individual requests display separate input, output, total, cached-input and reasoning counts, plus provider-specific counters when available. The detail view indicates when the management response omits additional counters.
+**Tool calls requested** includes valid calls received before a provider failure. It counts what the provider asked to run, including calls that never executed. Use [Request debugging](request-debugging.md) to investigate actual dispatch and effects for a captured turn. Individual requests display separate input, output, total, cached-input and reasoning counts, plus provider-specific counters when available. The detail view indicates when the management response omits additional counters.
 
 **Retained runs without provider requests** uses the same recorded completion day as the daily totals, including after a Home Assistant timezone change or restore. If a legacy run could fall on either side of the selected period’s boundary, this count displays **Unavailable**. Clearing or expiring run details leaves the aggregate totals available.
 

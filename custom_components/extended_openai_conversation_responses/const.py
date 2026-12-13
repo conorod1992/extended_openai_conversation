@@ -62,6 +62,9 @@ entity_id,name,state,area_id,aliases
 """
 CONF_CONTINUE_CONVERSATION = "continue_conversation"
 CONF_CAMERA_INSPECTION = "camera_inspection"
+CONF_REPEAT_LAST_RESPONSE = "repeat_last_response"
+CONF_SHORTCUT_CREATION_MODE = "shortcut_creation_mode"
+SHORTCUT_CREATION_MODES = ("disabled", "on_request", "proactive")
 CONF_SHORTCUT_CREATION = "shortcut_creation"
 CONF_SHORTCUT_CREATORS = "shortcut_creators"
 CONF_SHORTCUT_CREATION_IN_GUEST_MODE = "shortcut_creation_in_guest_mode"

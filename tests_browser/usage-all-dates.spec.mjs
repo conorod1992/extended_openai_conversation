@@ -28,7 +28,7 @@ for (const bundled of [false, true]) {
           const included = start_date <= day && day <= end_date;
           return {
             days:included ? [{
-              date:day, run_count:1, successful_run_count:1, total_tokens:60,
+              date:day, run_count:1, successful_run_count:1, total_tokens:60, tool_call_count:2,
               model_breakdown:{"model-a":60},
               breakdown_meta:{model_breakdown:{omitted_total:40}},
             }] : [],
@@ -53,6 +53,9 @@ for (const bundled of [false, true]) {
     await expect(range).toHaveText("All available · 2026-09-13 to 2026-09-13");
     await expect(requests).toContainText("1 conversation runs");
     await expect(retained.locator("strong")).toHaveText("1");
+    const calls = panel.locator(".usage-fact").filter({hasText:"Tool calls requested"});
+    await expect(calls.locator("strong")).toHaveText("2");
+    await expect(calls.locator("small")).toContainText("even if they never ran");
     await expect(panel.locator(".chart-column")).toHaveCount(1);
     await expect(panel.locator(".usage-breakdown-row").filter({hasText:"model-a"}).locator("small")).toHaveText("60.0%");
     const omitted = panel.locator(".usage-breakdown-row").filter({hasText:"Other (omitted from daily breakdowns)"});
@@ -71,6 +74,7 @@ for (const bundled of [false, true]) {
     await selector.selectOption("all");
     await expect(requests).toContainText("1 conversation runs");
     await expect(retained.locator("strong")).toHaveText("1");
+    await expect(calls.locator("strong")).toHaveText("2");
     expect(await panel.evaluate(host => host.__dailyUsageBounds)).toEqual([
       ["2026-08-14", "2026-09-12"],
       ["0000-01-01", "9999-12-31"],

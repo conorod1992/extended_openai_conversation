@@ -453,7 +453,7 @@ function updateUserScopeMappingUI(panel, preview) {
       return `<option value="${panel._e(id)}" ${id === selected ? "selected" : ""}>${panel._e(label)}</option>`;
     }).join("");
     const help = shortcutSources.has(source)
-      ? "This maps a saved shortcut creator and any selected personal data. Only the Selected users policy uses this list."
+      ? "This maps a saved Request Rule creator and any selected personal data. Only the Selected users policy uses this list."
       : "Choose the destination for this source user's restored configuration or personal data.";
     return `<label class="setting"><span class="setting-copy"><strong>Source user ${panel._e(source)}</strong><small>${help}</small></span><select data-user-scope-source="${panel._e(source)}"><option value="">Choose a destination user…</option>${options}</select></label>`;
   }).join("");

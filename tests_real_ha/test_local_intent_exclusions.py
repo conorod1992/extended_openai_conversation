@@ -160,6 +160,25 @@ async def test_real_ha_allowed_local_intent_stays_provider_free(
     assert trace["resolved_conversation_id"] == run.home_assistant_conversation_id == result.conversation_id
     assert trace["provider_request_count"] == run.request_count == 0
 
+    from tests_real_ha.test_service_registry_acceptance import (
+        _conversation_entity_id,
+        _response_service_call,
+    )
+
+    direct = await _response_service_call(
+        hass,
+        "process",
+        {
+            "agent_id": _conversation_entity_id(hass, entry),
+            "text": "what time is it",
+            "language": "en",
+        },
+    )
+    assert direct["matched_intent"] == "HassGetCurrentTime"
+    assert direct["handled_locally"] is True
+    assert "matched_rule" not in direct and "captured_values" not in direct
+    provider_path.assert_not_awaited()
+
 
 @pytest.mark.asyncio
 async def test_real_ha_excluded_local_intent_falls_through_to_provider(

@@ -80,6 +80,7 @@ from .const import (
     CONF_MEMORY_AUTO_RETRIEVE_LIMIT,
     CONF_MEMORY_EMBEDDING_MODEL,
     CONF_MEMORY_RETRIEVAL_MODE,
+    CONF_REPEAT_LAST_RESPONSE,
     CONF_SHARED_ARCHIVE_ENABLED,
     CONF_SHARED_MEMORY_MODE,
     CONF_SKILLS,
@@ -306,6 +307,7 @@ from .request_rules import (
 )
 from .request_static_cache import formatted_tool_cache, tools_for_available_skills
 from .runtime_failure_hardening import _conversation_error_result
+from .satellite_repeat import SatelliteReplies, SatelliteTurn
 from .scheduled_action_tools import (
     SCHEDULED_ACTION_TOOL_TYPE,
     async_execute_scheduled_action_tool,
@@ -470,6 +472,7 @@ class ExtendedOpenAIAgentEntity(
     _request_rules_load_pending = False
     _request_rule_runtime: RequestRuleRuntime | None = None
     _agent_registration: AgentRegistration | None = None
+    _satellite_replies: SatelliteReplies | None = None
 
     def __init__(self, entry: ExtendedOpenAIConfigEntry, subentry: Any) -> None:
         """Initialize the conversation agent and its streaming capability."""
@@ -503,6 +506,7 @@ class ExtendedOpenAIAgentEntity(
         """When entity is added to Home Assistant."""
         ready = asyncio.Event()
         registration = self._agent_registration = AgentRegistration(ready=ready)
+        self._satellite_replies = SatelliteReplies()
 
         try:
             # Rename can re-add this object while entry unload removes it. Bind
@@ -906,6 +910,9 @@ class ExtendedOpenAIAgentEntity(
 
     async def async_will_remove_from_hass(self) -> None:
         """When entity will be removed from Home Assistant."""
+        if self._satellite_replies is not None:
+            self._satellite_replies.clear()
+            self._satellite_replies = None
         registration = self._agent_registration
         ready = registration.ready if registration is not None else None
         if registration is not None:
@@ -1171,6 +1178,19 @@ class ExtendedOpenAIAgentEntity(
         """Process a request after continuity ownership has been claimed."""
         continuity = self._continuity
         assert continuity is not None
+        # Direct process callers can set satellite_id themselves. Their turns
+        # must neither consume nor replace a room's conversation answer.
+        replies = self._satellite_replies
+        origin = (
+            SatelliteTurn.resolve(
+                self.hass, user_input, scope.scope_id, self._guest_mode
+            )
+            if replies is not None
+            and _ACTIVE_INVOCATION.get().metadata is None
+            and not request_policy.guest_active
+            and self.subentry.data.get(CONF_REPEAT_LAST_RESPONSE, True) is True
+            else None
+        )
         assist_chat_log = current_chat_log.get()
         incoming_conversation_id = user_input.conversation_id
         user_input.conversation_id = resolution.conversation_id
@@ -1278,6 +1298,27 @@ class ExtendedOpenAIAgentEntity(
                     live_logical_conversation=(live_managed or live_native)
                     and chat_log.conversation_id == resolution.conversation_id,
                 )
+                if (
+                    origin is not None
+                    and archive_session is not None
+                    and archive_session.is_private
+                ):
+                    assert replies is not None
+                    replies.forget(origin)
+                    origin = None
+
+                def replay_allowed() -> bool:
+                    return (
+                        origin is not None
+                        and self._satellite_replies is replies
+                        and self.subentry.data.get(CONF_REPEAT_LAST_RESPONSE, True)
+                        is True
+                        and origin
+                        == SatelliteTurn.resolve(
+                            self.hass, user_input, scope.scope_id, self._guest_mode
+                        )
+                    )
+
                 rule_session_key = request_rule_session_id(
                     resolution.key, chat_log.conversation_id
                 )
@@ -1299,6 +1340,7 @@ class ExtendedOpenAIAgentEntity(
                 rule_request: object | None = None
                 lifecycle_token: ConversationLifecycleToken | None = None
                 request_successful = False
+                result: ConversationResult | None = None
                 camera_route_token = _ACTIVE_CAMERA_ROUTE.set(None)
                 turn_token = _ACTIVE_TURN.set(
                     ConversationTurnContext(
@@ -1453,6 +1495,29 @@ class ExtendedOpenAIAgentEntity(
                                 "name": evaluation.match.rule["name"],
                             }
                             metadata["captured_values"] = dict(evaluation.match.slots)
+                        if (
+                            evaluation is None
+                            and replies is not None
+                            and origin is not None
+                            and replay_allowed()
+                            and (speech := replies.lookup(origin, user_input.text))
+                            is not None
+                        ):
+                            record_debug_phase("local_repeat")
+                            result = await self._async_complete_local_rule(
+                                user_input,
+                                chat_log,
+                                speech,
+                                archive_session,
+                                resolution.key,
+                                resolution.claim_token,
+                                source_device_id,
+                                speech_processed=True,
+                            )
+                            # A replay does not extend the original deadline.
+                            origin = None
+                            request_successful = True
+                            return result
                         if evaluation is not None and evaluation.consume:
                             result = await self._async_complete_local_rule(
                                 user_input,
@@ -1615,6 +1680,16 @@ class ExtendedOpenAIAgentEntity(
                                 if lifecycle_token is not None
                                 else None
                             )
+                            if replies is not None and origin is not None:
+                                if (
+                                    not request_successful
+                                    or result is None
+                                    or _ACTIVE_TURN.get().archive_turn_private
+                                    or reset_request is not None
+                                ):
+                                    replies.forget(origin)
+                                elif replay_allowed():
+                                    replies.remember(origin, result)
                             if reset_request is not None:
                                 await asyncio.shield(
                                     async_reset_conversation_context(
@@ -1923,6 +1998,7 @@ class ExtendedOpenAIAgentEntity(
             authentication = provider_authentication_snapshot(
                 getattr(self, "entry", None)
             )
+            rules = getattr(self, "_request_rules", None)
             conditional_decision = await self._async_handle_chat_log(
                 chat_log,
                 function_tools=[],
@@ -1948,6 +2024,11 @@ class ExtendedOpenAIAgentEntity(
                 prompt_for_admitted_tools=prompt_for_admitted_tools,
                 camera_route_is_current=camera_route,
                 camera_menu=camera_menu,
+                can_suggest_rule=(
+                    rules.can_suggest_actions
+                    if isinstance(rules, RequestRules)
+                    else None
+                ),
                 recover_output_cutoff=True,
             )
             continuation_accepted = True
@@ -2176,8 +2257,9 @@ class ExtendedOpenAIAgentEntity(
         source_device_id: str | None,
         *,
         successful: bool = True,
+        speech_processed: bool = False,
     ) -> ConversationResult:
-        """Finalize a locally consumed rule as a zero-provider-request run."""
+        """Finalize a local rule or replay as a zero-provider-request run."""
         if not successful:
             record_current_run_failure("RequestRuleExecutionFailed")
         if self._usage is not None:
@@ -2224,6 +2306,8 @@ class ExtendedOpenAIAgentEntity(
                 chat_log.content,
                 extra_system_prompt=chat_log.extra_system_prompt,
             )
+            if speech_processed:
+                return result
             # Preserve the original reply in ChatLog, Archive and continuity.
             # A local action has already executed: speech cleanup must not
             # turn that committed action into a reported failure or a retry.

@@ -8,6 +8,8 @@ It is separate from conversation continuity: identity answers **whose data may t
 
 An authenticated Home Assistant user attached to the request takes precedence. The voice policies apply when the request has no authenticated user. A device assignment applies to anyone speaking through that device.
 
+The separate [Repeat last response](local-handling.md#repeat-last-response) setting lets anyone at the same satellite replay a recent conversation answer for two minutes, even with **Don’t use saved personal data** selected. Turn off replay under **Capabilities → Home Assistant & local handling** if that is unsuitable for a shared room.
+
 ## How a voice source is identified
 
 Extended OpenAI uses the Home Assistant device ID when available. If Assist only supplies a registered satellite, Extended OpenAI looks up its device ID. When there is no saved assignment for that device ID, a saved satellite assignment can still apply. If neither supplies a usable assignment, Extended OpenAI uses the configured fallback for an unassigned source.

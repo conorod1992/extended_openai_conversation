@@ -1,9 +1,14 @@
 import {bindOwnedEvent} from "./management-owned-events.js";
 import {initializeVoiceUserPicker, voiceUserCatalogue} from "./voice-user-picker.js";
 
+const modes = [
+  {value: "disabled", label: "Disabled", help: "The assistant cannot create rules in conversation. Existing rules still work."},
+  {value: "on_request", label: "On request", help: "The assistant can create a Request Rule when you explicitly ask."},
+  {value: "proactive", label: "Proactive", help: "The assistant can create rules on request and occasionally suggest a useful one. Ask to save it separately."},
+];
+
 const policies = [
-  {value: "off", label: "Off"},
-  {value: "admins", label: "Admins only"},
+  {value: "admins", label: "Administrators only"},
   {value: "selected", label: "Selected signed-in users"},
   {value: "anyone", label: "Anyone using this assistant"},
 ];
@@ -11,10 +16,10 @@ const policies = [
 export function shortcutGrantText(grant) {
   if (!grant) return "";
   const policy = policies.find(({value}) => value === grant.policy)?.label || "Off";
-  if (grant.policy === "off") return "Shortcut creation will be off.";
+  if (grant.policy === "off" || grant.mode === "disabled") return "Request Rule creation will be disabled.";
   const who = grant.policy === "selected" ? `${policy} (${grant.selected_users})` : policy;
-  const satellite = grant.policy === "anyone" ? " Anyone speaking to a shared satellite using this assistant can create eligible shortcuts." : "";
-  return `Shortcut creation after import: ${who}. Guest Mode creation ${grant.guest_mode ? "allowed within Guest Mode restrictions" : "off"}.${satellite}`;
+  const satellite = grant.policy === "anyone" ? " Anyone speaking to a shared satellite using this assistant can create Request Rules." : "";
+  return `Request Rule creation after import: ${grant.mode === "proactive" ? "Proactive" : "On request"}. ${who}. Guest Mode creation ${grant.guest_mode ? "allowed within Guest Mode restrictions" : "off"}.${satellite}`;
 }
 
 const creators = config => Array.isArray(config.shortcut_creators) ? config.shortcut_creators : [];
@@ -29,7 +34,8 @@ export function permissionChangeText(before, after) {
   const changes = [];
   const camera = cameraPermissionText(after.camera_inspection, before.camera_inspection);
   if (camera) changes.push(camera);
-  const old = before.shortcut_creation, policy = after.shortcut_creation;
+  const old = before.shortcut_creation_mode === "disabled" ? "off" : before.shortcut_creation;
+  const policy = after.shortcut_creation_mode === "disabled" ? "off" : after.shortcut_creation;
   const users = creators(after);
   const guest = after.shortcut_creation_in_guest_mode;
   const added = policy === "selected"
@@ -39,7 +45,7 @@ export function permissionChangeText(before, after) {
       && ((old !== "anyone" && added) || (guest && !before.shortcut_creation_in_guest_mode))) {
     const who = policy === "anyone" ? "Anyone using this assistant, including speakers on shared satellites,"
       : policy === "admins" ? "Home Assistant admins" : "Selected signed-in users (" + users.length + ")";
-    changes.push(who + " can save shortcuts as Request Rules.");
+    changes.push(who + " can create Request Rules in conversation.");
     if (policy === "selected" && added && old !== "anyone") {
       changes.push(added + (added === 1 ? " account added." : " accounts added."));
     }
@@ -50,22 +56,28 @@ export function permissionChangeText(before, after) {
 
 export function renderShortcutSettings(panel, config, select, toggle) {
   const policy = config.shortcut_creation || "off";
+  const mode = policy === "off" ? "disabled" : config.shortcut_creation_mode ?? "on_request";
+  const disabled = mode === "disabled";
   return `<div class="setting-group config-stack" data-shortcut-settings>
-    <div class="subheading"><h3>Shortcuts</h3><p>Save simple spoken shortcuts as Request Rules for this assistant.</p></div>
-    ${select(panel, "shortcut_creation", "Who can create shortcuts?", policy, policies)}
-    <p class="help" id="shortcut-policy-help" ${policy === "anyone" ? "" : "hidden"}>Anyone speaking to a shared satellite using this assistant can create eligible shortcuts.</p>
+    <div class="subheading"><h3>Request Rule creation</h3></div>
+    ${select(panel, "shortcut_creation_mode", "Creation mode", mode, modes)}
+    <p class="help" id="shortcut-mode-help">${modes.find(item => item.value === mode)?.help || ""}</p>
+    <div class="config-stack" data-shortcut-permissions ${disabled ? "hidden" : ""}>
+    <p class="help">Use an exact phrase for up to five immediate light or media player actions. Saving a rule does not run it.</p>
+    ${select(panel, "shortcut_creation", "Who can create Request Rules?", policy, policy === "off" ? [{value:"off", label:"Disabled"}, ...policies] : policies)}
+    <p class="help" id="shortcut-policy-help" ${policy === "anyone" ? "" : "hidden"}>Anyone speaking to a shared satellite using this assistant can create Request Rules.</p>
     <div class="dependent config-stack setting" data-setting data-field="shortcut_creators" data-shortcut-users ${policy === "selected" ? "" : "hidden"}>
       <label id="shortcut-picker-label" tabindex="-1" for="shortcut-user-picker">Add a Home Assistant user</label>
       <ha-user-picker id="shortcut-user-picker" label="Add a Home Assistant user" aria-labelledby="shortcut-picker-label"></ha-user-picker>
-      <ul class="config-stack" data-shortcut-user-list aria-label="Selected shortcut creators"></ul>
+      <ul class="config-stack" data-shortcut-user-list aria-label="Selected Request Rule creators"></ul>
       <p class="help" role="status" data-shortcut-user-status></p>
       <input type="hidden" id="config-shortcut_creators" data-field="shortcut_creators" data-config="shortcut_creators" value="${panel._e(JSON.stringify(creators(config)))}">
       <span class="field-error" data-error="shortcut_creators"></span>
     </div>
     <div class="dependent config-stack">
-      ${toggle(panel, "shortcut_creation_in_guest_mode", "Allow shortcut creation during Guest Mode", config.shortcut_creation_in_guest_mode, "", policy === "off")}
+      ${toggle(panel, "shortcut_creation_in_guest_mode", "Allow Request Rule creation in Guest Mode", config.shortcut_creation_in_guest_mode, "", disabled)}
       <p class="help" id="shortcut-guest-restrictions">Guest Mode tool and device restrictions still apply.</p>
-      <p class="help" id="shortcut-guest-help" ${policy === "off" ? "" : "hidden"}>Choose who can create shortcuts to enable this option.</p>
+    </div>
     </div>
   </div>`;
 }
@@ -75,6 +87,8 @@ export function bindShortcutSettings(panel) {
   if (!group || group.dataset.bound !== undefined) return;
   group.dataset.bound = "";
   const find = (selector) => group.querySelector(selector);
+  const mode = find("#config-shortcut_creation_mode");
+  const permissions = find("[data-shortcut-permissions]");
   const policy = find("#config-shortcut_creation");
   const guest = find("#config-shortcut_creation_in_guest_mode");
   const users = find("[data-shortcut-users]");
@@ -101,11 +115,13 @@ export function bindShortcutSettings(panel) {
     show();
   };
   const sync = () => {
-    const selectedPolicy = policy.value === "selected";
+    const disabled = mode.value === "disabled" || !mode.value;
+    permissions.hidden = disabled;
+    find("#shortcut-mode-help").textContent = modes.find(item => item.value === mode.value)?.help || "";
+    const selectedPolicy = !disabled && policy.value === "selected";
     users.hidden = !selectedPolicy;
     find("#shortcut-policy-help").hidden = policy.value !== "anyone";
-    guest.disabled = policy.value === "off";
-    find("#shortcut-guest-help").hidden = !guest.disabled;
+    guest.disabled = disabled;
     if (selectedPolicy && !loading && !ready) {
       loading = true;
       picker.disabled = true;
@@ -121,11 +137,23 @@ export function bindShortcutSettings(panel) {
     if (selectedPolicy) show();
   };
   policy.setAttribute("aria-describedby", "shortcut-policy-help");
-  guest.setAttribute("aria-describedby", "shortcut-guest-restrictions shortcut-guest-help");
+  guest.setAttribute("aria-describedby", "shortcut-guest-restrictions");
+  mode.setAttribute("aria-describedby", "shortcut-mode-help");
+  // The legacy Off permission grants nothing. Only an explicit mode edit
+  // selects an audience, using the narrowest permission for first enablement.
+  const off = policy.querySelector('option[value="off"]');
+  if (off) off.hidden = off.disabled = true;
+  bindOwnedEvent(mode, "change", "shortcut-mode", () => {
+    if (off && mode.value !== "disabled" && policy.value === "off") {
+      policy.value = "admins";
+      policy.dispatchEvent(new Event("input", {bubbles:true}));
+    }
+    sync();
+  });
   bindOwnedEvent(policy, "change", "shortcut-policy", sync);
   bindOwnedEvent(picker, "value-changed", "shortcut-picker", (event) => {
     const id = event.detail?.value;
-    if (policy.value !== "selected" || !ready || !picker.users?.some((user) => user.id === id)) return;
+    if (permissions.hidden || policy.value !== "selected" || !ready || !picker.users?.some((user) => user.id === id)) return;
     if (!selected().includes(id)) saveSelection([...selected(), id]);
     picker.value = "";
   });

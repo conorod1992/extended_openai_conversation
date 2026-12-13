@@ -770,6 +770,10 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             "conversation_id": result.conversation_id,
             "handled_locally": bool(metadata.get("handled_locally")),
         }
+        # A local response can arrive without HA identifying the intent.
+        matched_intent = metadata.get("matched_intent")
+        if isinstance(matched_intent, str) and matched_intent not in ("", "unknown"):
+            response["matched_intent"] = matched_intent
         if metadata.get("matched_rule") is not None:
             response["matched_rule"] = metadata["matched_rule"]
             response["captured_values"] = metadata.get("captured_values", {})
