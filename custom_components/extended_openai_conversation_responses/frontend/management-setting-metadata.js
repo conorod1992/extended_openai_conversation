@@ -20,7 +20,7 @@ const FRIENDLY_VALUE_LABELS = Object.freeze({
   }),
   memory_mode: Object.freeze({
     off: "Off",
-    manual: "Only when I ask (Manual)",
+    manual: "On request (Manual)",
     automatic: "Automatic",
   }),
   temporary_memory: Object.freeze({
@@ -34,7 +34,7 @@ const FRIENDLY_VALUE_LABELS = Object.freeze({
   }),
   shared_memory_mode: Object.freeze({
     disabled: "Off",
-    explicit: "Only when I ask (Explicit)",
+    explicit: "On request (Explicit)",
     automatic: "Automatic",
   }),
   web_search_context: Object.freeze({

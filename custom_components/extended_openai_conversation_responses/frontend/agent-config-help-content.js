@@ -61,7 +61,7 @@ export const HELP_METADATA = Object.freeze({
     paragraphs: ["Durable facts persist across conversations, separate from archive/history.", "Credentials and sensitive facts are allowed within modes and permissions. Values may enter prompts/embeddings, private exports and opt-in debugging. Memory is not a secrets vault."],
     items: [
       { term: "Off", text: "Persistent memory is disabled for this agent." },
-      { term: "Manual", text: "The assistant changes personal memories only when you ask. You can also manage them in Memories. This request-only rule is called Explicit for shared household memories." },
+      { term: "Manual", text: "The model decides whether you asked to save, change or forget a personal memory. It can misinterpret a request. Review changes in Memories." },
       { term: "Automatic", text: "The agent may also save useful durable facts automatically, within the configured mode and access permissions." },
     ],
     keywords: "persistent remembered durable facts across conversations manual automatic safety history archive",
@@ -124,7 +124,7 @@ export const HELP_METADATA = Object.freeze({
     title: "Shared household memory",
     items: [
       { term: "Disabled", text: "Persistent memory is unavailable in the shared household scope." },
-      { term: "Explicit", text: "The assistant changes shared memories only when you ask. You can also manage them in Memories. This matches the request-only rule in personal Manual mode." },
+      { term: "Explicit", text: "As in Manual mode, the model decides whether you asked to save, change or forget a shared memory. It can misinterpret a request. Review changes in Memories." },
       { term: "Automatic", text: "The agent may also save durable shared facts automatically when the agent's Memory mode permits it." },
     ],
     keywords: "household persistent memory disabled explicit automatic shared facts",
