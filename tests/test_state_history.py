@@ -3,6 +3,7 @@
 import asyncio
 from collections import deque
 from datetime import UTC, datetime, timedelta
+import math
 from types import SimpleNamespace
 from typing import NamedTuple
 from unittest.mock import AsyncMock, Mock
@@ -99,6 +100,40 @@ def test_first_observation_never_backfills_or_counts_as_an_entry():
         "issues": ["missing_baseline"],
     }
     assert _result("get_last_state_change", rows)["change_status"] == "unknown"
+
+
+def test_attribute_update_uses_recorder_datetime_precision():
+    changed = _START + 0.005
+    raw = math.nextafter(changed, 0.0)
+    assert raw != changed
+    assert datetime.fromtimestamp(raw, UTC) == datetime.fromtimestamp(changed, UTC)
+    request = StateHistoryRequest(
+        _ENTITY,
+        "on",
+        _BASE + timedelta(milliseconds=3),
+        _BASE + timedelta(milliseconds=13),
+        False,
+    )
+    previous = history.StateRow(2, raw, "on", 1)
+    update = _row(3, 0.010, "on", 2, changed=0.005)
+    rows = [_row(1, 0.001, "off"), previous, update, _row(4, 0.015, "off", 3)]
+    result = history._summarize("get_time_in_state", request, rows, [_SPAN])
+    assert result["coverage"] == {
+        "status": "complete",
+        "observed_seconds": 0.010,
+        "issues": [],
+    }
+    assert result["observed_seconds_in_state"] == 0.008
+    last = history._summarize("get_last_state_change", request, rows, [_SPAN])
+    assert last["change_status"] == "confirmed"
+
+    # Even sub-microsecond differences can represent distinct datetimes.
+    earlier = math.nextafter(math.nextafter(raw, 0.0), 0.0)
+    assert datetime.fromtimestamp(earlier, UTC) != datetime.fromtimestamp(raw, UTC)
+    assert not history.StateRow(3, update.time, "on", 2, earlier).follows(previous)
+    assert not history.StateRow(3, update.time, "on", 2, math.inf).follows(previous)
+    assert not _row(3, 0.010, "on", 1, changed=0.005).follows(previous)
+    assert not _row(3, 0.010, "off", 2, changed=0.005).follows(previous)
 
 
 def test_boundaries_and_same_state_rows():

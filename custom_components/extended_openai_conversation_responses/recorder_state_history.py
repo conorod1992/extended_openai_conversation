@@ -170,9 +170,18 @@ class StateRow:
         if self.changed is None:
             # This includes force_update writes of the same raw value.
             return True
-        return self.state == previous.state and self.changed == (
-            previous.changed if previous.changed is not None else previous.time
-        )
+        if self.state != previous.state:
+            return False
+        expected = previous.changed if previous.changed is not None else previous.time
+        if self.changed == expected:
+            return True
+        # Recorder can keep a raw last_updated_ts while the attribute update
+        # inherits last_changed via HA's microsecond-precision datetime.
+        try:
+            changed = dt_util.utc_from_timestamp(self.changed)
+            return changed == dt_util.utc_from_timestamp(expected)
+        except OverflowError, OSError, TypeError, ValueError:
+            return False
 
 
 @dataclass(frozen=True, slots=True)
