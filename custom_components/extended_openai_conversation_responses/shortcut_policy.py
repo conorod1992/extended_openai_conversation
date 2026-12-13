@@ -1,7 +1,7 @@
 """Assistant-owned policy for creating Request Rules in conversation."""
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from homeassistant.auth.models import User
 from homeassistant.core import Context
@@ -13,6 +13,11 @@ from .const import (
     CONF_SHORTCUT_CREATORS,
 )
 
+if TYPE_CHECKING:
+    from .guest_mode import GuestCapabilityPolicy
+
+type ShortcutCreationMode = Literal["disabled", "on_request", "proactive"]
+
 SHORTCUT_CONFIG_FIELDS = frozenset(
     {
         CONF_SHORTCUT_CREATION,
@@ -23,19 +28,19 @@ SHORTCUT_CONFIG_FIELDS = frozenset(
 )
 
 
-def creation_mode(config: Mapping[str, Any]) -> str:
+def creation_mode(config: Mapping[str, object]) -> ShortcutCreationMode:
     """Keep disabled and malformed policies closed, including older backups."""
     if config.get(CONF_SHORTCUT_CREATION) not in ("admins", "selected", "anyone"):
         return "disabled"
     mode = config.get(CONF_SHORTCUT_CREATION_MODE, "on_request")
-    return (
-        mode
-        if isinstance(mode, str) and mode in ("on_request", "proactive")
-        else "disabled"
-    )
+    if not isinstance(mode, str):
+        return "disabled"
+    if mode == "on_request":
+        return "on_request"
+    return "proactive" if mode == "proactive" else "disabled"
 
 
-def saved_shortcut_creator_ids(config: Mapping[str, Any]) -> frozenset[str]:
+def saved_shortcut_creator_ids(config: Mapping[str, object]) -> frozenset[str]:
     """Include saved selections while a different creation policy is active."""
     ids = config.get(CONF_SHORTCUT_CREATORS)
     if not isinstance(ids, list) or not all(
@@ -45,7 +50,7 @@ def saved_shortcut_creator_ids(config: Mapping[str, Any]) -> frozenset[str]:
     return frozenset(ids)
 
 
-def shortcut_creator_ids(config: Mapping[str, Any]) -> frozenset[str]:
+def shortcut_creator_ids(config: Mapping[str, object]) -> frozenset[str]:
     """Return HA user IDs that actually grant access in this configuration."""
     if (
         creation_mode(config) == "disabled"
@@ -55,7 +60,9 @@ def shortcut_creator_ids(config: Mapping[str, Any]) -> frozenset[str]:
     return saved_shortcut_creator_ids(config)
 
 
-def shortcut_configuration_key(config: Mapping[str, Any]) -> tuple[Any, Any, Any, str]:
+def shortcut_configuration_key(
+    config: Mapping[str, object],
+) -> tuple[object, object, object, ShortcutCreationMode]:
     """Compare policy fields with the default-off representation."""
     return (
         config.get(CONF_SHORTCUT_CREATION, "off"),
@@ -66,13 +73,13 @@ def shortcut_configuration_key(config: Mapping[str, Any]) -> tuple[Any, Any, Any
 
 
 def shortcut_policy_allows(
-    config: Mapping[str, Any], context: Context | None, user: User | None
+    config: Mapping[str, object], context: Context | None, user: User | None
 ) -> bool:
     """Check user identity from HA and deny unknown policy states."""
-    if not isinstance(context, Context) or creation_mode(config) == "disabled":
+    if not isinstance(context, Context):
         return False
     policy = config.get(CONF_SHORTCUT_CREATION, "off")
-    if not isinstance(policy, str):
+    if not isinstance(policy, str) or creation_mode(config) == "disabled":
         return False
     if context.user_id is None:
         return policy == "anyone"
@@ -91,8 +98,8 @@ def shortcut_policy_allows(
 
 
 def shortcut_guest_allows(
-    config: Mapping[str, Any],
-    policy: Any,
+    config: Mapping[str, object],
+    policy: GuestCapabilityPolicy,
     configured_tools: Sequence[Mapping[str, Any]],
 ) -> bool:
     """Require the exception and the existing Guest native-control allowance."""

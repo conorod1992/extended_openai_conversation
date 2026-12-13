@@ -135,15 +135,22 @@ disable_error_code = ["method-assign"]
 [[tool.mypy.overrides]]
 module = [
     "extended_openai_conversation_responses.action_timing",
+    "extended_openai_conversation_responses.camera_inspection",
+    "extended_openai_conversation_responses.conversation_id_ownership",
     "extended_openai_conversation_responses.delayed_authorization",
     "extended_openai_conversation_responses.execution_outcomes",
     "extended_openai_conversation_responses.ha_permissions",
+    "extended_openai_conversation_responses.management_permissions",
     "extended_openai_conversation_responses.mutation_outcomes",
+    "extended_openai_conversation_responses.native_read_scope",
     "extended_openai_conversation_responses.provider_content",
     "extended_openai_conversation_responses.provider_credentials",
     "extended_openai_conversation_responses.provider_errors",
     "extended_openai_conversation_responses.provider_loop",
     "extended_openai_conversation_responses.provider_output_budget",
+    "extended_openai_conversation_responses.request_origin",
+    "extended_openai_conversation_responses.satellite_repeat",
+    "extended_openai_conversation_responses.shortcut_policy",
 ]
 disallow_any_generics = true
 disallow_subclassing_any = true

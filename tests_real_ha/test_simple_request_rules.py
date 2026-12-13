@@ -271,7 +271,9 @@ async def test_shortcut_rechecks_all_targets_before_any_effect(hass, shortcut, s
     assert calls == wire.requests == []
 
 
-@pytest.mark.parametrize("change", ["exposure", "guest", "lost_ack", "last_await"])
+@pytest.mark.parametrize(
+    "change", ["exposure", "guest", "lost_ack", "last_await", "revoked"]
+)
 async def test_shortcut_stops_without_replay_on_a_change(
     hass, shortcut, monkeypatch, change
 ):
@@ -279,6 +281,10 @@ async def test_shortcut_stops_without_replay_on_a_change(
 
     agent, admin, wire, calls, create = shortcut
     await create()
+    caller = admin
+    if change == "revoked":
+        caller = await hass.auth.async_create_user("Invoker", group_ids=["system-users"])
+        await hass.async_block_till_done()
     dispatch = ha_actions.async_dispatch_ha_service
     prepare = ha_actions.prepare_service_dispatch
 
@@ -296,17 +302,21 @@ async def test_shortcut_stops_without_replay_on_a_change(
         result = await prepare(*args, **kwargs)
         if change == "last_await":
             async_expose_entity(hass, "conversation", _TV, False)
+        if change == "revoked" and calls:
+            await hass.auth.async_update_user(caller, is_active=False)
         return result
 
     monkeypatch.setattr(ha_actions, "async_dispatch_ha_service", after_first_action)
     monkeypatch.setattr(ha_actions, "prepare_service_dispatch", during_dispatch)
-    result = await _say_as_user(hass, agent, admin, _PHRASE)
+    result = await _say_as_user(hass, agent, caller, _PHRASE)
     speech = _speech(result, successful=False)
     if change == "last_await":
         assert "Request Rule stopped" in speech
         assert calls == []
     else:
-        assert calls == [({"entity_id": [_LIGHT], "brightness_pct": 25}, admin.id)]
+        assert calls == [({"entity_id": [_LIGHT], "brightness_pct": 25}, caller.id)]
+        if change == "revoked":
+            assert not caller.is_active
         if change == "lost_ack":
             assert "couldn't confirm action 1" in speech
         else:
@@ -762,6 +772,28 @@ async def test_configuration_rechecked_before_save(hass, monkeypatch, shortcut):
     monkeypatch.setattr(rules, "_async_sort_and_compile", unregister_before_compiling)
     with pytest.raises(HomeAssistantError, match="changed after preparation"):
         await create()
+    assert rules.match(_PHRASE) is None
+    assert rules.snapshot()["rules"] == []
+    assert calls == wire.requests == []
+
+
+async def test_creator_revoked_during_preparation_cannot_save(hass, monkeypatch, shortcut):
+    agent, _, wire, calls, create = shortcut
+    # The first user can be HA's owner, who retains admin rights after a group change.
+    admin = await hass.auth.async_create_user("Rule creator", group_ids=["system-admin"])
+    await hass.async_block_till_done()
+    assert admin.is_admin and not admin.is_owner
+    rules = agent._request_rules
+    compile_rules = rules._async_sort_and_compile
+
+    async def revoke_before_compiling(check_configuration):
+        await hass.auth.async_update_user(admin, group_ids=["system-users"])
+        assert admin.is_active and not admin.is_admin
+        return await compile_rules(check_configuration)
+
+    monkeypatch.setattr(rules, "_async_sort_and_compile", revoke_before_compiling)
+    with pytest.raises(HomeAssistantError, match="permissions do not allow"):
+        await create(context=Context(user_id=admin.id))
     assert rules.match(_PHRASE) is None
     assert rules.snapshot()["rules"] == []
     assert calls == wire.requests == []

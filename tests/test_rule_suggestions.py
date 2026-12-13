@@ -7,10 +7,15 @@ import pytest
 from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
     make_tool_result_content,
 )
+from custom_components.extended_openai_conversation_responses.shortcut_policy import (
+    creation_mode,
+    shortcut_policy_allows,
+)
 from custom_components.extended_openai_conversation_responses.simple_request_rules import (
     shortcut_creation_tool,
     suggestion_candidate,
 )
+from homeassistant.core import Context
 from homeassistant.helpers import llm
 
 _LIGHT = {
@@ -47,6 +52,26 @@ def _exchange(args, receipt, *, name="lights", number="c1", error=False):
         error=error,
         tool_result={"result": receipt},
     )
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"shortcut_creation": ["anyone"]},
+        {"shortcut_creation": "anyone", "shortcut_creation_mode": None},
+        {"shortcut_creation": "anyone", "shortcut_creation_mode": "unknown"},
+    ],
+)
+def test_invalid_saved_policy_never_grants_unsigned_creation(config):
+    assert creation_mode(config) == "disabled"
+    assert not shortcut_policy_allows(config, Context(), None)
+
+
+def test_unsigned_shortcut_requires_a_real_request_context():
+    config = {"shortcut_creation": "anyone"}
+    assert not shortcut_policy_allows(config, None, None)
+    assert shortcut_policy_allows(config, Context(), None)
+    assert not shortcut_policy_allows(config, Context(user_id="missing"), None)
 
 
 def test_native_aliases_and_receipts_from_only_the_current_round():

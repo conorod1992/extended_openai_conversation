@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -65,7 +66,9 @@ async def async_quiet_hours_command(
     raise HomeAssistantError(f"Unknown Quiet Hours action: {action}")
 
 
-def require_management_permission(is_admin: bool, message: dict[str, Any]) -> None:
+def require_management_permission(
+    is_admin: bool, message: Mapping[str, object]
+) -> None:
     """Reject agent-global reads before agent lookup or feature-specific validation."""
     section = message.get("section", "overview")
     action = message.get("action")

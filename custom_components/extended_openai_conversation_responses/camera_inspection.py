@@ -63,7 +63,9 @@ CAMERA_ANSWER_INSTRUCTIONS = (
 )
 
 
-def camera_connection_supported(entry_data: Mapping[str, Any], client: Any) -> bool:
+def camera_connection_supported(
+    entry_data: Mapping[str, object], client: object
+) -> bool:
     """Require the configured provider and the effective SDK destination."""
     return str(getattr(client, "base_url", "")).rstrip(
         "/"
@@ -73,7 +75,7 @@ def camera_connection_supported(entry_data: Mapping[str, Any], client: Any) -> b
 
 
 def camera_route_supported(
-    entry_data: Mapping[str, Any], client: Any, api_mode: str, model: str
+    entry_data: Mapping[str, object], client: object, api_mode: str, model: str
 ) -> bool:
     """Share the exact route policy between preview and live egress."""
     return (
@@ -360,10 +362,10 @@ class CameraInspection:
             return None
         return source
 
-    async def acquire(self, args: Any) -> CameraFrame | None:
-        entity_id = args.get("entity_id") if isinstance(args, Mapping) else None
+    async def acquire(self, args: object) -> CameraFrame | None:
         if (
-            not isinstance(entity_id, str)
+            not isinstance(args, Mapping)
+            or not isinstance(entity_id := args.get("entity_id"), str)
             or entity_id not in self.choices
             or set(args) != {"entity_id"}
         ):
@@ -376,7 +378,9 @@ class CameraInspection:
         try:
             async with asyncio.timeout(CAMERA_FETCH_SECONDS):
                 source = await self._authorize(entity_id)
-            jobs = self.hass.data.setdefault(_CAMERA_JOBS, {})
+            jobs: dict[str, asyncio.Task[CameraFrame | str]] = (
+                self.hass.data.setdefault(_CAMERA_JOBS, {})
+            )
             if source is None:
                 self.diagnostics["outcome"] = "camera_denied_or_unavailable"
                 return None

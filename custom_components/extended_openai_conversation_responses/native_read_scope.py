@@ -70,7 +70,7 @@ def record_history_read(entity_id: str) -> None:
         reads.add(entity_id)
 
 
-def history_entities(content: Any) -> frozenset[str]:
+def history_entities(content: object) -> frozenset[str]:
     """Only trust internal provenance, never an entity field in tool data."""
     if is_tool_result_content(content):
         payload = tool_result_data(content)
