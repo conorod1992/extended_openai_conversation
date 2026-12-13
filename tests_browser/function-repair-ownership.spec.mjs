@@ -214,6 +214,7 @@ for (const bundled of [false, true]) {
       const id = group ? "group-description" : "tool-yaml";
       const field = host.shadowRoot.querySelector(`#${id}`);
       if (field?.closest("dialog")?.open) return field.value;
+      if (!group) return host.shadowRoot.querySelector('[aria-label="Recovered Function YAML"]')?.value;
       const review = host.shadowRoot.querySelector('[aria-label="Recovered editor values"]');
       return review ? JSON.parse(review.value).find(value => value.id === id)?.value : null;
     }, group)).toBe(original);
@@ -519,9 +520,9 @@ for (const bundled of [false, true]) for (const invalid of [false, true]) for (c
           return host._loadAgents();
         });
       }
-      const recovered = panel.getByLabel("Recovered editor values");
+      const recovered = panel.getByLabel("Recovered Function YAML");
       await expect(recovered).toBeVisible();
-      expect(JSON.parse(await recovered.inputValue()).find(value => value.id === "tool-yaml")?.value).toBe(yaml);
+      expect(await recovered.inputValue()).toBe(yaml);
       expect(await page.evaluate(() => repairOwnership.deletes.length)).toBe(1);
     }
     expect(await page.evaluate(() => ({deletes:repairOwnership.deletes.length, repairs:repairOwnership.saves.length, normal:repairOwnership.normalSaves.length})))

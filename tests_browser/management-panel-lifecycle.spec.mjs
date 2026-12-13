@@ -191,6 +191,57 @@ for (const bundled of [false, true]) {
     await expectHarnessClean(page, errors);
   });
 
+  test(`unavailable saved Function offers exact YAML without saving or discarding (${bundled ? "bundle" : "source"})`, async ({page}) => {
+    const errors = trackPageErrors(page);
+    await page.goto(fixtureUrl("capabilities/functions", bundled ? "&bundle=1" : ""));
+    const panel = page.locator("extended-openai-management-panel");
+    await panel.getByText("Show member functions", {exact:true}).click();
+    await identify(page);
+    await panel.locator(".edit-tool").first().click();
+    await expect.poll(() => panel.evaluate(host => typeof host._toolInitialYaml)).toBe("string");
+    const draft = "# Unsaved <draft>\nspec:\n  name: [broken\n";
+    await panel.locator("#tool-yaml").fill(draft);
+    await panel.evaluate(host => {
+      const call = host.hass.callWS.bind(host.hass);
+      host.hass.callWS = async request => {
+        if (request.section === "tools" && request.action === "serialize") throw new Error("Read unavailable");
+        return call(request);
+      };
+      Object.defineProperty(navigator, "clipboard", {value:{writeText:async text => {
+        if (window.denyCopy) throw new Error("Denied");
+        window.copied = text;
+      }}});
+      document.execCommand = () => false;
+    });
+    if (bundled) await page.setViewportSize({width:390,height:844});
+    await replacePanel(page);
+    const dialog = panel.getByRole("dialog", {name:"Recovered Function draft"});
+    const text = dialog.getByLabel("Recovered Function YAML");
+    await expect(text).toBeVisible();
+    await expect(text).toHaveJSProperty("readOnly", true);
+    expect(await text.inputValue()).toBe(draft);
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    const copy = dialog.getByRole("button", {name:"Copy YAML"});
+    await copy.focus();
+    await page.keyboard.press("Enter");
+    await expect(dialog.getByRole("status")).toHaveText("Copied to clipboard.");
+    expect(await page.evaluate(() => window.copied)).toBe(draft);
+    await page.evaluate(() => { window.denyCopy = true; });
+    await copy.click();
+    await expect(dialog.getByRole("status")).toContainText("Copy the selected text manually");
+    await expect(text).toBeFocused();
+    expect(await text.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd))).toBe(draft);
+    await dialog.getByRole("button", {name:"Keep draft for later"}).click();
+    await replacePanel(page);
+    await expect(text).toHaveValue(draft);
+    await dialog.getByRole("button", {name:"Discard recovered edits"}).click();
+    await replacePanel(page);
+    await expect(panel.locator("#function-add")).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    expect(await page.evaluate(() => browserHarness.calls.filter(call => call.action === "save"))).toEqual([]);
+    await expectHarnessClean(page, errors);
+  });
+
   test(`refresh during Function recovery keeps the retained draft reachable (${bundled ? "bundle" : "source"})`, async ({page}) => {
     const errors = trackPageErrors(page);
     await page.goto(fixtureUrl("capabilities/functions", bundled ? "&bundle=1" : ""));
@@ -424,8 +475,8 @@ for (const bundled of [false, true]) {
     await panel.locator("#tool-save").click();
     await expect(panel.locator("#tool-dialog")).toHaveJSProperty("open", false);
     await replacePanel(page);
-    await expect(panel.getByRole("heading", {name:"Recovered unsaved editor"})).toBeVisible();
-    await expect(panel.getByLabel("Recovered editor values")).toHaveValue(/Original retained Function draft/);
+    await expect(panel.getByRole("dialog", {name:"Recovered Function draft"})).toBeVisible();
+    await expect(panel.getByLabel("Recovered Function YAML")).toHaveValue(/Original retained Function draft/);
     expect(await page.evaluate(() => browserHarness.calls.filter(call => call.section === "tools" && call.action === "save").length)).toBe(1);
     await expectHarnessClean(page, errors);
   });

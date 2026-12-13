@@ -69,7 +69,7 @@ test("a pending lazy import retries the latest replacement exactly once", async 
   assert.equal(Boolean(old._eocRecoveringEditor), false);
 });
 
-for (const change of ["user", "entry", "agent", "route", "scope", "access", "connected-source"]) {
+for (const change of ["user", "entry", "agent", "route", "scope", "access", "role", "removed", "blocked", "connected-source"]) {
   test(`abandoned recovery does not transfer across ${change}`, async () => {
     const old = source(), abandoned = panel(), current = panel();
     let release;
@@ -85,6 +85,9 @@ for (const change of ["user", "entry", "agent", "route", "scope", "access", "con
     if (change === "route") current._viewKey = () => "guide";
     if (change === "scope") current._scopeId = "other";
     if (change === "access") current._data.is_admin = false;
+    if (change === "role") current.hass.user.is_admin = false;
+    if (change === "removed") current._eocRemovedAssistant = {};
+    if (change === "blocked") current._eocPresentationBlocked = true;
     if (change === "connected-source") old.isConnected = true;
     release();
     await first;

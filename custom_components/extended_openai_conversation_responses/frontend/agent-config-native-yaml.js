@@ -161,6 +161,7 @@ export function bindNativeToolYaml(panel) {
   let syncGeneration = 0;
   let yamlOwner = captureToolEditorOwner(panel);
   let fallbackClaimed = false;
+  let requireExactText = false;
 
   // Labels on a custom-element host do not name CodeMirror's nested textbox.
   // Observe only this adapter's editor, including late native hydration and
@@ -222,7 +223,10 @@ export function bindNativeToolYaml(panel) {
       const code = nativeEditor.shadowRoot?.querySelector("ha-code-editor");
       await code?.updateComplete;
       if (!ownsSync()) return false;
-      if (typeof yaml !== "string" || code?.codemirror?.state.doc.toString() !== yaml
+      // Re-serializing a recovered draft can drop comments or change its
+      // formatting. Editing that document would replace the authored text.
+      if (typeof yaml !== "string" || (requireExactText && yaml !== rawYaml)
+          || code?.codemirror?.state.doc.toString() !== yaml
           || nativeEditor.yaml !== yaml) {
         showFallback();
         return false;
@@ -343,8 +347,9 @@ export function bindNativeToolYaml(panel) {
     getYaml() {
       return rawYaml;
     },
-    setYaml(value, config) {
+    setYaml(value, config, {preserveText = false} = {}) {
       rawYaml = String(value ?? "");
+      requireExactText = preserveText;
       authoritativeConfig = config?.spec && config?.function ? config : undefined;
       textarea.value = rawYaml;
       ++syncGeneration;

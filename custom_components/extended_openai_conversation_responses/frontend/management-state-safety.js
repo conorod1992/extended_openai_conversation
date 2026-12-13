@@ -191,9 +191,18 @@ function modifiedOpenDialog(panel) {
 
 
 function showRecoveredEditorValues(panel, old, values, ownsSource) {
+  // The preset picker is only a way to insert text. The authored Function
+  // is the YAML itself, including comments and incomplete syntax.
+  const yaml = old.id === "tool-dialog" ? values.find(field => field.id === "tool-yaml")?.value : undefined;
+  const current = () => ownsSource() && same(dialogState(old), values);
   showRecoveredDraftCopy(panel, {
     values,
-    canDiscard:() => ownsSource() && same(dialogState(old), values),
+    ...(typeof yaml === "string" ? {
+      title:"Recovered Function draft", label:"Recovered Function YAML", plainText:yaml,
+      description:"The editor could not safely restore these edits. Copy the YAML before reloading or closing this tab. Review the saved Function before applying your changes.",
+      copyLabel:"Copy YAML", canCopy:current,
+    } : {}),
+    canDiscard:current,
     onDiscard:() => old.close(),
   });
 }
@@ -206,12 +215,13 @@ export async function recoverDisconnectedEditor(panel, source, retry = () => rec
   const visit = panel._loadToken;
   const adminRequired = !["memory-dialog", "knowledge-dialog", "temporary-memory-dialog"].includes(old.id);
   const ownsContext = () => panel.isConnected && !source.isConnected && panel.hass?.user?.id === user
+    && !panel._eocPresentationBlocked && !panel._eocRemovedAssistant
     && old.open && source.shadowRoot.querySelector(`#${old.id}`) === old
     && source.hass?.user?.id === user && panel._agentId === agent && source._agentId === agent
     && panel._selectedAgent?.()?.entry_id === entry && source._selectedAgent?.()?.entry_id === entry
     && panel._viewKey() === view && source._viewKey() === view
     && panel._scopeId === scope && source._scopeId === scope
-    && (!adminRequired || panel._data?.is_admin)
+    && (!adminRequired || panel._data?.is_admin === true && panel.hass?.user?.is_admin !== false)
     && (view !== "data-memory/memories" || (panel._memoryKind === memoryKind && source._memoryKind === memoryKind));
   const current = () => ownsContext() && panel._loadToken === visit;
   if (!user || !entry || !agent || !current()) return;
@@ -309,7 +319,10 @@ export async function recoverDisconnectedEditor(panel, source, retry = () => rec
       control.dispatchEvent(new CustomEvent(control.tagName === "HA-SELECTOR" ? "value-changed" : "change", {bubbles:true, detail:{value:clone(value.value)}}));
     }
     if (old.id === "group-dialog") panel._groupIdEdited = source._groupIdEdited;
-    if (toolEditor) toolEditor.setYaml(old.querySelector("#tool-yaml").value);
+    if (toolEditor) {
+      toolEditor.setYaml(old.querySelector("#tool-yaml").value, undefined, {preserveText:true});
+      toolEditor.focus();
+    }
     // Select options and dynamically created controls may have changed without
     // changing the saved definition. Never consume the source unless every
     // authored value survived; retain the complete copy for explicit review.
