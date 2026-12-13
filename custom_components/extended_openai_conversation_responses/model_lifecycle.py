@@ -239,7 +239,7 @@ def retirement_message(lifecycle: dict[str, Any], *, ai_task: bool = False) -> s
     guidance = (
         "Choose Reconfigure on the AI Task agent in Home Assistant and select a different model."
         if ai_task
-        else "Select a different model for this assistant in Assistant → Basics."
+        else "Select a different model for this assistant in Assistant → Model & provider."
     )
     return f"The configured model {model} appears to have been retired by OpenAI{when}. {guidance}"
 
@@ -353,7 +353,7 @@ def log_deprecation_once(
         replacement = (
             "Choose Reconfigure on the AI Task agent and select a current model."
             if ai_task
-            else "Select a current model in Assistant → Basics."
+            else "Select a current model in Assistant → Model & provider."
         )
     if rule_id is not None:
         _LOGGER.warning(

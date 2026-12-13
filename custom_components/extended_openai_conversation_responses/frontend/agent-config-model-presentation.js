@@ -168,7 +168,7 @@ function updateCapabilityNote(control, field, text) {
     if (!note) {
       note = control.ownerDocument.createElement("small");
       note.className = "capability-note";
-      field.append(note);
+      (field.querySelector(".eoc-field-detail") || field).append(note);
     }
     note.id ||= `${control.id}-capability`;
     ids.add(note.id);

@@ -117,13 +117,12 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # Usage restore impact and Archive page recovery bring total JS to 970,480
 # bytes. Retain the independent management-entry and CSS ceilings.
 # Request Rule group counts and defaults add 299 bytes of total JavaScript.
-# Shortcut permissions, the HA user picker and restore disclosures take the
-# total from 970,098 to 976,707 bytes. The entry and CSS limits stay fixed.
-# The stock timing upgrade and model verbosity selector add 2,295 JS bytes.
+# Native Home Assistant sidebar access adds about 1 kB to the management shell.
+# Usability follow-up adds grouped settings, scoped actions, and mobile request summaries.
+# Camera permissions and debugging, shortcuts, timing upgrades and live
+# model controls on the mobile shell bring JS from 979,263 to 993,148 bytes.
 # Keep the independent entry and CSS ceilings unchanged.
-# Live model controls, focus and accessible guidance add 1,101 JS bytes
-# (978,855 to 979,956). Keep the entry and CSS limits unchanged.
-CEILINGS = {"javascript": 980_000, "css": 65_000, "management_entry": 131_650}
+CEILINGS = {"javascript": 993_200, "css": 65_000, "management_entry": 132_400}
 
 
 def measure(dist: Path) -> dict[str, int]:

@@ -72,8 +72,14 @@ def hass(tmp_path: Path, monkeypatch) -> MagicMock:
     hass.states.get = MagicMock(return_value=MagicMock(state="on"))
     hass.states.async_all = MagicMock(return_value=[])
     hass.config_entries.async_wait_initialized = AsyncMock()
-    # ChatLog on newer Core starts and awaits a foreground reader task.
-    hass.async_create_task.side_effect = asyncio.create_task
+    def create_chat_log_task(coro, *, name=None, **kwargs):
+        # The native stream needs its reader and tool workers. Other mocked
+        # subsystems retain independent control of when their workers run.
+        if name and name.startswith(("chat_log_stream_", "llm_tool_")):
+            return asyncio.create_task(coro, name=name, **kwargs)
+        return DEFAULT
+
+    hass.async_create_task.side_effect = create_chat_log_task
     hass.async_create_background_task.side_effect = (
         lambda coro, name, **_kwargs: asyncio.create_task(coro, name=name)
     )

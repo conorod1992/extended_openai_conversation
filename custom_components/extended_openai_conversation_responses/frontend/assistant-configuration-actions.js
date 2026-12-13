@@ -195,7 +195,7 @@ export async function applyConfigurationImport(panel, root) {
   const camera = panel._importCameraNotice;
   if (mode === "new" && camera && !await panel._confirm("Enable camera inspection?", camera, "Import")) return;
   if (mode === "current" && !await panel._confirm(
-    "Overwrite this agent?",
+    `Overwrite ${panel._selectedAgent?.()?.title || "this assistant"}?`,
     ["The saved configuration will be replaced.", panel._configDirty && "Your unsaved shared draft will be discarded.", camera, retentionNotice].filter(Boolean).join(" "),
     retentionNotice ? "Overwrite and delete details" : "Overwrite",
   )) return;

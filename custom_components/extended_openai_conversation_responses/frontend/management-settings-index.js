@@ -12,10 +12,13 @@ export const SETTINGS_INDEX = [
     ["Maximum tool calls per request", "Limits tool calls within each request (conversation turn); resets on the next turn.", "function tools calls budget conversation", "max_function_calls_per_conversation"],
     ["Correct safe tool-call errors automatically", "Lets the assistant correct and retry safe tool-call mistakes when no action could already have started.", "tool function error recovery retry safe", "function_tool_error_recovery", {format:"boolean"}],
     ["Enable camera inspection", "Allows the assistant to send a still from a camera exposed to Assist to OpenAI.", "camera inspection still snapshot parcel door vision assist", "camera_inspection", {format:"boolean"}],
-    ["Listen for a follow-up", "Whether Home Assistant keeps listening after a response.", "continue conversation follow up voice", "continue_conversation"],
   ]),
 
   ...settingsFor("assistant", "model-responses", [
+    ["Change API key", "Replace the key for this provider connection.", "credentials authentication provider options", null, {target:"eoc-change-api-key"}],
+    ["Chat model", "Provider model used for responses.", "model provider model responses model parameters basics", "chat_model", {format:"text"}],
+    ["Azure underlying model", "Underlying model ID used to select capabilities for a custom Azure deployment name.", "azure deployment capabilities underlying model", "azure_model", {format:"text"}],
+    ["Provider API format", "How requests are formatted for the configured provider.", "api responses chat completions auto provider format", "api_mode"],
     ["Response verbosity", "Prefer shorter or fuller answers on supported models.", "verbose concise detail answer length", "response_verbosity"],
     ["Response creativity (temperature)", "Controls how varied supported model responses may be.", "temperature creative predictable", "temperature", {capability:"supports_temperature"}],
     ["Response diversity (Top P)", "Controls how widely a supported model samples possible words.", "top p diversity sampling", "top_p", {capability:"supports_top_p"}],

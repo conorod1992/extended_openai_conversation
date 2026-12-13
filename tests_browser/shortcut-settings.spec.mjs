@@ -166,6 +166,10 @@ for (const bundled of [false, true]) {
     await page.goto(fixtureUrl("overview", bundled ? "&bundle=1" : ""));
     const panel = page.locator("extended-openai-management-panel");
     const search = panel.locator("#settings-search");
+    const revealSearch = async () => {
+      if (bundled && !await search.isVisible()) await panel.locator(".mobile-search-toggle").press("Enter");
+    };
+    await revealSearch();
     await expect(search).toBeVisible();
     await page.evaluate(() => {
       const hass = browserHarness.hass, call = hass.callWS.bind(hass);
@@ -184,6 +188,7 @@ for (const bundled of [false, true]) {
       };
     });
     const findCreators = async () => {
+      await revealSearch();
       await search.fill("Selected shortcut creators");
       await panel.locator(".settings-result").filter({hasText:"Selected shortcut creators"}).first().press("Enter");
       await page.waitForFunction(() => !!window.finishCommands);
@@ -221,6 +226,7 @@ for (const bundled of [false, true]) {
     await expect(label).toBeFocused();
     await findCreators();
     await expect(label).toBeFocused();
+    await revealSearch();
     await search.focus();
     await finish(!bundled);
     await expect(search).toBeFocused();

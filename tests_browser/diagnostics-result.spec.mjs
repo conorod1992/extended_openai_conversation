@@ -145,7 +145,7 @@ test("An acknowledged credential update retires an older diagnostic", async ({pa
 test("Provider key replacement keeps the reviewed connection across a stale save", async ({page}) => {
   const errors = trackPageErrors(page);
   await page.setViewportSize({width: 320, height: 720});
-  await page.goto(fixtureUrl("usage-maintenance/diagnostics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   const panel = page.locator("extended-openai-management-panel");
   await expect(panel.locator("#eoc-provider-credentials")).toContainText("Reconfigure");
   await panel.evaluate(host => {
@@ -179,7 +179,7 @@ test("Provider key replacement keeps the reviewed connection across a stale save
 test("The key editor discloses a skipped check before saving and uses the new revision next time", async ({page}) => {
   const errors = trackPageErrors(page);
   await page.setViewportSize({width:320, height:720});
-  await page.goto(fixtureUrl("usage-maintenance/diagnostics", "&skip_provider_probe=1"));
+  await page.goto(fixtureUrl("assistant/model-responses", "&skip_provider_probe=1"));
   const panel = page.locator("extended-openai-management-panel");
   const dialog = panel.locator("#eoc-api-key-dialog");
   for (const value of ["first-synthetic", "second-synthetic"]) {

@@ -1,3 +1,6 @@
+import {CONFIG_OWNER_BY_KEY} from "./management-config-owners.js";
+const [speechPage, speechSection] = CONFIG_OWNER_BY_KEY.continue_conversation.split("/");
+
 const paragraph = text => ({type:"p", text});
 
 // Topic content is rendered directly; terms contain only extra search aliases not already supplied by title, summary, or body.
@@ -9,7 +12,7 @@ export const GUIDE_TOPICS = [
     terms: "setup first steps beginner basics save draft exposed entities assist provider",
     body: [
       {type: "heading", text: "A good first setup"},
-      {type: "steps", items: ["Choose the conversation agent you want to set up using the selector at the top of the page. Each agent has its own model, instructions, features and saved data.","Go to Assistant → Basics and choose the AI model you want to use. For most people, API format can stay on Auto and the other default settings are a good place to start.","Check which Home Assistant entities are exposed to Assist. Exposure determines which normal Home Assistant entities are available to the assistant, but control also requires permission from the Home Assistant user making the request and can be restricted further by Extended OpenAI policies such as Guest Mode.","In Usage & Maintenance → Diagnostics, choose Run diagnostics under Test assistant to check the selected provider without operating devices.","Try turning on an exposed light and verify that it turns on. If the Assist pipeline prefers local handling, Home Assistant can handle that command before it reaches Extended OpenAI."]},
+      {type: "steps", items: ["Choose the assistant to set up. Each assistant has its own model, instructions, features and saved data.","Go to Assistant → Model & provider and choose the AI model you want to use. For most people, API format can stay on Auto and the other default settings are a good place to start.","Check which Home Assistant entities are exposed to Assist. Exposure determines which normal Home Assistant entities are available to the assistant, but control also requires permission from the Home Assistant user making the request and can be restricted further by Extended OpenAI policies such as Guest Mode.","In Usage & Maintenance → Diagnostics, choose Run diagnostics under Test assistant to check the selected provider without operating devices.","Try turning on an exposed light and verify that it turns on. If the Assist pipeline prefers local handling, Home Assistant can handle that command before it reaches Extended OpenAI."]},
       paragraph("Assistant settings share a draft. If you move to another page such as Memories, you can use the Unsaved assistant settings banner to save or discard it. Collections such as Function Tools, Function Groups and Knowledge sources have their own save controls, and Knowledge availability saves immediately. Changing agent settings requires a Home Assistant administrator."),
       {type: "docs-link", path: "getting-started/setup/", text: "First setup walkthrough"},
     ],
@@ -25,7 +28,7 @@ export const GUIDE_TOPICS = [
       {type: "list", items: ["Chat model chooses which AI model the provider should use.","Provider API format chooses the type of request Extended OpenAI sends to the provider. Auto is recommended for most users because the integration can choose the appropriate supported format for you.","Maximum response length limits output tokens per provider call. Reasoning tokens can count toward it, and a turn can make several calls.","Tool-call limit per request limits model-requested Function Tool executions within one conversation turn and resets on the next turn."]},
       paragraph("Some models have extra settings, such as reasoning effort or service tier. These only work if your chosen model and provider support them. Higher reasoning effort can improve answers to more difficult questions, but it may also make replies slower and use more tokens."),
       {type: "note", title: "Using a custom provider", text: "A service that describes itself as “OpenAI-compatible” may still support only some OpenAI features. If a custom provider has trouble with the Responses API, tools or advanced model settings, check which API format that provider recommends rather than assuming every option will work."},
-      paragraph("Auto chooses from model capability information before sending; it does not probe the provider or retry a failure through another API. Unknown model IDs use conservative capabilities and are not assumed to support tools. For an Azure deployment with a custom name, set Azure underlying model in Basics → Advanced request settings so capability checks use the actual model ID."),
+      paragraph("Auto chooses from model capability information before sending; it does not probe the provider or retry a failure through another API. Unknown model IDs use conservative capabilities and are not assumed to support tools. For an Azure deployment with a custom name, set Azure underlying model in Assistant → Model & provider so capability checks use the actual model ID."),
       {type: "docs-link", path: "reference/compatibility/", text: "Provider and model compatibility"},
     ],
     action: {label: "Choose a model", page: "assistant", section: "model-responses"},
@@ -49,7 +52,7 @@ export const GUIDE_TOPICS = [
     terms: "model data catalog catalogue capabilities refresh update bundled fallback reasoning temperature service tier",
     body: [
       paragraph("Extended OpenAI keeps model capability information separately from your agent configuration. This lets the management UI show controls such as reasoning effort, temperature, service tier, and compatible API modes only where they are expected to work."),
-      paragraph("Open Assistant → Model & responses → Model parameters. Choose Check for updates, review the revision and apply it when ready. Under Recovery options, Restore bundled data returns to the installed catalogue. Automatic catalogue checks run in the background."),
+      paragraph("Open Assistant → Model & provider. Choose Check for updates, review the revision and apply it when ready. Under Recovery options, Restore bundled data returns to the installed catalogue. Automatic catalogue checks run in the background."),
       {type: "note", title: "Model data is guidance, not a provider guarantee", text: "Custom or OpenAI-compatible providers may implement a model differently from the provider the catalogue describes. If a provider rejects an option, use the settings that provider actually supports."},
       {type: "docs-link", path: "features/model-data/", text: "Model data catalogue"},
     ],
@@ -90,7 +93,7 @@ export const GUIDE_TOPICS = [
     terms: "memory comparison context temporary persistent archive knowledge remember data retention difference",
     body: [
       paragraph("Several features can make the assistant seem as though it “remembers” something, but they work in different ways. Using the right one keeps requests smaller and makes it clearer what information is being stored."),
-      {type: "list", items: ["Conversation context keeps the recent back-and-forth so normal follow-up questions make sense.","Temporary memory stores useful facts that should automatically stop being active at a particular expiry time.","Persistent memory stores longer-lasting facts or preferences that may be useful in future conversations.","Conversation archive stores previous discussions so you can review them and, if enabled, let the assistant search them later.","Knowledge Library stores larger reference material that the assistant can search when it needs information from it."]},
+      {type: "list", items: ["Conversation context keeps the recent back-and-forth so normal follow-up questions make sense.","Short-term memory stores useful facts that should automatically stop being active at a particular expiry time.","Persistent memory stores longer-lasting facts or preferences that may be useful in future conversations.","Conversation archive stores previous discussions so you can review them and, if enabled, let the assistant search them later.","Knowledge Library stores larger reference material that the assistant can search when it needs information from it."]},
       {type: "note", title: "Use the simplest option that fits", text: "If a fact only matters until tomorrow, temporary memory is usually better than permanent memory. A long manual belongs in Knowledge rather than memory. A normal follow-up question usually only needs conversation continuity."},
       paragraph("The comparison table at the bottom of this Guide shows these five features side by side."),
       {type: "docs-link", path: "features/persistent-memory/", text: "Persistent Memory and retrieval"},
@@ -105,7 +108,7 @@ export const GUIDE_TOPICS = [
     body: [
       paragraph("Persistent memory is best for information that is likely to remain useful over time, such as preferences, stable facts, recurring personal context or anything else you would otherwise need to repeat regularly."),
       {type: "heading", text: "Choose how memories are saved"},
-      {type: "list", items: ["Off disables persistent-memory tools and automatic retrieval; existing records remain stored and manageable until you delete them.","Manual lets the model create, update or delete a fact when it interprets a user request to do so.","Automatic also allows the model to save useful facts, update them after clear corrections and remove obsolete facts."]},
+      {type: "list", items: ["Off disables persistent-memory tools and automatic retrieval; existing records remain stored and manageable until you delete them.","In Manual mode for personal memories and Explicit mode for household memories, the model decides whether you asked to save, change or forget a fact. There is no separate confirmation.","Automatic also allows the model to save useful facts, update them after clear corrections and remove obsolete facts."]},
       paragraph("Automatically include memories limits recall on the first eligible model-handled turn, using its effective AI input. Local-only commands do not select the bundle. That selected set is then reused for the conversation rather than choosing memories again after every message. Set this to 0 if you prefer memories to be used only when the assistant deliberately searches for them using its memory tools."),
       paragraph("Keyword matching finds memories locally using similar words. Keyword + meaning can also find memories with similar meaning, using the configured Embedding model. This sends memory content/metadata and search queries, including initial automatic and later memory-tool searches, to the configured provider and may add API charges. If embeddings are unavailable, Extended OpenAI uses keyword matching."),
       {type: "note", title: "What makes a good persistent memory?", text: "Save reusable facts and preferences. Memory accepts sensitive content and can send it to the provider or include it in private backups and debug captures. Keep passwords and secrets in a dedicated vault."},
@@ -120,12 +123,12 @@ export const GUIDE_TOPICS = [
     summary: "Short-term memory keeps short-lived information available for a limited time and then lets it expire automatically.",
     terms: "temporary short term memory expiry expiring reminder current visitor package until tomorrow",
     body: [
-      paragraph("Temporary memory is useful when the assistant should know something for a while, but the information should not become a permanent fact."),
+      paragraph("Short-term memory is useful when the assistant should know something for a while, but the information should not become a permanent fact."),
       {type: "list", items: ["“We have a guest staying until Sunday.”","“The car is in the garage until tomorrow afternoon.”","“For the next week, use the temporary work address.”"]},
       paragraph("Recent, unexpired Short-term memories from the allowed scopes can be added to model requests automatically, even when unrelated to the question. To see them, open Memories and select Short-term."),
-      {type: "note", title: "An expiry time is not a reminder", text: "Temporary memory does not schedule a notification or cause the assistant to contact you when the expiry time arrives. The expiry only decides how long the information remains available as memory."},
+      {type: "note", title: "An expiry time is not a reminder", text: "Short-term memory does not schedule a notification or cause the assistant to contact you when the expiry time arrives. The expiry only decides how long the information remains available as memory."},
       paragraph("Use persistent memory when information should remain until you change or delete it. Use conversation continuity when the information only needs to last for the current discussion."),
-      {type: "docs-link", path: "features/temporary-memory/", text: "Temporary Memory modes and expiry"},
+      {type: "docs-link", path: "features/temporary-memory/", text: "Short-term memory modes and expiry"},
     ],
     action: {label: "Open Memories", page: "data-memory", section: "memories"},
   },
@@ -180,7 +183,7 @@ export const GUIDE_TOPICS = [
     body: [
       paragraph("Use Function Tools to give the assistant an extra action, for example to run a particular script with checked inputs. Add an existing Home Assistant LLM Tool or define a custom tool in YAML. Normal exposed entity control already works through Home Assistant access."),
       paragraph("Enabled tools can be Always available or belong to a Load when needed group. On-demand groups send less tool detail initially and may add one model exchange when first used. Disabling a group hides its members without changing their individual settings."),
-      paragraph("Correct safe tool-call errors automatically is off by default. Turn it on in Assistant → Basics to let the model correct some invalid arguments before dispatch. An uncertain action is never repeated by this setting."),
+      paragraph("Correct safe tool-call errors automatically is off by default. Turn it on under Advanced request settings in Assistant → General to let the model correct some invalid arguments before dispatch. An uncertain action is never repeated by this setting."),
       {type: "docs-link", path: "functions/", text: "Function Tool examples, groups and error correction"},
     ],
     action: {label: "Manage functions", page: "capabilities", section: "functions"},
@@ -332,7 +335,7 @@ export const GUIDE_TOPICS = [
     summary: "Let a compatible Assist device listen again immediately after an answer.",
     terms: "microphone wake word keep listening continue conversation hands free continue_conversation",
     body: [
-      paragraph("In Assistant → Basics, choose Listen for a follow-up. HA Default uses Home Assistant’s normal behaviour, Always asks a compatible device to listen again, and Conditional lets the model decide when more input is useful."),
+      paragraph("In Assistant → Spoken response, choose Listen for a follow-up. HA Default uses Home Assistant’s normal behaviour, Always asks a compatible device to listen again, and Conditional lets the model decide when more input is useful."),
       paragraph("Follow-up listening controls the microphone after a reply. Conversation continuity controls which recent discussion is available to the assistant, even if you start the next turn with the wake word."),
       {type: "docs-link", path: "features/voice-followups/", text: "Voice follow-up modes and supported paths"},
     ],

@@ -6,7 +6,7 @@ const fixtureUrl = (route) => routeFixture(route, bundle ? "&bundle=1" : "");
 
 for (const reverse of [false, true]) test(`model lookup updates mounted controls before blur: reverse=${reverse}`, async ({page}) => {
   const errors = trackPageErrors(page);
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   const panel = page.locator("extended-openai-management-panel");
   await expect.poll(() => panel.evaluate(host => Boolean(host._modelCatalogData))).toBe(true);
   await panel.evaluate(async (host, reverse) => {
@@ -23,13 +23,7 @@ for (const reverse of [false, true]) test(`model lookup updates mounted controls
     host._configData.config = structuredClone(host._draft);
     host._configData.model_capabilities = capabilities(reverse);
     host._modelCatalogData = {requested_model:from, model_capabilities:capabilities(reverse)};
-    const model = host.shadowRoot.querySelector('[data-config="chat_model"]');
-    model.value = from;
-    await host._navigate("assistant", "model-responses");
-    // Mount the real model input alongside the parameters to exercise both
-    // directions through delegated change/Tab without a navigation redraw.
-    const tier = host.shadowRoot.querySelector('[data-config="service_tier"]');
-    tier.before(model);
+    host._render();
     const call = host._hass.callWS.bind(host._hass);
     host._hass.callWS = async message => {
       const result = await call(message);
@@ -46,11 +40,11 @@ for (const reverse of [false, true]) test(`model lookup updates mounted controls
   }, reverse);
   const control = key => panel.locator(`[data-config="${key}"]`);
   const model = control("chat_model");
-  const tier = control("service_tier");
+  const next = panel.locator('[data-help="api_mode"]');
   await expect(control("reasoning_effort")).toBeEnabled({enabled:reverse});
   await model.fill(reverse ? "gpt-4o" : "gpt-5-mini");
   await model.press("Tab");
-  await expect(tier).toBeFocused();
+  await expect(next).toBeFocused();
   await expect.poll(() => page.evaluate(() => typeof window.releaseLookup)).toBe("function");
   await page.evaluate(() => window.releaseLookup());
   await expect.poll(() => page.evaluate(() => window.modelValidated)).toBe(true);
@@ -63,7 +57,7 @@ for (const reverse of [false, true]) test(`model lookup updates mounted controls
   }
   await expect(control("temperature")).toHaveValue("0.4");
   if (!reverse) await expect(control("reasoning_effort")).toHaveValue("low");
-  await expect(tier).toBeFocused();
+  await expect(next).toBeFocused();
   await expectHarnessClean(page, errors);
 });
 
@@ -320,7 +314,7 @@ for (const activation of ["save", "check", "tab"]) test(`deferred model presenta
 
 test("late catalogue disables the active input without losing its edit or the keyboard position", async ({page}) => {
   const errors = trackPageErrors(page);
-  await page.goto(fixtureUrl("assistant/basics"));
+  await page.goto(fixtureUrl("assistant/model-responses"));
   const panel = page.locator("extended-openai-management-panel");
   await expect.poll(() => panel.evaluate(host => Boolean(host._modelCatalogData))).toBe(true);
   await panel.evaluate(async host => {
@@ -341,7 +335,7 @@ test("late catalogue disables the active input without losing its edit or the ke
       reasoning:{supported:false},
     };
     host._modelCatalogData = null;
-    await host._navigate("assistant", "model-responses");
+    host._render();
   });
   const temperature = panel.locator('[data-config="temperature"]');
   const effort = panel.locator('[data-config="reasoning_effort"]');
