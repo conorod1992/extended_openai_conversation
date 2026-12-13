@@ -18,6 +18,10 @@ on:
         type: choice
         options: ["off", probe, journey]
         default: "off"
+      camera_model:
+        description: "OpenAI model for the real HA camera journey"
+        default: "gpt-6.1-terra"
+        type: string
 
   workflow_call:
     inputs:
@@ -85,7 +89,7 @@ jobs:
       matrix:
         ha: ["2026.7.0", "2026.12.2"]
     env:
-      LIVE_OPENAI_E2E_MODEL: gpt-6.1-terra
+      LIVE_OPENAI_E2E_MODEL: ${{ inputs.camera_model }}
       LIVE_OPENAI_E2E_PROFILE: camera
       LIVE_OPENAI_E2E_REPORT: ${{ github.workspace }}/live-openai-camera-report.json
       PYTHONPATH: ${{ github.workspace }}
