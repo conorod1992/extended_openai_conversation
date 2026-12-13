@@ -271,6 +271,46 @@ for (const bundled of [false, true]) {
     await expectHarnessClean(page, errors);
   });
 
+  test(`Switching assistants hides prior Memories during pending Knowledge navigation (${bundled ? "bundle" : "source"})`, async ({page}) => {
+    const errors = trackPageErrors(page);
+    await page.goto(fixtureUrl("data-memory/memories", `&agents=2${bundled ? "&bundle=1" : ""}`));
+    const panel = page.locator("extended-openai-management-panel");
+    await expect(panel.getByRole("heading", {name:"Memories",exact:true})).toBeVisible();
+    await panel.evaluate(async host => {
+      const original = host._agentId;
+      const call = host.hass.callWS.bind(host.hass);
+      host.hass.callWS = async request => {
+        const first = request.subentry_id === original;
+        if (request.action === "list" && request.section === "memories") {
+          return {memories:[{revision:1,memory_id:"a",scope_id:"user:test-user",content:"First assistant memory",
+            category:"general",source:"manual",updated_at:"2026-09-01T12:00:00Z"}]};
+        }
+        if (request.action === "list" && request.section === "knowledge") {
+          await new Promise(resolve => { window[first ? "releaseFirst" : "releaseSecond"] = resolve; });
+          return {sources:[{source_id:first ? "a" : "b",title:first ? "First knowledge" : "Second knowledge",enabled:true}]};
+        }
+        return call(request);
+      };
+      host._sectionCache.clear();
+      await host._loadSection(true);
+    });
+    const memory = panel.getByText("First assistant memory", {exact:true});
+    await expect(memory).toBeVisible();
+    await panel.evaluate(host => { void host._navigate("data-memory", "knowledge"); });
+    await page.waitForFunction(() => !!window.releaseFirst);
+    await expect(memory).toBeVisible();
+    await panel.locator("#agent").selectOption("scale-agent-1");
+    await page.waitForFunction(() => !!window.releaseSecond);
+    await expect(memory).toBeHidden();
+    await page.evaluate(() => window.releaseFirst());
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(memory).toBeHidden();
+    await expect(panel.getByText("First knowledge", {exact:true})).toBeHidden();
+    await page.evaluate(() => window.releaseSecond());
+    await expect(panel.getByText("Second knowledge", {exact:true})).toBeVisible();
+    await expectHarnessClean(page, errors);
+  });
+
   test(`Rule editor stays protected after switching assistants (${bundled ? "bundle" : "source"})`, async ({page}) => {
     const errors = trackPageErrors(page);
     await page.goto(fixtureUrl("capabilities/request-rules", `&agents=2${bundled ? "&bundle=1" : ""}`));

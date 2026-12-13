@@ -120,9 +120,9 @@ DIST = Path("custom_components/extended_openai_conversation_responses/frontend/d
 # Native Home Assistant sidebar access adds about 1 kB to the management shell.
 # Usability follow-up adds grouped settings, scoped actions, and mobile request summaries.
 # Camera permissions and debugging, shortcuts, timing upgrades and live
-# model controls on the mobile shell bring JS from 979,263 to 993,148 bytes.
-# Keep the independent entry and CSS ceilings unchanged.
-CEILINGS = {"javascript": 993_200, "css": 65_000, "management_entry": 132_400}
+# model controls on the mobile shell bring JS to 993,171 bytes. HA fragment
+# navigation and assistant isolation add 251 bytes, including 57 in the entry.
+CEILINGS = {"javascript": 993_500, "css": 65_000, "management_entry": 132_500}
 
 
 def measure(dist: Path) -> dict[str, int]:

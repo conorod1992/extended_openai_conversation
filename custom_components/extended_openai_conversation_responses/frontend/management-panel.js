@@ -2192,6 +2192,8 @@ export class ExtendedOpenAIManagementPanel extends HTMLElement {
       const preserve = Boolean(
         this._busy
         && this._eocNavigationDepth > 0
+        // A pending route may keep its previous content only for the same assistant.
+        && this._eocRenderedRoute?.startsWith(`${this._agentId}|`)
         && main
         && main.childNodes.length
         && !main.querySelector?.(".loading")
