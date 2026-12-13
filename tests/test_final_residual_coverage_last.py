@@ -8,7 +8,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from homeassistant.helpers.typing import UNDEFINED
+from custom_components.extended_openai_conversation_responses.ha_typing_compat import (
+    UNDEFINED,
+)
 
 
 @pytest.mark.asyncio

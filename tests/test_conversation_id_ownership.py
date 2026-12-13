@@ -5,6 +5,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
+
 from custom_components.extended_openai_conversation_responses import (
     conversation_id_ownership as ownership,
     conversation_ids,
@@ -166,7 +168,8 @@ def test_cleanup_registration_releases_claim_and_ignores_unsupported_session() -
     )
 
 
-def test_restore_marks_only_exact_owned_native_history() -> None:
+@pytest.mark.parametrize("has_turn_start", [False, True])
+def test_restore_marks_only_exact_owned_native_history(has_turn_start) -> None:
     from homeassistant.components import conversation
 
     owner = ("assistant", "user:owner")
@@ -209,6 +212,8 @@ def test_restore_marks_only_exact_owned_native_history() -> None:
         extra_system_prompt="Old prompt",
         llm_api=object(),
     )
+    if has_turn_start:
+        cached.turn_start = len(cached.content)
     hass.data[ownership.DATA_CHAT_LOGS] = {"reset": cached}
     admitted = SimpleNamespace(content=cached.content.copy())
 
@@ -221,6 +226,10 @@ def test_restore_marks_only_exact_owned_native_history() -> None:
     assert [(item.role, item.content) for item in cached.content] == [("system", "")]
     assert cached.extra_system_prompt is None
     assert cached.llm_api is None
+    if has_turn_start:
+        assert cached.turn_start == 1
+    else:
+        assert not hasattr(cached, "turn_start")
     for unaffected in (
         reset, retained, managed, sibling, unclaimed, superseded, replacement
     ):
@@ -427,10 +436,12 @@ def test_cleanup_from_a_retired_registry_cannot_release_current_claim():
     assert hass.data[ownership._CONVERSATION_ID_OWNERS] == {}
 
 def test_parent_keepalive_preserves_native_authenticated_owner():
+    from custom_components.extended_openai_conversation_responses.ha_typing_compat import (
+        UNDEFINED,
+    )
     from homeassistant.components.conversation.chat_log import DATA_CHAT_LOGS
     from homeassistant.core import Context
-    from homeassistant.helpers.chat_session import DATA_CHAT_SESSION
-    from homeassistant.helpers.typing import UNDEFINED
+    from homeassistant.helpers.chat_session import DATA_CHAT_SESSION, ChatSession
 
     native = SimpleNamespace(user_id="a", async_updated=Mock())
     hass = SimpleNamespace(
@@ -456,7 +467,8 @@ def test_parent_keepalive_preserves_native_authenticated_owner():
         )
     native.async_updated.assert_called_once()
     assert native.user_id == "a"
-    native.user_id = UNDEFINED
+    # An explicitly unsigned session is distinct from an unbound one.
+    native.user_id = None
     ownership.resolve_parent_conversation_id(
         hass,
         "agent",
@@ -465,5 +477,18 @@ def test_parent_keepalive_preserves_native_authenticated_owner():
         guest_active=False,
         context=Context(user_id="a"),
     )
-    assert native.async_updated.call_count == 2
-    assert native.user_id is UNDEFINED
+    native.async_updated.assert_called_once()
+    # Use HA's own unbound default. Older sessions have no user_id at all.
+    unbound = ChatSession("parent")
+    unbound.async_updated = Mock()
+    hass.data[DATA_CHAT_SESSION]["parent"] = unbound
+    ownership.resolve_parent_conversation_id(
+        hass,
+        "agent",
+        _scope("a"),
+        "parent",
+        guest_active=False,
+        context=Context(user_id="a"),
+    )
+    unbound.async_updated.assert_called_once_with()
+    assert getattr(unbound, "user_id", UNDEFINED) is UNDEFINED

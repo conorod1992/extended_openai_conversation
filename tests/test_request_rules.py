@@ -23,6 +23,9 @@ from custom_components.extended_openai_conversation_responses.guest_mode import 
     GUEST_MODE_UNAVAILABLE,
     GuestCapabilityPolicy,
 )
+from custom_components.extended_openai_conversation_responses.ha_typing_compat import (
+    UNDEFINED,
+)
 from custom_components.extended_openai_conversation_responses.management_ui import (
     async_management_command,
 )
@@ -46,7 +49,6 @@ from custom_components.extended_openai_conversation_responses.request_rules impo
     validate_wording_groups,
 )
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.typing import UNDEFINED
 
 
 class MemoryStore:

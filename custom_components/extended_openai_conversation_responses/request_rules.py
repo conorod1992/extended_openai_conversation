@@ -36,7 +36,6 @@ from homeassistant.helpers.script_variables import ScriptVariables
 from homeassistant.helpers.storage import get_internal_store_manager
 from homeassistant.helpers.template import Template, is_template_string
 from homeassistant.helpers.trace import StopReason, script_execution_cv
-from homeassistant.helpers.typing import UNDEFINED
 
 from .agent_maintenance import get_agent_maintenance_gate
 from .const import (
@@ -57,6 +56,7 @@ from .guest_mode import (
     guest_arguments_allowed_runtime,
 )
 from .ha_llm_tools import ToolSnapshot
+from .ha_typing_compat import UNDEFINED
 from .helpers import (
     api_provider_from_data,
     get_model_config,
