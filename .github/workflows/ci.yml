@@ -476,6 +476,26 @@ jobs:
             --cov-report=term-missing \
             --cov-report=html
 
+      # Use the same branch data as the overall floor. Each listed module
+      # has all statements and branches exercised by this stable HA suite.
+      - name: Check decision coverage
+        run: |
+          python -m coverage report --show-missing --fail-under=100 \
+            custom_components/extended_openai_conversation_responses/camera_inspection.py \
+            custom_components/extended_openai_conversation_responses/conversation_id_ownership.py \
+            custom_components/extended_openai_conversation_responses/delayed_authorization.py \
+            custom_components/extended_openai_conversation_responses/ha_permissions.py \
+            custom_components/extended_openai_conversation_responses/management_permissions.py \
+            custom_components/extended_openai_conversation_responses/mutation_outcomes.py \
+            custom_components/extended_openai_conversation_responses/native_read_scope.py \
+            custom_components/extended_openai_conversation_responses/provider_content.py \
+            custom_components/extended_openai_conversation_responses/provider_credentials.py \
+            custom_components/extended_openai_conversation_responses/provider_loop.py \
+            custom_components/extended_openai_conversation_responses/request_origin.py \
+            custom_components/extended_openai_conversation_responses/satellite_repeat.py \
+            custom_components/extended_openai_conversation_responses/shortcut_policy.py \
+            custom_components/extended_openai_conversation_responses/strict_store.py
+
       - name: Upload HTML coverage report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

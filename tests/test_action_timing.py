@@ -8,8 +8,12 @@ from unittest.mock import AsyncMock
 import pytest
 
 from custom_components.extended_openai_conversation_responses.action_timing import (
+    ActionTimingError,
+    TimingIntent,
     model_timing_spec,
     parse_action_timing,
+    scheduling_evidence_fields,
+    timing_intent,
 )
 from custom_components.extended_openai_conversation_responses.agent_config import (
     AgentConfigError,
@@ -151,6 +155,31 @@ def test_unsafe_opt_in_rejected_with_actionable_error(change, error):
     tool["spec"]["parameters"].update(change)
     with pytest.raises(AgentConfigError, match=error):
         validate_function_tools([tool])
+
+
+def test_legacy_delay_in_immediate_envelope_requires_clarification():
+    spec = model_timing_spec(_preset()["spec"])
+    args = {"timing": {"mode": "now", "delay": {"seconds": 30}}}
+    assert timing_intent(args, spec) is TimingIntent.UNCLEAR
+    assert scheduling_evidence_fields(args) == {"timing"}
+    with pytest.raises(ActionTimingError):
+        parse_action_timing(args, spec, "UTC")
+    # A legacy field also contradicts an otherwise valid delayed action.
+    args["timing"].update(mode="delay", delay_seconds=60)
+    assert timing_intent(args, spec) is TimingIntent.UNCLEAR
+    with pytest.raises(ActionTimingError):
+        parse_action_timing(args, spec, "UTC")
+    assert scheduling_evidence_fields(None) == set()
+    assert timing_intent(None, spec) is TimingIntent.UNCLEAR
+
+
+def test_timing_projection_preserves_unrelated_local_reference():
+    tool = deepcopy(_LEGACY_DEFAULT_CONF_FUNCTION_TOOLS[0])
+    ref = {"$ref": "#/properties/list"}
+    tool["spec"]["parameters"]["properties"]["other"] = ref
+    projected = model_timing_spec(tool["spec"])["parameters"]["properties"]
+    assert projected["other"] == ref
+    assert "delay" not in projected
 
 
 @pytest.mark.parametrize("reference", ["#/properties/delay", "#/properties/del%61y"])

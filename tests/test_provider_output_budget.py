@@ -602,6 +602,20 @@ async def test_unindexed_starts_cannot_bypass_item_ceiling(monkeypatch, has_iden
         _ = [event async for event in ordered_output_events(source(values))]
 
 
+async def test_chat_reasoning_and_visible_text_share_the_output_limit(hass, monkeypatch):
+    monkeypatch.setattr(limits, "MAX_OUTPUT_CHARACTERS", 1024)
+    entity = ExtendedOpenAIBaseLLMEntity.__new__(ExtendedOpenAIBaseLLMEntity)
+    entity.subentry = NS(data={})
+    first = chunk()
+    first.choices[0].delta.reasoning_content = "a" * 600
+    stream = source([first, chunk(content="b" * 600), chunk(finish="stop")])
+    output = entity._transform_chat_stream(
+        _chat_log(hass), stream, reasoning_route="synthetic"
+    )
+    with pytest.raises(ProviderStreamError, match="local safety limits"):
+        _ = [item async for item in output]
+
+
 @pytest.mark.parametrize("mode", ["chat", "responses"])
 async def test_small_fragments_cannot_evade_aggregate_output_ceiling(
     hass, monkeypatch, mode

@@ -24,8 +24,18 @@ from custom_components.extended_openai_conversation_responses.provider_errors im
     provider_stream_error,
     provider_transport_error,
     provider_user_message,
+    redacted_connection_failure,
     request_reauthentication,
 )
+
+
+def test_transport_redaction_drops_request_and_preserves_recovery_category():
+    request = httpx.Request("POST", "https://private.example/secret")
+    failure = redacted_connection_failure(httpx.ConnectError("secret", request=request))
+    assert failure is not None
+    assert classify_config_provider_error(failure) == "cannot_connect"
+    assert "secret" not in repr(failure)
+    assert not hasattr(failure, "request")
 
 
 @pytest.mark.parametrize("unsafe", [1 << 512, "   \n\t   "])

@@ -243,6 +243,48 @@ async def test_camera_egress_rechecks_other_tool_evidence(hass, still, monkeypat
     assert not allowed
 
 
+def test_camera_menu_rejects_stale_offers_before_capture(hass, still):
+    visible = [dict(EXPOSED[0])]
+    menu = inspection.CameraMenu(inspection.camera_tool(hass, visible), lambda: visible)
+    assert menu.current(hass)
+    assert not inspection.CameraMenu(None, lambda: visible).current(hass)
+    visible[0]["name"] = "Different door"
+    assert not menu.current(hass)
+    visible.clear()
+    assert not menu.current(hass)
+    still.fetch.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "args", [None, {}, {"entity_id": "camera.other"}, {"entity_id": ENTITY, "extra": 1}]
+)
+async def test_invalid_camera_arguments_never_capture(hass, still, args):
+    _, sources = inspection.camera_tool(hass, EXPOSED)
+    checker = inspection.CameraInspection(hass, lambda: True, sources)
+    with bind_active_ha_context(Context(user_id=still.user.id)):
+        assert await checker.acquire(args) is None
+    assert checker.diagnostics == {"outcome": "invalid_camera"}
+    still.fetch.assert_not_awaited()
+
+
+async def test_camera_continuation_cannot_retry_after_revocation(hass, still):
+    _, sources = inspection.camera_tool(hass, EXPOSED)
+    checker = inspection.CameraInspection(hass, lambda: True, sources)
+    items = [{"type": "function_call_output", "call_id": "one", "output": "receipt"}]
+    with bind_active_ha_context(Context(user_id=still.user.id)):
+        frame = await checker.acquire({"entity_id": ENTITY})
+        assert frame is not None
+        continuation = inspection.CameraContinuation(checker, frame, "one", "receipt")
+        still.user.permissions.check_entity.return_value = False
+        with pytest.raises(HomeAssistantError, match="Camera access"):
+            await continuation.wire_input(items)
+        still.user.permissions.check_entity.return_value = True
+        with pytest.raises(HomeAssistantError, match="already used"):
+            await continuation.wire_input(items)
+    assert items[0]["output"] == "receipt"
+    still.fetch.assert_awaited_once()
+
+
 @pytest.mark.parametrize("change", ["source", "registry", "during_auth"])
 async def test_offered_camera_identity_is_bound_before_selection(hass, still, change):
     definition, sources = inspection.camera_tool(hass, EXPOSED)
@@ -518,6 +560,24 @@ async def test_acquisition_failure_has_a_fixed_diagnostic(
     )
     assert result == outcome
     assert still.fetch.await_count == (0 if failure == "replaced_camera" else 1)
+
+
+async def test_failed_camera_fetch_sends_only_the_safe_receipt(hass, still):
+    entity, chat, create, _ = _agent(hass, [_calls(_camera_call()), _answer()])
+    still.fetch.side_effect = HomeAssistantError("private camera URL")
+    with bind_active_ha_context(Context(user_id=still.user.id)):
+        await entity._async_handle_chat_log(
+            chat, [WRITE_TOOL], EXPOSED, camera_route_is_current=lambda: True
+        )
+    still.fetch.assert_awaited_once()
+    assert create.await_count == 2
+    followup = create.await_args.kwargs
+    wire = json.dumps(followup["input"])
+    assert "still_unavailable" in wire
+    assert "private camera URL" not in wire
+    assert "input_image" not in wire
+    assert not followup.get("tools")
+    entity._execute_function_tool.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

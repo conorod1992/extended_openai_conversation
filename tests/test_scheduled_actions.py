@@ -547,6 +547,12 @@ async def test_unsigned_scheduled_job_follows_registry_identity_after_rename(
         replacement = voice_owner("assist_satellite.kitchen")
         assert (await manager.async_list_scheduled_actions(replacement))["actions"] == []
         assert (await manager.async_cancel_scheduled_action(replacement, job.call_id))["status"] == "not_pending"
+        # A partial registry record cannot fall back to the original entity name.
+        aliases["assist_satellite.kitchen"].unique_id = ""
+        incomplete = voice_owner("assist_satellite.kitchen")
+        assert incomplete.satellite_identity is None
+        assert (await manager.async_list_scheduled_actions(incomplete))["actions"] == []
+        assert (await manager.async_cancel_scheduled_action(incomplete, job.call_id))["status"] == "not_pending"
         renamed = voice_owner("assist_satellite.renamed")
         listed = await manager.async_list_scheduled_actions(renamed)
         assert [item["action_id"] for item in listed["actions"]] == [job.call_id]
