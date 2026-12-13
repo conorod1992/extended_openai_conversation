@@ -749,7 +749,14 @@ async def _recovery_managers(
                     selected.archive_active,
                 )
                 repaired = True
-        for section, recovery_getter, stage in (
+        stages: tuple[
+            tuple[
+                str,
+                Callable[[HomeAssistant, str, str], Awaitable[object]],
+                Callable[[], Awaitable[None]],
+            ],
+            ...,
+        ] = (
             (
                 "guest_mode",
                 async_get_guest_mode,
@@ -777,7 +784,8 @@ async def _recovery_managers(
                     selected.usage_runs,
                 ),
             ),
-        ):
+        )
+        for section, recovery_getter, stage in stages:
             if not selected.restores(section):
                 continue
             try:

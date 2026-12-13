@@ -158,7 +158,7 @@ _PENDING_SETUP_ROLLBACK = f"{DOMAIN}.pending_setup_rollback"
 PLATFORMS = [Platform.AI_TASK, Platform.CONVERSATION, Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
-type ExtendedOpenAIConfigEntry = ConfigEntry[AsyncClient]
+type ExtendedOpenAIConfigEntry = ConfigEntry[PerformanceOpenAIClientProxy]
 
 
 def _sole_conversation_agent(
@@ -300,7 +300,11 @@ async def _async_setup_integration(hass: HomeAssistant, config: ConfigType) -> N
             )
 
 
-def _wrap_provider_client(client, entry, authentication):
+def _wrap_provider_client(
+    client: AsyncClient,
+    entry: ExtendedOpenAIConfigEntry,
+    authentication: tuple[str, str],
+) -> PerformanceOpenAIClientProxy:
     """Use the same provider instrumentation on initial setup and restore."""
     return PerformanceOpenAIClientProxy(
         DebugOpenAIClientProxy(client, authentication_snapshot=authentication),

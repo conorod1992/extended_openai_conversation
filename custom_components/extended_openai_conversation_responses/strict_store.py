@@ -7,7 +7,7 @@ transactions must receive those failures before publishing the mutation.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Never, Self
@@ -18,9 +18,11 @@ from homeassistant.util.file import WriteError
 from homeassistant.util.json import SerializationError, load_json
 
 from .agent_maintenance import AgentMaintenanceGate, get_agent_maintenance_gate
-from .operation_settlement import async_settle_owned_operation as _async_settle_store_io
+from .operation_settlement import async_settle_owned_operation
 from .operational_errors import StorageSerializationFailure, storage_failure_reason
 from .persistence_hardening import StorageRepairRequired
+
+_async_settle_store_io = async_settle_owned_operation
 
 STORE_ENVELOPE_ERRORS = (
     KeyError,
@@ -93,11 +95,12 @@ class RecoveryGuardedStore(Store[dict[str, Any]]):
         # recovery's own save to this same Store.
         # Newer HA passes the admitted payload to immediate writes. Preserve
         # that object so the native writer can settle the correct generation.
+        write: Callable[..., Awaitable[None]] = super()._async_handle_write_data
         if self._recovery_gate is None:
-            await super()._async_handle_write_data(*args)
+            await write(*args)
             return
         async with self._recovery_gate.shared(maintenance=True):
-            await _async_settle_store_io(super()._async_handle_write_data(*args))
+            await _async_settle_store_io(write(*args))
 
     async def _async_write_data(self, data: dict[str, Any]) -> None:
         if self._recovery_gate is None:
@@ -182,7 +185,8 @@ class PropagatingWriteStore(AcknowledgedWriteStore):
     async def _async_load_data(self) -> Any:
         """Retain HA's raw payload contract; managers validate record shapes."""
         try:
-            result = await super()._async_load_data()
+            load: Callable[[], Awaitable[object]] = super()._async_load_data
+            result = await load()
         except UnsupportedStorageVersionError as err:
             self._newer_version = (err.found_version, err.max_supported_version)
             raise
@@ -214,9 +218,10 @@ class PropagatingWriteStore(AcknowledgedWriteStore):
     ) -> Any:
         if old_data is None and self._null_payload_label is not None:
             self._raise_null_payload_repair()
-        return await super()._async_migrate_func(
-            old_major_version, old_minor_version, old_data
+        migrate: Callable[[int, int, object], Awaitable[object]] = (
+            super()._async_migrate_func
         )
+        return await migrate(old_major_version, old_minor_version, old_data)
 
     async def _async_save_owned(self, data: dict[str, Any]) -> None:
         self._require_supported_version()

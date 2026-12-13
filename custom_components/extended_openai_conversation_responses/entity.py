@@ -24,7 +24,7 @@ import time
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
 import httpx
-from openai import AsyncClient, AsyncStream, OpenAIError
+from openai import AsyncStream, OpenAIError
 from openai.types.chat import (
     ChatCompletionAssistantMessageParam,
     ChatCompletionChunk,
@@ -271,6 +271,7 @@ from .usage import UsageManager, extract_usage
 if TYPE_CHECKING:
     from . import ExtendedOpenAIConfigEntry
     from .action_timing import ActionTiming
+    from .prompt_cache import PerformanceOpenAIClientProxy
 
     class _ScheduledActionOptions(TypedDict, total=False):
         action_timing: ActionTiming
@@ -1236,7 +1237,7 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
         )
 
     @property
-    def _client(self) -> AsyncClient:
+    def _client(self) -> PerformanceOpenAIClientProxy:
         """Return the OpenAI client."""
         return self.entry.runtime_data
 

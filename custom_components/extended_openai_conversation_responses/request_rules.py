@@ -4501,6 +4501,28 @@ def _request_rule_store(
     return store.bind_agent(entry_id, subentry_id)
 
 
+def request_rule_counts(
+    hass: HomeAssistant, entry_id: str, subentry_id: str
+) -> dict[str, str | int]:
+    """Count only loaded, committed rules without opening or migrating storage."""
+    managers: dict[tuple[str, str], RequestRules] = hass.data.get(_MANAGERS, {})
+    manager = managers.get((entry_id, subentry_id))
+    if manager is None or manager._retired:
+        return {"status": "not_loaded"}
+    committed = manager._committed_state
+    if not manager.routing_available or committed is None:
+        return {"status": "unavailable"}
+    rules = committed["rules"]
+    enabled = sum(rule.get("enabled") is True for rule in rules)
+    return {
+        "status": "loaded",
+        "enabled": enabled,
+        "disabled": len(rules) - enabled,
+        # A diagnostic need not exclude the rule from matching.
+        "diagnosed": len(manager._committed_diagnostics),
+    }
+
+
 async def async_read_committed_request_rules(
     hass: HomeAssistant, entry_id: str, subentry_id: str
 ) -> list[dict[str, Any]]:

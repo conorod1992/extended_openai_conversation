@@ -7,11 +7,11 @@ from collections.abc import Awaitable, Callable
 import inspect
 import os
 import stat
-from typing import Any, Literal
+from typing import Any
 
 from homeassistant.helpers.storage import Store
 
-from .mutation_outcomes import mark_mutation_failure
+from .mutation_outcomes import MutationOutcome, mark_mutation_failure
 from .operation_settlement import async_observe_owned_operation
 
 _PRIVATE_STORE_MODE = 0o600
@@ -57,8 +57,7 @@ async def _async_settle_transactional_save(
     record_execution: bool = True,
     record_failure: bool = True,
     reconcile_committed_state: Callable[[], Awaitable[object]] | None = None,
-    failed_save_outcome: Callable[[], Literal["committed", "rejected", "uncertain"]]
-    | None = None,
+    failed_save_outcome: Callable[[], MutationOutcome] | None = None,
 ) -> None:
     """Settle a write, its readback, and any required committed follow-up.
 
@@ -108,7 +107,7 @@ async def _async_settle_transactional_save(
             except BaseException:
                 # A failed read cannot establish which generation reached disk.
                 invalidate_state()
-        outcome = (
+        outcome: MutationOutcome = (
             failed_save_outcome() if failed_save_outcome is not None else "uncertain"
         )
         if outcome == "committed":

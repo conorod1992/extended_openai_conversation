@@ -17,9 +17,15 @@ from .agent_config import (
     validate_function_groups,
 )
 from .agent_maintenance import get_agent_maintenance_gate
+from .camera_inspection import (
+    CAMERA_MODELS,
+    camera_connection_supported,
+    camera_route_supported,
+)
 from .const import (
     CONF_API_MODE,
     CONF_ARCHIVE_ENABLED,
+    CONF_CAMERA_INSPECTION,
     CONF_CHAT_MODEL,
     CONF_CONVERSATION_CONTINUITY,
     CONF_FUNCTION_GROUPS,
@@ -28,6 +34,7 @@ from .const import (
     CONF_MEMORY_AUTO_RETRIEVE_LIMIT,
     CONF_MEMORY_ENABLED,
     CONF_MEMORY_RETRIEVAL_MODE,
+    CONF_REPEAT_LAST_RESPONSE,
     CONF_TEMPORARY_MEMORY,
     DEFAULT_API_MODE,
     DEFAULT_ARCHIVE_ENABLED,
@@ -56,6 +63,9 @@ from .model_lifecycle import async_inherited_openai_model_notice
 from .operational_errors import failure_diagnostic
 from .persistence_hardening import StorageRepairRequired
 from .request import build_provider_request_snapshot, conversation_tools_required
+from .request_rules import request_rule_counts
+from .restore_recovery import _active_agent
+from .shortcut_policy import shortcut_grant_summary
 from .storage_recovery_diagnostics import storage_recovery_snapshot
 from .temporary_memory import async_get_temporary_memory
 from .usage import async_get_usage
@@ -79,7 +89,7 @@ def _record_failure(payload: dict[str, Any], key: str, error: BaseException) -> 
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> dict[str, Any]:
-    """Return non-sensitive persistent-memory diagnostics."""
+    """Return non-sensitive configuration and runtime diagnostics."""
     agents: list[dict[str, Any]] = []
     model_selection_notices: list[dict[str, Any]] = []
     parent_data = getattr(entry, "data", {})
@@ -130,14 +140,42 @@ async def async_get_config_entry_diagnostics(
                 CONF_TEMPORARY_MEMORY, DEFAULT_TEMPORARY_MEMORY
             ),
         }
+        client = getattr(entry, "runtime_data", None)
+        model = diagnostics["selected_model"]
+        camera = diagnostics["camera_inspection"] = {
+            "enabled": subentry.data.get(CONF_CAMERA_INSPECTION) is True,
+            "model_supported": isinstance(model, str) and model in CAMERA_MODELS,
+            "connection_supported": camera_connection_supported(parent_data, client)
+            if client is not None
+            else None,
+            "route_supported": None,
+        }
+        diagnostics["shortcut_creation"] = shortcut_grant_summary(subentry.data)
+        repeat_loaded = None
+        try:
+            agent = _active_agent(hass, entry.entry_id, subentry.subentry_id)
+            repeat_loaded = getattr(agent, "_satellite_replies", None) is not None
+        except Exception as err:
+            _record_failure(diagnostics, "satellite_runtime_error", err)
+        diagnostics["satellite_repeat"] = {
+            "enabled": subentry.data.get(CONF_REPEAT_LAST_RESPONSE, True) is True,
+            "runtime_loaded": repeat_loaded,
+        }
         try:
             snapshot = build_provider_request_snapshot(
                 subentry.data,
                 parent_data,
                 tools_required=conversation_tools_required(subentry.data),
+                client=client,
             )
             diagnostics["effective_api_mode"] = snapshot.api_mode
+            if client is not None:
+                camera["route_supported"] = camera_route_supported(
+                    parent_data, client, snapshot.api_mode, snapshot.api_kwargs["model"]
+                )
             diagnostics["provider_request_flags"] = {
+                "reasoning_items_supported": snapshot.reasoning_items_supported,
+                "tool_limit": snapshot.tool_limit,
                 "streaming": bool(snapshot.api_kwargs.get("stream")),
                 "structured_outputs": snapshot.structured_outputs,
                 "effective_response_limit": snapshot.api_kwargs.get(
@@ -166,10 +204,22 @@ async def async_get_config_entry_diagnostics(
             diagnostics["storage_recovery"] = recovery
         except OSError as err:
             _record_failure(diagnostics, "storage_recovery_error", err)
-        recovery_pending = get_agent_maintenance_gate(
-            hass, entry.entry_id, subentry.subentry_id
-        ).recovery_required
+        gate = get_agent_maintenance_gate(hass, entry.entry_id, subentry.subentry_id)
+        recovery_pending = gate.recovery_required
         diagnostics["restore_recovery_pending"] = recovery_pending
+        diagnostics["rejected_store_handles"] = sum(
+            getattr(store, "rejected_payload", False) is True
+            for store in gate.storage_resources
+        )
+        try:
+            _require_readable_store("request_rules", recovery, recovery_pending)
+            diagnostics["request_rules"] = request_rule_counts(
+                hass, entry.entry_id, subentry.subentry_id
+            )
+        except StorageRepairRequired:
+            diagnostics["request_rules"] = {"status": "unavailable"}
+        except Exception as err:
+            _record_failure(diagnostics, "request_rules_error", err)
 
         try:
             diagnostics.update(

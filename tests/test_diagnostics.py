@@ -1,6 +1,7 @@
 """Tests for non-sensitive integration diagnostics."""
 
 import asyncio
+import json
 from threading import get_ident
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -10,6 +11,7 @@ import pytest
 from custom_components.extended_openai_conversation_responses import (
     conversation as conversation_module,
     diagnostics as diagnostics_module,
+    request_rules,
 )
 from custom_components.extended_openai_conversation_responses.agent_configuration import (
     MemoryEmbeddingProvider,
@@ -577,6 +579,150 @@ def _conversation_subentry(*, subentry_id="agent", data=None):
         subentry_id=subentry_id,
         data=data or {},
     )
+
+
+async def test_download_only_reports_committed_counts_and_capabilities(
+    hass, monkeypatch
+):
+    """Keep rule contents, device identities, replies and provider secrets local."""
+    _patch_healthy_collectors(monkeypatch)
+    entry = _diagnostics_entry(
+        data={
+            "chat_model": "gpt-6.3-astra",
+            "camera_inspection": True,
+            "shortcut_creation": "selected",
+            "shortcut_creation_mode": "proactive",
+            "shortcut_creation_in_guest_mode": True,
+            "shortcut_creators": ["private-user", "private-user"],
+            "prompt": "private-prompt",
+        }
+    )
+    entry.data = {"api_key": "private-key"}
+    entry.runtime_data = SimpleNamespace(base_url="https://api.openai.com/v1/")
+    agent = SimpleNamespace(
+        entry=entry,
+        subentry=entry.subentries["agent"],
+        _satellite_replies={"private-satellite": "private-reply"},
+    )
+    monkeypatch.setattr(
+        conversation_module.conversation, "async_get_agent", lambda *_: agent
+    )
+    manager = request_rules.RequestRules(MagicMock())
+    hass.data[request_rules._MANAGERS] = {("entry", "agent"): manager}
+    manager._initialized = True
+    manager._rules = [
+        {"id": "private-rule", "enabled": True, "sentence": "private-sentence"},
+        {"id": "private-other", "enabled": False, "action": "private-action"},
+    ]
+    manager._diagnostics = {"private-other": "private-diagnostic"}
+    manager._remember_committed_state()
+    manager._rules.clear()
+    manager._diagnostics = {}
+    gate = diagnostics_module.get_agent_maintenance_gate(hass, "entry", "agent")
+    store = MagicMock(rejected_payload=True, key="private-store")
+    gate.register_store(store)
+
+    async def download():
+        payload = await diagnostics_module.async_get_config_entry_diagnostics(
+            hass, entry
+        )
+        assert "private-" not in json.dumps(payload)
+        return payload["conversation_agents"][0]
+
+    result = await download()
+    assert result["camera_inspection"] == {
+        "enabled": True,
+        "model_supported": True,
+        "connection_supported": True,
+        "route_supported": True,
+    }
+    assert result["shortcut_creation"] == {
+        "mode": "proactive",
+        "policy": "selected",
+        "selected_users": 1,
+        "guest_mode": True,
+    }
+    assert result["satellite_repeat"] == {"enabled": True, "runtime_loaded": True}
+    assert result["request_rules"] == {
+        "status": "loaded",
+        "enabled": 1,
+        "disabled": 1,
+        "diagnosed": 1,
+    }
+    assert result["rejected_store_handles"] == 1
+    assert result["provider_request_flags"]["reasoning_items_supported"] is True
+    assert result["provider_request_flags"]["tool_limit"] is None
+
+    entry.runtime_data.base_url = "https://private-host.invalid/v1"
+    manager._routing_repair_required = True
+    result = await download()
+    assert result["camera_inspection"]["connection_supported"] is False
+    assert result["camera_inspection"]["route_supported"] is False
+    assert result["request_rules"] == {"status": "unavailable"}
+    manager._routing_repair_required = False
+    gate.recovery_required = True
+    assert (await download())["request_rules"] == {"status": "unavailable"}
+    assert not manager._store.mock_calls
+
+
+async def test_download_unloaded_agent_does_not_infer_runtime_support(
+    hass, monkeypatch
+):
+    _patch_healthy_collectors(monkeypatch)
+    entry = _diagnostics_entry(
+        data={
+            "chat_model": "gpt-4o",
+            "shortcut_creation": "private-unknown",
+            "repeat_last_response": False,
+            "camera_inspection": "private-invalid",
+        }
+    )
+    payload = await diagnostics_module.async_get_config_entry_diagnostics(hass, entry)
+    assert "private-" not in json.dumps(payload)
+    result = payload["conversation_agents"][0]
+    assert result["request_rules"] == {"status": "not_loaded"}
+    assert request_rules._MANAGERS not in hass.data
+    assert result["shortcut_creation"]["policy"] == "off"
+    assert result["satellite_repeat"] == {"enabled": False, "runtime_loaded": False}
+    assert result["camera_inspection"] == {
+        "enabled": False,
+        "model_supported": False,
+        "connection_supported": None,
+        "route_supported": None,
+    }
+
+
+async def test_download_isolates_runtime_failures_and_checks_api_mode(hass, monkeypatch):
+    _patch_healthy_collectors(monkeypatch)
+    entry = _diagnostics_entry(
+        data={
+            "chat_model": "gpt-6.3-astra",
+            "api_mode": "chat_completions",
+            "functions": "[]",
+            CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION: 0,
+        }
+    )
+    entry.runtime_data = SimpleNamespace(base_url="https://api.openai.com/v1")
+    for name in ("_active_agent", "request_rule_counts"):
+        monkeypatch.setattr(
+            diagnostics_module, name, MagicMock(side_effect=RuntimeError("private-error"))
+        )
+    payload = await diagnostics_module.async_get_config_entry_diagnostics(hass, entry)
+    assert "private-error" not in json.dumps(payload)
+    result = payload["conversation_agents"][0]
+    assert result["satellite_runtime_error"] == "RuntimeError"
+    assert result["satellite_repeat"]["runtime_loaded"] is None
+    assert result["request_rules_error"] == "RuntimeError"
+    assert result["effective_api_mode"] == "chat_completions"
+    assert result["camera_inspection"]["route_supported"] is False
+    assert result["camera_inspection"]["connection_supported"] is True
+
+    entry.subentries["agent"].data["api_mode"] = "responses"
+    entry.subentries["agent"].data["chat_model"] = ""
+    payload = await diagnostics_module.async_get_config_entry_diagnostics(hass, entry)
+    result = payload["conversation_agents"][0]
+    assert "provider_configuration_error" in result
+    assert result["camera_inspection"]["route_supported"] is None
 
 
 def _patch_healthy_collectors(monkeypatch):

@@ -202,6 +202,12 @@ If Home Assistant cannot confirm an update, check whether the entry loaded
 and run diagnostics before retrying. A successful model list check does not
 confirm access to an individual model.
 
+## Check an assistant without sending a test request
+
+Download the integration diagnostics from **Settings → Devices & services**. For each conversation assistant, check the effective provider API format, camera inspection settings and route compatibility, shortcut creation policy, and whether the satellite repeat runtime is loaded. A `null` compatibility result means the check could not be made. These checks do not capture an image, verify access to a particular camera or satellite, or test a Request Rule override. Guest Mode and caller permissions still apply.
+
+Request Rule counts reflect the loaded, saved configuration. Rules with diagnostics can also count as enabled or disabled. Missing counts mean the rules are unavailable or have not loaded. These summaries omit rule text, selected user IDs, satellite replies and camera images. Review the full download before sharing it, as it includes model names and assistant identifiers.
+
 ## Use Test agent
 
 Select the conversation agent under **Extended OpenAI → Usage & Maintenance → Diagnostics**, then choose **Run diagnostics** in **Test assistant**. Conversation-agent reconfiguration in **Settings → Devices & services** directs you to this panel.
