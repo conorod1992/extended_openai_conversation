@@ -8,3 +8,7 @@ trim_trailing_whitespace = true
 
 [*.md]
 trim_trailing_whitespace = false
+
+# These are frozen Vite outputs from the released frontend.
+[frontend/public/assets/*.js]
+insert_final_newline = false
