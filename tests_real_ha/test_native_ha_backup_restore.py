@@ -434,6 +434,7 @@ def _run(config: Path, phase: str, endpoint: str = ""):
 def test_native_home_assistant_backup_restores_populated_eoai_to_fresh_installation(
     tmp_path: Path,
     socket_enabled,
+    unused_tcp_port: int,
 ) -> None:
     """Create with HA's backup manager and restore through HA's startup restorer."""
     del socket_enabled
@@ -444,8 +445,11 @@ def test_native_home_assistant_backup_restores_populated_eoai_to_fresh_installat
     destination = source_config / "custom_components" / DOMAIN
     destination.parent.mkdir(parents=True)
     shutil.copytree(source_component, destination)
+    # Both the source and restored instances need HA's HTTP dependency.
+    # Keep them off the default port shared with other running installations.
     (source_config / "configuration.yaml").write_text(
         "homeassistant:\n  name: Native backup source\nrecorder:\n"
+        f"http:\n  server_host: 127.0.0.1\n  server_port: {unused_tcp_port}\n"
         "input_boolean:\n  eoai_backup_planned_effect:\n    name: EOAI backup planned effect\n",
         encoding="utf-8",
     )
