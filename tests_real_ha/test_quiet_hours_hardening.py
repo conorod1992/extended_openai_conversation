@@ -563,3 +563,72 @@ async def test_queued_startup_retry_cannot_restore_under_replacement_policy(
         assert calls == [("volume_set", media), ("volume_set", media)]
     finally:
         await current.async_shutdown()
+
+
+@pytest.mark.parametrize("volume", [0.1, 0.2, 0.202])
+async def test_quiet_devices_are_observed_without_taking_restoration_ownership(
+    hass, freezer, volume
+):
+    await hass.config.async_set_time_zone("UTC")
+    freezer.move_to(QUIET)
+    _, media, wake = _install_satellite_entities(hass, volume=volume, wake="off")
+    calls = []
+    _install_control_services(hass, calls)
+    manager = await quiet_hours.async_get_quiet_hours(hass)
+    try:
+        await manager.async_update_config(
+            {"enabled": True, "max_volume": 0.2, "wake_sound": "off"}
+        )
+        assert not manager._active["controls"]
+        await manager.async_set_enabled(False)
+        assert not calls
+        assert hass.states.get(media).attributes["volume_level"] == volume
+        assert hass.states.get(wake).state == "off"
+    finally:
+        await manager.async_shutdown()
+
+
+@pytest.mark.parametrize("stage", ["initial", "retarget", "restore"])
+async def test_obsolete_dispatch_can_be_reconciled_without_losing_baseline(
+    hass, freezer, monkeypatch, stage
+):
+    await hass.config.async_set_time_zone("UTC")
+    freezer.move_to(QUIET)
+    _, media, _ = _install_satellite_entities(hass, volume=0.8)
+    calls = []
+    _install_control_services(hass, calls)
+    manager = await quiet_hours.async_get_quiet_hours(hass)
+    initial = {"enabled": True, "max_volume": 0.2, "wake_sound": "unchanged"}
+    try:
+        if stage != "initial":
+            await manager.async_update_config(initial)
+        calls.clear()
+        stale = AsyncMock(side_effect=runtime._ObsoleteQuietHoursCallback)
+        with monkeypatch.context() as patch:
+            patch.setattr(manager, "_async_set_volume", stale)
+            if stage == "restore":
+                with pytest.raises(runtime._ObsoleteQuietHoursCallback):
+                    await manager._async_restore_locked()
+            else:
+                # The outer reconciliation boundary consumes stale callbacks.
+                await manager.async_update_config(
+                    initial if stage == "initial" else {"max_volume": 0.1}
+                )
+        stale.assert_awaited_once()
+        assert calls == []
+        receipt = manager._active["controls"][media]
+        assert receipt["original_value"] == 0.8
+        if stage == "initial":
+            assert receipt["application_state"] == "prepared"
+        elif stage == "retarget":
+            assert receipt["quiet_value"] == 0.2
+            assert not {
+                "pending_retarget_state",
+                "pending_quiet_value",
+                "pending_application_context_id",
+            }.intersection(receipt)
+        await manager.async_reconcile()
+        await manager.async_set_enabled(False)
+        assert hass.states.get(media).attributes["volume_level"] == 0.8
+    finally:
+        await manager.async_shutdown()

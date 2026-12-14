@@ -765,3 +765,11 @@ async def test_scrape_post_owns_one_http_effect_and_blocks_cross_tool_replay(
                 await execute_backend(function, hass, config, arguments, None, [])
             assert all(not receipt.signature for receipt in blocked.receipts)
         assert posted == ["once"]
+
+
+def test_zstd_successfully_drains_multiple_output_chunks_at_exact_limit():
+    body = b"x" * (3 * web._DECODE_CHUNK_BYTES + 1)
+    compressed = zstd.compress(body)
+    assert web._decode_compressed_body(compressed, "zstd", len(body)) == body
+    with pytest.raises(HomeAssistantError, match="safety limit"):
+        web._decode_compressed_body(compressed, "zstd", len(body) - 1)

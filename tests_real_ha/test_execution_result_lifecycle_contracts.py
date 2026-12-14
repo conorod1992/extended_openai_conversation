@@ -581,6 +581,12 @@ async def test_knowledge_search_wire_pages_reconstruct_ranked_matches(
     assert len(found) == 13
 
 
+@pytest.fixture
+def real_store_io():
+    """Select disk-backed Store reads for the cross-instance reload check."""
+
+
+@pytest.mark.usefixtures("real_store_io")
 async def test_canonical_durable_records_reload_and_reexport_actual_store(hass):
     from dataclasses import asdict
     from datetime import timedelta

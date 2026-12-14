@@ -705,6 +705,9 @@ async def test_retained_frame_expires_independently_of_diagnostics(
 async def test_http_export_explicit_and_server_authorized(
     hass, still, monkeypatch, request
 ):
+    revoke_after_write = False
+    written = []
+
     class DownloadResponse:
         def __init__(self, *, headers):
             self.headers = headers
@@ -715,6 +718,9 @@ async def test_http_export_explicit_and_server_authorized(
 
         async def write(self, chunk):
             self.chunks.append(chunk)
+            if revoke_after_write:
+                written.append(chunk)
+                still.user.permissions.check_entity.return_value = False
 
         async def write_eof(self):
             pass
@@ -735,7 +741,19 @@ async def test_http_export_explicit_and_server_authorized(
     included = await view.get(*args, "with_camera_frame")
     payload = json.loads(b"".join(included.chunks))
     assert b64decode(payload["camera_frame"]["data"]) == trace.camera_frame.data
-    still.user.permissions.check_entity.return_value = False
+    # Revoke after the attachment headers have already been committed.
+    from custom_components.extended_openai_conversation_responses import (
+        debug_inspection,
+    )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(debug_inspection, "_CHUNK_BYTES", 128)
+        revoke_after_write = True
+        with pytest.raises(ConnectionResetError, match="Camera frame access changed"):
+            await view.get(*args, "with_camera_frame")
+        assert len(written) == 1
+        assert hass.data[debug_ui._DOWNLOADS] == 0
+        revoke_after_write = False
     with pytest.raises(web.HTTPNotFound) as denied:
         await view.get(*args, "with_camera_frame")
     assert "Uncheck" in denied.value.text
@@ -930,3 +948,121 @@ async def _check_camera_failure(hass, caplog, status, code, guidance, reauth, *,
         assert entity.entry.async_start_reauth.call_count == int(reauth)
     finally:
         await _close_client(client)
+
+
+@pytest.mark.parametrize("error", [asyncio.CancelledError, RuntimeError])
+async def test_interrupted_capture_closes_call_before_propagating(
+    hass, still, monkeypatch, error
+):
+    entity, chat, create, _ = _agent(hass, [_calls(_camera_call())])
+    acquire = AsyncMock(side_effect=error())
+    monkeypatch.setattr(inspection.CameraInspection, "acquire", acquire)
+    with bind_active_ha_context(Context(user_id=still.user.id)), pytest.raises(error):
+        await entity._async_handle_chat_log(
+            chat, [WRITE_TOOL], EXPOSED, camera_route_is_current=lambda: True
+        )
+    acquire.assert_awaited_once()
+    create.assert_awaited_once()
+    results = [
+        c.tool_result
+        for c in chat.content
+        if getattr(c, "tool_call_id", None) == "inspect"
+    ]
+    assert len(results) == 1
+    assert results[0]["result"]["status"] == "error"
+
+
+@pytest.mark.parametrize("incomplete", [False, True])
+async def test_camera_answer_with_reasoning_and_message_events(hass, still, incomplete):
+    reasoning = SimpleNamespace(type="reasoning", id="rs_1", summary=[])
+    text = "There is a parcel."
+    message = SimpleNamespace(type="message", id="msg_1", role="assistant", content=[])
+    done = SimpleNamespace(
+        **{
+            **vars(message),
+            "content": [SimpleNamespace(type="output_text", text=text, annotations=[])],
+        }
+    )
+    terminal = _completed_event()
+    if incomplete:
+        terminal.type = "response.incomplete"
+        terminal.response.incomplete_details = SimpleNamespace(
+            reason="max_output_tokens"
+        )
+    stream = FakeStream(
+        [
+            _event("response.output_item.added", output_index=0, item=reasoning),
+            _event("response.output_item.done", output_index=0, item=reasoning),
+            _event("response.output_item.added", output_index=1, item=message),
+            _event(
+                "response.output_text.delta",
+                output_index=1,
+                content_index=0,
+                item_id=message.id,
+                delta=text,
+            ),
+            _event("response.output_item.done", output_index=1, item=done),
+            terminal,
+        ]
+    )
+    entity, chat, create, _ = _agent(hass, [_calls(_camera_call()), stream])
+    with bind_active_ha_context(Context(user_id=still.user.id)):
+        turn = entity._async_handle_chat_log(
+            chat, [WRITE_TOOL], EXPOSED, camera_route_is_current=lambda: True
+        )
+        if incomplete:
+            with pytest.raises(
+                HomeAssistantError, match="could not complete the camera inspection"
+            ):
+                await turn
+        else:
+            await turn
+            assert chat.content[-1].content == text
+    assert create.await_count == 2
+    entity._execute_function_tool.assert_not_awaited()
+
+
+async def test_cancelled_camera_send_is_not_retried_or_retained(hass, still, caplog):
+    entity, chat, create, sdk = _agent(hass, [])
+    sending = asyncio.Event()
+
+    async def dispatch(**kwargs):
+        if create.await_count == 1:
+            return _calls(_camera_call())
+        sending.set()
+        await asyncio.Future()
+
+    create.side_effect = dispatch
+    manager = debug.get_debug_manager(hass, "provider", "assistant")
+    manager.configure(enabled=True, capture_camera_frames=True)
+    with debug.request_debug_trace(entity, {}, None) as trace:
+        turn = asyncio.create_task(
+            entity._async_handle_chat_log(
+                chat, [], EXPOSED, camera_route_is_current=lambda: True
+            )
+        )
+        try:
+            async with asyncio.timeout(5):
+                await sending.wait()
+        finally:
+            turn.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await turn
+    assert create.await_count == 2
+    sdk.with_options.assert_called_once_with(max_retries=0)
+    assert trace.camera_frame is None
+    exported = json.dumps(trace.as_dict())
+    assert "send_cancelled" in exported
+    assert "data:image/jpeg" not in exported + caplog.text
+
+
+def test_debug_export_exact_chunk_boundary_has_no_empty_tail(monkeypatch):
+    from custom_components.extended_openai_conversation_responses import (
+        debug_inspection,
+    )
+
+    monkeypatch.setattr(debug_inspection, "_CHUNK_BYTES", 4)
+    monkeypatch.setattr(
+        debug_inspection, "_export_fragments", lambda *args: iter(["ab", "cdefg", "h"])
+    )
+    assert list(export_chunks(Mock())) == [b"abcd", b"efgh"]

@@ -1134,3 +1134,64 @@ async def test_live_mode_change_alone_revokes_and_restores_legacy_access(
     await set_mode("on_request")
     assert (await create(context=Context()))["status"] == "saved"
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("wrong-type", "Select an EOAI conversation agent"),
+        ("guest-unavailable", "Guest Mode access could not be established"),
+        ("blank", "literal trigger phrase"),
+        ("changed", "Assistant configuration changed"),
+        ("routing-unavailable", "Request Rules"),
+    ],
+)
+async def test_shortcut_refusal_never_saves_or_executes(
+    hass, monkeypatch, shortcut, change, message
+):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    agent, _, wire, calls, create = shortcut
+    rules = agent._request_rules
+    options = {}
+
+    def replace_assistant(**changes):
+        get_entry = hass.config_entries.async_get_entry
+        subentry = replace(agent.subentry, **changes)
+        replacement = SimpleNamespace(
+            domain=agent.entry.domain, subentries={subentry.subentry_id: subentry}
+        )
+        patch.setattr(
+            hass.config_entries,
+            "async_get_entry",
+            lambda key: replacement if key == agent.entry.entry_id else get_entry(key),
+        )
+
+    with monkeypatch.context() as patch:
+        if change == "blank":
+            options["phrase"] = "   "
+        elif change == "guest-unavailable":
+            patch.setattr(
+                type(agent._guest_mode),
+                "authoritative_available",
+                property(lambda self: False),
+            )
+        elif change == "wrong-type":
+            replace_assistant(subentry_type="ai_task")
+        elif change == "routing-unavailable":
+            patch.setattr(
+                type(rules), "routing_available", property(lambda self: False)
+            )
+        else:
+            compile_rules = rules._async_sort_and_compile
+
+            async def change_before_compiling(check_configuration):
+                replace_assistant(data=dict(agent.subentry.data))
+                return await compile_rules(check_configuration)
+
+            patch.setattr(rules, "_async_sort_and_compile", change_before_compiling)
+        with pytest.raises(HomeAssistantError, match=message):
+            await create(**options)
+    assert rules.snapshot()["rules"] == []
+    assert calls == wire.requests == []

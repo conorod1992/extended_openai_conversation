@@ -901,3 +901,23 @@ async def test_websocket_catalog_actions_return_operation_errors(
         43, error_code, "operation failed"
     )
     connection.send_result.assert_not_called()
+
+
+def test_dated_o3_pro_inherits_base_metadata_without_mutating_identity(monkeypatch):
+    base = deepcopy(
+        next(
+            model for model in data.BUNDLED_CATALOG["models"] if model["id"] == "o3-pro"
+        )
+    )
+    original = deepcopy(base)
+    snapshot = "o3-pro-2025-06-10"
+    monkeypatch.setattr(data, "_active_by_id", {"o3-pro": base})
+    for result in (
+        data._model_metadata_from({"models": [base], "defaults": {}}, snapshot),
+        data.model_metadata(snapshot),
+    ):
+        assert result["id"] == snapshot
+        assert result["status"] == base["status"]
+        assert result["reasoning"] == base["reasoning"]
+        result["reasoning"].clear()
+    assert base == original

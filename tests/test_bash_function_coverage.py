@@ -319,17 +319,18 @@ async def test_execute_rejects_nonfinite_timeout_before_shell(
 
 
 @pytest.mark.asyncio
-async def test_execute_rejects_huge_integer_timeout_before_shell(tmp_path: Path) -> None:
-    """Python float overflow is a normal invalid timeout, not an uncaught error."""
+@pytest.mark.parametrize("timeout", [10**400, True, False])
+async def test_execute_rejects_invalid_numeric_timeout_before_shell(
+    tmp_path: Path, timeout
+) -> None:
+    """Booleans and overflowing integers must fail before spawning a shell."""
     function = bash_module.BashFunction()
     hass = _hass(tmp_path)
     config = {"command": _Template("echo hello"), "allow_unsafe_shell": True}
     with patch.object(
         bash_module.asyncio, "create_subprocess_shell", new=AsyncMock()
     ) as spawn:
-        result = await function.execute(
-            hass, config, {"timeout": 10**400}, None, None
-        )
+        result = await function.execute(hass, config, {"timeout": timeout}, None, None)
     assert result == {"error": "Timeout must be a number"}
     spawn.assert_not_awaited()
 

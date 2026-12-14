@@ -1775,3 +1775,33 @@ def test_line_boundary_keeps_overlap_when_newline_ends_previous_chunk():
     assert (
         0 < chunks[0][0] + len(chunks[0][1]) - chunks[1][0] <= knowledge.CHUNK_OVERLAP
     )
+
+
+def test_short_stems_do_not_add_ambiguous_search_terms():
+    from custom_components.extended_openai_conversation_responses.knowledge import (
+        _search_tokens,
+    )
+
+    terms = _search_tokens("TVs and scheduling")
+    assert "tvs" in terms and "morph:tv" not in terms
+    assert "morph:schedule" in terms
+
+
+@pytest.mark.parametrize("payload", ["plain result", ["a", "b"]])
+def test_model_projection_does_not_rewrap_non_mapping_tool_results(payload):
+    from custom_components.extended_openai_conversation_responses.model_tool_results import (
+        _project_tool_payload,
+    )
+
+    assert _project_tool_payload(payload) == payload
+
+
+def test_model_search_without_source_filter_does_not_fabricate_metadata():
+    from custom_components.extended_openai_conversation_responses.model_tool_results import (
+        knowledge_search_payload,
+    )
+
+    result = {"results": [{"title": "Heating"}]}
+    assert knowledge_search_payload(
+        result, filter_requested=False, policy_filter_applied=False
+    ) == {"results": [{"title": "Heating"}]}

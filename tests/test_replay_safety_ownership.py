@@ -12,6 +12,7 @@ from custom_components.extended_openai_conversation_responses import (
 )
 from custom_components.extended_openai_conversation_responses.tool_replay_guard import (
     _retire_replay_history,
+    _signature,
     bind_effect_replay_scope,
     check_effect_replay,
     clear_unacknowledged_calls,
@@ -79,3 +80,51 @@ async def test_deletion_removes_only_matching_safety_owner(hass, monkeypatch):
     # An already-bound old generation cannot recreate the deleted registry entry.
     _retire_replay_history(removed, "late")
     assert ("entry", "agent") not in owners
+
+
+def test_retiring_independent_job_does_not_poison_conversation_history(hass):
+    agent = owner(hass)
+    _retire_replay_history(agent, "")
+    state = replay_safety(agent)
+    assert not state.history_incomplete
+    assert not state.retired_conversations
+
+
+def test_unidentifiable_call_falls_back_to_tool_name():
+    def signature(name):
+        return _signature(
+            SimpleNamespace(tool_name=name, tool_args={"value": object()})
+        )
+
+    assert signature("switch") == signature("switch")
+    assert signature("switch") != signature("broadcast")
+
+
+def test_eviction_retires_oldest_receipt_group_without_blocking_independent_owners(
+    hass, monkeypatch
+):
+    from custom_components.extended_openai_conversation_responses import (
+        execution_outcomes as outcomes,
+    )
+
+    agent = owner(hass)
+    monkeypatch.setattr(outcomes, "_MAX_RETAINED_EFFECT_RECEIPTS", 2)
+    calls = [
+        SimpleNamespace(id=str(i), tool_name="action", tool_args={}) for i in range(3)
+    ]
+    for index, call in enumerate(calls):
+        attempt = outcomes.ExecutionAttempt(agent, call, {})
+        attempt.receipts.append(
+            outcomes.EffectReceipt(str(index), 0, (), "service", "signature")
+        )
+        with bind_effect_replay_scope(agent, str(index)):
+            outcomes._retain_execution_attempt(agent, call, attempt)
+    assert list(agent._execution_effect_receipts) == [id(item) for item in calls[1:]]
+    assert id(calls[0]) not in agent._execution_tool_outcomes
+    with (
+        bind_effect_replay_scope(agent, "0"),
+        pytest.raises(HomeAssistantError, match="not acknowledged"),
+    ):
+        check_effect_replay(agent, "anything")
+    with bind_effect_replay_scope(agent, "independent"):
+        check_effect_replay(agent, "anything")

@@ -490,3 +490,10 @@ def test_explicit_apim_selection_supersedes_the_old_clients_rejection():
     assert helpers.api_provider_from_data(entry.data) == "openai"
     assert not request_reauthentication(SimpleNamespace(data={}), entry, error)
     entry.async_start_reauth.assert_not_called()
+
+
+def test_http_status_without_provider_code_uses_safe_category():
+    error = ProviderStreamError("Private server details", status_code=500)
+    message = provider_user_message(error)
+    assert "(HTTP 500, code provider_unavailable)" in message
+    assert "Private server details" not in message

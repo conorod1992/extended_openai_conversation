@@ -458,3 +458,79 @@ def test_append_preserves_existing_eof_block_scalar(tmp_path, scalar):
     assert "# Keep this comment" in updated
     assert "alias: &label" in updated
     assert load_yaml(str(path)) == [existing, next_entry]
+
+
+@pytest.mark.parametrize(
+    ("document", "reason"),
+    [
+        ("alias: Not a list\n", "must contain a list"),
+        ("- alias: [broken", "Existing automations YAML is invalid"),
+        ("---\n...\n", "must contain a list"),
+    ],
+)
+def test_non_appendable_document_preserves_original_bytes(tmp_path, document, reason):
+    path = tmp_path / "automations.yaml"
+    path.write_bytes(document.encode())
+    with pytest.raises(HomeAssistantError, match=reason):
+        _append_automation_atomic(path, {"alias": "New"})
+    assert path.read_bytes() == document.encode()
+
+
+@pytest.mark.parametrize("invalid", ["- alias: [", "# no new record\n"])
+def test_failed_serialization_is_detected_before_replacing_automations(
+    tmp_path, monkeypatch, invalid
+):
+    path = tmp_path / "automations.yaml"
+    original = b"- alias: Original\n"
+    path.write_bytes(original)
+    monkeypatch.setattr(native, "dump_yaml", lambda *args, **kwargs: invalid)
+    with pytest.raises(HomeAssistantError, match="Unable to append"):
+        _append_automation_atomic(path, {"alias": "New"})
+    assert path.read_bytes() == original
+
+
+async def test_reload_and_rollback_failure_reports_unrestored_file(hass, monkeypatch):
+    await _disable_automation_validation(monkeypatch)
+    path = Path(hass.config.config_dir, "automations.yaml")
+    path.write_bytes(b"- alias: Original\n")
+    hass.services.async_call = AsyncMock(side_effect=RuntimeError("reload failed"))
+
+    def fail_restore(*args):
+        raise OSError("rollback failed")
+
+    monkeypatch.setattr(native, "_restore_automation_file", fail_restore)
+    with pytest.raises(OSError, match="rollback failed"):
+        await NativeFunction().add_automation(
+            hass,
+            {"name": "add_automation"},
+            {"automation_config": "alias: New\ntriggers: []\nactions: []\n"},
+            None,
+            [],
+        )
+    assert [item["alias"] for item in yaml.safe_load(path.read_bytes())] == [
+        "Original",
+        "New",
+    ]
+    hass.services.async_call.assert_awaited_once()
+
+
+async def test_cancellation_waits_for_cancelled_reload_to_settle():
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def reload():
+        entered.set()
+        await release.wait()
+        finished.set()
+        raise asyncio.CancelledError
+
+    owner = asyncio.create_task(native._async_settle_automation_update(reload()))
+    await entered.wait()
+    owner.cancel()
+    await asyncio.sleep(0)
+    assert not owner.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await owner
+    assert finished.is_set()

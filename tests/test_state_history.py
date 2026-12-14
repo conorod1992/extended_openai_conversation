@@ -251,6 +251,35 @@ class _Run(NamedTuple):
     "runs,markers,stopped,spans,issues",
     [
         ([], [], False, [], {"outside_recorder_runs"}),
+        ([(_at(0), None, False)], [(100, "disable")], True, [(0, 100, None)], set()),
+        (
+            [(_at(0), None, False)],
+            [(100, "disable"), (110, "enable")],
+            False,
+            [(0, 100, None), (110, 120, None)],
+            set(),
+        ),
+        (
+            [(_at(-30), None, False)],
+            [(-30, "disable"), (0, "enable")],
+            False,
+            [(0, 120, None)],
+            set(),
+        ),
+        (
+            [(_at(0), None, False)],
+            [(0, "disable")],
+            True,
+            [],
+            {"recording_interrupted"},
+        ),
+        (
+            [(_at(0), None, False)],
+            [(0, "disable"), (100, "enable")],
+            False,
+            [(100, 120, None)],
+            {"recording_interrupted"},
+        ),
         (
             [(_at(-20), _at(20), True), (_at(40), _at(70), False)],
             [],
@@ -397,8 +426,11 @@ def test_pause_journal_saves_only_observed_changes_and_retains_eviction_bound(
     assert recovered.discarded_through == _START
 
 
-async def test_bad_pause_store_is_unavailable_without_overwriting_it(hass, monkeypatch):
-    store = Mock(async_load=AsyncMock(return_value={"markers": "invalid"}))
+@pytest.mark.parametrize("data", [{"markers": "invalid"}, []])
+async def test_bad_pause_store_is_unavailable_without_overwriting_it(
+    hass, monkeypatch, data
+):
+    store = Mock(async_load=AsyncMock(return_value=data))
     constructor = Mock(return_value=store)
     monkeypatch.setattr(history, "_RecorderPauseStore", constructor)
     await history.async_setup_recorder_pauses(hass)
@@ -673,3 +705,17 @@ def test_opt_in_presets_are_valid_read_only_and_keep_existing_history_schema():
         "minimal_response",
         "no_attributes",
     }
+
+
+async def test_pause_event_before_recorder_setup_does_not_invent_a_gap(
+    hass, monkeypatch
+):
+    store = Mock(async_load=AsyncMock(return_value=None))
+    monkeypatch.setattr(history, "_RecorderPauseStore", Mock(return_value=store))
+    monkeypatch.setattr(history.recorder, "get_instance", Mock(side_effect=KeyError))
+    await history.async_setup_recorder_pauses(hass)
+    observe = hass.bus.async_listen.call_args.args[1]
+    observe(SimpleNamespace(data={"domain": "recorder", "service": "disable"}))
+    history.recorder.get_instance.assert_called_once_with(hass)
+    assert not hass.data[history._PAUSES_KEY].markers
+    store.async_delay_save.assert_not_called()

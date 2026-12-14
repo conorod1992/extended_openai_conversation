@@ -793,3 +793,74 @@ def test_oversized_categories_are_rejected(category):
     from custom_components.extended_openai_conversation_responses import memory
     with pytest.raises(ValueError, match="category must be 1 to 64"):
         memory._clean_category(category)
+
+
+async def test_embedding_cache_skips_oversized_vectors_without_losing_smaller_entries(
+    monkeypatch,
+):
+    from custom_components.extended_openai_conversation_responses import (
+        memory as module,
+    )
+
+    manager = await _memory()
+    for name in ("Kitchen", "Office", "Bedroom"):
+        await manager.async_add(
+            "user-1", f"The {name} has a thermostat.", "devices", "explicit"
+        )
+    memories = manager._memories
+    first, second, third = memories
+    records = {
+        key: {
+            "model": "test",
+            "fingerprint": module._embedding_fingerprint(record),
+            "vector": [1.0] * width,
+        }
+        for (key, record), width in zip(memories.items(), (2, 3, 1), strict=True)
+    }
+    monkeypatch.setattr(module, "MAX_CACHED_EMBEDDING_VALUES", 3)
+    entries, dirty = module._prepare_stored_embedding_cache(
+        {"embeddings": records}, memories
+    )
+    assert dirty and list(entries) == [first, third]
+    assert second not in entries
+    monkeypatch.setattr(module, "MAX_CACHED_EMBEDDING_VALUES", 1)
+    assert list(
+        module._embedding_cache_payload(entries, frozenset(memories))["embeddings"]
+    ) == [third]
+    monkeypatch.setattr(module, "MAX_EMBEDDING_CACHE_FILE_BYTES", 1024)
+    assert module._embedding_cache_payload(entries, frozenset(memories)) == {
+        "embeddings": {}
+    }
+
+
+@pytest.mark.parametrize("committed", [True, False])
+async def test_repair_required_prevents_overwriting_durable_memory(committed):
+    from custom_components.extended_openai_conversation_responses.memory import (
+        StorageRepairRequired,
+    )
+
+    storage = FakeStorage()
+    manager = await _memory(storage)
+    await manager.async_add(
+        "user-1", "The kitchen has a thermostat.", "devices", "explicit"
+    )
+    before = deepcopy(storage.data)
+    manager._repair_required = True
+    if not committed:
+        manager._committed_state = None
+    with pytest.raises(StorageRepairRequired):
+        await manager.async_add(
+            "user-1", "The office has a lamp.", "devices", "explicit"
+        )
+    assert storage.data == before
+
+
+def test_extreme_finite_embeddings_stay_comparable():
+    from custom_components.extended_openai_conversation_responses.memory import (
+        _prepare_cosine_query,
+        _prepared_cosine_similarity,
+    )
+
+    query = _prepare_cosine_query([1e200, -1e200])
+    assert _prepared_cosine_similarity(query, [1e200, -1e200]) == pytest.approx(1)
+    assert _prepared_cosine_similarity(query, [float("inf"), 1]) is None

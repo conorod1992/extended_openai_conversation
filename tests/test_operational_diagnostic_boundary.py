@@ -72,7 +72,7 @@ def test_discovery_reports_positions_without_private_frontmatter(tmp_path, caplo
 
 
 @pytest.mark.parametrize(
-    "channel", ["exception", "argument", "mapping", "message", "handled"]
+    "channel", ["exception", "argument", "mapping", "nested", "message", "handled"]
 )
 def test_source_free_records_reach_every_handler(channel):
     logger = logging.getLogger(NAMESPACE + ".future_parser.child")
@@ -92,6 +92,11 @@ def test_source_free_records_reach_every_handler(channel):
             logger.warning("Configuration load failed: %s", error)
         elif channel == "mapping":
             logger.warning("Configuration load failed: %(error)s", {"error": error})
+        elif channel == "nested":
+            nested = [SECRET]
+            for _ in range(15):
+                nested = [nested]
+            logger.warning("Configuration load failed: %s", [error, nested])
         elif channel == "message":
             logger.warning(error)
         else:
@@ -103,6 +108,8 @@ def test_source_free_records_reach_every_handler(channel):
                 for text in capture.messages
             )
             assert any("yaml_parse" in text for text in capture.messages)
+            if channel == "nested":
+                assert "<nested operational argument>" in capture.messages[0]
             for record in capture.records:
                 assert record.exc_info is None and record.exc_text is None
                 assert record.stack_info is None

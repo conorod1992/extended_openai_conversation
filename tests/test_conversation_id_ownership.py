@@ -492,3 +492,27 @@ def test_parent_keepalive_preserves_native_authenticated_owner():
     )
     unbound.async_updated.assert_called_once_with()
     assert getattr(unbound, "user_id", UNDEFINED) is UNDEFINED
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_restore_consumes_reset_once_without_a_separate_backing_log(cached):
+    owner = ("assistant", "user:owner")
+    session = SimpleNamespace(conversation_id="chat", async_on_cleanup=Mock())
+    admitted = SimpleNamespace(content=["current turn"])
+    hass = SimpleNamespace(
+        data={
+            ownership._CONVERSATION_ID_OWNERS: {"chat": owner},
+            ownership.DATA_CHAT_SESSION: {"chat": session},
+            ownership.DATA_CHAT_LOGS: {"chat": admitted} if cached else {},
+        }
+    )
+    ownership.register_conversation_id_cleanup(
+        session, hass, "chat", owner, ha_default=True
+    )
+    ownership.mark_default_history_for_restore(hass, "assistant", frozenset())
+
+    # The caller owns the admitted log. Only a separate legacy copy may be
+    # cleared in place before the caller applies the reset.
+    assert ownership.take_default_history_reset(hass, session, admitted)
+    assert admitted.content == ["current turn"]
+    assert not ownership.take_default_history_reset(hass, session, admitted)

@@ -74,6 +74,7 @@ from tests.test_function_tool_error_recovery import (
     _entity,
     _result,
     _results,
+    _retain_calls,
 )
 
 _TARGETED_ACTION = {
@@ -447,3 +448,158 @@ async def test_exact_effect_identity_uses_due_instant_without_global_dedup(
 
     assert signatures[0] == signatures[1] != signatures[2]
     assert len(manager._records) == 3
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("implementation", "native implementation changed"),
+        ("caller", "caller changed after preparation"),
+        ("expired", "due time passed before saving"),
+    ],
+)
+async def test_scheduling_rechecks_the_prepared_plan_before_writing(
+    hass, freezer, change, message
+):
+    from custom_components.extended_openai_conversation_responses.native_action_plan import (
+        NativeActionPlan,
+        PreparedNativePlan,
+    )
+    from homeassistant.core import Context
+
+    freezer.move_to("2026-12-02T22:00:00Z")
+    entity = _queue_entity(hass)
+    entity.subentry.data = {}
+    hass.config_entries.async_get_entry.return_value = None
+    manager = DelayedToolManager(hass)
+    await manager.async_setup()
+    manager._store.async_save = AsyncMock()
+    tool = _preset()
+    implementation = (
+        "execute_service_single" if change == "implementation" else "execute_service"
+    )
+    plan = NativeActionPlan(implementation, "2026-12-02T22:01:00+00:00", ())
+    prepared = PreparedNativePlan(plan, (), None, "owner")
+    if change == "expired":
+        freezer.tick(timedelta(minutes=1))
+    caller = "other" if change == "caller" else "owner"
+    with pytest.raises(HomeAssistantError, match=message):
+        await manager.async_schedule(
+            entity,
+            tool["spec"]["name"],
+            {"list": []},
+            SimpleNamespace(context=Context(user_id=caller)),
+            function_tool=tool,
+            native_plan=prepared,
+            execution_delay=timedelta(minutes=1),
+            exposed_entities=[],
+        )
+    manager._store.async_save.assert_not_awaited()
+    assert not manager._records
+
+
+@pytest.mark.parametrize(
+    ("active", "message"),
+    [(False, "caller is no longer active"), (True, "due time passed before saving")],
+)
+async def test_deferred_workflow_rechecks_time_after_looking_up_caller(
+    hass, freezer, active, message
+):
+    from homeassistant.core import Context
+
+    freezer.move_to("2026-12-02T22:00:00Z")
+    entity = _queue_entity(hass)
+    entity.subentry.data = {}
+    hass.config_entries.async_get_entry.return_value = None
+    manager = DelayedToolManager(hass)
+    await manager.async_setup()
+    manager._store.async_save = AsyncMock()
+    tool = {
+        "spec": {"name": "workflow"},
+        "function": {
+            "type": "composite",
+            "scheduling": {"mode": "deferred"},
+            "sequence": [{"type": "template", "value_template": "{{ now() }}"}],
+        },
+    }
+
+    async def lookup(user_id):
+        assert user_id == "owner"
+        freezer.tick(timedelta(seconds=10))
+        return SimpleNamespace(is_active=active)
+
+    hass.auth.async_get_user = AsyncMock(side_effect=lookup)
+    with pytest.raises(HomeAssistantError, match=message):
+        await manager.async_schedule(
+            entity,
+            "workflow",
+            {},
+            SimpleNamespace(context=Context(user_id="owner")),
+            function_tool=tool,
+            execution_delay=timedelta(seconds=5),
+        )
+    hass.auth.async_get_user.assert_awaited_once()
+    manager._store.async_save.assert_not_awaited()
+    assert not manager._records
+
+
+@pytest.mark.parametrize("failure", ["configuration", "ordinary", "uncertain"])
+async def test_future_batch_stops_on_config_change_and_prioritizes_uncertain_effects(
+    hass, freezer, monkeypatch, failure
+):
+    from custom_components.extended_openai_conversation_responses import tool_exchange
+    from custom_components.extended_openai_conversation_responses.exceptions import (
+        EffectOutcomeUnknown,
+    )
+
+    freezer.move_to("2026-12-02T22:00:00Z")
+    hass.config.time_zone = "UTC"
+    tool = _preset()
+    name = tool["spec"]["name"]
+    entity = _entity(hass)
+    log = _chat_log(hass)
+    original = current = {}
+
+    async def prepare(*args, **kwargs):
+        nonlocal current
+        if failure == "configuration":
+            current = {"revision": 2}
+        return SimpleNamespace(effects=None)
+
+    monkeypatch.setattr(tool_exchange, "async_prepare_native_plan", prepare)
+    monkeypatch.setattr(tool_exchange, "current_configuration_data", lambda _: current)
+    first = HomeAssistantError("first scheduling failure")
+    second = EffectOutcomeUnknown() if failure == "uncertain" else OSError("second")
+    entity._execute_function_tool.side_effect = [first, second]
+    calls = [
+        _call(
+            str(hour),
+            name,
+            {
+                **_TARGETED_ACTION,
+                "timing": {"mode": "at", "local_time": f"2026-12-02T{hour}:30:00"},
+            },
+        )
+        for hour in (22, 23)
+    ]
+    _retain_calls(log, calls)
+    with pytest.raises(HomeAssistantError) as caught:
+        await async_execute_tool_exchange(
+            entity,
+            log,
+            calls,
+            [tool],
+            FunctionCallBudget(2),
+            None,
+            [],
+            request_config_data=original,
+            timing_specs={name: model_timing_spec(tool["spec"])},
+            timing_zone="UTC",
+        )
+    if failure == "configuration":
+        assert "configuration changed" in str(caught.value)
+        entity._execute_function_tool.assert_not_awaited()
+    else:
+        assert caught.value is (second if failure == "uncertain" else first)
+        assert entity._execute_function_tool.await_count == 2
+    assert [row.tool_call_id for row in _results(log)] == ["22", "23"]

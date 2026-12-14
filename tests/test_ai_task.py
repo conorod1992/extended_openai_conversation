@@ -441,3 +441,26 @@ async def test_retired_ai_task_model_uses_the_native_settings_and_recovers(
     monkeypatch.setattr(entity, "_async_handle_chat_log", succeed)
     assert (await entity._async_generate_data(task, log)).data == "OK"
     delete.assert_called_once()
+
+
+async def test_structured_output_capability_error_reaches_automation(
+    monkeypatch, caplog
+):
+    from unittest.mock import AsyncMock
+
+    entity = _entity()
+    entity.entity_id = "ai_task.kitchen"
+    task = ai_task.GenDataTask(
+        name="Extract",
+        instructions="Read the value",
+        structure=vol.Schema({vol.Required("value"): int}),
+    )
+    chat = SimpleNamespace(llm_api=None, content=[], conversation_id="task")
+    error = ai_task_platform.StructuredOutputsUnavailable("unsupported")
+    monkeypatch.setattr(entity, "_async_handle_chat_log", AsyncMock(side_effect=error))
+    with pytest.raises(ai_task_platform.StructuredOutputsUnavailable) as caught:
+        await entity._async_generate_data(task, chat)
+    assert caught.value is error
+    assert (
+        "ai_task.kitchen requires a model with native Structured Outputs" in caplog.text
+    )

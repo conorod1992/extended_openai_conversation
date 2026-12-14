@@ -2535,3 +2535,96 @@ async def test_acknowledgement_resolves_before_changing_retained_route(
     )
     assert result is not None and result.consume and result.response == "Updated light"
     assert runtime.peek("session").get(CONF_CHAT_MODEL) == (None if reset else "gpt-5")
+
+
+@pytest.mark.parametrize(("pending", "load_empty"), [({}, False), (None, True)])
+async def test_reconciliation_cannot_confirm_a_cached_generation(pending, load_empty):
+    rules = await manager(local_rule())
+    rules._store._data = pending
+    rules._store._load_empty = load_empty
+    rules._store.async_load = AsyncMock()
+    with pytest.raises(RuntimeError, match="disk generation is unavailable"):
+        await rules._async_reconcile_failed_save(confirm_on_disk=True)
+    rules._store.async_load.assert_not_awaited()
+
+
+@pytest.mark.parametrize("retire", [False, True])
+async def test_reconciliation_adopts_third_generation_without_confirming_candidate(
+    retire,
+):
+    rules = await manager(local_rule("Before"))
+    original_load = rules._store.async_load
+    rules._rules = [local_rule("Candidate")]
+    rules._store.data["rules"] = [local_rule("Other")]
+
+    async def load():
+        if retire:
+            await rules.async_retire()
+        return await original_load()
+
+    rules._store.async_load = load
+    assert await rules._async_reconcile_failed_save() == "uncertain"
+    assert rules.initialized is not retire
+    assert [rule["name"] for rule in rules._rules] == ["Other"]
+
+
+def test_conversational_shortcut_cannot_be_edited_into_a_provider_handoff():
+    rule = local_rule()
+    rule["shortcut_version"] = 1
+    rule["action"]["continue_to_ai"] = True
+    with pytest.raises(ValueError, match="must stay local"):
+        validate_rule(rule)
+
+
+def test_guest_preflight_resolves_legacy_slots_only_for_legacy_inputs():
+    from custom_components.extended_openai_conversation_responses.request_rules import (
+        _resolve_guest_slot_templates,
+    )
+
+    reference = {"value_from": "slot", "slot": "room"}
+    values = [reference, {"entity_id": reference}]
+    slots = {"room": "light.kitchen"}
+    assert _resolve_guest_slot_templates(values, slots) == values
+    assert _resolve_guest_slot_templates(values, slots, include_legacy=True) == [
+        "light.kitchen",
+        {"entity_id": "light.kitchen"},
+    ]
+
+
+def test_custom_provider_input_never_silently_substitutes_a_missing_capture():
+    from custom_components.extended_openai_conversation_responses.request_rules import (
+        RuleMatch,
+        rule_provider_input,
+    )
+
+    match = RuleMatch(
+        {"ai_input_mode": "custom", "ai_input_custom": "{room} please"},
+        "help",
+        False,
+        1.0,
+    )
+    with pytest.raises(
+        HomeAssistantError, match="capture used in the custom AI input is unavailable"
+    ):
+        rule_provider_input(match, "help")
+    match.slots["room"] = "kitchen"
+    assert rule_provider_input(match, "help") == "kitchen please"
+
+
+def test_overlapping_wording_cycle_keeps_the_original_request():
+    from custom_components.extended_openai_conversation_responses.request_rules import (
+        _normalize_wording,
+    )
+
+    # No single phrase has conflicting definitions. Rewriting the first two
+    # words enables a rewrite of the last two, then the first two again.
+    groups = [
+        {"canonical": "hall warm", "alternatives": ["hall red"]},
+        {"canonical": "blue lamp", "alternatives": ["warm lamp"]},
+        {"canonical": "hall cool", "alternatives": ["hall blue"]},
+        {"canonical": "red lamp", "alternatives": ["cool lamp"]},
+    ]
+    text = "hall red lamp"
+    with pytest.raises(ValueError, match="replacement cycle"):
+        _normalize_wording(text, groups)
+    assert normalize_text(text, {"wording_alternatives": True}, groups) == text

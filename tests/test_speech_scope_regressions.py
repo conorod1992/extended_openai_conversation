@@ -182,3 +182,16 @@ def test_rendered_labels_are_counted_in_the_pending_buffer():
         assert sanitizer.buffered_chars <= 128
     heard.append(sanitizer.finish())
     assert "".join(heard).count(label) == 80
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("see https://example.com\uff0cdone", "see\uff0cdone"),
+        ("Run this:\n```\nls -la", "Run this:\nls -la"),
+        ("Run this:\n```\nls -la   ", "Run this:\nls -la   "),
+        ("Hello\n```\n:world", "Hello\n:world"),
+    ],
+)
+def test_full_width_punctuation_and_unclosed_literal_spans(source, expected):
+    all_splits(source, expected)

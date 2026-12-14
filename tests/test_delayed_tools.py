@@ -2293,3 +2293,83 @@ async def test_failed_write_readback_rejects_conflicting_claim_and_pending(hass)
         with pytest.raises(ValueError, match="IDs are not unique"):
             await manager._async_reconcile_failed_save(claim)
     assert manager._records == {}
+
+
+async def test_queue_cleanup_rechecks_admin_authorization_under_lock(hass):
+    manager = DelayedToolManager(hass)
+    manager._setup_complete = True
+    admin = ScheduledActionOwner("entry", "agent", administrator=True)
+    record = _record()
+    manager._records[record.call_id] = record
+    waiter = asyncio.get_running_loop().create_future()
+    manager._tasks[record.call_id] = waiter
+    manager._store.async_save = AsyncMock()
+
+    async def revoked():
+        assert manager._lock.locked()
+        return False
+
+    try:
+        assert await manager.async_cleanup_scheduled_actions(
+            admin, authorized=revoked
+        ) == {"status": "denied"}
+        assert not waiter.done()
+        assert manager._records == {record.call_id: record}
+        manager._store.async_save.assert_not_awaited()
+    finally:
+        waiter.cancel()
+
+
+@pytest.mark.parametrize("removed", [True, False])
+async def test_due_worker_cannot_resubmit_a_missing_or_already_claimed_call(
+    hass, removed
+):
+    manager = DelayedToolManager(hass)
+    record = _record()
+    if not removed:
+        manager._records[record.call_id] = replace(record, status="executing")
+    manager._store.async_save = AsyncMock()
+    assert not await manager._async_execute_due_isolated(record.call_id)
+    manager._store.async_save.assert_not_awaited()
+
+
+@pytest.mark.parametrize("changed", ["implementation", "guest_policy"])
+async def test_due_executor_rechecks_saved_plan_and_guest_authority(
+    hass, monkeypatch, changed
+):
+    from custom_components.extended_openai_conversation_responses import entity
+    from custom_components.extended_openai_conversation_responses.native_action_plan import (
+        NativeActionPlan,
+    )
+
+    policy = GuestCapabilityPolicy(guest_active=False)
+    agent = SimpleNamespace(
+        hass=hass,
+        entity_id="conversation.agent",
+        _effective_guest_policy=lambda: policy,
+    )
+    saved = NativeActionPlan("execute_service_single", None, ())
+    context = delayed_tools.DelayedExecutionContext(
+        Context(user_id="owner"), None, "native", dt_util.utcnow(), None, saved
+    )
+
+    async def prepare(*args, **kwargs):
+        nonlocal policy
+        assert kwargs["saved"] is saved
+        policy = GuestCapabilityPolicy(guest_active=True)
+
+    monkeypatch.setattr(entity, "async_prepare_native_plan", prepare)
+    hass.auth.async_get_user = AsyncMock(return_value=SimpleNamespace(is_active=True))
+    tool = _valid_tool()
+    expected = "Guest Mode permissions changed"
+    if changed == "implementation":
+        tool["function"] = {"type": "service", "service": "light.turn_on"}
+        expected = "native implementation changed"
+    call = llm.ToolInput(
+        id="due", tool_name=tool["spec"]["name"], tool_args={}, external=True
+    )
+    with pytest.raises(HomeAssistantError, match=expected):
+        await ExtendedOpenAIBaseLLMEntity._execute_function_tool(
+            agent, tool, call, context, []
+        )
+    hass.services.async_call.assert_not_called()

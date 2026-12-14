@@ -369,3 +369,89 @@ async def test_volatile_usage_storage_is_noop() -> None:
 
     assert await store.async_load() is None
     assert await store.async_save({"ignored": True}) is None
+
+
+async def test_damaged_mirror_never_replaces_daily_accounting_or_schedules_retry():
+    from unittest.mock import Mock
+
+    legacy = FakeStorage()
+    daily = FakeStorage()
+    manager = usage.UsageManager(legacy, daily)
+    await manager.async_initialize()
+    legacy.async_delay_save = Mock()
+    daily.async_delay_save = Mock()
+    manager._mirror_needs_repair = True
+    assert await manager._schedule_aggregate_snapshots()
+    daily.async_delay_save.assert_called_once()
+    legacy.async_delay_save.assert_not_called()
+    manager._mark_checkpoint_failed("mirror")
+    assert not manager._can_retry_checkpoint("mirror")
+    assert manager._checkpoint_retry_handle is None
+    await manager._async_verify_legacy_mirror()
+    assert not legacy.save_calls
+
+
+async def test_checkpoint_notifications_only_on_status_transitions(monkeypatch):
+    from unittest.mock import Mock
+
+    manager = usage.UsageManager(FakeStorage())
+    await manager.async_initialize()
+    notify = Mock()
+    monkeypatch.setattr(manager, "_notify", notify)
+    try:
+        manager._report_routine_checkpoint("aggregate", False)
+        manager._report_routine_checkpoint("aggregate", False)
+        notify.assert_called_once()
+        manager._report_routine_checkpoint("aggregate", True)
+        assert notify.call_count == 2
+        assert not manager._checkpoint_failures
+    finally:
+        manager._cancel_checkpoint_retry()
+
+
+@pytest.mark.parametrize("volatile", [True, False])
+async def test_checkpoint_error_is_retryable_only_for_durable_storage(volatile):
+    manager = usage.UsageManager(
+        usage._VolatileUsageStorage() if volatile else FakeStorage()
+    )
+    await manager.async_initialize()
+    save = AsyncMock(side_effect=OSError("unavailable"))
+    try:
+        await manager._async_save_safely("request aggregates", save)
+        save.assert_awaited_once()
+        assert ("aggregate" in manager._checkpoint_failures) is not volatile
+    finally:
+        manager._cancel_checkpoint_retry()
+
+
+async def test_prune_retry_cannot_duplicate_or_restart_during_shutdown():
+    manager = usage.UsageManager(FakeStorage())
+    await manager.async_initialize()
+    try:
+        manager._schedule_prune_retry()
+        first = manager._prune_retry_handle
+        assert first is not None
+        manager._schedule_prune_retry()
+        assert manager._prune_retry_handle is first
+    finally:
+        manager._cancel_prune_retry()
+    await manager.async_shutdown()
+    manager._schedule_prune_retry()
+    assert manager._prune_retry_handle is None
+
+
+async def test_local_run_count_does_not_cache_a_replaced_snapshot(monkeypatch):
+    manager = usage.UsageManager(FakeStorage(), run_retention_days=None)
+    await manager.async_initialize()
+    local = SimpleNamespace(request_count=0, accounting_date="2026-01-03")
+    manager.runs = [local]
+    count = usage._count_local_runs
+
+    def replace_before_return(*args):
+        manager.runs = [SimpleNamespace(request_count=1)]
+        return count(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(usage, "_count_local_runs", replace_before_return)
+        assert await manager.async_count_local_runs("2026-01-01", "2026-01-31") == 1
+    assert await manager.async_count_local_runs("2026-01-01", "2026-01-31") == 0

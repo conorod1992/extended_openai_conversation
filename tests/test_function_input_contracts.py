@@ -1,0 +1,78 @@
+"""Function configuration and rendered arguments retain their validation contracts."""
+
+import pytest
+import voluptuous as vol
+
+from custom_components.extended_openai_conversation_responses.agent_config import (
+    AgentConfigError,
+    _cached_function_groups,
+    normalize_agent_config,
+)
+from custom_components.extended_openai_conversation_responses.functions.composite import (
+    CompositeFunction,
+)
+from custom_components.extended_openai_conversation_responses.functions.file import (
+    _parse_file_page_offset,
+)
+
+
+@pytest.mark.parametrize("users", ["a" * 32, ["user:invalid"], [None], {}])
+def test_creator_selection_requires_a_list_of_user_ids(users):
+    with pytest.raises(
+        AgentConfigError, match="must contain Home Assistant user IDs"
+    ) as exc:
+        normalize_agent_config({"shortcut_creators": users}, apply_defaults=False)
+    assert exc.value.field == "shortcut_creators"
+
+
+def test_creator_selection_preserves_first_occurrence_and_defaults_to_empty():
+    a, b = "a" * 32, "b" * 32
+    assert normalize_agent_config({"shortcut_creators": [b, a, b]})[
+        "shortcut_creators"
+    ] == [b, a]
+    assert normalize_agent_config({})["shortcut_creators"] == []
+
+
+def test_invalid_group_yaml_identifies_the_configuration_field():
+    with pytest.raises(AgentConfigError, match="invalid YAML") as exc:
+        _cached_function_groups("groups: [", ())
+    assert exc.value.field == "function_groups"
+
+
+@pytest.mark.parametrize(
+    "text", ["abc", "Infinity", "NaN", "1e99999999999999999999999999999999"]
+)
+def test_file_offset_rejects_non_integral_or_unrepresentable_text(text):
+    with pytest.raises(ValueError, match="finite integer"):
+        _parse_file_page_offset(text)
+
+
+def test_nested_composite_cannot_declare_independent_scheduling():
+    with pytest.raises(vol.Invalid, match="Only the top-level Composite"):
+        CompositeFunction().function_schema(
+            {"type": "composite", "scheduling": {}, "sequence": []}
+        )
+
+
+@pytest.mark.parametrize("actions", [None, {}, [], [{}] * 6])
+def test_shortcuts_require_a_bounded_nonempty_sequence(actions):
+    from custom_components.extended_openai_conversation_responses.shortcut_actions import (
+        shortcut_records,
+    )
+
+    with pytest.raises(ValueError, match="Provide 1 to 5 immediate actions"):
+        shortcut_records(actions)
+
+
+@pytest.mark.parametrize(
+    "reference", ["#/properties/bad~2escape", 42, "https://example.org/schema"]
+)
+def test_malformed_reference_does_not_hide_a_second_delay_reference(reference):
+    from custom_components.extended_openai_conversation_responses.action_timing import (
+        _references_legacy_delay,
+    )
+
+    assert _references_legacy_delay(
+        {"allOf": [{"$ref": "#/properties/delay"}, {"$ref": reference}]}
+    )
+    assert not _references_legacy_delay({"$ref": reference})

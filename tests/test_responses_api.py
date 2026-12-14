@@ -2370,3 +2370,48 @@ async def test_reasoning_filter_uses_final_snapshot_after_attachment_preparation
     assert not any(item.get("type") == "reasoning" for item in request["input"])
     assert any(getattr(content, "native", None) is native for content in log.content)
     assert any("input_image" in str(item) for item in request["input"]) is attachments
+
+
+async def test_replay_only_response_does_not_repeat_a_completed_action(hass):
+    reasoning = FakeReasoningItem()
+    entity, log, create = _control_entity(
+        hass,
+        API_MODE_RESPONSES,
+        [
+            _control_stream(API_MODE_RESPONSES, "turn_on", {}, "action"),
+            FakeStream(
+                [
+                    _event("response.output_item.added", item=reasoning),
+                    _event("response.output_item.done", item=reasoning),
+                    _completed_event(),
+                ]
+            ),
+        ],
+    )
+    entity._execute_function_tool = AsyncMock(
+        return_value=conversation.ToolResultContent(
+            agent_id=entity.entity_id,
+            tool_call_id="action",
+            tool_name="turn_on",
+            tool_result={"result": "done"},
+        )
+    )
+    tool = {
+        "spec": {
+            "name": "turn_on",
+            "description": "Turn on",
+            "parameters": {"type": "object", "properties": {}},
+        },
+        "function": {"type": "native", "name": "unused"},
+    }
+    with pytest.raises(
+        HomeAssistantError,
+        match="completed without assistant output after tool results",
+    ):
+        await entity._async_handle_chat_log(log, [tool], [])
+    entity._execute_function_tool.assert_awaited_once()
+    assert create.await_count == 2
+    assert (
+        sum(getattr(item, "tool_call_id", None) == "action" for item in log.content)
+        == 1
+    )

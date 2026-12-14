@@ -419,6 +419,7 @@ jobs:
             tests_real_ha/test_delayed_tool_due_reauthorization.py \
             tests_real_ha/test_entry_point_contract_matrix.py \
             tests_real_ha/test_exact_action_timing.py \
+            tests_real_ha/test_timing_projection.py \
             tests_real_ha/test_execution_result_lifecycle_contracts.py \
             tests_real_ha/test_followup_audit_contracts.py \
             tests_real_ha/test_guest_admission_failure.py \
@@ -465,6 +466,23 @@ jobs:
             tests_real_ha/test_service_effect_identity.py \
             tests_real_ha/test_service_receipt_compatibility.py \
             tests_real_ha/test_service_target_exclusions.py \
+            tests_real_ha/test_scheduled_scope_review.py \
+            tests_real_ha/test_chat_reasoning_replay.py \
+            tests_real_ha/test_archive_partition_append.py \
+            tests_real_ha/test_persisted_startup_migration.py \
+            tests_real_ha/test_broadcast_registry_targets.py \
+            tests_real_ha/test_provider_wire_e2e.py \
+            tests_real_ha/test_scheduled_action_authorization_races.py \
+            tests_real_ha/test_startup_provider_outage.py \
+            tests_real_ha/test_config_flow.py \
+            tests_stress/test_active_ha_request_mutations.py \
+            tests_real_ha/test_cross_feature_acceptance.py \
+            tests_real_ha/test_native_target_disappearance.py \
+            tests_real_ha/test_populated_feature_assist_journey.py \
+            tests_real_ha/test_multilayer_authorization_conflict.py \
+            tests_real_ha/test_provider_protocol_outcomes.py \
+            tests_stress/test_backup_transfer.py::test_setup_staging_failure_recovers_before_registered_backup_transfer \
+            tests_stress/test_os_storage_faults.py::test_usage_explicit_deletion_requires_real_durable_write \
             -n 4 \
             --dist=loadscope \
             -q \

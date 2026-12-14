@@ -65,3 +65,15 @@ def test_format_guard_preserves_unrestricted_heredoc_commands(tmp_path: Path) ->
     function._guard_command(heredoc, tmp_path, False)
     with pytest.raises(ValueError, match="disk format"):
         function._guard_command(f"{heredoc}\nformat C:", tmp_path, False)
+
+
+@pytest.mark.parametrize(
+    ("command", "error"),
+    [
+        ("cat <<\n", "missing heredoc delimiter"),
+        ("cat <<'two\nlines'\n", "heredoc delimiter cannot be verified"),
+    ],
+)
+def test_ambiguous_heredoc_is_rejected(command, error, tmp_path):
+    with pytest.raises(ValueError, match=error):
+        BashFunction()._guard_command(command, tmp_path, True)
