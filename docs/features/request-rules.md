@@ -20,6 +20,8 @@ Open **Capabilities → Home Assistant & local handling → Request Rule creatio
 
 Under **Who can create Request Rules?**, choose **Administrators only**, **Selected signed-in users**, or **Anyone using this assistant**. Anyone includes people speaking through shared satellites without signing in. Guest Mode blocks creation unless you allow it here. Guest Mode tool and device restrictions still apply. Disabling creation keeps your audience settings for next time.
 
+If the panel says **Save unconfirmed**, select **Save changes** again to refresh the current settings without resending the edit. Your draft may still show the proposed audience. If EOAI could not verify the save or its rollback, Home Assistant may load different permissions on restart. Check the audience and Guest Mode setting again after Home Assistant restarts.
+
 Try “When I say movie night, turn off the hall light and set the lounge light to 20 percent.” The built-in creation tool saves an enabled Request Rule with an exact trigger phrase. The tool does not run the actions. Check the rule under **Capabilities → Request Rules**. If the assistant cannot confirm the save, check there before asking again. **Preview match** tests the trigger without running it.
 
 - Use one to five immediate actions. Each action can turn one Assist-exposed light or media player on or off. Turning on a light can also set brightness from 1 to 100 percent.

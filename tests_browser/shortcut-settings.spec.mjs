@@ -284,3 +284,40 @@ for (const bundled of [false, true]) {
     await expectHarnessClean(page, errors);
   });
 }
+
+
+test("Unverified Request Rule permissions prompt a restart check without replaying the save", async ({page}) => {
+  const errors = trackPageErrors(page);
+  await page.setViewportSize({width:390, height:844});
+  await page.goto(fixtureUrl("capabilities/home-assistant", "&agents=2"));
+  const panel = page.locator("extended-openai-management-panel");
+  await panel.getByLabel("Creation mode", {exact:true}).press("End");
+  const audience = panel.getByLabel("Who can create Request Rules?", {exact:true});
+  await audience.press("End");
+  await expect(audience).toHaveValue("anyone");
+  await panel.evaluate(host => {
+    const call = host.hass.callWS.bind(host.hass);
+    window.permissionSaves = 0;
+    host.hass.callWS = async request => {
+      if (request.section === "configuration" && request.action === "save") {
+        window.permissionSaves++;
+        throw {code:"eoai_mutation_uncertain", message:"Could not verify the saved configuration or its rollback."};
+      }
+      return call(request);
+    };
+  });
+
+  const save = panel.locator("#save-config");
+  await save.press("Enter");
+  await panel.locator("#confirm-accept").press("Enter");
+  const toast = panel.locator("#toast");
+  await expect(toast).toContainText(/unconfirmed.*Jarvis.*Save again.*current.*without resending.*after Home Assistant restarts/i);
+  await expect(toast).toBeInViewport({ratio:1});
+  expect(await toast.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await save.press("Enter");
+  await expect(toast).toContainText("Configuration refreshed");
+  await expect(audience).toHaveValue("anyone");
+  expect(await panel.evaluate(host => !!host._configDirty)).toBe(true);
+  expect(await page.evaluate(() => window.permissionSaves)).toBe(1);
+  await expectHarnessClean(page, errors);
+});

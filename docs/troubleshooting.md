@@ -229,7 +229,9 @@ shown by Home Assistant. [Interrupted restores](features/backup-restore.md#inter
 
 ## Retained data or settings cannot be loaded
 
-Damaged retained-data stores can be blocked for repair rather than silently replaced with empty data. Check Home Assistant Repairs and the integration's diagnostic message. Keep a Home Assistant backup and any existing private agent backup before attempting recovery; do not delete `.storage` files to make the message disappear.
+EOAI can block access to damaged retained data. Check Home Assistant Repairs and the integration's diagnostic message. A warning can be delayed if Home Assistant cannot update Repairs. If a restore journal still affects a shared provider, the warning can remain after you remove the assistant that started the restore.
+
+Keep a Home Assistant backup and any existing private agent backup before attempting recovery. Preserve the files in `.storage` even if a warning disappears.
 
 For recovery into a clean assistant when the affected assistant cannot initialize, see [Backup & Restore](features/backup-restore.md). An agent backup restores only the sections it contains; it cannot replace a full Home Assistant backup.
 

@@ -339,7 +339,7 @@ async function saveConfiguration(panel, button) {
       const accessUnknown = !committed && err.mutationOutcome === "uncertain"
         && submission.fields.some(key => key === "camera_inspection" || key.startsWith("shortcut_"));
       panel._toast(accessUnknown
-        ? `Save unconfirmed for ${assistantScopeLabel(assistant)}. Select Save again to check the saved settings without resending.`
+        ? `Save unconfirmed for ${assistantScopeLabel(assistant)}. Select Save again to refresh current settings without resending. Recheck access after Home Assistant restarts.`
         : committed ? err.message : `Unable to save configuration: ${err.message || String(err)}`, true);
     }
   } finally {
