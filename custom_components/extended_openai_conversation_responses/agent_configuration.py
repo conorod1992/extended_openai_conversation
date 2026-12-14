@@ -273,7 +273,7 @@ async def async_load_optional(
                 task.cancel()
             await async_wait_owned_cleanup(asyncio.gather(task, return_exceptions=True))
             if loads.get(key) is task:
-                loads.pop(key)
+                del loads[key]
             raise
     else:
         task = existing
@@ -282,7 +282,7 @@ async def async_load_optional(
     if not task.done():
         raise TimeoutError(f"Optional assistant subsystem {key} is still loading")
     if loads.get(key) is task:
-        loads.pop(key)
+        del loads[key]
     return task.result()
 
 

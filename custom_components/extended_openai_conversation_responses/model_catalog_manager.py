@@ -959,7 +959,9 @@ class ModelCatalogManager:
             candidate["status"] == "unknown"
         )
 
-        def snapshot(metadata: Mapping[str, Any], tools: bool, pdf: bool):
+        def snapshot(
+            metadata: Mapping[str, Any], tools: bool, pdf: bool
+        ) -> ProviderRequestSnapshot:
             return build_provider_request_snapshot(
                 options,
                 connection.entry_data,

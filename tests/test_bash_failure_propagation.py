@@ -14,6 +14,9 @@ from custom_components.extended_openai_conversation_responses.function_execution
 from custom_components.extended_openai_conversation_responses.functions import (
     BashFunction,
 )
+from custom_components.extended_openai_conversation_responses.ha_tool_result_compat import (
+    BackendExecutionFailure,
+)
 from homeassistant.exceptions import HomeAssistantError
 
 
@@ -55,6 +58,7 @@ async def test_real_bash_failure_propagates_only_when_requested(
                 assert isinstance(raised.value.__cause__, OSError)
         else:
             result = await function.execute(hass, config, {"timeout": 0.2}, None, [])
+            assert isinstance(result, BackendExecutionFailure)
             assert set(result) == {"error"}
             message = result["error"]
     assert not (tmp_path / "missing-directory").exists()
@@ -107,6 +111,7 @@ async def test_bash_effect_timeout_and_nonzero_exit_classification(
             result = await execute_backend(
                 function, hass, config, call.tool_args, None, []
             )
+            assert not isinstance(result, BackendExecutionFailure)
             assert result == {"exit_code": 7, "stdout": ""}
             assert attempt.receipts[0].outcome == "completed"
             assert _execution_outcome(attempt, result, None) == "partial"

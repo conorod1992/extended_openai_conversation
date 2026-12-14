@@ -118,147 +118,61 @@ selectors = [
     "*ha_permissions.x_require_user_control_permission__mutmut_*",
 ]
 
+# Check every integration module, including future additions.
 [tool.mypy]
 python_version = "3.14"
-ignore_missing_imports = true
-warn_return_any = true
+strict = true
+disallow_any_unimported = true
 warn_unused_configs = true
+enable_error_code = [
+    "exhaustive-match",
+    "ignore-without-code",
+    "redundant-self",
+    "truthy-bool",
+    "truthy-iterable",
+    "unimported-reveal",
+    "unused-awaitable",
+]
 files = ["custom_components/extended_openai_conversation_responses/**/*.py"]
 exclude = ["tests/"]
 
-[[tool.mypy.overrides]]
-module = "extended_openai_conversation_responses.debug"
-disable_error_code = ["method-assign"]
-
-# Use strict mypy checks at decision boundaries in the existing CI type check.
-# The strict shorthand applies globally. List its per-module options here
-# (warn_return_any is already enabled above).
+# These modules lack stubs, are absent from the lean type-check image,
+# or are imported conditionally across supported Home Assistant versions.
+# A missing integration module or a new dependency should still fail the check.
 [[tool.mypy.overrides]]
 module = [
-    "extended_openai_conversation_responses.action_timing",
-    "extended_openai_conversation_responses.agent_config",
-    "extended_openai_conversation_responses.agent_configuration",
-    "extended_openai_conversation_responses.agent_deletion",
-    "extended_openai_conversation_responses.agent_maintenance",
-    "extended_openai_conversation_responses.assistant_response",
-    "extended_openai_conversation_responses.backup",
-    "extended_openai_conversation_responses.backup_input",
-    "extended_openai_conversation_responses.backup_transfer",
-    "extended_openai_conversation_responses.bounded_json",
-    "extended_openai_conversation_responses.camera_inspection",
-    "extended_openai_conversation_responses.composite_scheduling",
-    "extended_openai_conversation_responses.continuity",
-    "extended_openai_conversation_responses.conversation_archive",
-    "extended_openai_conversation_responses.conversation_id_ownership",
-    "extended_openai_conversation_responses.conversation_lifecycle",
-    "extended_openai_conversation_responses.conversation_requests",
-    "extended_openai_conversation_responses.debug_inspection",
-    "extended_openai_conversation_responses.debug_management_projection",
-    "extended_openai_conversation_responses.debug_stream_redaction",
-    "extended_openai_conversation_responses.delayed_authorization",
-    "extended_openai_conversation_responses.delayed_tools",
-    "extended_openai_conversation_responses.diagnostics",
-    "extended_openai_conversation_responses.execution_arguments",
-    "extended_openai_conversation_responses.execution_outcomes",
-    "extended_openai_conversation_responses.function_call_budget",
-    "extended_openai_conversation_responses.function_configuration_mutations",
-    "extended_openai_conversation_responses.function_configuration_repair",
-    "extended_openai_conversation_responses.function_dependency_integrity",
-    "extended_openai_conversation_responses.function_execution",
-    "extended_openai_conversation_responses.function_groups",
-    "extended_openai_conversation_responses.function_reference_inspection",
-    "extended_openai_conversation_responses.function_tool_policy",
-    "extended_openai_conversation_responses.function_tool_quarantine",
-    "extended_openai_conversation_responses.function_tool_recovery",
-    "extended_openai_conversation_responses.function_tool_resolution",
-    "extended_openai_conversation_responses.function_yaml",
-    "extended_openai_conversation_responses.functions.base",
-    "extended_openai_conversation_responses.functions.composite",
-    "extended_openai_conversation_responses.functions.file",
-    "extended_openai_conversation_responses.functions.native",
-    "extended_openai_conversation_responses.functions.script",
-    "extended_openai_conversation_responses.functions.web",
-    "extended_openai_conversation_responses.global_runtime",
-    "extended_openai_conversation_responses.guest_function_tools",
-    "extended_openai_conversation_responses.guest_mode",
-    "extended_openai_conversation_responses.ha_actions",
-    "extended_openai_conversation_responses.ha_permissions",
-    "extended_openai_conversation_responses.ha_service_compat",
-    "extended_openai_conversation_responses.ha_tool_result_compat",
-    "extended_openai_conversation_responses.knowledge",
-    "extended_openai_conversation_responses.live_subentry_updates",
-    "extended_openai_conversation_responses.management_configuration_guidance",
-    "extended_openai_conversation_responses.management_function_quarantine",
-    "extended_openai_conversation_responses.management_function_repair",
-    "extended_openai_conversation_responses.management_loading_performance",
-    "extended_openai_conversation_responses.management_operations",
-    "extended_openai_conversation_responses.management_permissions",
-    "extended_openai_conversation_responses.management_projections",
-    "extended_openai_conversation_responses.management_request_preview",
-    "extended_openai_conversation_responses.management_result_limits",
-    "extended_openai_conversation_responses.management_setup_health",
-    "extended_openai_conversation_responses.management_ui",
-    "extended_openai_conversation_responses.memory",
-    "extended_openai_conversation_responses.model_lifecycle",
-    "extended_openai_conversation_responses.model_tool_results",
-    "extended_openai_conversation_responses.mutation_outcomes",
-    "extended_openai_conversation_responses.native_action_plan",
-    "extended_openai_conversation_responses.native_read_scope",
-    "extended_openai_conversation_responses.operation_settlement",
-    "extended_openai_conversation_responses.operational_errors",
-    "extended_openai_conversation_responses.persistence_hardening",
-    "extended_openai_conversation_responses.private_backup",
-    "extended_openai_conversation_responses.provider_chat_filter",
-    "extended_openai_conversation_responses.provider_content",
-    "extended_openai_conversation_responses.provider_credentials",
-    "extended_openai_conversation_responses.provider_errors",
-    "extended_openai_conversation_responses.provider_loop",
-    "extended_openai_conversation_responses.provider_output_budget",
-    "extended_openai_conversation_responses.public_errors",
-    "extended_openai_conversation_responses.record_timestamps",
-    "extended_openai_conversation_responses.request_origin",
-    "extended_openai_conversation_responses.request_rule_match_preview",
-    "extended_openai_conversation_responses.request_rule_patterns",
-    "extended_openai_conversation_responses.request_rules",
-    "extended_openai_conversation_responses.responses_stream_order",
-    "extended_openai_conversation_responses.restore_disk",
-    "extended_openai_conversation_responses.restore_recovery",
-    "extended_openai_conversation_responses.restore_references",
-    "extended_openai_conversation_responses.satellite_repeat",
-    "extended_openai_conversation_responses.scheduled_action_summary",
-    "extended_openai_conversation_responses.scheduled_action_tools",
-    "extended_openai_conversation_responses.scope",
-    "extended_openai_conversation_responses.script_lifecycle",
-    "extended_openai_conversation_responses.script_payload",
-    "extended_openai_conversation_responses.script_structure",
-    "extended_openai_conversation_responses.secret_redaction",
-    "extended_openai_conversation_responses.shortcut_actions",
-    "extended_openai_conversation_responses.shortcut_policy",
-    "extended_openai_conversation_responses.simple_request_rules",
-    "extended_openai_conversation_responses.skill_transactions",
-    "extended_openai_conversation_responses.storage_recovery_diagnostics",
-    "extended_openai_conversation_responses.storage_repairs",
-    "extended_openai_conversation_responses.strict_json",
-    "extended_openai_conversation_responses.strict_store",
-    "extended_openai_conversation_responses.template",
-    "extended_openai_conversation_responses.temporary_memory",
-    "extended_openai_conversation_responses.timing_dispatch",
-    "extended_openai_conversation_responses.tool_exchange",
-    "extended_openai_conversation_responses.tool_replay_guard",
-    "extended_openai_conversation_responses.transfer",
-    "extended_openai_conversation_responses.transfer_staging",
-    "extended_openai_conversation_responses.usage",
-    "extended_openai_conversation_responses.voice_identity_runtime",
-    "extended_openai_conversation_responses.yaml_serialization",
+    "httpx2",
+    "ijson",
+    "ijson.backends",
+    "ijson.common",
+    "jsonschema.validators",
+    "probatio",
+    "probatio.error",
+    "referencing",
+    "referencing.jsonschema",
+    "voluptuous_openapi",
+    "xmltodict",
+    "zstandard",
 ]
-disallow_any_generics = true
-disallow_subclassing_any = true
-disallow_untyped_calls = true
-disallow_untyped_defs = true
-disallow_incomplete_defs = true
-check_untyped_defs = true
-disallow_untyped_decorators = true
-warn_unused_ignores = true
-implicit_reexport = false
-strict_equality = true
-extra_checks = true
+ignore_missing_imports = true
+
+# Supported dependency versions expose some names through compatibility imports.
+# Keep mypy's normal export rules for those modules only.
+[[tool.mypy.overrides]]
+module = [
+    "aiohttp.compression_utils",
+    "homeassistant.components.automation",
+    "homeassistant.components.automation.config",
+    "homeassistant.components.camera",
+    "homeassistant.components.conversation",
+    "homeassistant.components.energy",
+    "homeassistant.components.homeassistant.exposed_entities",
+    "homeassistant.components.http",
+    "homeassistant.components.recorder",
+    "homeassistant.components.recorder.util",
+    "homeassistant.components.rest",
+    "homeassistant.components.websocket_api",
+    "homeassistant.helpers.template",
+    "openai._models",
+]
+implicit_reexport = true

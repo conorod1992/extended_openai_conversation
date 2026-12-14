@@ -131,7 +131,7 @@ async def async_setup_ha_permissions(hass: HomeAssistant) -> None:
         # Fail closed immediately while a changed permission set is refreshed.
         cache.pop(user_id, None)
         if event.event_type != EVENT_USER_REMOVED:
-            hass.async_create_task(
+            _ = hass.async_create_task(
                 _async_refresh_user(user_id),
                 f"Refresh {DOMAIN} permissions for {user_id}",
             )

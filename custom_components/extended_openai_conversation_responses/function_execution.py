@@ -52,7 +52,9 @@ def function_execution_errors_propagate() -> bool:
     return _PROPAGATE_EXECUTION_ERRORS.get()
 
 
-def backend_failure(message: str, cause: Exception | None = None) -> dict[str, str]:
+def backend_failure(
+    message: str, cause: Exception | None = None
+) -> BackendExecutionFailure:
     """Report a backend-owned failure without interpreting returned business data."""
     if isinstance(cause, (EffectOutcomeUnknown, EffectReplayBlocked)):
         raise cause

@@ -19,7 +19,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .camera_inspection import CameraFrame, async_frame_readable
 from .const import DOMAIN
-from .debug import DebugTrace, get_debug_manager
+from .debug import DebugManager, DebugTrace, get_debug_manager
 from .debug_inspection import export_chunks, inspect_capture
 from .debug_management_projection import debug_run_summaries, debug_trace_page
 from .frontend_assets import async_register_frontend_assets
@@ -74,7 +74,7 @@ def _agents(hass: HomeAssistant) -> list[dict[str, str]]:
     return sorted(result, key=lambda item: item["title"].casefold())
 
 
-def _manager(hass: HomeAssistant, msg: dict[str, Any]):
+def _manager(hass: HomeAssistant, msg: dict[str, Any]) -> DebugManager:
     entry_id = msg.get("entry_id")
     subentry_id = msg.get("subentry_id")
     if not isinstance(entry_id, str) or not isinstance(subentry_id, str):
@@ -230,7 +230,7 @@ async def websocket_request_debug(
                 debug_id = msg.get("debug_id")
                 if not isinstance(debug_id, str):
                     raise HomeAssistantError("debug_id is required")
-                trace = debug_trace_page(
+                page = debug_trace_page(
                     manager,
                     debug_id,
                     provider_offset=max(0, int(msg.get("provider_offset", 0))),
@@ -248,11 +248,11 @@ async def websocket_request_debug(
                     ),
                     providers_only=msg.get("scope") == "providers",
                 )
-                if trace is None:
+                if page is None:
                     raise HomeAssistantError("Debug run not found")
                 # Do not duplicate the projected trace as a second serialized
                 # copy. The frontend serializes exactly the visible bounded page.
-                result = {"trace": trace}
+                result = {"trace": page}
                 capture = manager.get_capture(debug_id)
                 if capture is not None and await _visible_frame(
                     hass, connection.user, capture

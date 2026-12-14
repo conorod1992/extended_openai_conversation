@@ -34,6 +34,7 @@ _BLANK_LINES = re.compile(r"\n\s*\n+")
 
 
 type _LiteralKind = Literal["code", "block_code", "escaped"]
+type _CompletedLinks = tuple[dict[int, int], array[int], dict[int, int]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -494,14 +495,12 @@ class StreamingSpeechSanitizer:
         self._suppressed_line_break = False
         self._suppressed_closer: str | None = None
         self._suppressed_opener: str | None = None
-        self._completed_links: tuple[dict[int, int], array, dict[int, int]] | None = (
-            None
-        )
+        self._completed_links: _CompletedLinks | None = None
         self._complete_mode = False
         self._complete_code_openers: set[int] = set()
         self._completed_last_markers: dict[int, dict[str, int]] | None = None
-        self._completed_singles: dict[str, array] | None = None
-        self._completed_nested_singles: dict[str, array] | None = None
+        self._completed_singles: dict[str, array[int]] | None = None
+        self._completed_nested_singles: dict[str, array[int]] | None = None
 
     @property
     def buffered_chars(self) -> int:
@@ -2144,9 +2143,7 @@ class StreamingSpeechSanitizer:
         return False if final else None
 
     @staticmethod
-    def _index_complete_links(
-        text: str,
-    ) -> tuple[dict[int, int], array, dict[int, int]]:
+    def _index_complete_links(text: str) -> _CompletedLinks:
         """Index matching closures for long completed messages in a single pass."""
         invalid_url = array("I")
         open_parens = array("I")
@@ -2444,7 +2441,7 @@ class StreamingSpeechSanitizer:
     def _markdown_label_end(
         text: str,
         start: int,
-        completed: tuple[dict[int, int], array, dict[int, int]] | None = None,
+        completed: _CompletedLinks | None = None,
         *,
         final: bool = True,
     ) -> int:
@@ -2463,7 +2460,7 @@ class StreamingSpeechSanitizer:
         text: str,
         start: int,
         final: bool,
-        completed: tuple[dict[int, int], array, dict[int, int]] | None = None,
+        completed: _CompletedLinks | None = None,
     ) -> tuple[str, int]:
         if completed is not None:
             brackets, _, closed_parens = completed
@@ -2499,7 +2496,7 @@ class StreamingSpeechSanitizer:
     @classmethod
     def _index_complete_format(
         cls, text: str, fences: Mapping[int, tuple[int, bool]] | None = None
-    ) -> tuple[dict[int, dict[str, int]], dict[str, array], dict[str, array]]:
+    ) -> tuple[dict[int, dict[str, int]], dict[str, array[int]], dict[str, array[int]]]:
         """Pre-index eligible delimiters once for complete-message lookahead.
 
         Index paired closers per prose segment so unmatched openers stay
@@ -3370,7 +3367,9 @@ class _SpeechDeltaListener:
 
 
 @contextmanager
-def defer_assistant_presentation(chat_log: Any, agent_config: Mapping[str, Any]):
+def defer_assistant_presentation(
+    chat_log: Any, agent_config: Mapping[str, Any]
+) -> Iterator[None]:
     """Let Assist synthesize the final reply when substitutions need all text."""
     listener = getattr(chat_log, "delta_listener", None)
     if listener is None or not has_custom_speech_replacements(agent_config):
@@ -3400,7 +3399,7 @@ def async_streaming_speech_cleanup(
     agent_config: Mapping[str, Any],
     *,
     completed: bool = False,
-):
+) -> Iterator[_SpeechDeltaListener | None]:
     """Buffer completed responses and optionally clean speech for the listener."""
     listener = getattr(chat_log, "delta_listener", None)
     sanitize = streaming_speech_processing_enabled(agent_config)

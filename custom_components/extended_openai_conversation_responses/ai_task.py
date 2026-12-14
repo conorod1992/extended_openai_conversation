@@ -7,7 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 import logging
 import math
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from openai import OpenAIError
 import voluptuous as vol
@@ -48,6 +48,12 @@ from .tool_replay_guard import clear_unacknowledged_calls, remember_unacknowledg
 _LOGGER = logging.getLogger(__name__)
 
 
+class _PlanValidator(Protocol):
+    """Check a candidate against a caller branch without coercing the result."""
+
+    def is_valid(self, value: object, /) -> bool: ...
+
+
 @dataclass(slots=True)
 class _OptionalNullPlan:
     """Retain caller field semantics once, including alternative branches."""
@@ -56,7 +62,7 @@ class _OptionalNullPlan:
     properties: dict[str, _OptionalNullPlan]
     items: _OptionalNullPlan | None
     alternatives: list[_OptionalNullPlan] = field(default_factory=list)
-    validator: Any = None
+    validator: _PlanValidator | None = None
     reference: _OptionalNullPlan | None = None
 
     def apply(self, data: Any) -> tuple[Any, int]:
@@ -143,12 +149,14 @@ def _optional_null_plan(
     class ScopedValidator:
         """Validate a branch with the same resource scope used by its plan."""
 
-        def is_valid(self, data):
+        def is_valid(self, data: object) -> bool:
             return (
                 next(validator.descend(data, schema, resolver=resolver), None) is None
             )
 
-    def child(value, *, resolved_scope=None):
+    def child(
+        value: dict[str, Any], *, resolved_scope: Any = None
+    ) -> _OptionalNullPlan:
         child_resolver = (
             resolved_scope
             if resolved_scope is not None
@@ -160,7 +168,7 @@ def _optional_null_plan(
             value, root=root, memo=memo, validator=validator, resolver=child_resolver
         )
 
-    def allows_null(value):
+    def allows_null(value: dict[str, Any]) -> bool:
         child_resolver = resolver.in_subresource(
             Resource.from_contents(value, default_specification=specification)
         )
@@ -239,14 +247,14 @@ def _caller_null_plan(structure: Any) -> _OptionalNullPlan | None:
         return None
 
     class CallerValidator:
-        def is_valid(self, value):
+        def is_valid(self, value: object) -> bool:
             try:
                 vol.Schema(source, required=required, extra=extra)(deepcopy(value))
             except SCHEMA_ERRORS:
                 return False
             return True
 
-    def child(value):
+    def child(value: object) -> _OptionalNullPlan | None:
         if isinstance(value, (vol.Schema, vol.Any)):
             return _caller_null_plan(value)
         return _caller_null_plan(vol.Schema(value, required=required, extra=extra))
@@ -276,7 +284,7 @@ def _caller_null_plan(structure: Any) -> _OptionalNullPlan | None:
         else:
 
             class ListItemValidator:
-                def is_valid(self, value):
+                def is_valid(self, value: object) -> bool:
                     # Legacy Voluptuous lists can stop at a deeper branch error;
                     # they do not always have Any's alternative semantics.
                     return CallerValidator().is_valid([value])

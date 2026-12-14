@@ -2362,7 +2362,7 @@ class ExtendedOpenAIAgentEntity(
 
     def _build_system_prompt(
         self,
-        exposed_entities: list[dict],
+        exposed_entities: list[dict[str, Any]],
         llm_context: llm.LLMContext,
         user_input: ConversationInput,
         memories: list[MemoryRecord] | None = None,

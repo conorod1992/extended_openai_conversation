@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from itertools import islice
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .function_groups import get_function_group_runtime
 from .ha_tool_result_compat import (
@@ -21,26 +23,29 @@ from .payload_diagnostics import (
     provider_payload_metrics,
 )
 
+if TYPE_CHECKING:
+    from .debug import DebugProviderRequest, DebugTrace
+
 _INTERNAL_PROMPT_METRICS = "_payload_prompt_metrics"
 _INTERNAL_PREPARATION = "_payload_preparation"
 _INTERNAL_TOOL_CALLS = "_payload_tool_calls"
 _MODEL_API_SURFACES = {"responses", "chat.completions"}
 
 
-def _debug_trace() -> Any | None:
+def _debug_trace() -> DebugTrace | None:
     from .debug import current_debug_trace
 
     return current_debug_trace()
 
 
-def _capture(trace: Any):
+def _capture(trace: DebugTrace | DebugProviderRequest) -> AbstractContextManager[None]:
     from .debug import debug_capture
 
     return debug_capture(trace)
 
 
 def _record_preparation(
-    trace: Any, name: str, duration_ms: int, *, count: int | None = None
+    trace: DebugTrace, name: str, duration_ms: int, *, count: int | None = None
 ) -> None:
     preparation = trace.memory.setdefault(_INTERNAL_PREPARATION, {})
     bucket = preparation.setdefault(
@@ -70,7 +75,7 @@ def _slowest_phases(phases: dict[str, Any], limit: int = 10) -> list[dict[str, A
     return sorted(items, key=lambda item: item["duration_ms"], reverse=True)[:limit]
 
 
-def _model_requests(trace: Any) -> list[Any]:
+def _model_requests(trace: DebugTrace) -> list[DebugProviderRequest]:
     return [
         request
         for request in trace.provider_requests
@@ -105,7 +110,9 @@ class ModelCacheMeasurements:
             )
 
 
-def _model_cache_metrics(trace: Any, requests: list[Any], count: int) -> dict[str, Any]:
+def _model_cache_metrics(
+    trace: DebugTrace, requests: list[DebugProviderRequest], count: int
+) -> dict[str, Any]:
     totals = replace(trace._omitted_model_cache)
     for request in requests:
         totals.add(request.usage, request.usage_headlines, request.usage_cache_reported)
@@ -130,7 +137,7 @@ def _model_cache_metrics(trace: Any, requests: list[Any], count: int) -> dict[st
 
 
 def record_tool_execution(
-    trace: Any,
+    trace: DebugTrace | None,
     function_tool: Any,
     tool_input: Any,
     started: float,
@@ -243,8 +250,8 @@ def record_tool_decision(tool_input: Any, reason: str) -> None:
 
 
 def record_provider_metrics(
-    trace: Any,
-    request: Any,
+    trace: DebugTrace,
+    request: DebugProviderRequest,
     api_surface: str,
     provider_kwargs: dict[str, Any],
     *,
@@ -395,7 +402,9 @@ def _effective_prompt_sections(
     return sections, partial
 
 
-def provider_diagnostics(request: Any, data: dict[str, Any]) -> dict[str, Any]:
+def provider_diagnostics(
+    request: DebugProviderRequest, data: dict[str, Any]
+) -> dict[str, Any]:
     try:
         metrics = dict(data.get("metrics", {}))
         metrics["cache_usage"] = cache_usage_metrics(
@@ -407,7 +416,7 @@ def provider_diagnostics(request: Any, data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-def trace_diagnostics(trace: Any, data: dict[str, Any]) -> dict[str, Any]:
+def trace_diagnostics(trace: DebugTrace, data: dict[str, Any]) -> dict[str, Any]:
     try:
         memory = dict(data.get("memory", {}))
         rich_prompt = memory.pop(_INTERNAL_PROMPT_METRICS, None)
@@ -476,7 +485,7 @@ def trace_diagnostics(trace: Any, data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-def summary_diagnostics(trace: Any, data: dict[str, Any]) -> dict[str, Any]:
+def summary_diagnostics(trace: DebugTrace, data: dict[str, Any]) -> dict[str, Any]:
     try:
         model_requests = _model_requests(trace)
         first_model = model_requests[0] if model_requests else None
@@ -548,7 +557,7 @@ def record_tool_assembly(agent: Any, result: Any, started: float) -> None:
                 trace.memory[_INTERNAL_PREPARATION]["function_groups"] = runtime.stats()
 
 
-def first_text_latency(requests: Any) -> dict[str, Any]:
+def first_text_latency(requests: Iterable[DebugProviderRequest]) -> dict[str, Any]:
     """Do not promote a later round when an earlier round had unscanned events."""
     request = next(
         (

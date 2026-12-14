@@ -96,7 +96,7 @@ class _ReadBudget:
             return None
 
         bounded = cast(
-            Select[Any] | CompoundSelect,
+            Select[Any] | CompoundSelect[Any],
             visitors.replacement_traverse(statement, {}, bounded_column),
         )
         remaining = self.max_rows - self.rows + 1

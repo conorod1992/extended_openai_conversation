@@ -2018,7 +2018,7 @@ def setup_backup_transfer_websocket(hass: HomeAssistant) -> bool:
 
     @callback
     def cleanup_on_stop(_event: Any) -> None:
-        hass.async_create_task(
+        _ = hass.async_create_task(
             _async_cleanup_all(hass), "clean up full backup transfers"
         )
 

@@ -5,7 +5,7 @@ from collections.abc import Mapping
 import logging
 import mimetypes
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Protocol, cast
 from urllib.parse import urlparse
 
 from openai._exceptions import OpenAIError
@@ -225,6 +225,14 @@ PROCESS_SCHEMA = vol.Schema(
 )
 
 _LOGGER = logging.getLogger(__package__)
+
+
+class _DirectAgent(Protocol):
+    """The direct processing interface used by the process service."""
+
+    async def async_process_direct(
+        self, user_input: ConversationInput
+    ) -> tuple[conversation.ConversationResult, dict[str, Any]]: ...
 
 
 def resolve_memory_agent(
@@ -480,7 +488,7 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
                     )
                 raise_for_provider_error(response)
                 _ensure_complete_image_result(response, api_mode)
-            response_dict: dict = response.model_dump()
+            response_dict: dict[str, Any] = response.model_dump()
             _LOGGER.debug("Image query completed using %s", model)
         except OpenAIError as err:
             if provider_failure_is_current(entry, err, authentication=authentication):
@@ -692,14 +700,14 @@ async def async_setup_services(hass: HomeAssistant, config: ConfigType) -> None:
             except ValueError as err:
                 raise HomeAssistantError(str(err)) from err
 
-    def _process_agent(agent_id: str | None):
+    def _process_agent(agent_id: str | None) -> _DirectAgent:
         if agent_id:
             agent = conversation.async_get_agent(hass, agent_id)
             if agent is None or not hasattr(agent, "async_process_direct"):
                 raise HomeAssistantError("Extended OpenAI conversation agent not found")
             return agent
         registry = er.async_get(hass)
-        agents = []
+        agents: list[_DirectAgent] = []
         for registry_entry in registry.entities.values():
             if (
                 registry_entry.platform == DOMAIN
@@ -940,8 +948,8 @@ def _ensure_complete_image_result(response: Any, api_mode: str) -> None:
 
 
 def _convert_image_param(
-    hass: HomeAssistant, image: dict, total_bytes: int
-) -> tuple[dict, int]:
+    hass: HomeAssistant, image: Mapping[str, str], total_bytes: int
+) -> tuple[dict[str, str], int]:
     """Convert one local image to a bounded data URL, or preserve a remote URL."""
     result = dict(image)
     url = result["url"]
@@ -973,14 +981,16 @@ def _convert_image_param(
     return result, len(content)
 
 
-def prepare_image_params(hass: HomeAssistant, images: list[dict]) -> list[dict]:
+def prepare_image_params(
+    hass: HomeAssistant, images: list[dict[str, str]]
+) -> list[dict[str, str]]:
     """Prepare a bounded set of image parameters outside the event loop."""
     if len(images) > MAX_ATTACHMENT_COUNT:
         raise HomeAssistantError(
             f"At most {MAX_ATTACHMENT_COUNT} images can be sent in one request"
         )
 
-    prepared: list[dict] = []
+    prepared: list[dict[str, str]] = []
     total_bytes = 0
     for image in images:
         converted, size = _convert_image_param(hass, image, total_bytes)
@@ -989,7 +999,7 @@ def prepare_image_params(hass: HomeAssistant, images: list[dict]) -> list[dict]:
     return prepared
 
 
-def to_image_param(hass: HomeAssistant, image: dict) -> dict:
+def to_image_param(hass: HomeAssistant, image: Mapping[str, str]) -> dict[str, str]:
     """Convert a single URL to a bounded base64 encoded image if local."""
     return _convert_image_param(hass, image, 0)[0]
 

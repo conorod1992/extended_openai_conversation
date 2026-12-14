@@ -208,7 +208,7 @@ def _schedule_sole_agent_prewarm(hass: HomeAssistant, entry: ConfigEntry) -> Non
         remove_once()
         warm = _async_prewarm_sole_agent(hass, entry)
         try:
-            entry.async_create_background_task(
+            _ = entry.async_create_background_task(
                 hass, warm, "EOAI single-agent Management prewarm", eager_start=False
             )
         except Exception:
@@ -469,7 +469,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             and hass.state is not CoreState.stopped
         ):
             # Home Assistant must drain this one-shot recovery after unload.
-            hass.async_create_task(
+            _ = hass.async_create_task(
                 restore_after_unload(), name="EOAI Quiet Hours recovery after unload"
             )
     return True
@@ -651,7 +651,7 @@ async def _async_remove_global_effects(hass: HomeAssistant) -> None:
                 hass.services.async_remove(DOMAIN, service)
 
 
-def _migrate_saved_default_prompt(data: dict) -> bool:
+def _migrate_saved_default_prompt(data: dict[str, Any]) -> bool:
     """Advance only exact historical stock prompts; preserve every custom prompt."""
     if data.get(CONF_PROMPT) not in LEGACY_DEFAULT_PROMPTS:
         return False
@@ -659,7 +659,9 @@ def _migrate_saved_default_prompt(data: dict) -> bool:
     return True
 
 
-def _migrate_saved_service_tier(data: dict, provider: str | None = None) -> bool:
+def _migrate_saved_service_tier(
+    data: dict[str, Any], provider: str | None = None
+) -> bool:
     """Repair known historical stock or unused processing tiers.
 
     Releases through 6.7.0 persisted this pair on agent creation. The current
@@ -697,7 +699,7 @@ def _migrate_saved_service_tier(data: dict, provider: str | None = None) -> bool
     return True
 
 
-def _migrate_saved_native_function_schemas(data: dict) -> bool:
+def _migrate_saved_native_function_schemas(data: dict[str, Any]) -> bool:
     """Persist exact-stock native schema upgrades in one agent data mapping."""
     migrated_yaml, changed = migrate_legacy_stock_native_function_tools_yaml(
         data.get(CONF_FUNCTION_TOOLS)
@@ -708,7 +710,7 @@ def _migrate_saved_native_function_schemas(data: dict) -> bool:
 
 
 def _migrate_saved_agent_defaults(
-    data: dict, subentry_type: str, provider: str | None = None
+    data: dict[str, Any], subentry_type: str, provider: str | None = None
 ) -> bool:
     """Repair shared model defaults without adding conversation fields to tasks."""
     changed = _migrate_saved_service_tier(data, provider)

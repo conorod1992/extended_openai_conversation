@@ -160,6 +160,7 @@ from .function_execution import (
 )
 from .function_groups import FunctionToolAdmission, is_function_group_loader
 from .function_tool_policy import (
+    CONTINUE_CONVERSATION_TOOL_NAME,
     RETRIEVAL_FUNCTION_TOOL_NAMES,
     is_shortcut_creation_tool,
 )
@@ -234,7 +235,6 @@ from .provider_output_budget import (
 )
 from .request import (
     CONTINUE_CONVERSATION_TOOL,
-    CONTINUE_CONVERSATION_TOOL_NAME,
     ProviderRequestSnapshot,
     build_provider_request_snapshot,
     context_summary_request_settings,
@@ -476,7 +476,7 @@ class _ChatToolFragments:
 def _disjoint_schema_alternatives(variants: list[Any]) -> bool:
     """Prove exclusivity before replacing oneOf with provider-supported anyOf."""
 
-    def types(branch):
+    def types(branch: Mapping[str, Any]) -> set[str]:
         value = branch.get("type")
         values = {value} if isinstance(value, str) else set(value or [])
         if branch.get("nullable"):
@@ -486,7 +486,7 @@ def _disjoint_schema_alternatives(variants: list[Any]) -> bool:
             values.add("integer")
         return values
 
-    def values(branch):
+    def values(branch: Mapping[str, Any]) -> list[object] | None:
         if "const" in branch:
             return [branch["const"]]
         return branch.get("enum")
@@ -2953,7 +2953,9 @@ class ExtendedOpenAIBaseLLMEntity(Entity):
             )
         if response_text and not already_delivered:
 
-            async def final_response():
+            async def final_response() -> AsyncGenerator[
+                conversation.AssistantContentDeltaDict
+            ]:
                 yield {"role": "assistant", "content": response_text}
 
             async for _ in chat_log.async_add_delta_content_stream(

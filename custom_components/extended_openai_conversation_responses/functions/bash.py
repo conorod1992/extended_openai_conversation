@@ -11,11 +11,13 @@ from pathlib import Path
 import re
 import shlex
 import signal
+from typing import Any, NotRequired, TypedDict
 
 import voluptuous as vol
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv, llm
+from homeassistant.helpers.template import Template
 
 from ..const import (
     DEFAULT_WORKING_DIRECTORY,
@@ -33,6 +35,7 @@ from ..execution_outcomes import (
     owns_execution_receipts,
 )
 from ..function_execution import backend_failure
+from ..ha_tool_result_compat import BackendExecutionFailure
 from ..operation_settlement import async_wait_owned_cleanup
 from ..operational_errors import log_handled_failure
 from ..regex_execution import async_search_configured_patterns
@@ -478,6 +481,14 @@ async def _async_settle_process_cleanup(
         raise cancellation
 
 
+class _CommandResult(TypedDict):
+    """Output from a command that has exited, including nonzero exits."""
+
+    exit_code: int | None
+    stdout: str
+    stderr: NotRequired[str]
+
+
 class BashFunction(Function):
     """Execute explicitly trusted shell commands with defensive guardrails only."""
 
@@ -705,11 +716,11 @@ class BashFunction(Function):
     async def execute(
         self,
         hass: HomeAssistant,
-        function_config,
-        arguments,
+        function_config: dict[str, Any],
+        arguments: dict[str, Any],
         llm_context: llm.LLMContext | None,
-        exposed_entities,
-    ):
+        exposed_entities: list[dict[str, Any]],
+    ) -> _CommandResult | BackendExecutionFailure:
         """Execute an explicitly enabled shell command."""
         if function_config.get("allow_unsafe_shell") is not True:
             return backend_failure(
@@ -718,7 +729,7 @@ class BashFunction(Function):
                 "shell commands with Home Assistant's OS privileges."
             )
 
-        command_template = function_config.get("command")
+        command_template: Template = function_config["command"]
         command = command_template.async_render(arguments, parse_result=False)
 
         cwd_template = function_config.get("cwd")
@@ -852,7 +863,7 @@ class BashFunction(Function):
             raise EffectResultUnavailable(
                 "The command exited, but its output could not be decoded"
             ) from None
-        result = {"exit_code": exit_code, "stdout": stdout_text}
+        result: _CommandResult = {"exit_code": exit_code, "stdout": stdout_text}
         if stderr_text:
             result["stderr"] = stderr_text
         return result

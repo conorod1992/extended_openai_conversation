@@ -1096,7 +1096,7 @@ class ExtendedOpenAIAITaskSubentryFlowHandler(ConfigSubentryFlow):
                     ]
                 return await self.async_step_advanced()
 
-        schema: dict = {}
+        schema: dict[vol.Optional, object] = {}
 
         if self._is_new:
             schema[vol.Optional(CONF_NAME, default=DEFAULT_AI_TASK_NAME)] = str
