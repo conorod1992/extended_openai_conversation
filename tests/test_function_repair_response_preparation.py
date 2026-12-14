@@ -7,6 +7,7 @@ import pytest
 import yaml
 
 from custom_components.extended_openai_conversation_responses import (
+    function_yaml,
     management_function_repair as repair,
     management_loading_performance as loading,
     management_ui as ui,
@@ -37,6 +38,7 @@ def operation(action, tool):
     return {
         "save_one": {"index": 0, "tool": tool},
         "delete_one": {"index": 1},
+        "save_groups": {"groups": [{"id": "probe", "name": "Probe", "description": "Reviewed", "functions": ["native_probe"], "loading_mode": "always"}]},
         "save": {"tools": [tool]},
         "configuration_save": {"config": {"prompt": "Saved repair prompt"}},
     }[action]
@@ -51,6 +53,8 @@ def assert_saved(action, subentry):
         assert len(tools) == 1
     else:
         assert tools[1]["function"]["name"] == "missing_legacy_implementation"
+    if action == "save_groups":
+        assert subentry.data["function_groups"][0]["id"] == "probe"
     if action == "configuration_save":
         assert subentry.data["prompt"] == "Saved repair prompt"
 
@@ -90,16 +94,9 @@ async def test_repair_projection_failure_precedes_write_and_retry(
     before = deepcopy(subentry.data)
     revision = repair.repair_revision(subentry)
     options = ui.agent_config_options
-    calls = 0
 
     def fail_projection():
-        nonlocal calls
-        calls += 1
-        # Configuration save first projects the existing repair for validation.
-        # Its later acknowledgement projection is the fault under review.
-        if calls == (2 if action == "configuration_save" else 1):
-            raise ValueError("projection unavailable")
-        return options()
+        raise ValueError("projection unavailable")
 
     monkeypatch.setattr(ui, "agent_config_options", fail_projection)
     rejected = await send(
@@ -486,3 +483,67 @@ async def test_configuration_update_revision_failure_retains_commit_evidence(
     await next_configuration_action(
         function_agent, read.send_result.call_args.args[1]["revision"]
     )
+
+
+@pytest.mark.parametrize(
+    "action", ["save_one", "delete_one", "save", "save_groups", "configuration_save"]
+)
+async def test_repair_reply_failure_reports_commit_without_replaying(
+    function_agent, monkeypatch, action, caplog
+):
+    """A failure preparing the WebSocket reply cannot undo an accepted repair."""
+    hass, _, subentry, *_ = function_agent
+    edited = repair_candidate(function_agent)
+    before = repair.repair_revision(subentry)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            function_yaml, "management_function_response",
+            Mock(side_effect=TypeError("PRIVATE-REPAIR-DETAIL")),
+        )
+        response = await send(
+            function_agent, action, section="function_repair", **operation(action, edited)
+        )
+    response.send_result.assert_not_called()
+    _, code, message = response.send_error.call_args.args
+    assert code == "eoai_mutation_committed", message
+    assert "PRIVATE-REPAIR-DETAIL" not in message + caplog.text
+    assert_saved(action, subentry)
+    assert hass.config_entries.async_update_subentry.call_count == 1
+    assert (revision := repair.repair_revision(subentry)) != before
+    await next_saved_action(function_agent, revision)
+
+
+@pytest.mark.parametrize(
+    "action,config",
+    [
+        ("configuration_get", {}),
+        ("configuration_validate", {"prompt": "Only previewed"}),
+        ("configuration_save", {"max_tokens": -1}),
+    ],
+)
+async def test_repair_reply_failure_cannot_promote_a_read_or_rejection(
+    function_agent, monkeypatch, action, config
+):
+    hass, _, subentry, *_ = function_agent
+    repair_candidate(function_agent)
+    before = deepcopy(subentry.data)
+    monkeypatch.setattr(
+        function_yaml, "management_function_response", Mock(side_effect=TypeError("reply"))
+    )
+    with pytest.raises(TypeError, match="reply"):
+        await send(function_agent, action, section="function_repair", config=config)
+    assert subentry.data == before
+    hass.config_entries.async_update_subentry.assert_not_called()
+
+
+@pytest.mark.parametrize("action,index", [("save_one", False), ("delete_one", True)])
+async def test_repair_boolean_is_not_a_function_index(function_agent, action, index):
+    hass, _, subentry, *_ = function_agent
+    edited = repair_candidate(function_agent)
+    before = deepcopy(subentry.data)
+    fields = {**operation(action, edited), "index": index}
+    rejected = await send(function_agent, action, section="function_repair", **fields)
+    assert rejected.send_error.call_args.args[1] == "invalid_request"
+    assert "index" in rejected.send_error.call_args.args[2]
+    assert subentry.data == before
+    hass.config_entries.async_update_subentry.assert_not_called()

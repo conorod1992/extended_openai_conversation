@@ -1711,7 +1711,10 @@ def _prepared_restore_from_selection(
     current_provider: str | None = None,
 ) -> tuple[backup.PreparedRestore, tuple[str, ...], tuple[str, ...]]:
     """Overlay selected replacement sections on one complete current snapshot."""
-    copy_category = deepcopy if copy_categories else lambda value: value
+
+    def copy_category[T](value: T) -> T:
+        return deepcopy(value) if copy_categories else value
+
     preserved: list[str] = []
     missing: list[str] = []
 
@@ -2274,14 +2277,20 @@ async def async_restore_transfer(
             result["provider_connection_restored"] = True
         return {**result, "transfer": preview}
 
+    async def finish_restore() -> None:
+        await async_finish_restore_reload(hass, entry, subentry)
+        if (
+            provider_connection is not None
+            and entry.state is not ConfigEntryState.LOADED
+        ):
+            request_provider_reload_after_update(
+                hass, entry, entry.state, changed=True, retry_unchanged=True
+            )
+
     gate = get_agent_maintenance_gate(hass, entry.entry_id, subentry.subentry_id)
-    result = await _async_run_exclusive_operation(gate, restore_exclusively_owned)
-    await async_finish_restore_reload(hass, entry, subentry)
-    if provider_connection is not None and entry.state is not ConfigEntryState.LOADED:
-        request_provider_reload_after_update(
-            hass, entry, entry.state, changed=True, retry_unchanged=True
-        )
-    return result
+    return await _async_run_exclusive_operation(
+        gate, restore_exclusively_owned, after_release=finish_restore
+    )
 
 
 def inspection_for_frontend(prepared: PreparedTransfer) -> dict[str, Any]:

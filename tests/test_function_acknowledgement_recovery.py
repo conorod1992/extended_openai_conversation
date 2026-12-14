@@ -1,5 +1,6 @@
 """Function acknowledgements retain authority across Rule/storage failures."""
 
+import asyncio
 from copy import deepcopy
 from inspect import unwrap
 from pathlib import Path
@@ -279,3 +280,111 @@ async def test_concurrent_rule_consumer_prevents_rename_rollback(
     assert (
         reloaded.rule_snapshot(consumer["id"])["name"] == "Edited concurrent consumer"
     )
+
+
+@pytest.mark.parametrize("route", ["normal", "repair"])
+async def test_function_delete_refuses_consumer_created_after_dependency_scan(
+    function_agent, monkeypatch, route
+):
+    """The Tool write must still be safe after the awaited dependency walk."""
+    hass, _, subentry, rules, _ = function_agent
+    if route == "repair":
+        damaged = yaml.safe_load(subentry.data["functions"])
+        damaged[0]["function"]["name"] = "missing_legacy_implementation"
+        subentry.data = {**subentry.data, "functions": yaml.safe_dump(damaged)}
+    original = deepcopy(subentry.data)
+    rule = (await rules.async_backup_data())["rules"][0]
+    await rules.async_delete(rule["id"])
+    scan = ui._function_delete_dependencies
+
+    async def concurrent_create(*args):
+        checked = await scan(*args)
+        await rules.async_create(rule)
+        return checked
+
+    monkeypatch.setattr(ui, "_function_delete_dependencies", concurrent_create)
+    reply = (
+        await send(
+            function_agent,
+            "delete_one",
+            section="function_repair",
+            index=0,
+            confirm=True,
+        )
+        if route == "repair"
+        else await send(function_agent, "delete", name="native_probe", confirm=True)
+    )
+    reply.send_result.assert_not_called()
+    assert "Request Rules changed" in reply.send_error.call_args.args[2]
+    assert rules.function_references("native_probe")
+    assert subentry.data == original
+    hass.config_entries.async_update_subentry.assert_not_called()
+
+
+@pytest.mark.parametrize("concurrent", ["consumer", "configuration"])
+async def test_cancelled_rule_rename_preserves_a_newer_writer(
+    function_agent, monkeypatch, concurrent
+):
+    """Cancellation still reaches the caller when a rollback would lose data."""
+    hass, _, subentry, rules, _ = function_agent
+    tool = yaml.safe_load(subentry.data["functions"])[0]
+    tool["spec"]["name"] = "renamed_probe"
+
+    async def interrupted(*args, **kwargs):
+        if concurrent == "consumer":
+            consumer = local_rule("New consumer")
+            consumer["action"]["actions"] = [
+                {
+                    "action": "extended_openai_conversation_responses.call_function",
+                    "data": {"function": "renamed_probe", "arguments": {}},
+                }
+            ]
+            await rules.async_create(consumer)
+        else:
+            subentry.data = {**subentry.data, "prompt": "A later edit"}
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(rules, "async_rename_function_reference", interrupted)
+    with pytest.raises(asyncio.CancelledError):
+        await send(function_agent, "save", original_name="native_probe", tool=tool)
+    assert (
+        yaml.safe_load(subentry.data["functions"])[0]["spec"]["name"] == "renamed_probe"
+    )
+    assert rules.function_references("native_probe")
+    if concurrent == "consumer":
+        assert rules.function_references("renamed_probe")
+    else:
+        assert subentry.data["prompt"] == "A later edit"
+    hass.config_entries.async_update_subentry.assert_called_once()
+
+
+@pytest.mark.parametrize("owner", ["target", "sibling"])
+def test_function_delete_distinguishes_local_calls_and_named_state_controls(
+    hass, monkeypatch, owner
+):
+    """A local call and a state control can address different assistants."""
+    from homeassistant.helpers import entity_registry as er
+
+    registry = Mock()
+    registry.async_get.return_value = SimpleNamespace(
+        config_entry_id="entry", config_subentry_id=owner
+    )
+    monkeypatch.setattr(er, "async_get", lambda _: registry)
+    rule = local_rule("Mixed reference")
+    rule["id"] = "mixed"
+    rule["action"]["actions"] = [
+        {
+            "action": "extended_openai_conversation_responses.call_function",
+            "data": {"function": "probe", "arguments": {}},
+        },
+        {
+            "action": "extended_openai_conversation_responses.disable_function_tools",
+            "data": {"agent_id": "conversation.named", "functions": ["probe"]},
+        },
+    ]
+    calls, controls = ui.function_delete_references(
+        hass, [rule], "probe", "entry", "target"
+    )
+    registry.async_get.assert_called_once_with("conversation.named")
+    assert calls == [{"id": "mixed", "name": "Mixed reference"}]
+    assert controls == (["Mixed reference"] if owner == "target" else [])

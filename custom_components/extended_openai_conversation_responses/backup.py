@@ -856,14 +856,13 @@ async def async_restore_backup(
     )
     if confirm_destination_references:
         ownership_options["confirm_destination_references"] = True
-    result = await _async_run_exclusive_operation(
+    return await _async_run_exclusive_operation(
         gate,
         lambda: async_restore_backup_recoverably(
             hass, entry, subentry, value, **ownership_options
         ),
+        after_release=lambda: async_finish_restore_reload(hass, entry, subentry),
     )
-    await async_finish_restore_reload(hass, entry, subentry)
-    return result
 
 
 async def _managers(

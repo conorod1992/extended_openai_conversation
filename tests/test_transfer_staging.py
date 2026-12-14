@@ -240,3 +240,38 @@ def test_interrupted_owner_cleanup_keeps_marker_for_next_startup(tmp_path, monke
         assert not owner.directory.exists()
     finally:
         fresh.close()
+
+
+async def test_late_close_receipt_cannot_evict_a_new_transfer_owner(tmp_path):
+    """Two cleanups can observe the same owner before the next allocation."""
+    hass = _hass(tmp_path)
+    old = await staging.async_get_transfer_staging(hass)
+    (old / "upload").write_bytes(b"old owner")
+    closed, release = asyncio.Event(), asyncio.Event()
+    execute = hass.async_add_executor_job
+
+    async def hold_first_close_receipt(fn, *args):
+        result = await execute(fn, *args)
+        if not closed.is_set():
+            closed.set()
+            await release.wait()
+        return result
+
+    hass.async_add_executor_job = hold_first_close_receipt
+    first = asyncio.create_task(staging.async_close_transfer_staging(hass))
+    try:
+        await asyncio.wait_for(closed.wait(), 3)
+        assert not old.exists()
+        await staging.async_close_transfer_staging(hass)
+        new = await staging.async_get_transfer_staging(hass)
+        current = new / "upload"
+        current.write_bytes(b"new owner")
+        release.set()
+        await first
+        assert await staging.async_get_transfer_staging(hass) == new
+        assert new != old and current.read_bytes() == b"new owner"
+    finally:
+        release.set()
+        await asyncio.gather(first, return_exceptions=True)
+        await staging.async_close_transfer_staging(hass)
+    assert not new.exists()

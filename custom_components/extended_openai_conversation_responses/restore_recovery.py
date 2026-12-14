@@ -2042,6 +2042,7 @@ async def _async_recovery_operation[T](
     operation: Callable[[], Awaitable[T]],
     *,
     quarantine_on_entry: bool = True,
+    after_release: Callable[[], Awaitable[None]] | None = None,
 ) -> T:
     """Retain quarantine until the journal is authoritatively absent."""
     gate = get_agent_maintenance_gate(hass, entry.entry_id, subentry.subentry_id)
@@ -2087,11 +2088,11 @@ async def _async_recovery_operation[T](
                             recovery_pending=not absent,
                         )
                 statuses = hass.data.setdefault(SUBSYSTEM_STATUS_KEY, {})
-                from .storage_repairs import set_storage_repair
+                from .storage_repairs import StorageRepairReporter
 
-                set_storage_repair(
-                    hass, entry.entry_id, subentry.subentry_id, "restore", not absent
-                )
+                StorageRepairReporter(
+                    hass, entry.entry_id, subentry.subentry_id, "restore"
+                ).report(not absent)
                 if not absent:
                     statuses.setdefault((entry.entry_id, subentry.subentry_id), {})[
                         "restore_recovery"
@@ -2120,8 +2121,9 @@ async def _async_recovery_operation[T](
             return result
 
     if gate.owns_exclusive():
+        # Full and selective restore already own admission and the reload.
         return await run()
-    return await _async_run_exclusive_operation(gate, run)
+    return await _async_run_exclusive_operation(gate, run, after_release=after_release)
 
 
 async def async_restore_backup_recoverably(
@@ -2135,7 +2137,7 @@ async def async_restore_backup_recoverably(
     confirm_destination_references: bool = False,
 ) -> dict[str, Any]:
     """Restore with exclusive ownership and quarantine any unresolved journal."""
-    result = await _async_recovery_operation(
+    return await _async_recovery_operation(
         hass,
         entry,
         subentry,
@@ -2149,9 +2151,8 @@ async def async_restore_backup_recoverably(
             confirm_destination_references=confirm_destination_references,
         ),
         quarantine_on_entry=False,
+        after_release=lambda: async_finish_restore_reload(hass, entry, subentry),
     )
-    await async_finish_restore_reload(hass, entry, subentry)
-    return result
 
 
 async def async_recover_pending_restore(

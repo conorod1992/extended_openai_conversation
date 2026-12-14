@@ -2,10 +2,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterator, Mapping
-from contextlib import contextmanager
+import asyncio
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterator,
+    Mapping,
+)
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from typing import Any
+
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
+from homeassistant.core import HomeAssistant
 
 from .const import (
     CONF_ARCHIVE_RETENTION_DAYS,
@@ -105,7 +116,7 @@ class _TypeAwareConfiguration(dict[str, Any]):
 
 
 def write_configuration_subentry(
-    hass: Any, entry: Any, subentry: Any, **changes: Any
+    hass: HomeAssistant, entry: ConfigEntry, subentry: ConfigSubentry, **changes: Any
 ) -> None:
     """Write through Core, including repairs to equal-valued numeric fields."""
     if (
@@ -117,7 +128,9 @@ def write_configuration_subentry(
     hass.config_entries.async_update_subentry(entry, subentry, **changes)
 
 
-def update_live_subentry(hass: Any, entry: Any, subentry: Any, **changes: Any) -> None:
+def update_live_subentry(
+    hass: HomeAssistant, entry: ConfigEntry, subentry: ConfigSubentry, **changes: Any
+) -> None:
     """Persist one subentry change consumed by the live request boundary."""
     with live_subentry_update():
         write_configuration_subentry(hass, entry, subentry, **changes)
@@ -142,9 +155,9 @@ def configuration_supports_live_update(
 
 
 def update_configuration_subentry(
-    hass: Any,
-    entry: Any,
-    subentry: Any,
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    subentry: ConfigSubentry,
     *,
     data: Mapping[str, Any],
     title: str | None = None,
@@ -163,45 +176,76 @@ def update_configuration_subentry(
     return live
 
 
-async def async_update_shortcut_configuration(
-    hass: Any,
-    entry: Any,
-    subentry: Any,
+@asynccontextmanager
+async def async_saved_configuration(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    subentry: ConfigSubentry,
     *,
     data: Mapping[str, Any],
+    updated_fields: Collection[str] | None,
     title: str | None = None,
-) -> bool:
-    """Verify permission changes through Core's config store before admitting readers."""
+) -> AsyncIterator[bool]:
+    """Own retention after a successful save, even if building its receipt fails."""
     from .shortcut_policy import shortcut_configuration_key
-
-    if shortcut_configuration_key(subentry.data) == shortcut_configuration_key(data):
-        return update_configuration_subentry(
-            hass, entry, subentry, data=data, title=title
-        )
+    from .usage import async_finish_usage_retention_write
 
     async def write() -> bool:
         return update_configuration_subentry(
             hass, entry, subentry, data=data, title=title
         )
 
-    return await async_verify_subentry_write(
-        hass, entry, subentry, write, requested_title=title
-    )
+    if shortcut_configuration_key(subentry.data) == shortcut_configuration_key(data):
+        live_update, cancellation = await write(), None
+    else:
+        live_update, cancellation = await _observe_verified_write(
+            hass, entry, subentry, write, requested_title=title
+        )
+
+    # Prepare the revision against the committed configuration before the
+    # next await. A failed or rolled-back write never reaches retention.
+    try:
+        yield live_update
+    finally:
+        await async_finish_usage_retention_write(
+            hass, entry.entry_id, subentry.subentry_id, updated_fields=updated_fields
+        )
+    if cancellation is not None:
+        raise cancellation
 
 
 async def async_verify_subentry_write[T](
-    hass: Any,
-    entry: Any,
-    subentry: Any,
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    subentry: ConfigSubentry,
     write: Callable[[], Awaitable[T]],
     *,
     requested_title: str | None = None,
 ) -> T:
     """Settle an exclusive config update through Core's verified storage path."""
+    result, cancellation = await _observe_verified_write(
+        hass, entry, subentry, write, requested_title=requested_title
+    )
+    if cancellation is not None:
+        raise cancellation
+    return result
+
+
+async def _observe_verified_write[T](
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    subentry: ConfigSubentry,
+    write: Callable[[], Awaitable[T]],
+    *,
+    requested_title: str | None,
+) -> tuple[T, asyncio.CancelledError | None]:
+    """Distinguish caller cancellation after a verified save from a failed write."""
     from homeassistant.exceptions import HomeAssistantError
 
     from .agent_maintenance import get_agent_maintenance_gate
-    from .operation_settlement import async_settle_owned_operation
+    from .guest_mode import follow_guest_renames_for_rollback
+    from .mutation_outcomes import mark_mutation_failure
+    from .operation_settlement import async_observe_owned_operation
     from .restore_recovery import (
         async_persist_config_entries,
         persisted_subentry_matches,
@@ -227,21 +271,34 @@ async def async_verify_subentry_write[T](
             raise HomeAssistantError(
                 "The assistant changed before saving. Reload the latest settings."
             )
+        rollback = dict(previous)
         try:
-            result = await write()
-            await verify(subentry.data, subentry.title)
-        except Exception:
-            # The exclusive lease serializes EOAI configuration writes, but
-            # Home Assistant's own rename does not take it. Undo only our title.
+            with follow_guest_renames_for_rollback(hass, rollback):
+                result = await write()
+                await verify(subentry.data, subentry.title)
+                return result
+        except Exception, asyncio.CancelledError:
+            # Neither native title changes nor entity renames take our lease.
+            # Restore only our changes, including when Core cancels its own write.
             rollback_title = (
                 previous_title if subentry.title == requested_title else subentry.title
             )
             if subentry.data is not previous or subentry.title != rollback_title:
-                update_configuration_subentry(
-                    hass, entry, subentry, data=previous, title=rollback_title
-                )
-                await verify(previous, rollback_title)
+                try:
+                    update_configuration_subentry(
+                        hass, entry, subentry, data=rollback, title=rollback_title
+                    )
+                    await verify(rollback, rollback_title)
+                except (Exception, asyncio.CancelledError) as err:
+                    raise mark_mutation_failure(
+                        HomeAssistantError(
+                            "Could not verify the saved configuration or its rollback. "
+                            "Check the assistant's settings and permissions before retrying "
+                            "and again after restarting Home Assistant."
+                        ),
+                        "uncertain",
+                    ) from err
             raise
-        return result
 
-    return await async_settle_owned_operation(settle())
+    outcome, cancellation = await async_observe_owned_operation(settle())
+    return outcome.result(), cancellation

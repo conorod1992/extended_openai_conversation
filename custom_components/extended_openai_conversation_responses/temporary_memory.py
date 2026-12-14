@@ -1045,7 +1045,7 @@ def _parse_expiry(value: str) -> datetime:
         raise ValueError("expires_at must be within the supported date range") from err
 
 
-def _parse_future_expiry(value: str):
+def _parse_future_expiry(value: str) -> datetime:
     parsed = _parse_expiry(value)
     _validate_future_expiry(parsed)
     return parsed

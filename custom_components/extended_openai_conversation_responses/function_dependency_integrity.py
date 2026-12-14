@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, cast
@@ -493,7 +493,9 @@ async def async_validate_static_function_arguments(
         await _async_validate_static_descendants(hass, arguments, parameters)
 
 
-def _rule_script_actions(rule: Mapping[str, Any], *, skip_disabled: bool = False):
+def _rule_script_actions(
+    rule: Mapping[str, Any], *, skip_disabled: bool = False
+) -> Iterator[Mapping[str, Any]]:
     action = rule.get("action")
     actions = action.get("actions", []) if isinstance(action, Mapping) else []
     if not isinstance(actions, Sequence) or isinstance(actions, (str, bytes)):

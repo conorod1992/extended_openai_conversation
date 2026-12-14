@@ -43,7 +43,7 @@ async def test_verified_write_rejects_stale_snapshot_before_submission(
     """Core can update the entry between taking the snapshot and starting the task."""
     entry, subentry, gate = target
     write = AsyncMock()
-    settle = operation_settlement.async_settle_owned_operation
+    settle = operation_settlement.async_observe_owned_operation
 
     async def delayed_start(operation):
         if change == "title":
@@ -53,7 +53,7 @@ async def test_verified_write_rejects_stale_snapshot_before_submission(
         return await settle(operation)
 
     monkeypatch.setattr(
-        operation_settlement, "async_settle_owned_operation", delayed_start
+        operation_settlement, "async_observe_owned_operation", delayed_start
     )
     async with gate.exclusive():
         with pytest.raises(HomeAssistantError, match="changed before saving"):
@@ -159,3 +159,28 @@ async def test_preflight_refusal_leaves_an_external_future_with_its_owner(monkey
         assert not pending.done()
     finally:
         pending.cancel()
+
+
+async def test_storage_cancellation_rolls_back_before_exposing_a_grant(
+    hass, target, monkeypatch
+):
+    """The store itself can cancel independently of the caller awaiting settlement."""
+    entry, subentry, gate = target
+    subentry.data = {"shortcut_creation": "off"}
+    verify = AsyncMock(side_effect=[asyncio.CancelledError(), None])
+    monkeypatch.setattr(restore_recovery, "async_persist_config_entries", verify)
+
+    def update(_entry, current, *, data, **_kwargs):
+        current.data = data
+
+    monkeypatch.setattr(hass.config_entries, "async_update_subentry", update)
+    async with gate.exclusive():
+        with pytest.raises(asyncio.CancelledError):
+            async with updates.async_saved_configuration(
+                hass, entry, subentry, data={"shortcut_creation": "anyone"},
+                updated_fields={"shortcut_creation"},
+            ):
+                pytest.fail("A failed write cannot produce a receipt")
+    async with gate.shared():
+        assert subentry.data == {"shortcut_creation": "off"}
+    assert verify.await_count == 2

@@ -6,7 +6,6 @@ import asyncio
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from contextlib import suppress
 from contextvars import copy_context
 from dataclasses import asdict, dataclass, replace
 from functools import partial
@@ -27,7 +26,6 @@ from .function_tool_policy import (
     runtime_function_tool_names,
 )
 from .operation_settlement import async_settle_owned_operation
-from .operational_errors import log_handled_failure
 from .persistence_hardening import (
     StorageRepairRequired,
     _async_settle_transactional_save,
@@ -43,7 +41,7 @@ from .retrieval_text import (
 )
 from .runtime_hardening import MAX_MODEL_TOOL_RESULT_CHARACTERS
 from .storage_namespaces import KNOWLEDGE_PREFIX as STORAGE_KEY_PREFIX
-from .storage_repairs import set_storage_repair
+from .storage_repairs import StorageRepairReporter, report_storage_repair
 from .strict_json import has_surrogate
 from .strict_store import PropagatingWriteStore, async_storage_lock
 
@@ -338,8 +336,6 @@ class HomeAssistantKnowledgeStorage:
     """Private, atomic, per-agent Home Assistant storage adapter."""
 
     def __init__(self, hass: HomeAssistant, entry_id: str, subentry_id: str) -> None:
-        self._repair_owner = (hass, entry_id, subentry_id)
-        self._pending_repair_report: bool | None = None
         key = f"{STORAGE_KEY_PREFIX}.{entry_id}.{subentry_id}"
         self._store = KnowledgeStore(
             hass,
@@ -349,34 +345,15 @@ class HomeAssistantKnowledgeStorage:
             atomic_writes=True,
             serialize_in_event_loop=False,
         ).bind_agent(entry_id, subentry_id)
+        self.repairs = StorageRepairReporter(
+            hass, entry_id, subentry_id, "knowledge", self._store
+        )
 
     async def async_load(self) -> dict[str, Any] | None:
         return await self._store.async_load()
 
     async def async_save(self, data: dict[str, Any]) -> None:
         await self._store.async_save(data)
-
-    def report_repair(self, required: bool | None) -> None:
-        """Publish the latest confirmed result, retrying a failed report on reopen."""
-        pending = self._pending_repair_report
-        if required is None:
-            required = pending
-        if required is None or (not required and self._store._load_empty):
-            return
-        try:
-            set_storage_repair(*self._repair_owner, "knowledge", required)
-        except Exception as err:
-            # The adapter survives failed-write readback, which builds a fresh
-            # library. Keep only the latest confirmed result to report.
-            self._pending_repair_report = required
-            if pending is not required:
-                # Even a failing log handler cannot change a storage outcome.
-                with suppress(Exception):
-                    log_handled_failure(
-                        _LOGGER, "Unable to update Knowledge Repairs issue", err
-                    )
-        else:
-            self._pending_repair_report = None
 
 
 class KnowledgeLibrary:
@@ -404,7 +381,7 @@ class KnowledgeLibrary:
         """Load and index the library exactly once."""
         async with async_storage_lock(self._storage, self._lock):
             if self._initialized:
-                self._report_repair()
+                report_storage_repair(self._storage)
                 return
             try:
                 data = await self._storage.async_load()
@@ -449,13 +426,9 @@ class KnowledgeLibrary:
             except BaseException as err:
                 self._invalidate_after_unreadable_store()
                 if isinstance(err, StorageRepairRequired):
-                    self._report_repair(True)
+                    report_storage_repair(self._storage, True)
                 raise
-            self._report_repair(self._repair_required)
-
-    def _report_repair(self, required: bool | None = None) -> None:
-        if isinstance(self._storage, HomeAssistantKnowledgeStorage):
-            self._storage.report_repair(required)
+            report_storage_repair(self._storage, self._repair_required)
 
     @property
     def source_count(self) -> int:
@@ -1083,7 +1056,7 @@ class KnowledgeLibrary:
                 await self._async_save_locked(replacing=True)
             finally:
                 if self.initialized:
-                    self._report_repair(self._repair_required)
+                    report_storage_repair(self._storage, self._repair_required)
 
     def _source(self, source_id: str) -> KnowledgeSource:
         source = self._sources.get(source_id)

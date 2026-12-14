@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -14,12 +15,13 @@ from weakref import ReferenceType, ref
 
 import yaml
 
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigSubentry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from . import function_configuration_mutations as function_mutations
 from .agent_config import (
+    GUEST_V2_FIELDS,
     AgentConfigError,
     agent_config_defaults,
     agent_config_model_repair_snapshot,
@@ -27,17 +29,23 @@ from .agent_config import (
     agent_retention_snapshot,
     configured_function_tool_metadata_from_data,
     function_tool_enabled,
+    merge_agent_config,
+    model_capabilities,
     normalized_function_call_budget,
     parse_configured_function_tools,
     project_agent_config_updates,
     require_persistable_function_yaml,
+    validate_agent_title,
     validate_function_groups,
     validate_function_tools,
 )
 from .const import (
+    CONF_CHAT_MODEL,
     CONF_FUNCTION_GROUPS,
     CONF_FUNCTION_TOOLS,
+    CONF_GUEST_ALLOWED_FUNCTION_NAMES,
     CONF_GUEST_ALLOWED_GROUP_IDS,
+    CONF_GUEST_MODE_ENABLED,
     CONF_REASONING_EFFORT,
     CONF_SKILLS,
     DEFAULT_FUNCTION_GROUPS,
@@ -59,12 +67,12 @@ from .function_yaml import (
     authored_function_configuration_equal,
     dump_authored_function_configuration,
 )
-from .live_subentry_updates import update_configuration_subentry, update_live_subentry
+from .functions import FUNCTIONS
+from .live_subentry_updates import async_saved_configuration, update_live_subentry
 from .model_catalog import catalog_generation
 from .mutation_outcomes import mark_mutation_failure
 from .request import canonical_json
 from .skill_availability import preserves_skill_loader_availability, skill_loader_status
-from .usage import async_finish_usage_retention_write
 from .yaml_serialization import (
     cacheable_authored_config,
     dump_yaml,
@@ -84,8 +92,8 @@ _MISSING = object()
 
 @dataclass
 class _PersistedProjection:
-    subentry: Any
-    data: Any
+    subentry: ConfigSubentry
+    data: Mapping[str, Any]
     title: str
     snapshot: dict[str, Any] | None
     revision: str
@@ -117,16 +125,18 @@ def _refresh_catalog_snapshots(projection: _PersistedProjection) -> None:
 
 
 _persisted_projections: OrderedDict[int, _PersistedProjection] = OrderedDict()
-_revision_lineages: dict[int, tuple[ReferenceType[Any], Any, str, str]] = {}
+_revision_lineages: dict[
+    int, tuple[ReferenceType[ConfigSubentry], Mapping[str, Any], str, str]
+] = {}
 
 
 def _remember_revision_lineage(
-    subentry: Any, data: Any, title: str, revision: str
+    subentry: ConfigSubentry, data: Mapping[str, Any], title: str, revision: str
 ) -> None:
     """Retain the last generation while a live HA subentry exists."""
     key = id(subentry)
 
-    def forget(dead: ReferenceType[Any]) -> None:
+    def forget(dead: ReferenceType[ConfigSubentry]) -> None:
         current = _revision_lineages.get(key)
         if current is not None and current[0] is dead:
             del _revision_lineages[key]
@@ -221,12 +231,14 @@ def agent_config_revision_from_snapshot(config: dict[str, Any], title: str) -> s
     return sha256(document.encode("utf-8")).hexdigest()
 
 
-def agent_config_revision(data: Any, title: str) -> str:
+def agent_config_revision(data: Mapping[str, Any], title: str) -> str:
     """Hash persisted state without validating or normalizing unrelated fields."""
     return agent_config_revision_from_snapshot(dict(data), title)
 
 
-def _same_persisted_function_fields(left: Any, right: Any) -> bool:
+def _same_persisted_function_fields(
+    left: Mapping[str, Any], right: Mapping[str, Any]
+) -> bool:
     return authored_function_configuration_equal(
         left.get(CONF_FUNCTION_TOOLS, _MISSING),
         right.get(CONF_FUNCTION_TOOLS, _MISSING),
@@ -236,7 +248,7 @@ def _same_persisted_function_fields(left: Any, right: Any) -> bool:
 
 
 def persisted_config_projection(
-    subentry: Any, diagnostics: dict[str, Any] | None = None
+    subentry: ConfigSubentry, diagnostics: dict[str, Any] | None = None
 ) -> _PersistedProjection:
     """Reuse lightweight persisted reads while authoritative state is unchanged.
 
@@ -305,7 +317,9 @@ def persisted_config_projection(
     return projection
 
 
-def saved_agent_config_revision(subentry: Any, data: Any, title: str) -> str:
+def saved_agent_config_revision(
+    subentry: ConfigSubentry, data: Mapping[str, Any], title: str
+) -> str:
     """Return the authoritative post-save revision after HA replaces its data."""
     if (
         subentry.title == title
@@ -399,7 +413,7 @@ async def async_prepare_persisted_function_tools(
 
 
 async def async_prewarm_persisted_config_projection(
-    hass: HomeAssistant, entry: Any, subentry: Any
+    hass: HomeAssistant, entry: ConfigEntry, subentry: ConfigSubentry
 ) -> None:
     """Prime normal reads using the same worker preparation as a cold GET."""
     projection = persisted_config_projection(subentry)
@@ -436,7 +450,10 @@ async def async_prewarm_persisted_config_projection(
 
 
 def seed_persisted_config_projection(
-    entry: Any, subentry: Any, snapshot: dict[str, Any], revision: str
+    entry: ConfigEntry,
+    subentry: ConfigSubentry,
+    snapshot: dict[str, Any],
+    revision: str,
 ) -> None:
     """Seed a successful save from its authoritative normalized response."""
     from .helpers import entry_api_provider
@@ -470,7 +487,7 @@ def seed_persisted_config_projection(
         _persisted_projections.popitem(last=False)
 
 
-def discard_persisted_config_projection(subentry: Any) -> None:
+def discard_persisted_config_projection(subentry: ConfigSubentry) -> None:
     """Drop one agent projection when its integration entry unloads."""
     key = id(subentry)
     cached = _persisted_projections.get(key)
@@ -478,12 +495,14 @@ def discard_persisted_config_projection(subentry: Any) -> None:
         del _persisted_projections[key]
 
 
-def repair_revision(subentry: Any) -> str:
+def repair_revision(subentry: ConfigSubentry) -> str:
     """Return the optimistic-concurrency revision for a broken agent config."""
     return persisted_config_projection(subentry).revision
 
 
-def require_agent_config_revision(subentry: Any, expected_revision: Any) -> None:
+def require_agent_config_revision(
+    subentry: ConfigSubentry, expected_revision: Any
+) -> None:
     """Reject a stale normal management writer before persistence."""
     if expected_revision is None:
         return
@@ -495,7 +514,7 @@ def require_agent_config_revision(subentry: Any, expected_revision: Any) -> None
         )
 
 
-def require_repair_revision(subentry: Any, revision: Any) -> None:
+def require_repair_revision(subentry: ConfigSubentry, revision: Any) -> None:
     """Reject stale repair writes without validating the broken configuration."""
     if not isinstance(revision, str) or revision != repair_revision(subentry):
         raise HomeAssistantError(_STALE_CONFIGURATION_ERROR)
@@ -503,8 +522,8 @@ def require_repair_revision(subentry: Any, revision: Any) -> None:
 
 def persist_valid_function_configuration(
     hass: HomeAssistant,
-    entry: Any,
-    subentry: Any,
+    entry: ConfigEntry,
+    subentry: ConfigSubentry,
     tools: list[dict[str, Any]],
     groups: list[dict[str, Any]],
     *,
@@ -577,8 +596,8 @@ def persist_valid_function_configuration(
 
 def _saved_agent_metadata(
     hass: HomeAssistant,
-    entry: Any,
-    subentry: Any,
+    entry: ConfigEntry,
+    subentry: ConfigSubentry,
     *,
     config: dict[str, Any],
     title: str | None = None,
@@ -602,8 +621,8 @@ def _safe_configuration_payload(
     hass: HomeAssistant,
     management_ui: Any,
     management_loading_performance: Any,
-    entry: Any,
-    subentry: Any,
+    entry: ConfigEntry,
+    subentry: ConfigSubentry,
     *,
     data: dict[str, Any] | None = None,
     title: str | None = None,
@@ -632,10 +651,10 @@ def _safe_configuration_payload(
         "defaults": defaults,
         "options": management_ui.agent_config_options(),
         "model_capabilities": management_ui.model_capabilities(
-            config.get("azure_model") or config[management_ui.CONF_CHAT_MODEL],
+            config.get("azure_model") or config[CONF_CHAT_MODEL],
             provider=provider,
         ),
-        "function_types": sorted(management_ui.FUNCTIONS),
+        "function_types": sorted(FUNCTIONS),
         "function_repair": {
             "invalid_tools": invalid,
             "invalid_count": len(invalid),
@@ -651,7 +670,7 @@ def _safe_configuration_payload(
 
 
 def adopt_saved_configuration_revision(
-    subentry: Any, persisted: dict[str, Any], response: dict[str, Any]
+    subentry: ConfigSubentry, persisted: dict[str, Any], response: dict[str, Any]
 ) -> None:
     """Stamp a prepared baseline, preserving commit evidence if adoption fails."""
     try:
@@ -672,7 +691,7 @@ def adopt_saved_configuration_revision(
 
 
 def seed_saved_repair_state(
-    subentry: Any,
+    subentry: ConfigSubentry,
     persisted: dict[str, Any],
     state: FunctionConfigurationRepairState | None,
 ) -> None:
@@ -683,8 +702,8 @@ def seed_saved_repair_state(
 
 def safe_configuration_payload(
     hass: HomeAssistant,
-    entry: Any,
-    subentry: Any,
+    entry: ConfigEntry,
+    subentry: ConfigSubentry,
     *,
     projection: _PersistedProjection | None = None,
 ) -> dict[str, Any]:
@@ -730,10 +749,10 @@ def safe_configuration_payload(
             "defaults": deepcopy(_cached_repair_defaults(catalog_generation())),
             "options": management_ui.agent_config_options(),
             "model_capabilities": management_ui._configuration_model_capabilities(
-                config.get("azure_model") or config[management_ui.CONF_CHAT_MODEL],
+                config.get("azure_model") or config[CONF_CHAT_MODEL],
                 provider=provider,
             ),
-            "function_types": sorted(management_ui.FUNCTIONS),
+            "function_types": sorted(FUNCTIONS),
             "function_repair": {
                 "invalid_tools": deepcopy(state.invalid),
                 "invalid_count": len(state.invalid),
@@ -819,8 +838,8 @@ def _healthy_function_configuration_state(
 
 async def _async_save_group_collection(
     hass: HomeAssistant,
-    entry: Any,
-    subentry: Any,
+    entry: ConfigEntry,
+    subentry: ConfigSubentry,
     state: FunctionConfigurationRepairState | None,
     message: dict[str, Any],
 ) -> dict[str, Any]:
@@ -935,8 +954,8 @@ async def _async_save_group_collection(
 
 
 def _prepare_raw_tools(
-    entry: Any,
-    subentry: Any,
+    entry: ConfigEntry,
+    subentry: ConfigSubentry,
     tools: list[Any],
     groups: Any,
     extra_updates: dict[str, Any] | None = None,
@@ -1000,7 +1019,6 @@ async def async_function_repair(
     message: dict[str, Any],
 ) -> dict[str, Any]:
     """Expose repair plus a tolerant management seam for invalid Function Tools."""
-    del user_id
     from . import management_loading_performance, management_ui
 
     management_ui._require_admin(is_admin)
@@ -1045,10 +1063,15 @@ async def async_function_repair(
                     CONF_FUNCTION_TOOLS: "Repair the whole Function Tool collection before changing unrelated settings"
                 },
             }
-        safe_payload = _safe_configuration_payload(
-            hass, management_ui, management_loading_performance, entry, subentry
-        )
-        if not _function_fields_unchanged(updates, safe_payload["config"]):
+        # Compare only the quarantined fields. Projecting the entire old
+        # configuration here can prevent explicit repair of a damaged policy.
+        if updates.keys() & {
+            CONF_FUNCTION_TOOLS,
+            CONF_FUNCTION_GROUPS,
+        } and not _function_fields_unchanged(
+            updates,
+            {CONF_FUNCTION_TOOLS: state.valid, CONF_FUNCTION_GROUPS: state.groups},
+        ):
             return {
                 "valid": False,
                 "errors": {
@@ -1066,8 +1089,8 @@ async def async_function_repair(
 
     if action == "configuration_validate":
         result = management_ui._validation_result(
-            lambda: management_ui.agent_config_snapshot(
-                management_ui.merge_agent_config(
+            lambda: agent_config_snapshot(
+                merge_agent_config(
                     safe_base, filtered, provider=entry_api_provider(entry)
                 ),
                 provider=entry_api_provider(entry),
@@ -1075,30 +1098,54 @@ async def async_function_repair(
         )
         if result["valid"]:
             try:
-                await management_ui._async_validate_configuration_request(
-                    hass, entry, subentry, result["config"]
+                await management_ui._async_validate_configuration_users(
+                    hass, subentry, filtered, result["config"]
                 )
+                await management_ui._async_validate_configuration_request(
+                    hass, entry, subentry, result["config"], user_id
+                )
+            except AgentConfigError as err:
+                return {
+                    "valid": False,
+                    "errors": {err.field: str(err).split(": ", 1)[-1]},
+                }
             except HomeAssistantError as err:
                 return {"valid": False, "errors": {"api_mode": str(err)}}
-            result["model_capabilities"] = management_ui.model_capabilities(
-                result["config"][management_ui.CONF_CHAT_MODEL]
+            result["model_capabilities"] = model_capabilities(
+                str(
+                    result["config"].get("azure_model")
+                    or result["config"][CONF_CHAT_MODEL]
+                ),
+                provider=entry_api_provider(entry),
             )
         return result
 
     if action == "configuration_save":
+        from .model_catalog_manager import require_current_configuration_catalogue
+
+        model_generation = catalog_generation()
+        if filtered.keys() & (GUEST_V2_FIELDS | {CONF_GUEST_MODE_ENABLED}):
+            management_ui._require_guest_policy_repair(
+                subentry, filtered, confirm=message.get("confirm")
+            )
         provider = entry_api_provider(entry)
         validation = management_ui._validation_result(
-            lambda: management_ui.merge_agent_config(
-                safe_base, filtered, provider=provider
-            )
+            lambda: merge_agent_config(safe_base, filtered, provider=provider)
         )
         if not validation.get("valid"):
             return validation
         normalized = validation["config"]
         await management_ui._async_validate_configuration_request(
-            hass, entry, subentry, normalized
+            hass, entry, subentry, normalized, user_id
         )
+        try:
+            await management_ui._async_validate_configuration_users(
+                hass, subentry, filtered, normalized
+            )
+        except AgentConfigError as err:
+            return {"valid": False, "errors": {err.field: str(err).split(": ", 1)[-1]}}
         require_repair_revision(subentry, operation_revision)
+        require_current_configuration_catalogue(hass, model_generation)
         persisted = project_agent_config_updates(
             subentry.data, filtered, normalized, provider=provider
         )
@@ -1108,7 +1155,7 @@ async def async_function_repair(
             if not isinstance(requested_title, str) or not requested_title.strip():
                 return {"valid": False, "errors": {"title": "must not be empty"}}
             try:
-                requested_title = management_ui.validate_agent_title(requested_title)
+                requested_title = validate_agent_title(requested_title)
             except HomeAssistantError as err:
                 return {"valid": False, "errors": {"title": str(err)}}
         saved_title = (
@@ -1131,22 +1178,20 @@ async def async_function_repair(
                 "errors": {},
             }
         )
-        update_configuration_subentry(
+        async with async_saved_configuration(
             hass,
             entry,
             subentry,
             data=persisted,
-            **({"title": saved_title} if isinstance(requested_title, str) else {}),
-        )
-        adopt_saved_configuration_revision(subentry, persisted, response)
-        response.update(
-            _saved_agent_metadata(
-                hass, entry, subentry, config=persisted, title=saved_title
+            title=requested_title,
+            updated_fields=filtered,
+        ):
+            adopt_saved_configuration_revision(subentry, persisted, response)
+            response.update(
+                _saved_agent_metadata(
+                    hass, entry, subentry, config=persisted, title=saved_title
+                )
             )
-        )
-        await async_finish_usage_retention_write(
-            hass, entry_id, subentry_id, updated_fields=filtered
-        )
         return response
 
     if action == "get":
@@ -1168,7 +1213,7 @@ async def async_function_repair(
         operation_revision = repair_revision(subentry)
         editable = editable_function_tools(dict(subentry.data))
         index = message.get("index")
-        if not isinstance(editable, list) or not isinstance(index, int):
+        if not isinstance(editable, list) or type(index) is not int:
             raise HomeAssistantError("A valid Function Tool index is required")
         if index < 0 or index >= len(editable):
             raise HomeAssistantError(
@@ -1244,11 +1289,9 @@ async def async_function_repair(
                 )
                 rule_references = _references.get("request_rules", [])
                 rules_revision = rules.revision()
-                extra_updates[management_ui.CONF_GUEST_ALLOWED_FUNCTION_NAMES] = [
+                extra_updates[CONF_GUEST_ALLOWED_FUNCTION_NAMES] = [
                     new_name if name == old_name else name
-                    for name in subentry.data.get(
-                        management_ui.CONF_GUEST_ALLOWED_FUNCTION_NAMES, []
-                    )
+                    for name in subentry.data.get(CONF_GUEST_ALLOWED_FUNCTION_NAMES, [])
                 ]
             require_repair_revision(subentry, operation_revision)
             await management_ui._async_validate_configuration_dependencies(

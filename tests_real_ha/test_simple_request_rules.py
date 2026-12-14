@@ -1209,3 +1209,202 @@ async def test_shortcut_refusal_never_saves_or_executes(
             await create(**options)
     assert rules.snapshot()["rules"] == []
     assert calls == wire.requests == []
+
+
+@pytest.mark.parametrize(
+    "shortcut_options",
+    [
+        {
+            "shortcut_creation": "off",
+            "functions": [
+                DEFAULT_CONF_FUNCTION_TOOLS[0],
+                {
+                    "spec": {"name": "broken", "description": "Broken"},
+                    "function": {"type": "native", "name": "missing_implementation"},
+                },
+            ],
+        }
+    ],
+    indirect=True,
+)
+@pytest.mark.parametrize("fail_write", [False, True])
+async def test_repair_shortcut_grant_waits_for_confirmed_save(
+    real_store_io, hass, monkeypatch, shortcut, fail_write
+):
+    """The settings editor switches to the repair handler for damaged Functions."""
+    from custom_components.extended_openai_conversation_responses import restore_recovery
+
+    agent, admin, _, calls, create = shortcut
+    original = dict(agent.subentry.data)
+    ids = {"entry_id": agent.entry.entry_id, "subentry_id": agent.subentry.subentry_id}
+
+    async def command(section, action, **payload):
+        return await async_management_command(
+            hass, admin.id, True, {"section": section, "action": action, **ids, **payload}
+        )
+
+    initial = await command("configuration", "get")
+    assert initial["function_repair"]["invalid_count"] == 1
+    persist = restore_recovery.async_persist_config_entries
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def intercept(*args):
+        if not entered.is_set():
+            entered.set()
+            await finish.wait()
+            if fail_write:
+                raise OSError("permission write failed")
+        await persist(*args)
+
+    monkeypatch.setattr(restore_recovery, "async_persist_config_entries", intercept)
+    async with asyncio.TaskGroup() as tasks:
+        async def save():
+            operation = command(
+                "function_repair", "configuration_save",
+                revision=initial["revision"], config={"shortcut_creation": "anyone"},
+            )
+            if fail_write:
+                with pytest.raises(OSError, match="permission write failed"):
+                    await operation
+            else:
+                assert (await operation)["valid"]
+
+        async def invoke_during_rollback():
+            with pytest.raises(HomeAssistantError, match="does not allow"):
+                await create(context=Context())
+
+        saving = tasks.create_task(save())
+        ready = tasks.create_task(entered.wait())
+        try:
+            done, _ = await asyncio.wait(
+                (ready, saving), return_when=asyncio.FIRST_COMPLETED
+            )
+            assert ready in done
+            reading = tasks.create_task(command("configuration", "get"))
+            creating = tasks.create_task(invoke_during_rollback()) if fail_write else None
+            await asyncio.sleep(0)
+            assert not reading.done()
+            if creating is not None:
+                assert not creating.done()
+        finally:
+            finish.set()
+    expected = "off" if fail_write else "anyone"
+    assert reading.result()["config"]["shortcut_creation"] == expected
+    assert dict(agent.subentry.data) == {**original, "shortcut_creation": expected}
+    assert agent._request_rules.match(_PHRASE) is None
+    assert not calls
+
+
+@pytest.mark.parametrize(
+    "shortcut_options",
+    [{"shortcut_creation": "off", "guest_excluded_entities": ["media_player.private_tv"]}],
+    indirect=True,
+)
+@pytest.mark.parametrize("replace_exclusion", [False, True])
+async def test_failed_grant_preserves_guest_rename_during_verification(
+    real_store_io, hass, monkeypatch, shortcut, replace_exclusion
+):
+    """Core's entity registry can rename even an exclusion the candidate removed."""
+    from homeassistant.helpers import entity_registry as er
+
+    from custom_components.extended_openai_conversation_responses import restore_recovery
+
+    agent, admin, _, _, _ = shortcut
+    registry = er.async_get(hass)
+    device = registry.async_get_or_create(
+        "media_player", "demo", "living-room-tv", suggested_object_id="private_tv"
+    )
+    assert [device.entity_id] == agent.subentry.data["guest_excluded_entities"]
+    renamed = "media_player.renamed_tv"
+    persist = restore_recovery.async_persist_config_entries
+    attempts = 0
+
+    async def interrupted(*args):
+        nonlocal attempts
+        attempts += 1
+        await persist(*args)
+        if attempts == 1:
+            registry.async_update_entity(device.entity_id, new_entity_id=renamed)
+            await asyncio.sleep(0)
+            raise OSError("failed after publication")
+
+    monkeypatch.setattr(restore_recovery, "async_persist_config_entries", interrupted)
+    config = {"shortcut_creation": "anyone"}
+    if replace_exclusion:
+        config["guest_excluded_entities"] = [_LIGHT]
+    with pytest.raises(OSError, match="failed after publication"):
+        await async_management_command(
+            hass, admin.id, True,
+            {
+                "section": "configuration", "action": "save",
+                "entry_id": agent.entry.entry_id,
+                "subentry_id": agent.subentry.subentry_id,
+                "revision": persisted_config_projection(agent.subentry).revision,
+                "config": config,
+            },
+        )
+    await hass.async_block_till_done()
+    assert attempts == 2
+    assert agent.subentry.data["shortcut_creation"] == "off"
+    assert agent.subentry.data["guest_excluded_entities"] == [renamed]
+    # The next rename must follow the restored exclusions, with no pending draft.
+    registry.async_update_entity(renamed, new_entity_id="media_player.final")
+    await hass.async_block_till_done()
+    assert agent.subentry.data["guest_excluded_entities"] == ["media_player.final"]
+
+
+@pytest.mark.parametrize(
+    "shortcut_options", [{"shortcut_creation": "off"}], indirect=True
+)
+@pytest.mark.parametrize("rollback_written", [False, True])
+async def test_unverified_permission_rollback_reports_uncertain_through_websocket(
+    real_store_io, hass, monkeypatch, shortcut, rollback_written
+):
+    """Loss of both acknowledgements leaves two different possible disk outcomes."""
+    from inspect import unwrap
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from homeassistant.helpers.storage import Store
+
+    from custom_components.extended_openai_conversation_responses import (
+        management_ui, restore_recovery,
+    )
+
+    agent, admin, _, _, create = shortcut
+    original = dict(agent.subentry.data)
+    persist = restore_recovery.async_persist_config_entries
+    attempted = []
+
+    async def lose_acknowledgement(*args):
+        attempted.append(dict(agent.subentry.data))
+        if len(attempted) == 1 or rollback_written:
+            await persist(*args)
+        raise HomeAssistantError("PRIVATE-STORAGE-DETAIL")
+
+    monkeypatch.setattr(restore_recovery, "async_persist_config_entries", lose_acknowledgement)
+    connection = SimpleNamespace(user=admin, send_error=Mock(), send_result=Mock())
+    await unwrap(management_ui.websocket_management)(
+        hass, connection, {
+            "id": 42, "section": "configuration", "action": "save",
+            "entry_id": agent.entry.entry_id, "subentry_id": agent.subentry.subentry_id,
+            "revision": persisted_config_projection(agent.subentry).revision,
+            "config": {"shortcut_creation": "anyone"},
+        }
+    )
+    assert [data["shortcut_creation"] for data in attempted] == ["anyone", "off"]
+    assert agent.subentry.data == original
+    store = hass.config_entries._store
+    disk = await Store(
+        hass, store.version, store.key, minor_version=store.minor_version
+    ).async_load()
+    assert restore_recovery.persisted_subentry_matches(
+        disk, agent.entry.entry_id, agent.subentry.subentry_id, agent.subentry.title,
+        original if rollback_written else attempted[0],
+    )
+    connection.send_result.assert_not_called()
+    _, code, message = connection.send_error.call_args.args
+    assert code == "eoai_mutation_uncertain"
+    assert "PRIVATE-STORAGE-DETAIL" not in message
+    with pytest.raises(HomeAssistantError, match="does not allow"):
+        await create(context=Context())

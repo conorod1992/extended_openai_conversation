@@ -51,6 +51,7 @@ from .retrieval_text import (
 from .runtime_hardening import MAX_MODEL_TOOL_RESULT_CHARACTERS
 from .scope import UNRETAINED_SCOPE_ID, ResolvedDataScope
 from .storage_namespaces import ARCHIVE_PREFIX as STORAGE_KEY_PREFIX
+from .storage_repairs import StorageRepairReporter, report_storage_repair
 from .strict_store import STORE_ENVELOPE_ERRORS, PropagatingWriteStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -673,6 +674,9 @@ class HomeAssistantArchiveStorage:
             atomic_writes=True,
             serialize_in_event_loop=False,
         ).bind_agent(entry_id, subentry_id)
+        self.repairs = StorageRepairReporter(
+            hass, entry_id, subentry_id, "archive", self._metadata
+        )
 
     def _partition_store(self, partition: str) -> Store[dict[str, Any]]:
         return PropagatingWriteStore(
@@ -979,6 +983,7 @@ class ConversationArchive:
     async def async_initialize(self) -> None:
         async with self._lock:
             if self._initialized:
+                report_storage_repair(self._storage)
                 return
             loaded = await self._storage.async_load_metadata()
             self._durable_metadata = loaded
@@ -1176,6 +1181,7 @@ class ConversationArchive:
             self._partitions = staged_partitions
             self._pending_partitions.clear()
             self._initialized = True
+            report_storage_repair(self._storage, self._repair_required)
 
     async def _async_replay_pending_append(self, data: dict[str, Any]) -> None:
         """Replay a single planned turn over its validated monthly base."""
@@ -2296,6 +2302,7 @@ class ConversationArchive:
             self._expired_pending_prune.clear()
             self._repair_required = False
             self._initialized = True
+            report_storage_repair(self._storage, False)
 
         await self._async_commit_metadata(metadata, publish, record_execution=True)
         for month in sorted(obsolete):
@@ -2679,6 +2686,7 @@ class ConversationArchive:
             self._pending_partitions.clear()
             if replacing:
                 self._repair_required = False
+                report_storage_repair(self._storage, False)
 
         await self._async_commit_metadata(metadata, publish_complete)
 
@@ -2714,7 +2722,11 @@ async def async_get_archive(
         maintenance=True
     ):
         manager = archive_manager(hass, entry_id, subentry_id)
-        await manager.async_initialize()
+        try:
+            await manager.async_initialize()
+        except StorageRepairRequired:
+            report_storage_repair(manager._storage, True)
+            raise
         return manager
 
 

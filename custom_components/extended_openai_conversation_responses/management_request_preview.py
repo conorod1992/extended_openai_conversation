@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, UnsupportedStorageVersionError
 
@@ -78,7 +79,9 @@ from .temporary_memory import (
 )
 
 
-def entry_and_agent(hass: HomeAssistant, entry_id: str, subentry_id: str):
+def entry_and_agent(
+    hass: HomeAssistant, entry_id: str, subentry_id: str
+) -> tuple[ConfigEntry, ConfigSubentry]:
     """Resolve an exact entry and conversation subentry for every management API."""
     entry = hass.config_entries.async_get_entry(entry_id)
     if entry is None or entry.domain != DOMAIN:

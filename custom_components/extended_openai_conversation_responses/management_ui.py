@@ -11,7 +11,7 @@ from functools import lru_cache
 import logging
 from time import perf_counter
 from types import MappingProxyType
-from typing import Any, Final, cast
+from typing import Any, Final, TypedDict, cast
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
@@ -33,7 +33,7 @@ from .agent_config import (
     AgentConfigError,
     agent_config_defaults,
     agent_config_model_repair_snapshot,
-    agent_config_options,
+    agent_config_options as agent_config_options,
     agent_config_snapshot,
     function_tool_editor_payload,
     function_tool_enabled,
@@ -164,7 +164,7 @@ from .knowledge import (
     validate_source_id,
 )
 from .live_subentry_updates import (
-    async_update_shortcut_configuration,
+    async_saved_configuration,
     async_verify_subentry_write,
     update_configuration_subentry,
     update_live_subentry,
@@ -228,7 +228,7 @@ from .management_projections import (
 )
 from .management_request_preview import (
     async_preview_effective_request as _async_preview_effective_request,
-    entry_and_agent,
+    entry_and_agent as entry_and_agent,
 )
 from .memory import ANONYMOUS_USER_ID, async_get_memory
 from .model_catalog import active_catalog_version, catalog_generation
@@ -249,6 +249,7 @@ from .request import (
 )
 from .request_rule_match_preview import async_request_rule_match_preview
 from .request_rules import (
+    RequestRules,
     async_get_request_rules,
     get_request_rule_runtime,
     rule_has_sensitive_actions,
@@ -391,7 +392,7 @@ async def _require_existing_user_destination(
         )
 
 
-def _validation_result(callback) -> dict[str, Any]:
+def _validation_result(callback: Callable[[], object]) -> dict[str, Any]:
     """Run configuration validation and return frontend-friendly errors."""
     try:
         value = callback()
@@ -466,12 +467,11 @@ async def _async_validate_configuration_request(
 
 
 def _require_guest_policy_repair(
-    request: _ManagementRequest, updates: Mapping[str, Any]
+    subentry: ConfigSubentry, updates: Mapping[str, Any], *, confirm: object
 ) -> None:
-    damaged_fields = guest_policy_repair_fields(request.subentry.data)
+    damaged_fields = guest_policy_repair_fields(subentry.data)
     if damaged_fields and (
-        request.message.get("confirm") is not True
-        or not updates.keys() >= set(damaged_fields)
+        confirm is not True or not updates.keys() >= set(damaged_fields)
     ):
         raise HomeAssistantError(
             "Review the Guest policy repair and confirm a replacement for every "
@@ -636,13 +636,18 @@ async def _persist_function_configuration(
     )
 
 
+class _FunctionReferences(TypedDict):
+    request_rules: list[dict[str, str]]
+    guest_mode: bool
+
+
 async def _function_reference_state(
     hass: HomeAssistant,
     entry_id: str,
     subentry_id: str,
-    subentry_data: MappingProxyType | dict[str, Any],
+    subentry_data: Mapping[str, Any],
     function_name: str,
-):
+) -> tuple[RequestRules, _FunctionReferences]:
     """Return exact durable references to one configured Function Tool."""
     rules = await async_get_request_rules(hass, entry_id, subentry_id)
     guest_names = subentry_data.get(CONF_GUEST_ALLOWED_FUNCTION_NAMES, [])
@@ -1478,7 +1483,9 @@ async def async_guest_mode_command(request: _ManagementRequest) -> dict[str, Any
         guest_fields = GUEST_V2_FIELDS | {CONF_GUEST_MODE_ENABLED}
         if set(updates) - guest_fields:
             raise HomeAssistantError("Guest policy contains unknown fields")
-        _require_guest_policy_repair(request, updates)
+        _require_guest_policy_repair(
+            subentry, updates, confirm=request.message.get("confirm")
+        )
         if (
             updates.keys() & GUEST_V2_FIELDS
             and CONF_GUEST_POLICY_VERSION not in updates
@@ -1610,6 +1617,21 @@ async def _async_validate_shortcut_users(
             )
 
 
+async def _async_validate_configuration_users(
+    hass: HomeAssistant,
+    subentry: ConfigSubentry,
+    updates: Mapping[str, Any],
+    normalized: Mapping[str, Any],
+) -> None:
+    """Apply the same account checks to ordinary and repair editor changes."""
+    if updates.keys() & VOICE_IDENTITY_FIELDS:
+        await async_validate_voice_identity_changes(
+            hass, subentry.data, {**subentry.data, **updates}
+        )
+    if updates.keys() & SHORTCUT_CONFIG_FIELDS:
+        await _async_validate_shortcut_users(hass, normalized)
+
+
 async def _async_add_configured_assistant(
     hass: HomeAssistant, entry: Any, subentry: ConfigSubentry
 ) -> None:
@@ -1701,7 +1723,9 @@ async def _async_prepare_configuration_write(
     repair_issues: dict[str, str] = {}
     try:
         if updates.keys() & (GUEST_V2_FIELDS | {CONF_GUEST_MODE_ENABLED}):
-            _require_guest_policy_repair(request, updates)
+            _require_guest_policy_repair(
+                subentry, updates, confirm=request.message.get("confirm")
+            )
         if field_only:
             _, normalized = merge_unchanged_function_configuration(
                 subentry, updates, provider=provider, repair_issues=repair_issues
@@ -1732,12 +1756,7 @@ async def _async_prepare_configuration_write(
             await _async_validate_configuration_request(
                 hass, entry, subentry, normalized, request.user_id
             )
-        if updates.keys() & VOICE_IDENTITY_FIELDS:
-            await async_validate_voice_identity_changes(
-                hass, subentry.data, {**subentry.data, **updates}
-            )
-        if updates.keys() & SHORTCUT_CONFIG_FIELDS:
-            await _async_validate_shortcut_users(hass, normalized)
+        await _async_validate_configuration_users(hass, subentry, updates, normalized)
     except AgentConfigError as err:
         if editor_timings is None:
             raise
@@ -1886,14 +1905,17 @@ async def _async_save_configuration(request: _ManagementRequest) -> dict[str, An
     }
     timings["response_assembly_ms"] = _elapsed_ms(phase)
     phase = perf_counter()
-    title_update = {"title": saved_title} if isinstance(title, str) else {}
-    live_update = await async_update_shortcut_configuration(
-        hass, entry, subentry, data=persisted, **title_update
-    )
-    timings["subentry_update_ms"] = _elapsed_ms(phase)
-    timings["live_runtime_update"] = live_update
-    phase = perf_counter()
-    try:
+    async with async_saved_configuration(
+        hass,
+        entry,
+        subentry,
+        data=persisted,
+        updated_fields=updates,
+        title=saved_title if isinstance(title, str) else None,
+    ) as live_update:
+        timings["subentry_update_ms"] = _elapsed_ms(phase)
+        timings["live_runtime_update"] = live_update
+        phase = perf_counter()
         with after_confirmed_mutation(
             "Configuration was saved. Reload the latest settings before editing again."
         ):
@@ -1909,8 +1931,6 @@ async def _async_save_configuration(request: _ManagementRequest) -> dict[str, An
             _LOGGER.debug("Committed configuration could not seed its optional cache")
         timings["projection_seed_ms"] = _elapsed_ms(phase)
         timings["total_ms"] = _elapsed_ms(started)
-    finally:
-        await _finish_saved_usage_retention(request, updates)
     return result
 
 
@@ -2169,10 +2189,9 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
         result = _validation_result(validation_candidate)
         if result["valid"]:
             try:
-                if updates.keys() & VOICE_IDENTITY_FIELDS:
-                    await async_validate_voice_identity_changes(
-                        hass, subentry.data, {**subentry.data, **updates}
-                    )
+                await _async_validate_configuration_users(
+                    hass, subentry, updates, result["config"]
+                )
                 if updates.keys() - _RULE_INDEPENDENT_CONFIGURATION_FIELDS:
                     await _async_validate_configuration_request(
                         hass, entry, subentry, result["config"], user_id
@@ -2250,10 +2269,14 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
                 subentry_id,
                 snapshot.get(CONF_LOCAL_INTENT_EXCLUSIONS, []),
             )
-        await async_update_shortcut_configuration(
-            hass, entry, subentry, data=persisted, title=saved_title
-        )
-        try:
+        async with async_saved_configuration(
+            hass,
+            entry,
+            subentry,
+            data=persisted,
+            title=saved_title,
+            updated_fields=updates,
+        ):
             try:
                 adopt_saved_configuration_revision(subentry, persisted, result)
             except Exception:
@@ -2272,8 +2295,6 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
                 _LOGGER.debug(
                     "Committed configuration update could not seed its optional cache"
                 )
-        finally:
-            await _finish_saved_usage_retention(request, updates)
         return result
     if action == "duplicate":
         _require_admin(is_admin)
@@ -2403,26 +2424,35 @@ async def async_configuration_command(request: _ManagementRequest) -> dict[str, 
                     "Confirm applying shorter Usage detail retention before overwriting configuration"
                 )
             require_current_configuration_catalogue(hass, model_generation)
-            await async_update_shortcut_configuration(
-                hass, entry, subentry, data=parsed["config"], title=parsed["title"]
-            )
-            revision = saved_agent_config_revision(
-                subentry, parsed["config"], parsed["title"]
-            )
-            try:
-                from .management_loading_performance import (
-                    _snapshot_normalized_configuration,
-                )
+            async with async_saved_configuration(
+                hass,
+                entry,
+                subentry,
+                data=parsed["config"],
+                title=parsed["title"],
+                updated_fields=None,
+            ):
+                with after_confirmed_mutation(
+                    "Configuration was imported. Reload the latest settings before editing again."
+                ):
+                    revision = saved_agent_config_revision(
+                        subentry, parsed["config"], parsed["title"]
+                    )
+                try:
+                    from .management_loading_performance import (
+                        _snapshot_normalized_configuration,
+                    )
 
-                snapshot = _snapshot_normalized_configuration(
-                    parsed["config"], validated=True, provider=provider
-                )
-                seed_persisted_config_projection(entry, subentry, snapshot, revision)
-            except Exception:
-                _LOGGER.debug(
-                    "Committed configuration import could not seed its optional cache"
-                )
-            await _finish_saved_usage_retention(request, None)
+                    snapshot = _snapshot_normalized_configuration(
+                        parsed["config"], validated=True, provider=provider
+                    )
+                    seed_persisted_config_projection(
+                        entry, subentry, snapshot, revision
+                    )
+                except Exception:
+                    _LOGGER.debug(
+                        "Committed configuration import could not seed its optional cache"
+                    )
             return {
                 "status": "updated",
                 "subentry_id": subentry.subentry_id,
@@ -2900,7 +2930,7 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
             }
             for group in groups
         ]
-        rules, references = await _function_reference_state(
+        rules, rename_references = await _function_reference_state(
             hass, entry_id, subentry_id, subentry.data, original_name
         )
         rules_revision = rules.revision()
@@ -2931,12 +2961,12 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
             original_name,
             saved_name,
             expected_rules_revision=rules_revision,
-            original_references=references.get("request_rules", []),
+            original_references=rename_references.get("request_rules", []),
             rollback_configuration=rollback_configuration,
         )
         result["renamed_references"] = {
             "request_rules": renamed_rule_references,
-            "guest_mode": references["guest_mode"],
+            "guest_mode": rename_references["guest_mode"],
         }
         return result
     if action == "set_enabled":
@@ -2950,9 +2980,9 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
         operation_revision = persisted_config_projection(subentry).revision
         # Reference projection can fail independently of the write. Prepare it
         # before persistence so a rejected response never hides a saved toggle.
-        references = None
+        disabled_references = None
         if not enabled:
-            _rules, references = await _function_reference_state(
+            _rules, disabled_references = await _function_reference_state(
                 hass, entry_id, subentry_id, subentry.data, name
             )
         tool["enabled"] = enabled
@@ -2966,7 +2996,7 @@ async def async_tools_command(request: _ManagementRequest) -> dict[str, Any]:
             expected_revision=operation_revision,
         )
         if not enabled:
-            result["references"] = references
+            result["references"] = disabled_references
         return result
     if action == "delete":
         delete_started = perf_counter()
@@ -3932,9 +3962,16 @@ async def async_function_repair_command(request: _ManagementRequest) -> dict[str
     """Keep invalid Function Tool recovery at its existing dedicated boundary."""
     from .management_function_repair import async_function_repair
 
-    return await async_function_repair(
-        request.hass, request.user_id, request.is_admin, request.message
-    )
+    # The editor may switch routes between a save and its recovery read.
+    action = request.message["action"]
+    async with (
+        _configuration_save_lock(request)
+        if action in {"configuration_save", "configuration_get"}
+        else nullcontext()
+    ):
+        return await async_function_repair(
+            request.hass, request.user_id, request.is_admin, request.message
+        )
 
 
 async def async_scheduled_actions_command(
@@ -4060,6 +4097,10 @@ def _acknowledged_management_write(
     match section, action:
         case "configuration", "save" | "update":
             return result.get("valid") is True
+        case "function_repair", "configuration_save" | "save" | "save_groups":
+            return result.get("valid") is True
+        case "function_repair", "save_one" | "delete_one":
+            return isinstance(result.get("revision"), str)
         case "configuration", "import":
             return result.get("status") in ("created", "updated")
         case "scheduled_actions", "cancel":

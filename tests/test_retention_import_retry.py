@@ -372,3 +372,138 @@ async def test_import_into_new_assistant_does_not_prune_selected_source(
     assert result["subentry_id"] != subentry.subentry_id
     assert subentry.data == original
     durable_usage.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("section", "action"),
+    [
+        ("configuration", "save"),
+        ("configuration", "update"),
+        ("configuration", "import"),
+        ("function_repair", "configuration_save"),
+    ],
+)
+@pytest.mark.parametrize("fail_verify", [False, True])
+async def test_cancelled_permission_write_finishes_only_committed_retention(
+    hass, management_agent, management_message, monkeypatch, section, action, fail_verify
+):
+    """Cancellation during permission verification cannot skip a saved privacy change."""
+    from custom_components.extended_openai_conversation_responses import restore_recovery
+
+    entry, agent = management_agent
+    entry.state = ConfigEntryState.NOT_LOADED
+    if section == "function_repair":
+        _, broken = _repairable_agent()
+        agent.data = {**agent.data, **broken.data}
+    field = "usage_request_retention_days"
+    agent.data = {**agent.data, "shortcut_creation": "off", field: 30}
+    manager = usage.UsageManager(TotalsStorage(), detail_storage=DetailStorage())
+    await manager.async_initialize()
+    async with manager.async_run():
+        await manager.async_record_request(
+            successful=True, usage=usage.RequestUsage(total_tokens=5)
+        )
+    if manager._prune_task:
+        await manager._prune_task
+    assert len(manager._detail_storage.data["requests"]) == 1
+    hass.data[usage._USAGE_MANAGERS] = {(entry.entry_id, agent.subentry_id): manager}
+    monkeypatch.setattr(usage, "_register_usage_maintenance", lambda *_: None)
+    monkeypatch.setattr(
+        ui, "async_get_request_rules",
+        AsyncMock(return_value=SimpleNamespace(
+            snapshot=lambda: {"rules": []},
+            revision=lambda: "rules-0",
+            async_backup_data=AsyncMock(return_value={"rules": []}),
+        )),
+    )
+    updates = {"shortcut_creation": "anyone", "shortcut_creation_mode": "on_request", field: 0}
+    if action == "import":
+        document = historical_shareable_export("configuration")
+        document["config"].update(updates)
+        payload = {
+            "document": json.dumps(document), "mode": "current",
+            "confirm": True, "confirm_retention": True,
+        }
+    else:
+        payload = {"config": updates}
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def verify(*_args):
+        if not entered.is_set():
+            entered.set()
+            await finish.wait()
+            if fail_verify:
+                raise HomeAssistantError("Verification failed")
+
+    monkeypatch.setattr(restore_recovery, "async_persist_config_entries", verify)
+    request = management_message(
+        section, action, revision=ui.persisted_config_projection(agent).revision, **payload
+    )
+    task = asyncio.create_task(ui.async_management_command(hass, "admin", True, request))
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        assert len(manager._detail_storage.data["requests"]) == 1
+        finish.set()
+        with pytest.raises(HomeAssistantError if fail_verify else asyncio.CancelledError):
+            await task
+    finally:
+        finish.set()
+        await asyncio.gather(task, return_exceptions=True)
+    assert agent.data[field] == (30 if fail_verify else 0)
+    assert agent.data["shortcut_creation"] == ("off" if fail_verify else "anyone")
+    assert len(manager._detail_storage.data["requests"]) == (1 if fail_verify else 0)
+
+
+@pytest.mark.parametrize("route", ["import", "function_repair"])
+async def test_failed_revision_receipt_does_not_skip_retention(
+    hass, management_agent, management_message, monkeypatch, route
+):
+    """Prune once after publication even when returning a revision fails."""
+    from unittest.mock import Mock
+
+    from custom_components.extended_openai_conversation_responses import (
+        management_function_repair as repair,
+    )
+
+    entry, agent = management_agent
+    entry.state = ConfigEntryState.NOT_LOADED
+    field = "usage_request_retention_days"
+    monkeypatch.setattr(
+        ui, "async_get_request_rules",
+        AsyncMock(return_value=SimpleNamespace(
+            snapshot=lambda: {"rules": []},
+            revision=lambda: "rules-0",
+            async_backup_data=AsyncMock(return_value={"rules": []}),
+        )),
+    )
+    if route == "function_repair":
+        _, broken = _repairable_agent()
+        agent.data = {**agent.data, **broken.data}
+        request = management_message(
+            route, "configuration_save", config={field: 0}
+        )
+        writer, expected = repair, "eoai_mutation_uncertain"
+    else:
+        document = historical_shareable_export("configuration")
+        document["config"][field] = 0
+        request = management_message(
+            "configuration", "import", document=json.dumps(document),
+            mode="current", confirm=True, confirm_retention=True,
+        )
+        writer, expected = ui, "eoai_mutation_committed"
+    agent.data = {**agent.data, field: 30}
+    request["revision"] = ui.persisted_config_projection(agent).revision
+    prune = AsyncMock()
+    monkeypatch.setattr(usage, "async_apply_usage_retention", prune)
+    monkeypatch.setattr(
+        writer, "saved_agent_config_revision", Mock(side_effect=RuntimeError("PRIVATE-REVISION"))
+    )
+    with pytest.raises(HomeAssistantError) as failure:
+        await ui.async_management_command(hass, "admin", True, request)
+    assert mutation_error_code(failure.value) == expected
+    assert "PRIVATE-REVISION" not in str(failure.value)
+    assert agent.data[field] == 0
+    prune.assert_awaited_once_with(hass, entry.entry_id, agent.subentry_id)

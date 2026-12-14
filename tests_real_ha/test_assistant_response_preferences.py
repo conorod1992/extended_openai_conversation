@@ -162,13 +162,19 @@ async def test_upgrade_revision_failure_retry_and_references(hass, monkeypatch):
         await upgrade("execute_services")
     persist = restore_recovery.async_persist_config_entries
 
+    attempts = 0
+
     async def fail_once(*args):
-        monkeypatch.setattr(restore_recovery, "async_persist_config_entries", persist)
-        raise OSError("upgrade write failed")
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("upgrade write failed")
+        await persist(*args)
 
     monkeypatch.setattr(restore_recovery, "async_persist_config_entries", fail_once)
     with pytest.raises(OSError, match="upgrade write failed"):
         await upgrade("run_services")
+    assert attempts == 2  # The rollback must also pass real on-disk verification.
     assert list(agent.subentry.data["functions"]) == before
     result = await upgrade(
         "run_services", persisted_config_projection(agent.subentry).revision

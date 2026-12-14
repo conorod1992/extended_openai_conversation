@@ -156,3 +156,21 @@ async def test_restore_forwards_confirmed_destination_references(hass, monkeypat
 async def test_usage_rollback_snapshot_requires_a_durable_manager():
     with pytest.raises(RuntimeError, match="requires a durable manager"):
         await backup._snapshot_for_restore(SimpleNamespace(usage=None), object())
+
+
+async def test_reinspection_keeps_validated_private_journal_fields_opaque():
+    """Journal recovery may revisit a source with already decoded private fields."""
+    source = DecodedPrivateDocument(private_document())
+    prepared = await backup.async_inspect_backup(source, "restored", private_journal=True)
+    again = await backup.async_inspect_backup(prepared, "restored", private_journal=True)
+    assert again is prepared
+    assert again.config == source["agent"]["config"]
+    assert [rule["id"] for rule in again.request_rules["rules"]] == ["good-night"]
+
+
+def test_incomplete_private_export_does_not_fall_back_to_unencoded_data():
+    snapshot = private_document()
+    del snapshot["request_rules"]
+    with pytest.raises(backup.BackupError, match="could not be encoded") as error:
+        backup.finalize_backup_snapshot(snapshot)
+    assert "opaque" not in str(error.value)
